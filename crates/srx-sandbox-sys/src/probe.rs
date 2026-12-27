@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 const PROBE_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 #[cfg(target_os = "macos")]
 const MAX_PROBE_STDOUT_BYTES: usize = 64 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const MAX_PROBE_SYS_FILE_BYTES: usize = 4 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const MAX_PROBE_ROUTE_FILE_BYTES: usize = 512 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const MAX_PROBE_SYSFS_DIR_ENTRIES: usize = 1_024;
 #[cfg(any(target_os = "macos", test))]
 const PROBE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
@@ -77,6 +83,36 @@ fn run_cmd_stdout_bounded(
         return None;
     }
     String::from_utf8(stdout).ok()
+}
+
+/// Reads a bounded Linux `/sys` or `/proc` text file for a host capability probe.
+///
+/// The read stops after `max_bytes` with `Read::take`, so an oversized or
+/// adversarial pseudo-file cannot exhaust memory. A missing file, a read error,
+/// or non-UTF-8 content returns `None`, which matches the degraded probe path.
+#[cfg(any(target_os = "linux", test))]
+fn read_probe_file_bounded<P: AsRef<std::path::Path>>(path: P, max_bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(max_bytes.min(8 * 1024));
+    file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    String::from_utf8(buf).ok()
+}
+
+/// Reads a bounded sysfs directory for a host capability probe.
+///
+/// The scan stops after `max_entries` entries, so an oversized directory cannot
+/// stall the probe. A missing or unreadable directory returns an empty vector,
+/// which matches the degraded probe path.
+#[cfg(any(target_os = "linux", test))]
+fn read_dir_entries_bounded<P: AsRef<std::path::Path>>(
+    path: P,
+    max_entries: usize,
+) -> Vec<std::fs::DirEntry> {
+    match std::fs::read_dir(path) {
+        Ok(entries) => entries.flatten().take(max_entries).collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -166,13 +202,11 @@ pub enum HostRadioProbe {
 pub fn probe_host_radio_advisory() -> HostRadioProbe {
     #[cfg(target_os = "linux")]
     {
-        let Ok(entries) = std::fs::read_dir("/sys/class/rfkill") else {
-            return HostRadioProbe::Partial;
-        };
+        let entries = read_dir_entries_bounded("/sys/class/rfkill", MAX_PROBE_SYSFS_DIR_ENTRIES);
         let mut saw_any = false;
-        for entry in entries.flatten() {
+        for entry in entries {
             let state_path = entry.path().join("state");
-            if let Ok(raw) = std::fs::read_to_string(state_path) {
+            if let Some(raw) = read_probe_file_bounded(state_path, MAX_PROBE_SYS_FILE_BYTES) {
                 saw_any = true;
                 if raw.trim() == "1" {
                     return HostRadioProbe::Active;
@@ -194,15 +228,15 @@ pub fn probe_host_radio_advisory() -> HostRadioProbe {
 /// Checks Linux network interface operational states (treating `"up"` and `"unknown"` as active).
 #[cfg(target_os = "linux")]
 pub fn has_active_non_loopback_iface() -> bool {
-    let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
-        return false;
-    };
-    for entry in entries.flatten() {
+    let entries = read_dir_entries_bounded("/sys/class/net", MAX_PROBE_SYSFS_DIR_ENTRIES);
+    for entry in entries {
         let name = entry.file_name();
         if name == "lo" {
             continue;
         }
-        if let Ok(state) = std::fs::read_to_string(entry.path().join("operstate")) {
+        if let Some(state) =
+            read_probe_file_bounded(entry.path().join("operstate"), MAX_PROBE_SYS_FILE_BYTES)
+        {
             let trimmed = state.trim();
             if trimmed == "up" || trimmed == "unknown" {
                 return true;
@@ -215,7 +249,8 @@ pub fn has_active_non_loopback_iface() -> bool {
 /// Checks Linux IPv4 routing table for non-loopback default routes (`0.0.0.0/0`).
 #[cfg(target_os = "linux")]
 pub fn has_default_ipv4_route() -> bool {
-    let Ok(contents) = std::fs::read_to_string("/proc/net/route") else {
+    let Some(contents) = read_probe_file_bounded("/proc/net/route", MAX_PROBE_ROUTE_FILE_BYTES)
+    else {
         return false;
     };
     contents.lines().skip(1).any(|line| {
@@ -227,7 +262,9 @@ pub fn has_default_ipv4_route() -> bool {
 /// Checks Linux IPv6 routing table for non-loopback default routes (`::/0`).
 #[cfg(target_os = "linux")]
 pub fn has_default_ipv6_route() -> bool {
-    let Ok(contents) = std::fs::read_to_string("/proc/net/ipv6_route") else {
+    let Some(contents) =
+        read_probe_file_bounded("/proc/net/ipv6_route", MAX_PROBE_ROUTE_FILE_BYTES)
+    else {
         return false;
     };
     contents.lines().any(|line| {
@@ -277,8 +314,7 @@ fn macos_route_has_non_loopback_default(args: &[&str]) -> bool {
 #[cfg(target_os = "linux")]
 fn probe_linux() -> HostSandboxProbe {
     use std::os::unix::fs::OpenOptionsExt;
-    let kernel_version = std::fs::read_to_string("/proc/version")
-        .ok()
+    let kernel_version = read_probe_file_bounded("/proc/version", MAX_PROBE_SYS_FILE_BYTES)
         .map(|s| s.trim().to_owned());
     let has_kvm = std::path::Path::new("/dev/kvm").exists()
         && std::fs::OpenOptions::new()
@@ -289,9 +325,11 @@ fn probe_linux() -> HostSandboxProbe {
             .is_ok();
     let landlock_abi = detect_landlock_abi();
     let has_bwrap = fixed_system_executable(&["/usr/bin/bwrap"]);
-    let ptrace_scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok());
+    let ptrace_scope = read_probe_file_bounded(
+        "/proc/sys/kernel/yama/ptrace_scope",
+        MAX_PROBE_SYS_FILE_BYTES,
+    )
+    .and_then(|s| s.trim().parse::<u32>().ok());
     let has_cgroup_v2 = std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists();
     let can_enforce_airgap_alone = has_kvm || landlock_abi.is_some_and(|v| v >= 4);
     let same_uid_ptrace_isolated = ptrace_scope.is_some_and(|s| s >= 1);
@@ -476,5 +514,64 @@ mod tests {
             elapsed < std::time::Duration::from_secs(5),
             "probe timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn read_probe_file_bounded_caps_oversized_input() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("srx-probe-file-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("state");
+        std::fs::write(&path, vec![b'a'; 16 * 1024])?;
+        let got = read_probe_file_bounded(&path, MAX_PROBE_SYS_FILE_BYTES);
+        assert_eq!(got.as_deref().map(str::len), Some(MAX_PROBE_SYS_FILE_BYTES));
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn read_probe_file_bounded_reads_small_file_whole() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("srx-probe-file-small-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("operstate");
+        std::fs::write(&path, b"up\n")?;
+        let got = read_probe_file_bounded(&path, MAX_PROBE_SYS_FILE_BYTES);
+        assert_eq!(got.as_deref().map(str::trim), Some("up"));
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn read_probe_file_bounded_returns_none_for_missing_path() {
+        let path =
+            std::env::temp_dir().join(format!("srx-probe-file-absent-{}", std::process::id()));
+        std::fs::remove_file(&path).ok();
+        assert!(read_probe_file_bounded(&path, MAX_PROBE_SYS_FILE_BYTES).is_none());
+    }
+
+    #[test]
+    fn read_dir_entries_bounded_caps_entry_count() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("srx-probe-dir-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        for i in 0..(MAX_PROBE_SYSFS_DIR_ENTRIES + 64) {
+            std::fs::write(dir.join(format!("e{i}")), b"")?;
+        }
+        let entries = read_dir_entries_bounded(&dir, MAX_PROBE_SYSFS_DIR_ENTRIES);
+        assert_eq!(entries.len(), MAX_PROBE_SYSFS_DIR_ENTRIES);
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn read_dir_entries_bounded_returns_empty_for_missing_dir() {
+        let dir = std::env::temp_dir().join(format!("srx-probe-dir-absent-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(read_dir_entries_bounded(&dir, MAX_PROBE_SYSFS_DIR_ENTRIES).is_empty());
+    }
+
+    #[test]
+    fn probe_read_caps_match_issue_bounds() {
+        assert_eq!(MAX_PROBE_SYS_FILE_BYTES, 4 * 1024);
+        assert_eq!(MAX_PROBE_ROUTE_FILE_BYTES, 512 * 1024);
+        assert_eq!(MAX_PROBE_SYSFS_DIR_ENTRIES, 1_024);
     }
 }
