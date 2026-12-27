@@ -1871,9 +1871,9 @@ fn run_parity_bridge(repo_root: &Path) -> Result<(), String> {
         for header in BRIDGE_SEAM_HEADERS {
             let gen_path = bridge_abi.join(header);
             let tracked_path = repo_root.join(format!("shulni/crates/sn-bridge/abi/{header}"));
-            let generated_h = fs::read(&gen_path)
+            let generated_h = read_regular_bytes_nofollow_capped(&gen_path, MAX_SN_FILE_BYTES)
                 .map_err(|e| format!("Failed reading generated '{}': {e}", gen_path.display()))?;
-            let committed_h = fs::read(&tracked_path)
+            let committed_h = read_regular_bytes_nofollow_capped(&tracked_path, MAX_SN_FILE_BYTES)
                 .map_err(|e| format!("Failed reading tracked '{}': {e}", tracked_path.display()))?;
             if generated_h != committed_h {
                 return Err(format!(
@@ -1901,10 +1901,13 @@ fn run_parity_bridge(repo_root: &Path) -> Result<(), String> {
             "srx-sn pkg-emit-c11 --locked stdlib/sharbh-core/sn.toml",
         )?;
 
-        let gen_core_h = fs::read(core_abi.join("sharbh_core.h"))
-            .map_err(|e| format!("Failed reading generated sharbh_core.h: {e}"))?;
-        let committed_core_h = fs::read(&tracked_core_h)
-            .map_err(|e| format!("Failed reading tracked '{}': {e}", tracked_core_h.display()))?;
+        let gen_core_h =
+            read_regular_bytes_nofollow_capped(&core_abi.join("sharbh_core.h"), MAX_SN_FILE_BYTES)
+                .map_err(|e| format!("Failed reading generated sharbh_core.h: {e}"))?;
+        let committed_core_h =
+            read_regular_bytes_nofollow_capped(&tracked_core_h, MAX_SN_FILE_BYTES).map_err(
+                |e| format!("Failed reading tracked '{}': {e}", tracked_core_h.display()),
+            )?;
         if gen_core_h != committed_core_h {
             return Err(
                 "ABI drift (G16): generated sharbh_core.h differs from tracked shulni/stdlib/sharbh-core/abi/sharbh_core.h."
