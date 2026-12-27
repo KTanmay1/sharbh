@@ -658,8 +658,8 @@ fn run_check(repo_root: &Path, json_out: bool) -> Result<(), String> {
     let collab_manifest_path = repo_root.join("crates/srx-collab/Cargo.toml");
     let mobile_ffi_path = repo_root.join("crates/srx-mobile/src/ffi.rs");
     match (
-        fs::read_to_string(&collab_manifest_path),
-        fs::read_to_string(&mobile_ffi_path),
+        read_regular_utf8_nofollow_capped(&collab_manifest_path, MAX_AIRGAP_FILE_BYTES),
+        read_regular_utf8_nofollow_capped(&mobile_ffi_path, MAX_AIRGAP_FILE_BYTES),
     ) {
         (Ok(collab_toml), Ok(ffi_rs)) => {
             if let Err(mut errs) = check_proximity_and_mobile_boundaries(&collab_toml, &ffi_rs) {
@@ -865,6 +865,34 @@ mod tests {
             errs.iter()
                 .any(|e| e.contains("symlinked submodule crate entry")),
             "expected fail-closed symlink error: {errs:?}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_regular_utf8_nofollow_capped_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-airgap-read-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap_or_else(|e| panic!("mkdir base: {e}"));
+        let target = base.join("target.toml");
+        fs::write(&target, "[package]\nname = \"x\"\n").unwrap_or_else(|e| panic!("write: {e}"));
+
+        let regular = read_regular_utf8_nofollow_capped(&target, MAX_AIRGAP_FILE_BYTES);
+        assert_eq!(regular, Ok("[package]\nname = \"x\"\n".to_owned()));
+
+        let link = base.join("link.toml");
+        symlink(&target, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        let via_link = read_regular_utf8_nofollow_capped(&link, MAX_AIRGAP_FILE_BYTES);
+        assert!(
+            via_link
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.contains("refusing to read symlink")),
+            "expected symlink rejection: {via_link:?}"
         );
 
         let _ = fs::remove_dir_all(&base);
