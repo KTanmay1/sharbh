@@ -1065,7 +1065,7 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
 
     let font_manifest = repo_root.join("brand/fonts/sharbh/MANIFEST.toml");
     if font_manifest.is_file() {
-        let text = fs::read_to_string(&font_manifest)
+        let text = read_regular_utf8_nofollow_capped(&font_manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read brand/fonts/sharbh/MANIFEST.toml: {e}"))?;
         match parse_top_level_toml_string_field(&text, "version") {
             Some(found) if found == expected => {}
@@ -4082,6 +4082,30 @@ mod attack_proof_tests {
                     && e.contains("0.1.0-alpha.1")),
             "expected font manifest drift error, got: {drift_errs:?}"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_check_rejects_symlinked_font_manifest() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_test_dir("font-manifest-symlink");
+        let manifest_path = dir.join("brand/fonts/sharbh/MANIFEST.toml");
+        if let Some(parent) = manifest_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(dir.join("VERSION"), "0.0.1\n")?;
+        let real = dir.join("real-manifest.toml");
+        fs::write(&real, "schema_version = 1\nversion = \"0.0.1\"\n")?;
+        symlink(&real, &manifest_path)?;
+
+        let err = super::check_version_consistency(&dir)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink rejection error"));
+        assert!(err.contains("symlink"), "unexpected: {err}");
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
