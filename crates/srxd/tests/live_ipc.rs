@@ -954,7 +954,7 @@ mod unix_tests {
 
     #[tokio::test]
     async fn live_uds_hyperplan_and_map_dispatch_real_srx_agent_and_srx_index_workers() {
-        use srx_kernel::{BreakerConfig, ChangeId};
+        use srx_kernel::ChangeId;
         use srx_proto::{
             MapRpcRequest, MapRpcResponse, PlanOp, PlanProposalApplyRequest,
             PlanProposalApplyResponse, PlanProposeRequest, PlanProposeResponse, rpc_kind,
@@ -1065,9 +1065,8 @@ mod unix_tests {
             };
 
             // Verify immutable audit schema stayed at 7 tables / 14 triggers and hold recorded.
-            let audit =
-                AuditStore::open(&state_dir_t.join("srx-audit.db"), BreakerConfig::default())
-                    .unwrap_or_else(|e| panic!("open audit db: {e}"));
+            let audit = AuditStore::open_read_only(&state_dir_t.join("srx-audit.db"))
+                .unwrap_or_else(|e| panic!("open audit db: {e}"));
             assert_eq!(audit.table_count().unwrap_or(0), 7);
             assert_eq!(audit.trigger_count().unwrap_or(0), 14);
             let mut change_bytes = [0u8; 16];
@@ -1293,11 +1292,8 @@ mod unix_tests {
             .unwrap_or_else(|e| panic!("council prop json: {e}"));
             assert!(council_prop.valid);
 
-            let audit = AuditStore::open(
-                &state_dir_t.join("srx-audit.db"),
-                srx_kernel::BreakerConfig::default(),
-            )
-            .unwrap_or_else(|e| panic!("open audit: {e}"));
+            let audit = AuditStore::open_read_only(&state_dir_t.join("srx-audit.db"))
+                .unwrap_or_else(|e| panic!("open audit: {e}"));
             assert_eq!(audit.table_count().unwrap_or(0), 7);
             assert_eq!(audit.trigger_count().unwrap_or(0), 14);
             drop(audit);
@@ -1585,11 +1581,8 @@ mod unix_tests {
             assert!(!replayed.is_empty());
 
             // 6. Audit DB keeps frozen 7 tables / 14 triggers and holds Bucket D receipts.
-            let audit = AuditStore::open(
-                &state_dir_t.join("srx-audit.db"),
-                srx_kernel::BreakerConfig::default(),
-            )
-            .unwrap_or_else(|e| panic!("open audit: {e}"));
+            let audit = AuditStore::open_read_only(&state_dir_t.join("srx-audit.db"))
+                .unwrap_or_else(|e| panic!("open audit: {e}"));
             assert_eq!(audit.table_count().unwrap_or(0), 7);
             assert_eq!(audit.trigger_count().unwrap_or(0), 14);
             drop(audit);
@@ -2524,7 +2517,6 @@ mod unix_tests {
     #[tokio::test]
     async fn live_uds_mcp_status_and_stdio_probe_with_pinning_and_redaction() {
         use sha2::{Digest, Sha256};
-        use srx_kernel::BreakerConfig;
         use srx_proto::{CMD_MCP_PROBE, CMD_MCP_STATUS, McpProbeReq, McpProbeResp, McpStatusResp};
         use srx_store::AuditStore;
         use std::os::unix::fs::PermissionsExt;
@@ -2705,11 +2697,8 @@ done\n"
             assert!(after.last_diagnostic.is_some());
 
             // 5. Audit DB recorded probe events.
-            let audit = AuditStore::open(
-                &state_dir_check.join("srx-audit.db"),
-                BreakerConfig::default(),
-            )
-            .unwrap_or_else(|e| panic!("open audit db: {e}"));
+            let audit = AuditStore::open_read_only(&state_dir_check.join("srx-audit.db"))
+                .unwrap_or_else(|e| panic!("open audit db: {e}"));
             assert!(audit.table_count().unwrap_or(0) >= 7);
             drop(audit);
 

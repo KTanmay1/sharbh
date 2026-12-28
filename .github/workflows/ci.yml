@@ -742,7 +742,7 @@ jobs:
       - name: Build live daemon and worker binaries
         run: |
           cargo build -p srxd --no-default-features
-          cargo build -p srx-relay -p srx-index -p srx-agent -p srx
+          cargo build -p srx-relay -p srx-index -p srx-agent -p srx-mcp -p srx
 
       - name: Run srxd live IPC E2E tests
         run: cargo test -p srxd --test live_ipc -- --nocapture
