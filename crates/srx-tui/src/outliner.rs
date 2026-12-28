@@ -238,6 +238,14 @@ pub enum TuiOutlinerViewMode {
     Graph,
 }
 
+/// One reversible outliner snapshot: document text plus fold and zoom view state.
+#[derive(Debug, Clone)]
+pub struct OutlinerUndoEntry {
+    pub text: String,
+    pub collapsed: BTreeSet<usize>,
+    pub zoomed_block: Option<usize>,
+}
+
 /// Interactive state for the `srx-tui` peer Outliner surface.
 ///
 /// Starts dormant (`active: false`) so cold start allocates no graph worker resources.
@@ -254,8 +262,8 @@ pub struct TuiOutlinerState {
     pub dirty: bool,
     pub editing_mode: bool,
     pub edit_cursor_byte: usize,
-    pub undo_stack: Vec<String>,
-    pub redo_stack: Vec<String>,
+    pub undo_stack: Vec<OutlinerUndoEntry>,
+    pub redo_stack: Vec<OutlinerUndoEntry>,
     pub zoomed_block: Option<usize>,
     pub include_unlinked: bool,
     pub preferred_workflow_later: bool,
@@ -703,6 +711,16 @@ impl TuiOutlinerState {
 
     /// Applies one UTF-8 byte-range edit while pausing on `LinearSecretMatcher` hits.
     pub fn apply_text_edit(&mut self, edit: TextEdit) -> Result<(), String> {
+        self.apply_text_edit_inner(edit, None)
+    }
+
+    /// Applies an edit and remaps folds and zoom. `swap` names two adjacent
+    /// block-index spans `(first, mid, last)` that a subtree move swaps.
+    fn apply_text_edit_inner(
+        &mut self,
+        edit: TextEdit,
+        swap: Option<(usize, usize, usize)>,
+    ) -> Result<(), String> {
         let start = edit.range.start.0 as usize;
         let end = edit.range.end.0 as usize;
         if start > end || end > self.source_text.len() {
@@ -720,16 +738,80 @@ impl TuiOutlinerState {
             self.status_banner = Some("AUTO-SAVE PAUSED: secret detected".to_owned());
             return Err("secret_detected".to_owned());
         }
+        let old_tree = self.block_tree.clone();
+        let old_collapsed = self.collapsed.clone();
+        let old_zoomed = self.zoomed_block;
         if self.undo_stack.len() >= MAX_TUI_OUTLINER_UNDO {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(self.source_text.clone());
+        self.undo_stack.push(OutlinerUndoEntry {
+            text: self.source_text.clone(),
+            collapsed: old_collapsed.clone(),
+            zoomed_block: old_zoomed,
+        });
         self.redo_stack.clear();
         self.status_banner = None;
         let rel = self.active_rel_path.clone();
         self.parse_into_buffer(rel, next);
+        let new_collapsed = old_collapsed
+            .iter()
+            .filter_map(|&idx| {
+                Self::remap_view_index(swap, &old_tree, &self.block_tree, &edit, idx)
+            })
+            .collect();
+        let new_zoomed = old_zoomed
+            .and_then(|z| Self::remap_view_index(swap, &old_tree, &self.block_tree, &edit, z));
+        self.collapsed = new_collapsed;
+        self.zoomed_block = new_zoomed;
         self.dirty = self.source_blake3 != self.persisted_blake3;
         Ok(())
+    }
+
+    /// Maps one fold or zoom index across the reparse that `apply_text_edit_inner` ran.
+    ///
+    /// A move passes the two swapped block-index spans as `swap`. Every other edit
+    /// uses the exact byte-range remap in `srx_editor::outliner`.
+    fn remap_view_index(
+        swap: Option<(usize, usize, usize)>,
+        old_tree: &BlockTree,
+        new_tree: &BlockTree,
+        edit: &TextEdit,
+        old_idx: usize,
+    ) -> Option<usize> {
+        if let Some((first, mid, last)) = swap {
+            if (first..mid).contains(&old_idx) {
+                return Some(old_idx + (last - mid));
+            }
+            if (mid..last).contains(&old_idx) {
+                return Some(old_idx - (mid - first));
+            }
+            return Some(old_idx);
+        }
+        srx_editor::outliner::remap_block_index_after_edit(old_tree, old_idx, edit, new_tree)
+    }
+
+    /// Moves focus to the nearest visible ancestor when the current block is hidden.
+    fn ensure_focus_visible(&mut self) {
+        let visible = self.visible_block_indices();
+        let Some(&first) = visible.first() else {
+            self.focused_block = 0;
+            return;
+        };
+        if visible.contains(&self.focused_block) {
+            return;
+        }
+        let mut cur = self.focused_block;
+        while let Some(parent) = self.block_tree.blocks.get(cur).and_then(|b| b.parent) {
+            cur = parent;
+            if visible.contains(&cur) {
+                self.focused_block = cur;
+                return;
+            }
+        }
+        self.focused_block = self
+            .zoomed_block
+            .filter(|z| visible.contains(z))
+            .unwrap_or(first);
     }
 
     /// Reverts the most recent outliner edit.
@@ -740,9 +822,16 @@ impl TuiOutlinerState {
         if self.redo_stack.len() >= MAX_TUI_OUTLINER_UNDO {
             self.redo_stack.remove(0);
         }
-        self.redo_stack.push(self.source_text.clone());
+        self.redo_stack.push(OutlinerUndoEntry {
+            text: self.source_text.clone(),
+            collapsed: self.collapsed.clone(),
+            zoomed_block: self.zoomed_block,
+        });
         let rel = self.active_rel_path.clone();
-        self.parse_into_buffer(rel, prev);
+        self.parse_into_buffer(rel, prev.text);
+        self.collapsed = prev.collapsed;
+        self.zoomed_block = prev.zoomed_block;
+        self.ensure_focus_visible();
         self.dirty = self.source_blake3 != self.persisted_blake3;
         self.status_banner = Some("Undid last edit".to_owned());
         true
@@ -756,9 +845,16 @@ impl TuiOutlinerState {
         if self.undo_stack.len() >= MAX_TUI_OUTLINER_UNDO {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(self.source_text.clone());
+        self.undo_stack.push(OutlinerUndoEntry {
+            text: self.source_text.clone(),
+            collapsed: self.collapsed.clone(),
+            zoomed_block: self.zoomed_block,
+        });
         let rel = self.active_rel_path.clone();
-        self.parse_into_buffer(rel, next);
+        self.parse_into_buffer(rel, next.text);
+        self.collapsed = next.collapsed;
+        self.zoomed_block = next.zoomed_block;
+        self.ensure_focus_visible();
         self.dirty = self.source_blake3 != self.persisted_blake3;
         self.status_banner = Some("Redid edit".to_owned());
         true
@@ -1037,7 +1133,9 @@ impl TuiOutlinerState {
                 break;
             }
         }
-        if self.apply_text_edit(edit).is_ok() {
+        let cur_end = subtree_end_idx(&self.block_tree, self.focused_block);
+        let swap = (target, self.focused_block, cur_end);
+        if self.apply_text_edit_inner(edit, Some(swap)).is_ok() {
             self.focused_block = target;
             true
         } else {
@@ -1056,7 +1154,8 @@ impl TuiOutlinerState {
         let moved_len = next_idx.saturating_sub(self.focused_block);
         let next_sub_end = subtree_end_idx(&self.block_tree, next_idx);
         let target = next_sub_end.saturating_sub(moved_len);
-        if self.apply_text_edit(edit).is_ok() {
+        let swap = (self.focused_block, next_idx, next_sub_end);
+        if self.apply_text_edit_inner(edit, Some(swap)).is_ok() {
             self.focused_block = target.min(self.block_tree.blocks.len().saturating_sub(1));
             true
         } else {
@@ -2430,5 +2529,248 @@ favorites = ["Arch", "Roadmap"]
         let vis = st.visible_block_indices();
         assert!(!vis.contains(&1), "hidden child must be collapsed: {vis:?}");
         assert!(vis.contains(&2));
+    }
+
+    fn fold_repro_state() -> TuiOutlinerState {
+        let mut st = TuiOutlinerState::default();
+        st.load_document(
+            "pages/fold.md",
+            "- Parent\n  - PChild\n- Target\n  - TChild\n- Last\n",
+        );
+        st
+    }
+
+    fn collapse_block(st: &mut TuiOutlinerState, idx: usize) {
+        st.focused_block = idx;
+        st.toggle_collapse();
+        assert!(st.collapsed.contains(&idx));
+    }
+
+    #[test]
+    fn fold_stays_on_target_after_delete_before() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        st.focused_block = 0;
+        assert!(st.delete_focused_subtree());
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        assert_eq!(st.visible_block_indices(), vec![0, 2]);
+    }
+
+    #[test]
+    fn fold_drops_when_collapsed_block_deleted() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        st.focused_block = 2;
+        assert!(st.delete_focused_subtree());
+        assert!(st.collapsed.is_empty());
+        assert_eq!(st.visible_block_indices(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn fold_follows_collapsed_block_moved_up() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        st.focused_block = 2;
+        assert!(st.move_subtree_up());
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        assert_eq!(st.visible_block_indices(), vec![0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn fold_follows_collapsed_block_passed_by_move_down() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        st.focused_block = 0;
+        assert!(st.move_subtree_down());
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        assert_eq!(st.visible_block_indices(), vec![0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn fold_follows_collapsed_block_moved_down() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        st.focused_block = 2;
+        assert!(st.move_subtree_down());
+        assert_eq!(st.collapsed, BTreeSet::from([3]));
+        assert_eq!(st.visible_block_indices(), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn fold_shifts_after_insert_before() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        st.focused_block = 0;
+        assert!(st.insert_sibling_and_edit());
+        assert_eq!(st.collapsed, BTreeSet::from([3]));
+    }
+
+    #[test]
+    fn nested_folds_remap_after_delete_of_first() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 0);
+        collapse_block(&mut st, 2);
+        st.focused_block = 0;
+        assert!(st.delete_focused_subtree());
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        assert_eq!(st.visible_block_indices(), vec![0, 2]);
+    }
+
+    #[test]
+    fn nested_folds_follow_move() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 0);
+        collapse_block(&mut st, 2);
+        st.focused_block = 2;
+        assert!(st.move_subtree_up());
+        assert_eq!(st.collapsed, BTreeSet::from([0, 2]));
+        assert_eq!(st.visible_block_indices(), vec![0, 2, 4]);
+    }
+
+    #[test]
+    fn undo_and_redo_restore_fold_exactly() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        st.focused_block = 0;
+        assert!(st.delete_focused_subtree());
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        assert!(st.undo());
+        assert_eq!(st.collapsed, BTreeSet::from([2]));
+        assert_eq!(st.visible_block_indices(), vec![0, 1, 2, 4]);
+        assert!(st.redo());
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        assert_eq!(st.visible_block_indices(), vec![0, 2]);
+    }
+
+    #[test]
+    fn fold_unchanged_for_edit_after_block() {
+        let mut st = fold_repro_state();
+        collapse_block(&mut st, 2);
+        let end = st.source_text.len() as u64;
+        assert!(
+            st.apply_text_edit(TextEdit {
+                range: ByteOffset(end)..ByteOffset(end),
+                replacement: "- Appended\n".to_owned(),
+            })
+            .is_ok()
+        );
+        assert_eq!(st.collapsed, BTreeSet::from([2]));
+    }
+
+    #[test]
+    fn zoom_follows_block_after_delete_before() {
+        let mut st = fold_repro_state();
+        st.focused_block = 2;
+        assert!(st.toggle_zoom_current());
+        assert_eq!(st.zoomed_block, Some(2));
+        st.focused_block = 0;
+        assert!(st.delete_focused_subtree());
+        assert_eq!(st.zoomed_block, Some(0));
+        assert!(st.undo());
+        assert_eq!(st.zoomed_block, Some(2));
+        assert!(st.redo());
+        assert_eq!(st.zoomed_block, Some(0));
+    }
+
+    #[test]
+    fn fold_survives_edits_of_the_folded_block() {
+        type Edit = fn(&mut TuiOutlinerState) -> bool;
+        let edits: [(&str, Edit); 5] = [
+            ("indent", TuiOutlinerState::indent_current),
+            ("task", TuiOutlinerState::toggle_task_current),
+            ("priority", TuiOutlinerState::cycle_priority_current),
+            ("insert sibling", TuiOutlinerState::insert_sibling_and_edit),
+            ("type", |st| {
+                st.enter_edit_mode();
+                st.insert_char_in_focused_block('x')
+            }),
+        ];
+        for (name, edit) in edits {
+            let mut st = TuiOutlinerState::default();
+            st.load_document("pages/Fold.md", "- A\n- B\n  - B1\n    - B2\n- C\n");
+            st.collapsed = BTreeSet::from([1, 2]);
+            st.focused_block = 1;
+            assert!(edit(&mut st), "{name}");
+            assert_eq!(
+                st.collapsed,
+                BTreeSet::from([1, 2]),
+                "{name}: {}",
+                st.source_text
+            );
+        }
+        let mut st = TuiOutlinerState::default();
+        st.load_document("pages/Fold.md", "- A\n  - B\n    - B1\n- C\n");
+        st.collapsed = BTreeSet::from([1]);
+        st.focused_block = 1;
+        assert!(st.outdent_current());
+        assert_eq!(st.collapsed, BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn fold_follows_blocks_with_the_same_text() {
+        let mut st = TuiOutlinerState::default();
+        st.load_document("pages/Fold.md", "- X\n- Todo\n  - a\n- Todo\n  - b\n");
+        st.collapsed = BTreeSet::from([3]);
+        st.focused_block = 0;
+        assert!(st.move_subtree_down());
+        assert_eq!(st.collapsed, BTreeSet::from([3]), "{}", st.source_text);
+        assert!(st.undo());
+        assert_eq!(st.collapsed, BTreeSet::from([3]));
+    }
+
+    #[test]
+    fn fold_follows_same_header_on_move_down() {
+        let mut st = TuiOutlinerState::default();
+        st.load_document("pages/Fold.md", "- Todo\n  - a\n- Todo\n  - b\n");
+        st.collapsed = BTreeSet::from([0]);
+        st.focused_block = 0;
+        assert!(st.move_subtree_down());
+        assert_eq!(st.collapsed, BTreeSet::from([2]), "{}", st.source_text);
+    }
+
+    #[test]
+    fn fold_follows_same_header_on_move_up() {
+        let mut st = TuiOutlinerState::default();
+        st.load_document("pages/Fold.md", "- Todo\n  - a\n- Todo\n  - b\n");
+        st.collapsed = BTreeSet::from([2]);
+        st.focused_block = 2;
+        assert!(st.move_subtree_up());
+        assert_eq!(st.collapsed, BTreeSet::from([0]), "{}", st.source_text);
+    }
+
+    #[test]
+    fn fold_follows_same_subtree_on_move_down() {
+        let mut st = TuiOutlinerState::default();
+        st.load_document(
+            "pages/Fold.md",
+            "- Mon\n  - Tasks\n    - x\n- Tue\n  - Tasks\n    - y\n",
+        );
+        st.collapsed = BTreeSet::from([1]);
+        st.focused_block = 0;
+        assert!(st.move_subtree_down());
+        assert_eq!(st.collapsed, BTreeSet::from([4]), "{}", st.source_text);
+    }
+
+    #[test]
+    fn undo_moves_focus_off_hidden_block() {
+        let mut st = fold_repro_state();
+        st.focused_block = 0;
+        st.toggle_collapse();
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        st.focused_block = 2;
+        assert!(st.toggle_task_current());
+        st.focused_block = 0;
+        st.toggle_collapse();
+        assert!(st.collapsed.is_empty());
+        st.focused_block = 1;
+        assert!(st.undo());
+        assert_eq!(st.collapsed, BTreeSet::from([0]));
+        assert!(
+            st.visible_block_indices().contains(&st.focused_block),
+            "focus {} hidden, visible {:?}",
+            st.focused_block,
+            st.visible_block_indices()
+        );
+        assert_eq!(st.focused_block, 0);
     }
 }

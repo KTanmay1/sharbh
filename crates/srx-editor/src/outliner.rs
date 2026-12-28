@@ -1673,6 +1673,72 @@ pub fn initial_collapsed_indices(tree: &BlockTree) -> std::collections::BTreeSet
     out
 }
 
+/// Maps block-keyed view indices (folds, zoom) across one `TextEdit` reparse.
+///
+/// A block before the edit keeps its index. A block after the edit shifts by the
+/// net byte change. A block inside the replaced span maps by its rank among the
+/// blocks in that span, and drops when the new span holds fewer blocks. A caller
+/// that reorders blocks (a subtree move) must map the indices itself instead.
+pub fn remap_block_indices_after_edit(
+    old_tree: &BlockTree,
+    indices: &std::collections::BTreeSet<usize>,
+    edit: &TextEdit,
+    new_tree: &BlockTree,
+) -> std::collections::BTreeSet<usize> {
+    indices
+        .iter()
+        .filter_map(|&idx| remap_block_index_after_edit(old_tree, idx, edit, new_tree))
+        .collect()
+}
+
+/// Maps one block index across a single `TextEdit` reparse.
+///
+/// Returns the new index, or `None` when the edit removed the block.
+pub fn remap_block_index_after_edit(
+    old_tree: &BlockTree,
+    old_idx: usize,
+    edit: &TextEdit,
+    new_tree: &BlockTree,
+) -> Option<usize> {
+    let block = old_tree.blocks.get(old_idx)?;
+    let old_start = block.byte_range.start.0 as usize;
+    let edit_start = edit.range.start.0 as usize;
+    let edit_end = edit.range.end.0 as usize;
+    if edit_end < edit_start {
+        return None;
+    }
+    let removed = edit_end - edit_start;
+    let inserted = edit.replacement.len();
+
+    if old_start < edit_start {
+        return new_block_at_start(new_tree, old_start);
+    }
+    if old_start >= edit_end {
+        return new_block_at_start(new_tree, old_start - removed + inserted);
+    }
+
+    // The block start sits inside the replaced span. The edit kept the order of the
+    // blocks it rewrote, so map the block by its rank in the span. A shorter new
+    // span drops the block.
+    let span = |tree: &BlockTree, span_end: usize| -> Vec<usize> {
+        (0..tree.blocks.len())
+            .filter(|&idx| {
+                (edit_start..span_end).contains(&(tree.blocks[idx].byte_range.start.0 as usize))
+            })
+            .collect()
+    };
+    let old_span = span(old_tree, edit_end);
+    let new_span = span(new_tree, edit_start + inserted);
+    let rank = old_span.iter().position(|&idx| idx == old_idx)?;
+    new_span.get(rank).copied()
+}
+
+fn new_block_at_start(tree: &BlockTree, start: usize) -> Option<usize> {
+    tree.blocks
+        .iter()
+        .position(|block| block.byte_range.start.0 as usize == start)
+}
+
 fn is_leap_year(y: i32) -> bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
@@ -2663,5 +2729,49 @@ mod tests {
         let collapsed = initial_collapsed_indices(&tree);
         assert!(collapsed.contains(&0));
         assert!(!collapsed.contains(&2));
+    }
+
+    #[test]
+    fn remap_block_index_shifts_drops_and_reindents() {
+        let src = "- Parent\n  - PChild\n- Target\n  - TChild\n- Last\n";
+        let old_tree = parse_outliner("pages/fold.md", true, src);
+        let collapsed = std::collections::BTreeSet::from([2usize]);
+
+        // Delete the Parent subtree before Target. Target shifts to index 0.
+        let delete =
+            delete_subtree_edit(&old_tree, 0).unwrap_or_else(|| panic!("expected delete edit"));
+        let mut deleted = src.to_owned();
+        deleted.replace_range(
+            delete.range.start.0 as usize..delete.range.end.0 as usize,
+            &delete.replacement,
+        );
+        let new_tree = parse_outliner("pages/fold.md", true, &deleted);
+        let mapped = remap_block_indices_after_edit(&old_tree, &collapsed, &delete, &new_tree);
+        assert_eq!(mapped, std::collections::BTreeSet::from([0usize]));
+
+        // Delete the collapsed Target subtree itself. The fold drops.
+        let drop =
+            delete_subtree_edit(&old_tree, 2).unwrap_or_else(|| panic!("expected delete edit"));
+        let mut dropped = src.to_owned();
+        dropped.replace_range(
+            drop.range.start.0 as usize..drop.range.end.0 as usize,
+            &drop.replacement,
+        );
+        let drop_tree = parse_outliner("pages/fold.md", true, &dropped);
+        let after_drop = remap_block_indices_after_edit(&old_tree, &collapsed, &drop, &drop_tree);
+        assert!(after_drop.is_empty());
+
+        // Indent the Target subtree. The fold keeps its block by rank in the span.
+        let indent = indent_subtree_edit(src, &old_tree, 2)
+            .unwrap_or_else(|| panic!("expected indent edit"));
+        let mut indented = src.to_owned();
+        indented.replace_range(
+            indent.range.start.0 as usize..indent.range.end.0 as usize,
+            &indent.replacement,
+        );
+        let indent_tree = parse_outliner("pages/fold.md", true, &indented);
+        let after_indent =
+            remap_block_indices_after_edit(&old_tree, &collapsed, &indent, &indent_tree);
+        assert_eq!(after_indent, std::collections::BTreeSet::from([2usize]));
     }
 }
