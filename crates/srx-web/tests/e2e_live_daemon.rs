@@ -459,7 +459,7 @@ done\n"
         assert_eq!(op_probe.status, 200, "{}", op_probe.body);
         assert!(!op_probe.body.contains(FAKE_SECRET));
         let pj: Value = serde_json::from_str(&op_probe.body).unwrap_or_default();
-        assert_eq!(pj["healthy_count"], 1);
+        assert_eq!(pj["healthy_count"], 1, "{}", op_probe.body);
         assert_eq!(pj["total_tools"], 1);
         let servers = pj["servers"].as_array().cloned().unwrap_or_default();
         let demo = servers
@@ -637,7 +637,7 @@ done\n",
         assert_eq!(probe.status, 200, "{}", probe.body);
         assert!(!probe.body.contains(FAKE_SECRET));
         let pj: Value = serde_json::from_str(&probe.body).unwrap_or_default();
-        assert_eq!(pj["healthy_count"], 1);
+        assert_eq!(pj["healthy_count"], 1, "{}", probe.body);
         assert_eq!(pj["total_tools"], 1);
 
         // 2. Observer RBAC guards: read grants allowed; grant/call/revoke denied on API and HTML forms.

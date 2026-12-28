@@ -497,7 +497,8 @@ done\n",
         let probe_line = app.chat_lines.last().cloned().unwrap_or_default();
         assert!(
             probe_line.contains("healthy=1/1") || probe_line.contains("1/1"),
-            "probe_line={probe_line}"
+            "probe_line={probe_line} servers={:?}",
+            bridge.mcp_status().map(|status| status.servers)
         );
         assert!(
             !probe_line.contains(FAKE_SECRET),
