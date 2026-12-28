@@ -1999,6 +1999,7 @@ pub(crate) fn guide_eyebrow(slug: &str) -> Option<&'static str> {
         "quota" => Some("Guide &middot; Quota &amp; Rotation"),
         "venture" => Some("Guide &middot; Venture Readiness"),
         "sovereignty" => Some("Guide &middot; Sovereignty"),
+        "labs" => Some("Guide &middot; Reference Corpus"),
         "airgap" => Some("Guide &middot; Air-Gap Bundles"),
         "proximity" => Some("Guide &middot; Proximity Mesh"),
         "swarm" => Some("Guide &middot; Swarm Lifecycle"),
