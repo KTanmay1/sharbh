@@ -73,6 +73,68 @@ fn canvas_tool_from_u8(v: u8) -> RoamCanvasTool {
     }
 }
 
+/// One Roam Thing row used by the move-preview inheritance resolver.
+struct RoamThingRow {
+    place_id: String,
+    kind_u8: u8,
+    mode_u8: u8,
+    title: String,
+}
+
+/// Returns the `(kind, title)` keys that `place_id` inherits from its ancestors.
+///
+/// Store-side mirror of `srx-kit::roam::resolve_inherited_things`, needed
+/// because `srx-store` (`L0`) cannot depend on `srx-kit` (`L1`). The function
+/// walks up the parent chain. It stops at an `inherit_things` barrier, a cycle,
+/// or depth `64`. It then applies each ancestor's Things from the top down:
+/// `OverrideHere` replaces an inherited key and `DisableHere` removes it.
+/// `parent_of_target` sets the parent used for `place_id`, so a move preview can
+/// substitute the target parent. The place's own Things are excluded.
+fn inherited_thing_keys(
+    places: &BTreeMap<String, (Option<String>, bool)>,
+    things: &[RoamThingRow],
+    place_id: &str,
+    parent_of_target: Option<&str>,
+) -> BTreeSet<(u8, String)> {
+    let mut chain: Vec<String> = Vec::new();
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut cur = Some(place_id.to_owned());
+    while let Some(pid) = cur {
+        if chain.len() >= 64 || !visited.insert(pid.clone()) {
+            break;
+        }
+        chain.push(pid.clone());
+        let Some((parent, inherit)) = places.get(&pid) else {
+            break;
+        };
+        if !inherit {
+            break;
+        }
+        cur = if pid == place_id {
+            parent_of_target.map(str::to_owned)
+        } else {
+            parent.clone()
+        };
+    }
+    chain.reverse();
+
+    let mut effective: BTreeMap<(u8, String), bool> = BTreeMap::new();
+    for pid in &chain {
+        for t in things.iter().filter(|t| &t.place_id == pid) {
+            let key = (t.kind_u8, t.title.clone());
+            if t.mode_u8 == 2 {
+                effective.remove(&key);
+            } else {
+                effective.insert(key, pid != place_id);
+            }
+        }
+    }
+    effective
+        .into_iter()
+        .filter_map(|(key, inherited)| inherited.then_some(key))
+        .collect()
+}
+
 impl KernelStore {
     pub fn upsert_roam_place(&self, p: &RoamPlaceDto, now_ns: i64) -> Result<(), KernelError> {
         let conn = self
@@ -848,22 +910,26 @@ impl KernelStore {
         let tx = conn
             .transaction()
             .map_err(|e| KernelError::Storage(format!("move_roam_place tx: {e}")))?;
-        let all_edges: Vec<(String, Option<String>)> = {
+        let places_map: BTreeMap<String, (Option<String>, bool)> = {
             let mut stmt = tx
-                .prepare("SELECT place_id, parent_id FROM roam_places")
+                .prepare("SELECT place_id, parent_id, inherit_things FROM roam_places")
                 .map_err(|e| KernelError::Storage(format!("move_roam_place scan: {e}")))?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(|e| KernelError::Storage(format!("move_roam_place query: {e}")))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| KernelError::Storage(format!("move_roam_place row: {e}")))?
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)? != 0),
+                ))
+            })
+            .map_err(|e| KernelError::Storage(format!("move_roam_place query: {e}")))?
+            .collect::<Result<BTreeMap<_, _>, _>>()
+            .map_err(|e| KernelError::Storage(format!("move_roam_place row: {e}")))?
         };
-        let old_parent_id = all_edges
-            .iter()
-            .find(|(id, _)| id == place_id)
+        let old_parent_id = places_map
+            .get(place_id)
             .ok_or_else(|| KernelError::Storage(format!("Unknown place: {place_id}")))?
-            .1
+            .0
             .clone();
-        if !all_edges.iter().any(|(id, _)| id == target_parent_id) {
+        if !places_map.contains_key(target_parent_id) {
             return Err(KernelError::Storage(format!(
                 "Unknown target parent place: {target_parent_id}"
             )));
@@ -872,7 +938,7 @@ impl KernelStore {
         subtree.insert(place_id.to_owned());
         loop {
             let before = subtree.len();
-            for (id, parent) in &all_edges {
+            for (id, (parent, _)) in &places_map {
                 if let Some(p) = parent
                     && subtree.contains(p)
                 {
@@ -888,20 +954,36 @@ impl KernelStore {
                 "Cannot move a Place into itself or one of its descendants".to_owned(),
             ));
         }
-        let lost_inherited_things: Vec<String> = match old_parent_id.as_deref() {
-            Some(old_p) if old_p != target_parent_id => {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT title FROM roam_things WHERE place_id = ?1 AND is_config = 1 AND thing_id NOT LIKE 'plugin:%'",
-                    )
-                    .map_err(|e| KernelError::Storage(format!("move_roam_place things: {e}")))?;
-                stmt.query_map(params![old_p], |r| r.get(0))
-                    .map_err(|e| KernelError::Storage(format!("move_roam_place things q: {e}")))?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| KernelError::Storage(format!("move_roam_place things r: {e}")))?
-            }
-            _ => Vec::new(),
+        let thing_rows: Vec<RoamThingRow> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT place_id, kind_u8, inherit_mode_u8, title FROM roam_things WHERE is_config = 1 AND thing_id NOT LIKE 'plugin:%'",
+                )
+                .map_err(|e| KernelError::Storage(format!("move_roam_place things: {e}")))?;
+            stmt.query_map([], |r| {
+                Ok(RoamThingRow {
+                    place_id: r.get::<_, String>(0)?,
+                    kind_u8: r.get::<_, u8>(1)?,
+                    mode_u8: r.get::<_, u8>(2)?,
+                    title: r.get::<_, String>(3)?,
+                })
+            })
+            .map_err(|e| KernelError::Storage(format!("move_roam_place things q: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| KernelError::Storage(format!("move_roam_place things r: {e}")))?
         };
+        // A Thing is lost when the place inherits its `(kind, title)` key before
+        // the move, but not after the move. A Thing that the target replaces with
+        // the same key is not reported. The preview covers only the moved place,
+        // not its descendants.
+        let before_keys =
+            inherited_thing_keys(&places_map, &thing_rows, place_id, old_parent_id.as_deref());
+        let after_keys =
+            inherited_thing_keys(&places_map, &thing_rows, place_id, Some(target_parent_id));
+        let lost_inherited_things: Vec<String> = before_keys
+            .difference(&after_keys)
+            .map(|(_, title)| title.clone())
+            .collect();
         let lost_principals_count: usize = match old_parent_id.as_deref() {
             Some(old_p) if old_p != target_parent_id => tx
                 .query_row(
