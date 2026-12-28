@@ -40,4 +40,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 srx-relay.workspace = true
+postcard.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }

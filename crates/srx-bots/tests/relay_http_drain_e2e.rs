@@ -13,11 +13,14 @@ mod unix_relay_http_drain_e2e {
     use sha2::{Digest, Sha256};
     use srx_bots::{
         BotStateStore, RelayHttpDrainConfig, RelayWebhookDrainer, RelayedWebhookPayload,
-        WebhookConfig, WebhookProviderProfile, WebhookVerifier, create_profile_space,
-        drain_relay_to_profile, encode_chunk_frame, list_step_intents,
+        StepIntentPhase, WebhookConfig, WebhookProviderProfile, WebhookVerifier,
+        create_profile_space, drain_relay_to_profile, encode_chunk_frame, list_step_intents,
         profile_space::derive_profile_subkey_hkdf,
     };
-    use srx_proto::{CMD_RUN_LIST, LocalRpcClient, RunRecord, SocketPlane};
+    use srx_proto::{
+        CMD_RUN_LIST, CMD_TASK_LIST, LocalRpcClient, RunRecord, SocketPlane, TaskListReq,
+        TaskRecord,
+    };
     use srx_relay::{BlindMailboxEnvelope, GatewayConfig, serve_gateway, split_webhook_chunks};
     use std::fs;
     use std::net::SocketAddr;
@@ -494,5 +497,292 @@ mod unix_relay_http_drain_e2e {
 
         stop2.notify_waiters();
         let _ = task2.await;
+    }
+
+    // srxd is unreachable on the first drain, then available on the second. The webhook that could
+    // not dispatch is not lost: a later drain finishes it, dispatches exactly one run and one task,
+    // and drains the mailbox. This is the full recovery path with a live daemon.
+    #[tokio::test]
+    async fn webhook_recovers_across_srxd_outage_and_dispatches_once() {
+        let srxd_bin = find_bin("srxd");
+        let daemon_state = temp_dir("rc-dm-st");
+        let daemon_work = temp_dir("rc-dm-wk");
+        let relay_state = temp_dir("rc-rly");
+        let bots_state = temp_dir("rc-bots");
+        let missing_daemon = temp_dir("rc-missing");
+
+        let token = "tok-recovery-e2e";
+        let secret = b"whsec_recovery_outage_signing_key".to_vec();
+        let recipient = [0x42u8; 32];
+        let recipient_hex = hex_lower(&recipient);
+        let sender = [0x99u8; 32];
+        let sender_hex = hex_lower(&sender);
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(1_700_000_000);
+        let now_ns = now_secs * 1_000_000_000;
+
+        let (addr, stop, task) = start_gateway(relay_state.0.clone(), token).await;
+        let slack_body = br#"{"event":{"type":"app_mention","text":"recover check"}}"#.to_vec();
+        let slack_payload = RelayedWebhookPayload {
+            provider: WebhookProviderProfile::Slack,
+            signature_header: slack_sig(&secret, now_secs, &slack_body),
+            timestamp_secs: Some(now_secs),
+            delivery_key: Some("Ev01RECOVER".to_owned()),
+            received_ns: now_ns,
+            raw_body: slack_body,
+        };
+        let slack_bytes =
+            serde_json::to_vec(&slack_payload).unwrap_or_else(|e| panic!("ser slack: {e}"));
+        let slack_padded = BlindMailboxEnvelope::new_padded(
+            [0x21u8; 16],
+            recipient,
+            sender,
+            now_ns + 1_000_000_000_000,
+            &slack_bytes,
+        )
+        .unwrap_or_else(|e| panic!("pad slack: {e}"));
+        let (st, resp) = http_post_json(
+            addr,
+            "/api/v1/identity/mailbox/deposit",
+            token,
+            &serde_json::json!({
+                "envelope_id_hex": hex_lower(&[0x21u8; 16]),
+                "recipient_node_id_hex": recipient_hex,
+                "sender_node_id_hex": sender_hex,
+                "ttl_secs": 1_209_600u64,
+                "ciphertext_hex": hex_lower(&slack_padded.mls_ciphertext),
+            }),
+        )
+        .await;
+        assert_eq!(st, 200, "deposit slack: {resp}");
+
+        // Drain 1: srxd is unreachable (the state dir holds no client.sock). The dispatch fails, so
+        // the intent stays Pending and the envelope is not acked.
+        let bots_base = bots_state.0.clone();
+        let missing_dir = missing_daemon.0.clone();
+        let secret_clone = secret.clone();
+        let addr_s = addr.to_string();
+        let pending_phase = tokio::task::spawn_blocking(move || {
+            let handle = create_profile_space(&bots_base, "ops-bot")
+                .unwrap_or_else(|e| panic!("create profile: {e}"));
+            let store_arc = Arc::new(
+                BotStateStore::open(&handle.db_path).unwrap_or_else(|e| panic!("open store: {e}")),
+            );
+            let mut wh_cfg =
+                WebhookConfig::new(secret_clone.clone()).unwrap_or_else(|e| panic!("cfg: {e}"));
+            wh_cfg.max_body_bytes = 1024 * 1024;
+            let mut drainer =
+                RelayWebhookDrainer::new(WebhookVerifier::with_state_store(wh_cfg, store_arc));
+            let seed: [u8; 32] = Sha256::digest(&secret_clone).into();
+            let subkey = derive_profile_subkey_hkdf(&seed, "ops-bot")
+                .unwrap_or_else(|e| panic!("hkdf: {e}"));
+            let drain_cfg = RelayHttpDrainConfig {
+                relay_addr: addr_s,
+                bearer_token: token.to_owned(),
+                recipient_node_id: recipient,
+                batch_limit: 16,
+                max_batches: 8,
+                allow_remote: false,
+                daemon_state_dir: Some(missing_dir),
+            };
+            let r = drain_relay_to_profile(&drain_cfg, &handle, &subkey, &mut drainer, now_ns);
+            assert!(r.is_err(), "drain 1 must fail while srxd is down: {r:?}");
+            let intents =
+                list_step_intents(&handle.store).unwrap_or_else(|e| panic!("intents: {e}"));
+            assert_eq!(intents.len(), 1, "one intent is opened");
+            intents[0].phase
+        })
+        .await
+        .unwrap_or_else(|e| panic!("join drain 1: {e}"));
+        assert_eq!(
+            pending_phase,
+            StepIntentPhase::Pending,
+            "the intent is left Pending for retry"
+        );
+
+        // The CLI drain exits non-zero while srxd is down, and the envelope is not lost.
+        let bots_bin = find_bin("srx-bots");
+        let token_path = missing_daemon.0.join("token");
+        let secret_path = missing_daemon.0.join("secret");
+        fs::write(&token_path, token).unwrap_or_else(|e| panic!("write token: {e}"));
+        fs::write(&secret_path, &secret).unwrap_or_else(|e| panic!("write secret: {e}"));
+        let cli_down = {
+            let args = [
+                "webhook".to_owned(),
+                "drain".to_owned(),
+                "ops-bot".to_owned(),
+                "--relay-addr".to_owned(),
+                addr.to_string(),
+                "--token-file".to_owned(),
+                token_path.to_string_lossy().into_owned(),
+                "--recipient-hex".to_owned(),
+                recipient_hex.clone(),
+                "--secret-file".to_owned(),
+                secret_path.to_string_lossy().into_owned(),
+                "--daemon-state-dir".to_owned(),
+                missing_daemon.0.to_string_lossy().into_owned(),
+                "--state-dir".to_owned(),
+                bots_state.0.to_string_lossy().into_owned(),
+                "--json".to_owned(),
+            ];
+            tokio::task::spawn_blocking(move || {
+                Command::new(&bots_bin)
+                    .args(&args)
+                    .output()
+                    .unwrap_or_else(|e| panic!("run srx-bots drain: {e}"))
+            })
+            .await
+            .unwrap_or_else(|e| panic!("join cli: {e}"))
+        };
+        assert!(
+            !cli_down.status.success(),
+            "the CLI drain must exit non-zero while srxd is down"
+        );
+
+        // The envelope is still in the mailbox.
+        let (st, peek) = http_post_json(
+            addr,
+            "/api/v1/identity/mailbox/peek",
+            token,
+            &serde_json::json!({ "recipient_node_id_hex": recipient_hex, "after_seq": 0, "limit": 16 }),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            peek.get("envelopes")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1),
+            "the unacked envelope waits in the mailbox"
+        );
+
+        // Bring srxd up.
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &daemon_state.0.to_string_lossy(),
+                    "--workspace",
+                    &daemon_work.0.to_string_lossy(),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let client_sock = daemon_state.0.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !client_sock.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(client_sock.exists(), "srxd client.sock did not appear");
+
+        // Drain 2: a fresh process opens the same profile space, finds the Pending intent, claims
+        // it, dispatches to the live srxd, commits, and acks.
+        let bots_base2 = bots_state.0.clone();
+        let dm_dir = daemon_state.0.clone();
+        let secret_clone2 = secret.clone();
+        let addr_s2 = addr.to_string();
+        let committed_phase = tokio::task::spawn_blocking(move || {
+            let handle = create_profile_space(&bots_base2, "ops-bot")
+                .unwrap_or_else(|e| panic!("create profile: {e}"));
+            let store_arc = Arc::new(
+                BotStateStore::open(&handle.db_path).unwrap_or_else(|e| panic!("open store: {e}")),
+            );
+            let mut wh_cfg =
+                WebhookConfig::new(secret_clone2.clone()).unwrap_or_else(|e| panic!("cfg: {e}"));
+            wh_cfg.max_body_bytes = 1024 * 1024;
+            let mut drainer =
+                RelayWebhookDrainer::new(WebhookVerifier::with_state_store(wh_cfg, store_arc));
+            let seed: [u8; 32] = Sha256::digest(&secret_clone2).into();
+            let subkey = derive_profile_subkey_hkdf(&seed, "ops-bot")
+                .unwrap_or_else(|e| panic!("hkdf: {e}"));
+            let drain_cfg = RelayHttpDrainConfig {
+                relay_addr: addr_s2,
+                bearer_token: token.to_owned(),
+                recipient_node_id: recipient,
+                batch_limit: 16,
+                max_batches: 8,
+                allow_remote: false,
+                daemon_state_dir: Some(dm_dir),
+            };
+            let rep =
+                drain_relay_to_profile(&drain_cfg, &handle, &subkey, &mut drainer, now_ns + 1)
+                    .unwrap_or_else(|e| panic!("drain 2 must succeed: {e}"));
+            assert_eq!(
+                rep.verified_webhooks, 1,
+                "the recovered webhook dispatches once"
+            );
+            assert_eq!(rep.acked_envelopes, 1, "the envelope is acked after commit");
+            assert_eq!(rep.dispatched_routines.len(), 1);
+            assert!(rep.dispatched_routines[0].daemon_run_id.is_some());
+            assert!(rep.dispatched_routines[0].daemon_task_id.is_some());
+            let intents =
+                list_step_intents(&handle.store).unwrap_or_else(|e| panic!("intents: {e}"));
+            assert_eq!(intents.len(), 1, "still exactly one intent");
+            intents[0].phase
+        })
+        .await
+        .unwrap_or_else(|e| panic!("join drain 2: {e}"));
+        assert_eq!(
+            committed_phase,
+            StepIntentPhase::Committed,
+            "the recovered intent is committed exactly once"
+        );
+
+        // Exactly one bot run and one task exist in the live srxd.
+        let sock_check = client_sock.clone();
+        let (runs, tasks): (Vec<RunRecord>, Vec<TaskRecord>) =
+            tokio::task::spawn_blocking(move || {
+                let mut client = LocalRpcClient::connect(&sock_check, SocketPlane::Client)
+                    .unwrap_or_else(|e| panic!("connect srxd: {e}"));
+                let raw = client
+                    .call_raw(CMD_RUN_LIST, Vec::new())
+                    .unwrap_or_else(|e| panic!("CMD_RUN_LIST: {e}"));
+                let runs: Vec<RunRecord> =
+                    serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("decode runs: {e}"));
+                let bot_runs: Vec<RunRecord> = runs
+                    .into_iter()
+                    .filter(|r| r.name.starts_with("bot:ops-bot:"))
+                    .collect();
+                let run_id = bot_runs
+                    .first()
+                    .map(|r| r.id.clone())
+                    .unwrap_or_else(|| panic!("no bot run created"));
+                let task_req = serde_json::to_vec(&TaskListReq { run_id })
+                    .unwrap_or_else(|e| panic!("encode TaskListReq: {e}"));
+                let traw = client
+                    .call_raw(CMD_TASK_LIST, task_req)
+                    .unwrap_or_else(|e| panic!("CMD_TASK_LIST: {e}"));
+                let tasks: Vec<TaskRecord> =
+                    serde_json::from_slice(&traw).unwrap_or_else(|e| panic!("decode tasks: {e}"));
+                (bot_runs, tasks)
+            })
+            .await
+            .unwrap_or_else(|e| panic!("join list: {e}"));
+        assert_eq!(runs.len(), 1, "exactly one bot run, got {runs:?}");
+        assert_eq!(tasks.len(), 1, "exactly one task, got {tasks:?}");
+
+        // The mailbox is empty.
+        let (st, peek) = http_post_json(
+            addr,
+            "/api/v1/identity/mailbox/peek",
+            token,
+            &serde_json::json!({ "recipient_node_id_hex": recipient_hex, "after_seq": 0, "limit": 16 }),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            peek.get("envelopes")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(0),
+            "the mailbox drains after recovery"
+        );
+
+        stop.notify_waiters();
+        let _ = task.await;
     }
 }

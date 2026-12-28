@@ -421,7 +421,7 @@ impl WebhookVerifier {
         delivery_key: &str,
         expires_secs: i64,
         now_secs: i64,
-    ) -> Result<(), BotError> {
+    ) -> Result<SeenOutcome, BotError> {
         let provider = profile.as_str();
         if let Some(ref db) = self.state_store {
             let expires_ns = expires_secs.saturating_mul(1_000_000_000);
@@ -433,10 +433,8 @@ impl WebhookVerifier {
                 seen_ns,
                 self.cfg.max_seen_nonces,
             )? {
-                WebhookSeenOutcome::Recorded => Ok(()),
-                WebhookSeenOutcome::Replayed => {
-                    Err(BotError::WebhookReplayed(delivery_key.to_owned()))
-                }
+                WebhookSeenOutcome::Recorded => Ok(SeenOutcome::Recorded),
+                WebhookSeenOutcome::Replayed => Ok(SeenOutcome::Replayed),
                 WebhookSeenOutcome::CacheFull => Err(BotError::RateLimited(
                     "webhook replay cache full of unexpired nonces".to_owned(),
                 )),
@@ -445,7 +443,7 @@ impl WebhookVerifier {
         self.seen.retain(|_, exp| *exp >= now_secs);
         let key = (provider.to_owned(), delivery_key.to_owned());
         if self.seen.contains_key(&key) {
-            return Err(BotError::WebhookReplayed(delivery_key.to_owned()));
+            return Ok(SeenOutcome::Replayed);
         }
         if self.seen.len() >= self.cfg.max_seen_nonces {
             return Err(BotError::RateLimited(
@@ -453,7 +451,7 @@ impl WebhookVerifier {
             ));
         }
         self.seen.insert(key, expires_secs);
-        Ok(())
+        Ok(SeenOutcome::Recorded)
     }
 
     /// Verifies a webhook using the specified [`WebhookProviderProfile`].
@@ -494,7 +492,7 @@ impl WebhookVerifier {
         now_secs: i64,
         retention_secs_override: Option<i64>,
     ) -> Result<VerifiedWebhook, BotError> {
-        let res = self.verify_profile_inner(
+        let res = match self.verify_profile_inner(
             profile,
             signature_header,
             timestamp_secs,
@@ -502,7 +500,11 @@ impl WebhookVerifier {
             body,
             now_secs,
             retention_secs_override,
-        );
+        ) {
+            Ok((verified, SeenOutcome::Recorded)) => Ok(verified),
+            Ok((verified, SeenOutcome::Replayed)) => Err(BotError::WebhookReplayed(verified.nonce)),
+            Err(err) => Err(err),
+        };
         if let Err(ref err) = res {
             self.record_dlq_best_effort(profile, err, body, now_secs);
         }
@@ -519,7 +521,7 @@ impl WebhookVerifier {
         body: &[u8],
         now_secs: i64,
         retention_secs_override: Option<i64>,
-    ) -> Result<VerifiedWebhook, BotError> {
+    ) -> Result<(VerifiedWebhook, SeenOutcome), BotError> {
         self.validate_config_and_body(body)?;
         if signature_header
             .chars()
@@ -573,13 +575,14 @@ impl WebhookVerifier {
                     .unwrap_or(self.cfg.replay_window_secs)
                     .max(self.cfg.replay_window_secs);
                 let expires_secs = ts.saturating_add(retention).max(now_secs);
-                self.record_seen(profile, nonce, expires_secs, now_secs)?;
-                Ok(VerifiedWebhook {
+                let verified = VerifiedWebhook {
                     timestamp_secs: ts,
                     nonce: nonce.to_owned(),
                     body: body.to_vec(),
                     trust_rank: TrustRank::UntrustedExternal,
-                })
+                };
+                let seen = self.record_seen(profile, &verified.nonce, expires_secs, now_secs)?;
+                Ok((verified, seen))
             }
             WebhookProviderProfile::GitHub => {
                 let hex_part = header.strip_prefix("sha256=").ok_or_else(|| {
@@ -619,13 +622,14 @@ impl WebhookVerifier {
                     .unwrap_or(self.cfg.replay_window_secs)
                     .max(self.cfg.replay_window_secs);
                 let expires_secs = now_secs.saturating_add(retention).max(now_secs);
-                self.record_seen(profile, &canonical_id, expires_secs, now_secs)?;
-                Ok(VerifiedWebhook {
+                let verified = VerifiedWebhook {
                     timestamp_secs: now_secs,
                     nonce: canonical_id,
                     body: body.to_vec(),
                     trust_rank: TrustRank::UntrustedExternal,
-                })
+                };
+                let seen = self.record_seen(profile, &verified.nonce, expires_secs, now_secs)?;
+                Ok((verified, seen))
             }
             WebhookProviderProfile::Slack => {
                 let ts = timestamp_secs.ok_or_else(|| {
@@ -667,13 +671,14 @@ impl WebhookVerifier {
                     .unwrap_or(past_limit)
                     .max(past_limit);
                 let expires_secs = ts.saturating_add(retention).max(now_secs);
-                self.record_seen(profile, &replay_key, expires_secs, now_secs)?;
-                Ok(VerifiedWebhook {
+                let verified = VerifiedWebhook {
                     timestamp_secs: ts,
                     nonce: replay_key,
                     body: body.to_vec(),
                     trust_rank: TrustRank::UntrustedExternal,
-                })
+                };
+                let seen = self.record_seen(profile, &verified.nonce, expires_secs, now_secs)?;
+                Ok((verified, seen))
             }
             WebhookProviderProfile::Stripe => {
                 let mut parsed_ts: Option<i64> = None;
@@ -755,13 +760,14 @@ impl WebhookVerifier {
                     .unwrap_or(past_limit)
                     .max(past_limit);
                 let expires_secs = ts.saturating_add(retention).max(now_secs);
-                self.record_seen(profile, &replay_key, expires_secs, now_secs)?;
-                Ok(VerifiedWebhook {
+                let verified = VerifiedWebhook {
                     timestamp_secs: ts,
                     nonce: replay_key,
                     body: body.to_vec(),
                     trust_rank: TrustRank::UntrustedExternal,
-                })
+                };
+                let seen = self.record_seen(profile, &verified.nonce, expires_secs, now_secs)?;
+                Ok((verified, seen))
             }
         }
     }
@@ -848,13 +854,33 @@ pub struct PeekedMailboxItem {
     pub plaintext_bytes: Vec<u8>,
 }
 
-/// Outcome of draining a peeked batch; caller calls `ack` only with `ackable_envelope_ids`.
+/// A verified webhook from one peeked batch with the envelope ids that carried it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrainVerifiedItem {
+    pub webhook: VerifiedWebhook,
+    pub env_ids: Vec<[u8; 16]>,
+}
+
+/// Outcome of recording a webhook delivery key in the replay cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeenOutcome {
+    Recorded,
+    Replayed,
+}
+
+/// Outcome of draining a peeked batch.
+///
+/// `verified_items` carries every signature-valid webhook (fresh and replay) with its envelope
+/// ids, so the HTTP drain can dispatch and commit per item before it acks. `deferred_envelope_ids`
+/// holds envelopes held back by a transient error; the caller must not ack them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MailboxDrainBatchOutcome {
     pub verified: Vec<VerifiedWebhook>,
+    pub verified_items: Vec<DrainVerifiedItem>,
     pub replayed_envelope_ids: Vec<[u8; 16]>,
     pub ackable_envelope_ids: Vec<[u8; 16]>,
     pub rejected_envelope_ids: Vec<[u8; 16]>,
+    pub deferred_envelope_ids: Vec<[u8; 16]>,
     pub pending_incomplete_manifests: usize,
     pub next_cursor: u64,
 }
@@ -1002,7 +1028,10 @@ impl RelayWebhookDrainer {
             }
         };
         let arrival_secs = payload.received_ns.div_euclid(1_000_000_000);
-        match self.verifier.verify_profile_with_retention(
+        // A replay returns the verified webhook instead of an error, so the drain uses the durable
+        // step intent, not the replay cache, to decide completion. A DLQ row is recorded only for a
+        // genuine signature or input failure.
+        match self.verifier.verify_profile_inner(
             payload.provider,
             &payload.signature_header,
             payload.timestamp_secs,
@@ -1011,20 +1040,41 @@ impl RelayWebhookDrainer {
             arrival_secs,
             Some(MAILBOX_REPLAY_RETENTION_SECS),
         ) {
-            Ok(verified) => {
-                outcome.verified.push(verified);
+            Ok((verified, seen)) => {
+                match seen {
+                    SeenOutcome::Replayed => {
+                        outcome.replayed_envelope_ids.extend_from_slice(env_ids)
+                    }
+                    SeenOutcome::Recorded => outcome.verified.push(verified.clone()),
+                }
+                outcome.verified_items.push(DrainVerifiedItem {
+                    webhook: verified,
+                    env_ids: env_ids.to_vec(),
+                });
                 outcome.ackable_envelope_ids.extend_from_slice(env_ids);
             }
-            Err(BotError::WebhookReplayed(_)) => {
-                outcome.replayed_envelope_ids.extend_from_slice(env_ids);
-                outcome.ackable_envelope_ids.extend_from_slice(env_ids);
+            Err(err) if is_transient_drain_error(&err) => {
+                // A locked or full database, or a full replay cache, is not a bad webhook.
+                // Leave the envelope unacked and record no DLQ row, so a later drain retries.
+                outcome.deferred_envelope_ids.extend_from_slice(env_ids);
             }
-            Err(_) => {
+            Err(err) => {
+                self.verifier.record_dlq_best_effort(
+                    payload.provider,
+                    &err,
+                    &payload.raw_body,
+                    arrival_secs,
+                );
                 outcome.rejected_envelope_ids.extend_from_slice(env_ids);
                 outcome.ackable_envelope_ids.extend_from_slice(env_ids);
             }
         }
     }
+}
+
+/// Reports whether a drain verify error is transient (retryable) rather than a bad webhook.
+fn is_transient_drain_error(err: &BotError) -> bool {
+    matches!(err, BotError::Storage(_) | BotError::RateLimited(_))
 }
 
 #[cfg(test)]

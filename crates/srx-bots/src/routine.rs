@@ -367,12 +367,186 @@ pub fn mark_step_dispatching(
     })
 }
 
-/// Recovers crashed `Dispatching` intents: non-idempotent rows move to `AmbiguousInFlight`,
-/// and idempotent rows reset to `Pending`.
+/// Column tuple selected for every `bot_step_intents` row.
+type StepIntentRow = (Vec<u8>, Vec<u8>, Vec<u8>, String, i64, Vec<u8>, i64);
+
+/// Decodes one `bot_step_intents` row tuple into a [`StepIntentRecord`].
+fn decode_step_intent_row(row: StepIntentRow) -> Result<StepIntentRecord, BotError> {
+    let (id_v, run_v, idem_v, phase_s, non_idem, ref_v, updated_ns) = row;
+    Ok(StepIntentRecord {
+        intent_id: id_v
+            .try_into()
+            .map_err(|_| BotError::Storage("bad intent_id len".to_owned()))?,
+        run_id: run_v
+            .try_into()
+            .map_err(|_| BotError::Storage("bad run_id len".to_owned()))?,
+        idempotency_key: idem_v
+            .try_into()
+            .map_err(|_| BotError::Storage("bad idempotency_key len".to_owned()))?,
+        phase: StepIntentPhase::parse(&phase_s)?,
+        non_idempotent: non_idem != 0,
+        payload_ref: ref_v
+            .try_into()
+            .map_err(|_| BotError::Storage("bad payload_ref len".to_owned()))?,
+        updated_ns,
+    })
+}
+
+/// Looks up a step intent by its idempotency key, the completion source of truth for a replay.
+pub(crate) fn find_step_intent_by_idempotency(
+    db: &BotStateStore,
+    idempotency_key: &[u8; 32],
+) -> Result<Option<StepIntentRecord>, BotError> {
+    db.with_conn_mut(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT intent_id, run_id, idempotency_key, phase, non_idempotent, payload_ref, updated_ns \
+                 FROM bot_step_intents WHERE idempotency_key = ?1",
+                params![idempotency_key.as_slice()],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, Vec<u8>>(5)?,
+                        row.get::<_, i64>(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| BotError::Storage(format!("find step intent: {e}")))?;
+        match row {
+            Some(tuple) => Ok(Some(decode_step_intent_row(tuple)?)),
+            None => Ok(None),
+        }
+    })
+}
+
+/// Transitions a non-aborted step intent to `Committed` after its routine dispatch succeeds.
+pub(crate) fn mark_step_committed(
+    db: &BotStateStore,
+    intent_id: [u8; 16],
+    now_ns: i64,
+) -> Result<(), BotError> {
+    db.with_conn_mut(|conn| {
+        let changed = conn
+            .execute(
+                "UPDATE bot_step_intents SET phase = 'Committed', updated_ns = ?1 \
+                 WHERE intent_id = ?2 \
+                 AND phase IN ('Pending', 'Dispatching', 'AmbiguousInFlight', 'Committed')",
+                params![now_ns, intent_id.as_slice()],
+            )
+            .map_err(|e| BotError::Storage(format!("mark committed: {e}")))?;
+        if changed == 0 {
+            return Err(BotError::InvalidInput(
+                "step intent must exist in a non-aborted phase to commit".to_owned(),
+            ));
+        }
+        Ok(())
+    })
+}
+
+/// Inserts a `Pending` step intent for `idempotency_key` when none exists, and returns the
+/// current row with a flag that reports whether this call created it. The CAS payload is written
+/// only for a large body, keyed by its content hash, so two drains of the same webhook store one
+/// copy. A caller uses the flag to count a webhook once.
+pub(crate) fn upsert_pending_step_intent(
+    db: &BotStateStore,
+    idempotency_key: [u8; 32],
+    payload: &[u8],
+    cas_dir: &Path,
+    subkey: &[u8; 32],
+    now_ns: i64,
+) -> Result<(StepIntentRecord, bool), BotError> {
+    let payload_ref: [u8; 32] = *blake3::hash(payload).as_bytes();
+    let large = payload.len() > CAS_OFFLOAD_THRESHOLD_BYTES;
+    let intent_id = Uuid::now_v7().into_bytes();
+    let run_id = Uuid::now_v7().into_bytes();
+
+    // Insert a Pending row, or do nothing when a concurrent drain inserted one for this key first.
+    let created = db.with_conn_mut(|conn| {
+        let changed = conn
+            .execute(
+                "INSERT INTO bot_step_intents \
+                 (intent_id, run_id, idempotency_key, phase, non_idempotent, payload_ref, updated_ns) \
+                 VALUES (?1, ?2, ?3, 'Pending', 0, ?4, ?5) \
+                 ON CONFLICT(idempotency_key) DO NOTHING",
+                params![
+                    intent_id.as_slice(),
+                    run_id.as_slice(),
+                    idempotency_key.as_slice(),
+                    payload_ref.as_slice(),
+                    now_ns,
+                ],
+            )
+            .map_err(|e| BotError::Storage(format!("upsert step intent: {e}")))?;
+        Ok(changed == 1)
+    })?;
+
+    // One lookup returns the row this drain created or adopted. Seal the CAS blob under that row's
+    // id before any dispatch or ack: always for a new row, and for an adopted row whose blob a
+    // crash left missing. The payload is content-addressed, so two drains store one copy.
+    let record = find_step_intent_by_idempotency(db, &idempotency_key)?.ok_or_else(|| {
+        BotError::Storage("step intent missing immediately after upsert".to_owned())
+    })?;
+    if large && (created || !cas_blob_path(cas_dir, &payload_ref).is_file()) {
+        seal_and_write_cas(cas_dir, &record.intent_id, &payload_ref, payload, subkey)?;
+    }
+    Ok((record, created))
+}
+
+/// Claims a `Pending` intent for dispatch by moving it to `Dispatching`, or re-takes a
+/// `Dispatching` intent whose lease expired at or before `now_ns - lease_ns`. Returns `true`
+/// only when this call won the claim, so one drain dispatches while a concurrent drain steps back.
+pub(crate) fn claim_step_intent_for_dispatch(
+    db: &BotStateStore,
+    intent_id: [u8; 16],
+    now_ns: i64,
+    lease_ns: i64,
+) -> Result<bool, BotError> {
+    let stale_before = now_ns.saturating_sub(lease_ns);
+    db.with_conn_mut(|conn| {
+        let changed = conn
+            .execute(
+                "UPDATE bot_step_intents SET phase = 'Dispatching', updated_ns = ?1 \
+                 WHERE intent_id = ?2 \
+                 AND (phase = 'Pending' OR (phase = 'Dispatching' AND updated_ns <= ?3))",
+                params![now_ns, intent_id.as_slice(), stale_before],
+            )
+            .map_err(|e| BotError::Storage(format!("claim step intent: {e}")))?;
+        Ok(changed == 1)
+    })
+}
+
+/// Releases the claim that `claim_step_intent_for_dispatch` made at `claim_ns`, so the next drain
+/// retries at once. A claim that another drain took over stays in place.
+pub(crate) fn release_step_intent(
+    db: &BotStateStore,
+    intent_id: [u8; 16],
+    claim_ns: i64,
+) -> Result<(), BotError> {
+    db.with_conn_mut(|conn| {
+        conn.execute(
+            "UPDATE bot_step_intents SET phase = 'Pending' \
+             WHERE intent_id = ?1 AND phase = 'Dispatching' AND updated_ns = ?2",
+            params![intent_id.as_slice(), claim_ns],
+        )
+        .map_err(|e| BotError::Storage(format!("release step intent: {e}")))?;
+        Ok(())
+    })
+}
+
+/// Recovers crashed `Dispatching` intents whose lease expired: non-idempotent rows move to
+/// `AmbiguousInFlight`, and idempotent rows reset to `Pending`. A row claimed inside the lease
+/// (`updated_ns > now_ns - lease_ns`) is a live claim, so a concurrent drain keeps it.
 pub fn recover_crashed_intents(
     db: &BotStateStore,
     now_ns: i64,
+    lease_ns: i64,
 ) -> Result<(usize, usize), BotError> {
+    let stale_before = now_ns.saturating_sub(lease_ns);
     db.with_conn_mut(|conn| {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -380,15 +554,15 @@ pub fn recover_crashed_intents(
         let ambiguous = tx
             .execute(
                 "UPDATE bot_step_intents SET phase = 'AmbiguousInFlight', updated_ns = ?1 \
-                 WHERE phase = 'Dispatching' AND non_idempotent = 1",
-                params![now_ns],
+                 WHERE phase = 'Dispatching' AND non_idempotent = 1 AND updated_ns <= ?2",
+                params![now_ns, stale_before],
             )
             .map_err(|e| BotError::Storage(format!("recover ambiguous intents: {e}")))?;
         let reset = tx
             .execute(
                 "UPDATE bot_step_intents SET phase = 'Pending', updated_ns = ?1 \
-                 WHERE phase = 'Dispatching' AND non_idempotent = 0",
-                params![now_ns],
+                 WHERE phase = 'Dispatching' AND non_idempotent = 0 AND updated_ns <= ?2",
+                params![now_ns, stale_before],
             )
             .map_err(|e| BotError::Storage(format!("recover idempotent intents: {e}")))?;
         tx.commit()
@@ -464,25 +638,8 @@ pub fn list_step_intents(db: &BotStateStore) -> Result<Vec<StepIntentRecord>, Bo
             .map_err(|e| BotError::Storage(format!("query list intents: {e}")))?;
         let mut out = Vec::new();
         for row in rows {
-            let (id_v, run_v, idem_v, phase_s, non_idem, ref_v, updated_ns) =
-                row.map_err(|e| BotError::Storage(format!("read intent row: {e}")))?;
-            out.push(StepIntentRecord {
-                intent_id: id_v
-                    .try_into()
-                    .map_err(|_| BotError::Storage("bad intent_id len".to_owned()))?,
-                run_id: run_v
-                    .try_into()
-                    .map_err(|_| BotError::Storage("bad run_id len".to_owned()))?,
-                idempotency_key: idem_v
-                    .try_into()
-                    .map_err(|_| BotError::Storage("bad idempotency_key len".to_owned()))?,
-                phase: StepIntentPhase::parse(&phase_s)?,
-                non_idempotent: non_idem != 0,
-                payload_ref: ref_v
-                    .try_into()
-                    .map_err(|_| BotError::Storage("bad payload_ref len".to_owned()))?,
-                updated_ns,
-            });
+            let tuple = row.map_err(|e| BotError::Storage(format!("read intent row: {e}")))?;
+            out.push(decode_step_intent_row(tuple)?);
         }
         Ok(out)
     })
@@ -834,9 +991,11 @@ mod tests {
         assert_eq!(recovered, big_payload);
         assert!(read_cas_payload(&cas_dir, &intent.payload_ref, &[0x99; 32]).is_err());
 
-        // Crash while Dispatching on non-idempotent step enters AmbiguousInFlight.
+        // A non-idempotent Dispatching row whose lease expired enters AmbiguousInFlight. The lease
+        // boundary itself is covered by upsert_claim_lease_and_release_step_intent.
+        let lease_ns = crate::drain::DRAIN_DISPATCH_LEASE_NS;
         mark_step_dispatching(&db, intent.intent_id, 1_100)?;
-        let (ambig, reset) = recover_crashed_intents(&db, 1_200)?;
+        let (ambig, reset) = recover_crashed_intents(&db, 1_100 + lease_ns + 1, lease_ns)?;
         assert_eq!((ambig, reset), (1, 0));
         assert_eq!(count_ambiguous_intents(&db)?, 1);
         assert_eq!(
@@ -1029,6 +1188,177 @@ mod tests {
         )?;
         let recent = audit.recent_events(1, None)?;
         assert!(!recent[0].payload_jcs.contains("1234567890abcdefghijklmnop"));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn upsert_claim_lease_and_release_step_intent() -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!("srx-claim-{}-{nanos}", std::process::id()));
+        let cas_dir = dir.join("cas");
+        let db = BotStateStore::open(&dir.join("srx-bots.db"))?;
+        let subkey = [0x61u8; 32];
+        let idem = [0x7au8; 32];
+        let lease_ns = 120_000_000_000i64;
+
+        // First upsert creates the Pending row; a second upsert of the same key does not.
+        let (first, created_first) =
+            upsert_pending_step_intent(&db, idem, b"body", &cas_dir, &subkey, 1_000)?;
+        assert!(created_first);
+        assert_eq!(first.phase, StepIntentPhase::Pending);
+        let (again, created_again) =
+            upsert_pending_step_intent(&db, idem, b"body", &cas_dir, &subkey, 1_050)?;
+        assert!(!created_again);
+        assert_eq!(again.intent_id, first.intent_id);
+
+        // One drain wins the claim; a concurrent drain inside the lease loses it.
+        assert!(claim_step_intent_for_dispatch(
+            &db,
+            first.intent_id,
+            2_000,
+            lease_ns
+        )?);
+        assert!(!claim_step_intent_for_dispatch(
+            &db,
+            first.intent_id,
+            2_050,
+            lease_ns
+        )?);
+
+        // A failed dispatch releases the claim, so the next drain retries at once.
+        release_step_intent(&db, first.intent_id, 2_000)?;
+        assert!(claim_step_intent_for_dispatch(
+            &db,
+            first.intent_id,
+            2_200,
+            lease_ns
+        )?);
+
+        // A live claim inside the lease is not reclaimed; a stale one is taken over.
+        assert!(!claim_step_intent_for_dispatch(
+            &db,
+            first.intent_id,
+            2_300,
+            lease_ns
+        )?);
+        let stale_now = 2_200 + lease_ns + 1;
+        assert!(claim_step_intent_for_dispatch(
+            &db,
+            first.intent_id,
+            stale_now,
+            lease_ns
+        )?);
+
+        // A committed intent is never reclaimed by a later drain.
+        mark_step_committed(&db, first.intent_id, stale_now + 10)?;
+        assert!(!claim_step_intent_for_dispatch(
+            &db,
+            first.intent_id,
+            stale_now + lease_ns + 100,
+            lease_ns,
+        )?);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn upsert_offloads_large_body_once_and_recovers_a_missing_blob()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("srx-upsert-cas-{}-{nanos}", std::process::id()));
+        let cas_dir = dir.join("cas");
+        let db = BotStateStore::open(&dir.join("srx-bots.db"))?;
+        let subkey = [0x62u8; 32];
+        let idem = [0x7bu8; 32];
+        let body = vec![0x5au8; CAS_OFFLOAD_THRESHOLD_BYTES + 4096];
+
+        // First upsert creates the row and seals the blob; a second one reuses the stored row id.
+        let (first, created) =
+            upsert_pending_step_intent(&db, idem, &body, &cas_dir, &subkey, 1_000)?;
+        assert!(created);
+        let (again, created_again) =
+            upsert_pending_step_intent(&db, idem, &body, &cas_dir, &subkey, 1_050)?;
+        assert!(!created_again);
+        assert_eq!(again.intent_id, first.intent_id);
+        assert_eq!(
+            read_cas_payload(&cas_dir, &again.payload_ref, &subkey)?,
+            body
+        );
+
+        // Delete the blob to model a crash between the insert and the seal, then upsert again. The
+        // row is kept and the blob is re-sealed under the stored row id, so the read succeeds.
+        fs::remove_file(cas_blob_path(&cas_dir, &first.payload_ref))?;
+        let (recovered, created_r) =
+            upsert_pending_step_intent(&db, idem, &body, &cas_dir, &subkey, 1_100)?;
+        assert!(!created_r);
+        assert_eq!(recovered.intent_id, first.intent_id);
+        assert_eq!(
+            read_cas_payload(&cas_dir, &recovered.payload_ref, &subkey)?,
+            body
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn claims_have_one_winner_and_release_only_their_own() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!("srx-race-{}-{nanos}", std::process::id()));
+        let path = dir.join("srx-bots.db");
+        let db = BotStateStore::open(&path)?;
+        let (intent, _) =
+            upsert_pending_step_intent(&db, [0x7bu8; 32], b"body", &dir, &[0x61u8; 32], 1_000)?;
+
+        let gate = std::sync::Barrier::new(8);
+        let winners: usize = std::thread::scope(|s| {
+            let claims: Vec<_> = (0..8i64)
+                .map(|i| {
+                    let (gate, path) = (&gate, &path);
+                    s.spawn(move || {
+                        let own = BotStateStore::open(path);
+                        gate.wait();
+                        own.and_then(|own| {
+                            claim_step_intent_for_dispatch(&own, intent.intent_id, 2_000 + i, 500)
+                        })
+                    })
+                })
+                .collect();
+            claims
+                .into_iter()
+                .map(|h| matches!(h.join(), Ok(Ok(true))))
+                .filter(|won| *won)
+                .count()
+        });
+        assert_eq!(winners, 1);
+
+        // A second drain takes over the expired claim. The late release of the first drain must
+        // not free the claim of the second drain.
+        assert!(claim_step_intent_for_dispatch(
+            &db,
+            intent.intent_id,
+            9_000,
+            500
+        )?);
+        release_step_intent(&db, intent.intent_id, 2_000)?;
+        assert!(!claim_step_intent_for_dispatch(
+            &db,
+            intent.intent_id,
+            9_100,
+            500
+        )?);
+        release_step_intent(&db, intent.intent_id, 9_000)?;
+        assert!(claim_step_intent_for_dispatch(
+            &db,
+            intent.intent_id,
+            9_200,
+            500
+        )?);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

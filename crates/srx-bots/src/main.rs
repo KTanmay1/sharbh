@@ -7,12 +7,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use srx_bots::profile_space::open_profile_space;
 use srx_bots::{
-    BotTemplateView, DEFAULT_MEMORY_READ_FLOOR, HOLD_EXIT_CODE, ImportFormat, MemoryEntry,
-    MemoryUpkeepConfig, WebhookConfig, WebhookVerifier, builtin_templates, create_profile_space,
-    default_offline_eval_suite, import_bot_dir, list_profile_spaces, list_step_intents,
-    load_eval_suite, promote_memory_entry, read_profile_memory_filtered,
-    reconcile_ambiguous_intent, recover_crashed_intents, routine_status_report, run_memory_upkeep,
-    run_offline_eval_suite, transfer_profile_file,
+    BotTemplateView, DEFAULT_MEMORY_READ_FLOOR, DRAIN_DISPATCH_LEASE_NS, HOLD_EXIT_CODE,
+    ImportFormat, MemoryEntry, MemoryUpkeepConfig, WebhookConfig, WebhookVerifier,
+    builtin_templates, create_profile_space, default_offline_eval_suite, import_bot_dir,
+    list_profile_spaces, list_step_intents, load_eval_suite, promote_memory_entry,
+    read_profile_memory_filtered, reconcile_ambiguous_intent, recover_crashed_intents,
+    routine_status_report, run_memory_upkeep, run_offline_eval_suite, transfer_profile_file,
 };
 use srx_policy::{CedarPolicyEngine, LinearSecretMatcher, SessionId};
 use srx_proto::{DeclassificationReceipt, TrustRank};
@@ -898,7 +898,11 @@ fn run(action: BotsAction) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                let (ambig, reset) = match recover_crashed_intents(&handle.store, now_unix_ns()) {
+                let (ambig, reset) = match recover_crashed_intents(
+                    &handle.store,
+                    now_unix_ns(),
+                    DRAIN_DISPATCH_LEASE_NS,
+                ) {
                     Ok(pair) => pair,
                     Err(e) => {
                         eprintln!("ERROR: {e}");
@@ -927,6 +931,28 @@ fn run(action: BotsAction) -> ExitCode {
                     } else {
                         eprintln!(
                             "ERROR: run '{run_id}' has AmbiguousInFlight step; reconcile first"
+                        );
+                    }
+                    return ExitCode::from(HOLD_EXIT_CODE);
+                }
+                // A Dispatching row inside its lease is a live claim, not a crash. Do not report
+                // the run ready while another drain may still be dispatching it.
+                let live_claims = matching
+                    .iter()
+                    .filter(|i| i.phase == srx_bots::StepIntentPhase::Dispatching)
+                    .count();
+                if live_claims > 0 {
+                    if json {
+                        let _ = print_json(&json!({
+                            "ok": false,
+                            "status": "Dispatching",
+                            "live_claims": live_claims,
+                            "recovered_ambiguous": ambig,
+                            "reset_pending": reset,
+                        }));
+                    } else {
+                        eprintln!(
+                            "ERROR: run '{run_id}' has {live_claims} step(s) with a live dispatch claim; retry after the lease expires"
                         );
                     }
                     return ExitCode::from(HOLD_EXIT_CODE);
@@ -1170,11 +1196,12 @@ fn run(action: BotsAction) -> ExitCode {
                             return print_json(&json!(report));
                         }
                         println!(
-                            "drained: peeked={} verified={} replayed={} rejected={} acked={} pending_chunks={} dispatched={}",
+                            "drained: peeked={} verified={} replayed={} rejected={} deferred={} acked={} pending_chunks={} dispatched={}",
                             report.peeked_envelopes,
                             report.verified_webhooks,
                             report.replayed_envelopes,
                             report.rejected_envelopes,
+                            report.deferred_envelopes,
                             report.acked_envelopes,
                             report.pending_incomplete_manifests,
                             report.dispatched_routines.len()
