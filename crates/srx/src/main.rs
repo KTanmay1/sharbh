@@ -313,7 +313,7 @@ enum OrchCommands {
         action: Box<spaces::SpaceAction>,
     },
     /// Manage split-tier interactive browser viewports via `srxd` (`ADR-0037`).
-    Browser {
+    Viewport {
         #[command(subcommand)]
         action: Box<browser::BrowserAction>,
     },
@@ -2149,7 +2149,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 spaces::handle_space_command(*action, use_json)?;
                 Ok(ExitCode::SUCCESS)
             }
-            OrchCommands::Browser { action } => {
+            OrchCommands::Viewport { action } => {
                 let use_json = cli.output_format.eq_ignore_ascii_case("json");
                 browser::handle_browser_command(*action, use_json)?;
                 Ok(ExitCode::SUCCESS)
@@ -7461,6 +7461,8 @@ mod cli_docs_parity_tests {
             &["srx", "edit", "-w", "README.md"],
             &["srx", "import", "sublime", "keys.sublime-keymap"],
             &["srx", "plugin", "install", "demo"],
+            &["srx", "browser", "navigate", "https://example.com"],
+            &["srx", "viewport", "pull", "--id", "s-1"],
         ];
         for argv in valid_cmds {
             assert!(

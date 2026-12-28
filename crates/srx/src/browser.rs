@@ -1,4 +1,4 @@
-//! CLI commands for split-tier browser takeover viewports (`srx browser`, `ADR-0037`).
+//! CLI commands for split-tier browser takeover viewports (`srx viewport`, `ADR-0037`).
 //!
 //! Zero `L1 -> L4` dependency; communicates with `srxd` over `LocalRpcClient` (`0x0DA0..=0x0DA5`).
 
@@ -118,7 +118,7 @@ fn viewport_rpc<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
     _kind: u16,
     _req: &Req,
 ) -> Result<Resp, String> {
-    Err("srx browser RPC requires Unix domain sockets".to_owned())
+    Err("srx viewport RPC requires Unix domain sockets".to_owned())
 }
 
 pub fn handle_browser_command(action: BrowserAction, global_json: bool) -> Result<(), String> {

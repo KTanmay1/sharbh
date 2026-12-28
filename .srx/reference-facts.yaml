@@ -285,6 +285,9 @@ cmd: srx|notes srs|srx-notes-srs|shipped||Spaced-repetition `#card` queue and re
 cmd: srx|notes srs due|srx-notes-srs-due|shipped|--json,--limit,--state-dir,--vault|List due `#card` items for the vault
 cmd: srx|notes srs review|srx-notes-srs-review|shipped|--json,--state-dir,--vault|Record an `SM-2` review rating (`again/hard/good/easy`) for a card block ID
 cmd: srx|notes status|srx-notes-status|shipped|--json,--state-dir,--vault|Show vault graph status and active lazy worker state
+cmd: srx|notes template|srx-notes-template|shipped||List and apply reusable Logseq `template:: <name>` block templates
+cmd: srx|notes template apply|srx-notes-template-apply|shipped|--block,--json,--path,--state-dir,--vault|Expand and insert a named template into a vault note via CAS patch write
+cmd: srx|notes template list|srx-notes-template-list|shipped|--json,--vault|List discovered `template:: <name>` definitions in the vault
 cmd: srx|notes toggle-task|srx-notes-toggle-task|shipped|--json,--later-now,--state-dir,--vault|Toggle/cycle task marker (`TODO -> DOING -> DONE`) on a bullet index via CAS patch write
 cmd: srx|notes whiteboard|srx-notes-whiteboard|shipped||Load, mutate, or passively import YAML whiteboards (`0x081C..=0x081D`)
 cmd: srx|notes whiteboard add|srx-notes-whiteboard-add|shipped|--json,--kind,--label,--state-dir,--target,--vault|Add one shape (`rect/text/page_embed/block_embed`) to a whiteboard (`0x081D`)
@@ -496,6 +499,12 @@ cmd: srx|verify drill|srx-verify-drill|shipped|--bin-dir,--card,--json,--keep-ev
 cmd: srx|verify pr-receipt|srx-verify-pr-receipt|shipped|--expected-commit,--json,--markdown,--require-pass,--verifying-key-hex|Verify an offline V-INV-21 in-toto v1 + DSSE PR receipt
 cmd: srx|verify self-test|srx-verify-self-test|shipped|--json,--state-dir|Run the out-of-process srx-verify self-test via srxd
 cmd: srx|verify status|srx-verify-status|shipped|--json,--state-dir|Query status of the out-of-process srx-verify worker via srxd
+cmd: srx|viewport|srx-viewport|shipped||Manage split-tier interactive browser viewports via `srxd` (`ADR-0037`)
+cmd: srx|viewport close|srx-viewport-close|shipped|--id,--json,--state-dir|Close an active interactive viewport session
+cmd: srx|viewport open|srx-viewport-open|shipped|--height,--id,--json,--state-dir,--url,--width|Open an interactive split-tier viewport session via `srxd`
+cmd: srx|viewport pull|srx-viewport-pull|shipped|--id,--json,--state-dir|Pull one bounded dirty-rect frame descriptor from `srxd`
+cmd: srx|viewport resume|srx-viewport-resume|shipped|--id,--json,--state-dir|Resume agent control after human takeover completes
+cmd: srx|viewport takeover|srx-viewport-takeover|shipped|--accept,--id,--json,--state-dir|Request or accept human takeover for an active viewport session
 cmd: srx|voice|srx-voice|shipped||Check local voice transcripts through `srxd`'s voice safety gate
 cmd: srx|voice check|srx-voice-check|shipped|--confidence-bps,--json,--session,--state-dir|Evaluate a dictation transcript through `srxd`'s voice safety gate
 cmd: srx|web|srx-web|shipped||Serve the origin-isolated web workspace or mint a PairingTicket
