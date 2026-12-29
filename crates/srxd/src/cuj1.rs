@@ -1042,6 +1042,10 @@ impl DaemonRuntime {
                 let apply_note = if let Err(reason) = apply_diff(workspace, &diff) {
                     format!("\nRestore Point saved. Apply failed: {reason}")
                 } else {
+                    // Record the post-turn state so an undo can tell this output
+                    // apart from a later user edit. A failed record must not fail
+                    // the turn, so an undo later falls back to the pre-image check.
+                    let _ = record_post_state(&self.config.state_dir, workspace, session_id);
                     "\nRestore Point saved. Patch applied.".to_owned()
                 };
                 assistant.push_str(&apply_note);
@@ -1217,6 +1221,17 @@ impl DaemonRuntime {
             false,
         )
     }
+
+    /// Lists the files an undo would overwrite or delete for the latest Restore
+    /// Point of `session_id`. An empty list means an undo keeps the workspace
+    /// byte-exact.
+    pub fn cuj1_undo_changed_files(&self, session_id: &str) -> Result<Vec<String>, DaemonError> {
+        undo_changed_files(
+            &self.config.state_dir,
+            &self.config.workspace_root,
+            session_id,
+        )
+    }
 }
 
 fn diff_paths(diff: &str) -> Vec<String> {
@@ -1337,6 +1352,198 @@ fn apply_restore_point(
     let diff = read_utf8_capped(&diff_path, MAX_CUJ1_ARTIFACT_BYTES, "restore diff")?;
     apply_diff(workspace, &diff).map_err(DaemonError::Io)?;
     Ok(true)
+}
+
+/// Describes a live workspace file for the undo safety check.
+enum FileState {
+    /// The file does not exist. Only a true `NotFound` reaches this state.
+    Absent,
+    /// A readable regular file, with its streamed `blake3` hex digest.
+    Hash(String),
+    /// A symlink, a directory, or otherwise not a readable regular file. An undo
+    /// must never treat this as a match.
+    Unreadable,
+}
+
+/// Returns the live state of `path`. It follows no symlink and streams the digest,
+/// so a file larger than the artifact cap still hashes. Only a true `NotFound`
+/// counts as absent. Every other failure counts as unreadable and blocks an undo.
+fn file_state(path: &Path) -> FileState {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileState::Absent,
+        Err(_) => FileState::Unreadable,
+        Ok(meta) if meta.file_type().is_file() => match hash_regular_file(path) {
+            Some(hex) => FileState::Hash(hex),
+            None => FileState::Unreadable,
+        },
+        Ok(_) => FileState::Unreadable,
+    }
+}
+
+/// Streams the `blake3` digest of a regular file with no symlink follow.
+fn hash_regular_file(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = srx_sys::open_regular_read_nofollow(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(hasher.finalize().to_hex().to_string())
+}
+
+/// Rejects a relative path that would escape the workspace or hide control bytes.
+fn is_unsafe_rel(rel: &str) -> bool {
+    rel.is_empty()
+        || rel == "/dev/null"
+        || rel.contains("..")
+        || rel.starts_with('/')
+        || rel
+            .chars()
+            .any(|c| c.is_control() || srx_proto::is_invisible_format(c))
+}
+
+/// Reads the Restore Point manifest into the pre-image digests (`pre_cas`, keyed
+/// by path) and the agent-created paths. It drops unsafe entries. It returns
+/// `None` when the manifest is unreadable or has no `pre_cas` field.
+fn restore_manifest(manifest_path: &Path) -> Option<(BTreeMap<String, String>, Vec<String>)> {
+    let mut pre = BTreeMap::new();
+    let mut created = Vec::new();
+    let raw = read_utf8_capped(manifest_path, MAX_CUJ1_ARTIFACT_BYTES, "restore manifest").ok()?;
+    let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    for (rel, digest) in parsed.get("pre_cas")?.as_object()? {
+        if let Some(hex) = digest.as_str()
+            && !is_unsafe_rel(rel)
+        {
+            pre.insert(rel.clone(), hex.to_owned());
+        }
+    }
+    if let Some(items) = parsed.get("created_paths").and_then(|v| v.as_array()) {
+        for rel in items.iter().filter_map(|v| v.as_str()) {
+            if !is_unsafe_rel(rel) {
+                created.push(rel.to_owned());
+            }
+        }
+    }
+    Some((pre, created))
+}
+
+/// Records the on-disk state of each restore target for the latest Restore Point
+/// of `session_id`, right after the agent turn applied its patch. An undo reads
+/// this record to tell the turn output apart from a later user edit. A deleted
+/// target stores `absent`. Every other target stores its `blake3` digest.
+fn record_post_state(
+    state_dir: &Path,
+    workspace: &Path,
+    session_id: &str,
+) -> Result<(), DaemonError> {
+    let dir = state_dir.join("restore-points");
+    let Some(stem) = latest_restore_stem(&dir, session_id) else {
+        return Ok(());
+    };
+    let Some((pre, created)) = restore_manifest(&dir.join(format!("{stem}.json"))) else {
+        return Ok(());
+    };
+    let mut map = serde_json::Map::new();
+    for rel in pre.keys().chain(created.iter()) {
+        match file_state(&workspace.join(rel)) {
+            FileState::Absent => {
+                map.insert(rel.clone(), serde_json::Value::String("absent".to_owned()));
+            }
+            FileState::Hash(hex) => {
+                map.insert(rel.clone(), serde_json::Value::String(hex));
+            }
+            // Leave an unreadable target out, so an undo falls back to the
+            // pre-image comparison and fails closed.
+            FileState::Unreadable => {}
+        }
+    }
+    write_flag(
+        &dir.join(format!("{stem}.post")),
+        &serde_json::Value::Object(map).to_string(),
+    )
+}
+
+/// Reads the post-turn state record written by `record_post_state`. A missing or
+/// unreadable record yields an empty map, so an undo falls back to the pre-image
+/// comparison and fails closed.
+fn read_post_state(post_path: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(raw) = read_utf8_capped(post_path, MAX_CUJ1_ARTIFACT_BYTES, "restore post state") else {
+        return out;
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return out;
+    };
+    for (rel, value) in map {
+        if let Some(s) = value.as_str() {
+            out.insert(rel, s.to_owned());
+        }
+    }
+    out
+}
+
+/// Lists the restore targets whose live content no longer matches the agent turn
+/// output for the latest Restore Point of `session_id`. An empty list means an
+/// undo is safe: each target still holds the turn output, or it already holds the
+/// pre-turn image that an undo would write. A non-empty list means an undo would
+/// overwrite or delete a later user edit.
+fn undo_changed_files(
+    state_dir: &Path,
+    workspace: &Path,
+    session_id: &str,
+) -> Result<Vec<String>, DaemonError> {
+    let dir = state_dir.join("restore-points");
+    let Some(stem) = latest_restore_stem(&dir, session_id) else {
+        return Ok(Vec::new());
+    };
+    let Some((pre, created)) = restore_manifest(&dir.join(format!("{stem}.json"))) else {
+        // Without the manifest the pre-images cannot be compared, so an undo would
+        // overwrite the files unchecked.
+        if dir.join(format!("{stem}.pre")).is_dir() {
+            return Err(DaemonError::BadRequest(
+                "Undo refused. The Restore Point record is not readable.".to_owned(),
+            ));
+        }
+        return Ok(Vec::new());
+    };
+    let post = read_post_state(&dir.join(format!("{stem}.post")));
+    // The undo targets are the files it writes: modified or deleted files from the
+    // pre-image store, and agent-created files that an undo deletes.
+    let mut targets: Vec<String> = pre.keys().cloned().collect();
+    for rel in &created {
+        if !targets.iter().any(|seen| seen == rel) {
+            targets.push(rel.clone());
+        }
+    }
+    let mut changed = Vec::new();
+    for rel in &targets {
+        let live = file_state(&workspace.join(rel));
+        // Safe when the live file matches the pre-turn image an undo would write.
+        // A created target has no pre image, so an undo deletes it and an absent
+        // live file matches.
+        let at_pre = match (&live, pre.get(rel)) {
+            (FileState::Absent, None) => true,
+            (FileState::Hash(live_hex), Some(pre_hex)) => live_hex == pre_hex,
+            _ => false,
+        };
+        // Safe when the live file still matches the recorded agent turn output.
+        let at_post = match (&live, post.get(rel)) {
+            (FileState::Absent, Some(rec)) => rec == "absent",
+            (FileState::Hash(live_hex), Some(rec)) => live_hex == rec,
+            _ => false,
+        };
+        if !at_pre && !at_post {
+            changed.push(rel.clone());
+        }
+    }
+    changed.sort();
+    changed.dedup();
+    Ok(changed)
 }
 
 fn restore_pre_images(workspace: &Path, pre_dir: &Path) -> Result<(), DaemonError> {
@@ -1758,6 +1965,192 @@ mod tests {
             "blocked"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // --- undo data-loss guard helpers and tests ---------------------------------
+
+    fn utmp(tag: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("srxd-undo-{tag}-{}", uuid::Uuid::now_v7().simple()));
+        let _ = fs::remove_dir_all(&path);
+        path
+    }
+
+    fn clean(paths: &[std::path::PathBuf]) {
+        for path in paths {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+
+    /// Writes a Restore Point manifest. `pre_cas` holds the real `blake3` digest of
+    /// each pre-image. `created_paths` lists agent-created files.
+    fn seed_manifest(
+        state: &std::path::Path,
+        session: &str,
+        pre: &[(&str, &[u8])],
+        created: &[&str],
+    ) {
+        let rp = state.join("restore-points");
+        let _ = fs::create_dir_all(&rp);
+        let mut pre_cas = serde_json::Map::new();
+        for (rel, bytes) in pre {
+            pre_cas.insert(
+                (*rel).to_owned(),
+                serde_json::Value::String(blake3::hash(bytes).to_hex().to_string()),
+            );
+        }
+        let manifest = serde_json::json!({
+            "schema": "sharbh.restore-point/v1",
+            "session_id": session,
+            "head": "deadbeef",
+            "created_ns": 100u64,
+            "pre_cas": pre_cas,
+            "created_paths": created,
+        })
+        .to_string();
+        let _ = fs::write(rp.join(format!("{session}-100.json")), manifest);
+    }
+
+    fn changed_for(state: &std::path::Path, ws: &std::path::Path, session: &str) -> Vec<String> {
+        super::undo_changed_files(state, ws, session)
+            .unwrap_or_else(|e| panic!("undo_changed_files: {e}"))
+    }
+
+    #[test]
+    fn undo_changed_files_refuses_a_damaged_manifest() {
+        let state = utmp("st-damaged");
+        let ws = utmp("ws-damaged");
+        seed_manifest(&state, "sess", &[("a.txt", b"old\n")], &[]);
+        let rp = state.join("restore-points");
+        let _ = fs::create_dir_all(rp.join("sess-100.pre"));
+        assert!(super::undo_changed_files(&state, &ws, "sess").is_ok());
+        let _ = fs::write(rp.join("sess-100.json"), "{ damaged");
+        assert!(super::undo_changed_files(&state, &ws, "sess").is_err());
+        clean(&[state, ws]);
+    }
+
+    #[test]
+    fn undo_changed_files_is_empty_when_file_untouched() {
+        let state = utmp("st-untouched");
+        let ws = utmp("ws-untouched");
+        let _ = fs::create_dir_all(ws.join("src"));
+        let _ = fs::write(ws.join("src/lib.rs"), b"alpha\nBETA2\n");
+        seed_manifest(&state, "sess", &[("src/lib.rs", b"alpha\nbeta\n")], &[]);
+        super::record_post_state(&state, &ws, "sess").unwrap_or_else(|e| panic!("record: {e}"));
+        assert!(changed_for(&state, &ws, "sess").is_empty());
+        clean(&[state, ws]);
+    }
+
+    #[test]
+    fn undo_changed_files_flags_a_later_user_edit() {
+        let state = utmp("st-edit");
+        let ws = utmp("ws-edit");
+        let _ = fs::create_dir_all(ws.join("src"));
+        let _ = fs::write(ws.join("src/lib.rs"), b"l1\nAGENT2\n");
+        seed_manifest(&state, "sess", &[("src/lib.rs", b"l1\nl2\n")], &[]);
+        super::record_post_state(&state, &ws, "sess").unwrap_or_else(|e| panic!("record: {e}"));
+        let _ = fs::write(ws.join("src/lib.rs"), b"l1\nUSER\n");
+        assert_eq!(
+            changed_for(&state, &ws, "sess"),
+            vec!["src/lib.rs".to_owned()]
+        );
+        clean(&[state, ws]);
+    }
+
+    #[test]
+    fn undo_changed_files_is_empty_without_a_restore_point() {
+        let state = utmp("st-none");
+        let ws = utmp("ws-none");
+        let _ = fs::create_dir_all(&ws);
+        assert!(changed_for(&state, &ws, "sess").is_empty());
+        clean(&[state, ws]);
+    }
+
+    #[test]
+    fn undo_changed_files_allows_a_second_undo() {
+        // After one undo the file is back at the pre-image. A second undo stays
+        // allowed: the live file matches the pre-image an undo would write.
+        let state = utmp("st-twice");
+        let ws = utmp("ws-twice");
+        let _ = fs::create_dir_all(ws.join("src"));
+        let pre: &[u8] = b"base\n";
+        let _ = fs::write(ws.join("src/lib.rs"), b"changed\n");
+        seed_manifest(&state, "sess", &[("src/lib.rs", pre)], &[]);
+        super::record_post_state(&state, &ws, "sess").unwrap_or_else(|e| panic!("record: {e}"));
+        let _ = fs::write(ws.join("src/lib.rs"), pre);
+        assert!(changed_for(&state, &ws, "sess").is_empty());
+        clean(&[state, ws]);
+    }
+
+    #[test]
+    fn undo_changed_files_blocks_a_missing_post_record_when_the_file_differs() {
+        // A pre-upgrade Restore Point has no post record. An undo is safe only when
+        // the live file matches the pre-image. Otherwise it fails closed.
+        let state = utmp("st-nopost");
+        let ws = utmp("ws-nopost");
+        let _ = fs::create_dir_all(ws.join("src"));
+        let pre: &[u8] = b"base\n";
+        let _ = fs::write(ws.join("src/lib.rs"), b"turn-output\n");
+        seed_manifest(&state, "sess", &[("src/lib.rs", pre)], &[]);
+        assert_eq!(
+            changed_for(&state, &ws, "sess"),
+            vec!["src/lib.rs".to_owned()]
+        );
+        let _ = fs::write(ws.join("src/lib.rs"), pre);
+        assert!(changed_for(&state, &ws, "sess").is_empty());
+        clean(&[state, ws]);
+    }
+
+    #[test]
+    fn undo_changed_files_is_empty_for_untouched_created_file() {
+        // A created file left as the turn wrote it is safe: an undo deletes it. An
+        // already-deleted created file is also safe.
+        let state = utmp("st-cre");
+        let ws = utmp("ws-cre");
+        let _ = fs::create_dir_all(&ws);
+        let _ = fs::write(ws.join("new.txt"), b"agent\n");
+        seed_manifest(&state, "sess", &[], &["new.txt"]);
+        super::record_post_state(&state, &ws, "sess").unwrap_or_else(|e| panic!("record: {e}"));
+        assert!(changed_for(&state, &ws, "sess").is_empty());
+        let _ = fs::remove_file(ws.join("new.txt"));
+        assert!(changed_for(&state, &ws, "sess").is_empty());
+        clean(&[state, ws]);
+    }
+
+    #[test]
+    fn undo_changed_files_flags_a_created_file_grown_over_the_cap() {
+        // Fault guard: a created file grown past the artifact cap must still block.
+        // A capped read would fail and look absent. The streamed digest sees it.
+        let state = utmp("st-grow");
+        let ws = utmp("ws-grow");
+        let _ = fs::create_dir_all(&ws);
+        let _ = fs::write(ws.join("new.txt"), b"agent\n");
+        seed_manifest(&state, "sess", &[], &["new.txt"]);
+        super::record_post_state(&state, &ws, "sess").unwrap_or_else(|e| panic!("record: {e}"));
+        let big = vec![b'x'; (super::MAX_CUJ1_ARTIFACT_BYTES as usize) + 1];
+        let _ = fs::write(ws.join("new.txt"), &big);
+        assert_eq!(changed_for(&state, &ws, "sess"), vec!["new.txt".to_owned()]);
+        clean(&[state, ws]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_changed_files_flags_a_created_file_replaced_by_symlink() {
+        // Fault guard: a created file replaced by a symlink must block, so an undo
+        // does not delete the link and the link target survives.
+        let state = utmp("st-sym");
+        let ws = utmp("ws-sym");
+        let _ = fs::create_dir_all(&ws);
+        let _ = fs::write(ws.join("new.txt"), b"agent\n");
+        let target = ws.join("secret.txt");
+        let _ = fs::write(&target, b"keep me\n");
+        seed_manifest(&state, "sess", &[], &["new.txt"]);
+        super::record_post_state(&state, &ws, "sess").unwrap_or_else(|e| panic!("record: {e}"));
+        let _ = fs::remove_file(ws.join("new.txt"));
+        let _ = std::os::unix::fs::symlink(&target, ws.join("new.txt"));
+        assert_eq!(changed_for(&state, &ws, "sess"), vec!["new.txt".to_owned()]);
+        assert_eq!(fs::read(&target).unwrap_or_default(), b"keep me\n");
+        clean(&[state, ws]);
     }
 
     #[cfg(unix)]

@@ -1333,6 +1333,20 @@ impl DaemonRuntime {
                         )));
                     }
                 }
+                // Fail closed when an undo would overwrite or delete files the
+                // user changed after the agent turn. Block before any node change,
+                // so an undo stays atomic: it reverts the chat and the files
+                // together, or it changes nothing.
+                if matches!(req.phase, RevertPhaseDto::Undo) {
+                    let changed = self.cuj1_undo_changed_files(&req.session_id)?;
+                    if !changed.is_empty() {
+                        return Err(DaemonError::BadRequest(format!(
+                            "Undo refused. These files changed after the agent turn: {}. \
+An undo would overwrite your edits. Save or discard the files, then undo again.",
+                            changed.join(", ")
+                        )));
+                    }
+                }
                 let staged_turn = {
                     let mut staged = self.opencode_revert_staged.lock().map_err(|_| {
                         DaemonError::Store("opencode_revert_staged lock poisoned".to_owned())
@@ -3557,6 +3571,130 @@ mod tests {
         assert_eq!(
             rt.read_chat_cas(&digest).content,
             "[cas-payload-unavailable]"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn opencode_undo_refuses_when_a_later_edit_would_be_lost()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp =
+            std::env::temp_dir().join(format!("srxd-oc-undo-{}", uuid::Uuid::now_v7().simple()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(ws.join("src"))?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st.clone(), ws.clone()))?;
+
+        let sess = rt.handle_chat_session_create(&ChatSessionCreateReq {
+            title: Some("undo-test".to_owned()),
+            repo_id: None,
+            parent_session_id: None,
+            agent_mode: Some("Build".to_owned()),
+        })?;
+        let _ = rt.handle_chat_prompt(&ChatPromptReq {
+            session_id: sess.session_id.clone(),
+            prompt: "edit the file".to_owned(),
+            delivery: InboxDeliveryMode::Steer,
+            agent_mode: "Build".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        assert_eq!(
+            rt.handle_chat_session_get(&ChatSessionIdReq {
+                session_id: sess.session_id.clone(),
+            })?
+            .nodes
+            .len(),
+            2
+        );
+
+        // Build a Restore Point on disk: the agent turn changed src/app.rs.
+        let pre: &[u8] = b"fn main() {}\n";
+        let post: &[u8] = b"fn main() { work(); }\n";
+        let rp = st.join("restore-points");
+        let cas = st.join("restore-cas");
+        let stem = format!("{}-1", sess.session_id);
+        let pre_dir = rp.join(format!("{stem}.pre")).join("src");
+        fs::create_dir_all(&pre_dir)?;
+        fs::create_dir_all(&cas)?;
+        fs::write(pre_dir.join("app.rs"), pre)?;
+        let hex = blake3::hash(pre).to_hex().to_string();
+        fs::write(cas.join(&hex), pre)?;
+        let manifest = serde_json::json!({
+            "schema": "sharbh.restore-point/v1",
+            "session_id": sess.session_id,
+            "head": "deadbeef",
+            "created_ns": 1u64,
+            "pre_cas": { "src/app.rs": hex },
+            "created_paths": Vec::<String>::new(),
+        })
+        .to_string();
+        fs::write(rp.join(format!("{stem}.json")), manifest)?;
+        let diff = "\
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1 +1 @@
+-fn main() {}
++fn main() { work(); }
+";
+        fs::write(rp.join(format!("{stem}.diff")), diff)?;
+        // Post-turn state record (what `record_post_state` writes after apply).
+        let post_hex = blake3::hash(post).to_hex().to_string();
+        let post_rec = serde_json::json!({ "src/app.rs": post_hex }).to_string();
+        fs::write(rp.join(format!("{stem}.post")), post_rec)?;
+
+        // The agent turn output is on disk. The user then edits the same file.
+        fs::write(ws.join("src/app.rs"), post)?;
+        fs::write(ws.join("src/app.rs"), b"fn main() { work(); } // mine\n")?;
+
+        // An undo must refuse: it names the file, keeps the file, and keeps nodes.
+        let refused = rt.handle_chat_revert(&ChatRevertReq {
+            session_id: sess.session_id.clone(),
+            phase: RevertPhaseDto::Undo,
+            target_node_id: None,
+            expected_worktree_digest: None,
+        });
+        match &refused {
+            Err(DaemonError::BadRequest(msg)) => {
+                assert!(msg.contains("src/app.rs"), "message: {msg}")
+            }
+            other => panic!("undo must refuse a later edit, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(ws.join("src/app.rs"))?,
+            b"fn main() { work(); } // mine\n"
+        );
+        assert_eq!(
+            rt.handle_chat_session_get(&ChatSessionIdReq {
+                session_id: sess.session_id.clone(),
+            })?
+            .nodes
+            .len(),
+            2
+        );
+
+        // After the user restores the turn output, an undo reverts both.
+        fs::write(ws.join("src/app.rs"), post)?;
+        let undone = rt.handle_chat_revert(&ChatRevertReq {
+            session_id: sess.session_id.clone(),
+            phase: RevertPhaseDto::Undo,
+            target_node_id: None,
+            expected_worktree_digest: None,
+        })?;
+        assert_eq!(undone.status, "undone");
+        assert_eq!(fs::read(ws.join("src/app.rs"))?, pre);
+        // The transcript reverts together with the file.
+        assert!(undone.affected_turns >= 1);
+        assert!(
+            rt.handle_chat_session_get(&ChatSessionIdReq {
+                session_id: sess.session_id.clone(),
+            })?
+            .nodes
+            .len()
+                < 2
         );
 
         let _ = fs::remove_dir_all(&tmp);
