@@ -1050,6 +1050,27 @@ fn is_marked_vault(root: &Path) -> bool {
             .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
+/// Returns the one-line hint for an empty notes result from an unmarked folder.
+///
+/// Returns `None` when the folder carries `.srx/vault.toml` or `logseq/config.edn`,
+/// or when the result is not empty.
+fn unmarked_vault_hint(root: &Path, empty_result: bool) -> Option<String> {
+    if !empty_result || is_marked_vault(root) {
+        return None;
+    }
+    Some(format!(
+        "note: {} is not a marked notes vault. Add .srx/vault.toml or logseq/config.edn to it, and keep the notes in pages/ or journals/.",
+        root.display()
+    ))
+}
+
+/// Writes the unmarked-vault hint to `stderr`, so `stdout` keeps valid `--json`.
+fn warn_if_unmarked_vault(root: &Path, empty_result: bool) {
+    if let Some(hint) = unmarked_vault_hint(root, empty_result) {
+        eprintln!("{hint}");
+    }
+}
+
 fn emit_json_or_text<T: serde::Serialize>(resp: &T, json: bool, human: &str) -> Result<(), String> {
     let val = serde_json::to_value(resp).map_err(|e| e.to_string())?;
     print_or_json(&val, json, human)
@@ -1374,6 +1395,7 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
                 resp.worker_active
             );
             emit_json_or_text(&resp, json || global_json, &human)?;
+            warn_if_unmarked_vault(&root, resp.page_count == 0);
             Ok(ExitCode::SUCCESS)
         }
         NotesAction::List {
@@ -1399,6 +1421,7 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
             .map_err(|e| e.to_string())?;
             let human = format!("notes list: {} page(s)", resp.pages.len());
             emit_json_or_text(&resp, json || global_json, &human)?;
+            warn_if_unmarked_vault(&root, resp.pages.is_empty());
             Ok(ExitCode::SUCCESS)
         }
         NotesAction::Read {
@@ -1420,6 +1443,7 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
                 },
             )
             .map_err(|e| e.to_string())?;
+            let found = resp.target.is_some();
             let human = match &resp.target {
                 Some(t) => format!("{} ({}): {}", t.slug, t.rel_path, t.body_redacted),
                 None => resp
@@ -1428,7 +1452,12 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
                     .unwrap_or_else(|| "reference not found".to_owned()),
             };
             emit_json_or_text(&resp, json || global_json, &human)?;
-            Ok(ExitCode::SUCCESS)
+            warn_if_unmarked_vault(&root, !found);
+            Ok(if found {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         NotesAction::Backlinks {
             slug,
@@ -3246,6 +3275,48 @@ mod tests {
         );
         assert!(journal_rel_path(Some("../bad")).is_err());
         assert!(journal_rel_path(Some("2026-1-5")).is_err());
+    }
+
+    #[test]
+    fn unmarked_vault_hint_fires_only_for_empty_unmarked_folders() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-cli-unmarked-hint-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+
+        // A plain Markdown folder with no marker names both markers when empty.
+        let plain = base.join("plain");
+        std::fs::create_dir_all(plain.join("pages")).unwrap_or_else(|e| panic!("mkdir plain: {e}"));
+        std::fs::write(plain.join("pages/alpha.md"), "- Alpha\n")
+            .unwrap_or_else(|e| panic!("write alpha: {e}"));
+        let hint = unmarked_vault_hint(&plain, true).unwrap_or_else(|| panic!("expected hint"));
+        assert!(hint.contains(".srx/vault.toml"), "{hint}");
+        assert!(hint.contains("logseq/config.edn"), "{hint}");
+        assert!(hint.contains("pages/ or journals/"), "{hint}");
+        // A non-empty result stays silent even when unmarked.
+        assert!(unmarked_vault_hint(&plain, false).is_none());
+
+        // A `.srx/vault.toml` marker silences the hint for an empty result.
+        let srx_marked = base.join("srx");
+        std::fs::create_dir_all(srx_marked.join(".srx"))
+            .unwrap_or_else(|e| panic!("mkdir srx: {e}"));
+        std::fs::write(srx_marked.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        assert!(unmarked_vault_hint(&srx_marked, true).is_none());
+
+        // A `logseq/config.edn` marker silences the hint for an empty result.
+        let logseq_marked = base.join("logseq");
+        std::fs::create_dir_all(logseq_marked.join("logseq"))
+            .unwrap_or_else(|e| panic!("mkdir logseq: {e}"));
+        std::fs::write(logseq_marked.join("logseq/config.edn"), "{}\n")
+            .unwrap_or_else(|e| panic!("write config.edn: {e}"));
+        assert!(unmarked_vault_hint(&logseq_marked, true).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

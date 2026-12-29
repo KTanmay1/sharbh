@@ -217,12 +217,13 @@ mod unix_cli_outliner_live_e2e {
         assert!(pages.iter().any(|p| p["slug"] == "2026_12_27"), "{list}");
         assert!(pages.iter().any(|p| p["slug"] == "spec"), "{list}");
 
-        let _read = run_srx_json(
+        // Use the `[[page]]` ref form so the resolver returns the page, not a block.
+        let read = run_srx_json(
             &srx_bin,
             &[
                 "notes",
                 "read",
-                "arch",
+                "[[arch]]",
                 "--vault",
                 &vault_s,
                 "--state-dir",
@@ -230,6 +231,7 @@ mod unix_cli_outliner_live_e2e {
                 "--json",
             ],
         );
+        assert_eq!(read["target"]["slug"], "arch", "{read}");
         let bl = run_srx_json(
             &srx_bin,
             &[
