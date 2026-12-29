@@ -1306,18 +1306,32 @@ fn run_verify_with_skip(
         return Ok(VerifyWait::Skipped);
     }
     if !status.success() {
-        let err = String::from_utf8_lossy(&stderr_bytes);
-        let out = String::from_utf8_lossy(&stdout_bytes);
-        return Err(format!(
-            "quick-check failed: {}",
-            if err.trim().is_empty() {
-                out.trim()
-            } else {
-                err.trim()
-            }
-        ));
+        return Err(quick_check_worker_reason(&stdout_bytes, &stderr_bytes));
     }
     Ok(VerifyWait::Passed(stdout_bytes))
+}
+
+/// Builds the operator-facing quick-check failure reason. Prefers the short
+/// `reason` field from the worker JSON and falls back to the raw output.
+fn quick_check_worker_reason(stdout: &[u8], stderr: &[u8]) -> String {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(stdout)
+        && let Some(reason) = value.get("reason").and_then(serde_json::Value::as_str)
+        && !reason.trim().is_empty()
+    {
+        return reason.trim().to_owned();
+    }
+    let err = String::from_utf8_lossy(stderr);
+    let out = String::from_utf8_lossy(stdout);
+    let detail = if err.trim().is_empty() {
+        out.trim()
+    } else {
+        err.trim()
+    };
+    if detail.is_empty() {
+        "the quick check failed without output".to_owned()
+    } else {
+        format!("quick-check failed: {detail}")
+    }
 }
 
 fn deny_protected_diff(diff: &str) -> Result<(), String> {
@@ -1493,6 +1507,22 @@ mod tests {
         let text = empty_laptop_guidance();
         assert!(text.contains("srx auth login"));
         assert!(text.contains("srx models pull"));
+    }
+
+    #[test]
+    fn quick_check_worker_reason_prefers_json_reason_then_falls_back() {
+        // The worker's short reason reaches the operator directly.
+        let json = br#"{"passed":false,"skipped":false,"reason":"timed out after 15 s"}"#;
+        assert_eq!(
+            super::quick_check_worker_reason(json, b""),
+            "timed out after 15 s"
+        );
+        // Output without a reason field falls back to the raw stderr.
+        let out =
+            super::quick_check_worker_reason(b"{\"passed\":false}", b"cargo: command not found");
+        assert!(out.contains("cargo: command not found"), "fallback: {out}");
+        // Empty output still yields a non-empty message.
+        assert!(!super::quick_check_worker_reason(b"", b"").is_empty());
     }
 
     #[test]

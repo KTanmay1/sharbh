@@ -5,7 +5,9 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use srx_lint::SteGlossary;
-use srx_policy::{CEDAR_BASELINE_POLICIES_SRC, CedarPolicyEngine};
+use srx_policy::{
+    CEDAR_BASELINE_POLICIES_SRC, CedarPolicyEngine, LinearSecretMatcher, SecretMatcher,
+};
 use srx_proto::{
     AssuranceRank, Bucket, ChangeId, ContentDigest, Disposition, EvidenceTier, IdempotencyKey, Oid,
     ProtoVersion, RepoHashAlgo, Sha384Digest, TrustRank, UnknownReason, Verdict,
@@ -2295,12 +2297,153 @@ fn quick_check_clean_env(workspace: &Path) -> BTreeMap<String, String> {
     env_map
 }
 
+/// Upper bound on bytes kept from each quick-check output pipe. The reader
+/// keeps only the last `cap` bytes and drains the rest, so memory stays bounded
+/// and the child never blocks on a full pipe.
+const QUICK_CHECK_CAPTURE_CAP_BYTES: usize = 64 * 1024;
+/// Maximum byte length of the short failure reason shown to the operator.
+const QUICK_CHECK_REASON_MAX_BYTES: usize = 512;
+/// Number of non-empty output lines kept in the failure reason.
+const QUICK_CHECK_REASON_LINES: usize = 8;
+
+/// Result of one confined quick-check run that reached an exit code.
+struct QuickCheckRun {
+    passed: bool,
+    reason: Option<String>,
+}
+
+/// Reads a child pipe to its end and keeps only the last `cap` bytes. The
+/// reader always consumes output, so the child never blocks on a full pipe and
+/// keeps a real exit status. Memory stays bounded for very large output.
+fn capture_tail_output(mut reader: impl std::io::Read, cap: usize) -> Vec<u8> {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&chunk[..n]);
+                if tail.len() > cap.saturating_mul(2) {
+                    let drop = tail.len() - cap;
+                    tail.drain(..drop);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if tail.len() > cap {
+        let drop = tail.len() - cap;
+        tail.drain(..drop);
+    }
+    tail
+}
+
+/// Removes terminal escape sequences, control characters, and invisible
+/// characters from untrusted tool output. Maps line breaks and tabs to single
+/// spaces so the reason stays on one line.
+fn strip_terminal_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if matches!(ch, '\n' | '\r' | '\t') {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else if !ch.is_control() && !srx_proto::is_invisible_or_control(ch) {
+            out.push(ch);
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// Truncates `text` on a character boundary to at most `max_bytes` bytes and
+/// appends an ellipsis marker when it drops content.
+fn truncate_reason(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+/// Builds a short, safe failure reason from captured quick-check output. Keeps
+/// the lines from the first error, or the last lines without one, removes terminal escapes and invisible characters,
+/// then redacts secrets (`K-INV-12`). The reason is advisory and never changes
+/// the pass or fail decision.
+fn quick_check_failure_reason(stdout: &[u8], stderr: &[u8]) -> String {
+    let stdout_text = String::from_utf8_lossy(stdout);
+    let stderr_text = String::from_utf8_lossy(stderr);
+    // A compiler writes to stderr; a Makefile recipe echoes to stdout. Keep both
+    // streams so the useful line survives whichever tool produced it.
+    let lines: Vec<String> = stdout_text
+        .lines()
+        .chain(stderr_text.lines())
+        .map(strip_terminal_escapes)
+        .filter(|line| !line.is_empty())
+        .collect();
+    // A compiler names the cause in its first error line. Other tools name it last.
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with("error"))
+        .unwrap_or_else(|| lines.len().saturating_sub(QUICK_CHECK_REASON_LINES));
+    let end = lines.len().min(start + QUICK_CHECK_REASON_LINES);
+    let cleaned = lines[start..end].join(" ");
+    if cleaned.is_empty() {
+        return "the check failed without output".to_owned();
+    }
+    let (redacted, _count) = LinearSecretMatcher::default().redact(&cleaned);
+    truncate_reason(&redacted, QUICK_CHECK_REASON_MAX_BYTES)
+}
+
+/// Maps a confined-run error string to a distinct operator-facing reason. A
+/// timeout and a start failure each get their own text. The result is always a
+/// rejection; it never relaxes the gate.
+fn quick_check_error_reason(err: &str, timeout_ms: u64) -> String {
+    if err == "quick-check timed out" {
+        format!("timed out after {} s", timeout_ms.div_ceil(1000))
+    } else {
+        format!("could not start the check: {err}")
+    }
+}
+
 fn run_confined_quick_check(
     workspace: &Path,
     command: &[String],
     timeout: Duration,
     skip_file: Option<&Path>,
-) -> Result<bool, String> {
+) -> Result<QuickCheckRun, String> {
     let workspace = fs::canonicalize(workspace).map_err(|e| format!("workspace: {e}"))?;
     if !workspace.is_dir() {
         return Err("quick-check workspace is not a directory".to_owned());
@@ -2356,17 +2499,11 @@ fn run_confined_quick_check(
     let _ = child.take_stdin();
     let stdout = child.take_stdout();
     let stderr = child.take_stderr();
-    let stdout_handle = stdout.map(|mut out| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
-        })
+    let stdout_handle = stdout.map(|out| {
+        std::thread::spawn(move || capture_tail_output(out, QUICK_CHECK_CAPTURE_CAP_BYTES))
     });
-    let stderr_handle = stderr.map(|mut err| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut err, &mut buf);
-        })
+    let stderr_handle = stderr.map(|err| {
+        std::thread::spawn(move || capture_tail_output(err, QUICK_CHECK_CAPTURE_CAP_BYTES))
     });
     let start = Instant::now();
     let code = loop {
@@ -2395,13 +2532,23 @@ fn run_confined_quick_check(
             Err(e) => return Err(format!("wait quick-check: {e}")),
         }
     };
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if code == 0 {
+        Ok(QuickCheckRun {
+            passed: true,
+            reason: None,
+        })
+    } else {
+        Ok(QuickCheckRun {
+            passed: false,
+            reason: Some(quick_check_failure_reason(&stdout_bytes, &stderr_bytes)),
+        })
     }
-    if let Some(h) = stderr_handle {
-        let _ = h.join();
-    }
-    Ok(code == 0)
 }
 
 fn run_cli_quick_check(args: &[String]) -> Result<ExitCode, String> {
@@ -2477,9 +2624,9 @@ fn run_cli_quick_check(args: &[String]) -> Result<ExitCode, String> {
         return Err("quick-check plan has an empty command".to_owned());
     }
     let timeout = Duration::from_millis(plan.timeout_ms.min(QUICK_CHECK_MAX_MS));
-    let passed =
+    let (passed, reason) =
         match run_confined_quick_check(&workspace, &plan.command, timeout, skip_file.as_deref()) {
-            Ok(ok) => ok,
+            Ok(run) => (run.passed, run.reason),
             Err(err) if err == "quick-check skipped" => {
                 if json {
                     println!(
@@ -2495,21 +2642,24 @@ fn run_cli_quick_check(args: &[String]) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            Err(err) => return Err(err),
+            Err(err) => (false, Some(quick_check_error_reason(&err, plan.timeout_ms))),
         };
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "passed": passed,
-                "skipped": false,
-                "tier": format!("{:?}", plan.tier),
-                "timeout_ms": plan.timeout_ms,
-                "esc_skip_enabled": plan.esc_skip_enabled,
-            })
-        );
+        let mut result = serde_json::json!({
+            "passed": passed,
+            "skipped": false,
+            "tier": format!("{:?}", plan.tier),
+            "timeout_ms": plan.timeout_ms,
+            "esc_skip_enabled": plan.esc_skip_enabled,
+        });
+        if let Some(reason) = reason.as_deref() {
+            result["reason"] = serde_json::Value::String(reason.to_owned());
+        }
+        println!("{result}");
     } else if passed {
         println!("quick-check passed");
+    } else if let Some(reason) = reason.as_deref() {
+        println!("quick-check failed: {reason}");
     } else {
         println!("quick-check failed");
     }
@@ -4553,6 +4703,82 @@ mod batch_af_tests {
         assert_eq!(code, ExitCode::from(2));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_check_failure_reason_keeps_tail_strips_ansi_and_redacts_secret() {
+        // A compiler writes to stderr; the Makefile recipe echoes to stdout.
+        let stdout = b"building\n";
+        let stderr =
+            "early note\n\x1b[31merror[E0599]: no method\x1b[0m\nleaked ghp_0123456789012345678901234567890123456789\nerror: could not compile\n"
+                .as_bytes();
+        let reason = quick_check_failure_reason(stdout, stderr);
+        // The real error survives and the terminal escape is gone.
+        assert!(
+            reason.contains("error[E0599]: no method"),
+            "reason: {reason}"
+        );
+        assert!(!reason.contains('\x1b'), "escape leaked: {reason}");
+        // The planted secret never reaches the operator.
+        assert!(
+            !reason.contains("ghp_0123456789"),
+            "secret leaked: {reason}"
+        );
+        assert!(
+            reason.contains("[REDACTED:SRX]"),
+            "no redaction marker: {reason}"
+        );
+        // The reason starts at the first error line and keeps the lines after it.
+        assert!(reason.starts_with("error[E0599]"), "reason: {reason}");
+        assert!(reason.contains("could not compile"), "reason: {reason}");
+    }
+
+    #[test]
+    fn quick_check_failure_reason_bounds_very_large_output() {
+        let mut big = String::new();
+        for i in 0..200_000 {
+            big.push_str(&format!("noise line {i} padded with filler text\n"));
+        }
+        big.push_str("error: the real final failure line\n");
+        let reason = quick_check_failure_reason(big.as_bytes(), b"");
+        assert!(
+            reason.len() <= QUICK_CHECK_REASON_MAX_BYTES + 3,
+            "reason not bounded: {} bytes",
+            reason.len()
+        );
+        // The bounded tail keeps the last useful line, not the first noise.
+        assert!(
+            reason.contains("the real final failure line"),
+            "reason: {reason}"
+        );
+        assert!(!reason.contains("noise line 0 "), "kept the head: {reason}");
+    }
+
+    #[test]
+    fn quick_check_reason_distinguishes_timeout_and_start_failure() {
+        let timeout = quick_check_error_reason("quick-check timed out", 15_000);
+        assert_eq!(timeout, "timed out after 15 s");
+        // A missing program is a distinct "could not start" reason.
+        let Err(missing) = resolve_quick_check_program("srx-definitely-absent-program-xyz") else {
+            panic!("a missing program must not resolve");
+        };
+        let start = quick_check_error_reason(&missing, 15_000);
+        assert!(
+            start.starts_with("could not start the check:"),
+            "start: {start}"
+        );
+        assert!(start.contains("missing from PATH"), "start: {start}");
+        assert_ne!(timeout, start);
+    }
+
+    #[test]
+    fn quick_check_capture_tail_output_keeps_last_bytes_and_bounds_memory() {
+        let data: Vec<u8> = (0..1_000_000u32)
+            .map(|i| b'a'.wrapping_add((i % 7) as u8))
+            .collect();
+        let tail = capture_tail_output(std::io::Cursor::new(data.clone()), 4096);
+        assert_eq!(tail.len(), 4096);
+        assert_eq!(&tail[..], &data[data.len() - 4096..]);
     }
 
     #[test]
