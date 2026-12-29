@@ -1026,13 +1026,15 @@ impl TuiOutlinerState {
         old_idx: usize,
     ) -> Option<usize> {
         if let Some((first, mid, last)) = swap {
-            if (first..mid).contains(&old_idx) {
-                return Some(old_idx + (last - mid));
-            }
-            if (mid..last).contains(&old_idx) {
-                return Some(old_idx - (mid - first));
-            }
-            return Some(old_idx);
+            let mapped = if (first..mid).contains(&old_idx) {
+                old_idx + (last - mid)
+            } else if (mid..last).contains(&old_idx) {
+                old_idx - (mid - first)
+            } else {
+                old_idx
+            };
+            // A merge during a move can shrink the tree; never return an out-of-range index.
+            return (mapped < new_tree.blocks.len()).then_some(mapped);
         }
         srx_editor::outliner::remap_block_index_after_edit(old_tree, old_idx, edit, new_tree)
     }
@@ -2953,6 +2955,21 @@ favorites = ["Arch", "Roadmap"]
         assert!(st.redo());
         assert_eq!(st.collapsed, BTreeSet::from([0]));
         assert_eq!(st.visible_block_indices(), vec![0, 2]);
+    }
+
+    #[test]
+    fn typing_at_block_start_keeps_fold_in_prose() {
+        // Regression from 601f9384c: remapping a byte-0 insertion dropped a prose fold.
+        let mut st = TuiOutlinerState::default();
+        st.load_document("pages/p.md", "Hello world\n\nSecond para\n");
+        assert_eq!(st.block_tree.grammar, DocumentGrammar::ProseSections);
+        st.collapsed = BTreeSet::from([1]);
+        st.focused_block = 1;
+        st.enter_edit_mode();
+        st.edit_cursor_byte = 0;
+        assert!(st.insert_char_in_focused_block('x'));
+        assert_eq!(st.source_text, "Hello world\n\nxSecond para\n");
+        assert_eq!(st.collapsed, BTreeSet::from([1]), "{}", st.source_text);
     }
 
     #[test]

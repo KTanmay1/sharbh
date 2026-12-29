@@ -1702,6 +1702,21 @@ pub fn remap_block_index_after_edit(
     if old_start < edit_start {
         return new_block_at_start(new_tree, old_start);
     }
+    if removed == 0 && old_start == edit_start {
+        // A pure insertion at the block start. The old first byte moves to `shifted`.
+        // Map to the last new block that starts inside the inserted span and still
+        // covers that byte. A merge into an earlier block leaves no such block.
+        let shifted = old_start + inserted;
+        return new_tree
+            .blocks
+            .iter()
+            .enumerate()
+            .rfind(|(_, b)| {
+                let s = b.byte_range.start.0 as usize;
+                (edit_start..=shifted).contains(&s) && shifted < b.byte_range.end.0 as usize
+            })
+            .map(|(i, _)| i);
+    }
     if old_start >= edit_end {
         return new_block_at_start(new_tree, old_start - removed + inserted);
     }
@@ -3931,6 +3946,104 @@ mod tests {
         let oe = link_unlinked_mention_edit(org, &org_tree, "Architecture").ok_or("org link")?;
         assert_eq!(apply(org, oe), "* Talk about [[architecture]] today\n");
         Ok(())
+    }
+
+    #[test]
+    fn remap_block_index_boundary_insertion_table() {
+        // A pure insertion at a block start. The fold must follow the block that
+        // still holds the old text, never land on a wrong block.
+        // (name, src, is_bullet, fold_idx, inserted, expected)
+        type Case = (
+            &'static str,
+            &'static str,
+            bool,
+            usize,
+            &'static str,
+            Option<usize>,
+        );
+        let cases: &[Case] = &[
+            (
+                "char into prose",
+                "Hello world\n\nSecond para\n",
+                false,
+                1,
+                "x",
+                Some(1),
+            ),
+            (
+                "blocks then char",
+                "Hello world\n\nSecond para\n",
+                false,
+                1,
+                "New\n\nx",
+                Some(2),
+            ),
+            (
+                "blocks only",
+                "Hello world\n\nSecond para\n",
+                false,
+                1,
+                "New para\n\n",
+                Some(2),
+            ),
+            (
+                "at file start",
+                "Hello world\n\nSecond para\n",
+                false,
+                0,
+                "New para\n\nx",
+                Some(1),
+            ),
+            (
+                "bullet before bullet",
+                "- A\n- B\n- C\n",
+                true,
+                1,
+                "- X\n",
+                Some(2),
+            ),
+            (
+                "bullet split prefix",
+                "- A\n- B\n- C\n",
+                true,
+                1,
+                "- X\n- ",
+                Some(2),
+            ),
+        ];
+        for (name, src, is_bullet, fold, ins, expected) in cases {
+            let old_tree = parse_outliner("pages/t.md", *is_bullet, src);
+            let at = old_tree.blocks[*fold].byte_range.start.0 as usize;
+            let edit = TextEdit {
+                range: ByteOffset(at as u64)..ByteOffset(at as u64),
+                replacement: (*ins).to_owned(),
+            };
+            let mut next = src.to_string();
+            next.insert_str(at, ins);
+            let new_tree = parse_outliner("pages/t.md", *is_bullet, &next);
+            assert_eq!(
+                remap_block_index_after_edit(&old_tree, *fold, &edit, &new_tree),
+                *expected,
+                "{name}: {next:?}"
+            );
+        }
+        // "x" before a folded bullet: the line is no longer a bullet. The fold drops,
+        // or maps to a block that still holds "B"; it must never land on a wrong block.
+        let src = "- A\n- B\n- C\n";
+        let old_tree = parse_outliner("pages/t.md", true, src);
+        let at = old_tree.blocks[1].byte_range.start.0 as usize;
+        let edit = TextEdit {
+            range: ByteOffset(at as u64)..ByteOffset(at as u64),
+            replacement: "x".to_owned(),
+        };
+        let mut next = src.to_string();
+        next.insert(at, 'x');
+        let new_tree = parse_outliner("pages/t.md", true, &next);
+        if let Some(i) = remap_block_index_after_edit(&old_tree, 1, &edit, &new_tree) {
+            let b = &new_tree.blocks[i];
+            let body = &next[b.content_range.start.0 as usize..b.content_range.end.0 as usize];
+            assert!(body.contains('B'), "mapped to a wrong block {i}: {next:?}");
+        }
     }
 
     #[test]
