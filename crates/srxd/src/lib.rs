@@ -7923,7 +7923,11 @@ impl DaemonRuntime {
                 };
                 let trimmed = body.trim_start();
                 let ws = &body[..body.len() - trimmed.len()];
-                if !is_org && trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("title::") {
+                if !is_org
+                    && trimmed
+                        .get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("title::"))
+                {
                     let val = trimmed[7..].trim();
                     if !val.is_empty() || val.eq_ignore_ascii_case(old_t) {
                         out.push_str(ws);
@@ -7934,8 +7938,9 @@ impl DaemonRuntime {
                         continue;
                     }
                 } else if is_org
-                    && trimmed.len() >= 8
-                    && trimmed[..8].eq_ignore_ascii_case("#+TITLE:")
+                    && trimmed
+                        .get(..8)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("#+TITLE:"))
                 {
                     let val = trimmed[8..].trim();
                     if !val.is_empty() || val.eq_ignore_ascii_case(old_t) {
@@ -13364,6 +13369,49 @@ mod editor_broker_tests {
             "- See [[New Topic]] and [[New Topic][alias]]\n- Keep `[[Old Topic]]`\n```\n[[Old Topic]]\n```\n"
         );
 
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outliner_rename_page_handles_non_ascii_first_lines_without_panic() {
+        // The title check cuts the line inside a multi-byte character. Without a title line, the
+        // text of the page must not change.
+        let root = std::env::temp_dir().join(format!(
+            "srxd-rename-utf8-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let vault = root.join("vault");
+        std::fs::create_dir_all(vault.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(root.join("state"), vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+        for (ext, text) in [
+            ("md", "# 2026年の計画\n- body\n"),
+            ("org", "*あいうえお\n* body\n"),
+        ] {
+            let (old, new) = (format!("pages/plan.{ext}"), format!("pages/schedule.{ext}"));
+            std::fs::write(vault.join(&old), text).unwrap_or_else(|e| panic!("write {old}: {e}"));
+            let resp = rt
+                .handle_outliner_rename_page(srx_proto::OutlinerRenamePageReq {
+                    vault_root: vault.to_string_lossy().into_owned(),
+                    old_rel_path: old.clone(),
+                    new_rel_path: new.clone(),
+                    old_title: "plan".to_owned(),
+                    new_title: "schedule".to_owned(),
+                    expected_blake3: *blake3::hash(text.as_bytes()).as_bytes(),
+                })
+                .unwrap_or_else(|e| panic!("rename {old}: {e}"));
+            assert!(!resp.conflict, "{old}");
+            assert!(!vault.join(&old).exists(), "{old}");
+            assert_eq!(
+                std::fs::read_to_string(vault.join(&new)).unwrap_or_default(),
+                text
+            );
+        }
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);
     }

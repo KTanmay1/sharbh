@@ -1866,6 +1866,39 @@ mod unix_web_outliner_live_e2e {
                 .contains("Opened existing page pages/project___spec.md.")
         );
 
+        // A page whose first line is non-ASCII must rename without panicking the route.
+        let uni_src = "# 2026年の計画\n- Body\n";
+        fs::write(vault.0.join("pages/uni_src.md"), uni_src)
+            .unwrap_or_else(|e| panic!("write uni_src: {e}"));
+        let uni_hash =
+            srx_editor::compute_streamed_blake3(&srx_editor::RopeBuffer::from_str(uni_src));
+        let mut uni_hex = String::with_capacity(64);
+        for b in uni_hash {
+            use std::fmt::Write as _;
+            let _ = write!(&mut uni_hex, "{b:02x}");
+        }
+        let uni_ren = call_one_shot(
+            &server,
+            addr,
+            "POST",
+            "/outliner/page/rename",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &format!(
+                "session_token={}&rel_path=pages/uni_src.md&expected_blake3={uni_hex}&new_title=Uni+Dst",
+                percent_encode(&op_tok)
+            ),
+        );
+        assert_eq!(
+            uni_ren.status, 200,
+            "non-ASCII rename status: {}",
+            uni_ren.body
+        );
+        assert!(!vault.0.join("pages/uni_src.md").exists());
+        assert_eq!(
+            fs::read_to_string(vault.0.join("pages/uni dst.md")).unwrap_or_default(),
+            uni_src
+        );
+
         // Wave 29: Operator-only 0 B JS POST /outliner/block/uuid and /outliner/block/clock.
         let clk_init = "- TODO Benchmark parser\n";
         fs::write(vault.0.join("pages/clock_e2e.md"), clk_init)

@@ -829,10 +829,16 @@ impl TuiOutlinerState {
             .take(5)
             .find_map(|line| {
                 let t = line.trim_start();
-                if !is_org && t.len() >= 7 && t[..7].eq_ignore_ascii_case("title::") {
+                if !is_org
+                    && t.get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("title::"))
+                {
                     let v = t[7..].trim();
                     (!v.is_empty()).then(|| v.to_owned())
-                } else if is_org && t.len() >= 8 && t[..8].eq_ignore_ascii_case("#+TITLE:") {
+                } else if is_org
+                    && t.get(..8)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("#+TITLE:"))
+                {
                     let v = t[8..].trim();
                     (!v.is_empty()).then(|| v.to_owned())
                 } else {
@@ -2857,6 +2863,28 @@ favorites = ["Arch", "Roadmap"]
         st.focused_block = idx;
         st.toggle_collapse();
         assert!(st.collapsed.contains(&idx));
+    }
+
+    #[test]
+    fn build_rename_page_req_reads_titles_without_panic_on_non_ascii() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("pages/plan.md", "# 2026年の計画\n- b\n", "plan"),
+            ("pages/plan.md", "abcdef😀xyz\n", "plan"),
+            ("pages/plan.md", "title:: Keep\n- b\n", "Keep"),
+            ("pages/plan.org", "*あいうえお\n", "plan"),
+            ("pages/plan.org", "#+title: Keep\n* b\n", "Keep"),
+        ];
+        for (rel, body, want) in cases {
+            let mut st = TuiOutlinerState {
+                vault_root: Some(PathBuf::from("/tmp/tui-rename-utf8")),
+                ..Default::default()
+            };
+            st.load_document_from_disk(*rel, *body);
+            let req = st
+                .build_rename_page_req("Renamed")
+                .unwrap_or_else(|e| panic!("rename req for {body:?}: {e}"));
+            assert_eq!(req.old_title, *want, "old_title for {body:?}");
+        }
     }
 
     #[test]

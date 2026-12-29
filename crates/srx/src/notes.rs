@@ -2162,10 +2162,16 @@ fn build_cli_rename_page_req(
         .take(5)
         .find_map(|line| {
             let t = line.trim_start();
-            if !is_org && t.len() >= 7 && t[..7].eq_ignore_ascii_case("title::") {
+            if !is_org
+                && t.get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("title::"))
+            {
                 let v = t[7..].trim();
                 (!v.is_empty()).then(|| v.to_owned())
-            } else if is_org && t.len() >= 8 && t[..8].eq_ignore_ascii_case("#+TITLE:") {
+            } else if is_org
+                && t.get(..8)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("#+TITLE:"))
+            {
                 let v = t[8..].trim();
                 (!v.is_empty()).then(|| v.to_owned())
             } else {
@@ -2665,6 +2671,37 @@ mod tests {
         assert_eq!(apply("- WAITING On Bob\n", 0, false), "- DOING On Bob\n");
         assert_eq!(apply("** LATER Plan\n", 0, true), "** NOW Plan\n");
         assert_eq!(apply("** Plain\n", 0, false), "** TODO Plain\n");
+    }
+
+    #[test]
+    fn build_cli_rename_page_req_reads_titles_without_panic_on_non_ascii() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-rename-utf8-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join("pages"));
+        // File name, page text, expected title.
+        let cases: &[(&str, &str, &str)] = &[
+            ("src.md", "# 2026年の計画\n- b\n", "src"),
+            ("src.md", "- déjà vu café\n", "src"),
+            ("src.md", "abcdef😀xyz\n", "src"),
+            ("src.md", "title:: Keep\n- b\n", "Keep"),
+            ("src.md", "TITLE:: Keep\n- b\n", "Keep"),
+            ("src.org", "*あいうえお\n", "src"),
+            ("src.org", "#+title: Keep\n* b\n", "Keep"),
+        ];
+        for (name, body, want_title) in cases {
+            let rel = format!("pages/{name}");
+            std::fs::write(dir.join(&rel), body).unwrap_or_else(|e| panic!("write {name}: {e}"));
+            let req = build_cli_rename_page_req(&dir, &rel, "Renamed")
+                .unwrap_or_else(|e| panic!("rename req for {body:?}: {e}"));
+            assert_eq!(req.old_title, *want_title, "old_title for {body:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -5112,10 +5112,16 @@ fn dispatch(
                 .take(5)
                 .find_map(|line| {
                     let t = line.trim_start();
-                    if !is_org && t.len() >= 7 && t[..7].eq_ignore_ascii_case("title::") {
+                    if !is_org
+                        && t.get(..7)
+                            .is_some_and(|p| p.eq_ignore_ascii_case("title::"))
+                    {
                         let v = t[7..].trim();
                         (!v.is_empty()).then(|| v.to_owned())
-                    } else if is_org && t.len() >= 8 && t[..8].eq_ignore_ascii_case("#+TITLE:") {
+                    } else if is_org
+                        && t.get(..8)
+                            .is_some_and(|p| p.eq_ignore_ascii_case("#+TITLE:"))
+                    {
                         let v = t[8..].trim();
                         (!v.is_empty()).then(|| v.to_owned())
                     } else {
