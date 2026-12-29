@@ -12,7 +12,7 @@ Choose the entry door that matches your goal today.
 
 | Goal | First Step | Next Link |
 | :--- | :--- | :--- |
-| **Run it in 5 minutes** | Run `cargo run -p srx -- demo --json` offline. | [quickstart.md](./quickstart.md) |
+| **Run it in 5 minutes** | Build the helper binaries, then run `cargo run -p srx -- demo --json` offline. | [quickstart.md](./quickstart.md) |
 | **Practice local katas** | Run `cargo xtask learn list` in `.srx/learn-scratch/` (not an OS sandbox). | [katas.yaml](./katas.yaml) |
 | **Submit your first PR** | Fork on GitHub, run `cargo xtask install-hooks`, and commit with `git commit -s`. | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | **Work with an AI agent** | Open the repo in your agent runtime and run `/onboard` or `/start <slug>`. | [.agents/doors/onboard.md](../.agents/doors/onboard.md) |
@@ -34,7 +34,7 @@ Choose the entry door that matches your goal today.
 
 | Guide | Audience | Focus |
 | :--- | :--- | :--- |
-| [quickstart.md](./quickstart.md) | New users and evaluators | One offline smoke command in under 5 minutes. |
+| [quickstart.md](./quickstart.md) | New users and evaluators | One offline smoke test in under 5 minutes. |
 | [cookbook-wrap.md](./cookbook-wrap.md) | New users and evaluators | Run `srx doctor`, `srx demo --json`, and `srx wrap` offline. |
 | [cookbook-policy.md](./cookbook-policy.md) | Security and policy contributors | Inspect `baseline.cedar`, preview `srx init`, and verify katas offline. |
 | [cookbook-verify.md](./cookbook-verify.md) | All contributors | Verify docs, research citations, flagship budgets, and all katas. |

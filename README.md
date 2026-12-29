@@ -41,7 +41,7 @@
 | Status Tier | What Exists Today (`VERSION 0.0.1`) | Proof Time &amp; Command |
 | :--- | :--- | :--- |
 | **`Docs & Specs Today`** | Architecture specs, `15` core principles, `40` ADRs, clean-room tool dossiers, and static `0 B JS` proof receipts on [sharbh.dev/contain/](https://sharbh.dev/contain/). | `< 60 s` in any browser (zero install, zero JS). |
-| **`Source-Build Experimental (0.0.1)`** | `44` workspace crates compiling from source (`srx scan`, `srx init`, `srx wrap`, `srx demo --json`). Cedar Gate Tier-3 caveat: macOS Seatbelt reports `BestEffort`. | Minutes from local clone (Rust `1.92.0+`): `cargo run -p srx -- demo --json` |
+| **`Source-Build Experimental (0.0.1)`** | `44` workspace crates compiling from source (`srx scan`, `srx init`, `srx wrap`, `srx demo --json`). Cedar Gate Tier-3 caveat: macOS Seatbelt reports `BestEffort`. | Minutes from local clone (Rust `1.92.0+`): three commands in [learn/quickstart.md](./learn/quickstart.md) |
 | **`Target v0.1.0+`** | Lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with signed installers and `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers. | Tracked in [design/roadmap.md](./design/roadmap.md). |
 | **`License & Privacy`** | Clean-room `Apache-2.0`, zero CLA (DCO `Signed-off-by:`), zero cookies, zero third-party telemetry. Pilot inquiries: `pilots@sharbh.dev`. | [LICENSE](./LICENSE) · [SECURITY.md](./SECURITY.md) |
 
@@ -49,7 +49,7 @@
 
 | Goal | First Step | Guide |
 | :--- | :--- | :--- |
-| **Run it in 5 minutes** | `cargo run -p srx -- demo --json` (offline, zero Docker, zero SSH keys) | [learn/quickstart.md](./learn/quickstart.md) |
+| **Run it in 5 minutes** | Build the helper binaries, then run `cargo run -p srx -- demo --json` (offline, zero Docker, zero SSH keys) | [learn/quickstart.md](./learn/quickstart.md) |
 | **Submit your first PR** | Fork on GitHub, run `cargo xtask install-hooks`, commit with `git commit -s` | [CONTRIBUTING.md](./CONTRIBUTING.md) |
 | **Work with an AI agent** | Run `/start <slug>` in Claude Code, Codex, Cursor, Gemini CLI, OpenCode, or Antigravity | [.agents/doors/start.md](./.agents/doors/start.md) |
 | **Explore all tracks** | Browse role handbooks, 5 cookbooks, plain-English terms, and sibling Vyuha portals | [learn/README.md](./learn/README.md) · [sharbh.dev/learn/](https://sharbh.dev/learn/) |
@@ -174,7 +174,7 @@ srx audit roi                 # Emit offline signed 3-bucket FinOps audit receip
 # Planned v0.1.0 surface and interactive commands (no install package exists yet)
 srx config show --defaults    # Show built-in fail-closed defaults and layers
 srx surface --tui             # Resolve local TUI surface (or run srx on a TTY)
-srx demo --live --card ./proof/card.png --report ./proof/report.html --share-url  # Live 4-layer proof + HTML report
+mkdir -p proof && srx demo --live --card ./proof/card.png --report ./proof/report.html --share-url  # Live 4-layer proof + HTML report
 srx demo --lab org-mdm        # Offline proof lab (org-mdm, optical, grammar, scrub, finops, or ptc)
 
 # In-session commands (planned v0.1.0)

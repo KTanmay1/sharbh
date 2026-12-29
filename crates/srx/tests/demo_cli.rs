@@ -96,10 +96,16 @@ fn demo_delegates_to_verify_drill_missing_bin_dir_error() {
 
     let demo_err = String::from_utf8_lossy(&demo_out.stderr);
     let drill_err = String::from_utf8_lossy(&drill_out.stderr);
-    assert!(
-        demo_err.contains("missing sibling binary 'srx-proxy'"),
-        "unexpected srx demo stderr: {demo_err}"
-    );
+    for expected in [
+        "missing sibling binary 'srx-proxy' (build with: cargo build -p srx-sandbox --features proxy,jail --bins)",
+        "missing sibling binary 'srx-oracle' (build with: cargo build -p srx-oracle --bin srx-oracle)",
+        "--bin-dir <dir>",
+    ] {
+        assert!(
+            demo_err.contains(expected),
+            "srx demo stderr must contain {expected:?}: {demo_err}"
+        );
+    }
     assert_eq!(
         demo_err, drill_err,
         "srx demo stderr must match srx verify drill"

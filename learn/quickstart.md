@@ -8,9 +8,13 @@
 
 Run Sharbh locally from a standalone clone with stable Rust `1.92.0+`. No Docker, no Git worktrees, no DCO setup, and no SSH signing keys are necessary.
 
-## 1. Run One Offline Smoke Command
+## 1. Run the Offline Smoke Test
+
+Build the helper binaries, then run the demo:
 
 ```sh
+cargo build -p srx-sandbox --features proxy,jail --bins
+cargo build -p srx-oracle --bin srx-oracle
 cargo run -p srx -- demo --json
 ```
 

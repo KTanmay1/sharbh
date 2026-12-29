@@ -48,6 +48,13 @@ Sharbh Doctor v0.0.1
 
 ## Step 2: Run the Offline Containment Proof
 
+Build the helper binaries `srx-proxy`, `srx-jail`, and `srx-oracle`:
+
+```sh verify=external
+cargo build -p srx-sandbox --features proxy,jail --bins
+cargo build -p srx-oracle --bin srx-oracle
+```
+
 Execute `srx demo --json` to verify the four-layer security proof offline:
 
 ```sh verify=cmd

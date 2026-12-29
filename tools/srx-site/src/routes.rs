@@ -3529,7 +3529,7 @@ fn build_website(
 <a class=\"btn\" href=\"{}\">{} {}</a>\
 </div>\
 <p class=\"muted hero-lanes\"><strong>Technical Evaluator:</strong> <a href=\"#verify-locally\">Run <code>srx demo --json</code></a> &middot; <strong>Contributor:</strong> <a href=\"https://github.com/Tantrh/sharbh/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\">CONTRIBUTING.md</a> &middot; <strong>CISO / Pilot:</strong> <!--email_off--><a href=\"mailto:pilots@sharbh.dev\">pilots@sharbh.dev</a><!--/email_off--> &middot; <a href=\"https://github.com/Tantrh/sharbh/blob/main/SECURITY.md\" rel=\"noopener noreferrer\">SECURITY.md</a></p>\
-<div class=\"cli-strip\"><span class=\"cli-strip-lbl\">Select command</span><pre><code>cargo run -p srx -- demo --json</code></pre><span class=\"cli-strip-note\">Source build: local clone and Rust 1.92.0+</span></div>\
+<div class=\"cli-strip\"><span class=\"cli-strip-lbl\">Select command</span><pre><code>cargo build -p srx-sandbox --features proxy,jail --bins &amp;&amp; cargo build -p srx-oracle --bin srx-oracle &amp;&amp; cargo run -p srx -- demo --json</code></pre><span class=\"cli-strip-note\">Source build: local clone and Rust 1.92.0+</span></div>\
 <div class=\"apple-hero-stage forge-beam\"><div class=\"ade-stage\">\
 <input class=\"wb-radio\" type=\"radio\" name=\"wb\" id=\"wb-5\" checked>\
 <input class=\"wb-radio\" type=\"radio\" name=\"wb\" id=\"wb-1\">\
@@ -3684,7 +3684,8 @@ fn build_website(
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
 <pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/Tantrh/sharbh.git &amp;&amp; cd sharbh</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">{}</span></span>\n\
-<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx -- scan &amp;&amp; cargo run -p srx -- demo --live --card ./proof/card.png --report ./proof/report.html --share-url</span></span>\n\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo build -p srx-sandbox --features proxy,jail --bins &amp;&amp; cargo build -p srx-oracle --bin srx-oracle</span></span>\n\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx -- scan &amp;&amp; mkdir -p proof &amp;&amp; cargo run -p srx -- demo --live --card ./proof/card.png --report ./proof/report.html --share-url</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx -- demo --lab org-mdm --json</span></span></code></pre></div>\
 {verify_links}\n\
 </div>\n\

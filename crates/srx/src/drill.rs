@@ -650,6 +650,25 @@ fn libexec_sibling_candidate(bin_dir: &Path, fname: &str) -> Option<PathBuf> {
     is_regular_non_symlink_file(&candidate).then_some(candidate)
 }
 
+/// Names each missing helper binary of the drill with the command that builds it.
+fn missing_helpers_error(proxy: bool, oracle: bool) -> String {
+    let mut lines = Vec::new();
+    if proxy {
+        lines.push(
+            "missing sibling binary 'srx-proxy' (build with: cargo build -p srx-sandbox --features proxy,jail --bins)",
+        );
+    }
+    if oracle {
+        lines.push(
+            "missing sibling binary 'srx-oracle' (build with: cargo build -p srx-oracle --bin srx-oracle)",
+        );
+    }
+    lines.push(
+        "The build commands need a source checkout. If the binaries are in a different directory, use --bin-dir <dir>.",
+    );
+    lines.join("\n")
+}
+
 pub(crate) fn resolve_sibling_bin(
     stem: &str,
     bin_dir: Option<&Path>,
@@ -1740,10 +1759,13 @@ pub fn run_verify_drill(args: VerifyDrillArgs) -> Result<ExitCode, String> {
     let self_exe =
         std::env::current_exe().map_err(|e| format!("resolve current_exe failed: {e}"))?;
     let bin_dir = args.bin_dir.as_deref();
-    let proxy_bin = resolve_sibling_bin("srx-proxy", bin_dir)?
-        .ok_or_else(|| "missing sibling binary 'srx-proxy' (use --bin-dir <dir>)".to_owned())?;
-    let oracle_bin = resolve_sibling_bin("srx-oracle", bin_dir)?
-        .ok_or_else(|| "missing sibling binary 'srx-oracle' (use --bin-dir <dir>)".to_owned())?;
+    let (proxy_bin, oracle_bin) = match (
+        resolve_sibling_bin("srx-proxy", bin_dir)?,
+        resolve_sibling_bin("srx-oracle", bin_dir)?,
+    ) {
+        (Some(proxy), Some(oracle)) => (proxy, oracle),
+        (proxy, oracle) => return Err(missing_helpers_error(proxy.is_none(), oracle.is_none())),
+    };
     let jail_bin = resolve_sibling_bin("srx-jail", bin_dir)?;
 
     let work = prepare_work_dir(args.keep_evidence.as_deref())?;
@@ -3129,6 +3151,16 @@ mod tests {
             _action: crate::audit::AuditAction,
         }
         assert!(TestCli::try_parse_from(["audit", "export", "--no-host-mdm"]).is_err());
+    }
+
+    #[test]
+    fn missing_helpers_error_names_only_the_missing_binaries() {
+        for (proxy, oracle) in [(true, true), (true, false), (false, true)] {
+            let text = super::missing_helpers_error(proxy, oracle);
+            assert_eq!(text.contains("'srx-proxy'"), proxy, "{text}");
+            assert_eq!(text.contains("'srx-oracle'"), oracle, "{text}");
+            assert!(text.contains("--bin-dir <dir>"), "{text}");
+        }
     }
 
     #[test]

@@ -397,7 +397,7 @@ pub fn render_contain_index(
 <section class=\"card\" aria-label=\"Continue the Proof Funnel\">\n\
 <div class=\"eyebrow\">PROOF &amp; INTERACTIVE FUNNEL</div>\n\
 <h2>Verify Locally, Inspect Fidelity, and Run Interactive Labs</h2>\n\
-<p class=\"muted\">Run <code>srx demo --live --share-url --report ./proof/report.html --card ./proof/card.png</code> for an offline HTML audit report, or run <code>srx demo --lab org-mdm|optical|grammar</code> locally.</p>\n\
+<p class=\"muted\">Run <code>mkdir -p proof &amp;&amp; srx demo --live --share-url --report ./proof/report.html --card ./proof/card.png</code> for an offline HTML audit report, or run <code>srx demo --lab org-mdm|optical|grammar</code> locally.</p>\n\
 <p class=\"btn-row\">{funnel_replay_btn}{funnel_studio_btn}<a class=\"btn\" href=\"{}\">Morph Fidelity Showcase (F0-F4)</a> <a class=\"btn\" href=\"{}\">Interactive Arcade Labs</a></p>\n\
 </section>\n\
 <section class=\"card\" aria-label=\"PTC v0.2 Checkpoints and Outliner Proofs\">\n\
