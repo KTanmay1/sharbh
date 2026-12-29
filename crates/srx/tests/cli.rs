@@ -1816,3 +1816,49 @@ fn doctor_and_font_subcommands_verify_cleanroom_mit_and_fail_closed()
     let _ = std::fs::remove_dir_all(&base);
     Ok(())
 }
+
+#[test]
+fn output_format_json_is_honored_by_doctor_scan_and_config_show() {
+    let clean_home = std::env::temp_dir().join(format!("srx-ofj-home-{}", std::process::id()));
+    std::fs::create_dir_all(clean_home.join("proj")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let scan_path = clean_home.join("proj").to_string_lossy().into_owned();
+    let runs: Vec<Vec<String>> = vec![
+        vec!["doctor".to_owned()],
+        vec!["scan".to_owned(), "--path".to_owned(), scan_path],
+        vec!["config".to_owned(), "show".to_owned()],
+    ];
+    for base in &runs {
+        // --output-format json must emit a JSON object.
+        let mut of = base.clone();
+        of.push("--output-format".to_owned());
+        of.push("json".to_owned());
+        let out = srx_cmd()
+            .env("HOME", &clean_home)
+            .args(of.iter())
+            .output()
+            .unwrap_or_else(|e| panic!("run {of:?}: {e}"));
+        assert!(
+            out.status.success(),
+            "{of:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout);
+        assert!(
+            parsed.is_ok_and(|v| v.is_object()),
+            "{of:?} must emit JSON for --output-format json, got: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        // The default text output must not change to JSON.
+        let text = srx_cmd()
+            .env("HOME", &clean_home)
+            .args(base.iter())
+            .output()
+            .unwrap_or_else(|e| panic!("run {base:?}: {e}"));
+        let text_str = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            !text_str.trim_start().starts_with('{'),
+            "{base:?} default output must stay text, got: {text_str}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&clean_home);
+}

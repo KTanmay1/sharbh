@@ -2114,6 +2114,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Commands::Core(core) => match core {
             CoreCommands::Doctor(args) => {
                 let args = *args;
+                let json = args.json || cli.output_format.eq_ignore_ascii_case("json");
                 if args.bundle {
                     let sd = args.state_dir.clone().unwrap_or_else(default_state_dir);
                     doctor::cmd_doctor_bundle(&args, &sd, cli.safe_mode || cli.no_plugins)?;
@@ -2121,7 +2122,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 } else if args.identity {
                     let dir = args.state_dir.unwrap_or_else(default_state_dir);
                     let summary = diag::collect_identity_doctor_summary(&dir);
-                    if args.json {
+                    if json {
                         println!(
                             "{}",
                             serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
@@ -2149,7 +2150,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 } else if args.assurance {
                     let dir = args.state_dir.unwrap_or_else(default_state_dir);
                     let summary = diag::collect_assurance_doctor_summary(&dir);
-                    if args.json {
+                    if json {
                         println!(
                             "{}",
                             serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
@@ -2170,26 +2171,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     }
                     Ok(ExitCode::SUCCESS)
                 } else if args.bots {
-                    Ok(bots::handle_bots_subcommand(
-                        "doctor",
-                        args.state_dir,
-                        args.json,
-                    ))
+                    Ok(bots::handle_bots_subcommand("doctor", args.state_dir, json))
                 } else if args.airgap {
-                    Ok(airgap::cmd_doctor_airgap(
-                        args.json,
-                        args.sarif,
-                        args.advisory,
-                    ))
+                    Ok(airgap::cmd_doctor_airgap(json, args.sarif, args.advisory))
                 } else if args.verify_local {
-                    Ok(cmd_doctor_verify_local(args.state_dir, args.json))
+                    Ok(cmd_doctor_verify_local(args.state_dir, json))
                 } else {
                     let plugin_summary = plugin::doctor_plugin_summary(
                         &args.state_dir.unwrap_or_else(default_state_dir),
                         cli.safe_mode || cli.no_plugins,
                     );
                     cmd_doctor(
-                        args.json,
+                        json,
                         args.sarif,
                         &theme_ctx,
                         &plugin_summary,
@@ -2209,7 +2202,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Config { action } => {
-                cmd_config(*action, &theme_ctx)?;
+                cmd_config(
+                    *action,
+                    &theme_ctx,
+                    cli.output_format.eq_ignore_ascii_case("json"),
+                )?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Policy { action } => {
@@ -2433,7 +2430,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Commands::Ops(ops) => match ops {
             OpsCommands::Verify { action } => workers::cmd_verify(*action),
             OpsCommands::Demo(args) => drill::run_verify_drill(*args),
-            OpsCommands::Scan(args) => Ok(scan::cmd_scan(*args)),
+            OpsCommands::Scan(args) => {
+                let mut args = *args;
+                args.json = args.json || cli.output_format.eq_ignore_ascii_case("json");
+                Ok(scan::cmd_scan(args))
+            }
             OpsCommands::Wrap(args) => Ok(wrap::cmd_wrap(*args)),
             OpsCommands::Init(args) => Ok(init::cmd_init(*args)),
             OpsCommands::Relay { action } => workers::cmd_relay(*action),
@@ -4812,7 +4813,11 @@ fn resolve_cli_chrome_posture(
     )
 }
 
-fn cmd_config(action: ConfigAction, theme_ctx: &CliThemeContext) -> Result<(), String> {
+fn cmd_config(
+    action: ConfigAction,
+    theme_ctx: &CliThemeContext,
+    global_json: bool,
+) -> Result<(), String> {
     match action {
         ConfigAction::Show {
             defaults,
@@ -4820,6 +4825,7 @@ fn cmd_config(action: ConfigAction, theme_ctx: &CliThemeContext) -> Result<(), S
             config,
             json,
         } => {
+            let json = json || global_json;
             let mut resolved = DefaultConfigResolver
                 .resolve(None, None, None, None, false)
                 .map_err(|e| e.to_string())?;
