@@ -15,6 +15,3 @@ workspace = true
 default = ["svg-assets"]
 # Compatibility feature; all SVGs render on demand from the packed 0.25 px vector IR (0 B embedded SVG strings).
 svg-assets = []
-
-[dependencies]
-serde.workspace = true

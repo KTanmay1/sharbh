@@ -1,9 +1,7 @@
 //! Canonical color tokens and WCAG 2.1 contrast helpers (`brand/ICONOGRAPHY.md` Section 2).
 
-use serde::{Deserialize, Serialize};
-
 /// Canonical sRGB triplet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -18,7 +16,7 @@ impl Rgb {
 }
 
 /// Supported iconography color theme variants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ThemeVariant {
     #[default]
     Dark,
@@ -28,7 +26,7 @@ pub enum ThemeVariant {
 }
 
 /// Canonical Sharbh semantic color tokens (`specs/surfaces.md` Section 2.7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorToken {
     ObsidianSlate,
     DeepVoid,

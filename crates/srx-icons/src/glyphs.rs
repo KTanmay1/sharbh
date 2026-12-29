@@ -1,10 +1,9 @@
 //! Semantic glyph specs, packed vector IR references, and terminal fallback modes (`brand/ICONOGRAPHY.md`).
 
 use crate::palette::ColorToken;
-use serde::{Deserialize, Serialize};
 
 /// Terminal icon rendering mode (`specs/surfaces.md` Section 2.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum IconMode {
     #[default]
     BmpUnicode,
@@ -33,7 +32,7 @@ impl IconMode {
 }
 
 /// Semantic icon group from `brand/ICONOGRAPHY.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GlyphGroup {
     BrandMark,
     CustomDomain,

@@ -10266,9 +10266,6 @@ version = "0.0.1"
 [[package]]
 name = "srx-icons"
 version = "0.0.1"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "srx-index"
