@@ -1335,7 +1335,9 @@ impl TuiApp {
             last_learn_draft: None,
             sessions: vec!["session-main (PairXp)".to_owned()],
             active_chat_session_id: None,
-            chat_lines: vec!["Sharbh ready. Press Tab to switch panes.".to_owned()],
+            chat_lines: vec![
+                "Sharbh ready. Press Tab to switch panes. Press Ctrl+Q to quit.".to_owned(),
+            ],
             live_chat: None,
             dag_lines: vec!["[done] 0A  [done] 0B  [active] 0C".to_owned()],
             swarm_events: Vec::new(),

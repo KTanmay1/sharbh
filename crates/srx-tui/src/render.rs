@@ -481,6 +481,15 @@ fn render_hint_bar(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             "[?] help".to_owned(),
             style,
         ),
+        (
+            srx_kit::OverflowBarItem {
+                id: "quit",
+                min_width_px: 13,
+                priority: 4,
+            },
+            "[Ctrl+Q] quit".to_owned(),
+            style,
+        ),
     ];
     let line = crate::widgets::render_overflow_bar_line(u32::from(area.width), 2, &entries);
     frame.render_widget(Paragraph::new(line), area);
@@ -3958,6 +3967,90 @@ mod plugin_render_tests {
         assert!(narrow.contains("[/] cmd"));
         assert!(narrow.contains("[Ctrl+P] palette"));
         assert!(!narrow.contains("[?] help"));
+    }
+
+    #[test]
+    fn hint_bar_shows_quit_chord_without_dropping_core_hints() {
+        let app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+
+        let draw_width = |width: u16| -> String {
+            let backend = TestBackend::new(width, 1);
+            let mut terminal = match Terminal::new(backend) {
+                Ok(t) => t,
+                Err(e) => panic!("test terminal failed: {e}"),
+            };
+            let _ = terminal.draw(|f| render_hint_bar(f, f.area(), &app));
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<Vec<_>>()
+                .join("")
+        };
+
+        // Common widths show the quit chord next to the existing hints.
+        for width in [80u16, 100] {
+            let line = draw_width(width);
+            assert!(
+                line.contains("[Ctrl+Q] quit"),
+                "quit chord missing at width {width}:\n{line}"
+            );
+            assert!(line.contains("[/] cmd"));
+            assert!(line.contains("[Ctrl+P] palette"));
+            assert!(line.contains("[Tab] pane"));
+            assert!(line.contains("[?] help"));
+            // The quit chord comes last and never precedes the higher-priority hints.
+            let cmd_at = line.find("[/] cmd").unwrap_or(usize::MAX);
+            let quit_at = line.find("[Ctrl+Q] quit").unwrap_or(0);
+            assert!(cmd_at < quit_at);
+        }
+
+        // The quit chord has the lowest priority, so it never pushes out a core hint.
+        let mid = draw_width(50);
+        assert!(
+            mid.contains("[?] help"),
+            "quit chord must not push out the help hint:\n{mid}"
+        );
+        assert!(!mid.contains("[Ctrl+Q] quit"));
+
+        // A narrow bar drops the quit chord whole, with no wrap and no cut fragment.
+        let narrow = draw_width(28);
+        assert!(narrow.contains("[/] cmd"));
+        assert!(narrow.contains("[Ctrl+P] palette"));
+        assert!(!narrow.contains("[Ctrl+Q] quit"));
+        assert!(!narrow.contains("Ctrl+Q"));
+        assert!(!narrow.contains("quit"));
+    }
+
+    #[test]
+    fn welcome_line_surfaces_quit_chord_at_rest() {
+        // Default new-user boot: Minimal layout under the Canvas posture, which hides
+        // the hint bar and composer hint at rest. The welcome chat line is the one
+        // surface a new user always sees, so it must name the quit chord.
+        let mut app = TuiApp::new();
+        app.output_cap = OutputCapability::TrueColor;
+        for (w, h) in [(80u16, 24u16), (100, 30)] {
+            let backend = TestBackend::new(w, h);
+            let mut terminal = match Terminal::new(backend) {
+                Ok(t) => t,
+                Err(e) => panic!("test terminal failed: {e}"),
+            };
+            let _ = terminal.draw(|f| render_app(f, &app));
+            let screen: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<Vec<_>>()
+                .join("");
+            assert!(
+                screen.contains("Ctrl+Q to quit"),
+                "quit chord missing from rest screen at {w}x{h}:\n{screen}"
+            );
+        }
     }
 
     #[test]
