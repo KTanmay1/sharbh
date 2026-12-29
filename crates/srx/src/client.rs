@@ -290,7 +290,7 @@ pub fn ensure_daemon_running(state_dir: &Path, workspace_root: &Path) -> Result<
             cmd.env_remove(key);
         }
         match cmd.spawn() {
-            Ok(_child) => {
+            Ok(child) => {
                 let _ = log.append_line(
                     &format!(
                         "srxd spawned workspace={} bin={}",
@@ -299,7 +299,15 @@ pub fn ensure_daemon_running(state_dir: &Path, workspace_root: &Path) -> Result<
                     ),
                     Some(&scrub),
                 );
-                Ok(())
+                #[cfg(unix)]
+                {
+                    watch_srxd_boot(child, dir, opts.startup_timeout)
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = child;
+                    Ok(())
+                }
             }
             Err(e) => {
                 let msg = format!("failed to spawn {}: {e}", srxd_bin.display());
@@ -336,9 +344,94 @@ fn find_srxd_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(srx_sys::platform_bin_name("srxd")))
 }
 
+/// Waits until `srxd` is ready or exits during start.
+///
+/// A ready daemon returns `Ok`. An early exit returns the real reason from `srxd.log`,
+/// so the user does not wait the full timeout. A daemon that hangs returns `Ok` at the
+/// deadline, so the caller reports the normal timeout.
+#[cfg(unix)]
+fn watch_srxd_boot(
+    mut child: std::process::Child,
+    state_dir: &Path,
+    timeout: std::time::Duration,
+) -> Result<(), srx_sys::SysError> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + timeout;
+    let mut backoff = Duration::from_millis(10);
+    loop {
+        if probe_daemon_ready(state_dir) {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            let log_path = state_dir.join("srxd.log");
+            let msg = match read_srxd_log_tail(state_dir) {
+                Some(reason) => {
+                    format!("srxd exited during start ({status}): {reason}")
+                }
+                None => format!(
+                    "srxd exited during start ({status}); see {}",
+                    log_path.display()
+                ),
+            };
+            return Err(srx_sys::SysError::Io(msg));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(backoff.min(deadline.saturating_duration_since(now)));
+        backoff = backoff.saturating_mul(2).min(Duration::from_millis(100));
+    }
+}
+
+/// Reads the newest fault line that `srxd` wrote to `state_dir/srxd.log`.
+///
+/// Returns `None` when the newest line is not a `srxd` fault, for example when
+/// `srxd` stopped before it wrote one. The read is symlink-safe and bounded.
+#[cfg(unix)]
+fn read_srxd_log_tail(state_dir: &Path) -> Option<String> {
+    let path = state_dir.join("srxd.log");
+    let bytes = srx_sys::read_regular_file_capped(&path, 5 * 1024 * 1024, "srxd.log").ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .filter(|line| {
+            line.starts_with("srxd boot failed: ") || line.starts_with("srxd serve failed: ")
+        })
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn read_srxd_log_tail_returns_newest_nonempty_line() {
+        let dir = std::env::temp_dir().join(format!("srx-cli-logtail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(
+            dir.join("srxd.log"),
+            "srxd spawned workspace=/x bin=/y\nsrxd boot failed: storage fault: file is not a database\n\n",
+        )
+        .unwrap_or_else(|e| panic!("write log: {e}"));
+        let tail = read_srxd_log_tail(&dir);
+        assert_eq!(
+            tail.as_deref(),
+            Some("srxd boot failed: storage fault: file is not a database")
+        );
+        // A line that is not a fault gives no reason, even after an old fault.
+        std::fs::write(
+            dir.join("srxd.log"),
+            "srxd boot failed: old fault\nsrxd spawned workspace=/x bin=/y\n",
+        )
+        .unwrap_or_else(|e| panic!("write log: {e}"));
+        assert_eq!(read_srxd_log_tail(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn validate_cli_dir_rejects_canonical_invisible_format_scalars() {

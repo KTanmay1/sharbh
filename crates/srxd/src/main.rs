@@ -120,6 +120,7 @@ async fn run() -> ExitCode {
 
     let state_dir = state_dir_opt.unwrap_or_else(default_state_dir);
     let workspace_root = workspace_opt.unwrap_or_else(|| PathBuf::from("."));
+    let boot_log_dir = state_dir.clone();
 
     let mut cfg = DaemonConfig::zero_config(state_dir, workspace_root);
     cfg.cli_overrides_jcs = egress_override;
@@ -128,6 +129,7 @@ async fn run() -> ExitCode {
     let runtime = match DaemonRuntime::open(cfg) {
         Ok(rt) => Arc::new(rt),
         Err(err) => {
+            record_boot_fault(&boot_log_dir, &format!("srxd boot failed: {err}"));
             eprintln!("ERROR: {err}");
             return ExitCode::FAILURE;
         }
@@ -159,6 +161,7 @@ async fn run() -> ExitCode {
             sig_notify.notify_waiters();
         });
         if let Err(err) = srxd::server::serve_daemon(Arc::clone(&runtime), shutdown).await {
+            record_boot_fault(&boot_log_dir, &format!("srxd serve failed: {err}"));
             eprintln!("ERROR: {err}");
             return ExitCode::FAILURE;
         }
@@ -175,6 +178,18 @@ async fn run() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// Writes one scrubbed fault line to `state_dir/srxd.log`.
+///
+/// `srx daemon start` reads this line and shows the real boot failure reason.
+/// The rotating log stays bounded and `0o600`. The scrubber removes secrets.
+fn record_boot_fault(state_dir: &std::path::Path, message: &str) {
+    use srx_policy::SecretMatcher;
+    let matcher = srx_policy::LinearSecretMatcher::new();
+    let scrub = |line: &str| matcher.redact(line).0;
+    let log = srx_sys::RotatingPrivateLog::for_state_dir(state_dir);
+    let _ = log.append_line(message, Some(&scrub));
 }
 
 fn default_state_dir() -> PathBuf {
