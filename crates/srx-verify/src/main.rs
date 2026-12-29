@@ -2273,6 +2273,23 @@ fn push_existing_dir(out: &mut Vec<String>, path: PathBuf) {
     }
 }
 
+/// Adds the parts of a Cargo home that a build reads. Omits the `credentials.toml` file.
+fn push_cargo_home(out: &mut Vec<String>, home: &Path) {
+    for dir in ["bin", "registry", "git"] {
+        push_existing_dir(out, home.join(dir));
+    }
+    for file in ["config.toml", "config"] {
+        if let Ok(canon) = fs::canonicalize(home.join(file))
+            && canon.is_file()
+        {
+            let text = canon.to_string_lossy().into_owned();
+            if !out.contains(&text) {
+                out.push(text);
+            }
+        }
+    }
+}
+
 fn quick_check_clean_env(workspace: &Path) -> BTreeMap<String, String> {
     let mut env_map = BTreeMap::new();
     for key in [
@@ -2311,16 +2328,18 @@ fn run_confined_quick_check(
     let mut writable = Vec::new();
     if let Ok(home) = env::var("HOME") {
         push_existing_dir(&mut read_only, PathBuf::from(&home).join(".rustup"));
-        push_existing_dir(&mut read_only, PathBuf::from(&home).join(".cargo"));
+        push_cargo_home(&mut read_only, &PathBuf::from(&home).join(".cargo"));
     }
     if let Ok(rustup) = env::var("RUSTUP_HOME") {
         push_existing_dir(&mut read_only, PathBuf::from(rustup));
     }
     if let Ok(cargo_home) = env::var("CARGO_HOME") {
-        push_existing_dir(&mut read_only, PathBuf::from(cargo_home));
+        push_cargo_home(&mut read_only, Path::new(&cargo_home));
     }
     push_existing_dir(&mut read_only, PathBuf::from("/opt/homebrew"));
     push_existing_dir(&mut read_only, PathBuf::from("/usr/local"));
+    // The system TLS library of cargo reads openssl.cnf here when it starts on macOS.
+    push_existing_dir(&mut read_only, PathBuf::from("/private/etc/ssl"));
     push_existing_dir(&mut writable, workspace.clone());
     if let Ok(target) = env::var("CARGO_TARGET_DIR") {
         let target_path = PathBuf::from(&target);
