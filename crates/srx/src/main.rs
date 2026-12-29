@@ -1552,6 +1552,7 @@ enum ShellArg {
 }
 
 fn main() -> ExitCode {
+    install_broken_pipe_guard();
     let cli = Cli::parse();
     if cli.export_reference_facts {
         print!(
@@ -1567,6 +1568,37 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Exit code of a tool that SIGPIPE stops (128 + 13). It is not zero, so a script
+/// with `pipefail` does not read a cut output as a success.
+const BROKEN_PIPE_EXIT: i32 = 141;
+
+/// Makes srx exit without noise when a reader closes stdout early.
+///
+/// A downstream reader such as `head` can close the pipe. The standard library
+/// then panics on the next print. This guard turns only that one panic into a
+/// quiet exit with the code that other command-line tools give. Other panics
+/// keep the default message and the normal exit code. The guard does not change
+/// SIGPIPE, so writes to sockets and child pipes still return a normal error.
+fn install_broken_pipe_guard() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied());
+        if payload.is_some_and(is_broken_pipe_message) {
+            std::process::exit(BROKEN_PIPE_EXIT);
+        }
+        default_hook(info);
+    }));
+}
+
+/// Reports whether a panic message is a standard-library broken-pipe print failure.
+fn is_broken_pipe_message(message: &str) -> bool {
+    message.starts_with("failed printing to stdout") && message.contains("Broken pipe")
 }
 
 struct CliThemeContext {
@@ -7143,6 +7175,24 @@ fn format_quota_window_line(w: &srx_proto::QuotaWindowStatusDto, now_ns: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_pipe_message_matches_only_stdout_epipe() {
+        assert!(is_broken_pipe_message(
+            "failed printing to stdout: Broken pipe (os error 32)"
+        ));
+        assert!(!is_broken_pipe_message(
+            "failed printing to stderr: Broken pipe (os error 32)"
+        ));
+        // A real logic panic must still show.
+        assert!(!is_broken_pipe_message(
+            "index out of bounds: the len is 0 but the index is 3"
+        ));
+        // A different stdout error must still show and keep its exit code.
+        assert!(!is_broken_pipe_message(
+            "failed printing to stdout: No space left on device (os error 28)"
+        ));
+    }
 
     // T-INF-21: Structured exit code mapping and kebab-case egress parsing.
     #[test]

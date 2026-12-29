@@ -4,6 +4,44 @@ fn srx_cmd() -> Command {
     Command::new(env!("CARGO_BIN_EXE_srx"))
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_exits_quietly_when_stdout_reader_closes() {
+    use std::process::Stdio;
+    let clean_home = std::env::temp_dir().join(format!("srx-bp-home-{}", std::process::id()));
+    std::fs::create_dir_all(&clean_home).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    // Run several times because a broken pipe is timing sensitive.
+    for _ in 0..5 {
+        let mut child = srx_cmd()
+            .env("HOME", &clean_home)
+            .args(["doctor"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn srx doctor: {e}"));
+        // Close the read end at once, like `srx doctor | true`.
+        drop(child.stdout.take());
+        let out = child
+            .wait_with_output()
+            .unwrap_or_else(|e| panic!("wait srx doctor: {e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("panicked"),
+            "srx must not panic on a closed stdout pipe: {stderr}"
+        );
+        assert!(
+            !stderr.to_lowercase().contains("broken pipe"),
+            "srx must not report a broken pipe: {stderr}"
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(141),
+            "a cut output must give the exit code of a SIGPIPE stop"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&clean_home);
+}
+
 fn srx_plan_cmd(state_home: &std::path::Path) -> Command {
     let mut cmd = srx_cmd();
     cmd.env_remove("XDG_RUNTIME_DIR")
