@@ -182,11 +182,11 @@ mod unix_web_outliner_live_e2e {
     fn notes_href(catalog: &str, want: &str) -> String {
         for seg in catalog.split("href=\"/notes/").skip(1) {
             let slug = seg.split('"').next().unwrap_or("");
-            if slug.contains('/') && slug.contains(want) {
+            if slug.contains(want) {
                 return slug.to_owned();
             }
         }
-        panic!("no namespace catalog href containing {want:?}");
+        panic!("no catalog /notes href containing {want:?}");
     }
 
     fn form_value(html: &str, name: &str) -> String {
@@ -197,6 +197,15 @@ mod unix_web_outliner_live_e2e {
             .unwrap_or_else(|| panic!("missing {name} in form"));
         let e = html[s..].find('"').map(|i| s + i).unwrap_or(s);
         html[s..e].to_owned()
+    }
+
+    fn page_files(vault: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(vault.join("pages"))
+            .unwrap_or_else(|e| panic!("read pages: {e}"))
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        v.sort();
+        v
     }
 
     #[test]
@@ -221,6 +230,27 @@ mod unix_web_outliner_live_e2e {
             format!("- {}\n", "X".repeat(650 * 1024)),
         )
         .unwrap_or_else(|e| panic!("write oversize: {e}"));
+        // Notes whose name has a space or a special character, plus a stray double-encoded twin,
+        // plus a namespace name with a space stored flat and nested.
+        for (n, b) in [
+            ("my note", "SPACED"),
+            ("café", "CAFE"),
+            ("100%", "PERCENT"),
+            ("my%20note", "STRAY"),
+            ("my project___design", "FLATNS"),
+        ] {
+            fs::write(vault.0.join(format!("pages/{n}.md")), format!("- {b}\n"))
+                .unwrap_or_else(|e| panic!("seed {n}: {e}"));
+        }
+        for (d, n, b) in [("my project", "plan", "NESTEDNS"), ("a", "b", "ABNS")] {
+            fs::create_dir_all(vault.0.join(format!("pages/{d}")))
+                .unwrap_or_else(|e| panic!("mkdir {d}: {e}"));
+            fs::write(
+                vault.0.join(format!("pages/{d}/{n}.md")),
+                format!("- {b}\n"),
+            )
+            .unwrap_or_else(|e| panic!("seed {d}/{n}: {e}"));
+        }
         let vault_root = vault.0.to_string_lossy().into_owned();
 
         let _srxd = ChildGuard(
@@ -1361,6 +1391,81 @@ mod unix_web_outliner_live_e2e {
             let new_note = get("/notes/brand_new");
             assert_eq!(new_note.status, 200, "{}", new_note.body);
             assert_eq!(form_value(&new_note.body, "rel_path"), "pages/brand_new.md");
+            // A space or a special character in a note name opens from its catalog link.
+            for (want, text) in [
+                ("my%20note", "SPACED"),
+                ("caf%C3%A9", "CAFE"),
+                ("100%25", "PERCENT"),
+            ] {
+                let r = get(&format!("/notes/{}", notes_href(&cat.body, want)));
+                assert!(
+                    r.status == 200 && r.body.contains(text),
+                    "{want}: {}",
+                    r.body
+                );
+            }
+            // A namespace name with a space opens, flat or nested; `%2F` acts as a real slash,
+            // so the encoded and the plain form open the same note.
+            for (p, m) in [
+                ("/notes/my%20project/design", "FLATNS"),
+                ("/notes/my%20project/plan", "NESTEDNS"),
+                ("/notes/a%2Fb", "ABNS"),
+                ("/notes/a/b", "ABNS"),
+            ] {
+                assert!(get(p).body.contains(m), "{p}");
+            }
+            // A new note with a space opens a blank page for the decoded name.
+            assert_eq!(
+                form_value(&get("/notes/brand%20new").body, "rel_path"),
+                "pages/brand new.md"
+            );
+            // The stray double-encoded twin stays separate; the fix merges neither note.
+            let real = get("/notes/my%20note");
+            assert!(real.body.contains("SPACED") && !real.body.contains("STRAY"));
+            let stray = get("/notes/my%2520note");
+            assert!(stray.body.contains("STRAY") && !stray.body.contains("SPACED"));
+            // An append writes the real file and adds no new file to pages/.
+            let before = page_files(&vault.0);
+            let ap = call_one_shot(
+                &server,
+                addr,
+                "POST",
+                "/outliner/journal/append",
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &format!(
+                    "session_token={}&rel_path={}&text=ADDED",
+                    percent_encode(&form_value(&real.body, "session_token")),
+                    percent_encode(&form_value(&real.body, "rel_path"))
+                ),
+            );
+            assert_eq!(ap.status, 200, "{}", ap.body);
+            let md = fs::read_to_string(vault.0.join("pages/my note.md")).unwrap_or_default();
+            assert!(
+                md.contains("ADDED") && page_files(&vault.0) == before,
+                "append: {md:?}"
+            );
+            // The decoded name is HTML-escaped, signed in and signed out.
+            let xss = "/notes/%22%3E%3Cimg%20src=x%3E";
+            for resp in [get(xss), call_one_shot(&server, addr, "GET", xss, &[], "")] {
+                assert!(!resp.body.contains("\"><img"), "unescaped: {}", resp.body);
+                assert!(resp.body.contains("&quot;&gt;&lt;img"), "not escaped");
+            }
+            // Traversal, an empty segment, a separator, control, bidi, and bad escapes give 400;
+            // a raw percent such as /notes/100% now gives 400 where it opened a note before.
+            for p in [
+                "/notes/a/%2e%2e",
+                "/notes/%2F..",
+                "/notes/a%2F%2Fb",
+                "/notes/a%5Cb",
+                "/notes/%00",
+                "/notes/%E2%80%AE",
+                "/notes/%",
+                "/notes/%zz",
+                "/notes/%FF",
+                "/notes/100%",
+            ] {
+                assert_eq!(get(p).status, 400, "{p} must be rejected");
+            }
         }
 
         // Wave 21: default_home link on GET /notes and Operator-only POST /outliner/favorite/toggle.

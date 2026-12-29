@@ -2010,9 +2010,13 @@ fn dispatch(
             }
         }
         ("GET", path) if path.starts_with("/notes/") => {
-            let slug = &path["/notes/".len()..];
-            match validate_notes_slug(slug) {
-                Ok(safe_slug) => {
+            let raw_slug = &path["/notes/".len()..];
+            match decode_single_path_segment(raw_slug).and_then(|decoded| {
+                validate_notes_slug(&decoded)?;
+                Ok(decoded)
+            }) {
+                Ok(decoded_slug) => {
+                    let safe_slug = decoded_slug.as_str();
                     let namespaced = safe_slug.contains('/');
                     if let Some((state_dir, workspace_dir, vault_root, role, token)) =
                         authenticated_outliner_role_ctx(req, cfg, auth, now_ns)
@@ -26721,10 +26725,42 @@ mod notes_slug_tests {
         assert!(validate_notes_slug("a/b\u{0001}").is_err());
         // The length limit applies to the full slug.
         assert!(validate_notes_slug(&format!("{}b", "a/".repeat(128))).is_err());
-        // The route never percent-decodes the path, so `%2e%2e` stays a literal segment,
-        // not `..`; it is accepted here and resolves to a missing note, never an escape.
-        assert!(validate_notes_slug("a/%2e%2e").is_ok());
+        // The route decodes the path one time before this check, so `%2e%2e` becomes `..`,
+        // which validate_notes_slug then rejects; it never stays a literal segment.
+        assert_eq!(
+            decode_single_path_segment("a/%2e%2e").ok().as_deref(),
+            Some("a/..")
+        );
+        assert!(validate_notes_slug("a/..").is_err());
     }
+}
+
+/// Decodes one percent-encoded path segment exactly one time.
+///
+/// Rejects a truncated or non-hex escape and invalid UTF-8. Keeps a literal `+`
+/// as a plus sign, because a path is not a query string.
+fn decode_single_path_segment(raw: &str) -> Result<String, WebError> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex_val),
+                bytes.get(i + 2).copied().and_then(hex_val),
+            ) else {
+                return Err(WebError::BadRequest(
+                    "Invalid percent escape in path.".to_owned(),
+                ));
+            };
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| WebError::BadRequest("Path is not valid UTF-8.".to_owned()))
 }
 
 fn parse_autonomy(raw: &str) -> AutonomyMode {
@@ -27973,4 +28009,33 @@ fn encode_frontier_hex_16(bytes: &[u8; 16]) -> String {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod notes_decode_tests {
+    use super::*;
+
+    #[test]
+    fn decode_single_path_segment_decodes_once_and_rejects_bad_input() {
+        // Each escape decodes to its byte once; a literal plus stays; a double escape
+        // stays a single literal escape; dangerous bytes reach their real form.
+        for (raw, want) in [
+            ("my%20note", "my note"),
+            ("a%2Bb", "a+b"),
+            ("a+b", "a+b"),
+            ("a%2520b", "a%20b"),
+            ("%2F", "/"),
+            ("%2e%2e", ".."),
+        ] {
+            assert_eq!(
+                decode_single_path_segment(raw).ok().as_deref(),
+                Some(want),
+                "{raw}"
+            );
+        }
+        // A truncated escape, a non-hex escape, and invalid UTF-8 return an error.
+        for bad in ["%", "%4", "%zz", "%FF"] {
+            assert!(decode_single_path_segment(bad).is_err(), "{bad} must error");
+        }
+    }
 }
