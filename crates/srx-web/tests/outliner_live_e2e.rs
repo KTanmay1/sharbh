@@ -179,6 +179,26 @@ mod unix_web_outliner_live_e2e {
         out
     }
 
+    fn notes_href(catalog: &str, want: &str) -> String {
+        for seg in catalog.split("href=\"/notes/").skip(1) {
+            let slug = seg.split('"').next().unwrap_or("");
+            if slug.contains('/') && slug.contains(want) {
+                return slug.to_owned();
+            }
+        }
+        panic!("no namespace catalog href containing {want:?}");
+    }
+
+    fn form_value(html: &str, name: &str) -> String {
+        let marker = format!("name=\"{name}\" value=\"");
+        let s = html
+            .find(&marker)
+            .map(|i| i + marker.len())
+            .unwrap_or_else(|| panic!("missing {name} in form"));
+        let e = html[s..].find('"').map(|i| s + i).unwrap_or(s);
+        html[s..e].to_owned()
+    }
+
     #[test]
     fn live_srxd_web_outliner_api_and_authenticated_ssr_zero_leak() {
         let Some(srxd_bin) = find_bin("srxd") else {
@@ -189,6 +209,18 @@ mod unix_web_outliner_live_e2e {
         let state = temp_dir("state");
         let vault = temp_dir("vault");
         seed_vault(&vault.0);
+        // Namespace notes: a flat page, a nested page, and a flat oversize page.
+        fs::write(vault.0.join("pages/alpha___flat.md"), "- Flat body\n")
+            .unwrap_or_else(|e| panic!("write flat: {e}"));
+        fs::create_dir_all(vault.0.join("pages/beta"))
+            .unwrap_or_else(|e| panic!("mkdir beta: {e}"));
+        fs::write(vault.0.join("pages/beta/nested.md"), "- Nested body\n")
+            .unwrap_or_else(|e| panic!("write nested: {e}"));
+        fs::write(
+            vault.0.join("pages/over___size.md"),
+            format!("- {}\n", "X".repeat(650 * 1024)),
+        )
+        .unwrap_or_else(|e| panic!("write oversize: {e}"));
         let vault_root = vault.0.to_string_lossy().into_owned();
 
         let _srxd = ChildGuard(
@@ -1263,6 +1295,73 @@ mod unix_web_outliner_live_e2e {
             after_tpl_disk.contains("Blockers"),
             "after_tpl_disk={after_tpl_disk:?}"
         );
+
+        {
+            // Namespace notes open from their catalog link for both flat and nested layouts.
+            let get = |p: &str| {
+                call_one_shot(
+                    &server,
+                    addr,
+                    "GET",
+                    p,
+                    &[("Authorization", &op_bearer)],
+                    "",
+                )
+            };
+            let cat = get("/notes");
+            assert_eq!(cat.status, 200);
+            let flat = get(&format!("/notes/{}", notes_href(&cat.body, "flat")));
+            assert!(
+                flat.status == 200 && flat.body.contains("Flat body"),
+                "flat {}: {}",
+                flat.status,
+                flat.body
+            );
+            let nested = get(&format!("/notes/{}", notes_href(&cat.body, "nested")));
+            assert!(
+                nested.status == 200 && nested.body.contains("Nested body"),
+                "nested {}: {}",
+                nested.status,
+                nested.body
+            );
+            // An append writes the real nested file and makes no flat twin.
+            let append = call_one_shot(
+                &server,
+                addr,
+                "POST",
+                "/outliner/journal/append",
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &format!(
+                    "session_token={}&rel_path={}&text=Zeta",
+                    percent_encode(&form_value(&nested.body, "session_token")),
+                    percent_encode(&form_value(&nested.body, "rel_path"))
+                ),
+            );
+            assert_eq!(append.status, 200, "{}", append.body);
+            let nd = fs::read_to_string(vault.0.join("pages/beta/nested.md"))
+                .unwrap_or_else(|e| panic!("read nested: {e}"));
+            assert!(
+                nd.contains("Zeta") && nd.contains("Nested body"),
+                "append missed nested: {nd:?}"
+            );
+            assert!(
+                !vault.0.join("pages/beta___nested.md").exists(),
+                "append made a flat twin"
+            );
+            // A missing note and an oversize note return an error, never a blank page.
+            for (path, message) in [
+                ("/notes/zzz/yyy", "Note not found."),
+                ("/notes/over/size", "Note exceeds 600 KiB"),
+            ] {
+                let resp = get(path);
+                assert_eq!(resp.status, 400, "{path}: {}", resp.body);
+                assert!(resp.body.contains(message), "{path}: {}", resp.body);
+            }
+            // A new note without a slash still opens as a blank page.
+            let new_note = get("/notes/brand_new");
+            assert_eq!(new_note.status, 200, "{}", new_note.body);
+            assert_eq!(form_value(&new_note.body, "rel_path"), "pages/brand_new.md");
+        }
 
         // Wave 21: default_home link on GET /notes and Operator-only POST /outliner/favorite/toggle.
         fs::write(

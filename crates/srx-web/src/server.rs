@@ -1671,6 +1671,23 @@ fn validate_outliner_slug(slug: &str) -> Result<&str, WebError> {
     Ok(slug)
 }
 
+/// Validates a `/notes/` slug, allowing namespace separators by checking each path segment.
+fn validate_notes_slug(slug: &str) -> Result<&str, WebError> {
+    if !slug.contains('/') {
+        return validate_outliner_slug(slug);
+    }
+    if slug.len() > 256 {
+        return Err(WebError::BadRequest("Invalid outliner slug.".to_owned()));
+    }
+    for seg in slug.split('/') {
+        if seg == "." {
+            return Err(WebError::BadRequest("Invalid outliner slug.".to_owned()));
+        }
+        validate_outliner_slug(seg)?;
+    }
+    Ok(slug)
+}
+
 fn confine_outliner_vault_root(workspace_dir: &Path, raw_root: &str) -> Result<String, WebError> {
     if raw_root.trim().is_empty()
         || raw_root.len() > 4096
@@ -1932,15 +1949,28 @@ fn dispatch(
         }
         ("GET", path) if path.starts_with("/notes/") => {
             let slug = &path["/notes/".len()..];
-            match validate_outliner_slug(slug) {
+            match validate_notes_slug(slug) {
                 Ok(safe_slug) => {
+                    let namespaced = safe_slug.contains('/');
                     if let Some((state_dir, workspace_dir, vault_root, role, token)) =
                         authenticated_outliner_role_ctx(req, cfg, auth, now_ns)
                     {
                         let rel_path = resolve_vault_slug_rel_path(workspace_dir, safe_slug);
-                        let markdown = read_redacted_vault_note(workspace_dir, &rel_path)
-                            .map(|(t, _, _)| t)
-                            .unwrap_or_default();
+                        let markdown = match read_redacted_vault_note(workspace_dir, &rel_path) {
+                            Ok((text, digest, _)) => {
+                                // A missing note has a zero digest. Do not show it as a blank page.
+                                if namespaced && digest == [0u8; 32] {
+                                    return HttpResponse::err_json(&WebError::BadRequest(
+                                        "Note not found.".to_owned(),
+                                    ));
+                                }
+                                text
+                            }
+                            Err(err) if namespaced => {
+                                return HttpResponse::err_json(&err);
+                            }
+                            Err(_) => String::new(),
+                        };
                         let backlinks = crate::daemon::query_daemon_graph_backlinks(
                             state_dir,
                             &srx_proto::GraphBacklinksReq {
@@ -25379,6 +25409,32 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod notes_slug_tests {
+    use super::*;
+
+    #[test]
+    fn validate_notes_slug_accepts_segments_and_rejects_traversal() {
+        // A namespace slug is accepted when every segment is a valid outliner slug.
+        assert!(validate_notes_slug("a/b").is_ok());
+        assert!(validate_notes_slug("arch").is_ok());
+        // Empty, dot, and dot-dot segments are rejected; the reader also blocks traversal.
+        for bad in ["a//b", "/a", "a/", "../a", "a/..", "a/./b"] {
+            assert!(
+                validate_notes_slug(bad).is_err(),
+                "slug {bad:?} must be rejected"
+            );
+        }
+        // A control character in any segment is rejected.
+        assert!(validate_notes_slug("a/b\u{0001}").is_err());
+        // The length limit applies to the full slug.
+        assert!(validate_notes_slug(&format!("{}b", "a/".repeat(128))).is_err());
+        // The route never percent-decodes the path, so `%2e%2e` stays a literal segment,
+        // not `..`; it is accepted here and resolves to a missing note, never an escape.
+        assert!(validate_notes_slug("a/%2e%2e").is_ok());
     }
 }
 
