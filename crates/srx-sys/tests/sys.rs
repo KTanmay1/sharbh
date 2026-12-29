@@ -125,6 +125,91 @@ fn advisory_file_lock_denies_double_lock_and_releases() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+// Child exit codes for the cross-process lock race harness below.
+#[cfg(unix)]
+const LOCK_RACE_ACQUIRED: i32 = 10;
+#[cfg(unix)]
+const LOCK_RACE_CONTENDED: i32 = 11;
+#[cfg(unix)]
+const LOCK_RACE_ERRORED: i32 = 12;
+#[cfg(unix)]
+const LOCK_RACE_DOUBLE_HOLD: i32 = 20;
+
+#[cfg(unix)]
+#[test]
+fn concurrent_processes_create_fresh_lock_with_single_holder() {
+    // Child mode: contend for one shared lock path, then exit with a status code.
+    if let Ok(path) = std::env::var("SRX_SYS_LOCK_RACE_CHILD") {
+        let locker = AdvisoryFileLock::new();
+        let code = match locker.try_lock_exclusive(&path) {
+            Ok(true) => {
+                // The sentinel exists only while a process holds the lock. A second
+                // concurrent holder would fail the exclusive create and prove a breach.
+                let sentinel = format!("{path}.held");
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&sentinel)
+                {
+                    Ok(_) => {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        let _ = fs::remove_file(&sentinel);
+                        LOCK_RACE_ACQUIRED
+                    }
+                    Err(_) => LOCK_RACE_DOUBLE_HOLD,
+                }
+            }
+            Ok(false) => LOCK_RACE_CONTENDED,
+            Err(_) => LOCK_RACE_ERRORED,
+        };
+        std::process::exit(code);
+    }
+
+    // Parent mode: many processes race to create and lock one fresh file per round.
+    let dir = temp_dir("lockrace");
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current_exe failed: {e}"));
+    let lock_path = dir.join("srxd-boot.lock");
+    let procs = 16usize;
+    let rounds = 6usize;
+    for _ in 0..rounds {
+        let _ = fs::remove_file(&lock_path);
+        let _ = fs::remove_file(format!("{}.held", lock_path.to_string_lossy()));
+        let children: Vec<_> = (0..procs)
+            .map(|_| {
+                std::process::Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "concurrent_processes_create_fresh_lock_with_single_holder",
+                    ])
+                    .env(
+                        "SRX_SYS_LOCK_RACE_CHILD",
+                        lock_path.to_string_lossy().as_ref(),
+                    )
+                    .env("RUST_TEST_THREADS", "1")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap_or_else(|e| panic!("spawn child failed: {e}"))
+            })
+            .collect();
+        let mut acquired = 0usize;
+        for mut child in children {
+            let status = child
+                .wait()
+                .unwrap_or_else(|e| panic!("wait child failed: {e}"));
+            match status.code() {
+                Some(LOCK_RACE_ACQUIRED) => acquired += 1,
+                Some(LOCK_RACE_CONTENDED) => {}
+                Some(LOCK_RACE_ERRORED) => panic!("child surfaced a lock error (ENOENT race)"),
+                Some(LOCK_RACE_DOUBLE_HOLD) => panic!("two processes held the lock together"),
+                other => panic!("unexpected child status: {other:?}"),
+            }
+        }
+        assert!(acquired >= 1, "at least one process must acquire the lock");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn deterministic_tar_archive_is_reproducible_and_rejects_symlinks() {
     let src = temp_dir("tar-src");

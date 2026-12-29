@@ -7,6 +7,9 @@ use std::sync::Mutex;
 
 const MAX_LOCK_PATH_BYTES: usize = 4_096;
 const MAX_HELD_LOCKS: usize = 4_096;
+/// Maximum retries for the macOS `open(O_CREAT)` ENOENT race on a new lock file.
+#[cfg(unix)]
+const LOCK_CREATE_ENOENT_RETRIES: u32 = 64;
 
 #[cfg(unix)]
 type HeldLock = std::os::fd::OwnedFd;
@@ -136,25 +139,38 @@ impl FileLock for AdvisoryFileLock {
                     parent.display()
                 ))
             })?;
-            let fd = openat(
-                &dir_fd,
-                name,
-                OFlags::RDWR
-                    | OFlags::CREATE
-                    | OFlags::NOFOLLOW
-                    | OFlags::NONBLOCK
-                    | OFlags::CLOEXEC,
-                Mode::from_bits_truncate(0o600),
-            )
-            .map_err(|e| {
-                if e == rustix::io::Errno::LOOP {
-                    SysError::PathTraversal(format!(
-                        "lock path must be a regular non-symlink file: {path}"
-                    ))
-                } else {
-                    SysError::Io(format!("open lock `{path}` failed: {e}"))
+            // macOS APFS can return ENOENT from `open(O_CREAT)` without `O_EXCL` when two
+            // processes race to create the same new file. The entry becomes visible after a
+            // concurrent creator finishes, so retry the create for exactly this errno.
+            let mut enoent_retries: u32 = 0;
+            let fd = loop {
+                match openat(
+                    &dir_fd,
+                    name,
+                    OFlags::RDWR
+                        | OFlags::CREATE
+                        | OFlags::NOFOLLOW
+                        | OFlags::NONBLOCK
+                        | OFlags::CLOEXEC,
+                    Mode::from_bits_truncate(0o600),
+                ) {
+                    Ok(fd) => break fd,
+                    Err(rustix::io::Errno::NOENT)
+                        if enoent_retries < LOCK_CREATE_ENOENT_RETRIES =>
+                    {
+                        enoent_retries += 1;
+                        std::thread::yield_now();
+                    }
+                    Err(rustix::io::Errno::LOOP) => {
+                        return Err(SysError::PathTraversal(format!(
+                            "lock path must be a regular non-symlink file: {path}"
+                        )));
+                    }
+                    Err(e) => {
+                        return Err(SysError::Io(format!("open lock `{path}` failed: {e}")));
+                    }
                 }
-            })?;
+            };
             let st =
                 fstat(&fd).map_err(|e| SysError::Io(format!("fstat lock `{path}` failed: {e}")))?;
             if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
@@ -249,6 +265,56 @@ mod tests {
         assert!(matches!(lock2.try_lock_exclusive(&lock_str), Ok(true)));
 
         drop(inherited_fd);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_create_of_fresh_lock_never_surfaces_enoent() {
+        use std::sync::{Arc, Barrier};
+
+        // Regression for the macOS `open(O_CREAT)` ENOENT race during concurrent
+        // daemon bootstrap. Many threads race to create one fresh lock file.
+        let dir = std::env::temp_dir().join(format!("srx-sys-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create dir failed: {e}"));
+        let lock_path = dir.join("srxd-boot.lock");
+        let lock_str = lock_path.to_string_lossy().into_owned();
+
+        let threads = 16usize;
+        let rounds = 100usize;
+        for _ in 0..rounds {
+            let _ = std::fs::remove_file(&lock_path);
+            let start = Arc::new(Barrier::new(threads));
+            let release = Arc::new(Barrier::new(threads));
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let start = Arc::clone(&start);
+                    let release = Arc::clone(&release);
+                    let lock_str = lock_str.clone();
+                    std::thread::spawn(move || {
+                        let locker = AdvisoryFileLock::new();
+                        start.wait();
+                        let res = locker.try_lock_exclusive(&lock_str);
+                        // Hold any acquired lock until every thread has attempted, so the
+                        // exclusive holder count stays deterministic.
+                        release.wait();
+                        res
+                    })
+                })
+                .collect();
+            let mut acquired = 0usize;
+            for handle in handles {
+                match handle
+                    .join()
+                    .unwrap_or_else(|_| panic!("lock thread panicked"))
+                {
+                    Ok(true) => acquired += 1,
+                    Ok(false) => {}
+                    Err(e) => panic!("try_lock_exclusive surfaced an error: {e}"),
+                }
+            }
+            assert_eq!(acquired, 1, "exactly one thread must hold the lock");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
