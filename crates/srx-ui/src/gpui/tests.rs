@@ -8356,13 +8356,18 @@ fn workbench_live_timeline_toggle_palette_shortcuts_and_backend_state() {
         view.tab_strip.orientation,
         srx_kit::TabStripOrientation::Horizontal
     );
+    // The pure-canvas default auto-hides the tab strip, so one toggle pins it.
+    assert_eq!(
+        view.tab_strip.visibility,
+        srx_kit::TabStripVisibility::AutoHide
+    );
     assert!(
         view.execute_palette_action("view: toggle tab strip auto-hide")
             .is_ok()
     );
     assert_eq!(
         view.tab_strip.visibility,
-        srx_kit::TabStripVisibility::AutoHide
+        srx_kit::TabStripVisibility::Pinned
     );
 
     // Sidebar toggle syncs tab_strip reveal state in ThreadFirst mode.
@@ -8604,12 +8609,15 @@ fn zed_phase27_lsp_rename_preview_apply_and_wasi_extensions() {
     assert_eq!(view.zed_extensions.extensions()[0].version, "0.3.1");
     assert!(view.zed_extensions.extensions()[0].enabled);
 
+    // Targeted toggle reads the extension id from the line buffer, not the install spec.
+    view.editor_line_buf = "rust-analyzer".to_owned();
     assert!(view.execute_palette_action("extensions: toggle").is_ok());
     assert!(!view.zed_extensions.extensions()[0].enabled);
 
     view.editor_line_buf = "bad\u{202E}ext@0.3.0".to_owned();
     assert!(view.execute_palette_action("extensions: install").is_err());
 
+    view.editor_line_buf = "rust-analyzer".to_owned();
     assert!(view.execute_palette_action("extensions: uninstall").is_ok());
     assert!(view.zed_extensions.extensions().is_empty());
 
