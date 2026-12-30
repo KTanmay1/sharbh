@@ -2968,4 +2968,43 @@ mod ptc_checkpoint_hardening_tests {
         assert!(!is_unsafe_path_char('a'));
         assert!(validate_mutation_rel_path("src/\u{3164}lib.rs").is_err());
     }
+
+    #[test]
+    fn read_file_host_keeps_and_flags_a_lone_cut_line() {
+        let base = std::env::temp_dir().join(format!("srx-ptc-read-{}", uuid::Uuid::now_v7()));
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        // One line longer than the read cap, with no trailing newline.
+        std::fs::write(ws.join("min.js"), "x".repeat(4096))
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let item = PtcWorkerCallItem {
+            tool_name: "read_file".to_owned(),
+            server_id: None,
+            args_json: Vec::new(),
+            origin: PtcOrigin::Clean,
+            min_trust_rank: TrustRank::RepoUnverified,
+        };
+        let args = serde_json::json!({ "path": "min.js", "max_bytes": 64 });
+        let slots = std::collections::BTreeMap::new();
+        let mcp = |_: &str, _: &str, _: &serde_json::Value| -> Result<serde_json::Value, String> {
+            Err("no mcp in test".to_owned())
+        };
+        let (val, _trust) = execute_readonly_item(&item, &args, 0, &ws, &slots, &mcp)
+            .unwrap_or_else(|(e, _)| panic!("read_file host: {e}"));
+        assert_eq!(
+            val["truncated"],
+            serde_json::json!(true),
+            "truncated must reach the caller"
+        );
+        assert_eq!(
+            val["total_lines"],
+            serde_json::json!(1),
+            "the lone line must be kept"
+        );
+        assert!(
+            !val["content"].as_str().unwrap_or("").is_empty(),
+            "the lone cut line must not be dropped to empty"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

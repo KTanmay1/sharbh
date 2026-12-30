@@ -131,6 +131,9 @@ pub struct ReadFileRoOutput {
     pub start_line: usize,
     pub end_line: usize,
     pub truncated: bool,
+    /// True when the read stopped inside the final line, so that line is kept
+    /// but cut. Only a lone line is kept; a split line after others is dropped.
+    pub last_line_cut: bool,
 }
 
 /// One literal substring match returned by [`grep_search_ro`].
@@ -196,9 +199,29 @@ pub fn read_file_ro(
     let truncated = bytes.len() as u64 > cap;
     if truncated {
         bytes.truncate(cap as usize);
+        // Step back to a UTF-8 char boundary so a split multibyte char is not
+        // shown as a replacement character.
+        let valid = match std::str::from_utf8(&bytes) {
+            // An invalid byte earlier in the file is not a cut character.
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            _ => bytes.len(),
+        };
+        bytes.truncate(valid);
     }
     let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text.lines().collect();
+    let mut lines: Vec<&str> = text.lines().collect();
+    // A read cut at the byte cap can split the final line. With other lines
+    // before it, drop that partial line so it does not look complete. When it
+    // is the only line (minified JS, JSON), keep it rather than return nothing
+    // and mark it cut; either way the caller reports the cap.
+    let mut last_line_cut = false;
+    if truncated && !text.ends_with('\n') {
+        if lines.len() > 1 {
+            lines.pop();
+        } else {
+            last_line_cut = true;
+        }
+    }
     let total_lines = lines.len();
     let start = start_line.unwrap_or(1).max(1);
     let end = end_line.unwrap_or(total_lines).min(total_lines);
@@ -223,6 +246,7 @@ pub fn read_file_ro(
             start.saturating_sub(1)
         },
         truncated,
+        last_line_cut,
     })
 }
 
@@ -736,6 +760,63 @@ mod tests {
                 "f02.txt".to_owned(),
             ]
         );
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+    #[test]
+    fn read_file_ro_drops_the_partial_last_line_on_a_byte_cut() {
+        let root_dir = temp_root();
+        let mut content = String::from("alpha\nbeta\n");
+        content.push_str(&"z".repeat(200));
+        fs::write(root_dir.join("cut.txt"), &content).unwrap_or_else(|e| panic!("write: {e}"));
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open: {e}"));
+        let out =
+            read_file_ro(&root, "cut.txt", None, None, 20).unwrap_or_else(|e| panic!("ro: {e}"));
+        assert!(out.truncated, "expected a truncated read");
+        assert!(
+            !out.content.contains('z'),
+            "partial last line not dropped: {:?}",
+            out.content
+        );
+        assert_eq!(out.content, "alpha\nbeta\n");
+        assert_eq!(out.total_lines, 2);
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn read_file_ro_keeps_and_flags_a_lone_cut_line() {
+        let root_dir = temp_root();
+        // One line, no newline, longer than the cap, with a multibyte char near
+        // the cut so the char-boundary backstep is exercised.
+        let mut content = "é".repeat(40);
+        content.push_str(&"a".repeat(200));
+        fs::write(root_dir.join("min.js"), &content).unwrap_or_else(|e| panic!("write: {e}"));
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open: {e}"));
+        let out =
+            read_file_ro(&root, "min.js", None, None, 25).unwrap_or_else(|e| panic!("ro: {e}"));
+        assert!(out.truncated, "expected a truncated read");
+        assert!(out.last_line_cut, "lone cut line must be flagged");
+        assert_eq!(out.total_lines, 1, "the lone line must be kept");
+        assert!(!out.content.is_empty(), "content must not be empty");
+        assert!(
+            !out.content.contains('\u{fffd}'),
+            "read must cut at a char boundary: {:?}",
+            out.content
+        );
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn read_file_ro_keeps_lines_after_a_non_utf8_byte_on_a_byte_cut() {
+        let root_dir = temp_root();
+        // Latin-1 text: the byte 0xE9 is not valid UTF-8 and is not at the cut.
+        let mut content = b"caf\xe9\n".to_vec();
+        content.extend_from_slice("line\n".repeat(20).as_bytes());
+        fs::write(root_dir.join("latin1.txt"), &content).unwrap_or_else(|e| panic!("write: {e}"));
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open: {e}"));
+        let out =
+            read_file_ro(&root, "latin1.txt", None, None, 50).unwrap_or_else(|e| panic!("ro: {e}"));
+        assert!(out.truncated);
+        assert_eq!(out.total_lines, 10);
         let _ = fs::remove_dir_all(&root_dir);
     }
 }

@@ -35,7 +35,10 @@ use srx_proto::ptc::{PtcRunReq, PtcScriptLimits, PtcScriptOutcome};
 use srx_proto::{ContentDigest, IdempotencyKey, SessionId};
 use srx_store::TurnCheckpointStore;
 use srx_sys::ConfinedDir;
-use srx_sys::workspace_ro::{glob_files_ro, grep_search_ro, list_dir_ro, read_file_ro};
+use srx_sys::workspace_ro::{
+    HARD_MAX_RO_GLOB_RESULTS, HARD_MAX_RO_GREP_MATCHES, HARD_MAX_RO_LIST_ENTRIES,
+    HARD_MAX_RO_READ_BYTES, glob_files_ro, grep_search_ro, list_dir_ro, read_file_ro,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{ErrorKind, Read};
@@ -661,6 +664,15 @@ impl BuiltinWorkspaceTools {
         }
     }
 
+    /// Prepends a note to a tool result when one is present. The note stays on
+    /// the first line so it survives a spilled-output preview.
+    fn with_note(note: Option<String>, body: String) -> String {
+        match note {
+            Some(n) => format!("{n}\n{body}"),
+            None => body,
+        }
+    }
+
     fn tool_glob_files(&self, args: &serde_json::Value) -> (bool, String) {
         let Some(pattern) = args.get("pattern").and_then(serde_json::Value::as_str) else {
             return (
@@ -668,21 +680,26 @@ impl BuiltinWorkspaceTools {
                 "missing required string argument 'pattern'".to_owned(),
             );
         };
-        let limit = args
+        let requested = args
             .get("limit")
             .and_then(serde_json::Value::as_u64)
             .map(|n| n as usize)
             .unwrap_or(MAX_LIST_ENTRIES);
+        // Keep room below the hard cap so the +1 "more exist" probe still fits.
+        let display = requested.clamp(1, HARD_MAX_RO_GLOB_RESULTS - 1);
         let root = match self.confined_root() {
             Ok(r) => r,
             Err(e) => return (false, e),
         };
-        let results = match glob_files_ro(&root, pattern, limit) {
+        let mut results = match glob_files_ro(&root, pattern, display + 1) {
             Ok(r) => r,
             Err(e) => return (false, Self::format_ro_err(e)),
         };
+        let more = results.len() > display;
+        results.truncate(display);
         let (redacted, _) = cached_secret_matcher().redact(&results.join("\n"));
-        (true, redacted)
+        let note = more.then(|| format!("[glob: more matches exist; showing the first {display}]"));
+        (true, Self::with_note(note, redacted))
     }
 
     fn tool_todo_write(&mut self, args: &serde_json::Value) -> (bool, String) {
@@ -919,7 +936,7 @@ impl BuiltinWorkspaceTools {
             Ok(r) => r,
             Err(e) => return (false, e),
         };
-        let ro = match read_file_ro(&root, rel, start, end, MAX_READ_BYTES as u64) {
+        let ro = match read_file_ro(&root, rel, start, end, HARD_MAX_RO_READ_BYTES) {
             Ok(out) => out,
             Err(e) => return (false, Self::format_ro_err(e)),
         };
@@ -931,7 +948,32 @@ impl BuiltinWorkspaceTools {
             out.push_str(&format!("{line_no}:{tag_str}| {line}\n"));
         }
         let (redacted, _) = cached_secret_matcher().redact(&out);
-        (true, redacted)
+        let note = if ro.start_line > ro.total_lines {
+            // The requested start sits past the last readable line.
+            Some(if ro.truncated {
+                format!(
+                    "[read_file: the file is larger than the {} byte read cap; only {} lines are in this read]",
+                    HARD_MAX_RO_READ_BYTES, ro.total_lines
+                )
+            } else {
+                format!("[read_file: the file has only {} lines]", ro.total_lines)
+            })
+        } else if ro.last_line_cut {
+            // The whole read is one line longer than the cap.
+            Some(format!(
+                "[read_file: the only line is longer than the {} byte read cap and is cut]",
+                HARD_MAX_RO_READ_BYTES
+            ))
+        } else if ro.truncated && ro.end_line == ro.total_lines {
+            // The read reached the cap; deeper lines were not read.
+            Some(format!(
+                "[read_file: the file is larger than the {} byte read cap; lines after {} are not in this read]",
+                HARD_MAX_RO_READ_BYTES, ro.total_lines
+            ))
+        } else {
+            None
+        };
+        (true, Self::with_note(note, redacted))
     }
 
     fn tool_list_dir(&self, args: &serde_json::Value) -> (bool, String) {
@@ -940,12 +982,17 @@ impl BuiltinWorkspaceTools {
             Ok(r) => r,
             Err(e) => return (false, e),
         };
-        let names = match list_dir_ro(&root, rel, MAX_LIST_ENTRIES) {
+        let display = MAX_LIST_ENTRIES.clamp(1, HARD_MAX_RO_LIST_ENTRIES - 1);
+        let mut names = match list_dir_ro(&root, rel, display + 1) {
             Ok(n) => n,
             Err(e) => return (false, Self::format_ro_err(e)),
         };
+        let more = names.len() > display;
+        names.truncate(display);
         let (redacted, _) = cached_secret_matcher().redact(&names.join("\n"));
-        (true, redacted)
+        let note =
+            more.then(|| format!("[list_dir: more entries exist; showing the first {display}]"));
+        (true, Self::with_note(note, redacted))
     }
 
     fn tool_grep_files(&self, args: &serde_json::Value) -> (bool, String) {
@@ -956,25 +1003,34 @@ impl BuiltinWorkspaceTools {
             );
         };
         let rel = args.get("path").and_then(serde_json::Value::as_str);
-        let limit = args
+        let requested = args
             .get("limit")
             .and_then(serde_json::Value::as_u64)
             .map(|n| n as usize)
             .unwrap_or(MAX_GREP_MATCHES);
+        // Keep room below the hard cap so the +1 "more exist" probe still fits.
+        let display = requested.clamp(1, HARD_MAX_RO_GREP_MATCHES - 1);
         let root = match self.confined_root() {
             Ok(r) => r,
             Err(e) => return (false, e),
         };
-        let matches = match grep_search_ro(&root, pattern, rel, limit, MAX_READ_BYTES as u64) {
-            Ok(m) => m,
-            Err(e) => return (false, Self::format_ro_err(e)),
-        };
+        // Scan up to the hard per-file cap so matches past 256 KiB are found.
+        let mut matches =
+            match grep_search_ro(&root, pattern, rel, display + 1, HARD_MAX_RO_READ_BYTES) {
+                Ok(m) => m,
+                Err(e) => return (false, Self::format_ro_err(e)),
+            };
+        let more = matches.len() > display;
+        matches.truncate(display);
         let formatted: Vec<String> = matches
             .into_iter()
             .map(|m| format!("{}:{}: {}", m.rel_path, m.line_no, m.line))
             .collect();
         let (redacted, _) = cached_secret_matcher().redact(&formatted.join("\n"));
-        (true, redacted)
+        let note = more.then(|| {
+            format!("[grep: more matches exist; showing the first {display}; narrow the pattern or path]")
+        });
+        (true, Self::with_note(note, redacted))
     }
 
     fn tool_edit_file(&mut self, turn: u64, args: &serde_json::Value) -> (bool, String) {
@@ -4692,6 +4748,134 @@ mod batch_ag_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn read_file_reaches_lines_past_the_256kib_cap() {
+        let root = temp_dir("read-deep");
+        let mut body = String::new();
+        for i in 1..=12000 {
+            if i == 11000 {
+                body.push_str("ZZDEEPLINEZZ marker past the 256 KiB read cap\n");
+            } else {
+                body.push_str(&format!("line{i:020}\n"));
+            }
+        }
+        assert!(body.len() > 256 * 1024, "fixture must exceed 256 KiB");
+        std::fs::write(root.join("deep.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_read_file(
+            &serde_json::json!({ "path": "deep.txt", "start_line": 11000, "end_line": 11000 }),
+        );
+        assert!(ok, "read failed: {out}");
+        assert!(
+            out.contains("ZZDEEPLINEZZ"),
+            "deep line past 256 KiB not reached"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_file_notes_when_start_is_past_a_small_file() {
+        let root = temp_dir("read-past-small");
+        std::fs::write(root.join("small.txt"), "one\ntwo\nthree\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) =
+            tools.tool_read_file(&serde_json::json!({ "path": "small.txt", "start_line": 99 }));
+        assert!(ok, "read failed: {out}");
+        assert!(
+            out.contains("the file has only 3 lines"),
+            "missing small-file past-end note: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_file_notes_when_start_is_past_a_file_over_1mib() {
+        let root = temp_dir("read-past-large");
+        let mut body = String::new();
+        for i in 1..=50000 {
+            body.push_str(&format!("line{i:020}\n"));
+        }
+        assert!(body.len() > 1024 * 1024, "fixture must exceed 1 MiB");
+        std::fs::write(root.join("huge.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) =
+            tools.tool_read_file(&serde_json::json!({ "path": "huge.txt", "start_line": 48000 }));
+        assert!(ok, "read failed: {out}");
+        assert!(
+            out.contains("larger than the") && out.contains("lines are in this read"),
+            "missing large-file past-end note: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_file_keeps_a_lone_long_line_over_the_cap() {
+        let root = temp_dir("read-long-line");
+        let line = "x".repeat(1024 * 1024 + 4096);
+        std::fs::write(root.join("min.js"), &line).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_read_file(&serde_json::json!({ "path": "min.js" }));
+        assert!(ok, "read failed: {out}");
+        assert!(out.contains("is cut"), "missing lone-cut-line note");
+        assert!(out.contains("1:"), "lone line content was dropped");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_notes_when_more_matches_exist() {
+        let root = temp_dir("grep-more");
+        let mut body = String::new();
+        for i in 0..250 {
+            body.push_str(&format!("MATCHME at line {i}\n"));
+        }
+        std::fs::write(root.join("m.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "MATCHME" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(
+            out.contains("more matches exist"),
+            "missing more-matches note"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_finds_matches_past_256kib_in_a_large_file() {
+        let root = temp_dir("grep-deep");
+        let mut body = String::new();
+        for i in 1..=12000 {
+            if i == 11000 {
+                body.push_str("DEEPNEEDLE found past the 256 KiB scan cap\n");
+            } else {
+                body.push_str(&format!("noise{i:020}\n"));
+            }
+        }
+        assert!(body.len() > 256 * 1024, "fixture must exceed 256 KiB");
+        std::fs::write(root.join("big.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "DEEPNEEDLE" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(out.contains("DEEPNEEDLE"), "match past 256 KiB not found");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_and_glob_note_when_more_entries_exist() {
+        let root = temp_dir("list-glob-more");
+        for i in 0..520 {
+            std::fs::write(root.join(format!("f{i:04}.txt")), b"x")
+                .unwrap_or_else(|e| panic!("write: {e}"));
+        }
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_list_dir(&serde_json::json!({}));
+        assert!(ok, "list failed: {out}");
+        assert!(out.contains("more entries exist"), "missing list note");
+        let (ok2, out2) = tools.tool_glob_files(&serde_json::json!({ "pattern": "*.txt" }));
+        assert!(ok2, "glob failed: {out2}");
+        assert!(out2.contains("more matches exist"), "missing glob note");
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[test]
     fn skill_search_skips_symlinked_skill_directories() {
         let root = temp_dir("skill-search");
