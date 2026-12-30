@@ -416,3 +416,114 @@ async fn loopback_stream_events_handles_responses_delta() -> TestResult {
     assert_eq!(chat_deltas, vec!["Hel".to_owned(), "lo".to_owned()]);
     Ok(())
 }
+
+/// Drains stream_events and returns the text deltas, the first transport error
+/// if any, and whether a Done event arrived. It does not require a Done event,
+/// so a markerless clean close reads as a clean end.
+async fn drain_events(
+    transport: &LoopbackProxyTransport,
+    account: &str,
+) -> TestResult<(Vec<String>, Option<LlmError>, bool)> {
+    let mut handle = transport
+        .stream_events(
+            &AccountHandle(account.to_owned()),
+            sample_request(),
+            CancelToken::new(),
+        )
+        .await?;
+    let mut deltas = Vec::new();
+    let mut err = None;
+    let mut saw_done = false;
+    while let Some(ev) = handle.recv().await {
+        match ev {
+            Ok(StreamEvent::Delta(chunk)) => deltas.push(chunk.text_delta),
+            Ok(StreamEvent::Usage(..)) => {}
+            Ok(StreamEvent::Done(_)) => {
+                saw_done = true;
+                break;
+            }
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    Ok((deltas, err, saw_done))
+}
+
+#[tokio::test]
+async fn loopback_stream_events_reports_nothing_arrived_as_transport_error() -> TestResult {
+    // One frame is cut mid-JSON, then the socket closes. Nothing usable arrives,
+    // so the turn must read as a transport failure, not an empty success.
+    const BODY: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"He";
+    let (port, server) = serve_sse_once(BODY).await?;
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?;
+    let (deltas, err, saw_done) = drain_events(&transport, "acct-nothing").await?;
+    server.await??;
+    assert!(deltas.is_empty(), "no text arrived: {deltas:?}");
+    assert!(!saw_done, "a failure must not look like a clean end");
+    match err {
+        Some(LlmError::TransportFailed { detail }) => {
+            assert_eq!(detail, "stream closed before any reply");
+        }
+        other => return Err(format!("expected a transport error, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn loopback_stream_events_delivers_a_markerless_clean_close() -> TestResult {
+    // A complete answer whose stream closes without [DONE] or message_stop. The
+    // text must reach the user; a missing end marker is not a failure.
+    const BODY: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n\
+          data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n";
+    let (port, server) = serve_sse_once(BODY).await?;
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?;
+    let (deltas, err, saw_done) = drain_events(&transport, "acct-markerless").await?;
+    server.await??;
+    assert!(err.is_none(), "a markerless close must not fail: {err:?}");
+    assert!(saw_done, "a clean close still yields a Done event");
+    assert_eq!(deltas, vec!["Hel".to_owned(), "lo".to_owned()]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn loopback_stream_events_drops_a_half_received_tool_call() -> TestResult {
+    // Valid text arrives, then a tool-call frame is cut mid-JSON, then the socket
+    // closes. The text must reach the user and the half tool call must not run.
+    const BODY: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n\
+          data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"rm";
+    let (port, server) = serve_sse_once(BODY).await?;
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?;
+    let (deltas, err, saw_done) = drain_events(&transport, "acct-halftool").await?;
+    server.await??;
+    assert!(
+        err.is_none(),
+        "text arrived, so this is not a failure: {err:?}"
+    );
+    assert!(saw_done, "the clean close still yields a Done event");
+    // The cut tool-call frame is skipped, so no fenced tool block reaches the
+    // user and the half tool call never runs.
+    assert_eq!(deltas, vec!["done".to_owned()]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn loopback_stream_events_delivers_an_anthropic_markerless_close() -> TestResult {
+    // Anthropic content-block deltas whose stream closes without message_stop.
+    const BODY: &[u8] =
+        b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n\
+          data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"-there\"}}\n\n";
+    let (port, server) = serve_sse_once(BODY).await?;
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?
+        .with_protocol(WireProtocol::AnthropicMessages);
+    let (deltas, err, saw_done) = drain_events(&transport, "acct-anthropic").await?;
+    server.await??;
+    assert!(
+        err.is_none(),
+        "an anthropic markerless close must not fail: {err:?}"
+    );
+    assert!(saw_done);
+    assert_eq!(deltas, vec!["Hi".to_owned(), "-there".to_owned()]);
+    Ok(())
+}

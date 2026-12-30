@@ -129,6 +129,90 @@ fn publish_stream_deltas(
 #[derive(Debug, Deserialize)]
 struct AgentRunJson {
     final_text: String,
+    #[serde(default)]
+    halted: bool,
+    #[serde(default)]
+    events: Vec<serde_json::Value>,
+}
+
+/// Returns the last halt reason from the agent run events, if the turn halted.
+fn halt_reason_from_events(events: &[serde_json::Value]) -> Option<String> {
+    events.iter().rev().find_map(|ev| {
+        ev.get("Halted")
+            .and_then(|halted| halted.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
+/// Reads the detail string of a `GoalHaltReason::TransportError` from its `Debug`
+/// form `TransportError { detail: "<X>" }`. The detail begins with a fixed
+/// `LlmError` phrase; any server text comes after it. Returns `None` for a halt
+/// that is not a transport error.
+fn transport_detail(reason: &str) -> Option<&str> {
+    reason
+        .strip_prefix("TransportError { detail: \"")
+        .and_then(|rest| rest.strip_suffix("\" }"))
+}
+
+/// Reads the status code right after a fixed `marker` prefix. It keeps only the
+/// leading digits, so a trailing server body never reaches the output.
+fn status_after(detail: &str, marker: &str) -> Option<u16> {
+    detail
+        .strip_prefix(marker)
+        .map(|rest| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse().ok())
+}
+
+/// Maps a model-transport halt reason to a short, safe operator message, or
+/// `None` for a halt that is not a model-call failure (a turn cap, a stall, or a
+/// cancel). It matches only the fixed `LlmError` phrase at the start of the
+/// detail, never free server text, so a hostile body cannot force a wrong
+/// reason. It adds only a fixed message and the status code; it never copies the
+/// detail, which can hold a server body, an address, or a key.
+fn model_failure_note(reason: &str) -> Option<String> {
+    let detail = transport_detail(reason)?;
+    if let Some(status) = status_after(detail, "permission denied with HTTP ") {
+        return Some(format!(
+            "The model refused the key (HTTP {status}). Check the model key, then retry."
+        ));
+    }
+    if detail.starts_with("rate limited with retry delay ") {
+        return Some("The rate limit is reached (HTTP 429). Wait a moment, then retry.".to_owned());
+    }
+    if detail == "billing cap reached" {
+        return Some("The model billing cap is reached. Check the account, then retry.".to_owned());
+    }
+    let Some(inner) = detail.strip_prefix("transport failed: ") else {
+        return Some("The model transport failed. Retry.".to_owned());
+    };
+    if let Some(status) = status_after(inner, "unexpected HTTP status ") {
+        if (500..=599).contains(&status) {
+            return Some(format!(
+                "The model server failed (HTTP {status}). Retry later."
+            ));
+        }
+        return Some(format!("The model request failed (HTTP {status})."));
+    }
+    if inner.starts_with("connect ") {
+        if inner.contains("timed out") {
+            return Some("The model did not answer in time. Retry later.".to_owned());
+        }
+        return Some(
+            "Nothing answered at the model address. Check that the model server runs.".to_owned(),
+        );
+    }
+    if inner.contains("timed out") {
+        return Some("The model did not answer in time. Retry later.".to_owned());
+    }
+    if inner.starts_with("stream closed") || inner.starts_with("unexpected EOF") {
+        return Some("The model answer stopped early. Retry.".to_owned());
+    }
+    Some("The model transport failed. Retry.".to_owned())
 }
 
 struct Cuj1State {
@@ -780,6 +864,8 @@ impl DaemonRuntime {
         let _ =
             srx_sys::remove_regular_file_nofollow(&dir.join("skip-verify"), "cuj1 control flag");
         let _ = srx_sys::remove_regular_file_nofollow(&dir.join("stream.txt"), "cuj1 control flag");
+        let _ =
+            srx_sys::remove_regular_file_nofollow(&dir.join("model-error"), "cuj1 control flag");
         write_flag(&dir.join("bucket"), "active")?;
         if let Err(reason) = self.cuj1_check_budget(session_id) {
             write_flag(&dir.join("bucket"), "blocked")?;
@@ -968,13 +1054,42 @@ impl DaemonRuntime {
         drop(cloud_proxy);
         let parsed: AgentRunJson = serde_json::from_slice(&stdout).unwrap_or(AgentRunJson {
             final_text: String::from_utf8_lossy(&stdout).into_owned(),
+            halted: false,
+            events: Vec::new(),
         });
+        // A model-call failure during the goal loop ends the run as a halt with a
+        // transport reason. The note is a short, safe message; it never carries
+        // the raw detail, which can hold a server body, an address, or a key.
+        let model_note = if parsed.halted {
+            halt_reason_from_events(&parsed.events).and_then(|reason| model_failure_note(&reason))
+        } else {
+            None
+        };
         let mut assistant = parsed.final_text;
-        if assistant.trim().is_empty() {
+        if assistant.trim().is_empty() && model_note.is_none() {
             assistant = "The agent turn finished with empty text.".to_owned();
         }
         let streamed_live = shown > 0;
         let ttft_ms = first_token_ms.unwrap_or(0);
+
+        // Tell the user the model failed, next to any apply or verify note, so
+        // both facts reach every surface. The note goes in before the apply path
+        // so it reaches the user on each exit, while the verify, apply, and
+        // bucket logic below stays exactly as on a healthy turn. A separate
+        // `model-error` flag, not the bucket, gives the CLI its exit code, so an
+        // applied edit still reads as `ready` on every session view.
+        if let Some(note) = model_note.as_deref() {
+            let piece = if assistant.is_empty() {
+                note.to_owned()
+            } else {
+                format!("\n{note}")
+            };
+            assistant.push_str(&piece);
+            if streamed_live {
+                emit_cuj1_text_delta(self, session_id, turn_id, &piece);
+            }
+            let _ = write_flag(&dir.join("model-error"), "transport");
+        }
 
         if isolated {
             let _ = git_output(&run_root, &["add", "-A"]);
@@ -1923,10 +2038,91 @@ pub fn session_action_bucket(state_dir: &Path, session_id: &str, tainted: bool) 
 #[cfg(test)]
 mod tests {
     use super::{
-        diff_paths, empty_laptop_guidance, llm_endpoint_from_state, read_vault_credential,
-        saved_mode_is_offline,
+        diff_paths, empty_laptop_guidance, halt_reason_from_events, llm_endpoint_from_state,
+        model_failure_note, read_vault_credential, saved_mode_is_offline, transport_detail,
     };
     use std::fs;
+
+    #[test]
+    fn model_failure_note_maps_fixed_prefixes_to_short_messages() {
+        let key =
+            model_failure_note("TransportError { detail: \"permission denied with HTTP 401\" }")
+                .unwrap_or_default();
+        assert!(key.contains("HTTP 401"), "key: {key}");
+        assert!(key.contains("model key"), "key: {key}");
+
+        let rate = model_failure_note(
+            "TransportError { detail: \"rate limited with retry delay 2000 ms\" }",
+        )
+        .unwrap_or_default();
+        assert!(rate.contains("HTTP 429"), "rate: {rate}");
+
+        let bill = model_failure_note("TransportError { detail: \"billing cap reached\" }")
+            .unwrap_or_default();
+        assert!(bill.contains("billing"), "bill: {bill}");
+
+        let server = model_failure_note(
+            "TransportError { detail: \"transport failed: unexpected HTTP status 500: oops\" }",
+        )
+        .unwrap_or_default();
+        assert!(server.contains("HTTP 500"), "server: {server}");
+        assert!(!server.contains("oops"), "server body leaked: {server}");
+
+        let refused = model_failure_note(
+            "TransportError { detail: \"transport failed: connect 127.0.0.1:9              Connection refused\" }",
+        )
+        .unwrap_or_default();
+        assert!(refused.contains("model address"), "refused: {refused}");
+        assert!(!refused.contains("127.0.0.1"), "address leaked: {refused}");
+
+        let closed = model_failure_note(
+            "TransportError { detail: \"transport failed: stream closed before any reply\" }",
+        )
+        .unwrap_or_default();
+        assert!(closed.contains("stopped early"), "closed: {closed}");
+    }
+
+    #[test]
+    fn model_failure_note_never_trusts_a_hostile_server_body() {
+        // A 500 body that spoofs other reasons must still read as a 5xx server
+        // failure. The match keys only on the fixed phrase before the body.
+        let spoof = model_failure_note(
+            "TransportError { detail: \"transport failed: unexpected HTTP status 500:              rate limited permission denied connect refused\" }",
+        )
+        .unwrap_or_default();
+        assert!(spoof.contains("HTTP 500"), "spoof: {spoof}");
+        assert!(spoof.contains("server failed"), "spoof: {spoof}");
+        assert!(!spoof.contains("rate limit is reached"), "spoof: {spoof}");
+        // Only the status digits survive; no body text leaks.
+        assert!(
+            !spoof.contains("permission denied"),
+            "spoof leaked body: {spoof}"
+        );
+        assert!(!spoof.contains("connect"), "spoof leaked body: {spoof}");
+    }
+
+    #[test]
+    fn model_failure_note_ignores_non_transport_halts() {
+        // A turn-cap or cancel halt is not a model-call failure.
+        assert!(model_failure_note("RoundCapExceeded").is_none());
+        assert!(model_failure_note("Cancelled").is_none());
+        assert!(model_failure_note("StallCapExceeded { rounds: 3 }").is_none());
+        assert!(transport_detail("Cancelled").is_none());
+    }
+
+    #[test]
+    fn halt_reason_from_events_reads_the_last_halt() {
+        let events = vec![
+            serde_json::json!({"Round": {"turn": 1}}),
+            serde_json::json!({"Halted": {"turn": 2, "reason": "Cancelled"}}),
+            serde_json::json!({"Halted": {"turn": 3, "reason": "TransportError { detail: \"x\" }"}}),
+        ];
+        assert_eq!(
+            halt_reason_from_events(&events).as_deref(),
+            Some("TransportError { detail: \"x\" }"),
+        );
+        assert!(halt_reason_from_events(&[]).is_none());
+    }
 
     #[test]
     fn empty_laptop_guidance_names_cloud_and_offline_next_steps() {

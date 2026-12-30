@@ -2072,6 +2072,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             };
             let assistant_text = resp.assistant_text;
+            // A model-call failure sets a dedicated flag in the session dir. It
+            // drives the status field and a non-zero exit, while the action
+            // bucket, which a quick-check failure also writes, keeps its own
+            // meaning for the session views.
+            let model_failed = state_dir
+                .join("cuj1")
+                .join(&sid)
+                .join("model-error")
+                .is_file();
+            let status = if model_failed { "failed" } else { "completed" };
             match fmt {
                 "json" => {
                     println!(
@@ -2086,7 +2096,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                             "session_id": sid,
                             "assistant_text": assistant_text,
                             "daemon_connected": true,
-                            "status": "completed"
+                            "status": status
                         })
                     );
                 }
@@ -2100,7 +2110,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                             "thinking": thinking,
                             "session_id": sid,
                             "assistant_text": assistant_text,
-                            "daemon_connected": true
+                            "daemon_connected": true,
+                            "status": status
                         })
                     );
                 }
@@ -2111,6 +2122,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         println!();
                     }
                 }
+            }
+            // Exit 1 (within the documented 0..5 range) when the model call
+            // failed, so a script sees the turn did not succeed. A quick-check
+            // failure keeps exit 0, as on a turn without this change.
+            if model_failed {
+                return Ok(ExitCode::from(1));
             }
             return Ok(ExitCode::SUCCESS);
         }

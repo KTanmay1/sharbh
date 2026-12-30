@@ -1916,6 +1916,7 @@ impl LlmTransport for LoopbackProxyTransport {
             let mut chunk_rem = 0usize;
             let mut pending = Vec::new();
             let mut saw_usage = false;
+            let mut saw_data = false;
             let mut tool_acc = SseToolCallAccumulator::default();
 
             loop {
@@ -1935,7 +1936,21 @@ impl LlmTransport for LoopbackProxyTransport {
                 };
                 let line = match line_res {
                     Ok(Some(l)) => l,
-                    Ok(None) => break,
+                    Ok(None) => {
+                        // The connection closed. A close after at least one valid
+                        // data frame is the end of a Connection-close stream, even
+                        // without `[DONE]`: deliver what arrived. A close before any
+                        // data frame means the model sent no reply.
+                        if saw_data {
+                            break;
+                        }
+                        let _ = tx
+                            .send(Err(LlmError::TransportFailed {
+                                detail: "stream closed before any reply".to_owned(),
+                            }))
+                            .await;
+                        return;
+                    }
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
                         return;
@@ -1950,8 +1965,11 @@ impl LlmTransport for LoopbackProxyTransport {
                     break;
                 }
                 let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
+                    // A partial or malformed frame (for example a tool call cut in
+                    // half) is skipped, so a half-received tool call never runs.
                     continue;
                 };
+                saw_data = true;
                 if let Some(err_obj) = val.get("error").filter(|v| !v.is_null()) {
                     let code = sanitize_stream_error_code(
                         err_obj
