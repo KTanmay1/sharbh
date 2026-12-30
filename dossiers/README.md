@@ -153,6 +153,7 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | Yazi | [yazi](./yazi/README.md) | Open-source, **MIT** | **Supersede** |
 | zoxide | [zoxide](./zoxide/README.md) | Open-source, **MIT** | **Supersede** |
 | eza | [eza](./eza/README.md) | Open-source copyleft, **`EUPL-1.2`** | **Disqualified** |
+| Switchblade | [switchblade](./switchblade/README.md) | Open-source, **MIT** | **Supersede** |
 
 ### 2. Multi-Agent Orchestrators & Worktree Control Planes
 

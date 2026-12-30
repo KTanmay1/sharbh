@@ -582,6 +582,10 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/reference.md](./design/reference.md) — Source-verified reference and task documentation design.
 * [design/reliability.md](./design/reliability.md) — Cross-surface UI reliability, bounded widgets, and `gpui_app.rs` split.
 * [design/rings.md](./design/rings.md) — Sharbh five-layer ADE architecture and lean `v0.1.0` cut.
+* [design/storage.md](./design/storage.md) — Lean disk-bounded multi-repo developer workflow, worktree target leases, and hardened ghost snapshots.
+* [design/contracts.md](./design/contracts.md) — `RFC-B` cross-repo contracts and `Expand -> Migrate -> Contract` DAGs with `Cedar` contract invariants.
+* [design/repro.md](./design/repro.md) — `RFC-C1` causal reproducers, offline replay tapes, and pseudonymized declassification receipts.
+* [design/switchblade.md](./design/switchblade.md) — Fail-closed deep-link ingress (`DeepLinkGuard`), `Cedar` `InvokeDeepLink`, and fast `srx palette` IPC summon.
 * [design/linkedin.md](./design/linkedin.md) — Tantrh LinkedIn presence across Sharbh Vyuha (4 feeds, 8 entities, federated per-repo assets).
 * [design/vyuha.md](./design/vyuha.md) — Eight-repository `Sharbh Vyuha` consolidation design (`sharbh`, `shulni`, `prangri`, `mandrh`, `hub`, `catalog`, `gateway`, `.github`).
 * [design/roam.md](./design/roam.md) — Pi Roam multiplayer workspace parity across Places, Things, RBAC, Chat Mode, Canvas, Widgets, and A2A.

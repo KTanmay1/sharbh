@@ -154,6 +154,10 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/reference.md](./design/reference.md) — Source-verified reference and task documentation design.\n\
              * [design/reliability.md](./design/reliability.md) — Cross-surface UI reliability, bounded widgets, and `gpui_app.rs` split.\n\
              * [design/rings.md](./design/rings.md) — Sharbh five-layer ADE architecture and lean `v0.1.0` cut.\n\
+             * [design/storage.md](./design/storage.md) — Lean disk-bounded multi-repo developer workflow, worktree target leases, and hardened ghost snapshots.\n\
+             * [design/contracts.md](./design/contracts.md) — `RFC-B` cross-repo contracts and `Expand -> Migrate -> Contract` DAGs with `Cedar` contract invariants.\n\
+             * [design/repro.md](./design/repro.md) — `RFC-C1` causal reproducers, offline replay tapes, and pseudonymized declassification receipts.\n\
+             * [design/switchblade.md](./design/switchblade.md) — Fail-closed deep-link ingress (`DeepLinkGuard`), `Cedar` `InvokeDeepLink`, and fast `srx palette` IPC summon.\n\
              * [design/linkedin.md](./design/linkedin.md) — Tantrh LinkedIn presence across Sharbh Vyuha (4 feeds, 8 entities, federated per-repo assets).\n\
              * [design/vyuha.md](./design/vyuha.md) — Eight-repository `Sharbh Vyuha` consolidation design (`sharbh`, `shulni`, `prangri`, `mandrh`, `hub`, `catalog`, `gateway`, `.github`).\n\
              * [design/roam.md](./design/roam.md) — Pi Roam multiplayer workspace parity across Places, Things, RBAC, Chat Mode, Canvas, Widgets, and A2A.\n\
@@ -270,6 +274,10 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Source-verified reference docs:** [design/reference.md](./design/reference.md)\n\
              * **Cross-surface UI reliability:** [design/reliability.md](./design/reliability.md)\n\
              * **Five-layer ADE architecture:** [design/rings.md](./design/rings.md)\n\
+             * **Disk-bounded multi-repo workflow:** [design/storage.md](./design/storage.md)\n\
+             * **Cross-repo contracts (`RFC-B`):** [design/contracts.md](./design/contracts.md)\n\
+             * **Causal reproducers (`RFC-C1`):** [design/repro.md](./design/repro.md)\n\
+             * **Deep-link ingress and palette summon:** [design/switchblade.md](./design/switchblade.md)\n\
              * **Tantrh LinkedIn presence:** [design/linkedin.md](./design/linkedin.md)\n\
              * **Eight-repo Vyuha consolidation:** [design/vyuha.md](./design/vyuha.md)\n\
              * **Pi Roam multiplayer workspace parity:** [design/roam.md](./design/roam.md)\n\
