@@ -732,6 +732,113 @@ fn html_escape(input: &str) -> String {
     out
 }
 
+/// Escapes `&`, `<` and `>` for a `RCDATA` `<textarea>` body. Every other
+/// character stays, including invisible-format and control characters, so a
+/// saved note keeps its exact bytes (`features/editor.md` section 4).
+fn escape_textarea_body(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escapes a double-quoted HTML attribute value without removing invisible or
+/// control characters, so a block edit keeps the block text byte-for-byte.
+fn escape_attr_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Reports why a note cannot round-trip through a browser text field. A browser
+/// maps a `NUL` (`U+0000`) byte to `U+FFFD` in a text control, so the editor
+/// opens such a note read-only instead of damaging it on save.
+fn web_editor_block_reason(markdown: &str) -> Option<&'static str> {
+    if markdown.contains('\0') {
+        Some(
+            "This note has a NUL (U+0000) byte that a browser text field cannot keep. It is read-only here. Edit it in a text editor.",
+        )
+    } else {
+        None
+    }
+}
+
+/// Line-end style of a note on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoteLineEnds {
+    /// No line end.
+    None,
+    /// Every line end is `LF`.
+    Lf,
+    /// Every line end is `CRLF`.
+    Crlf,
+    /// The note mixes line-end styles, or has a lone `CR`.
+    Mixed,
+}
+
+/// Classifies the line-end style of a note.
+pub(crate) fn classify_line_ends(text: &str) -> NoteLineEnds {
+    let bytes = text.as_bytes();
+    let mut lf = false;
+    let mut crlf = false;
+    let mut lone_cr = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    crlf = true;
+                    i += 2;
+                    continue;
+                }
+                lone_cr = true;
+            }
+            b'\n' => lf = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    if lone_cr {
+        return NoteLineEnds::Mixed;
+    }
+    match (lf, crlf) {
+        (false, false) => NoteLineEnds::None,
+        (true, false) => NoteLineEnds::Lf,
+        (false, true) => NoteLineEnds::Crlf,
+        (true, true) => NoteLineEnds::Mixed,
+    }
+}
+
+/// Rebuilds a submitted note body to keep the on-disk line-end style. A browser
+/// always submits `CRLF`; this maps it back to the style the file used. A note
+/// with no text change keeps its exact disk bytes, including a mixed style. A
+/// changed `CRLF` note stays `CRLF`; every other changed note uses `LF`.
+pub(crate) fn reconstruct_note_body(submitted: &str, disk: &str) -> String {
+    let lf = submitted.replace("\r\n", "\n").replace('\r', "\n");
+    let disk_lf = disk.replace("\r\n", "\n").replace('\r', "\n");
+    if lf == disk_lf {
+        return disk.to_owned();
+    }
+    match classify_line_ends(disk) {
+        NoteLineEnds::Crlf => lf.replace('\n', "\r\n"),
+        _ => lf,
+    }
+}
+
 fn percent_encode_query_value(input: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(input.len());
@@ -1350,7 +1457,7 @@ pub fn render_outliner_blocks_html(
                     html_escape(tok),
                     html_escape(rel_path),
                     html_escape(blake3_hex),
-                    html_escape(first_line)
+                    escape_attr_value(first_line)
                 ));
             }
             out.push_str(&format!(
@@ -1765,9 +1872,25 @@ pub fn render_outliner_editor_page(
     if let Some(msg) = notice {
         body.push_str(&format!("<p role=\"status\">{}</p>", html_escape(msg)));
     }
-    if let Some(tok) = session_token
+    if let Some(reason) = web_editor_block_reason(markdown) {
+        body.push_str(&format!(
+            "<p role=\"alert\">{}</p><pre>{}</pre>",
+            html_escape(reason),
+            html_escape(markdown)
+        ));
+    } else if let Some(tok) = session_token
         && is_operator
     {
+        if classify_line_ends(markdown) == NoteLineEnds::Mixed {
+            body.push_str(
+                "<p role=\"status\">This note mixes line-end styles. A save with a change makes them all LF.</p>",
+            );
+        }
+        let mut textarea_body = String::with_capacity(markdown.len() + 16);
+        if markdown.starts_with('\n') || markdown.starts_with('\r') {
+            textarea_body.push('\n');
+        }
+        textarea_body.push_str(&escape_textarea_body(markdown));
         body.push_str(&format!(
             "<form method=\"post\" action=\"/outliner/save\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{}\">\
@@ -1780,7 +1903,7 @@ pub fn render_outliner_editor_page(
             html_escape(rel_path),
             html_escape(blake3_hex),
             markdown.len(),
-            html_escape(markdown)
+            textarea_body
         ));
     } else {
         body.push_str(&format!(

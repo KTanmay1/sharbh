@@ -2590,11 +2590,33 @@ fn dispatch(
                 .get("expected_len")
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(0);
-            let markdown = form
+            let submitted = form
                 .get("markdown")
                 .map(String::as_str)
                 .unwrap_or("")
                 .to_owned();
+            let disk_text = match crate::outliner::safe_read_vault_note(workspace_dir, safe_path) {
+                Ok(note) => note.map(|(text, _digest)| text).unwrap_or_default(),
+                Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+            };
+            if disk_text.contains('\0') {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "outliner_patch",
+                    &session.role,
+                    safe_path,
+                    "DENY",
+                );
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Forbidden(
+                        "This note has a NUL (U+0000) byte that a browser text field cannot keep; it is read-only."
+                            .to_owned(),
+                    ),
+                );
+            }
+            let markdown = crate::outliner::reconstruct_note_body(&submitted, &disk_text);
             if matches!(
                 srx_policy::SecretMatcher::scan(
                     &srx_policy::LinearSecretMatcher::default(),

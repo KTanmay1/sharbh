@@ -2708,4 +2708,301 @@ mod unix_web_outliner_live_e2e {
             "oversized note must return BadRequest"
         );
     }
+
+    // ---- Wave 9: web editor must keep note bytes (task/fix-web-note-bytes) ----
+
+    fn browser_textarea_submit(inner: &str) -> String {
+        let decoded = inner
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        let norm = decoded
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\0', "\u{fffd}");
+        let body = norm.strip_prefix('\n').unwrap_or(&norm).to_owned();
+        body.replace('\n', "\r\n")
+    }
+
+    fn editor_textarea_inner(html: &str) -> &str {
+        let open = "cols=\"80\">";
+        let s = html
+            .find(open)
+            .map(|i| i + open.len())
+            .unwrap_or_else(|| panic!("editor page missing textarea open tag"));
+        let e = html[s..]
+            .find("</textarea>")
+            .map(|i| s + i)
+            .unwrap_or_else(|| panic!("editor page missing textarea close tag"));
+        &html[s..e]
+    }
+
+    #[test]
+    fn web_editor_render_keeps_invisibles_and_locks_nul() {
+        let hex = "ab".repeat(32);
+        let invis = "a\u{200d}b\u{feff}c\u{200b}d\u{00ad}e\u{200e}f\u{000c}g";
+        let page = srx_web::outliner::render_outliner_editor_page(
+            "pages/t.md",
+            invis,
+            &hex,
+            Some("tok"),
+            None,
+            true,
+        );
+        assert!(page.contains("action=\"/outliner/save\""));
+        for ch in [
+            '\u{200d}', '\u{feff}', '\u{200b}', '\u{00ad}', '\u{200e}', '\u{000c}',
+        ] {
+            assert!(page.contains(ch), "render dropped {ch:?}");
+        }
+        let lead = srx_web::outliner::render_outliner_editor_page(
+            "pages/t.md",
+            "\nhi",
+            &hex,
+            Some("tok"),
+            None,
+            true,
+        );
+        assert!(
+            lead.contains("cols=\"80\">\n\nhi"),
+            "missing leading-newline guard"
+        );
+        let mixed = srx_web::outliner::render_outliner_editor_page(
+            "pages/t.md",
+            "a\r\nb\nc",
+            &hex,
+            Some("tok"),
+            None,
+            true,
+        );
+        assert!(mixed.contains("mixes line-end styles"));
+        let nul = srx_web::outliner::render_outliner_editor_page(
+            "pages/t.md",
+            "a\u{0}b",
+            &hex,
+            Some("tok"),
+            None,
+            true,
+        );
+        assert!(nul.contains("NUL (U+0000)"));
+        assert!(!nul.contains("action=\"/outliner/save\""));
+    }
+
+    #[test]
+    fn web_block_edit_form_keeps_invisibles() {
+        let hex = "ab".repeat(32);
+        let page = srx_web::outliner::render_outliner_blocks_html(
+            "pages/t.md",
+            "- a\u{200d}b\u{200b}c\n",
+            &hex,
+            Some("tok"),
+            true,
+        );
+        assert!(page.contains("name=\"body\""));
+        assert!(page.contains('\u{200d}'), "block edit form dropped ZWJ");
+        assert!(page.contains('\u{200b}'), "block edit form dropped ZWSP");
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn boot_live_editor() -> (
+        TempDirGuard,
+        TempDirGuard,
+        ChildGuard,
+        Arc<WebServer>,
+        SocketAddr,
+        String,
+        String,
+    ) {
+        let srxd_bin = find_bin("srxd").unwrap_or_else(|| panic!("missing srxd binary"));
+        let state = temp_dir("eb-state");
+        let vault = temp_dir("eb-vault");
+        fs::create_dir_all(vault.0.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        fs::create_dir_all(vault.0.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
+        fs::create_dir_all(vault.0.join("journals"))
+            .unwrap_or_else(|e| panic!("mkdir journals: {e}"));
+        fs::write(vault.0.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("vault.toml: {e}"));
+        let srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &state.0.to_string_lossy(),
+                    "--workspace",
+                    &vault.0.to_string_lossy(),
+                ])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock = state.0.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock.exists(), "srxd client.sock did not appear");
+        let server = Arc::new(
+            WebServer::bind(WebSecurityConfig {
+                bind: "127.0.0.1:0".to_owned(),
+                root_dir: None,
+                workspace_dir: Some(vault.0.clone()),
+                state_dir: Some(state.0.clone()),
+                relay_urls: Vec::new(),
+                egress: EgressTier::AirgapLocal,
+                allow_remote: false,
+                surface_config_path: None,
+            })
+            .unwrap_or_else(|e| panic!("bind web server: {e}")),
+        );
+        let addr = server.local_addr();
+        let op_page = call_one_shot(&server, addr, "POST", "/pair/local", &[], "");
+        assert_eq!(op_page.status, 200);
+        let op_token = extract_form_token(&op_page.body);
+        let op_bearer = format!("Bearer {op_token}");
+        (vault, state, srxd, server, addr, op_token, op_bearer)
+    }
+
+    #[test]
+    fn live_web_editor_save_keeps_note_bytes() {
+        if find_bin("srxd").is_none() {
+            return;
+        }
+        let (vault, _state, _srxd, server, addr, op_token, op_bearer) = boot_live_editor();
+        let rel = "pages/t.md";
+        let note_path = vault.0.join("pages/t.md");
+        let auth = [
+            ("Authorization", op_bearer.as_str()),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ];
+        let getauth = [("Authorization", op_bearer.as_str())];
+
+        // Save under the 64 KiB request-body cap keeps ASCII almost 1:1.
+        let big = format!("{}\n", "x".repeat(50 * 1024));
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("lf", b"alpha\nbeta\n".to_vec()),
+            ("crlf", b"alpha\r\nbeta\r\n".to_vec()),
+            ("mixed", b"alpha\r\nbeta\ngamma\n".to_vec()),
+            ("lone_cr", b"alpha\rbeta".to_vec()),
+            ("oneline", b"single line no newline".to_vec()),
+            ("no_final_nl", b"a\nb\nc".to_vec()),
+            ("empty", Vec::new()),
+            ("leading_nl", b"\nhello\nworld\n".to_vec()),
+            ("bom_crlf", "\u{feff}a\r\nb\r\n".as_bytes().to_vec()),
+            (
+                "emoji",
+                "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\n"
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            (
+                "invis",
+                "x\u{200b}y\u{00ad}z\u{200e}w\u{000c}v\n"
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            ("large", big.into_bytes()),
+        ];
+        for (name, bytes) in &cases {
+            fs::write(&note_path, bytes).unwrap_or_else(|e| panic!("write {name}: {e}"));
+            let page = call_one_shot(
+                &server,
+                addr,
+                "GET",
+                "/outliner?path=pages/t.md",
+                &getauth,
+                "",
+            );
+            assert_eq!(page.status, 200, "GET {name}: {}", page.body);
+            let submit = browser_textarea_submit(editor_textarea_inner(&page.body));
+            let hex = form_value(&page.body, "expected_blake3");
+            let len = form_value(&page.body, "expected_len");
+            let body = format!(
+                "session_token={}&rel_path={}&expected_blake3={hex}&expected_len={len}&markdown={}",
+                percent_encode(&op_token),
+                percent_encode(rel),
+                percent_encode(&submit),
+            );
+            let resp = call_one_shot(&server, addr, "POST", "/outliner/save", &auth, &body);
+            assert_eq!(resp.status, 200, "save {name}: {}", resp.body);
+            let after = fs::read(&note_path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+            assert_eq!(&after, bytes, "no-edit save changed bytes for case {name}");
+        }
+
+        // Editing a CRLF note keeps CRLF.
+        fs::write(&note_path, b"line1\r\nline2\r\n")
+            .unwrap_or_else(|e| panic!("write edit-crlf: {e}"));
+        let page = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/outliner?path=pages/t.md",
+            &getauth,
+            "",
+        );
+        let hex = form_value(&page.body, "expected_blake3");
+        let len = form_value(&page.body, "expected_len");
+        let body = format!(
+            "session_token={}&rel_path={}&expected_blake3={hex}&expected_len={len}&markdown={}",
+            percent_encode(&op_token),
+            percent_encode(rel),
+            percent_encode("line1\r\nline2 EDITED\r\nline3\r\n"),
+        );
+        let resp = call_one_shot(&server, addr, "POST", "/outliner/save", &auth, &body);
+        assert_eq!(resp.status, 200, "edit-crlf save: {}", resp.body);
+        let after = fs::read(&note_path).unwrap_or_else(|e| panic!("read edit-crlf: {e}"));
+        assert_eq!(
+            after, b"line1\r\nline2 EDITED\r\nline3\r\n",
+            "edited CRLF note lost CRLF"
+        );
+
+        // Editing an LF note keeps LF.
+        fs::write(&note_path, b"a\nb\n").unwrap_or_else(|e| panic!("write edit-lf: {e}"));
+        let page = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/outliner?path=pages/t.md",
+            &getauth,
+            "",
+        );
+        let hex = form_value(&page.body, "expected_blake3");
+        let len = form_value(&page.body, "expected_len");
+        let body = format!(
+            "session_token={}&rel_path={}&expected_blake3={hex}&expected_len={len}&markdown={}",
+            percent_encode(&op_token),
+            percent_encode(rel),
+            percent_encode("a\r\nb\r\nc\r\n"),
+        );
+        let resp = call_one_shot(&server, addr, "POST", "/outliner/save", &auth, &body);
+        assert_eq!(resp.status, 200, "edit-lf save: {}", resp.body);
+        let after = fs::read(&note_path).unwrap_or_else(|e| panic!("read edit-lf: {e}"));
+        assert_eq!(after, b"a\nb\nc\n", "edited LF note changed to CRLF");
+
+        // A NUL note is read-only, and a crafted save is refused without touching disk.
+        let nul_bytes = b"a\x00b\nmore\n".to_vec();
+        fs::write(&note_path, &nul_bytes).unwrap_or_else(|e| panic!("write nul: {e}"));
+        let page = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/outliner?path=pages/t.md",
+            &getauth,
+            "",
+        );
+        assert!(page.body.contains("NUL (U+0000)"), "NUL note not locked");
+        assert!(
+            !page.body.contains("action=\"/outliner/save\""),
+            "NUL note still has save form"
+        );
+        let body = format!(
+            "session_token={}&rel_path={}&expected_blake3={}&expected_len=2&markdown=zz",
+            percent_encode(&op_token),
+            percent_encode(rel),
+            "00".repeat(32),
+        );
+        let resp = call_one_shot(&server, addr, "POST", "/outliner/save", &auth, &body);
+        assert_eq!(resp.status, 403, "NUL note save not refused: {}", resp.body);
+        let after = fs::read(&note_path).unwrap_or_else(|e| panic!("read nul: {e}"));
+        assert_eq!(after, nul_bytes, "refused save still changed NUL note");
+
+        drop(vault);
+    }
 }
