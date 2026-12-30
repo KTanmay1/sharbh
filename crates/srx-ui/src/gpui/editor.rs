@@ -3466,6 +3466,8 @@ impl SharbhDesktopView {
         }
         self.workspace.project_replace_case_sensitive =
             self.workspace.workspace_search_case_sensitive;
+        // The replacement text and the preserve-case toggle come from the same Replace bar.
+        self.workspace.project_replace_preserve_case = self.editor_replace_preserve_case;
         self.workspace.multibuffer = None;
         let repl = self.editor_replace_buf.clone();
         let report = self.workspace.replace_all_in_project(&repl, kiosk)?;

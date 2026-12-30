@@ -8554,6 +8554,79 @@ fn zed_phase27_project_search_multibuffer_replace_and_kiosk_guard() {
 }
 
 #[test]
+fn project_replace_preserve_case_toggle_governs_project_replace_ff159() {
+    // FF-159: the visible preserve-case toggle must govern the project Replace All, not only the
+    // in-file Replace All. With the toggle OFF the project replace writes the replacement verbatim.
+    let dir = std::env::temp_dir().join(format!(
+        "srx-ui-ff159-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("main.rs"), "fn NEEDLE() { NEEDLE(); }\n");
+
+    // Toggle OFF: the upper-case match must become the verbatim lower-case replacement.
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert!(view.open_workspace_file("main.rs").is_ok());
+    view.workspace.workspace_search_query = "needle".to_owned();
+    view.workspace.workspace_search_case_sensitive = false;
+    assert_eq!(view.run_workspace_search(), Ok(2));
+    view.editor_replace_buf = "widget".to_owned();
+    view.editor_replace_preserve_case = false;
+    assert!(
+        view.execute_palette_action("search: replace all in project")
+            .is_ok()
+    );
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| d.buffer.line_utf8(0))
+            .as_deref(),
+        Some("fn widget() { widget(); }\n")
+    );
+
+    // Toggle ON (default): the upper-case match keeps its upper-case style.
+    let mut view2 = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert!(view2.open_workspace_file("main.rs").is_ok());
+    view2.workspace.workspace_search_query = "needle".to_owned();
+    view2.workspace.workspace_search_case_sensitive = false;
+    assert_eq!(view2.run_workspace_search(), Ok(2));
+    view2.editor_replace_buf = "widget".to_owned();
+    view2.editor_replace_preserve_case = true;
+    assert!(
+        view2
+            .execute_palette_action("search: replace all in project")
+            .is_ok()
+    );
+    assert_eq!(
+        view2
+            .workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| d.buffer.line_utf8(0))
+            .as_deref(),
+        Some("fn WIDGET() { WIDGET(); }\n")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn zed_phase27_lsp_rename_preview_apply_and_wasi_extensions() {
     let dir = std::env::temp_dir().join(format!(
         "srx-ui-zed-p27b-{}-{}",

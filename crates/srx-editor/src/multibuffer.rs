@@ -609,26 +609,13 @@ fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
 }
 
 /// Applies the capitalization style of `matched` (`UPPER`, `Title`, or `lower`) to `replacement`.
+///
+/// Delegates to [`crate::preserve_case_replace`] so the project-wide multibuffer Replace All
+/// (`FF-159`) and the in-file Replace All share one case rule. `Title` case applies only when
+/// `matched` has an uppercase first letter and all later letters lowercase. Mixed case such as
+/// `FooBar` keeps `replacement` unchanged, so `FooBar` -> `bazQux` stays `bazQux`.
 pub fn apply_preserve_case(matched: &str, replacement: &str) -> String {
-    let letters: Vec<char> = matched.chars().filter(|c| c.is_alphabetic()).collect();
-    if letters.is_empty() {
-        return replacement.to_owned();
-    }
-    if letters.iter().all(|c| c.is_uppercase()) {
-        return replacement.to_uppercase();
-    }
-    if letters.iter().all(|c| c.is_lowercase()) {
-        return replacement.to_lowercase();
-    }
-    if letters[0].is_uppercase() {
-        let mut chars = replacement.chars();
-        if let Some(first) = chars.next() {
-            let mut out = first.to_uppercase().to_string();
-            out.push_str(&chars.as_str().to_lowercase());
-            return out;
-        }
-    }
-    replacement.to_owned()
+    crate::preserve_case_replace(matched, replacement)
 }
 
 #[cfg(test)]
@@ -692,5 +679,44 @@ mod tests {
                 .and_then(|buf| buf.slice_utf8(ByteOffset(0)..buf.len_bytes()).ok()),
             Some("foo two\n".to_owned())
         );
+    }
+
+    #[test]
+    fn preserve_case_keeps_mixed_case_replacement_verbatim_and_matches_in_file_rule() {
+        // FF-159: project-wide Replace All must share one case rule with the in-file Replace All.
+        // A mixed-case match such as `FooBar` must keep the replacement verbatim, not Title-case it.
+        assert_eq!(apply_preserve_case("FooBar", "bazQux"), "bazQux");
+        assert_eq!(
+            apply_preserve_case("FooBar", "bazQux"),
+            crate::preserve_case_replace("FooBar", "bazQux")
+        );
+        // Pure styles still match the in-file rule.
+        assert_eq!(apply_preserve_case("FOO", "bar"), "BAR");
+        assert_eq!(apply_preserve_case("Foo", "bar"), "Bar");
+        assert_eq!(apply_preserve_case("foo", "BAR"), "bar");
+
+        // The project preview and the project replace must agree, and both must keep mixed case verbatim.
+        let mut mb = MultiBuffer::new();
+        let Some(id) = mb.try_insert_buffer("a.rs", RopeBuffer::from_str("let FooBar = 1;\n"))
+        else {
+            panic!("insert a.rs");
+        };
+        assert!(mb.add_excerpt(id, "a.rs", 0..1, 0).is_some());
+        let opts = ReplaceOptions {
+            case_sensitive: true,
+            whole_word: false,
+            preserve_case: true,
+        };
+        let preview = mb.preview_replace_all("FooBar", "bazQux", opts);
+        assert_eq!(preview.items.len(), 1);
+        assert_eq!(preview.items[0].edit.replacement, "bazQux");
+        let report = mb
+            .replace_all_in_multibuffer("FooBar", "bazQux", opts)
+            .unwrap_or_default();
+        assert_eq!(report.replacements, 1);
+        let text = mb
+            .buffer(id)
+            .and_then(|b| b.slice_utf8(ByteOffset(0)..b.len_bytes()).ok());
+        assert_eq!(text.as_deref(), Some("let bazQux = 1;\n"));
     }
 }
