@@ -1104,6 +1104,22 @@ impl DaemonRuntime {
         }
         let streamed_live = shown > 0;
         let ttft_ms = first_token_ms.unwrap_or(0);
+        // Name the files the agent wrote with its file tools that git ignores.
+        // `git add -A` skips them, so the patch never carries them. A build output
+        // a command made is never named, only a file-tool write. This runs even
+        // when the staged diff is empty, so an ignored-only turn still tells the
+        // user what did not reach them. It stays in its own `isolated` block right
+        // after the token count, so it does not collide with a change to the main
+        // block below or with a note inserted just before it.
+        if isolated {
+            let agent_paths = agent_written_paths(&stdout, &run_root);
+            if let Some(note) = undelivered_files_note(&run_root, &agent_paths) {
+                assistant.push_str(&note);
+                if streamed_live {
+                    emit_cuj1_text_delta(self, session_id, turn_id, &note);
+                }
+            }
+        }
 
         // Tell the user the model failed, next to any apply or verify note, so
         // both facts reach every surface. The note goes in before the apply path
@@ -1188,7 +1204,11 @@ impl DaemonRuntime {
                 }
                 self.cuj1_save_restore_point(session_id, workspace, &diff)?;
                 let apply_note = if let Err(reason) = apply_diff(workspace, &diff) {
-                    format!("\nRestore Point saved. Apply failed: {reason}")
+                    apply_failed_note(
+                        &reason,
+                        restore_point_diff_path(&self.config.state_dir, session_id).as_deref(),
+                        &patch_add_targets(&run_root, workspace),
+                    )
                 } else {
                     // Record the post-turn state so an undo can tell this output
                     // apart from a later user edit. A failed record must not fail
@@ -1776,6 +1796,272 @@ fn apply_diff(workspace: &Path, diff: &str) -> Result<(), String> {
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
+}
+
+/// Most undelivered files named in a turn note before a trailing count.
+const MAX_UNDELIVERED_SHOWN: usize = 10;
+
+/// Most patch files named in the apply-failure recovery before it falls back to
+/// `git add -u`.
+const MAX_RECOVERY_ADD: usize = 10;
+
+/// Lists the workspace paths the agent wrote with its file tools during the
+/// run. It reads the `events` the agent reported and keeps a path only when the
+/// same call id has a `ToolCompleted` with `ok=true` and no `ToolDenied`, so a
+/// write that was refused or failed is never named. It keeps only `write_file`,
+/// `edit_file`, and `apply_patch` paths, including each hunk path of a multi-file
+/// patch, so a file a command produced, such as a build output, never appears.
+/// Each kept path is made relative to `run_root` and must exist there now, so a
+/// file written and then deleted, an absolute path outside the worktree, or a
+/// path that escapes it is dropped without hiding the others.
+fn agent_written_paths(stdout: &[u8], run_root: &Path) -> Vec<String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(stdout) else {
+        return Vec::new();
+    };
+    let Some(events) = value.get("events").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut completed_ok: BTreeSet<String> = BTreeSet::new();
+    let mut denied: BTreeSet<String> = BTreeSet::new();
+    let mut requested: Vec<(String, Vec<String>)> = Vec::new();
+    for ev in events {
+        if let Some(done) = ev.get("ToolCompleted") {
+            if done.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+                && let Some(id) = done.get("id").and_then(serde_json::Value::as_str)
+            {
+                completed_ok.insert(id.to_owned());
+            }
+            continue;
+        }
+        if let Some(deny) = ev.get("ToolDenied") {
+            if let Some(id) = deny.get("id").and_then(serde_json::Value::as_str) {
+                denied.insert(id.to_owned());
+            }
+            continue;
+        }
+        let Some(call) = ev.get("ToolRequested").and_then(|t| t.get("call")) else {
+            continue;
+        };
+        let name = call
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !matches!(name, "write_file" | "edit_file" | "apply_patch") {
+            continue;
+        }
+        let Some(id) = call.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(args) = call.get("arguments") else {
+            continue;
+        };
+        let mut paths = Vec::new();
+        if let Some(path) = args.get("path").and_then(serde_json::Value::as_str) {
+            paths.push(path.to_owned());
+        }
+        if let Some(hunks) = args.get("hunks").and_then(serde_json::Value::as_array) {
+            for hunk in hunks {
+                if let Some(path) = hunk.get("path").and_then(serde_json::Value::as_str) {
+                    paths.push(path.to_owned());
+                }
+            }
+        }
+        if !paths.is_empty() {
+            requested.push((id.to_owned(), paths));
+        }
+    }
+    let Ok(root_canon) = run_root.canonicalize() else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (id, paths) in &requested {
+        if !completed_ok.contains(id) || denied.contains(id) {
+            continue;
+        }
+        for path in paths {
+            if let Some(rel) = resolve_in_run_root(&root_canon, path)
+                && !out.iter().any(|seen| seen == &rel)
+            {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
+/// Resolves `path` to a path relative to `run_root` that exists under it now.
+/// `root_canon` is the canonical `run_root`. It returns `None` for a path that
+/// does not exist, or one that resolves outside `run_root`, such as an absolute
+/// path elsewhere or one that escapes with `..`. It accepts an absolute path only
+/// when it is inside `run_root`, returned relative.
+fn resolve_in_run_root(root_canon: &Path, path: &str) -> Option<String> {
+    let candidate = if Path::new(path).is_absolute() {
+        PathBuf::from(path)
+    } else {
+        root_canon.join(path)
+    };
+    let canon = candidate.canonicalize().ok()?;
+    let rel = canon.strip_prefix(root_canon).ok()?;
+    rel.to_str().map(ToOwned::to_owned)
+}
+
+/// Returns the subset of `paths` that git ignores in `run_root`. It asks git,
+/// which folds no directory and names each real path. It never fails the turn: an
+/// unreadable result yields an empty list, so the note stays silent rather than
+/// guess.
+fn git_check_ignore(run_root: &Path, paths: &[String]) -> Vec<String> {
+    // `check-ignore -z` only reads paths from stdin, so feed them NUL-ended and
+    // read the matched subset NUL-ended. This keeps any path byte intact.
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    let child = Command::new("git")
+        .args(["check-ignore", "--stdin", "-z"])
+        .current_dir(run_root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return Vec::new();
+    };
+    // Write stdin on a separate thread while the main thread drains stdout with
+    // `wait_with_output`, so a long path list cannot deadlock with the daemon
+    // still writing while git blocks on a full stdout pipe. Dropping the handle
+    // in the thread closes stdin, so git sees the end of the input.
+    let stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(&input);
+        }
+    });
+    let out = child.wait_with_output();
+    let _ = writer.join();
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    // `check-ignore` exits 1 when nothing matches; that is not an error.
+    if !out.status.success() && out.status.code() != Some(1) {
+        return Vec::new();
+    }
+    out.stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|p| std::str::from_utf8(p).ok())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Builds the note that names the agent's file-tool writes that git ignores, so
+/// `git add -A` skipped them and the patch did not carry them. It shows at most
+/// [`MAX_UNDELIVERED_SHOWN`] names and then a count. It returns `None` when the
+/// turn delivered every file the agent wrote.
+fn undelivered_files_note(run_root: &Path, agent_paths: &[String]) -> Option<String> {
+    if agent_paths.is_empty() {
+        return None;
+    }
+    let ignored = git_check_ignore(run_root, agent_paths);
+    if ignored.is_empty() {
+        return None;
+    }
+    let total = ignored.len();
+    let shown = ignored
+        .iter()
+        .take(MAX_UNDELIVERED_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let hidden = total.saturating_sub(MAX_UNDELIVERED_SHOWN);
+    let more = if hidden > 0 {
+        format!(", and {hidden} more")
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "\nYour .gitignore excludes {total} file(s) the agent wrote, so the turn did not apply them: {shown}{more}."
+    ))
+}
+
+/// Lists the patch's target paths that also exist in the user's tree, so the
+/// recovery note stages only those files. It reads the staged names with `-z`,
+/// so no path is quoted, and keeps a path only when `workspace` holds it. An
+/// untracked file the user did not stage, such as a secret, is never named.
+fn patch_add_targets(run_root: &Path, workspace: &Path) -> Vec<String> {
+    let out = Command::new("git")
+        .args(["diff", "--cached", "--name-only", "-z"])
+        .current_dir(run_root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .output();
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    out.stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|p| std::str::from_utf8(p).ok())
+        .filter(|p| !p.is_empty())
+        .filter(|p| workspace.join(p).exists())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Returns the saved patch path for the latest Restore Point of `session_id`.
+fn restore_point_diff_path(state_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    let dir = state_dir.join("restore-points");
+    latest_restore_stem(&dir, session_id).map(|stem| dir.join(format!("{stem}.diff")))
+}
+
+/// Single-quotes a path for a copy-ready shell command, so a space or a quote in
+/// the path does not break the command.
+fn shell_quote(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('\'');
+    for ch in path.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Builds the apply-failure note. It names the saved patch and a tested recovery
+/// that keeps the user's own edits. The recovery stages the current work first,
+/// so `git apply --3way` has an index to merge against; without that stage the
+/// command stops with "does not match index" and changes nothing. A conflict
+/// writes markers and keeps the user's text.
+fn apply_failed_note(reason: &str, patch_path: Option<&Path>, add_targets: &[String]) -> String {
+    let Some(patch) = patch_path else {
+        return format!("\nRestore Point saved. Apply failed: {reason}");
+    };
+    let quoted_patch = shell_quote(&patch.to_string_lossy());
+    // Stage only the patch files that exist in the user's tree, each shell-quoted,
+    // so an unrelated or untracked file, such as a secret, stays unstaged. Fall
+    // back to `git add -u` when there is none to name or too many to list; it
+    // stages tracked edits only and never adds an untracked file.
+    let stage = if add_targets.is_empty() || add_targets.len() > MAX_RECOVERY_ADD {
+        "git add -u".to_owned()
+    } else {
+        let quoted: Vec<String> = add_targets.iter().map(|t| shell_quote(t)).collect();
+        format!("git add -- {}", quoted.join(" "))
+    };
+    format!(
+        "\nRestore Point saved. Apply failed: {reason}\nThe patch is at {path}.\nStage your current work with `{stage}`, then run: git apply --3way {quoted_patch}\nA conflict writes markers and keeps your text.",
+        path = patch.display()
+    )
 }
 
 fn parse_session_uuid(session_id: &str) -> Option<uuid::Uuid> {
@@ -2705,5 +2991,236 @@ mod tests {
         }
         assert_eq!(texts, vec!["Hel".to_owned(), "lo world".to_owned()]);
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn agent_written_paths_counts_only_successful_existing_writes() {
+        // A path is named only when its call completed with ok=true and was not
+        // denied, and the file exists under run_root now. A `run_command` output,
+        // a denied write, a failed write, a written-then-deleted file, and an
+        // absolute path outside the worktree are all dropped. The outside path
+        // does not hide the real writes beside it.
+        let base = std::env::temp_dir().join(format!("srxd-awp-{}", uuid::Uuid::now_v7()));
+        let run = base.join("run");
+        fs::create_dir_all(run.join("dist")).ok();
+        fs::create_dir_all(run.join("src")).ok();
+        fs::write(run.join("good.txt"), "ok\n").ok();
+        fs::write(run.join("dist/app.js"), "ok\n").ok();
+        fs::write(run.join("src/y.rs"), "ok\n").ok();
+        fs::write(base.join("outside.txt"), "secret\n").ok();
+        let outside = base.join("outside.txt");
+        let outside = outside.to_string_lossy();
+        let stdout = format!(
+            r#"{{"final_text":"done","events":[
+            {{"ToolRequested":{{"turn":1,"call":{{"id":"ok1","name":"write_file","arguments":{{"path":"good.txt","content":"X"}}}}}}}},
+            {{"ToolCompleted":{{"turn":1,"id":"ok1","name":"write_file","ok":true,"summary":"wrote"}}}},
+            {{"ToolRequested":{{"turn":1,"call":{{"id":"patch","name":"apply_patch","arguments":{{"hunks":[{{"path":"dist/app.js"}},{{"path":"src/y.rs"}}]}}}}}}}},
+            {{"ToolCompleted":{{"turn":1,"id":"patch","name":"apply_patch","ok":true,"summary":"ok"}}}},
+            {{"ToolRequested":{{"turn":1,"call":{{"id":"den","name":"write_file","arguments":{{"path":"denied.txt","content":"X"}}}}}}}},
+            {{"ToolDenied":{{"turn":1,"id":"den","name":"write_file","reason":"policy"}}}},
+            {{"ToolRequested":{{"turn":1,"call":{{"id":"fail","name":"write_file","arguments":{{"path":"failed.txt","content":"X"}}}}}}}},
+            {{"ToolCompleted":{{"turn":1,"id":"fail","name":"write_file","ok":false,"summary":"err"}}}},
+            {{"ToolRequested":{{"turn":1,"call":{{"id":"gone","name":"write_file","arguments":{{"path":"gone.txt","content":"X"}}}}}}}},
+            {{"ToolCompleted":{{"turn":1,"id":"gone","name":"write_file","ok":true,"summary":"wrote"}}}},
+            {{"ToolRequested":{{"turn":1,"call":{{"id":"out","name":"write_file","arguments":{{"path":"{outside}","content":"X"}}}}}}}},
+            {{"ToolCompleted":{{"turn":1,"id":"out","name":"write_file","ok":true,"summary":"wrote"}}}},
+            {{"ToolRequested":{{"turn":1,"call":{{"id":"run","name":"run_command","arguments":{{"program":"cargo"}}}}}}}},
+            {{"ToolCompleted":{{"turn":1,"id":"run","name":"run_command","ok":true,"summary":"done"}}}}
+        ]}}"#
+        );
+        let got = super::agent_written_paths(stdout.as_bytes(), &run);
+        assert_eq!(
+            got,
+            vec![
+                "good.txt".to_owned(),
+                "dist/app.js".to_owned(),
+                "src/y.rs".to_owned(),
+            ],
+            "got: {got:?}"
+        );
+        // Malformed output yields no paths rather than a panic.
+        assert!(super::agent_written_paths(b"not json", &run).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn git_check_ignore_handles_a_long_path_list_without_deadlock() {
+        // A long path list must not deadlock the stdin and stdout pipes. Every
+        // path matches the ignore rule, so git echoes the whole list back. The
+        // earlier version wrote all of stdin before reading stdout and could
+        // block both sides at once on a list this size.
+        let base = std::env::temp_dir().join(format!("srxd-ci-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&base).ok();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        fs::write(base.join(".gitignore"), "*.log\n").ok();
+        let paths: Vec<String> = (0..20_000).map(|i| format!("f{i}.log")).collect();
+        let ignored = super::git_check_ignore(&base, &paths);
+        assert_eq!(
+            ignored.len(),
+            paths.len(),
+            "all paths match the ignore rule"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn undelivered_files_note_names_only_ignored_agent_writes() {
+        // The note names only the agent's file-tool writes that git ignores. A
+        // delivered file and a file git does not ignore never appear.
+        let base = std::env::temp_dir().join(format!("srxd-undeliv-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(base.join("src")).ok();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        fs::write(base.join(".gitignore"), ".env\ndist/\ntarget/\n").ok();
+        let agent_paths = vec![
+            ".env".to_owned(),
+            "dist/app.js".to_owned(),
+            "src/keep.rs".to_owned(),
+            "target/debug/out".to_owned(),
+        ];
+        let note = match super::undelivered_files_note(&base, &agent_paths) {
+            Some(text) => text,
+            None => {
+                let _ = fs::remove_dir_all(&base);
+                panic!("expected an undelivered note");
+            }
+        };
+        assert!(note.contains(".env"), "note: {note}");
+        // The directory is not folded; git names the real path.
+        assert!(note.contains("dist/app.js"), "note: {note}");
+        // A delivered, non-ignored file is never named.
+        assert!(!note.contains("src/keep.rs"), "note: {note}");
+        // A build output the agent wrote with a file tool and git ignores is
+        // still the agent's file, so it is honest to name it.
+        assert!(note.contains("target/debug/out"), "note: {note}");
+        // An empty agent-write list yields no note.
+        assert!(super::undelivered_files_note(&base, &[]).is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_failed_note_names_patch_and_a_working_recovery() {
+        // The note names the saved patch, stages first, then runs the tested
+        // 3-way recovery, and shows the patch path shell-quoted for a state dir
+        // that holds a space.
+        let patch = std::path::Path::new("/state dir/restore-points/sess-7.diff");
+        // A short list names each file, shell-quoted, including a path with a
+        // space. The note stages only these files, never `git add -A`.
+        let note = super::apply_failed_note(
+            "patch does not apply",
+            Some(patch),
+            &["src/lib.rs".to_owned(), "a b.rs".to_owned()],
+        );
+        assert!(
+            note.contains("Apply failed: patch does not apply"),
+            "note: {note}"
+        );
+        assert!(
+            note.contains("/state dir/restore-points/sess-7.diff"),
+            "note: {note}"
+        );
+        assert!(
+            note.contains("git add -- 'src/lib.rs' 'a b.rs'"),
+            "note: {note}"
+        );
+        assert!(
+            !note.contains("git add -A"),
+            "note must not stage all: {note}"
+        );
+        assert!(
+            note.contains("git apply --3way '/state dir/restore-points/sess-7.diff'"),
+            "note: {note}"
+        );
+        assert!(note.contains("keeps your text"), "note: {note}");
+        assert!(
+            !note.contains("nothing is lost"),
+            "note overpromises: {note}"
+        );
+        // No stray indentation: every line starts at the left margin.
+        assert!(!note.contains("\n   "), "note has indent artifact: {note}");
+        // Too many files, or none, fall back to `git add -u`, which adds no
+        // untracked file such as a secret.
+        let many: Vec<String> = (0..11).map(|i| format!("f{i}.rs")).collect();
+        let note_many = super::apply_failed_note("x", Some(patch), &many);
+        assert!(note_many.contains("git add -u"), "note: {note_many}");
+        assert!(!note_many.contains("git add --"), "note: {note_many}");
+        let note_empty = super::apply_failed_note("x", Some(patch), &[]);
+        assert!(note_empty.contains("git add -u"), "note: {note_empty}");
+        // Without a known patch path the note stays short and honest.
+        let plain = super::apply_failed_note("boom", None, &[]);
+        assert_eq!(plain, "\nRestore Point saved. Apply failed: boom");
+    }
+
+    #[test]
+    fn patch_add_targets_lists_staged_tree_files_not_untracked() {
+        // The recovery targets are the patch's files that exist in the user tree.
+        // A staged file missing from the user tree, and an untracked secret that
+        // was never staged, are both excluded.
+        let base = std::env::temp_dir().join(format!("srxd-pat-{}", uuid::Uuid::now_v7()));
+        let run = base.join("run");
+        let ws = base.join("ws");
+        fs::create_dir_all(run.join("src")).ok();
+        fs::create_dir_all(&ws).ok();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&run)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        let _ = git(&["config", "user.email", "t@t"]);
+        let _ = git(&["config", "user.name", "t"]);
+        let _ = git(&["config", "commit.gpgsign", "false"]);
+        fs::write(run.join("src/lib.rs"), "base\n").ok();
+        assert!(git(&["add", "-A"]));
+        assert!(git(&["commit", "-qm", "base"]));
+        // Stage a modified tracked file and a new staged file.
+        fs::write(run.join("src/lib.rs"), "changed\n").ok();
+        fs::write(run.join("new.rs"), "new\n").ok();
+        // An untracked secret the user never staged.
+        fs::write(run.join("secret.env"), "TOKEN=abc\n").ok();
+        assert!(git(&["add", "src/lib.rs", "new.rs"]));
+        // The user tree holds src/lib.rs but not new.rs or the secret.
+        fs::create_dir_all(ws.join("src")).ok();
+        fs::write(ws.join("src/lib.rs"), "user\n").ok();
+        let targets = super::patch_add_targets(&run, &ws);
+        assert_eq!(
+            targets,
+            vec!["src/lib.rs".to_owned()],
+            "targets: {targets:?}"
+        );
+        assert!(!targets.iter().any(|t| t == "secret.env"), "secret leaked");
+        let _ = fs::remove_dir_all(&base);
     }
 }
