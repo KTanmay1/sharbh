@@ -344,3 +344,164 @@ pub fn render_review_detail_page(model: &ReviewDetailPageModel) -> String {
 
     render_page_shell("Review Item", &body)
 }
+
+/// Count of outcomes from one batch approval pass.
+///
+/// Each field counts units. The sum of `approved`, `frozen`, `not_ready` and
+/// `refused` equals `total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BatchApprovalOutcome {
+    /// Total review units that the pass examined.
+    pub total: usize,
+    /// Units that the daemon approved in this pass.
+    pub approved: usize,
+    /// Units skipped because the review scope is frozen.
+    pub frozen: usize,
+    /// Units skipped because they are not ready for batch approval.
+    pub not_ready: usize,
+    /// Units that the daemon refused.
+    pub refused: usize,
+}
+
+impl BatchApprovalOutcome {
+    /// Returns `true` only when every examined unit was approved.
+    pub fn is_full_success(&self) -> bool {
+        self.total > 0 && self.approved == self.total
+    }
+}
+
+/// Builds a fixed-text result sentence from one batch approval pass.
+///
+/// The text uses only fixed words and the checked integer counts. It never
+/// contains text from the request. Zero approvals never read as a success.
+pub fn summarize_batch_approval(outcome: &BatchApprovalOutcome) -> String {
+    if outcome.total == 0 {
+        return "No reviews were ready for batch approval.".to_owned();
+    }
+    let mut text = format!(
+        "Approved {} of {} reviews.",
+        outcome.approved, outcome.total
+    );
+    if outcome.frozen > 0 {
+        let _ = write!(
+            text,
+            " Skipped {} because the review scope is frozen.",
+            outcome.frozen
+        );
+    }
+    if outcome.not_ready > 0 {
+        let _ = write!(
+            text,
+            " Skipped {} because they are not ready for batch approval.",
+            outcome.not_ready
+        );
+    }
+    if outcome.refused > 0 {
+        let _ = write!(text, " The daemon refused {}.", outcome.refused);
+    }
+    text
+}
+
+/// Maps a `GET /review` notice code to fixed text.
+///
+/// Only known codes map to text. An unknown or absent code returns `None`, so a
+/// crafted link cannot put free text on the page.
+pub fn review_queue_notice(code: Option<&str>) -> Option<String> {
+    match code {
+        Some("batch_approved") => Some("Approved all ready reviews.".to_owned()),
+        Some("frozen") => Some("Froze the review scope.".to_owned()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_units_is_not_a_success() {
+        let out = BatchApprovalOutcome::default();
+        assert!(!out.is_full_success());
+        assert_eq!(
+            summarize_batch_approval(&out),
+            "No reviews were ready for batch approval."
+        );
+    }
+
+    #[test]
+    fn frozen_scope_reports_zero_approved() {
+        let out = BatchApprovalOutcome {
+            total: 3,
+            approved: 0,
+            frozen: 3,
+            not_ready: 0,
+            refused: 0,
+        };
+        assert!(!out.is_full_success());
+        assert_eq!(
+            summarize_batch_approval(&out),
+            "Approved 0 of 3 reviews. Skipped 3 because the review scope is frozen."
+        );
+    }
+
+    #[test]
+    fn partial_pass_reports_true_count_and_reasons() {
+        let out = BatchApprovalOutcome {
+            total: 5,
+            approved: 2,
+            frozen: 1,
+            not_ready: 2,
+            refused: 0,
+        };
+        assert!(!out.is_full_success());
+        assert_eq!(
+            summarize_batch_approval(&out),
+            "Approved 2 of 5 reviews. Skipped 1 because the review scope is frozen. \
+Skipped 2 because they are not ready for batch approval."
+        );
+    }
+
+    #[test]
+    fn refused_units_appear_in_the_count() {
+        let out = BatchApprovalOutcome {
+            total: 4,
+            approved: 1,
+            frozen: 0,
+            not_ready: 0,
+            refused: 3,
+        };
+        assert!(!out.is_full_success());
+        assert_eq!(
+            summarize_batch_approval(&out),
+            "Approved 1 of 4 reviews. The daemon refused 3."
+        );
+    }
+
+    #[test]
+    fn all_approved_is_a_success() {
+        let out = BatchApprovalOutcome {
+            total: 2,
+            approved: 2,
+            frozen: 0,
+            not_ready: 0,
+            refused: 0,
+        };
+        assert!(out.is_full_success());
+        assert_eq!(summarize_batch_approval(&out), "Approved 2 of 2 reviews.");
+    }
+
+    #[test]
+    fn notice_allowlist_rejects_free_text() {
+        assert_eq!(
+            review_queue_notice(Some("batch_approved")).as_deref(),
+            Some("Approved all ready reviews.")
+        );
+        assert_eq!(
+            review_queue_notice(Some("frozen")).as_deref(),
+            Some("Froze the review scope.")
+        );
+        assert_eq!(review_queue_notice(Some("5 of 5 approved")), None);
+        assert_eq!(review_queue_notice(Some("<script>")), None);
+        assert_eq!(review_queue_notice(None), None);
+    }
+}

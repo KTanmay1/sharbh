@@ -27150,23 +27150,17 @@ fn require_review_operator(session: &crate::security::WebSessionSummary) -> Resu
     Ok(())
 }
 
-fn handle_review_queue_get(
-    req: &HttpRequest,
-    cfg: &WebSecurityConfig,
-    auth: &Mutex<WebAuthState>,
-    now_ns: i64,
-) -> HttpResponse {
-    let (token, session, used_bearer) = match resolve_review_session(req, auth, now_ns) {
-        Ok(res) => res,
-        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
-    };
-    let repo_id = req
-        .query
-        .get("repo")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("default");
-    let (status, items) = match cfg.state_dir.as_deref() {
+/// Fetches the review queue status and display rows for the review page.
+///
+/// Returns a safe empty status when the daemon state is absent or a call fails.
+fn fetch_review_queue(
+    state_dir: Option<&std::path::Path>,
+    repo_id: &str,
+) -> (
+    srx_proto::ReviewQueueStatusResp,
+    Vec<crate::review::ReviewQueueListItem>,
+) {
+    match state_dir {
         Some(state_dir) => {
             let status_val = crate::daemon::frontier_daemon_call_json(
                 state_dir,
@@ -27229,7 +27223,26 @@ fn handle_review_queue_get(
             },
             Vec::new(),
         ),
+    }
+}
+
+fn handle_review_queue_get(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
     };
+    let repo_id = req
+        .query
+        .get("repo")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("default");
+    let (status, items) = fetch_review_queue(cfg.state_dir.as_deref(), repo_id);
     let csrf_token = match auth
         .lock()
         .ok()
@@ -27243,7 +27256,7 @@ fn handle_review_queue_get(
         status,
         items,
         csrf_token,
-        notice: req.query.get("notice").cloned(),
+        notice: crate::review::review_queue_notice(req.query.get("notice").map(String::as_str)),
         read_only: session.role != "Operator",
     });
     let mut headers = document_headers();
@@ -27345,7 +27358,7 @@ fn handle_review_batch_approve_post(
     auth: &Mutex<WebAuthState>,
     now_ns: i64,
 ) -> HttpResponse {
-    let (token, session, _) = match resolve_review_session(req, auth, now_ns) {
+    let (token, session, used_bearer) = match resolve_review_session(req, auth, now_ns) {
         Ok(res) => res,
         Err(err) => return HttpResponse::err_html(cfg.egress, &err),
     };
@@ -27368,42 +27381,105 @@ fn handle_review_batch_approve_post(
             &WebError::Forbidden("Daemon state unavailable.".to_owned()),
         );
     };
-    if let Ok(units_val) = crate::daemon::frontier_daemon_call_json(
+    let mut outcome = crate::review::BatchApprovalOutcome::default();
+    let units_val = match crate::daemon::frontier_daemon_call_json(
         state_dir,
         srx_proto::rpc_kind::CMD_REVIEW_UNIT_LIST,
         &serde_json::json!({ "task_id": null, "limit": 200 }),
-    ) && let Ok(units) = serde_json::from_value::<Vec<srx_proto::ReviewUnitSummary>>(units_val)
-    {
+    ) {
+        Ok(val) => val,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Ok(units) = serde_json::from_value::<Vec<srx_proto::ReviewUnitSummary>>(units_val) {
         for unit in units {
-            if let Ok(proof_val) = crate::daemon::frontier_daemon_call_json(
+            outcome.total += 1;
+            let Ok(proof_val) = crate::daemon::frontier_daemon_call_json(
                 state_dir,
                 srx_proto::rpc_kind::CMD_REVIEW_PROOF_GET,
                 &serde_json::json!({ "review_id": unit.review_id }),
-            ) && let Ok(proof) =
-                serde_json::from_value::<srx_proto::ReviewProofGetResp>(proof_val)
-                && proof.receipt.tier == srx_proto::ReviewTier::AutoVerified
-                && proof.receipt.batch_approval_required
+            ) else {
+                outcome.not_ready += 1;
+                continue;
+            };
+            let Ok(proof) = serde_json::from_value::<srx_proto::ReviewProofGetResp>(proof_val)
+            else {
+                outcome.not_ready += 1;
+                continue;
+            };
+            // Skip units that batch approval does not cover. Report the frozen
+            // scope apart from units that are not ready for another reason.
+            if proof.receipt.tier != srx_proto::ReviewTier::AutoVerified
+                || !proof.receipt.batch_approval_required
             {
-                let decide = srx_proto::ReviewDecideReq {
-                    review_id: unit.review_id,
-                    disposition: srx_proto::ReviewDisposition::BatchApprove,
-                    expected_global_epoch: proof.global_epoch,
-                    expected_repo_epoch: proof.repo_epoch,
-                    expected_tier: proof.receipt.tier,
-                    expected_proof_bundle_blake3: proof.proof_bundle_blake3,
-                    expected_wave_digest: proof.wave_digest,
-                };
-                if let Ok(val) = serde_json::to_value(decide) {
-                    let _ = crate::daemon::frontier_daemon_call_json(
-                        state_dir,
-                        srx_proto::rpc_kind::CMD_REVIEW_DECIDE,
-                        &val,
-                    );
+                if proof.receipt.effective_frozen {
+                    outcome.frozen += 1;
+                } else {
+                    outcome.not_ready += 1;
                 }
+                continue;
+            }
+            let decide = srx_proto::ReviewDecideReq {
+                review_id: unit.review_id,
+                disposition: srx_proto::ReviewDisposition::BatchApprove,
+                expected_global_epoch: proof.global_epoch,
+                expected_repo_epoch: proof.repo_epoch,
+                expected_tier: proof.receipt.tier,
+                expected_proof_bundle_blake3: proof.proof_bundle_blake3,
+                expected_wave_digest: proof.wave_digest,
+            };
+            // Count the real daemon result. A refused decision is never an
+            // approval, so it moves the unit into the refused count.
+            let decided = match serde_json::to_value(decide) {
+                Ok(val) => crate::daemon::frontier_daemon_call_json(
+                    state_dir,
+                    srx_proto::rpc_kind::CMD_REVIEW_DECIDE,
+                    &val,
+                )
+                .is_ok(),
+                Err(_) => false,
+            };
+            if decided {
+                outcome.approved += 1;
+            } else {
+                outcome.refused += 1;
             }
         }
     }
-    HttpResponse::see_other("/review?notice=batch_approved")
+    // Keep the success page for a full approval pass.
+    if outcome.is_full_success() {
+        return HttpResponse::see_other("/review?notice=batch_approved");
+    }
+    // Render the true result directly. The count text uses checked integers on
+    // the server and never travels through the URL.
+    let (status, items) = fetch_review_queue(Some(state_dir), "default");
+    let csrf_token = match auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.mint_review_csrf_token(&token, now_ns))
+    {
+        Ok(tok) => tok,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let html = crate::review::render_review_queue_page(&crate::review::ReviewQueuePageModel {
+        status,
+        items,
+        csrf_token,
+        notice: Some(crate::review::summarize_batch_approval(&outcome)),
+        read_only: session.role != "Operator",
+    });
+    let mut headers = document_headers();
+    if used_bearer && let Ok(set_cookie) = crate::security::build_session_set_cookie_header(&token)
+    {
+        headers.push(("Set-Cookie", set_cookie));
+    }
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/html; charset=utf-8",
+        headers,
+        body: html.into_bytes(),
+    }
 }
 
 fn handle_review_freeze_post(
