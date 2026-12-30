@@ -107,6 +107,91 @@ async fn live_three_turn_read_edit_and_finish_loop() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
+#[tokio::test]
+async fn attach_reference_reaches_model_and_read_tool_opens_plain_path() {
+    let ws = temp_dir("attach-ref");
+    std::fs::create_dir_all(ws.join("src")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::write(ws.join("src/foo.rs"), "pub fn foo() { /* MARKER_7F3 */ }\n")
+        .unwrap_or_else(|e| panic!("write: {e}"));
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("addr: {e}"))
+        .port();
+    let captured = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_bg = Arc::clone(&captured);
+    let turn_counter = Arc::new(AtomicUsize::new(0));
+    let counter_bg = Arc::clone(&turn_counter);
+
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let req = read_full_http_req(&mut sock).await;
+                let step = counter_bg.fetch_add(1, Ordering::SeqCst);
+                if step == 0 {
+                    *captured_bg.lock().unwrap_or_else(|e| e.into_inner()) = req;
+                }
+                let content = if step == 0 {
+                    serde_json::json!({
+                        "tool_calls": [{
+                            "id": "c1",
+                            "name": "read_file",
+                            "arguments": { "path": "src/foo.rs" }
+                        }]
+                    })
+                    .to_string()
+                } else {
+                    "done".to_owned()
+                };
+                let _ = sock.write_all(sse_response(&content).as_bytes()).await;
+            }
+        }
+    });
+
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)
+        .unwrap_or_else(|e| panic!("transport: {e}"))
+        .with_protocol(WireProtocol::OpenAiChat);
+    let mut runner = AgentLoopRunner::new(
+        transport,
+        AgentLoopConfig::for_workspace(ws.clone(), "gpt-test"),
+    )
+    .unwrap_or_else(|e| panic!("runner: {e}"));
+    let outcome = runner
+        .run_prompt("@src/foo.rs explain this", CancelToken::new(), |_| {})
+        .await
+        .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+
+    assert!(!outcome.halted);
+    assert_eq!(outcome.tool_calls_executed, 1);
+
+    // The `@` reference reaches the model request body verbatim.
+    let req = captured.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(
+        req.contains("@src/foo.rs"),
+        "request body missing reference"
+    );
+
+    // The read tool opens the plain path the model derives from the reference,
+    // and refuses the literal `@`-prefixed form (the agent does not strip `@`).
+    let mut tools = BuiltinWorkspaceTools::new(&ws).unwrap_or_else(|e| panic!("tools: {e}"));
+    let (ok, body) = tools.execute(1, "read_file", &serde_json::json!({ "path": "src/foo.rs" }));
+    assert!(ok, "read_file src/foo.rs failed: {body}");
+    assert!(
+        body.contains("MARKER_7F3"),
+        "read did not open the file: {body}"
+    );
+    let (ok_at, _) = tools.execute(
+        2,
+        "read_file",
+        &serde_json::json!({ "path": "@src/foo.rs" }),
+    );
+    assert!(!ok_at, "read tool must refuse the @-prefixed literal path");
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
 #[test]
 fn workspace_tools_reject_path_traversal() {
     let ws = temp_dir("traversal");

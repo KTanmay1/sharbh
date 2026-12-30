@@ -799,6 +799,30 @@ impl SharbhDesktopView {
             .collect();
         let has_chips = !chip_payloads.is_empty();
         let raw_inline = self.oc.chat_composer.input.trim().to_owned();
+        // `/attach <file>` inserts the workspace file reference the same way the
+        // `@` typeahead does, because srxd drops ChatPromptReq file attachments.
+        if let Some(arg) = raw_inline.strip_prefix("/attach")
+            && (arg.is_empty() || arg.starts_with(char::is_whitespace))
+        {
+            let path = arg.trim();
+            if path.is_empty() {
+                self.status_message =
+                    "Use /attach <file> to add a workspace file to your message.".to_owned();
+            } else {
+                match self.attach_reference_for(path) {
+                    Ok(reference) => {
+                        self.oc.chat_composer.input = format!("{reference} ");
+                        self.oc.chat_composer.slash_menu_open = false;
+                        self.oc.chat_composer.mention_menu_open = false;
+                        self.status_message = format!(
+                            "Added {path} to your message. The agent reads it from the workspace."
+                        );
+                    }
+                    Err(msg) => self.status_message = msg,
+                }
+            }
+            return;
+        }
         let raw = if has_chips {
             let mut parts = Vec::new();
             if !raw_inline.is_empty() {
@@ -2197,6 +2221,41 @@ impl SharbhDesktopView {
         self.status_message = "Offline: connect with --state-dir to generate Pair QR.".to_owned();
     }
 
+    /// Validates a workspace-relative file for `/attach` and returns its `@` reference.
+    fn attach_reference_for(&self, rel: &str) -> Result<String, String> {
+        if !is_confined_composer_rel_path(rel) {
+            return Err(
+                "Attach path blocked: use a workspace-relative path with no leading slash, drive, or parent segment."
+                    .to_owned(),
+            );
+        }
+        if srx_policy::is_sensitive_search_path(rel) {
+            return Err(format!(
+                "Protected file blocked: the agent does not read {rel}."
+            ));
+        }
+        let Some(root) = self.workspace.root.as_ref() else {
+            return Err("No workspace folder is open to attach from.".to_owned());
+        };
+        let mut cursor = root.clone();
+        for comp in std::path::Path::new(rel).components() {
+            let std::path::Component::Normal(seg) = comp else {
+                return Err(format!("File not found in the workspace: {rel}"));
+            };
+            cursor.push(seg);
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err("Symlink attachments are blocked.".to_owned());
+                }
+                Ok(_) => {}
+                Err(_) => return Err(format!("File not found in the workspace: {rel}")),
+            }
+        }
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.is_file() => Ok(format!("@{rel}")),
+            _ => Err(format!("File not found in the workspace: {rel}")),
+        }
+    }
     /// Removes every `@<mention>` token matching `mention` from `oc.chat_composer.input`.
     pub fn oc_remove_at_mention(&mut self, mention: &str) {
         if self.shell.is_kiosk_tv() {

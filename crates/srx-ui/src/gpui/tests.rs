@@ -686,6 +686,90 @@ fn desktop_workbench_palette_settings_splits_and_raw_ctrl_pty() {
 }
 
 #[test]
+fn desktop_attach_slash_inserts_workspace_reference() {
+    let dir = std::env::temp_dir().join(format!("srx-ui-attach-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::write(dir.join("src/foo.rs"), "pub fn foo() {}\n")
+        .unwrap_or_else(|e| panic!("write: {e}"));
+    std::fs::write(dir.join(".env"), "KEY=secret\n").unwrap_or_else(|e| panic!("write env: {e}"));
+
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    view.workspace = WorkspaceWorkbenchState::new(Some(dir.clone()));
+    assert!(view.focus_input(InputTarget::ChatComposer).is_ok());
+
+    // A real workspace file is added as the same `@` reference the typeahead
+    // inserts, with a trailing space, and the box stays active. Nothing is sent.
+    view.oc.chat_composer.input = "/attach src/foo.rs".to_owned();
+    view.submit_chat_composer_live();
+    assert_eq!(view.oc.chat_composer.input, "@src/foo.rs ");
+    assert!(
+        !view.status_message.contains("Attached"),
+        "no false attached claim: {:?}",
+        view.status_message
+    );
+    assert!(
+        view.status_message
+            .contains("Added src/foo.rs to your message"),
+        "status: {:?}",
+        view.status_message
+    );
+
+    // A missing file keeps the user's text in the box.
+    view.oc.chat_composer.input = "/attach src/missing.rs".to_owned();
+    view.submit_chat_composer_live();
+    assert_eq!(view.oc.chat_composer.input, "/attach src/missing.rs");
+    assert!(
+        view.status_message
+            .contains("File not found in the workspace"),
+        "status: {:?}",
+        view.status_message
+    );
+
+    // A protected or secret file uses the shared sensitive-path rule.
+    view.oc.chat_composer.input = "/attach .env".to_owned();
+    view.submit_chat_composer_live();
+    assert_eq!(view.oc.chat_composer.input, "/attach .env");
+    assert!(
+        view.status_message.contains("Protected file blocked"),
+        "status: {:?}",
+        view.status_message
+    );
+
+    // A path that escapes the workspace is blocked, not read.
+    view.oc.chat_composer.input = "/attach ../escape.txt".to_owned();
+    view.submit_chat_composer_live();
+    assert!(
+        view.status_message.contains("blocked"),
+        "status: {:?}",
+        view.status_message
+    );
+
+    // `/attach` alone explains how to use it.
+    view.oc.chat_composer.input = "/attach".to_owned();
+    view.submit_chat_composer_live();
+    assert!(
+        view.status_message.contains("Use /attach <file>"),
+        "status: {:?}",
+        view.status_message
+    );
+
+    // With a pasted chip, `/attach` is caught and the chip is kept, not sent.
+    let big = "a".repeat(5000);
+    assert!(view.paste_into_chat_composer(&big).unwrap_or(false));
+    assert_eq!(view.chat_composer_model.chips().len(), 1);
+    view.oc.chat_composer.input = "/attach src/foo.rs".to_owned();
+    view.submit_chat_composer_live();
+    assert_eq!(view.oc.chat_composer.input, "@src/foo.rs ");
+    assert_eq!(
+        view.chat_composer_model.chips().len(),
+        1,
+        "attach with a chip must keep the chip"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+#[test]
 fn desktop_view_antigravity_chat_inline_cmd_and_tab_shortcuts() {
     let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
     assert!(view.focus_input(InputTarget::ChatComposer).is_ok());
