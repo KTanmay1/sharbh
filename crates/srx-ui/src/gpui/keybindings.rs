@@ -1002,6 +1002,49 @@ impl SharbhDesktopView {
                 return true;
             }
         }
+        // `@` mention list: navigate, choose, or close without affecting other keys.
+        if self.active_input == InputTarget::ChatComposer
+            && (lower_key == "down"
+                || lower_key == "up"
+                || lower_key == "enter"
+                || lower_key == "tab"
+                || lower_key == "escape")
+            && let Some((candidates, cur)) = self.oc_mention_list()
+        {
+            let len = candidates.len();
+            let token = self
+                .oc
+                .chat_composer
+                .input
+                .rsplit(char::is_whitespace)
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            let query = token.trim_start_matches('@').to_owned();
+            if !mod_primary && !alt && lower_key == "down" {
+                self.oc.chat_composer.mention_sel = Some((query, (cur + 1) % len));
+                return true;
+            }
+            if !mod_primary && !alt && lower_key == "up" {
+                self.oc.chat_composer.mention_sel = Some((query, (cur + len - 1) % len));
+                return true;
+            }
+            if !mod_primary
+                && !shift
+                && !ctrl
+                && !alt
+                // Enter sends when the user typed the marked path in full.
+                && (lower_key == "tab" || (lower_key == "enter" && candidates[cur] != token))
+            {
+                self.oc_apply_mention(cur);
+                return true;
+            }
+            if !mod_primary && lower_key == "escape" {
+                self.oc.chat_composer.mention_dismiss = Some(query);
+                self.oc.chat_composer.mention_sel = None;
+                return true;
+            }
+        }
         if ctrl && lower_key == "c" && self.active_input == InputTarget::SessionCommand {
             let res = self.send_session_input("\x03".to_owned());
             self.apply_action_status(res);
@@ -1860,13 +1903,7 @@ impl SharbhDesktopView {
                     return true;
                 }
                 if self.active_input == InputTarget::ChatComposer {
-                    let files: Vec<String> = self
-                        .workspace
-                        .files
-                        .iter()
-                        .take(128)
-                        .map(|f| f.rel_path.clone())
-                        .collect();
+                    let files = self.oc_mention_file_pool();
                     if self
                         .oc
                         .apply_chat_typeahead_top(&files, &self.tasks_tool.customizations)

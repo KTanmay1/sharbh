@@ -296,7 +296,8 @@ fn render_oc_composer_assist(
             .into_iter()
             .take(8)
             .collect();
-    if slash_hits.is_empty() && mentions.is_empty() {
+    let mention_hits = view.oc_mention_list();
+    if slash_hits.is_empty() && mentions.is_empty() && mention_hits.is_none() {
         return None;
     }
 
@@ -348,6 +349,18 @@ fn render_oc_composer_assist(
             );
         }
         container = container.child(slash_row);
+    }
+
+    if let Some((candidates, sel)) = mention_hits {
+        container = container.child(render_oc_mention_suggest(
+            view,
+            &candidates,
+            sel,
+            pad,
+            card_r,
+            chip_r,
+            cx,
+        ));
     }
 
     if !mentions.is_empty() {
@@ -2761,6 +2774,70 @@ fn render_thread_card(
                 .child(card.body.clone()),
         )
         .when(!card.change_ids.is_empty(), |el| el.child(chips))
+}
+
+/// Renders the `@` mention completion list, styled like the slash suggestions with
+/// the selected row marked. Reuses the composer suggestion look with no new colours.
+fn render_oc_mention_suggest(
+    view: &SharbhDesktopView,
+    candidates: &[String],
+    sel: usize,
+    pad: f32,
+    card_r: f32,
+    chip_r: f32,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> gpui::AnyElement {
+    let theme_id = view.shell.theme_ref();
+    let spec = view.shell.active_palette();
+    let chrome = spec.chrome();
+    let border = chrome_border_ref(theme_id, chrome);
+    let mut row = div()
+        .id("thread-oc-mention-suggest")
+        .debug_selector(|| "thread-oc-mention-suggest".to_owned())
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .px(px(pad))
+        .py_1()
+        .rounded(px(card_r))
+        .bg(rgba8(chrome.bg_recessed))
+        .border_1()
+        .border_color(rgba8(border));
+    for (idx, cand) in candidates.iter().enumerate() {
+        let selected = idx == sel;
+        let label = cand.clone();
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("thread-oc-mention-item-{idx}")))
+                .debug_selector(move || format!("thread-oc-mention-item-{idx}"))
+                .px_2()
+                .py_0p5()
+                .rounded(px(chip_r))
+                .bg(rgba8(if selected {
+                    chrome.bg_selection
+                } else {
+                    chrome.bg_elevated
+                }))
+                .border_1()
+                .border_color(rgba8(border))
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                .text_xs()
+                .text_color(rgba8(if selected {
+                    chrome.accent_primary
+                } else {
+                    chrome.fg_secondary
+                }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.oc_apply_mention(idx);
+                    cx.notify();
+                }))
+                .child(label),
+        );
+    }
+    row.into_any_element()
 }
 
 /// Formats the thread header label, promoting to `Multiplayer Thread` when joined or peered.

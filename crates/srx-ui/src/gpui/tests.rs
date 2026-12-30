@@ -804,6 +804,112 @@ fn desktop_view_antigravity_chat_inline_cmd_and_tab_shortcuts() {
 }
 
 #[test]
+fn desktop_at_mention_finds_file_beyond_first_128() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    let entry = |p: &str| crate::workspace::WorkspaceFileEntry {
+        rel_path: p.to_owned(),
+        size_bytes: 10,
+        preview_kind: crate::workspace::FilePreviewKind::Code,
+    };
+    let mut files: Vec<_> = (0..200)
+        .map(|i| entry(&format!("src/f{i:03}.rs")))
+        .collect();
+    files.push(entry("src/zqxtarget.rs"));
+    view.workspace.files = files;
+    assert!(view.focus_input(InputTarget::ChatComposer).is_ok());
+
+    // The only `zqx` match sits past the old 128-file search window; Tab must still find it.
+    view.oc.chat_composer.input = "@zqx".to_owned();
+    assert!(view.handle_key_input_with_modifiers("tab", None, false, false, false));
+    assert_eq!(view.oc.chat_composer.input, "@src/zqxtarget.rs ");
+}
+
+#[test]
+fn desktop_at_mention_list_navigates_applies_and_excludes_secrets() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    let entry = |p: &str| crate::workspace::WorkspaceFileEntry {
+        rel_path: p.to_owned(),
+        size_bytes: 10,
+        preview_kind: crate::workspace::FilePreviewKind::Code,
+    };
+    view.workspace.files = vec![
+        entry("src/router.rs"),
+        entry("src/router_test.rs"),
+        entry(".env"),
+        entry("keys/id_ed25519"),
+    ];
+    assert!(view.focus_input(InputTarget::ChatComposer).is_ok());
+
+    // Typing `@rou` opens the list with both matches, the first marked.
+    view.oc.chat_composer.input = "@rou".to_owned();
+    let Some((cands, sel)) = view.oc_mention_list() else {
+        panic!("list open");
+    };
+    assert_eq!(sel, 0);
+    assert!(cands.contains(&"@src/router.rs".to_owned()));
+    assert!(cands.contains(&"@src/router_test.rs".to_owned()));
+
+    // Arrow down moves the selection; Enter chooses it and sends nothing.
+    assert!(view.handle_key_input_with_modifiers("down", None, false, false, false));
+    let Some((_, sel_after)) = view.oc_mention_list() else {
+        panic!("still open");
+    };
+    assert_eq!(sel_after, 1);
+    assert!(view.handle_key_input_with_modifiers("enter", None, false, false, false));
+    assert_eq!(view.oc.chat_composer.input, "@src/router_test.rs ");
+
+    // Protected or secret files never appear in the list.
+    view.oc.chat_composer.input = "@env".to_owned();
+    assert!(view.oc_mention_list().is_none());
+    view.oc.chat_composer.input = "@id_ed".to_owned();
+    assert!(view.oc_mention_list().is_none());
+
+    // An email address or `@` in the middle of a word does not open the list.
+    view.oc.chat_composer.input = "ping user@example.com".to_owned();
+    assert!(view.oc_mention_list().is_none());
+
+    // Esc closes the list for the current query without changing the text.
+    view.oc.chat_composer.input = "@rou".to_owned();
+    assert!(view.oc_mention_list().is_some());
+    assert!(view.handle_key_input_with_modifiers("escape", None, false, false, false));
+    assert_eq!(view.oc.chat_composer.input, "@rou");
+    assert!(view.oc_mention_list().is_none());
+}
+
+#[test]
+fn desktop_at_mention_enter_sends_a_complete_path_and_typing_resets_the_mark() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    let entry = |p: &str| crate::workspace::WorkspaceFileEntry {
+        rel_path: p.to_owned(),
+        size_bytes: 10,
+        preview_kind: crate::workspace::FilePreviewKind::Code,
+    };
+    view.workspace.files = vec![
+        entry("src/router.rs"),
+        entry("src/router.rs.md"),
+        entry("src/route_map.rs"),
+    ];
+    assert!(view.focus_input(InputTarget::ChatComposer).is_ok());
+
+    // Typing after an arrow key marks the first match of the new text again.
+    view.oc.chat_composer.input = "@rout".to_owned();
+    assert!(view.handle_key_input_with_modifiers("down", None, false, false, false));
+    assert_eq!(view.oc_mention_list().map(|(_, sel)| sel), Some(1));
+    view.oc.chat_composer.input = "@route".to_owned();
+    assert_eq!(view.oc_mention_list().map(|(_, sel)| sel), Some(0));
+
+    // Enter on a path that the user typed in full does not insert it again.
+    view.oc.chat_composer.input = "explain @src/router.rs".to_owned();
+    assert!(view.handle_key_input_with_modifiers("enter", None, false, false, false));
+    assert_ne!(view.oc.chat_composer.input, "explain @src/router.rs ");
+
+    // Tab still completes it.
+    view.oc.chat_composer.input = "explain @src/router.rs".to_owned();
+    assert!(view.handle_key_input_with_modifiers("tab", None, false, false, false));
+    assert_eq!(view.oc.chat_composer.input, "explain @src/router.rs ");
+}
+
+#[test]
 fn workbench_layout_persists_resizes_and_hides_legacy_aux_by_default() {
     use crate::gpui::splits::ResizeHandle;
 

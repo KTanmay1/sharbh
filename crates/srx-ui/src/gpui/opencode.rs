@@ -2220,6 +2220,64 @@ impl SharbhDesktopView {
         self.oc.chat_composer.input = kept.join(" ");
     }
 
+    /// Collects the bounded workspace file pool searched for `@` mention matches.
+    pub(crate) fn oc_mention_file_pool(&self) -> Vec<String> {
+        self.workspace
+            .files
+            .iter()
+            .take(MENTION_FILE_SCAN_CAP)
+            .map(|f| f.rel_path.clone())
+            .collect()
+    }
+
+    /// Returns the open `@` mention list candidates and the selected index, if any.
+    ///
+    /// Returns `None` when the caret token is not a fresh `@` mention, so an email
+    /// address or an `@` in the middle of a word never opens the list.
+    pub(crate) fn oc_mention_list(&self) -> Option<(Vec<String>, usize)> {
+        let token = self
+            .oc
+            .chat_composer
+            .input
+            .rsplit(char::is_whitespace)
+            .next()?;
+        let query = token.strip_prefix('@')?;
+        if self.oc.chat_composer.mention_dismiss.as_deref() == Some(query) {
+            return None;
+        }
+        let files = self.oc_mention_file_pool();
+        let candidates = self
+            .oc
+            .chat_typeahead(&files, &self.tasks_tool.customizations);
+        if candidates.is_empty() {
+            return None;
+        }
+        let sel = match &self.oc.chat_composer.mention_sel {
+            Some((marked, idx)) if marked == query => (*idx).min(candidates.len() - 1),
+            _ => 0,
+        };
+        Some((candidates, sel))
+    }
+
+    /// Inserts the `@` mention candidate at `idx` into the composer and closes the list.
+    pub(crate) fn oc_apply_mention(&mut self, idx: usize) {
+        let files = self.oc_mention_file_pool();
+        let candidates = self
+            .oc
+            .chat_typeahead(&files, &self.tasks_tool.customizations);
+        if let Some(choice) = candidates.get(idx)
+            && let Some(at) = self.oc.chat_composer.input.rfind('@')
+        {
+            let prefix = self.oc.chat_composer.input[..at].to_owned();
+            self.oc.chat_composer.input = format!("{prefix}{choice} ");
+        }
+        self.oc.chat_composer.mention_sel = None;
+        self.oc.chat_composer.mention_dismiss = None;
+        self.oc.chat_composer.slash_menu_open = false;
+        self.oc.chat_composer.mention_menu_open = false;
+        let _ = self.focus_input(crate::gpui_app::InputTarget::ChatComposer);
+    }
+
     pub(crate) fn sync_marketplace_async(&mut self) {
         #[cfg(unix)]
         {
@@ -2779,6 +2837,9 @@ fn validate_ui_json_doc(raw: &str, label: &str) -> Result<String, String> {
         serde_json::from_str(trimmed).map_err(|e| format!("{label} invalid JSON: {e}"))?;
     Ok(trimmed.to_owned())
 }
+
+/// Upper bound on workspace files scanned for `@` mention matches (bounds time).
+const MENTION_FILE_SCAN_CAP: usize = 4096;
 
 fn is_confined_composer_rel_path(raw: &str) -> bool {
     let trimmed = raw.trim();

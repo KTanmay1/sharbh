@@ -1907,6 +1907,9 @@ pub struct ChatComposerState {
     pub input: String,
     pub slash_menu_open: bool,
     pub mention_menu_open: bool,
+    /// Query and marked row of the `@` list. A different query starts at the first row.
+    pub mention_sel: Option<(String, usize)>,
+    pub mention_dismiss: Option<String>,
     pub attachments: Vec<MediaAttachment>,
     pub active_mode: ChatMode,
     pub selected_model: String,
@@ -1919,6 +1922,8 @@ impl Default for ChatComposerState {
             input: String::new(),
             slash_menu_open: false,
             mention_menu_open: false,
+            mention_sel: None,
+            mention_dismiss: None,
             attachments: Vec::new(),
             active_mode: ChatMode::Agent,
             selected_model: "local-default".to_owned(),

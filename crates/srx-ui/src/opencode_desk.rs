@@ -1772,7 +1772,12 @@ impl OpenCodeDeskState {
                 return out;
             }
             for f in workspace_files {
-                if raw_q.is_empty() || f.to_ascii_lowercase().contains(&raw_q) {
+                if out.len() >= 12 {
+                    break;
+                }
+                if (raw_q.is_empty() || f.to_ascii_lowercase().contains(&raw_q))
+                    && !srx_policy::is_sensitive_search_path(f)
+                {
                     push_capped(&mut out, format!("@{f}"));
                 }
             }
