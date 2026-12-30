@@ -79,6 +79,16 @@ mod unix_cli_outliner_live_e2e {
             "#+TITLE: Org Spec\n* TODO Draft [[file:arch.org]]\n",
         )
         .unwrap_or_else(|e| panic!("write spec.org: {e}"));
+        fs::write(
+            root.join("pages/repeat.md"),
+            "- DOING Water plants\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
+        )
+        .unwrap_or_else(|e| panic!("write repeat.md: {e}"));
+        fs::write(
+            root.join("pages/prose.md"),
+            "Intro paragraph.\n\n- DOING Real task\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
+        )
+        .unwrap_or_else(|e| panic!("write prose.md: {e}"));
     }
 
     fn run_srx_json(bin: &Path, args: &[&str]) -> Value {
@@ -302,6 +312,52 @@ mod unix_cli_outliner_live_e2e {
         assert!(
             disk_after_tog.contains("DOING Ship Wave 16"),
             "{disk_after_tog}"
+        );
+
+        // Repeating task: completing it advances the date and resets the marker.
+        let _tog_repeat = run_srx_json(
+            &srx_bin,
+            &[
+                "notes",
+                "toggle-task",
+                "pages/repeat.md",
+                "0",
+                "--vault",
+                &vault_s,
+                "--state-dir",
+                &state_s,
+                "--json",
+            ],
+        );
+        let disk_after_repeat = fs::read_to_string(vault.0.join("pages/repeat.md"))
+            .unwrap_or_else(|e| panic!("read repeat.md after toggle: {e}"));
+        assert_eq!(
+            disk_after_repeat, "- TODO Water plants\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
+            "repeating toggle-task must advance the date and reset the marker"
+        );
+
+        // Prose before the first task: index 0 is the first bullet, not the prose.
+        // The command must advance the real task and leave the prose line intact.
+        let _tog_prose = run_srx_json(
+            &srx_bin,
+            &[
+                "notes",
+                "toggle-task",
+                "pages/prose.md",
+                "0",
+                "--vault",
+                &vault_s,
+                "--state-dir",
+                &state_s,
+                "--json",
+            ],
+        );
+        let disk_after_prose = fs::read_to_string(vault.0.join("pages/prose.md"))
+            .unwrap_or_else(|e| panic!("read prose.md after toggle: {e}"));
+        assert_eq!(
+            disk_after_prose,
+            "Intro paragraph.\n\n- TODO Real task\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
+            "toggle-task must not write into the prose line"
         );
 
         let dl = run_srx_json(

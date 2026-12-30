@@ -3174,6 +3174,109 @@ fn compute_cli_property_op(
     }
 }
 
+/// Returns the byte offset where a command-line task block ends.
+///
+/// The block holds its own lines: the bullet line and the lines below it, up to
+/// the next bullet or headline of any level. Child bullets and later siblings stay
+/// out. A bullet marker inside a fenced code block does not end the block.
+fn cli_task_region_end(text: &str, line_start: usize) -> usize {
+    let mut off = line_start;
+    let mut in_fence = false;
+    let mut first = true;
+    for seg in text[line_start..].split_inclusive('\n') {
+        if first {
+            first = false;
+            off += seg.len();
+            continue;
+        }
+        let no_nl = seg
+            .strip_suffix("\r\n")
+            .or_else(|| seg.strip_suffix('\n'))
+            .unwrap_or(seg);
+        let indent_len = no_nl
+            .bytes()
+            .take_while(|&b| b == b' ' || b == b'\t')
+            .count();
+        let after = &no_nl[indent_len..];
+        let is_fence = after.starts_with("\u{60}\u{60}\u{60}") || after.starts_with("~~~");
+        if !in_fence {
+            let is_bullet = after.starts_with("- ") || {
+                let stars = after.bytes().take_while(|&b| b == b'*').count();
+                stars > 0 && after.as_bytes().get(stars) == Some(&b' ')
+            };
+            if is_bullet {
+                return off;
+            }
+        }
+        if is_fence {
+            in_fence = !in_fence;
+        }
+        off += seg.len();
+    }
+    text.len()
+}
+
+/// Builds the `toggle-task` op for the step to `DONE` on a repeating task.
+///
+/// Advances the repeater on the task's own `SCHEDULED:` or `DEADLINE:` line with
+/// the shared `srx-editor` rule, then resets the marker to `TODO` (or `LATER`).
+/// Returns `None` when the task holds no valid repeater, so the caller keeps the
+/// plain `DONE` edit.
+fn cli_repeater_done_op(
+    text: &str,
+    line_start: usize,
+    body_start: usize,
+    kw_len: usize,
+    later_now: bool,
+) -> Option<OutlinerPatchOp> {
+    let region_end = cli_task_region_end(text, line_start);
+    let region = text.get(line_start..region_end)?;
+    let mut advanced = String::with_capacity(region.len());
+    let mut changed = false;
+    let mut in_fence = false;
+    for line in region.split_inclusive('\n') {
+        let head = line.trim_start();
+        if head.starts_with("\u{60}\u{60}\u{60}") || head.starts_with("~~~") {
+            in_fence = !in_fence;
+        }
+        // The planning text can follow the task title or have its own line.
+        let planning = ["SCHEDULED:", "DEADLINE:"]
+            .iter()
+            .filter_map(|label| line.find(label))
+            .min()
+            .filter(|&at| !in_fence && (advanced.is_empty() || line[..at].trim().is_empty()));
+        let next = planning.and_then(|at| {
+            srx_editor::outliner::advance_repeater_timestamps(&line[at..])
+                .map(|tail| format!("{}{tail}", &line[..at]))
+        });
+        changed |= next.is_some();
+        advanced.push_str(next.as_deref().unwrap_or(line));
+    }
+    if !changed {
+        return None;
+    }
+    let rel = body_start.checked_sub(line_start)?;
+    let reset = if later_now { "LATER" } else { "TODO" };
+    if rel + kw_len > advanced.len()
+        || !advanced.is_char_boundary(rel)
+        || !advanced.is_char_boundary(rel + kw_len)
+    {
+        return None;
+    }
+    advanced.replace_range(rel..rel + kw_len, reset);
+    Some(OutlinerPatchOp {
+        start_byte: line_start as u64,
+        end_byte: region_end as u64,
+        replacement: advanced,
+    })
+}
+
+/// Builds the `toggle-task` patch by the bullet-index rule of the command line.
+///
+/// Counts bullets and headlines exactly as the earlier command did, and steps the
+/// task keyword the same way. One case differs: when the task reaches `DONE` and
+/// holds a valid repeater on its own `SCHEDULED:` or `DEADLINE:` line, the date
+/// advances and the marker resets, through the shared `srx-editor` rule.
 fn compute_cli_toggle_task_op(
     text: &str,
     block_idx: usize,
@@ -3223,6 +3326,12 @@ fn compute_cli_toggle_task_op(
                             ("TODO", _) | ("WAITING", _) => "DOING",
                             _ => "TODO",
                         };
+                        if next == "DONE"
+                            && let Some(op) =
+                                cli_repeater_done_op(text, offset, body_start, kw.len(), later_now)
+                        {
+                            return Some(op);
+                        }
                         return Some(OutlinerPatchOp {
                             start_byte: body_start as u64,
                             end_byte: (body_start + kw.len()) as u64,
@@ -3398,6 +3507,41 @@ mod tests {
     }
 
     #[test]
+    fn cli_toggle_task_changes_only_the_planning_dates_of_the_task() {
+        let done = |src: &str, idx: usize| {
+            let op = compute_cli_toggle_task_op(src, idx, false)
+                .unwrap_or_else(|| panic!("missing op for {src:?}"));
+            let mut out = src.to_owned();
+            out.replace_range(
+                op.start_byte as usize..op.end_byte as usize,
+                &op.replacement,
+            );
+            out
+        };
+        // A date in the title, in a paragraph below, or in a code sample stays.
+        let src = "Intro.\n\n- DOING Pay <2026-01-05 Mon +1w>\n  SCHEDULED: <2026-01-31 Sat +1m>\n  \x60\x60\x60\n  SCHEDULED: <2026-01-31 Sat +1m>\n  \x60\x60\x60\n\nMeeting <2026-03-01 Sun +1w>\n\n- TODO Next\n";
+        assert_eq!(
+            done(src, 0),
+            src.replacen("DOING", "TODO", 1).replacen(
+                "SCHEDULED: <2026-01-31 Sat +1m>",
+                "SCHEDULED: <2026-02-28 Sat +1m>",
+                1
+            )
+        );
+        // The planning text can follow the title.
+        assert_eq!(
+            done("- DOING Pay DEADLINE: <2026-01-31 Sat +1m>\n", 0),
+            "- TODO Pay DEADLINE: <2026-02-28 Sat +1m>\n"
+        );
+        // Without planning text, the task goes to DONE and no date moves.
+        let src = "- DOING Pay\n\nMeeting <2026-03-01 Sun +1w>\n";
+        assert_eq!(done(src, 0), src.replacen("DOING", "DONE", 1));
+        // A label in the middle of a sentence below the task is not planning text.
+        let src = "- DOING Pay\n  See SCHEDULED: <2026-03-01 Sun +1w>\n";
+        assert_eq!(done(src, 0), src.replacen("DOING", "DONE", 1));
+    }
+
+    #[test]
     fn cli_toggle_task_handles_canceled_waiting_org_and_later_now() {
         let apply = |src: &str, idx: usize, later_now: bool| {
             let op = compute_cli_toggle_task_op(src, idx, later_now)
@@ -3414,6 +3558,248 @@ mod tests {
         assert_eq!(apply("- WAITING On Bob\n", 0, false), "- DOING On Bob\n");
         assert_eq!(apply("** LATER Plan\n", 0, true), "** NOW Plan\n");
         assert_eq!(apply("** Plain\n", 0, false), "** TODO Plain\n");
+    }
+
+    /// Reference copy of the earlier keyword-only toggle. The new command must
+    /// match this byte for byte, outside the repeater case.
+    fn reference_old_toggle(
+        text: &str,
+        block_idx: usize,
+        later_now: bool,
+    ) -> Option<(usize, usize, String)> {
+        let mut offset = 0usize;
+        let mut cur_bullet = 0usize;
+        for seg in text.split_inclusive('\n') {
+            let no_nl = seg
+                .strip_suffix("\r\n")
+                .or_else(|| seg.strip_suffix('\n'))
+                .unwrap_or(seg);
+            let indent_len = no_nl
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count();
+            let after = &no_nl[indent_len..];
+            let marker_len = if after.starts_with("- ") {
+                Some(2usize)
+            } else {
+                let stars = after.bytes().take_while(|&b| b == b'*').count();
+                (stars > 0 && after.as_bytes().get(stars) == Some(&b' ')).then_some(stars + 1)
+            };
+            if let Some(mlen) = marker_len {
+                if cur_bullet == block_idx {
+                    let body_start = offset + indent_len + mlen;
+                    let rest = &after[mlen..];
+                    let candidates = [
+                        "CANCELLED",
+                        "CANCELED",
+                        "WAITING",
+                        "DOING",
+                        "LATER",
+                        "TODO",
+                        "DONE",
+                        "NOW",
+                    ];
+                    for kw in candidates {
+                        if let Some(tail) = rest.strip_prefix(kw)
+                            && (tail.is_empty() || tail.starts_with(' ') || tail.starts_with('\t'))
+                        {
+                            let next = match (kw, later_now) {
+                                ("LATER", _) => "NOW",
+                                ("NOW", _) | ("DOING", _) => "DONE",
+                                ("DONE", true) | ("CANCELLED" | "CANCELED", true) => "LATER",
+                                ("DONE", false) | ("CANCELLED" | "CANCELED", false) => "TODO",
+                                ("TODO", _) | ("WAITING", _) => "DOING",
+                                _ => "TODO",
+                            };
+                            return Some((body_start, body_start + kw.len(), next.to_owned()));
+                        }
+                    }
+                    let prefix = if later_now { "LATER " } else { "TODO " };
+                    return Some((body_start, body_start, prefix.to_owned()));
+                }
+                cur_bullet += 1;
+            }
+            offset += seg.len();
+        }
+        None
+    }
+
+    fn old_apply(src: &str, idx: usize, later_now: bool) -> Option<String> {
+        let (start, end, rep) = reference_old_toggle(src, idx, later_now)?;
+        let mut out = src.to_owned();
+        out.replace_range(start..end, &rep);
+        Some(out)
+    }
+
+    fn new_apply(src: &str, idx: usize, later_now: bool) -> Option<String> {
+        let op = compute_cli_toggle_task_op(src, idx, later_now)?;
+        let mut out = src.to_owned();
+        out.replace_range(
+            op.start_byte as usize..op.end_byte as usize,
+            &op.replacement,
+        );
+        Some(out)
+    }
+
+    #[test]
+    fn cli_toggle_task_keeps_old_line_choice_and_bytes() {
+        // The command must pick the same line and write the same bytes as the
+        // earlier command, for every file shape and every index, outside the
+        // repeater case. Backtick fences use \u{60}.
+        let files: &[&str] = &[
+            "",
+            "- TODO last",
+            "Intro text.\n\n- TODO first\n- TODO second\n",
+            "---\ntitle: Plan\n---\n\n- TODO first\n",
+            "# Heading\n\n- TODO first\n\nA paragraph.\n\n- TODO second\n",
+            "title:: My Page\n- TODO first\n",
+            "* TODO head\n** TODO sub\n- TODO dash\n",
+            "- TODO parent\n  - TODO child\n  - DOING second child\n",
+            "- TODO real\n  \u{60}\u{60}\u{60}\n  - TODO fake\n  \u{60}\u{60}\u{60}\n- TODO after\n",
+            "- TODO t\n  | a | b |\n  | - | - |\n- TODO u\n",
+            "+ TODO plus\n- TODO dash\n",
+            "\t- TODO tabbed\n- TODO flush\n",
+            "- TODO a\r\n- TODO b\r\n",
+            "\u{feff}- TODO bom\n- TODO second\n",
+            "- DOING no_rep\n  not scheduled\n- TODO after\n",
+            "- DOING bad\n  SCHEDULED: <2026-13-40 Sat +1m>\n",
+            "* TODO org_a\n** TODO org_b\n",
+        ];
+        for file in files {
+            for idx in 0..=8usize {
+                for later_now in [false, true] {
+                    assert_eq!(
+                        new_apply(file, idx, later_now),
+                        old_apply(file, idx, later_now),
+                        "line choice or bytes changed for {file:?} #{idx} later_now={later_now}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cli_toggle_task_advances_repeaters_only_on_done() {
+        // Each case steps a task to DONE with a valid repeater on its own line, so
+        // the date advances and the marker resets. Each result must differ from the
+        // earlier keyword-only edit. Backtick fences use \u{60}.
+        let cases: &[(&str, usize, bool, &str)] = &[
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1d>\n",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-01 Sun +1d>\n",
+            ),
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1w>\n",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-07 Sat +1w>\n",
+            ),
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING leap\n  SCHEDULED: <2024-02-29 Thu +1y>\n",
+                0,
+                false,
+                "- TODO leap\n  SCHEDULED: <2025-02-28 Fri +1y>\n",
+            ),
+            (
+                "- DOING old\n  SCHEDULED: <2024-01-01 Mon ++1w>\n",
+                0,
+                false,
+                "- TODO old\n  SCHEDULED: <2024-01-08 Mon ++1w>\n",
+            ),
+            (
+                "- DOING daily\n  SCHEDULED: <2026-01-31 Sat .+1d>\n",
+                0,
+                false,
+                "- TODO daily\n  SCHEDULED: <2026-02-01 Sun .+1d>\n",
+            ),
+            (
+                "- DOING standup\n  SCHEDULED: <2026-01-31 Sat 09:00 +1m>\n",
+                0,
+                false,
+                "- TODO standup\n  SCHEDULED: <2026-02-28 Sat 09:00 +1m>\n",
+            ),
+            (
+                "- NOW rent\n  DEADLINE: <2026-01-31 Sat +1m>\n",
+                0,
+                true,
+                "- LATER rent\n  DEADLINE: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- NOW Rent DEADLINE: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO Rent DEADLINE: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING both\n  SCHEDULED: <2026-01-31 Sat +1m>\n  DEADLINE: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO both\n  SCHEDULED: <2026-02-28 Sat +1m>\n  DEADLINE: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING water\r\n  SCHEDULED: <2026-01-31 Sat +1m>\r\n",
+                0,
+                false,
+                "- TODO water\r\n  SCHEDULED: <2026-02-28 Sat +1m>\r\n",
+            ),
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1m>",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-28 Sat +1m>",
+            ),
+            (
+                "- DOING café ☕ plan\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO café ☕ plan\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
+                0,
+                false,
+                "- TODO parent\n  SCHEDULED: <2026-02-28 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
+            ),
+            (
+                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
+                1,
+                false,
+                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - TODO child\n    SCHEDULED: <2026-02-22 Sun +1w>\n",
+            ),
+            (
+                "- DOING first\n  SCHEDULED: <2026-01-31 Sat +1m>\n- DOING second\n  SCHEDULED: <2026-01-31 Sat +1w>\n",
+                1,
+                false,
+                "- DOING first\n  SCHEDULED: <2026-01-31 Sat +1m>\n- TODO second\n  SCHEDULED: <2026-02-07 Sat +1w>\n",
+            ),
+            (
+                "- DOING real\n  \u{60}\u{60}\u{60}\n  - not bullet\n  \u{60}\u{60}\u{60}\n  SCHEDULED: <2026-01-31 Sat +1m>\n- next\n",
+                0,
+                false,
+                "- TODO real\n  \u{60}\u{60}\u{60}\n  - not bullet\n  \u{60}\u{60}\u{60}\n  SCHEDULED: <2026-02-28 Sat +1m>\n- next\n",
+            ),
+        ];
+        for (src, idx, later_now, expect) in cases {
+            let got = new_apply(src, *idx, *later_now);
+            assert_eq!(
+                got.as_deref(),
+                Some(*expect),
+                "repeater toggle wrong for {src:?} #{idx}"
+            );
+            assert_ne!(
+                got,
+                old_apply(src, *idx, *later_now),
+                "fix did not change bytes for {src:?} #{idx}"
+            );
+        }
     }
 
     #[test]

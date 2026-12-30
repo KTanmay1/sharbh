@@ -1923,7 +1923,13 @@ fn parse_repeater_token(tok: &str) -> Option<(u32, char)> {
     Some((count, unit))
 }
 
-fn advance_repeater_timestamps(block_slice: &str) -> Option<String> {
+/// Advances every repeating timestamp (`+`, `++`, `.+`) inside a task block slice.
+///
+/// Reads the stored date in each `<YYYY-MM-DD ... +Nunit>` timestamp and steps it
+/// by one period. Updates the weekday abbreviation. Returns the new slice, or
+/// `None` when the slice holds no valid repeating timestamp. The rule reads the
+/// stored date only; it never reads "today".
+pub fn advance_repeater_timestamps(block_slice: &str) -> Option<String> {
     let mut out = String::with_capacity(block_slice.len());
     let mut rest = block_slice;
     let mut changed = false;

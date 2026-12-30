@@ -29,6 +29,7 @@ srx-sys = { workspace = true, features = ["depot"] }
 srx-kernel.workspace = true
 srx-lint.workspace = true
 srx-kit = { workspace = true, features = ["std", "editor"] }
+srx-editor = { workspace = true, default-features = false }
 srx-store.workspace = true
 blake3 = { workspace = true, features = ["std"] }
 srx-icons = { workspace = true, default-features = false }
