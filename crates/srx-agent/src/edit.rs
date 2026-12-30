@@ -74,7 +74,7 @@ pub fn apply_hash_anchored_edit(
     edit: &HashAnchoredEdit,
     prior_stale_retries: u8,
 ) -> Result<HashAnchorOutcome, (AgentError, EditFallbackMode, Vec<FreshAnchor>)> {
-    let mut lines: Vec<&str> = content.lines().collect();
+    let rows = split_line_endings(content);
     if edit.start_line == 0 || edit.end_line < edit.start_line {
         let retries = prior_stale_retries.saturating_add(1);
         let mode = fallback_for_retries(retries);
@@ -88,7 +88,7 @@ pub fn apply_hash_anchored_edit(
     }
     let start_idx = (edit.start_line - 1) as usize;
     let end_idx = (edit.end_line - 1) as usize;
-    if end_idx >= lines.len() {
+    if end_idx >= rows.len() {
         let retries = prior_stale_retries.saturating_add(1);
         let mode = fallback_for_retries(retries);
         return Err((
@@ -100,7 +100,7 @@ pub fn apply_hash_anchored_edit(
         ));
     }
 
-    let (actual_hash, actual_tag) = compute_line_anchor(lines[start_idx]);
+    let (actual_hash, actual_tag) = compute_line_anchor(rows[start_idx].0);
     if actual_hash != edit.expected_line_hash || actual_tag != edit.expected_tag {
         let retries = prior_stale_retries.saturating_add(1);
         let mode = fallback_for_retries(retries);
@@ -113,23 +113,91 @@ pub fn apply_hash_anchored_edit(
         ));
     }
 
-    let eol = if content.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut out_lines: Vec<String> = lines[..start_idx].iter().map(|s| (*s).to_owned()).collect();
-    out_lines.extend(edit.replacement.lines().map(str::to_owned));
-    out_lines.extend(lines.drain(end_idx + 1..).map(str::to_owned));
-    let mut updated = out_lines.join(eol);
-    if content.ends_with('\n') && !out_lines.is_empty() {
-        updated.push_str(eol);
+    // Rebuild the file keeping each untouched line's own terminator. A new line
+    // takes the terminator of the line it replaces. The last new line takes the
+    // terminator that followed the replaced block, so a final newline or a
+    // trailing CRLF stays. Extra inserted lines take a neighbour's terminator.
+    // str::lines() drops any CRLF the model put in the replacement, so the new
+    // text adopts the file's endings.
+    let tail_ending = rows[end_idx].1;
+    let interior_ending = interior_line_ending(&rows, start_idx, end_idx);
+    let replaced = &rows[start_idx..=end_idx];
+    let new_lines: Vec<&str> = edit.replacement.lines().collect();
+
+    let mut updated = String::with_capacity(content.len() + edit.replacement.len());
+    for (text, ending) in &rows[..start_idx] {
+        updated.push_str(text);
+        updated.push_str(ending);
+    }
+    for (j, line) in new_lines.iter().enumerate() {
+        updated.push_str(line);
+        let ending = if j + 1 == new_lines.len() {
+            tail_ending
+        } else if j + 1 < replaced.len() {
+            replaced[j].1
+        } else {
+            interior_ending
+        };
+        updated.push_str(ending);
+    }
+    for (text, ending) in &rows[end_idx + 1..] {
+        updated.push_str(text);
+        updated.push_str(ending);
     }
     Ok(HashAnchorOutcome {
         updated_content: updated,
         fallback_mode: EditFallbackMode::HashAnchored,
         stale_retries: 0,
     })
+}
+
+/// Splits `content` into `(line, terminator)` rows whose texts and count match
+/// [`str::lines`]. The terminator is `"\r\n"`, `"\n"`, or `""` for a final line
+/// with no terminator. Only `\n` separates lines, so a lone `\r` stays in the
+/// line text, exactly as [`str::lines`] keeps it.
+fn split_line_endings(content: &str) -> Vec<(&str, &str)> {
+    let bytes = content.as_bytes();
+    let mut rows = Vec::new();
+    let mut start = 0usize;
+    for i in 0..bytes.len() {
+        if bytes[i] == b'\n' {
+            if i > start && bytes[i - 1] == b'\r' {
+                rows.push((&content[start..i - 1], "\r\n"));
+            } else {
+                rows.push((&content[start..i], "\n"));
+            }
+            start = i + 1;
+        }
+    }
+    if start < bytes.len() {
+        rows.push((&content[start..], ""));
+    }
+    rows
+}
+
+/// Picks a non-empty terminator for lines inserted between new lines, preferring
+/// the replaced block, then a neighbour, then the file's prevailing style.
+fn interior_line_ending<'a>(
+    rows: &[(&'a str, &'a str)],
+    start_idx: usize,
+    end_idx: usize,
+) -> &'a str {
+    for (_, ending) in &rows[start_idx..=end_idx] {
+        if !ending.is_empty() {
+            return ending;
+        }
+    }
+    if start_idx > 0 && !rows[start_idx - 1].1.is_empty() {
+        return rows[start_idx - 1].1;
+    }
+    if end_idx + 1 < rows.len() && !rows[end_idx + 1].1.is_empty() {
+        return rows[end_idx + 1].1;
+    }
+    if rows.iter().any(|(_, e)| *e == "\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
 }
 
 fn fallback_for_retries(retries: u8) -> EditFallbackMode {
@@ -192,5 +260,87 @@ mod tests {
         let out_blank = apply_hash_anchored_edit(single_blank, &keep_blank, 0)
             .unwrap_or_else(|e| panic!("single blank failed: {:?}", e.0));
         assert_eq!(out_blank.updated_content, "\n");
+    }
+
+    fn edit_lines(content: &str, start: u32, end: u32, replacement: &str) -> HashAnchoredEdit {
+        let line = content.lines().nth((start - 1) as usize).unwrap_or("");
+        let (hash, tag) = compute_line_anchor(line);
+        HashAnchoredEdit {
+            file_id: "f".to_owned(),
+            start_line: start,
+            end_line: end,
+            expected_line_hash: hash,
+            expected_tag: tag,
+            replacement: replacement.to_owned(),
+        }
+    }
+
+    fn apply(content: &str, e: &HashAnchoredEdit) -> String {
+        apply_hash_anchored_edit(content, e, 0)
+            .unwrap_or_else(|x| panic!("edit: {:?}", x.0))
+            .updated_content
+    }
+
+    #[test]
+    fn keeps_each_untouched_line_terminator_in_a_mixed_file() {
+        // b has an LF ending between two CRLF lines. Only b is replaced, so a
+        // and c must keep CRLF and the new line must keep b's LF.
+        let content = "a\r\nb\nc\r\n";
+        let e = edit_lines(content, 2, 2, "B");
+        assert_eq!(apply(content, &e), "a\r\nB\nc\r\n");
+    }
+
+    #[test]
+    fn multi_line_replacement_takes_each_replaced_lines_ending() {
+        let content = "a\r\nb\nc\r\n";
+        let e = edit_lines(content, 1, 2, "A\nB");
+        // A replaces the CRLF line a, B replaces the LF line b.
+        assert_eq!(apply(content, &e), "A\r\nB\nc\r\n");
+    }
+
+    #[test]
+    fn deletion_keeps_surrounding_endings() {
+        let content = "a\r\nb\r\nc\r\n";
+        let e = edit_lines(content, 2, 2, "");
+        assert_eq!(apply(content, &e), "a\r\nc\r\n");
+    }
+
+    #[test]
+    fn insertion_at_end_keeps_absent_final_newline() {
+        let content = "a\nb"; // no final newline
+        let e = edit_lines(content, 2, 2, "b\nc");
+        assert_eq!(apply(content, &e), "a\nb\nc");
+    }
+
+    #[test]
+    fn replace_keeps_absent_final_newline() {
+        let content = "a\nb"; // no final newline
+        let e = edit_lines(content, 1, 1, "A");
+        assert_eq!(apply(content, &e), "A\nb");
+    }
+
+    #[test]
+    fn lone_cr_in_untouched_line_is_preserved() {
+        let content = "head\r\na\rb\r\ntail\r\n";
+        let e = edit_lines(content, 1, 1, "HEAD");
+        assert_eq!(apply(content, &e), "HEAD\r\na\rb\r\ntail\r\n");
+    }
+
+    #[test]
+    fn model_crlf_in_replacement_adopts_the_files_ending() {
+        let crlf = "a\r\nb\r\nc\r\n";
+        let e = edit_lines(crlf, 2, 2, "X\r\nY");
+        assert_eq!(apply(crlf, &e), "a\r\nX\r\nY\r\nc\r\n");
+        let lf = "a\nb\nc\n";
+        let e2 = edit_lines(lf, 2, 2, "X\r\nY");
+        assert_eq!(apply(lf, &e2), "a\nX\nY\nc\n");
+    }
+
+    #[test]
+    fn pure_lf_and_pure_crlf_change_only_the_edited_line() {
+        let lf = "a\nb\nc\n";
+        assert_eq!(apply(lf, &edit_lines(lf, 2, 2, "B")), "a\nB\nc\n");
+        let crlf = "a\r\nb\r\nc\r\n";
+        assert_eq!(apply(crlf, &edit_lines(crlf, 2, 2, "B")), "a\r\nB\r\nc\r\n");
     }
 }

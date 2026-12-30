@@ -4867,6 +4867,68 @@ mod batch_ag_tests {
     }
 
     #[test]
+    fn edit_file_preserves_mixed_endings_and_undo_is_byte_exact() {
+        let root = temp_dir("edit-mixed");
+        let original: &[u8] = b"a\r\nb\nc\r\n";
+        std::fs::write(root.join("f.txt"), original).unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (_h, tag) = compute_line_anchor("b");
+        let anchor = std::str::from_utf8(&tag).unwrap_or("000").to_owned();
+        let (ok, msg) = tools.tool_edit_file(
+            7,
+            &serde_json::json!({ "path": "f.txt", "line": 2, "anchor": anchor, "replacement": "B" }),
+        );
+        assert!(ok, "edit failed: {msg}");
+        let on_disk = std::fs::read(root.join("f.txt")).unwrap_or_default();
+        assert_eq!(
+            on_disk, b"a\r\nB\nc\r\n",
+            "mixed endings not preserved on disk"
+        );
+        let restored = tools
+            .checkpoints
+            .undo_turn(&tools.cas, 7)
+            .unwrap_or_else(|e| panic!("undo: {e:?}"));
+        assert_eq!(restored.len(), 1, "one file restored");
+        assert_eq!(restored[0].1, original, "undo is not byte-exact");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edit_file_rejects_a_non_utf8_file() {
+        let root = temp_dir("edit-nonutf8");
+        let bytes: [u8; 4] = [b'a', b'\n', 0xff, b'\n'];
+        std::fs::write(root.join("bin.dat"), bytes).unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, msg) = tools.tool_edit_file(
+            1,
+            &serde_json::json!({ "path": "bin.dat", "line": 1, "anchor": "000", "replacement": "X" }),
+        );
+        assert!(!ok, "a non-UTF-8 file edit must be refused");
+        assert!(msg.contains("not valid UTF-8"), "unexpected message: {msg}");
+        let on_disk = std::fs::read(root.join("bin.dat")).unwrap_or_default();
+        assert_eq!(on_disk, bytes, "the rejected file must be untouched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_patch_preserves_untouched_mixed_endings() {
+        let root = temp_dir("patch-mixed");
+        std::fs::write(root.join("f.txt"), b"a\r\nb\nc\r\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, msg) = tools.tool_apply_patch(
+            3,
+            &serde_json::json!({ "path": "f.txt", "old_text": "b", "new_text": "B" }),
+        );
+        assert!(ok, "patch failed: {msg}");
+        let on_disk = std::fs::read(root.join("f.txt")).unwrap_or_default();
+        assert_eq!(
+            on_disk, b"a\r\nB\nc\r\n",
+            "apply_patch changed untouched endings"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
     fn loop_exec_blocks_and_audits_memory_rank_amplification() {
         struct MemTestTransport;
         #[async_trait::async_trait]
