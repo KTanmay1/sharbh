@@ -3388,58 +3388,83 @@ fn dispatch(
             } else {
                 format!("- {bullet_text}\n")
             };
+            // The append form carries the file digest from render time. When that
+            // digest is stale and the bullet is already the last line, this POST is
+            // a double click or a page reload; skip it so the text is not written
+            // twice. A fresh form still appends, so an intended repeat from a
+            // reloaded page works, and an append after an outside change still runs
+            // because the bullet is not the last line.
+            let duplicate_resubmit = form
+                .get("expected_blake3")
+                .and_then(|s| decode_hex_32(s))
+                .is_some_and(|expected| expected != digest)
+                && current.ends_with(&format!("- {bullet_text}\n"));
             let mut updated = current.clone();
-            updated.push_str(&addition);
+            if !duplicate_resubmit {
+                updated.push_str(&addition);
+            }
             let vault_root = workspace_dir.to_string_lossy().into_owned();
-            let notice = match crate::daemon::patch_daemon_outliner_file(
-                state_dir,
-                &srx_proto::OutlinerPatchFileReq {
-                    vault_root: vault_root.clone(),
-                    rel_path: safe_path.to_owned(),
-                    expected_blake3: digest,
-                    edits: vec![srx_proto::OutlinerPatchOp {
-                        start_byte: current.len() as u64,
-                        end_byte: current.len() as u64,
-                        replacement: addition,
-                    }],
-                },
-            ) {
-                Ok(r) if !r.conflict && r.diagnostic.is_none() => {
-                    record_audit(
-                        auth,
-                        now_ns,
-                        "outliner_patch",
-                        &session.role,
-                        safe_path,
-                        "OK",
-                    );
-                    "Appended bullet.".to_owned()
-                }
-                Ok(r) => {
-                    record_audit(
-                        auth,
-                        now_ns,
-                        "outliner_patch",
-                        &session.role,
-                        safe_path,
-                        "DENY",
-                    );
-                    let msg = r
-                        .diagnostic
-                        .unwrap_or_else(|| "CAS conflict on journal.".to_owned());
-                    return HttpResponse::html(
-                        409,
-                        crate::outliner::render_journal_page_interactive(
+            let notice = if duplicate_resubmit {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "outliner_patch",
+                    &session.role,
+                    safe_path,
+                    "OK",
+                );
+                "This bullet is already the latest entry; it was not added again.".to_owned()
+            } else {
+                match crate::daemon::patch_daemon_outliner_file(
+                    state_dir,
+                    &srx_proto::OutlinerPatchFileReq {
+                        vault_root: vault_root.clone(),
+                        rel_path: safe_path.to_owned(),
+                        expected_blake3: digest,
+                        edits: vec![srx_proto::OutlinerPatchOp {
+                            start_byte: current.len() as u64,
+                            end_byte: current.len() as u64,
+                            replacement: addition,
+                        }],
+                    },
+                ) {
+                    Ok(r) if !r.conflict && r.diagnostic.is_none() => {
+                        record_audit(
+                            auth,
+                            now_ns,
+                            "outliner_patch",
+                            &session.role,
                             safe_path,
-                            &current,
-                            None,
-                            Some(token),
-                            Some(&msg),
-                            true,
-                        ),
-                    );
+                            "OK",
+                        );
+                        "Appended bullet.".to_owned()
+                    }
+                    Ok(r) => {
+                        record_audit(
+                            auth,
+                            now_ns,
+                            "outliner_patch",
+                            &session.role,
+                            safe_path,
+                            "DENY",
+                        );
+                        let msg = r
+                            .diagnostic
+                            .unwrap_or_else(|| "CAS conflict on journal.".to_owned());
+                        return HttpResponse::html(
+                            409,
+                            crate::outliner::render_journal_page_interactive(
+                                safe_path,
+                                &current,
+                                None,
+                                Some(token),
+                                Some(&msg),
+                                true,
+                            ),
+                        );
+                    }
+                    Err(err) => return HttpResponse::err_html(cfg.egress, &err),
                 }
-                Err(err) => return HttpResponse::err_html(cfg.egress, &err),
             };
             let backlinks = crate::daemon::query_daemon_graph_backlinks(
                 state_dir,

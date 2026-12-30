@@ -209,6 +209,152 @@ mod unix_web_outliner_live_e2e {
     }
 
     #[test]
+    fn live_web_journal_append_dedupes_double_submit() {
+        // A double click or a page reload must not append the same bullet twice.
+        // A fresh form, an intended repeat from a reloaded page, and an append
+        // after an outside change must all still add text.
+        let Some(srxd_bin) = find_bin("srxd") else {
+            panic!(
+                "missing srxd binary; run `cargo build -p srxd --no-default-features -p srx-index`"
+            );
+        };
+        let state = temp_dir("apstate");
+        let vault = temp_dir("apvault");
+        fs::create_dir_all(vault.0.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        fs::create_dir_all(vault.0.join("journals"))
+            .unwrap_or_else(|e| panic!("mkdir journals: {e}"));
+        fs::write(vault.0.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        fs::write(vault.0.join("journals/t.md"), "- existing bullet\n")
+            .unwrap_or_else(|e| panic!("seed journal: {e}"));
+
+        let vault_root = vault.0.to_string_lossy().into_owned();
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &state.0.to_string_lossy(),
+                    "--workspace",
+                    &vault_root,
+                ])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock = state.0.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock.exists(), "srxd client.sock did not appear");
+
+        let server = Arc::new(
+            WebServer::bind(WebSecurityConfig {
+                bind: "127.0.0.1:0".to_owned(),
+                root_dir: None,
+                workspace_dir: Some(vault.0.clone()),
+                state_dir: Some(state.0.clone()),
+                relay_urls: Vec::new(),
+                egress: EgressTier::AirgapLocal,
+                allow_remote: false,
+                surface_config_path: None,
+            })
+            .unwrap_or_else(|e| panic!("bind web server: {e}")),
+        );
+        let addr = server.local_addr();
+        let op_page = call_one_shot(&server, addr, "POST", "/pair/local", &[], "");
+        assert_eq!(op_page.status, 200);
+        let op_bearer = format!("Bearer {}", extract_form_token(&op_page.body));
+
+        let rel = "journals/t.md";
+        // Reads the append form session token and its digest. The digest is empty
+        // on unfixed code, which keeps every POST a fresh append.
+        let append_form = |html: &str| -> (String, String) {
+            let i = html
+                .find("action=\"/outliner/journal/append\"")
+                .unwrap_or_else(|| panic!("no append form"));
+            let seg = &html[i..];
+            let tok = form_value(seg, "session_token");
+            let marker = "name=\"expected_blake3\" value=\"";
+            let hex = seg.find(marker).map_or_else(String::new, |p| {
+                let s = p + marker.len();
+                let rest = &seg[s..];
+                let e = rest.find('"').unwrap_or(0);
+                rest[..e].to_owned()
+            });
+            (tok, hex)
+        };
+        let count = |needle: &str| -> usize {
+            fs::read_to_string(vault.0.join(rel))
+                .unwrap_or_else(|e| panic!("read journal: {e}"))
+                .matches(needle)
+                .count()
+        };
+        let post_append = |tok: &str, hex: &str, text: &str| -> RawResp {
+            let body = format!(
+                "session_token={}&rel_path={}&expected_blake3={hex}&text={}",
+                percent_encode(tok),
+                percent_encode(rel),
+                percent_encode(text)
+            );
+            call_one_shot(
+                &server,
+                addr,
+                "POST",
+                "/outliner/journal/append",
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &body,
+            )
+        };
+
+        let page0 = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/journal?path=journals%2Ft.md",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_eq!(page0.status, 200);
+        assert!(
+            page0.body.contains("action=\"/outliner/journal/append\""),
+            "missing append form"
+        );
+        let (tok0, hex0) = append_form(&page0.body);
+
+        // 1. The first submit appends the bullet.
+        let r1 = post_append(&tok0, &hex0, "first");
+        assert_eq!(r1.status, 200, "{}", r1.body);
+        assert_eq!(count("- first\n"), 1, "first append missing");
+
+        // 2. A double click resubmits the same stale form and must not add it again.
+        let r2 = post_append(&tok0, &hex0, "first");
+        assert_eq!(r2.status, 200, "{}", r2.body);
+        assert_eq!(count("- first\n"), 1, "double click duplicated the bullet");
+        assert!(
+            r2.body.contains("already the latest entry"),
+            "missing dedup notice"
+        );
+
+        // 3. A fresh page carries a fresh digest and appends a new bullet.
+        let (tok1, hex1) = append_form(&r1.body);
+        let r3 = post_append(&tok1, &hex1, "second");
+        assert_eq!(r3.status, 200, "{}", r3.body);
+        assert_eq!(count("- second\n"), 1, "fresh append missing");
+
+        // 4. An intended repeat from a fresh page appends the same text again.
+        let (tok2, hex2) = append_form(&r3.body);
+        let r4 = post_append(&tok2, &hex2, "second");
+        assert_eq!(r4.status, 200, "{}", r4.body);
+        assert_eq!(count("- second\n"), 2, "intended repeat was blocked");
+
+        // 5. A stale form with a different bullet (two tabs or an outside change)
+        // still appends, so no typed text is lost.
+        let r5 = post_append(&tok0, &hex0, "tabB");
+        assert_eq!(r5.status, 200, "{}", r5.body);
+        assert_eq!(count("- tabB\n"), 1, "stale-form distinct append was lost");
+    }
+
+    #[test]
     fn live_srxd_web_outliner_api_and_authenticated_ssr_zero_leak() {
         let Some(srxd_bin) = find_bin("srxd") else {
             panic!(

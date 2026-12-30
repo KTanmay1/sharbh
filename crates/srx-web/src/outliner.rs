@@ -1611,10 +1611,12 @@ pub fn render_journal_page_full(
             "<form method=\"post\" action=\"/outliner/journal/append\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{}\">\
 <input type=\"hidden\" name=\"rel_path\" value=\"{}\">\
+<input type=\"hidden\" name=\"expected_blake3\" value=\"{}\">\
 <input type=\"text\" name=\"text\" aria-label=\"Quick capture text\" placeholder=\"Quick capture bullet...\">\
 <button type=\"submit\">Append Bullet</button></form>",
             html_escape(tok),
-            html_escape(rel_path)
+            html_escape(rel_path),
+            html_escape(&blake3_hex)
         ));
         if !templates.is_empty() {
             body.push_str(&format!(
