@@ -3696,8 +3696,31 @@ fn scan_plugin_dir(
     }
 }
 
-/// Evaluates whether `rec` is due at Unix epoch second `now_secs` (UTC).
+/// Evaluates whether `rec` is due at Unix epoch second `now_secs`.
+///
+/// Cron fields match in the host local zone (`/etc/localtime`), like standard
+/// Vixie and POSIX cron. `@once:` timers ignore the zone, because they fire after
+/// an elapsed delay, not at a wall-clock time. Stored `*_ns` timestamps stay UTC.
 pub fn is_schedule_due(rec: &LocalAutomationRecord, now_secs: u64) -> bool {
+    let now_off = srx_sys::timezone::local_offset_secs_at(now_secs as i64);
+    let last_off = match rec.last_run_ns {
+        Some(ns) => srx_sys::timezone::local_offset_secs_at(ns.max(0) / 1_000_000_000),
+        None => now_off,
+    };
+    is_schedule_due_at(rec, now_secs, now_off, last_off)
+}
+
+/// Core due-evaluation with explicit UTC offsets, so tests and callers inject the
+/// zone instead of reading `/etc/localtime`.
+///
+/// `now_tz_offset_secs` is the local offset at `now_secs`. `last_tz_offset_secs`
+/// is the local offset at `rec.last_run_ns`. Pass `0, 0` to match in UTC.
+pub fn is_schedule_due_at(
+    rec: &LocalAutomationRecord,
+    now_secs: u64,
+    now_tz_offset_secs: i64,
+    last_tz_offset_secs: i64,
+) -> bool {
     if !rec.enabled {
         return false;
     }
@@ -3711,11 +3734,15 @@ pub fn is_schedule_due(rec: &LocalAutomationRecord, now_secs: u64) -> bool {
         let created_secs = u64::try_from(rec.created_ns.max(0) / 1_000_000_000).unwrap_or(0);
         return now_secs >= created_secs.saturating_add(delay_secs);
     }
-    // Avoid firing twice in the same calendar minute.
-    let now_min = now_secs / 60;
+    let local = (now_secs as i64).saturating_add(now_tz_offset_secs);
+    // Avoid firing twice in the same local calendar minute. At the autumn
+    // daylight-saving change the repeated hour maps to the same local minute as
+    // the first pass, so a fixed-time daily job fires once, not twice.
+    let now_min = local.div_euclid(60);
     if let Some(last_ns) = rec.last_run_ns {
-        let last_min = u64::try_from(last_ns.max(0) / 1_000_000_000).unwrap_or(0) / 60;
-        if last_min == now_min {
+        let last_secs = last_ns.max(0) / 1_000_000_000;
+        let last_local = last_secs.saturating_add(last_tz_offset_secs);
+        if last_local.div_euclid(60) == now_min {
             return false;
         }
     }
@@ -3723,9 +3750,9 @@ pub fn is_schedule_due(rec: &LocalAutomationRecord, now_secs: u64) -> bool {
     if fields.len() != 5 {
         return false;
     }
-    let minute = ((now_secs / 60) % 60) as u32;
-    let hour = ((now_secs / 3600) % 24) as u32;
-    let days = (now_secs / 86_400) as i64;
+    let minute = local.div_euclid(60).rem_euclid(60) as u32;
+    let hour = local.div_euclid(3600).rem_euclid(24) as u32;
+    let days = local.div_euclid(86_400);
     let (_year, month, dom) = civil_from_days(days);
     // 1970-01-01 was Thursday (4); cron dow: 0 or 7 = Sunday.
     let dow = ((days + 4).rem_euclid(7)) as u32;
@@ -3931,6 +3958,64 @@ mod tests {
     }
 
     #[test]
+    fn schedule_due_matches_local_time_dst_and_once() {
+        // 2027-01-15 08:30:00 UTC == 14:00 IST (+05:30). The 30-minute offset
+        // shifts the minute together with the hour.
+        let india = 1_800_001_800u64;
+        let at14 = LocalAutomationRecord {
+            automation_id: [2u8; 16],
+            repo_root: "/repo".to_owned(),
+            cron_expr: "0 14 * * *".to_owned(),
+            prompt_text: "p".to_owned(),
+            autonomy_mode: 0,
+            egress_tier: 0,
+            enabled: true,
+            last_run_ns: None,
+            created_ns: 0,
+        };
+        let at8 = LocalAutomationRecord {
+            cron_expr: "30 8 * * *".to_owned(),
+            ..at14.clone()
+        };
+        // New (local +05:30): the 14:00 job is due; the 08:30 UTC job is not.
+        assert!(is_schedule_due_at(&at14, india, 19_800, 19_800));
+        assert!(!is_schedule_due_at(&at8, india, 19_800, 19_800));
+        // Old (UTC, offset 0): the reverse, which is the reported fault.
+        assert!(!is_schedule_due_at(&at14, india, 0, 0));
+        assert!(is_schedule_due_at(&at8, india, 0, 0));
+
+        // Autumn daylight-saving change in Los Angeles on 2027-11-07: at 09:00 UTC
+        // the clock moves PDT (-7) back to PST (-8), so local 01:30 happens twice.
+        let first = 1_825_576_200u64; // 08:30 UTC == 01:30 PDT
+        let second = 1_825_579_800u64; // 09:30 UTC == 01:30 PST
+        let daily = LocalAutomationRecord {
+            cron_expr: "30 1 * * *".to_owned(),
+            ..at14.clone()
+        };
+        // Both passes match local 01:30.
+        assert!(is_schedule_due_at(&daily, first, -25_200, -25_200));
+        assert!(is_schedule_due_at(&daily, second, -28_800, -28_800));
+        // After the first pass fired, the second pass is the same local minute,
+        // so the job does not fire twice.
+        let mut fired = daily.clone();
+        fired.last_run_ns = Some((first as i64) * 1_000_000_000);
+        assert!(!is_schedule_due_at(&fired, second, -28_800, -25_200));
+
+        // @once timers ignore the offset: due only after the elapsed delay.
+        let once = LocalAutomationRecord {
+            cron_expr: "@once:10".to_owned(),
+            created_ns: (india as i64) * 1_000_000_000,
+            ..at14.clone()
+        };
+        assert_eq!(
+            is_schedule_due_at(&once, india + 5, 19_800, 0),
+            is_schedule_due_at(&once, india + 5, 0, 0)
+        );
+        assert!(!is_schedule_due_at(&once, india + 5, 19_800, 0));
+        assert!(is_schedule_due_at(&once, india + 15, 19_800, 0));
+    }
+
+    #[test]
     fn cron_and_oneshot_due_evaluation_and_tick() -> Result<(), Box<dyn std::error::Error>> {
         // 2026-12-23T12:15:00Z = Unix 1798028100 (Wednesday, dow=3)
         let wed_1215 = 1_798_028_100u64;
@@ -3945,24 +4030,34 @@ mod tests {
             last_run_ns: None,
             created_ns: 0,
         };
-        assert!(is_schedule_due(&cron_rec, wed_1215));
-        assert!(!is_schedule_due(&cron_rec, wed_1215 + 60)); // 12:16 not due
+        assert!(is_schedule_due_at(&cron_rec, wed_1215, 0, 0));
+        assert!(!is_schedule_due_at(&cron_rec, wed_1215 + 60, 0, 0)); // 12:16 not due
         let mut already = cron_rec.clone();
         already.last_run_ns = Some((wed_1215 as i64) * 1_000_000_000);
-        assert!(!is_schedule_due(&already, wed_1215)); // same minute already ran
+        assert!(!is_schedule_due_at(&already, wed_1215, 0, 0)); // same minute already ran
 
         // Restricted day-of-month and day-of-week match if either one matches (standard cron).
         let mut either_day = cron_rec.clone();
         either_day.cron_expr = "0 9 1 * 1".to_owned();
         let mon_dec_07_0900 = 1_796_634_000u64; // 2026-12-07T09:00:00Z, Monday
-        assert!(is_schedule_due(&either_day, mon_dec_07_0900));
-        assert!(is_schedule_due(&either_day, mon_dec_07_0900 - 6 * 86_400)); // Tue Dec 1
-        assert!(!is_schedule_due(&either_day, mon_dec_07_0900 + 86_400)); // Tue Dec 8
+        assert!(is_schedule_due_at(&either_day, mon_dec_07_0900, 0, 0));
+        assert!(is_schedule_due_at(
+            &either_day,
+            mon_dec_07_0900 - 6 * 86_400,
+            0,
+            0
+        )); // Tue Dec 1
+        assert!(!is_schedule_due_at(
+            &either_day,
+            mon_dec_07_0900 + 86_400,
+            0,
+            0
+        )); // Tue Dec 8
         // An unrestricted day-of-month still requires the day-of-week to match.
         let mut weekly = cron_rec.clone();
         weekly.cron_expr = "0 9 * * 1".to_owned();
-        assert!(is_schedule_due(&weekly, mon_dec_07_0900));
-        assert!(!is_schedule_due(&weekly, mon_dec_07_0900 + 86_400));
+        assert!(is_schedule_due_at(&weekly, mon_dec_07_0900, 0, 0));
+        assert!(!is_schedule_due_at(&weekly, mon_dec_07_0900 + 86_400, 0, 0));
 
         let base = std::env::temp_dir().join(format!("srxd-tick-test-{}", uuid::Uuid::now_v7()));
         let ws_dir = base.join("ws");

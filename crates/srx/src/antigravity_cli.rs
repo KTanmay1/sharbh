@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 pub enum ScheduleAction {
     /// Create a cron or one-shot scheduled task.
     Create {
-        /// Standard 5-field cron expression (e.g. "*/15 * * * *").
+        /// Standard 5-field cron expression in local time (e.g. "*/15 * * * *").
         #[arg(long)]
         cron: Option<String>,
         /// One-shot delay in seconds.

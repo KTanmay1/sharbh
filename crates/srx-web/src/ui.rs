@@ -6230,7 +6230,7 @@ pub fn render_antigravity_workbench_html(
 <input type=\"text\" name=\"role\" value=\"Code Researcher\" placeholder=\"role\">\
 <input type=\"text\" name=\"prompt\" value=\"Inspect workspace\" placeholder=\"prompt\">\
 <button class=\"btn\" type=\"submit\">Spawn</button></form></div>\
-<div><h4>Schedule Task</h4>\
+<div><h4>Schedule Task (local time)</h4>\
 <form method=\"post\" action=\"/workspace/daemon/schedules/create\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
 <input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
