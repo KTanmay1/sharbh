@@ -738,11 +738,7 @@ impl ZedDeltaWorkbench {
     }
 
     /// Reopens a resolved anchored review comment.
-    pub fn reopen_comment(
-        &mut self,
-        comment_id: u64,
-        kiosk_tv: bool,
-    ) -> Result<(), SurfaceError> {
+    pub fn reopen_comment(&mut self, comment_id: u64, kiosk_tv: bool) -> Result<(), SurfaceError> {
         self.resolve_comment(comment_id, false, kiosk_tv)
     }
 

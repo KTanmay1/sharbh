@@ -2538,6 +2538,16 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     }
 }
 
+/// Partial update patch for `<vault_root>/.srx/logseq.toml` `[outliner]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TuiVaultSettingsPatch {
+    pub preferred_format: Option<String>,
+    pub preferred_workflow: Option<String>,
+    pub default_home: Option<Option<String>>,
+    pub pages_dir: Option<String>,
+    pub journals_dir: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3525,14 +3535,4 @@ favorites = ["Arch", "Roadmap"]
         assert_eq!(req.confirm_title, "Temp");
         assert_eq!(req.expected_blake3, st.persisted_blake3);
     }
-}
-
-/// Partial update patch for `<vault_root>/.srx/logseq.toml` `[outliner]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TuiVaultSettingsPatch {
-    pub preferred_format: Option<String>,
-    pub preferred_workflow: Option<String>,
-    pub default_home: Option<Option<String>>,
-    pub pages_dir: Option<String>,
-    pub journals_dir: Option<String>,
 }

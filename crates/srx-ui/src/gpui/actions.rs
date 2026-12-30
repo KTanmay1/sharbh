@@ -6573,8 +6573,7 @@ impl SharbhDesktopView {
                     let _ = self.create_collab_channel_by_name(name.trim())?;
                 } else if let Some(id) = action_id.strip_prefix("collab: select channel:") {
                     self.zed_collab.select_channel(id.trim())?;
-                    self.status_message =
-                        format!("Switched collab channel to '{}'.", id.trim());
+                    self.status_message = format!("Switched collab channel to '{}'.", id.trim());
                 } else if let Some(id) = action_id.strip_prefix("collab: delete channel:") {
                     self.delete_collab_channel_by_id(id.trim())?;
                 } else if let Some(id) = action_id.strip_prefix("collab: remove peer:") {
@@ -6730,7 +6729,10 @@ impl SharbhDesktopView {
     }
 
     /// Creates and selects a collab channel from a human-readable name.
-    pub fn create_collab_channel_by_name(&mut self, raw_name: &str) -> Result<String, SurfaceError> {
+    pub fn create_collab_channel_by_name(
+        &mut self,
+        raw_name: &str,
+    ) -> Result<String, SurfaceError> {
         let kiosk = self.shell.is_kiosk_tv();
         if kiosk {
             return Err(SurfaceError::TvKioskReadOnly);

@@ -4459,8 +4459,10 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         let _ = std::fs::write(dir.join(".srx/vault.toml"), "version = 1\n");
         let _ = std::fs::write(dir.join("pages/src.md"), "- Discuss arch roadmap\n");
 
-        let mut st = DesktopOutlinerState::default();
-        st.vault_root = Some(dir.clone());
+        let st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
         let req = st
             .build_link_mention_patch("pages/src.md", 0, "arch")
             .unwrap_or_else(|e| panic!("expected patch req: {e}"));
@@ -4798,8 +4800,10 @@ favorites = ["Architecture", "../escape", "Roadmap"]
 
     #[test]
     fn build_rename_page_req_validates_title_secrets_and_preserves_extension() {
-        let mut st = DesktopOutlinerState::default();
-        st.vault_root = Some(PathBuf::from("/tmp/gpui-rename-vault"));
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(PathBuf::from("/tmp/gpui-rename-vault")),
+            ..Default::default()
+        };
         st.load_document_from_disk("pages/old.org", "#+TITLE: Old Org\n* Item\n", true);
         let req = st
             .build_rename_page_req("Project/New Org")
@@ -4862,8 +4866,10 @@ favorites = ["Architecture", "../escape", "Roadmap"]
             dir.join(".srx/logseq.toml"),
             "[outliner]\nfavorites = [\"arch\"]\n",
         );
-        let mut st = DesktopOutlinerState::default();
-        st.vault_root = Some(dir.clone());
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
         assert!(
             st.update_vault_settings(&VaultSettingsPatch {
                 default_home: Some(Some("ghp_123456789012345678901234567890123456".to_owned())),
@@ -4957,8 +4963,10 @@ favorites = ["Architecture", "../escape", "Roadmap"]
 
     #[test]
     fn build_delete_page_req_validates_non_journal_and_confirm() {
-        let mut st = DesktopOutlinerState::default();
-        st.vault_root = Some(PathBuf::from("/tmp/gpui-delete-vault"));
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(PathBuf::from("/tmp/gpui-delete-vault")),
+            ..Default::default()
+        };
         st.load_document_from_disk("journals/2026_12_29.md", "- Today\n", true);
         assert!(st.build_delete_page_req("2026_12_29").is_err());
 

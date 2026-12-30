@@ -3259,7 +3259,9 @@ fn render_agents_body(
                             .gap_1()
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("insp-zed-collab-channel-{idx}")))
+                                    .id(SharedString::from(format!(
+                                        "insp-zed-collab-channel-{idx}"
+                                    )))
                                     .px_1()
                                     .rounded(px(chip_r))
                                     .text_color(rgba8(if active {
@@ -3270,10 +3272,12 @@ fn render_agents_body(
                                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let res = this.zed_collab.select_channel(&ch_id).map(|_| {
-                                            this.status_message =
-                                                format!("Switched collab channel to '{ch_id}'.");
-                                        });
+                                        let res =
+                                            this.zed_collab.select_channel(&ch_id).map(|_| {
+                                                this.status_message = format!(
+                                                    "Switched collab channel to '{ch_id}'."
+                                                );
+                                            });
                                         this.apply_action_status(res);
                                         cx.notify();
                                     }))
@@ -3344,8 +3348,7 @@ fn render_agents_body(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let res = if is_following {
                                             this.zed_collab.unfollow();
-                                            this.status_message =
-                                                format!("Unfollowed peer {pid}.");
+                                            this.status_message = format!("Unfollowed peer {pid}.");
                                             Ok(())
                                         } else {
                                             this.follow_and_jump_to_peer(&pid)
