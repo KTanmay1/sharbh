@@ -3043,6 +3043,19 @@ impl SharbhDesktopView {
                     });
             }
         }
+        let within_editor_limit = self
+            .workspace
+            .active_preview
+            .as_ref()
+            .is_some_and(|p| p.size_bytes <= crate::workspace::MAX_EDITOR_FILE_BYTES);
+        let tabular_editable = kind == FilePreviewKind::Tabular
+            && within_editor_limit
+            && self
+                .workspace
+                .active_doc
+                .as_ref()
+                .map(|d| d.rel_path.as_str())
+                == Some(rel_path);
         match kind {
             FilePreviewKind::Image | FilePreviewKind::Pdf | FilePreviewKind::Binary => {
                 self.active_stage_overlay = None;
@@ -3052,6 +3065,14 @@ impl SharbhDesktopView {
             }
             FilePreviewKind::Code | FilePreviewKind::Markdown => {
                 self.active_stage_overlay = None;
+            }
+            FilePreviewKind::Tabular => {
+                self.active_stage_overlay = None;
+                if !tabular_editable {
+                    self.active_drawer_tool = srx_kit::ToolId::Media;
+                    self.preview_mode = crate::subsystems::PreviewSurfaceMode::Media;
+                    self.inspector_open = true;
+                }
             }
         }
         let lower_rel = rel_path.to_ascii_lowercase();
@@ -3067,13 +3088,20 @@ impl SharbhDesktopView {
                 "Opened {rel_path} ({}; external handoff via Open in...).",
                 kind.label()
             )
+        } else if kind == FilePreviewKind::Tabular && !tabular_editable && within_editor_limit {
+            format!("Opened {rel_path} (tabular, read-only: the editor cannot open this file).")
+        } else if kind == FilePreviewKind::Tabular && !tabular_editable {
+            format!(
+                "Opened {rel_path} (tabular, read-only: exceeds the {} KiB editor limit).",
+                crate::workspace::MAX_EDITOR_FILE_BYTES / 1024
+            )
         } else {
             format!("Opened {rel_path} ({}).", kind.label())
         };
         self.mark_region_dirty(PartRegion::MainStage);
         self.mark_region_dirty(PartRegion::TopBar);
         self.refresh_active_code_lenses();
-        if matches!(kind, FilePreviewKind::Code | FilePreviewKind::Markdown) {
+        if matches!(kind, FilePreviewKind::Code | FilePreviewKind::Markdown) || tabular_editable {
             self.notify_lsp_did_open_if_active(rel_path);
         }
         if !self.nav_jumping {

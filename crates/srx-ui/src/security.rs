@@ -898,6 +898,11 @@ pub enum PreviewRenderOutput {
         version: String,
         bytes_len: usize,
     },
+    Tabular {
+        delimiter: srx_editor::TabularDelimiter,
+        window: srx_editor::TabularWindow,
+        file_truncated: bool,
+    },
 }
 
 /// Safe pure-Rust preview renderer for Markdown, Mermaid, image headers, and PDF headers.

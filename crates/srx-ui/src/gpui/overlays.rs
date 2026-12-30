@@ -53,13 +53,14 @@ impl SharbhDesktopView {
                 .border_color(rgba8_to_gpui(chrome.border_subtle))
                 .text_xs()
                 .text_color(rgba8_to_gpui(chrome.fg_muted))
-                .child("No active preview. Select a Markdown, image, PDF, or code file.");
+                .child("No active preview. Select a Markdown, table, image, PDF, or code file.");
         };
 
         let can_open_editor = matches!(
             payload.kind,
             FilePreviewKind::Code | FilePreviewKind::Markdown
-        );
+        ) || (payload.kind == FilePreviewKind::Tabular
+            && payload.size_bytes <= crate::workspace::MAX_EDITOR_FILE_BYTES);
         let open_rel = payload.rel_path.clone();
         let reveal_rel = payload.rel_path.clone();
         let header = div()
@@ -764,6 +765,103 @@ impl SharbhDesktopView {
                                 .child(summary),
                         );
                     }
+                }
+                panel
+            }
+            PreviewRenderOutput::Tabular {
+                delimiter,
+                window,
+                file_truncated,
+            } => {
+                let delim_label = match delimiter {
+                    srx_editor::TabularDelimiter::Csv => "CSV",
+                    srx_editor::TabularDelimiter::Tsv => "TSV",
+                };
+                let columns = window
+                    .rows
+                    .iter()
+                    .map(Vec::len)
+                    .chain([window.headers.len()])
+                    .max()
+                    .unwrap_or(0);
+                let note = crate::workspace::tabular_view_note(
+                    window.rows.len(),
+                    columns,
+                    *file_truncated || window.truncated_file,
+                );
+                let read_only = payload.size_bytes > crate::workspace::MAX_EDITOR_FILE_BYTES;
+                let mut panel = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded(px(card_r))
+                    .bg(rgba8_to_gpui(chrome.bg_recessed))
+                    .border_1()
+                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8_to_gpui(chrome.accent_primary))
+                            .child(format!("{delim_label} table | {columns} columns")),
+                    );
+                if let Some(note) = note {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8_to_gpui(chrome.fg_muted))
+                            .child(note),
+                    );
+                }
+                if read_only {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8_to_gpui(chrome.status_warn))
+                            .child(format!(
+                                "Read-only preview: file exceeds the {} KiB editor limit.",
+                                crate::workspace::MAX_EDITOR_FILE_BYTES / 1024
+                            )),
+                    );
+                }
+                if !window.headers.is_empty() {
+                    let mut header_row = div().flex().flex_row().gap_2();
+                    for cell in window
+                        .headers
+                        .iter()
+                        .take(crate::workspace::MAX_TABULAR_VIEW_COLUMNS)
+                    {
+                        header_row = header_row.child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.fg_primary))
+                                .child(crate::workspace::tabular_cell_text(&cell.display)),
+                        );
+                    }
+                    panel = panel.child(header_row);
+                }
+                for row in window
+                    .rows
+                    .iter()
+                    .take(crate::workspace::MAX_TABULAR_VIEW_ROWS)
+                {
+                    let mut data_row = div().flex().flex_row().gap_2();
+                    for cell in row.iter().take(crate::workspace::MAX_TABULAR_VIEW_COLUMNS) {
+                        let color = if cell.formula_neutralized {
+                            chrome.status_warn
+                        } else {
+                            chrome.fg_secondary
+                        };
+                        data_row = data_row.child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(color))
+                                .child(crate::workspace::tabular_cell_text(&cell.display)),
+                        );
+                    }
+                    panel = panel.child(data_row);
                 }
                 panel
             }

@@ -6,15 +6,15 @@ use srx_editor::search_workspace_fs;
 use srx_editor::{
     ByteOffset, CursorSelection, DeclarativeMacro, DefaultModalEngine, DeleteDir, DiffOp,
     EditorDiagnostic, EditorMacroOp, EditorSession, FoldIndex, GitIgnoreRules, IndentationStyle,
-    KeymapMode, LineEnding, MAX_MACRO_FUEL_MS, MAX_MULTI_CURSOR_LIMIT, MAX_UNDO_BYTES,
-    MacroRecorder, MacroReplayError, ModalEngine, ModalKey, ModalOutcome, ModelineSettings,
-    MonotonicClock, MotionUnit, MultiBuffer, MultiCursorState, ReplaceOptions, ReplaceReport,
-    RopeBuffer, SearchMatch, SearchQuery, SoftUndoStack, TextBuffer, TextEdit, TokenQuality,
-    TokenSpan, TokenStore, UndoTree, WorkspaceSearchConfig, WorkspaceSearchMatch,
-    WorkspaceSearchStats, auto_close_pair, build_convert_indentation_edits,
+    KeymapMode, LineEnding, MAX_MACRO_FUEL_MS, MAX_MULTI_CURSOR_LIMIT, MAX_TABULAR_WINDOW_ROWS,
+    MAX_UNDO_BYTES, MacroRecorder, MacroReplayError, ModalEngine, ModalKey, ModalOutcome,
+    ModelineSettings, MonotonicClock, MotionUnit, MultiBuffer, MultiCursorState, ReplaceOptions,
+    ReplaceReport, RopeBuffer, SearchMatch, SearchQuery, SoftUndoStack, TabularDelimiter,
+    TextBuffer, TextEdit, TokenQuality, TokenSpan, TokenStore, UndoTree, WorkspaceSearchConfig,
+    WorkspaceSearchMatch, WorkspaceSearchStats, auto_close_pair, build_convert_indentation_edits,
     build_ensure_final_newline_edit, build_trim_trailing_whitespace_edits, compute_auto_indent,
     compute_line_diff, detect_indentation, find_matching_bracket, is_likely_binary, parse_modeline,
-    score_fuzzy, search_buffer,
+    parse_tabular_window, score_fuzzy, search_buffer,
 };
 use srx_kit::{SurfaceError, WorkspaceSplitState};
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
@@ -86,6 +86,18 @@ pub const MAX_SCAN_DEPTH: usize = 10;
 pub const MAX_EDITOR_FILE_BYTES: u64 = 512 * 1024;
 /// Maximum file size read by [`preview_confined`] (`10 MiB`).
 pub const MAX_PREVIEW_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum bytes read and parsed for a CSV/TSV table preview (`1 MiB`).
+///
+/// The preview shows at most [`MAX_TABULAR_WINDOW_ROWS`] rows, which fit far inside this
+/// prefix for normal tables. The small cap keeps the synchronous read and parse on the UI
+/// thread short, and keeps peak memory bounded for very large files.
+pub const MAX_TABULAR_PREVIEW_BYTES: u64 = 1024 * 1024;
+/// Maximum table rows that the preview draws.
+pub const MAX_TABULAR_VIEW_ROWS: usize = 200;
+/// Maximum table columns that the preview draws.
+pub const MAX_TABULAR_VIEW_COLUMNS: usize = 32;
+/// Maximum characters that the preview draws for one cell.
+pub const MAX_TABULAR_VIEW_CELL_CHARS: usize = 120;
 /// Maximum `.gitignore` file size parsed at workspace root (`256 KiB`).
 const MAX_ROOT_GITIGNORE_BYTES: u64 = 256 * 1024;
 /// Number of lines shown per page in the desktop editor viewport.
@@ -229,6 +241,7 @@ pub enum FilePreviewKind {
     Image,
     Pdf,
     Binary,
+    Tabular,
 }
 
 impl FilePreviewKind {
@@ -240,6 +253,7 @@ impl FilePreviewKind {
             Self::Image => "image",
             Self::Pdf => "pdf",
             Self::Binary => "binary",
+            Self::Tabular => "tabular",
         }
     }
 }
@@ -257,6 +271,8 @@ pub fn classify_extension(rel_path: &str) -> FilePreviewKind {
         FilePreviewKind::Image
     } else if lower.ends_with(".pdf") {
         FilePreviewKind::Pdf
+    } else if lower.ends_with(".csv") || lower.ends_with(".tsv") || lower.ends_with(".tab") {
+        FilePreviewKind::Tabular
     } else if is_svg_extension(&lower)
         || is_audio_extension(&lower)
         || is_video_extension(&lower)
@@ -472,6 +488,60 @@ pub(crate) fn read_capped_regular_file(
         )));
     }
     Ok(bytes)
+}
+
+/// Reads at most `max_bytes` from a regular file without following symlinks.
+///
+/// Returns the bounded prefix, the full file length, and a truncation flag. The
+/// function never allocates more than `max_bytes`, so large files stay bounded.
+pub(crate) fn read_prefix_regular_file(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<(Vec<u8>, u64, bool), SurfaceError> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| SurfaceError::Platform(format!("cannot inspect '{label}': {e}")))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(SurfaceError::Platform(format!(
+            "target is not a regular file: {label}"
+        )));
+    }
+    let file = {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        opts.open(path)
+            .map_err(|e| SurfaceError::Platform(format!("cannot open '{label}': {e}")))?
+    };
+    let open_meta = file
+        .metadata()
+        .map_err(|e| SurfaceError::Platform(format!("cannot stat open '{label}': {e}")))?;
+    if !open_meta.file_type().is_file() {
+        return Err(SurfaceError::Platform(format!(
+            "opened target is not a regular file: {label}"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (open_meta.dev(), open_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(SurfaceError::Platform(format!(
+                "file changed between stat and open: {label}"
+            )));
+        }
+    }
+    let total_len = open_meta.len();
+    let reserve = total_len.min(max_bytes).min(64 * 1024) as usize;
+    let mut bytes = Vec::with_capacity(reserve);
+    file.take(max_bytes)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SurfaceError::Platform(format!("cannot read '{label}': {e}")))?;
+    let file_truncated = total_len > bytes.len() as u64;
+    Ok((bytes, total_len, file_truncated))
 }
 
 /// Metadata entry for a file discovered inside a workspace root.
@@ -3656,9 +3726,14 @@ pub fn preview_confined(
     rel_path: &str,
 ) -> Result<WorkspacePreviewPayload, SurfaceError> {
     let target = resolve_confined_path(root, rel_path)?;
+    let ext_kind = classify_extension(rel_path);
+
+    if matches!(ext_kind, FilePreviewKind::Tabular) {
+        return preview_tabular(&target, rel_path);
+    }
+
     let bytes = read_capped_regular_file(&target, MAX_PREVIEW_FILE_BYTES, rel_path)?;
     let size_bytes = bytes.len() as u64;
-    let ext_kind = classify_extension(rel_path);
     let renderer = PreviewRenderer::new();
 
     let (kind, output) = match ext_kind {
@@ -3732,12 +3807,75 @@ pub fn preview_confined(
                 )
             }
         }
+        FilePreviewKind::Tabular => {
+            unreachable!("tabular previews return early through preview_tabular")
+        }
     };
 
     Ok(WorkspacePreviewPayload {
         rel_path: rel_path.to_owned(),
         kind,
         size_bytes,
+        output,
+    })
+}
+
+/// Returns the note for table parts that the preview does not show, or `None` when it
+/// shows the full table.
+pub fn tabular_view_note(rows: usize, columns: usize, file_truncated: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if rows > MAX_TABULAR_VIEW_ROWS || file_truncated {
+        parts.push(format!("{} rows", rows.min(MAX_TABULAR_VIEW_ROWS)));
+    }
+    if columns > MAX_TABULAR_VIEW_COLUMNS {
+        parts.push(format!("{MAX_TABULAR_VIEW_COLUMNS} of {columns} columns"));
+    }
+    (!parts.is_empty()).then(|| format!("Shows only the first {}.", parts.join(" and ")))
+}
+
+/// Shortens one table cell for display.
+pub fn tabular_cell_text(text: &str) -> String {
+    match text.char_indices().nth(MAX_TABULAR_VIEW_CELL_CHARS) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+/// Selects the delimiter for a tabular preview from the file extension.
+fn tabular_delimiter_for(rel_path: &str) -> TabularDelimiter {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".tsv") || lower.ends_with(".tab") {
+        TabularDelimiter::Tsv
+    } else {
+        TabularDelimiter::Csv
+    }
+}
+
+/// Builds a bounded CSV/TSV preview that reads at most [`MAX_TABULAR_PREVIEW_BYTES`] bytes.
+///
+/// A file larger than the preview cap opens with `file_truncated` set. The reader never
+/// loads the whole file, so peak memory and UI-thread time stay bounded for large inputs.
+fn preview_tabular(target: &Path, rel_path: &str) -> Result<WorkspacePreviewPayload, SurfaceError> {
+    let delimiter = tabular_delimiter_for(rel_path);
+    let (bytes, total_len, file_truncated) =
+        read_prefix_regular_file(target, MAX_TABULAR_PREVIEW_BYTES, rel_path)?;
+    let lossy = String::from_utf8_lossy(&bytes);
+    let text = lossy.strip_prefix('\u{feff}').unwrap_or(&lossy);
+    let output = match parse_tabular_window(text, delimiter, 0, MAX_TABULAR_WINDOW_ROWS) {
+        Ok(window) => PreviewRenderOutput::Tabular {
+            delimiter,
+            window,
+            file_truncated,
+        },
+        Err(e) => PreviewRenderOutput::RawFallback {
+            reason: format!("tabular preview unavailable: {e}"),
+            bytes_len: bytes.len(),
+        },
+    };
+    Ok(WorkspacePreviewPayload {
+        rel_path: rel_path.to_owned(),
+        kind: FilePreviewKind::Tabular,
+        size_bytes: total_len,
         output,
     })
 }
@@ -4242,6 +4380,29 @@ impl WorkspaceWorkbenchState {
                 self.editor_scroll_line = 0;
                 self.active_find_index = 0;
                 Ok(FilePreviewKind::Markdown)
+            }
+            FilePreviewKind::Tabular => {
+                // Mirror Markdown: a tabular file within the editor limit opens in an
+                // editable buffer and keeps the table preview available. A file above the
+                // limit, or one the editor rejects, opens as a read-only preview only.
+                let preview = preview_confined(root, rel_path)?;
+                let title = Path::new(rel_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(rel_path);
+                if preview.size_bytes <= MAX_EDITOR_FILE_BYTES
+                    && let Ok(doc) = EditorDocument::open_confined(root, rel_path)
+                {
+                    self.open_docs.insert(rel_path.to_owned(), doc.clone());
+                    self.splits.open_tab(rel_path, title, false, false);
+                    self.active_doc = Some(doc);
+                    self.active_preview = Some(preview);
+                    self.editor_scroll_line = 0;
+                    self.active_find_index = 0;
+                } else {
+                    self.active_preview = Some(preview);
+                }
+                Ok(FilePreviewKind::Tabular)
             }
             FilePreviewKind::Image | FilePreviewKind::Pdf | FilePreviewKind::Binary => {
                 let preview = preview_confined(root, rel_path)?;
@@ -4892,5 +5053,296 @@ mod tests {
             );
         }
         assert!(is_bidi_override('\u{202E}') && !is_bidi_override('a'));
+    }
+
+    fn tabular_tmp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-ui-tab-{tag}-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn tabular_window_of(payload: &WorkspacePreviewPayload) -> &srx_editor::TabularWindow {
+        match &payload.output {
+            PreviewRenderOutput::Tabular { window, .. } => window,
+            other => panic!("expected Tabular output, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_extension_routes_csv_tsv_tab_to_tabular() {
+        assert_eq!(classify_extension("data.csv"), FilePreviewKind::Tabular);
+        assert_eq!(classify_extension("DATA.CSV"), FilePreviewKind::Tabular);
+        assert_eq!(classify_extension("report.tsv"), FilePreviewKind::Tabular);
+        assert_eq!(classify_extension("cols.tab"), FilePreviewKind::Tabular);
+        assert_eq!(classify_extension("notes.md"), FilePreviewKind::Markdown);
+        assert_eq!(classify_extension("main.rs"), FilePreviewKind::Code);
+    }
+
+    #[test]
+    fn tabular_preview_handles_quoting_crlf_tsv_and_edge_cases() {
+        let dir = tabular_tmp_dir("edge");
+
+        let _ = std::fs::write(
+            dir.join("quote.csv"),
+            b"name,note\n\"a, b\",\"say \"\"hi\"\"\"\n\"line\none\",ok\n",
+        );
+        let quote = preview_confined(&dir, "quote.csv").unwrap_or_else(|e| panic!("quote: {e}"));
+        assert_eq!(quote.kind, FilePreviewKind::Tabular);
+        let win = tabular_window_of(&quote);
+        assert_eq!(win.headers.len(), 2);
+        assert_eq!(win.rows[0][0].display, "a, b");
+        assert_eq!(win.rows[0][1].display, "say \"hi\"");
+        assert_eq!(win.rows[1][0].display, "line\none");
+        assert_eq!(win.total_rows_scanned, 2);
+
+        let _ = std::fs::write(dir.join("crlf.csv"), b"a,b\r\n1,2\r\n3,4\r\n");
+        let crlf = preview_confined(&dir, "crlf.csv").unwrap_or_else(|e| panic!("crlf: {e}"));
+        let win = tabular_window_of(&crlf);
+        assert_eq!(win.headers.len(), 2);
+        assert_eq!(win.rows.len(), 2);
+        assert_eq!(win.rows[1][1].display, "4");
+
+        let _ = std::fs::write(dir.join("t.tsv"), b"k\tv\n1\t2\n");
+        let tsv = preview_confined(&dir, "t.tsv").unwrap_or_else(|e| panic!("tsv: {e}"));
+        let win = tabular_window_of(&tsv);
+        assert_eq!(win.headers.len(), 2);
+        assert_eq!(win.rows[0][1].display, "2");
+
+        let _ = std::fs::write(dir.join("head.csv"), b"only,header\n");
+        let head = preview_confined(&dir, "head.csv").unwrap_or_else(|e| panic!("head: {e}"));
+        let win = tabular_window_of(&head);
+        assert_eq!(win.headers.len(), 2);
+        assert!(win.rows.is_empty());
+
+        let _ = std::fs::write(dir.join("empty.csv"), b"");
+        let empty = preview_confined(&dir, "empty.csv").unwrap_or_else(|e| panic!("empty: {e}"));
+        assert_eq!(empty.size_bytes, 0);
+        let win = tabular_window_of(&empty);
+        assert!(win.headers.is_empty());
+        assert!(win.rows.is_empty());
+
+        let _ = std::fs::write(dir.join("uneven.csv"), b"a,b,c\n1,2\n3,4,5,6\n");
+        let uneven = preview_confined(&dir, "uneven.csv").unwrap_or_else(|e| panic!("uneven: {e}"));
+        let win = tabular_window_of(&uneven);
+        assert_eq!(win.rows[0].len(), 2);
+        assert_eq!(win.rows[1].len(), 4);
+
+        let mut bom = Vec::from(&b"\xef\xbb\xbf"[..]);
+        bom.extend_from_slice(b"h1,h2\n1,2\n");
+        let _ = std::fs::write(dir.join("bom.csv"), &bom);
+        let bom_p = preview_confined(&dir, "bom.csv").unwrap_or_else(|e| panic!("bom: {e}"));
+        let win = tabular_window_of(&bom_p);
+        assert_eq!(win.headers[0].display, "h1");
+
+        let _ = std::fs::write(dir.join("bad.csv"), b"a,b\n\xff\xfe,y\n");
+        let bad = preview_confined(&dir, "bad.csv").unwrap_or_else(|e| panic!("bad utf8: {e}"));
+        let win = tabular_window_of(&bad);
+        assert_eq!(win.headers.len(), 2);
+        assert_eq!(win.rows.len(), 1);
+
+        let mut long = b"x\n".to_vec();
+        long.extend(std::iter::repeat_n(b'a', 20_000));
+        long.push(b'\n');
+        let _ = std::fs::write(dir.join("long.csv"), &long);
+        let long_p = preview_confined(&dir, "long.csv").unwrap_or_else(|e| panic!("long: {e}"));
+        let win = tabular_window_of(&long_p);
+        assert!(win.rows[0][0].raw.len() <= srx_editor::MAX_TABULAR_CELL_BYTES);
+        assert!(win.rows[0][0].truncated);
+
+        let many = format!("{}\n", vec!["x"; 400].join(","));
+        let _ = std::fs::write(dir.join("many.csv"), many.as_bytes());
+        let many_p = preview_confined(&dir, "many.csv").unwrap_or_else(|e| panic!("many: {e}"));
+        assert_eq!(many_p.kind, FilePreviewKind::Tabular);
+        assert!(matches!(
+            many_p.output,
+            PreviewRenderOutput::RawFallback { ref reason, .. }
+                if reason.contains("tabular preview unavailable")
+        ));
+
+        let _ = std::fs::write(dir.join("inject.csv"), b"k,v\nx,=SUM(A1)\n");
+        let inject = preview_confined(&dir, "inject.csv").unwrap_or_else(|e| panic!("inject: {e}"));
+        let win = tabular_window_of(&inject);
+        assert!(win.rows[0][1].formula_neutralized);
+        assert!(win.rows[0][1].display.starts_with("'="));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tabular_view_names_the_parts_that_it_does_not_show() {
+        assert_eq!(tabular_view_note(200, 32, false), None);
+        assert_eq!(
+            tabular_view_note(300, 4, false).as_deref(),
+            Some("Shows only the first 200 rows.")
+        );
+        assert_eq!(
+            tabular_view_note(7, 4, true).as_deref(),
+            Some("Shows only the first 7 rows.")
+        );
+        assert_eq!(
+            tabular_view_note(500, 256, true).as_deref(),
+            Some("Shows only the first 200 rows and 32 of 256 columns.")
+        );
+        assert_eq!(tabular_cell_text("short"), "short");
+        let long = tabular_cell_text(&"é".repeat(500));
+        assert_eq!(long.chars().count(), MAX_TABULAR_VIEW_CELL_CHARS + 3);
+    }
+
+    #[test]
+    fn tabular_preview_rejects_symlink_and_missing_file() {
+        let dir = tabular_tmp_dir("symlink");
+        let _ = std::fs::write(dir.join("real.csv"), b"a,b\n1,2\n");
+
+        assert!(preview_confined(&dir, "missing.csv").is_err());
+
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(dir.join("real.csv"), dir.join("link.csv"));
+            assert!(
+                preview_confined(&dir, "link.csv").is_err(),
+                "symlinked tabular file must be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn small_csv_opens_editable_with_preview() {
+        let dir = tabular_tmp_dir("editable");
+        let _ = std::fs::write(dir.join("data.csv"), b"a,b\n1,2\n");
+        let mut ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let kind = ws
+            .open_file("data.csv")
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        assert_eq!(kind, FilePreviewKind::Tabular);
+        let Some(doc) = ws.active_doc.as_ref() else {
+            panic!("a small CSV must open in an editable buffer");
+        };
+        assert_eq!(doc.rel_path, "data.csv");
+        assert!(ws.open_docs.contains_key("data.csv"));
+        assert!(
+            ws.active_preview.is_some(),
+            "the table preview must stay available"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn small_csv_edit_through_workspace_preserves_bytes_outside_edit() {
+        let dir = tabular_tmp_dir("rt");
+        let mut original = Vec::from(&b"\xef\xbb\xbf"[..]);
+        original.extend_from_slice(b"name,note\r\n\"a, b\",ok\r\n");
+        let _ = std::fs::write(dir.join("rt.csv"), &original);
+
+        let mut ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let kind = ws
+            .open_file("rt.csv")
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        assert_eq!(kind, FilePreviewKind::Tabular);
+
+        {
+            let Some(doc) = ws.active_doc.as_mut() else {
+                panic!("a small CSV must open in an editable buffer");
+            };
+            doc.save_confined(&dir, false)
+                .unwrap_or_else(|e| panic!("save: {e}"));
+        }
+        let saved = std::fs::read(dir.join("rt.csv")).unwrap_or_else(|e| panic!("read: {e}"));
+        assert_eq!(
+            saved, original,
+            "a no-op save must preserve BOM, CRLF, and quotes"
+        );
+
+        {
+            let Some(doc) = ws.active_doc.as_mut() else {
+                panic!("active_doc");
+            };
+            doc.append_line("c,d", false)
+                .unwrap_or_else(|e| panic!("append: {e}"));
+            doc.save_confined(&dir, false)
+                .unwrap_or_else(|e| panic!("save2: {e}"));
+        }
+        let saved2 = std::fs::read(dir.join("rt.csv")).unwrap_or_else(|e| panic!("read2: {e}"));
+        assert!(
+            saved2.starts_with(&original),
+            "an edit must not rewrite untouched bytes"
+        );
+        assert!(saved2.len() > original.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_csv_opens_as_preview_only() {
+        let dir = tabular_tmp_dir("large");
+        let mut data = b"c1,c2,c3\n".to_vec();
+        let row = b"alpha,bravo,charlie\n";
+        while data.len() as u64 <= MAX_EDITOR_FILE_BYTES + row.len() as u64 {
+            data.extend_from_slice(row);
+        }
+        assert!(data.len() as u64 > MAX_EDITOR_FILE_BYTES);
+        let _ = std::fs::write(dir.join("big.csv"), &data);
+
+        let mut ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let kind = ws
+            .open_file("big.csv")
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        assert_eq!(kind, FilePreviewKind::Tabular);
+        assert!(
+            ws.active_doc.as_ref().map(|d| d.rel_path.as_str()) != Some("big.csv"),
+            "a file above the editor limit must not open an editable buffer"
+        );
+        assert!(!ws.open_docs.contains_key("big.csv"));
+        let Some(preview) = ws.active_preview.as_ref() else {
+            panic!("preview must exist");
+        };
+        assert_eq!(preview.kind, FilePreviewKind::Tabular);
+        assert!(preview.size_bytes > MAX_EDITOR_FILE_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "generates a 100 MB file; run explicitly under /usr/bin/time -l"]
+    fn tabular_preview_bounds_memory_on_large_file() {
+        use std::io::Write;
+        let dir = tabular_tmp_dir("big");
+        let path = dir.join("big.csv");
+        {
+            let f = std::fs::File::create(&path).unwrap_or_else(|e| panic!("create: {e}"));
+            let mut w = std::io::BufWriter::new(f);
+            w.write_all(b"col1,col2,col3,col4\n")
+                .unwrap_or_else(|e| panic!("hdr: {e}"));
+            let line = b"alpha,bravo,charlie,delta\n";
+            let target = 100 * 1024 * 1024u64;
+            let mut written = 0u64;
+            while written < target {
+                w.write_all(line).unwrap_or_else(|e| panic!("row: {e}"));
+                written += line.len() as u64;
+            }
+            w.flush().unwrap_or_else(|e| panic!("flush: {e}"));
+        }
+        let payload = preview_confined(&dir, "big.csv").unwrap_or_else(|e| panic!("preview: {e}"));
+        assert_eq!(payload.kind, FilePreviewKind::Tabular);
+        assert!(payload.size_bytes >= 100 * 1024 * 1024);
+        match payload.output {
+            PreviewRenderOutput::Tabular {
+                window,
+                file_truncated,
+                ..
+            } => {
+                assert!(file_truncated, "a 100 MB file must open truncated");
+                assert_eq!(window.headers.len(), 4);
+                assert!(window.rows.len() <= MAX_TABULAR_WINDOW_ROWS);
+                assert!(!window.rows.is_empty());
+            }
+            other => panic!("expected Tabular, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
