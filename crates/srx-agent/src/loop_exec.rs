@@ -2164,24 +2164,25 @@ fn normalize_rel_label(rel: &str) -> String {
     slash.strip_prefix("./").unwrap_or(&slash).to_owned()
 }
 
-/// Extracts tool calls from either a JSON `{"tool_calls":[...]}` envelope or ```` ```srx-tool ```` blocks.
-///
-/// Enforces [`MAX_TOOL_CALLS_PER_TURN`] and rejects malformed string arguments.
-pub fn extract_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
+/// Tool calls parsed from one assistant reply, with the count before the
+/// per-reply cap so the caller can tell the model how many did not run.
+pub struct ToolCallExtraction {
+    pub calls: Vec<AgentToolCall>,
+    pub total_parsed: usize,
+}
+
+/// Parses every tool call in `assistant_text` with no per-reply cap.
+fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
     let trimmed = assistant_text.trim();
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-        && let Some(mut calls) = parse_tool_call_value(&val)
+        && let Some(calls) = parse_tool_call_value(&val)
     {
-        calls.truncate(MAX_TOOL_CALLS_PER_TURN);
         return calls;
     }
     let mut out = Vec::new();
     let mut rest = assistant_text;
     let fence = "```srx-tool";
-    while out.len() < MAX_TOOL_CALLS_PER_TURN {
-        let Some(start) = rest.find(fence) else {
-            break;
-        };
+    while let Some(start) = rest.find(fence) {
         let after = &rest[start + fence.len()..];
         // Require whitespace immediately after the fence tag so `srx-tool-example` is ignored.
         let Some(first_byte) = after.as_bytes().first() else {
@@ -2202,14 +2203,90 @@ pub fn extract_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
         }
         rest = &after[end + 3..];
     }
-    out.truncate(MAX_TOOL_CALLS_PER_TURN);
     out
+}
+
+/// Parses tool calls and caps them at [`MAX_TOOL_CALLS_PER_TURN`] in one place,
+/// recording how many the model sent.
+pub fn extract_tool_calls_counted(assistant_text: &str) -> ToolCallExtraction {
+    let mut all = extract_all_tool_calls(assistant_text);
+    let total_parsed = all.len();
+    all.truncate(MAX_TOOL_CALLS_PER_TURN);
+    ToolCallExtraction {
+        calls: all,
+        total_parsed,
+    }
+}
+
+/// Extracts tool calls from either a JSON `{"tool_calls":[...]}` envelope or
+/// ```` ```srx-tool ```` blocks. Enforces [`MAX_TOOL_CALLS_PER_TURN`] and
+/// rejects malformed string arguments.
+pub fn extract_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
+    extract_tool_calls_counted(assistant_text).calls
+}
+
+const CUT_TOOL_CALL_RETRY_NOTE: &str = "[system-note] Your last reply was cut off in the middle of a tool call. Send one shorter tool call.";
+
+const CUT_TOOL_CALL_FINAL_MESSAGE: &str = "The model reply was cut off in the middle of a tool call twice. The last step did not run. Try a smaller step.";
+
+/// Builds the fixed over-cap note from counts only. It never copies text from
+/// the model reply, so no model-authored string reaches this trusted entry.
+fn over_cap_note(total_parsed: usize) -> String {
+    let dropped = total_parsed.saturating_sub(MAX_TOOL_CALLS_PER_TURN);
+    format!(
+        "[system-note] Your last reply had {total_parsed} tool calls. Only the first {MAX_TOOL_CALLS_PER_TURN} ran; the last {dropped} did not run. Send them again."
+    )
+}
+
+/// Adds the token counts and estimated cost of one attempt into a running
+/// per-turn total, so a retried turn reports the spend of every attempt.
+fn add_llm_usage(acc: &mut crate::LlmUsage, add: &crate::LlmUsage) {
+    acc.input_tokens = acc.input_tokens.saturating_add(add.input_tokens);
+    acc.cached_input_tokens = acc
+        .cached_input_tokens
+        .saturating_add(add.cached_input_tokens);
+    acc.cache_creation_input_tokens = acc
+        .cache_creation_input_tokens
+        .saturating_add(add.cache_creation_input_tokens);
+    acc.output_tokens = acc.output_tokens.saturating_add(add.output_tokens);
+    acc.estimated_usd_micros = acc
+        .estimated_usd_micros
+        .saturating_add(add.estimated_usd_micros);
+    if acc.cache_miss_reason.is_none() {
+        acc.cache_miss_reason = add.cache_miss_reason;
+    }
+}
+
+/// Returns true when an assistant reply with no parseable tool call looks like a
+/// tool call the model began but did not finish (cut at a length limit). It is
+/// strict so a normal answer that only shows JSON or mentions tools passes.
+fn reply_is_cut_tool_call(assistant_text: &str, finish: srx_proto::FinishReason) -> bool {
+    let t = assistant_text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.starts_with('{') {
+        if serde_json::from_str::<serde_json::Value>(t).is_ok() {
+            return false; // a complete JSON object is not a cut reply
+        }
+        // An unterminated object that began a tool_calls envelope, or one the
+        // provider flagged as length-truncated, is a cut tool call.
+        return t.contains("\"tool_calls\"") || matches!(finish, srx_proto::FinishReason::Length);
+    }
+    if let Some(rest) = t.strip_prefix("```srx-tool") {
+        let opened = rest
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b'\n' | b'\r' | b' ' | b'\t'));
+        return opened && !rest.contains("```");
+    }
+    false
 }
 
 fn parse_tool_call_value(val: &serde_json::Value) -> Option<Vec<AgentToolCall>> {
     if let Some(arr) = val.get("tool_calls").and_then(serde_json::Value::as_array) {
         let mut calls = Vec::new();
-        for (idx, item) in arr.iter().take(MAX_TOOL_CALLS_PER_TURN).enumerate() {
+        for (idx, item) in arr.iter().enumerate() {
             if let Some(call) = parse_one_call(item, idx) {
                 calls.push(call);
             }
@@ -2220,7 +2297,7 @@ fn parse_tool_call_value(val: &serde_json::Value) -> Option<Vec<AgentToolCall>> 
     }
     if let Some(arr) = val.as_array() {
         let mut calls = Vec::new();
-        for (idx, item) in arr.iter().take(MAX_TOOL_CALLS_PER_TURN).enumerate() {
+        for (idx, item) in arr.iter().enumerate() {
             if let Some(call) = parse_one_call(item, idx) {
                 calls.push(call);
             }
@@ -3459,7 +3536,14 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             }
 
             match self
-                .execute_one_turn(turn, false, cancel.clone(), &mut events, &mut on_event)
+                .execute_one_turn(
+                    turn,
+                    false,
+                    None,
+                    cancel.clone(),
+                    &mut events,
+                    &mut on_event,
+                )
                 .await?
             {
                 TurnExecution::Finished {
@@ -3644,7 +3728,14 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             }
 
             match self
-                .execute_one_turn(next_round, true, cancel.clone(), &mut events, &mut on_event)
+                .execute_one_turn(
+                    next_round,
+                    true,
+                    Some(spend_cap),
+                    cancel.clone(),
+                    &mut events,
+                    &mut on_event,
+                )
                 .await?
             {
                 TurnExecution::Finished {
@@ -3935,6 +4026,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         &mut self,
         turn: u32,
         halt_on_policy_deny: bool,
+        spend_cap: Option<u64>,
         cancel: CancelToken,
         events: &mut Vec<AgentTurnEvent>,
         on_event: &mut F,
@@ -3970,21 +4062,76 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             Err(e) => return Err(e),
         }
 
-        let (assistant_text, usage) = match self
-            .stream_with_overflow_retries(turn, cancel.clone(), events, on_event)
-            .await
-        {
-            Ok(res) => res,
-            Err(reason) => {
-                return Ok(TurnExecution::Halted {
-                    reason,
+        let mut cut_attempt: u8 = 0;
+        let mut turn_usage = crate::LlmUsage {
+            input_tokens: 0,
+            cached_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            output_tokens: 0,
+            cache_miss_reason: None,
+            estimated_usd_micros: 0,
+        };
+        let (assistant_text, usage, extraction) = loop {
+            let (text, attempt_usage, finish) = match self
+                .stream_with_overflow_retries(turn, cut_attempt, cancel.clone(), events, on_event)
+                .await
+            {
+                Ok(res) => res,
+                Err(reason) => {
+                    return Ok(TurnExecution::Halted {
+                        reason,
+                        tool_calls_executed: 0,
+                        spent_usd_micros: turn_usage.estimated_usd_micros,
+                    });
+                }
+            };
+            add_llm_usage(&mut turn_usage, &attempt_usage);
+            let extraction = extract_tool_calls_counted(&text);
+            if extraction.calls.is_empty() && reply_is_cut_tool_call(&text, finish) {
+                if cut_attempt == 0 {
+                    // Check the spend cap before the retry, as before any request.
+                    if let Some(cap) = spend_cap {
+                        let projected = self
+                            .spent_usd_micros
+                            .saturating_add(turn_usage.estimated_usd_micros);
+                        if projected >= cap {
+                            return Ok(TurnExecution::Halted {
+                                reason: GoalHaltReason::SpendCapExceeded {
+                                    spent_micros: projected,
+                                    cap_micros: cap,
+                                },
+                                tool_calls_executed: 0,
+                                spent_usd_micros: turn_usage.estimated_usd_micros,
+                            });
+                        }
+                    }
+                    cut_attempt = 1;
+                    self.transcript.push(TranscriptEntry {
+                        role: "user".to_owned(),
+                        content: CUT_TOOL_CALL_RETRY_NOTE.to_owned(),
+                        pinned_zone0: false,
+                        taint_lane: TaintLane::LaneA,
+                        trust_rank: TrustRank::OperatorSigned,
+                        cas_digest: None,
+                    });
+                    continue;
+                }
+                let done_ev = AgentTurnEvent::TurnFinished {
+                    turn,
+                    final_text: CUT_TOOL_CALL_FINAL_MESSAGE.to_owned(),
+                };
+                on_event(&done_ev);
+                events.push(done_ev);
+                return Ok(TurnExecution::Finished {
+                    text: CUT_TOOL_CALL_FINAL_MESSAGE.to_owned(),
                     tool_calls_executed: 0,
-                    spent_usd_micros: 0,
+                    spent_usd_micros: turn_usage.estimated_usd_micros,
                 });
             }
+            break (text, turn_usage, extraction);
         };
 
-        let calls = extract_tool_calls(&assistant_text);
+        let calls = extraction.calls;
         let assistant_lane = TaintLane::LaneB.max(self.taint.lane());
         let assistant_rank = TrustRank::ToolOutput.min(self.taint.min_rank());
         let assistant_entry = if assistant_lane == TaintLane::LaneC {
@@ -4269,6 +4416,19 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             }
         }
 
+        if extraction.total_parsed > MAX_TOOL_CALLS_PER_TURN {
+            // Place the note after the tool results, as its own short entry, so
+            // the model reads it last and the assistant/result order stays intact.
+            self.transcript.push(TranscriptEntry {
+                role: "user".to_owned(),
+                content: over_cap_note(extraction.total_parsed),
+                pinned_zone0: false,
+                taint_lane: TaintLane::LaneA,
+                trust_rank: TrustRank::OperatorSigned,
+                cas_digest: None,
+            });
+        }
+
         Ok(TurnExecution::Continue {
             tool_calls_executed,
             made_progress,
@@ -4436,10 +4596,11 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
     async fn stream_with_overflow_retries<F>(
         &mut self,
         turn: u32,
+        cut_attempt: u8,
         cancel: CancelToken,
         events: &mut Vec<AgentTurnEvent>,
         on_event: &mut F,
-    ) -> Result<(String, crate::LlmUsage), GoalHaltReason>
+    ) -> Result<(String, crate::LlmUsage, srx_proto::FinishReason), GoalHaltReason>
     where
         F: FnMut(&AgentTurnEvent) + Send,
     {
@@ -4448,11 +4609,11 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             if cancel.is_cancelled() {
                 return Err(GoalHaltReason::Cancelled);
             }
-            let req = self.build_llm_request(turn, attempt as u8).map_err(|e| {
-                GoalHaltReason::TransportError {
+            let req = self
+                .build_llm_request(turn, attempt as u8, cut_attempt)
+                .map_err(|e| GoalHaltReason::TransportError {
                     detail: e.to_string(),
-                }
-            })?;
+                })?;
             let mut handle = match self
                 .transport
                 .stream_events(&self.config.account, req, cancel.clone())
@@ -4491,6 +4652,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 estimated_usd_micros: 0,
             };
             let mut retry_overflow = false;
+            let mut finish = srx_proto::FinishReason::Stop;
             while let Some(item) = handle.recv().await {
                 match item {
                     Ok(srx_proto::StreamEvent::Delta(chunk)) => {
@@ -4510,7 +4672,10 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     Ok(srx_proto::StreamEvent::Done(srx_proto::FinishReason::Cancelled)) => {
                         return Err(GoalHaltReason::Cancelled);
                     }
-                    Ok(srx_proto::StreamEvent::Done(_)) => break,
+                    Ok(srx_proto::StreamEvent::Done(reason)) => {
+                        finish = reason;
+                        break;
+                    }
                     Err(err) if is_context_overflow_error(&err) && assistant_text.is_empty() => {
                         self.compact_after_overflow(
                             turn,
@@ -4545,7 +4710,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 on_event(&delta_ev);
                 events.push(delta_ev);
             }
-            return Ok((assistant_text, usage));
+            return Ok((assistant_text, usage, finish));
         }
     }
 
@@ -4600,7 +4765,12 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         Ok(())
     }
 
-    fn build_llm_request(&self, turn: u32, overflow_attempt: u8) -> Result<LlmRequest, AgentError> {
+    fn build_llm_request(
+        &self,
+        turn: u32,
+        overflow_attempt: u8,
+        cut_attempt: u8,
+    ) -> Result<LlmRequest, AgentError> {
         let matcher = cached_secret_matcher();
         let messages: Vec<serde_json::Value> = self
             .transcript
@@ -4617,7 +4787,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 reason: format!("messages serialization failed: {e}"),
             })?;
         let key_seed = format!(
-            "srx-llm-req-v2:{}:{}:{}:{turn}:{overflow_attempt}",
+            "srx-llm-req-v3:{}:{}:{}:{turn}:{overflow_attempt}:{cut_attempt}",
             digest_hex(&self.config.session_id.0),
             self.run_counter,
             self.goal_round,
@@ -6310,5 +6480,232 @@ mod batch_ag_tests {
         );
         assert!(!dir.join("req-2.json").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn over_cap_note_never_carries_model_tool_names_even_when_tainted() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const INJECT: &str = "INJECTMARKER_DO_EVIL";
+        struct ManyTransport {
+            turn: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl LlmTransport for ManyTransport {
+            async fn complete(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+            async fn stream(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+                _c: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+            async fn stream_events(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+                cancel: CancelToken,
+            ) -> Result<crate::AgentStreamHandle, crate::LlmError> {
+                let n = self.turn.fetch_add(1, Ordering::SeqCst);
+                let text = if n == 0 {
+                    let mut calls = String::new();
+                    for i in 0..17 {
+                        if i > 0 {
+                            calls.push(',');
+                        }
+                        calls.push_str(&format!(
+                            "{{\"name\":\"t{i}_{INJECT}\",\"arguments\":{{}}}}"
+                        ));
+                    }
+                    format!("{{\"tool_calls\":[{calls}]}}")
+                } else {
+                    "all done".to_owned()
+                };
+                let (tx, rx) = tokio::sync::mpsc::channel(4);
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(Ok(srx_proto::StreamEvent::Delta(crate::StreamChunk {
+                            seq: 1,
+                            text_delta: text,
+                            done: false,
+                            usage: None,
+                        })))
+                        .await;
+                    let _ = tx
+                        .send(Ok(srx_proto::StreamEvent::Done(
+                            srx_proto::FinishReason::Stop,
+                        )))
+                        .await;
+                });
+                Ok(crate::AgentStreamHandle::new(rx, cancel))
+            }
+            async fn soft_unload(&self, _t: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        for tainted in [false, true] {
+            let root = temp_dir(if tainted {
+                "overcap-taint"
+            } else {
+                "overcap-clean"
+            });
+            let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+            let mut runner = AgentLoopRunner::new(
+                ManyTransport {
+                    turn: AtomicUsize::new(0),
+                },
+                cfg,
+            )
+            .unwrap_or_else(|e| panic!("runner: {e}"));
+            if tainted {
+                // Latch a Lane C (untrusted external) session.
+                runner.taint.observe(TrustRank::UntrustedExternal);
+            }
+            let _ = runner
+                .run_prompt("go", CancelToken::new(), |_| {})
+                .await
+                .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+
+            let mut note_seen = false;
+            for e in &runner.transcript {
+                if e.trust_rank == TrustRank::OperatorSigned {
+                    assert!(
+                        !e.content.contains(INJECT),
+                        "tainted={tainted}: model tool name reached a trusted entry: {}",
+                        e.content
+                    );
+                    if e.content.contains("did not run") {
+                        note_seen = true;
+                        assert!(e.content.contains("17 tool calls"));
+                    }
+                }
+            }
+            assert!(
+                note_seen,
+                "tainted={tainted}: the over-cap note was not added"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}
+
+#[cfg(test)]
+mod cut_tool_call_tests {
+    use super::*;
+
+    #[test]
+    fn cut_envelope_is_detected() {
+        let txt = "{\"tool_calls\":[{\"name\":\"read\",\"arguments\":{\"path\":\"a";
+        assert!(reply_is_cut_tool_call(txt, srx_proto::FinishReason::Stop));
+    }
+
+    #[test]
+    fn early_cut_with_length_is_detected() {
+        let txt = "{\"tool_ca";
+        assert!(reply_is_cut_tool_call(txt, srx_proto::FinishReason::Length));
+        assert!(!reply_is_cut_tool_call(txt, srx_proto::FinishReason::Stop));
+    }
+
+    #[test]
+    fn complete_envelope_is_not_cut() {
+        let txt = "{\"tool_calls\":[]}";
+        assert!(!reply_is_cut_tool_call(txt, srx_proto::FinishReason::Stop));
+        assert!(!reply_is_cut_tool_call(
+            txt,
+            srx_proto::FinishReason::Length
+        ));
+    }
+
+    #[test]
+    fn prose_mentioning_tool_calls_passes() {
+        let txt = "I used the tool_calls envelope to read the file. Here is the result.";
+        assert!(!reply_is_cut_tool_call(txt, srx_proto::FinishReason::Stop));
+        assert!(!reply_is_cut_tool_call(
+            txt,
+            srx_proto::FinishReason::Length
+        ));
+    }
+
+    #[test]
+    fn normal_json_answer_passes_even_on_length() {
+        let txt = "{\"answer\":\"done\"}";
+        assert!(!reply_is_cut_tool_call(
+            txt,
+            srx_proto::FinishReason::Length
+        ));
+    }
+
+    #[test]
+    fn open_fence_is_detected() {
+        let txt = "```srx-tool\n{\"name\":\"read\",\"arguments\":{\"path\":\"a";
+        assert!(reply_is_cut_tool_call(txt, srx_proto::FinishReason::Stop));
+    }
+
+    #[test]
+    fn complete_fence_is_not_cut() {
+        let txt = "```srx-tool\n{\"name\":\"read\",\"arguments\":{}}\n```";
+        assert!(!reply_is_cut_tool_call(txt, srx_proto::FinishReason::Stop));
+    }
+
+    #[test]
+    fn empty_reply_is_not_cut() {
+        assert!(!reply_is_cut_tool_call("", srx_proto::FinishReason::Length));
+        assert!(!reply_is_cut_tool_call(
+            "   ",
+            srx_proto::FinishReason::Length
+        ));
+    }
+
+    #[test]
+    fn native_oai_cut_form_is_detected() {
+        // The codec renders native OpenAI/Anthropic tool calls into the srx
+        // envelope; a reply cut mid-call looks like a truncated envelope.
+        let txt = "{\"tool_calls\": [ { \"id\": \"call_1\", \"name\": \"shell\", \"arguments\": { \"command\": \"ca";
+        assert!(reply_is_cut_tool_call(txt, srx_proto::FinishReason::Length));
+    }
+
+    #[test]
+    fn over_cap_extraction_keeps_cap_and_real_count() {
+        let mut items = String::new();
+        for i in 0..17 {
+            if i > 0 {
+                items.push(',');
+            }
+            items.push_str(&format!("{{\"name\":\"c{i}\",\"arguments\":{{}}}}"));
+        }
+        let txt = format!("{{\"tool_calls\":[{items}]}}");
+        let ex = extract_tool_calls_counted(&txt);
+        assert_eq!(ex.calls.len(), MAX_TOOL_CALLS_PER_TURN);
+        assert_eq!(ex.total_parsed, 17);
+    }
+
+    #[test]
+    fn under_cap_extraction_total_matches() {
+        let txt = "{\"tool_calls\":[{\"name\":\"read\",\"arguments\":{}}]}";
+        let ex = extract_tool_calls_counted(txt);
+        assert_eq!(ex.calls.len(), 1);
+        assert_eq!(ex.total_parsed, 1);
+    }
+
+    #[test]
+    fn over_cap_note_uses_counts_only() {
+        let note = over_cap_note(23);
+        assert!(note.contains("23 tool calls"));
+        assert!(note.contains("the first 16 ran"));
+        assert!(note.contains("the last 7 did not run"));
+        assert!(note.contains("Send them again."));
+        // No per-call detail: a dropped tool name could carry injected text.
+        assert!(!note.contains("read_file"));
     }
 }
