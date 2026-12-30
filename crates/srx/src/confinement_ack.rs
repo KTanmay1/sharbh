@@ -155,8 +155,19 @@ fn record_row(
 ) -> Result<BestEffortAcknowledgment, String> {
     ensure_state_dir(state_dir)?;
     let db_path = state_dir.join(KERNEL_DB_FILENAME);
-    let store = KernelStore::open(&db_path)
-        .map_err(|e| format!("failed to open kernel store '{}': {e}", db_path.display()))?;
+    let store = KernelStore::open(&db_path).map_err(|e| {
+        let raw = e.to_string();
+        if raw.contains("custody lock") && raw.contains("another writer") {
+            // A running srxd owns the kernel store, so the one-time
+            // acknowledgment cannot be written while it runs.
+            let dir = format!("'{}'", state_dir.display().to_string().replace('\'', "'\\''"));
+            format!(
+                "cannot record the one-time acknowledgment while srxd runs. Run these commands, then try again:\n  srx daemon stop --state-dir {dir}\n  srx --acknowledge-best-effort --state-dir {dir}\n  srx daemon start --state-dir {dir}"
+            )
+        } else {
+            format!("failed to open kernel store '{}': {e}", db_path.display())
+        }
+    })?;
     store
         .record_best_effort_acknowledgment(
             host_id,
@@ -429,6 +440,44 @@ mod tests {
         let status = query_best_effort_status(&sd, &report);
         assert!(!status.acknowledged);
         assert!(!sd.join(KERNEL_DB_FILENAME).exists());
+        let _ = fs::remove_dir_all(&sd);
+        Ok(())
+    }
+
+    #[test]
+    fn running_daemon_lock_yields_actionable_recovery_message() -> Result<(), String> {
+        let sd = temp_state_dir("locked");
+        fs::create_dir_all(&sd).map_err(|e| e.to_string())?;
+        let db_path = sd.join(KERNEL_DB_FILENAME);
+        // Simulate a running srxd that holds the kernel-store custody lock.
+        let _daemon = KernelStore::open(&db_path).map_err(|e| e.to_string())?;
+
+        let mut out = Vec::new();
+        let mut yes_in = Cursor::new(b"yes\n");
+        let err = match ensure_best_effort_acknowledged_with_io(
+            &sd,
+            EgressEnforcement::BestEffort,
+            "macos-seatbelt",
+            "macos",
+            "host-lock",
+            true,
+            false,
+            &mut yes_in,
+            &mut out,
+        ) {
+            Ok(_) => {
+                return Err("recording must fail while another writer holds the lock".to_owned());
+            }
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("srx daemon stop"),
+            "message must tell the user the recovery step: {err}"
+        );
+        assert!(
+            !err.contains("custody lock") && !err.contains("another writer"),
+            "message must not leak the raw storage fault: {err}"
+        );
         let _ = fs::remove_dir_all(&sd);
         Ok(())
     }
