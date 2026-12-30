@@ -3702,6 +3702,134 @@ pub fn insert_template_after_block_edit(
     })
 }
 
+/// Validates a custom Logseq macro identifier (non-builtin, `^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`).
+pub fn is_valid_macro_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphabetic()
+        || !bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+    {
+        return false;
+    }
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "embed"
+            | "embed-code"
+            | "embed-thread"
+            | "embed-terminal"
+            | "cloze"
+            | "query"
+            | "video"
+            | "renderer"
+    )
+}
+
+/// Validates a safe single-line declarative macro template (`<= 256` bytes, no HTML/JS/BiDi).
+pub fn is_safe_macro_template(tpl: &str) -> bool {
+    if tpl.is_empty() || tpl.len() > 256 {
+        return false;
+    }
+    if tpl.contains('\n')
+        || tpl.contains('\r')
+        || tpl.contains('<')
+        || tpl.contains('>')
+        || tpl.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return false;
+    }
+    let lower = tpl.to_ascii_lowercase();
+    !lower.contains("javascript:") && !lower.contains("data:")
+}
+
+/// Parses `[outliner.macros]` entries from `.srx/logseq.toml` (capped at `64` validated entries).
+pub fn parse_outliner_macros_toml(raw: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut in_macros = false;
+    for raw_line in raw.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_macros = trimmed == "[outliner.macros]";
+            continue;
+        }
+        if !in_macros || out.len() >= 64 {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().trim_matches('"').trim_matches('\'');
+        let val_raw = v.trim();
+        let val = if let Some(inner) = val_raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            inner.replace("\\\"", "\"").replace("\\\\", "\\")
+        } else if let Some(inner) = val_raw
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+        {
+            inner.to_owned()
+        } else {
+            continue;
+        };
+        if is_valid_macro_name(key) && is_safe_macro_template(&val) {
+            out.insert(key.to_ascii_lowercase(), val);
+        }
+    }
+    out
+}
+
+/// Expands a declarative macro once with `$1..$9` substitution (non-recursive, `<= 512` bytes).
+pub fn expand_outliner_macro(
+    name: &str,
+    args: &[String],
+    macros: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let lower = name.trim().to_ascii_lowercase();
+    let tpl = macros.get(name).or_else(|| macros.get(&lower))?;
+    if !is_safe_macro_template(tpl) {
+        return None;
+    }
+    let mut out = String::new();
+    let bytes = tpl.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && out.len() < 512 {
+        if bytes[i] == b'$'
+            && let Some(&d) = bytes.get(i + 1)
+            && d.is_ascii_digit()
+            && d != b'0'
+        {
+            let idx = usize::from(d - b'1');
+            if let Some(arg) = args.get(idx) {
+                for ch in arg.chars() {
+                    if srx_proto::is_invisible_or_control(ch) {
+                        continue;
+                    }
+                    if out.len() + ch.len_utf8() > 512 {
+                        break;
+                    }
+                    out.push(ch);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        let Some(ch) = tpl[i..].chars().next() else {
+            break;
+        };
+        if out.len() + ch.len_utf8() > 512 {
+            break;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5013,132 +5141,4 @@ mod tests {
         assert!(!is_safe_macro_template("<img src=x>"));
         Ok(())
     }
-}
-
-/// Validates a custom Logseq macro identifier (non-builtin, `^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`).
-pub fn is_valid_macro_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > 32 {
-        return false;
-    }
-    if !bytes[0].is_ascii_alphabetic()
-        || !bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
-    {
-        return false;
-    }
-    !matches!(
-        name.to_ascii_lowercase().as_str(),
-        "embed"
-            | "embed-code"
-            | "embed-thread"
-            | "embed-terminal"
-            | "cloze"
-            | "query"
-            | "video"
-            | "renderer"
-    )
-}
-
-/// Validates a safe single-line declarative macro template (`<= 256` bytes, no HTML/JS/BiDi).
-pub fn is_safe_macro_template(tpl: &str) -> bool {
-    if tpl.is_empty() || tpl.len() > 256 {
-        return false;
-    }
-    if tpl.contains('\n')
-        || tpl.contains('\r')
-        || tpl.contains('<')
-        || tpl.contains('>')
-        || tpl.chars().any(srx_proto::is_invisible_or_control)
-    {
-        return false;
-    }
-    let lower = tpl.to_ascii_lowercase();
-    !lower.contains("javascript:") && !lower.contains("data:")
-}
-
-/// Parses `[outliner.macros]` entries from `.srx/logseq.toml` (capped at `64` validated entries).
-pub fn parse_outliner_macros_toml(raw: &str) -> std::collections::BTreeMap<String, String> {
-    let mut out = std::collections::BTreeMap::new();
-    let mut in_macros = false;
-    for raw_line in raw.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.starts_with('[') {
-            in_macros = trimmed == "[outliner.macros]";
-            continue;
-        }
-        if !in_macros || out.len() >= 64 {
-            continue;
-        }
-        let Some((k, v)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = k.trim().trim_matches('"').trim_matches('\'');
-        let val_raw = v.trim();
-        let val = if let Some(inner) = val_raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            inner.replace("\\\"", "\"").replace("\\\\", "\\")
-        } else if let Some(inner) = val_raw
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''))
-        {
-            inner.to_owned()
-        } else {
-            continue;
-        };
-        if is_valid_macro_name(key) && is_safe_macro_template(&val) {
-            out.insert(key.to_ascii_lowercase(), val);
-        }
-    }
-    out
-}
-
-/// Expands a declarative macro once with `$1..$9` substitution (non-recursive, `<= 512` bytes).
-pub fn expand_outliner_macro(
-    name: &str,
-    args: &[String],
-    macros: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    let lower = name.trim().to_ascii_lowercase();
-    let tpl = macros.get(name).or_else(|| macros.get(&lower))?;
-    if !is_safe_macro_template(tpl) {
-        return None;
-    }
-    let mut out = String::new();
-    let bytes = tpl.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() && out.len() < 512 {
-        if bytes[i] == b'$'
-            && let Some(&d) = bytes.get(i + 1)
-            && d.is_ascii_digit()
-            && d != b'0'
-        {
-            let idx = usize::from(d - b'1');
-            if let Some(arg) = args.get(idx) {
-                for ch in arg.chars() {
-                    if srx_proto::is_invisible_or_control(ch) {
-                        continue;
-                    }
-                    if out.len() + ch.len_utf8() > 512 {
-                        break;
-                    }
-                    out.push(ch);
-                }
-            }
-            i += 2;
-            continue;
-        }
-        let Some(ch) = tpl[i..].chars().next() else {
-            break;
-        };
-        if out.len() + ch.len_utf8() > 512 {
-            break;
-        }
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    Some(out)
 }
