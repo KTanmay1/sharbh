@@ -53,6 +53,30 @@ pub struct HighlightedCodeLine {
     pub spans: Vec<(Range<usize>, SyntaxRole)>,
 }
 
+/// Lifecycle state of a tool-call row.
+///
+/// A row starts `Running`, becomes `Ok` or `Failed` on completion, and becomes `Stopped` when a
+/// cancelled or failed turn closes it before it answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolRowStatus {
+    Running,
+    Ok,
+    Failed,
+    Stopped,
+}
+
+/// Returns the short static status word for a tool row. Static text keeps reduced-motion and
+/// `Dormant0Hz` safe, since nothing animates.
+#[must_use]
+pub fn tool_status_label(status: ToolRowStatus) -> &'static str {
+    match status {
+        ToolRowStatus::Running => "running",
+        ToolRowStatus::Ok => "done",
+        ToolRowStatus::Failed => "failed",
+        ToolRowStatus::Stopped => "stopped",
+    }
+}
+
 /// Variable-height block item stored in [`IncrementalMarkdownDoc`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownBlock {
@@ -89,11 +113,14 @@ pub enum MarkdownBlock {
     },
     ToolRow {
         id: u64,
+        turn_id: String,
+        call_id: String,
         title: String,
         output: String,
         cas_digest: Option<String>,
         total_bytes: u64,
         expanded: bool,
+        status: ToolRowStatus,
     },
 }
 
@@ -166,13 +193,189 @@ impl IncrementalMarkdownDoc {
         self.next_row_id = self.next_row_id.saturating_add(1);
         self.sealed_blocks.push(MarkdownBlock::ToolRow {
             id,
+            turn_id: String::new(),
+            call_id: String::new(),
             title: strip_bidi_controls(&title.into()),
             output: strip_bidi_controls(&output.into()),
             cas_digest: cas_digest.map(|d| strip_bidi_controls(&d)),
             total_bytes,
             expanded: false,
+            status: ToolRowStatus::Ok,
         });
         id
+    }
+
+    /// Finds the sealed tool row for one turn's `call_id`, if one is present.
+    ///
+    /// The key is the pair (`turn_id`, `call_id`), not `call_id` alone. An outside program may
+    /// re-use the same call id in each turn, so a lone id would let the tool of a later turn
+    /// change the finished row of an earlier turn. The turn id in each event keeps the match on
+    /// the matching turn, and keeps a stream replay or a history reload from adding a second row.
+    /// An empty turn id (the legacy direct callers) never matches, so those rows stay untouched.
+    fn tool_row_index(&self, turn_id: &str, call_id: &str) -> Option<usize> {
+        if turn_id.is_empty() {
+            return None;
+        }
+        self.sealed_blocks.iter().position(|b| {
+            matches!(
+                b,
+                MarkdownBlock::ToolRow { turn_id: t, call_id: c, .. }
+                    if t == turn_id && c == call_id
+            )
+        })
+    }
+
+    /// Starts, or re-uses, a running tool row keyed by (`turn_id`, `call_id`) and titled `title`.
+    ///
+    /// Re-using the existing row keeps a stream replay or a history reload from adding a second
+    /// row for the same call. Two calls with the same name but different ids get two rows. The
+    /// same id in two turns gets two rows, one for each turn.
+    pub fn upsert_tool_start(
+        &mut self,
+        turn_id: impl Into<String>,
+        call_id: impl Into<String>,
+        title: impl Into<String>,
+    ) -> u64 {
+        let turn_id = turn_id.into();
+        let call_id = call_id.into();
+        let clean_title = strip_bidi_controls(&title.into());
+        if let Some(idx) = self.tool_row_index(&turn_id, &call_id)
+            && let MarkdownBlock::ToolRow {
+                id,
+                title: row_title,
+                ..
+            } = &mut self.sealed_blocks[idx]
+        {
+            if row_title.is_empty() && !clean_title.is_empty() {
+                *row_title = clean_title;
+            }
+            return *id;
+        }
+        let id = self.next_row_id;
+        self.next_row_id = self.next_row_id.saturating_add(1);
+        self.sealed_blocks.push(MarkdownBlock::ToolRow {
+            id,
+            turn_id,
+            call_id,
+            title: clean_title,
+            output: String::new(),
+            cas_digest: None,
+            total_bytes: 0,
+            expanded: false,
+            status: ToolRowStatus::Running,
+        });
+        id
+    }
+
+    /// Fills the output of the turn's tool row for `call_id`, creating one when the start was missed.
+    pub fn set_tool_output_for_call(
+        &mut self,
+        turn_id: impl Into<String>,
+        call_id: impl Into<String>,
+        output: impl Into<String>,
+        cas_digest: Option<String>,
+        total_bytes: u64,
+    ) -> u64 {
+        let turn_id = turn_id.into();
+        let call_id = call_id.into();
+        let clean_output = strip_bidi_controls(&output.into());
+        let clean_digest = cas_digest.map(|d| strip_bidi_controls(&d));
+        if let Some(idx) = self.tool_row_index(&turn_id, &call_id)
+            && let MarkdownBlock::ToolRow {
+                id,
+                output: row_output,
+                cas_digest: row_digest,
+                total_bytes: row_total,
+                ..
+            } = &mut self.sealed_blocks[idx]
+        {
+            *row_output = clean_output;
+            *row_digest = clean_digest;
+            *row_total = total_bytes;
+            return *id;
+        }
+        let id = self.next_row_id;
+        self.next_row_id = self.next_row_id.saturating_add(1);
+        self.sealed_blocks.push(MarkdownBlock::ToolRow {
+            id,
+            turn_id,
+            call_id,
+            title: String::new(),
+            output: clean_output,
+            cas_digest: clean_digest,
+            total_bytes,
+            expanded: false,
+            status: ToolRowStatus::Running,
+        });
+        id
+    }
+
+    /// Marks the turn's tool row for `call_id` finished, ok or failed. Returns `true` on a match.
+    pub fn finish_tool_call(&mut self, turn_id: &str, call_id: &str, ok: bool) -> bool {
+        if let Some(idx) = self.tool_row_index(turn_id, call_id)
+            && let MarkdownBlock::ToolRow { status, .. } = &mut self.sealed_blocks[idx]
+        {
+            *status = if ok {
+                ToolRowStatus::Ok
+            } else {
+                ToolRowStatus::Failed
+            };
+            return true;
+        }
+        false
+    }
+
+    /// Closes a completed turn's still-running tool rows. Returns the count that changed.
+    ///
+    /// The program may complete the turn and send no `tool/done`. A row with output becomes
+    /// `done`, a row with no output becomes `stopped`, so no row stays at `running` for ever.
+    pub fn finalize_completed_turn(&mut self, turn_id: &str) -> usize {
+        if turn_id.is_empty() {
+            return 0;
+        }
+        let mut changed = 0;
+        for block in &mut self.sealed_blocks {
+            if let MarkdownBlock::ToolRow {
+                turn_id: t,
+                status,
+                output,
+                cas_digest,
+                total_bytes,
+                ..
+            } = block
+                && t == turn_id
+                && *status == ToolRowStatus::Running
+            {
+                let has_output = !output.is_empty() || cas_digest.is_some() || *total_bytes > 0;
+                *status = if has_output {
+                    ToolRowStatus::Ok
+                } else {
+                    ToolRowStatus::Stopped
+                };
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// Marks a turn's still-running tool rows stopped, for a cancelled or failed turn. Returns the count.
+    pub fn stop_turn_tool_rows(&mut self, turn_id: &str) -> usize {
+        if turn_id.is_empty() {
+            return 0;
+        }
+        let mut stopped = 0;
+        for block in &mut self.sealed_blocks {
+            if let MarkdownBlock::ToolRow {
+                turn_id: t, status, ..
+            } = block
+                && t == turn_id
+                && *status == ToolRowStatus::Running
+            {
+                *status = ToolRowStatus::Stopped;
+                stopped += 1;
+            }
+        }
+        stopped
     }
 
     /// Toggles the expanded state of a thinking or tool row by `id`.
@@ -518,13 +721,25 @@ fn render_block_element(block: &MarkdownBlock) -> AnyElement {
             col.into_any_element()
         }
         MarkdownBlock::ToolRow {
+            call_id,
             title,
             output,
             expanded,
+            status,
             ..
         } => {
+            let shown = if title.is_empty() {
+                format!("Tool {}", strip_bidi_controls(call_id))
+            } else {
+                title.clone()
+            };
+            let state = tool_status_label(*status);
             let mut col = div().flex().flex_col().py(px(2.0));
-            col = col.child(div().text_xs().child(SharedString::from(title.clone())));
+            col = col.child(
+                div()
+                    .text_xs()
+                    .child(SharedString::from(format!("{state} {shown}"))),
+            );
             if *expanded {
                 col = col.child(div().text_xs().child(SharedString::from(output.clone())));
             }

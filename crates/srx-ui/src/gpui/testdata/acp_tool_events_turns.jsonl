@@ -1,0 +1,17 @@
+{"seq":0,"session_id":"s-acp","turn_id":"t1","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"c1","name":"read_file","args_preview":"path=one.txt"}}}
+{"seq":1,"session_id":"s-acp","turn_id":"t1","trust_tier":"interop_byo_acp","kind":{"tool_call_output":{"call_id":"c1","inline_output":"lines of turn one","cas_digest":null,"total_bytes":17}}}
+{"seq":2,"session_id":"s-acp","turn_id":"t1","trust_tier":"interop_byo_acp","kind":{"tool_call_done":{"call_id":"c1","ok":true}}}
+{"seq":3,"session_id":"s-acp","turn_id":"t1","trust_tier":"interop_byo_acp","kind":{"turn_completed":{"tokens_in":0,"tokens_out":0,"ttft_ms":0}}}
+{"seq":4,"session_id":"s-acp","turn_id":"t2","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"c1","name":"write_file","args_preview":"path=two.txt"}}}
+{"seq":5,"session_id":"s-acp","turn_id":"t2","trust_tier":"interop_byo_acp","kind":{"tool_call_output":{"call_id":"c1","inline_output":"bytes of turn two","cas_digest":null,"total_bytes":17}}}
+{"seq":6,"session_id":"s-acp","turn_id":"t2","trust_tier":"interop_byo_acp","kind":{"tool_call_done":{"call_id":"c1","ok":true}}}
+{"seq":7,"session_id":"s-acp","turn_id":"t2","trust_tier":"interop_byo_acp","kind":{"turn_completed":{"tokens_in":0,"tokens_out":0,"ttft_ms":0}}}
+{"seq":8,"session_id":"s-acp","turn_id":"t3","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"","name":"cat","args_preview":"path=three.txt"}}}
+{"seq":9,"session_id":"s-acp","turn_id":"t3","trust_tier":"interop_byo_acp","kind":{"tool_call_output":{"call_id":"","inline_output":"empty-id output","cas_digest":null,"total_bytes":15}}}
+{"seq":10,"session_id":"s-acp","turn_id":"t3","trust_tier":"interop_byo_acp","kind":{"tool_call_done":{"call_id":"","ok":true}}}
+{"seq":11,"session_id":"s-acp","turn_id":"t3","trust_tier":"interop_byo_acp","kind":{"turn_completed":{"tokens_in":0,"tokens_out":0,"ttft_ms":0}}}
+{"seq":12,"session_id":"s-acp","turn_id":"t4","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"c9","name":"sleeptool","args_preview":"secs=600"}}}
+{"seq":13,"session_id":"s-acp","turn_id":"t4","trust_tier":"interop_byo_acp","kind":{"turn_completed":{"tokens_in":0,"tokens_out":0,"ttft_ms":0}}}
+{"seq":14,"session_id":"s-acp","turn_id":"t5","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"c8","name":"fetchtool","args_preview":"url=example"}}}
+{"seq":15,"session_id":"s-acp","turn_id":"t5","trust_tier":"interop_byo_acp","kind":{"tool_call_output":{"call_id":"c8","inline_output":"partial bytes","cas_digest":null,"total_bytes":13}}}
+{"seq":16,"session_id":"s-acp","turn_id":"t5","trust_tier":"interop_byo_acp","kind":{"turn_completed":{"tokens_in":0,"tokens_out":0,"ttft_ms":0}}}

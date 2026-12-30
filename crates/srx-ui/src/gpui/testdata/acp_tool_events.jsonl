@@ -1,0 +1,9 @@
+{"seq":0,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"c1","name":"read_file","args_preview":"path=hello.txt"}}}
+{"seq":1,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"tool_call_output":{"call_id":"c1","inline_output":"ok: 2 lines read","cas_digest":null,"total_bytes":16}}}
+{"seq":2,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"tool_call_done":{"call_id":"c1","ok":true}}}
+{"seq":3,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"c2","name":"read_file","args_preview":"path=other.txt"}}}
+{"seq":4,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"tool_call_start":{"call_id":"c3","name":"grep","args_preview":"q=TODO"}}}
+{"seq":5,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"tool_call_output":{"call_id":"c2","inline_output":null,"cas_digest":"c59d3c0480cc2d71d8f646e735e92da65450311eec46e81a5db8c7e6e8a92054","total_bytes":5000}}}
+{"seq":6,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"tool_call_done":{"call_id":"c2","ok":false}}}
+{"seq":7,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":"turn_cancelled"}
+{"seq":8,"session_id":"s-acp","turn_id":"t-acp","trust_tier":"interop_byo_acp","kind":{"turn_failed":{"code":"acp_crashed","message":"backend crashed"}}}

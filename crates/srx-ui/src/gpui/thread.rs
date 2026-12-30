@@ -681,14 +681,23 @@ fn render_workbench_markdown_timeline(
             }
             MarkdownBlock::ToolRow {
                 id,
+                call_id,
                 title,
                 output,
                 cas_digest,
                 total_bytes,
                 expanded,
+                status,
+                ..
             } => {
                 let row_id = *id;
                 let marker = if *expanded { "▾" } else { "▸" };
+                let state = crate::gpui::markdown::tool_status_label(*status);
+                let shown_title = if title.is_empty() {
+                    format!("Tool {}", crate::security::strip_bidi_controls(call_id))
+                } else {
+                    title.clone()
+                };
                 let cas_pill = cas_digest
                     .as_ref()
                     .filter(|_| !view.shell.is_kiosk_tv())
@@ -752,7 +761,7 @@ fn render_workbench_markdown_timeline(
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgba8(chrome.fg_secondary))
-                                    .child(format!("{marker} {title}")),
+                                    .child(format!("{marker} {state} · {shown_title}")),
                             )
                             .when_some(cas_pill, |row, pill| row.child(pill)),
                     )
