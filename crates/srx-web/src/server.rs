@@ -2626,6 +2626,14 @@ fn dispatch(
                     body: html.into_bytes(),
                 };
             }
+            // After a refused save, the form has the digest of the note on disk but the
+            // length of the typed text. Take the length from the note that the digest
+            // names. The daemon checks the digest again before it writes.
+            let note_len = match crate::outliner::safe_read_vault_note(workspace_dir, safe_path) {
+                Ok(Some((text, digest))) if digest == expected_blake3 => text.len() as u64,
+                Ok(_) => expected_len,
+                Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+            };
             let vault_root = workspace_dir.to_string_lossy().into_owned();
             let patch_res = crate::daemon::patch_daemon_outliner_file(
                 state_dir,
@@ -2635,7 +2643,7 @@ fn dispatch(
                     expected_blake3,
                     edits: vec![srx_proto::OutlinerPatchOp {
                         start_byte: 0,
-                        end_byte: expected_len,
+                        end_byte: note_len,
                         replacement: markdown.clone(),
                     }],
                 },
@@ -2666,9 +2674,10 @@ fn dispatch(
                         safe_path,
                         "DENY",
                     );
-                    let msg = resp
-                        .diagnostic
-                        .unwrap_or_else(|| "CAS conflict on disk; reload note.".to_owned());
+                    let msg = match resp.diagnostic {
+                        Some(diagnostic) if !resp.conflict => diagnostic,
+                        _ => "This note changed on disk after you opened it. Your text is below and is not saved. To see the other version, open the note in a new tab. A save from this page replaces the other version.".to_owned(),
+                    };
                     (409, "Conflict", hex_blake3(&resp.new_blake3), msg)
                 }
                 Err(err) => {

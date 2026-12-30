@@ -2670,6 +2670,169 @@ mod unix_web_outliner_live_e2e {
         assert!(!vault.0.join("pages/delete_e2e.md").exists());
     }
 
+    // ---- Wave 9: a save after a refused save must not mix note versions ----
+    #[test]
+    fn live_web_editor_save_full_replaces_verified_file() {
+        if find_bin("srxd").is_none() {
+            return;
+        }
+        let srxd_bin = find_bin("srxd").unwrap_or_else(|| panic!("missing srxd binary"));
+        let state = temp_dir("cf-state");
+        let vault = temp_dir("cf-vault");
+        fs::create_dir_all(vault.0.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        fs::create_dir_all(vault.0.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
+        fs::create_dir_all(vault.0.join("journals"))
+            .unwrap_or_else(|e| panic!("mkdir journals: {e}"));
+        fs::write(vault.0.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("vault.toml: {e}"));
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &state.0.to_string_lossy(),
+                    "--workspace",
+                    &vault.0.to_string_lossy(),
+                ])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock = state.0.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock.exists(), "srxd client.sock did not appear");
+        let server = Arc::new(
+            WebServer::bind(WebSecurityConfig {
+                bind: "127.0.0.1:0".to_owned(),
+                root_dir: None,
+                workspace_dir: Some(vault.0.clone()),
+                state_dir: Some(state.0.clone()),
+                relay_urls: Vec::new(),
+                egress: EgressTier::AirgapLocal,
+                allow_remote: false,
+                surface_config_path: None,
+            })
+            .unwrap_or_else(|e| panic!("bind web server: {e}")),
+        );
+        let addr = server.local_addr();
+        let op_page = call_one_shot(&server, addr, "POST", "/pair/local", &[], "");
+        assert_eq!(op_page.status, 200);
+        let op_token = extract_form_token(&op_page.body);
+        let op_bearer = format!("Bearer {op_token}");
+        let getauth = [("Authorization", op_bearer.as_str())];
+        let note_path = vault.0.join("pages/t.md");
+
+        let save = |hex: &str, len: &str, md: &str| -> RawResp {
+            let body = format!(
+                "session_token={}&rel_path={}&expected_blake3={hex}&expected_len={len}&markdown={}",
+                percent_encode(&op_token),
+                percent_encode("pages/t.md"),
+                percent_encode(md),
+            );
+            call_one_shot(
+                &server,
+                addr,
+                "POST",
+                "/outliner/save",
+                &[
+                    ("Authorization", op_bearer.as_str()),
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                ],
+                &body,
+            )
+        };
+        let get = || {
+            call_one_shot(
+                &server,
+                addr,
+                "GET",
+                "/outliner?path=pages/t.md",
+                &getauth,
+                "",
+            )
+        };
+
+        // Case A: a conflicting other writer must not merge into the saved note.
+        fs::write(&note_path, b"AAAA").unwrap_or_else(|e| panic!("write A: {e}"));
+        let p1 = get();
+        let h1 = form_value(&p1.body, "expected_blake3");
+        let l1 = form_value(&p1.body, "expected_len");
+        fs::write(&note_path, b"BBBBBBBBBB").unwrap_or_else(|e| panic!("other writer: {e}"));
+        let r1 = save(&h1, &l1, "CC");
+        assert_eq!(r1.status, 409, "stale save must conflict: {}", r1.body);
+        let h2 = form_value(&r1.body, "expected_blake3");
+        let l2 = form_value(&r1.body, "expected_len");
+        let r2 = save(&h2, &l2, "CC");
+        assert_eq!(r2.status, 200, "re-save: {}", r2.body);
+        assert_eq!(
+            fs::read(&note_path).unwrap_or_else(|e| panic!("read A: {e}")),
+            b"CC",
+            "conflict re-save merged versions (was CCBBBBBBBB)"
+        );
+
+        // Case B: a secret refusal with a shorter clean text must not keep the old tail.
+        fs::write(&note_path, b"0123456789ABCDEFGHIJ").unwrap_or_else(|e| panic!("write B: {e}"));
+        let pb = get();
+        let rb = save(
+            &form_value(&pb.body, "expected_blake3"),
+            &form_value(&pb.body, "expected_len"),
+            "ghp_SECRET",
+        );
+        assert_eq!(rb.status, 400, "secret must block: {}", rb.body);
+        let rb2 = save(
+            &form_value(&rb.body, "expected_blake3"),
+            &form_value(&rb.body, "expected_len"),
+            "cleaned",
+        );
+        assert_eq!(rb2.status, 200, "clean re-save: {}", rb2.body);
+        assert_eq!(
+            fs::read(&note_path).unwrap_or_else(|e| panic!("read B: {e}")),
+            b"cleaned",
+            "secret refusal kept old tail (was cleanedABCDEFGHIJ)"
+        );
+
+        // Case C: a secret refusal with a longer clean text must save, not fail out-of-bounds.
+        fs::write(&note_path, b"short").unwrap_or_else(|e| panic!("write C: {e}"));
+        let pc = get();
+        let rc = save(
+            &form_value(&pc.body, "expected_blake3"),
+            &form_value(&pc.body, "expected_len"),
+            "ghp_LONGSECRETXYZ",
+        );
+        assert_eq!(rc.status, 400, "secret must block: {}", rc.body);
+        let rc2 = save(
+            &form_value(&rc.body, "expected_blake3"),
+            &form_value(&rc.body, "expected_len"),
+            "clean longer replacement text",
+        );
+        assert_eq!(
+            rc2.status, 200,
+            "longer clean save must succeed: {}",
+            rc2.body
+        );
+        assert_eq!(
+            fs::read(&note_path).unwrap_or_else(|e| panic!("read C: {e}")),
+            b"clean longer replacement text"
+        );
+
+        // Case D: an ordinary single-writer save still replaces the note.
+        fs::write(&note_path, b"hello").unwrap_or_else(|e| panic!("write D: {e}"));
+        let pd = get();
+        let rd = save(
+            &form_value(&pd.body, "expected_blake3"),
+            &form_value(&pd.body, "expected_len"),
+            "hello world",
+        );
+        assert_eq!(rd.status, 200, "normal save: {}", rd.body);
+        assert_eq!(
+            fs::read(&note_path).unwrap_or_else(|e| panic!("read D: {e}")),
+            b"hello world"
+        );
+
+        drop(vault);
+    }
+
     #[test]
     fn web_safe_read_vault_note_rejects_symlinks_and_oversize() {
         let vault = temp_dir("web-safe-read-vault");
