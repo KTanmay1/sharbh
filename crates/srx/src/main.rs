@@ -1869,6 +1869,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     if let Some(raw) = cli.mode.as_deref() {
         refuse_locked_mode(raw)?;
     }
+    set_force_json_output(cli.output_format.eq_ignore_ascii_case("json"));
     let Some(command) = cli.command else {
         let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         let sd = cli.state_dir.clone().unwrap_or_else(default_state_dir);
@@ -2291,7 +2292,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Policy { action } => {
-                cmd_policy(*action, &theme_ctx)?;
+                cmd_policy(
+                    *action,
+                    &theme_ctx,
+                    cli.output_format.eq_ignore_ascii_case("json"),
+                )?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Plan { action } => cmd_plan(*action),
@@ -2351,7 +2356,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 orca_cli::cmd_pair(*action)?;
                 Ok(ExitCode::SUCCESS)
             }
-            OrchCommands::Bots { action } => Ok(bots::handle_bots_command(*action)),
+            OrchCommands::Bots { action } => Ok(bots::handle_bots_command(
+                *action,
+                cli.output_format.eq_ignore_ascii_case("json"),
+            )),
             OrchCommands::Space { action } => {
                 let use_json = cli.output_format.eq_ignore_ascii_case("json");
                 spaces::handle_space_command(*action, use_json)?;
@@ -4996,6 +5004,7 @@ fn cmd_config(
         ConfigAction::Set {
             target: ConfigSetTarget::Egress { tier, config, json },
         } => {
+            let json = json || global_json;
             let Some(config_path) = config.or_else(user_config_path) else {
                 return Err("cannot resolve user config.toml path; pass --config".to_owned());
             };
@@ -5060,7 +5069,11 @@ fn cmd_config(
     }
 }
 
-fn cmd_policy(action: PolicyAction, theme_ctx: &CliThemeContext) -> Result<(), String> {
+fn cmd_policy(
+    action: PolicyAction,
+    theme_ctx: &CliThemeContext,
+    global_json: bool,
+) -> Result<(), String> {
     let engine = CedarPolicyEngine::new([0u8; 32]).map_err(|e| e.to_string())?;
     let icons = DefaultIconRegistry::new();
     match action {
@@ -5074,6 +5087,7 @@ fn cmd_policy(action: PolicyAction, theme_ctx: &CliThemeContext) -> Result<(), S
             egress,
             json,
         } => {
+            let json = json || global_json;
             let req = PolicyRequest {
                 principal_type: principal,
                 principal_id: "cli-probe".to_owned(),
@@ -5179,6 +5193,7 @@ fn cmd_policy(action: PolicyAction, theme_ctx: &CliThemeContext) -> Result<(), S
             Ok(())
         }
         PolicyAction::Explain { action, json } => {
+            let json = json || global_json;
             let card = LocalSandboxProvider::explain_block(
                 &format!("Action '{action}' is gated by Cedar policy."),
                 "Baseline invariants deny unsafe operations without explicit receipts.",
@@ -5219,19 +5234,25 @@ fn cmd_policy(action: PolicyAction, theme_ctx: &CliThemeContext) -> Result<(), S
             org_mdm_sig,
             verifying_key_hex,
             json,
-        } => cmd_policy_validate(cedar, org_mdm, org_mdm_sig, verifying_key_hex, json),
+        } => cmd_policy_validate(
+            cedar,
+            org_mdm,
+            org_mdm_sig,
+            verifying_key_hex,
+            json || global_json,
+        ),
         PolicyAction::Sign {
             org_mdm,
             signing_key,
             out,
             json,
-        } => cmd_policy_sign(org_mdm, signing_key, out, json),
+        } => cmd_policy_sign(org_mdm, signing_key, out, json || global_json),
         PolicyAction::Keygen {
             out,
             verifying_key_out,
             force,
             json,
-        } => cmd_policy_keygen(out, verifying_key_out, force, json),
+        } => cmd_policy_keygen(out, verifying_key_out, force, json || global_json),
         PolicyAction::Reload {
             bundle,
             sha256,
@@ -5265,7 +5286,7 @@ fn cmd_policy(action: PolicyAction, theme_ctx: &CliThemeContext) -> Result<(), S
             org_mdm_sig,
             verifying_key_hex,
             state_dir,
-            json,
+            json: json || global_json,
         }),
     }
 }
@@ -7273,12 +7294,24 @@ pub(crate) fn default_state_dir() -> PathBuf {
     std::env::temp_dir().join("srx-daemon")
 }
 
+static FORCE_JSON_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records whether the global `--output-format json` option is active.
+fn set_force_json_output(on: bool) {
+    FORCE_JSON_OUTPUT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reports whether `--output-format json` forces structured output.
+fn force_json_output() -> bool {
+    FORCE_JSON_OUTPUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn print_or_json(
     val: &serde_json::Value,
     json: bool,
     human: &str,
 ) -> Result<(), String> {
-    if json {
+    if json || force_json_output() {
         println!(
             "{}",
             serde_json::to_string_pretty(val).map_err(|e| e.to_string())?

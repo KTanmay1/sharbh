@@ -502,7 +502,10 @@ pub fn handle_bots_subcommand(sub: &str, state_dir: Option<PathBuf>, json: bool)
     run_srx_bots_argv(&argv)
 }
 
-pub fn handle_bots_command(action: BotsAction) -> ExitCode {
-    let argv = build_argv(action);
+pub fn handle_bots_command(action: BotsAction, global_json: bool) -> ExitCode {
+    let mut argv = build_argv(action);
+    if global_json && !argv.iter().any(|a| a == "--json") {
+        argv.push(OsString::from("--json"));
+    }
     run_srx_bots_argv(&argv)
 }

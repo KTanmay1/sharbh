@@ -1008,6 +1008,113 @@ fn protected_path_policy_and_report_title_redaction() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+fn resolve_test_sibling(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_srx"));
+    let dir = exe.parent()?;
+    [dir.join(name), dir.parent()?.join(name)]
+        .into_iter()
+        .find(|cand| cand.is_file())
+}
+
+#[test]
+fn output_format_json_matches_json_flag_across_cli_commands() {
+    // Every CLI command that owns a local `--json` flag must emit the same
+    // bytes for the global `--output-format json` option. A command that
+    // forgets to honor the global option fails this test.
+    let home = std::env::temp_dir().join(format!("srx-ofj-all-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("mkdir home: {e}"));
+    let state_str = home.join("no-daemon-state").to_string_lossy().into_owned();
+    let config_str = home.join("config.toml").to_string_lossy().into_owned();
+
+    // Each case lists the base argv without output flags. The local form
+    // appends `--json`; the global form prepends `--output-format json`.
+    let cases: Vec<Vec<String>> = vec![
+        vec![
+            "daemon".to_owned(),
+            "status".to_owned(),
+            "--state-dir".to_owned(),
+            state_str,
+        ],
+        vec![
+            "policy".to_owned(),
+            "test".to_owned(),
+            "ReadFile".to_owned(),
+        ],
+        vec![
+            "policy".to_owned(),
+            "explain".to_owned(),
+            "ReadFile".to_owned(),
+        ],
+        vec!["surface".to_owned()],
+        vec![
+            "config".to_owned(),
+            "set".to_owned(),
+            "egress".to_owned(),
+            "airgap-local".to_owned(),
+            "--config".to_owned(),
+            config_str,
+        ],
+    ];
+
+    let mut all = cases;
+    // `srx bots` shells out to the `srx-bots` sibling; cover it only when built.
+    if resolve_test_sibling("srx-bots").is_some() {
+        all.push(vec!["bots".to_owned(), "templates".to_owned()]);
+    }
+
+    for base in &all {
+        let mut local = base.clone();
+        local.push("--json".to_owned());
+        let local_out = srx_cmd()
+            .env("HOME", &home)
+            .args(local.iter())
+            .output()
+            .unwrap_or_else(|e| panic!("run {local:?}: {e}"));
+        assert!(
+            local_out.status.success(),
+            "{local:?} failed: {}",
+            String::from_utf8_lossy(&local_out.stderr)
+        );
+        assert!(!local_out.stdout.is_empty(), "{local:?} produced no stdout");
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&local_out.stdout);
+        assert!(
+            parsed.is_ok(),
+            "{local:?} must emit JSON, got: {}",
+            String::from_utf8_lossy(&local_out.stdout)
+        );
+
+        let mut global = vec!["--output-format".to_owned(), "json".to_owned()];
+        global.extend(base.iter().cloned());
+        let global_out = srx_cmd()
+            .env("HOME", &home)
+            .args(global.iter())
+            .output()
+            .unwrap_or_else(|e| panic!("run {global:?}: {e}"));
+        assert_eq!(
+            global_out.stdout,
+            local_out.stdout,
+            "{base:?}: --output-format json must match --json.
+  --json: {}
+  --output-format: {}",
+            String::from_utf8_lossy(&local_out.stdout),
+            String::from_utf8_lossy(&global_out.stdout)
+        );
+
+        let text_out = srx_cmd()
+            .env("HOME", &home)
+            .args(base.iter())
+            .output()
+            .unwrap_or_else(|e| panic!("run {base:?}: {e}"));
+        assert_ne!(
+            text_out.stdout, local_out.stdout,
+            "{base:?}: default text output must differ from --json output"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 fn unique_plan_dir(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
