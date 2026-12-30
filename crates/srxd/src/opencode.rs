@@ -1070,7 +1070,7 @@ impl DaemonRuntime {
         })
         .to_string();
 
-        let (inbox_id, next_turn, parent_nid, history) = {
+        let (inbox_id, next_turn, parent_nid, existing) = {
             let db = self
                 .kernel_db
                 .lock()
@@ -1095,22 +1095,25 @@ impl DaemonRuntime {
                 .last()
                 .map_or(0, |n| n.turn_index.saturating_add(1));
             let parent_nid = existing.last().map(|n| n.node_id);
-            let skip = existing.len().saturating_sub(24);
-            let history: Vec<(String, String)> = existing[skip..]
-                .iter()
-                .filter_map(|node| {
-                    let payload = self.read_chat_cas(&node.payload_cas);
-                    if (payload.role == "user" || payload.role == "assistant")
-                        && !payload.content.trim().is_empty()
-                    {
-                        Some((payload.role, payload.content))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            (inbox_id, next_turn, parent_nid, history)
+            (inbox_id, next_turn, parent_nid, existing)
         };
+        // Build the full user and assistant history outside the kernel_db lock. Chat
+        // CAS payloads are immutable files, so they need no lock. One shared limit in
+        // write_cuj1_history_file keeps the first task message and the newest turns, so
+        // a long chat never drops the task message without a marker.
+        let history: Vec<(String, String)> = existing
+            .iter()
+            .filter_map(|node| {
+                let payload = self.read_chat_cas(&node.payload_cas);
+                if (payload.role == "user" || payload.role == "assistant")
+                    && !payload.content.trim().is_empty()
+                {
+                    Some((payload.role, payload.content))
+                } else {
+                    None
+                }
+            })
+            .collect();
 
         let user_cas = self.write_chat_cas(&StoredNodePayload {
             role: "user".to_owned(),

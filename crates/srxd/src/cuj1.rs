@@ -81,6 +81,47 @@ fn is_read_only_agent_mode(mode: &str) -> bool {
     )
 }
 
+/// Fixed marker that records how many earlier chat messages the history file omits.
+///
+/// The text is daemon-authored and holds no model output. It carries only a count.
+fn cuj1_history_marker(omitted: usize) -> String {
+    format!(
+        "[srxd note: {omitted} earlier message(s) are not shown to keep the chat within limits.]"
+    )
+}
+
+/// Fixed mark appended when the first task message alone is larger than the byte limit.
+const CUJ1_HISTORY_CUT_MARK: &str = " […earlier text cut to fit]";
+
+/// Returns the serialized byte cost of one history item, plus one separator byte.
+fn cuj1_history_item_len(role: &str, content: &str) -> usize {
+    let item = serde_json::json!({ "role": role, "content": content });
+    serde_json::to_vec(&item).map_or(usize::MAX, |b| b.len() + 1)
+}
+
+/// Clamps one history entry so its serialized cost fits `budget`, cutting on a char
+/// boundary and appending a fixed mark. Returns the content unchanged when it fits.
+fn cuj1_clamp_history_entry(role: &str, content: &str, budget: usize) -> String {
+    if cuj1_history_item_len(role, content) <= budget {
+        return content.to_owned();
+    }
+    let mut end = content.len();
+    loop {
+        while end > 0 && !content.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut candidate = String::with_capacity(end + CUJ1_HISTORY_CUT_MARK.len());
+        candidate.push_str(&content[..end]);
+        candidate.push_str(CUJ1_HISTORY_CUT_MARK);
+        let len = cuj1_history_item_len(role, &candidate);
+        if len <= budget || end == 0 {
+            return candidate;
+        }
+        let step = (len - budget).max(1);
+        end = end.saturating_sub(step);
+    }
+}
+
 fn write_cuj1_history_file(
     dir: &Path,
     history: &[(String, String)],
@@ -91,12 +132,10 @@ fn write_cuj1_history_file(
         return Ok(None);
     }
     let matcher = srx_policy::LinearSecretMatcher::new();
-    let mut selected = Vec::new();
-    let mut used = 2usize; // "[]"
-    for (raw_role, raw_content) in history.iter().rev() {
-        if selected.len() >= MAX_CUJ1_HISTORY_TURNS {
-            break;
-        }
+
+    // Scrub secrets and keep only non-empty user and assistant turns, in order.
+    let mut norm: Vec<(&'static str, String)> = Vec::new();
+    for (raw_role, raw_content) in history.iter() {
         let role = match raw_role.trim().to_ascii_lowercase().as_str() {
             "user" => "user",
             "assistant" => "assistant",
@@ -106,19 +145,64 @@ fn write_cuj1_history_file(
         if scrubbed.trim().is_empty() {
             continue;
         }
-        let item = serde_json::json!({ "role": role, "content": scrubbed });
-        let item_len = serde_json::to_vec(&item).map_or(usize::MAX, |b| b.len() + 1);
-        if used.saturating_add(item_len) > MAX_CUJ1_HISTORY_BYTES {
-            break;
-        }
-        used = used.saturating_add(item_len);
-        selected.push(item);
+        norm.push((role, scrubbed));
     }
-    if selected.is_empty() {
+    if norm.is_empty() {
         let _ = srx_sys::remove_regular_file_nofollow(&path, "cuj1 history");
         return Ok(None);
     }
-    selected.reverse();
+
+    // Count the newest turns that fit the turn and byte limits (the recent window).
+    let select_window = |turn_cap: usize, mut used: usize| -> usize {
+        let mut count = 0usize;
+        for (role, content) in norm.iter().rev() {
+            if count >= turn_cap {
+                break;
+            }
+            let len = cuj1_history_item_len(role, content);
+            if used.saturating_add(len) > MAX_CUJ1_HISTORY_BYTES {
+                break;
+            }
+            used = used.saturating_add(len);
+            count += 1;
+        }
+        count
+    };
+
+    let window = select_window(MAX_CUJ1_HISTORY_TURNS, 2);
+    let first_user = norm.iter().position(|(role, _)| *role == "user");
+    let start = norm.len() - window;
+    // Pin the first task message only when the recent window drops it.
+    let pin = first_user.filter(|&fu| fu < start);
+
+    let mut selected: Vec<serde_json::Value> = Vec::new();
+    if let Some(fu) = pin {
+        // Reserve one slot for the pinned task and one for the marker inside the limits.
+        let pin_role = norm[fu].0;
+        let marker_guess = cuj1_history_item_len("assistant", &cuj1_history_marker(norm.len()));
+        let pin_budget = MAX_CUJ1_HISTORY_BYTES.saturating_sub(4 + marker_guess);
+        let pin_content = cuj1_clamp_history_entry(pin_role, &norm[fu].1, pin_budget);
+        let pin_len = cuj1_history_item_len(pin_role, &pin_content);
+        let window = select_window(
+            MAX_CUJ1_HISTORY_TURNS.saturating_sub(2),
+            2 + pin_len + marker_guess,
+        );
+        let omitted = norm.len().saturating_sub(1 + window);
+        selected.push(serde_json::json!({ "role": pin_role, "content": pin_content }));
+        if omitted > 0 {
+            selected.push(
+                serde_json::json!({ "role": "assistant", "content": cuj1_history_marker(omitted) }),
+            );
+        }
+        for (role, content) in &norm[norm.len() - window..] {
+            selected.push(serde_json::json!({ "role": role, "content": content }));
+        }
+    } else {
+        for (role, content) in &norm[start..] {
+            selected.push(serde_json::json!({ "role": role, "content": content }));
+        }
+    }
+
     let bytes = serde_json::to_vec(&selected).map_err(|e| DaemonError::Io(e.to_string()))?;
     write_regular_atomic(&path, &bytes, "cuj1 history")?;
     Ok(Some(path))
@@ -3219,6 +3303,103 @@ mod tests {
             .unwrap_or_else(|e| panic!("clear history: {e}"));
         assert!(cleared.is_none());
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cuj1_history_file_pins_first_task_and_marks_the_gap() {
+        let dir = std::env::temp_dir().join(format!("srxd-cuj1-pin-{}", uuid::Uuid::now_v7()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).ok();
+        let mut history = vec![("user".to_owned(), "TASK: fix the parser".to_owned())];
+        for idx in 1..50 {
+            let role = if idx % 2 == 1 { "assistant" } else { "user" };
+            history.push((role.to_owned(), format!("msg-{idx}")));
+        }
+        let path = super::write_cuj1_history_file(&dir, &history)
+            .unwrap_or_else(|e| panic!("write history: {e}"))
+            .unwrap_or_else(|| panic!("expected history.json"));
+        let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read history: {e}"));
+        let parsed: Vec<serde_json::Value> =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parse history: {e}"));
+        // The first task message stays, followed by one fixed marker.
+        assert_eq!(parsed[0]["role"], "user");
+        assert_eq!(parsed[0]["content"], "TASK: fix the parser");
+        assert_eq!(parsed[1]["role"], "assistant");
+        let marker = parsed[1]["content"].as_str().unwrap_or_default();
+        assert!(marker.starts_with("[srxd note:"), "marker text: {marker}");
+        assert!(marker.contains("earlier message"), "marker text: {marker}");
+        // The newest turn stays and the file holds no more than the turn limit.
+        assert!(raw.contains("msg-49"));
+        assert!(parsed.len() <= super::MAX_CUJ1_HISTORY_TURNS);
+        // Every entry keeps a valid user or assistant role.
+        for item in &parsed {
+            let role = item["role"].as_str().unwrap_or_default();
+            assert!(role == "user" || role == "assistant", "bad role: {role}");
+        }
+        // The marker count equals the turns that are not shown.
+        let shown = parsed.len() - 1; // minus the marker entry
+        let omitted: usize = marker
+            .split_whitespace()
+            .nth(2)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_default();
+        assert_eq!(omitted, history.len() - shown, "marker: {marker}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cuj1_history_file_short_session_adds_no_marker() {
+        let dir = std::env::temp_dir().join(format!("srxd-cuj1-short-{}", uuid::Uuid::now_v7()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).ok();
+        let history = vec![
+            ("user".to_owned(), "first".to_owned()),
+            ("assistant".to_owned(), "reply one".to_owned()),
+            ("user".to_owned(), "second".to_owned()),
+        ];
+        let path = super::write_cuj1_history_file(&dir, &history)
+            .unwrap_or_else(|e| panic!("write history: {e}"))
+            .unwrap_or_else(|| panic!("expected history.json"));
+        let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read history: {e}"));
+        let parsed: Vec<serde_json::Value> =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parse history: {e}"));
+        assert_eq!(parsed.len(), 3);
+        assert!(!raw.contains("[srxd note:"));
+        assert_eq!(parsed[0]["content"], "first");
+        assert_eq!(parsed[2]["content"], "second");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cuj1_history_file_cuts_an_oversize_first_message() {
+        let dir = std::env::temp_dir().join(format!("srxd-cuj1-big-{}", uuid::Uuid::now_v7()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).ok();
+        let huge = "T".repeat(70 * 1024);
+        let mut history = vec![("user".to_owned(), huge)];
+        for idx in 1..40 {
+            let role = if idx % 2 == 1 { "assistant" } else { "user" };
+            history.push((role.to_owned(), format!("msg-{idx}")));
+        }
+        let path = super::write_cuj1_history_file(&dir, &history)
+            .unwrap_or_else(|e| panic!("write history: {e}"))
+            .unwrap_or_else(|| panic!("expected history.json"));
+        let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read history: {e}"));
+        assert!(
+            raw.len() <= super::MAX_CUJ1_HISTORY_BYTES,
+            "file bytes: {}",
+            raw.len()
+        );
+        let parsed: Vec<serde_json::Value> =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parse history: {e}"));
+        assert_eq!(parsed[0]["role"], "user");
+        let first = parsed[0]["content"].as_str().unwrap_or_default();
+        assert!(
+            first.ends_with("…earlier text cut to fit]"),
+            "first: {}",
+            &first[first.len().saturating_sub(40)..]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
