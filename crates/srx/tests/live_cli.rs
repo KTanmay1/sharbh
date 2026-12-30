@@ -221,6 +221,70 @@ mod unix_cli_tests {
     }
 
     #[test]
+    fn live_srx_sessions_show_bad_id_shows_clean_message_not_envelope() {
+        let Some(srxd_bin) = find_srxd() else {
+            eprintln!("skipping sessions-error test: sibling srxd binary not yet built");
+            return;
+        };
+        let state_dir = temp_dir("err-state");
+        let work_dir = temp_dir("err-work");
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let work_str = work_dir.to_string_lossy().into_owned();
+
+        struct DaemonGuard(std::process::Child);
+        impl Drop for DaemonGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let guard = DaemonGuard(
+            Command::new(&srxd_bin)
+                .args(["--state-dir", &state_str, "--workspace", &work_str])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(sock.exists(), "srxd did not bind client.sock");
+
+        // A refused RPC must reach the user as the daemon message alone, not
+        // the raw `io failure: {"code":...,"message":...}` envelope.
+        let out = run_srx(&[
+            "sessions",
+            "show",
+            "nonexistent-id",
+            "--state-dir",
+            &state_str,
+        ]);
+        assert!(
+            !out.status.success(),
+            "sessions show of a bad id must fail; stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("invalid session_id UUID 'nonexistent-id'"),
+            "must surface the daemon message, got: {stderr}"
+        );
+        for leaked in ["io failure:", "\"code\"", "bad_request", "{", "}"] {
+            assert!(
+                !stderr.contains(leaked),
+                "error text must not leak the envelope token {leaked:?}, got: {stderr}"
+            );
+        }
+
+        let _ = run_srx(&["daemon", "stop", "--state-dir", &state_str, "--json"]);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
     fn live_srx_swarm_hyperplan_apply_and_map_against_srxd() {
         let Some(srxd_bin) = find_srxd() else {
             eprintln!("skipping live_cli swarm test: sibling srxd binary not yet built");

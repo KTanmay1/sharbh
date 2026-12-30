@@ -40,6 +40,14 @@ fn parse_proto_error(err: ProtoError) -> RpcClientError {
     }
 }
 
+/// Converts a transport error into display text, unwrapping an
+/// [`ErrorPayload`] envelope to its message so the CLI never prints the raw
+/// `io failure: {...}` wrapper. A non-envelope error keeps its own text.
+#[cfg(unix)]
+fn proto_error_message(err: ProtoError) -> String {
+    parse_proto_error(err).message
+}
+
 use srx_proto::is_invisible_format as is_bidi_override;
 
 fn validate_cli_dir(path: &Path, label: &str) -> Result<(), String> {
@@ -227,7 +235,7 @@ pub fn rpc_call_with_ext<Req: Serialize, Resp: DeserializeOwned>(
     let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let resp_bytes = client
         .call_raw_with_ext(kind, body, ext_bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(proto_error_message)?;
     serde_json::from_slice(&resp_bytes).map_err(|e| format!("invalid srxd response JSON: {e}"))
 }
 
@@ -251,7 +259,7 @@ pub fn rpc_call_empty<Resp: DeserializeOwned>(
     })?;
     let resp_bytes = client
         .call_raw(kind, Vec::new())
-        .map_err(|e| e.to_string())?;
+        .map_err(proto_error_message)?;
     serde_json::from_slice(&resp_bytes).map_err(|e| format!("invalid srxd response JSON: {e}"))
 }
 
