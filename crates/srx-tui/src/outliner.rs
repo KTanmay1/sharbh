@@ -223,6 +223,14 @@ fn civil_ymd_from_unix_secs(secs: i64) -> (i32, u32, u32) {
     (year, m as u32, d as u32)
 }
 
+/// Returns the civil `(year, month, day)` of the local calendar day at `now_secs`.
+///
+/// `tz_offset_secs` is the local UTC offset at that instant, east of UTC positive.
+/// The result is the day a user reads on their own clock, not the UTC day.
+fn local_today_ymd(now_secs: i64, tz_offset_secs: i64) -> (i32, u32, u32) {
+    civil_ymd_from_unix_secs(now_secs.saturating_add(tz_offset_secs))
+}
+
 fn page_slug_from_rel_path(rel: &str) -> String {
     let file = rel.rsplit('/').next().unwrap_or(rel);
     let stem = file
@@ -402,10 +410,13 @@ impl TuiOutlinerState {
         let base_days = Self::parse_journal_ymd(&self.active_rel_path)
             .map(|(y, m, d)| unix_days_from_civil(y, m, d))
             .unwrap_or_else(|| {
-                SystemTime::now()
+                let secs = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .map(|dur| (dur.as_secs() as i64).div_euclid(86_400))
-                    .unwrap_or(0)
+                    .map(|dur| dur.as_secs() as i64)
+                    .unwrap_or(0);
+                let (y, m, d) =
+                    local_today_ymd(secs, srx_sys::timezone::local_offset_secs_at(secs));
+                unix_days_from_civil(y, m, d)
             });
         let (y, m, d) = civil_ymd_from_unix_secs(base_days.saturating_add(delta_days) * 86_400);
         Self::journal_rel_path_for_ymd(vault_root, y, m, d)
@@ -417,7 +428,7 @@ impl TuiOutlinerState {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let (y, m, d) = civil_ymd_from_unix_secs(secs);
+        let (y, m, d) = local_today_ymd(secs, srx_sys::timezone::local_offset_secs_at(secs));
         Self::journal_rel_path_for_ymd(vault_root, y, m, d)
     }
 
@@ -2084,7 +2095,7 @@ impl TuiOutlinerState {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let today = civil_ymd_from_unix_secs(secs);
+        let today = local_today_ymd(secs, srx_sys::timezone::local_offset_secs_at(secs));
         let line_count = tpl.lines.len();
         let edit = srx_editor::outliner::insert_template_after_block_edit(
             &self.source_text,
@@ -2775,6 +2786,27 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use srx_editor::ByteOffset;
+
+    #[test]
+    fn local_today_ymd_follows_the_user_local_calendar_day() {
+        // 2026-12-29 20:00:00 UTC.
+        let india_eve = unix_days_from_civil(2026, 12, 29) * 86_400 + 20 * 3_600;
+        // India is UTC+5:30, so the user clock already shows 2026-12-30 01:30.
+        assert_eq!(local_today_ymd(india_eve, 19_800), (2026, 12, 30));
+        // The old UTC behavior (zero offset) returns the wrong, earlier day.
+        assert_eq!(local_today_ymd(india_eve, 0), (2026, 12, 29));
+
+        // 2026-12-30 05:00:00 UTC.
+        let la_eve = unix_days_from_civil(2026, 12, 30) * 86_400 + 5 * 3_600;
+        // Los Angeles is UTC-8, so the user clock still shows 2026-12-29 21:00.
+        assert_eq!(local_today_ymd(la_eve, -28_800), (2026, 12, 29));
+        assert_eq!(local_today_ymd(la_eve, 0), (2026, 12, 30));
+
+        // Auckland summer time is UTC+13, one day ahead late in the evening.
+        let nz_eve = unix_days_from_civil(2026, 12, 30) * 86_400 + 12 * 3_600;
+        assert_eq!(local_today_ymd(nz_eve, 46_800), (2026, 12, 31));
+        assert_eq!(local_today_ymd(nz_eve, 0), (2026, 12, 30));
+    }
 
     fn render_text(app: &TuiApp, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);

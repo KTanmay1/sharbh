@@ -357,9 +357,14 @@ fn parse_iso_date_days(raw: &str) -> Option<i64> {
     Some(unix_days_from_civil(y, m, d))
 }
 
-pub(crate) fn resolve_query_date_ns(token: &str, now_secs: i64, end_of_day: bool) -> Option<i64> {
+pub(crate) fn resolve_query_date_ns(
+    token: &str,
+    now_secs: i64,
+    tz_offset_secs: i64,
+    end_of_day: bool,
+) -> Option<i64> {
     let norm = token.trim().to_ascii_lowercase();
-    let today_days = now_secs.div_euclid(86_400);
+    let today_days = now_secs.saturating_add(tz_offset_secs).div_euclid(86_400);
     let target_days = match norm.as_str() {
         "today" => today_days,
         "yesterday" => today_days.saturating_sub(1),
@@ -614,9 +619,10 @@ pub fn execute_flat_query_paged(
                         .duration_since(UNIX_EPOCH)
                         .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
                         .unwrap_or(0);
+                    let tz_offset = srx_sys::timezone::local_offset_secs_at(now_secs);
                     let (Some(lo_ns), Some(hi_ns)) = (
-                        resolve_query_date_ns(start, now_secs, false),
-                        resolve_query_date_ns(end, now_secs, true),
+                        resolve_query_date_ns(start, now_secs, tz_offset, false),
+                        resolve_query_date_ns(end, now_secs, tz_offset, true),
                     ) else {
                         return Ok(GraphQueryResp {
                             graph_rev: rev,
@@ -749,6 +755,36 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn resolve_query_date_ns_today_follows_the_user_local_calendar_day() {
+        const NS: i64 = 1_000_000_000;
+        // 2026-12-29 20:00:00 UTC.
+        let india_eve = unix_days_from_civil(2026, 12, 29) * 86_400 + 20 * 3_600;
+        // India is UTC+5:30, so "today" is already 2026-12-30.
+        assert_eq!(
+            resolve_query_date_ns("today", india_eve, 19_800, false),
+            Some(unix_days_from_civil(2026, 12, 30) * 86_400 * NS)
+        );
+        // The old UTC behavior resolved the previous day, 2026-12-29.
+        assert_eq!(
+            resolve_query_date_ns("today", india_eve, 0, false),
+            Some(unix_days_from_civil(2026, 12, 29) * 86_400 * NS)
+        );
+
+        // 2026-12-30 05:00:00 UTC.
+        let la_eve = unix_days_from_civil(2026, 12, 30) * 86_400 + 5 * 3_600;
+        // Los Angeles is UTC-8, so "today" is still 2026-12-29.
+        assert_eq!(
+            resolve_query_date_ns("today", la_eve, -28_800, false),
+            Some(unix_days_from_civil(2026, 12, 29) * 86_400 * NS)
+        );
+        // The old UTC behavior resolved the next day, 2026-12-30.
+        assert_eq!(
+            resolve_query_date_ns("today", la_eve, 0, false),
+            Some(unix_days_from_civil(2026, 12, 30) * 86_400 * NS)
+        );
+    }
+
+    #[test]
     fn rejects_begin_query_and_clojure_view_lambdas() {
         let d1 = parse_flat_query("#+BEGIN_QUERY {:query [:find ?b]}").err();
         assert_eq!(
@@ -803,10 +839,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
             .unwrap_or(0);
-        let lo = resolve_query_date_ns("-7d", now_secs, false).unwrap_or(0);
-        let hi = resolve_query_date_ns("+7d", now_secs, true).unwrap_or(0);
+        let lo = resolve_query_date_ns("-7d", now_secs, 0, false).unwrap_or(0);
+        let hi = resolve_query_date_ns("+7d", now_secs, 0, true).unwrap_or(0);
         assert!(hi > lo);
-        assert!(resolve_query_date_ns("bad-date", now_secs, false).is_none());
+        assert!(resolve_query_date_ns("bad-date", now_secs, 0, false).is_none());
 
         let idx = SqliteSearchIndex::open_in_memory(Arc::new(OfflineEmbedder::unavailable()))
             .unwrap_or_else(|e| panic!("in-memory index: {e}"));

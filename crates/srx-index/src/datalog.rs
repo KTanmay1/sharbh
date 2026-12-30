@@ -518,20 +518,22 @@ fn parse_where_groups(
                     .duration_since(UNIX_EPOCH)
                     .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
                     .unwrap_or(0);
-                let start_ns = resolve_query_date_ns(&unquote(&toks[0]), now_secs, false)
+                let tz_offset = srx_sys::timezone::local_offset_secs_at(now_secs);
+                let start_ns =
+                    resolve_query_date_ns(&unquote(&toks[0]), now_secs, tz_offset, false)
+                        .ok_or_else(|| {
+                            diag(
+                                "DATALOG_INVALID_DATE",
+                                format!("invalid start date '{}'", toks[0]),
+                            )
+                        })?;
+                let end_ns = resolve_query_date_ns(&unquote(&toks[1]), now_secs, tz_offset, true)
                     .ok_or_else(|| {
-                        diag(
-                            "DATALOG_INVALID_DATE",
-                            format!("invalid start date '{}'", toks[0]),
-                        )
-                    })?;
-                let end_ns =
-                    resolve_query_date_ns(&unquote(&toks[1]), now_secs, true).ok_or_else(|| {
-                        diag(
-                            "DATALOG_INVALID_DATE",
-                            format!("invalid end date '{}'", toks[1]),
-                        )
-                    })?;
+                    diag(
+                        "DATALOG_INVALID_DATE",
+                        format!("invalid end date '{}'", toks[1]),
+                    )
+                })?;
                 if start_ns > end_ns {
                     return Err(diag(
                         "DATALOG_INVALID_DATE",
