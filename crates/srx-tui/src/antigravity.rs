@@ -65,7 +65,7 @@ pub const SLASH_COMMAND_CATALOG: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/attach",
-        summary: "Attach workspace file or media context",
+        summary: "Add a workspace file to your message",
     },
     SlashCommandSpec {
         command: "/usage",
@@ -590,6 +590,22 @@ pub fn validate_workspace_attachment(
         ));
     }
     Ok(clean.to_owned())
+}
+
+/// Validates `rel_path` for `/attach` and returns the `@`-reference to insert
+/// into the message. The model reads the file from the workspace through the
+/// reference, because srxd drops `ChatPromptReq` file attachments.
+pub fn workspace_attachment_reference(
+    workspace_root: &std::path::Path,
+    rel_path: &str,
+) -> Result<String, String> {
+    if srx_policy::is_sensitive_search_path(rel_path) {
+        return Err(format!(
+            "Protected file blocked: the agent does not read {rel_path}."
+        ));
+    }
+    let clean = validate_workspace_attachment(workspace_root, rel_path)?;
+    Ok(format!("@{clean}"))
 }
 
 #[cfg(test)]

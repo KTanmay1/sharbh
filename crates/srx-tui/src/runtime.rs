@@ -5304,27 +5304,30 @@ pub fn dispatch_submitted_line(
                 }
             }
             SlashCommandResult::AttachCmd(arg) => {
-                let trimmed = arg.trim();
-                if trimmed == "clear" {
-                    app.attachments.clear();
-                    app.push_chat_line("[attach] Cleared attachments.");
-                } else if trimmed.is_empty() {
-                    app.push_chat_line(&format!(
-                        "[attach] {} file(s) attached.",
-                        app.attachments.len()
-                    ));
+                // `/attach <file>` inserts the workspace file reference the way
+                // the `@` typeahead does; srxd drops ChatPromptReq attachments.
+                let path = arg.trim();
+                if path.is_empty() {
+                    app.push_chat_line(
+                        "[attach] Use /attach <file> to add a workspace file to your message.",
+                    );
                 } else {
                     let root = workspace_root
                         .map(std::path::PathBuf::from)
                         .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    match crate::antigravity::validate_workspace_attachment(&root, trimmed) {
-                        Ok(rel) => {
-                            if !app.attachments.contains(&rel) {
-                                app.attachments.push(rel.clone());
-                            }
-                            app.push_chat_line(&format!("[attach] Attached {rel}."));
+                    match crate::antigravity::workspace_attachment_reference(&root, path) {
+                        Ok(reference) => {
+                            app.composer.buffer = format!("{reference} ");
+                            app.composer.slash_popup_open = false;
+                            app.push_chat_line(&format!(
+                                "[attach] Added {path} to your message. The agent reads it from the workspace."
+                            ));
                         }
-                        Err(e) => app.push_chat_line(&format!("[attach] {e}")),
+                        Err(msg) => {
+                            // Keep the user text so they can fix the path and retry.
+                            app.composer.buffer = format!("/attach {path}");
+                            app.push_chat_line(&format!("[attach] {msg}"));
+                        }
                     }
                 }
             }
@@ -9928,6 +9931,68 @@ mod sublime_runtime_tests {
         );
         let _ = dispatch_submitted_line(&mut app, "/edit-accept", &ctx, None, None);
         assert!(app.editor.text().contains("/// Doc."));
+    }
+
+    #[test]
+    fn attach_inserts_reference_into_message_and_blocks_protected_files() {
+        let root = std::env::temp_dir().join(format!(
+            "srx-tui-attach-ref-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(root.join("src/foo.rs"), "pub fn foo() {}\n")
+            .unwrap_or_else(|e| panic!("write foo: {e}"));
+        std::fs::write(root.join(".env"), "SECRET=1\n")
+            .unwrap_or_else(|e| panic!("write env: {e}"));
+
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+
+        // A real workspace file is added to the message as an `@` reference,
+        // the way the model actually reads it. It is never queued invisibly.
+        let _ = dispatch_submitted_line(&mut app, "/attach src/foo.rs", &ctx, Some(&root), None);
+        assert_eq!(app.composer.buffer, "@src/foo.rs ");
+        assert!(
+            app.attachments.is_empty(),
+            "no hidden queue may hold a file that srxd never sends"
+        );
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("Added src/foo.rs")),
+            "the terminal must confirm the reference, not a false attachment"
+        );
+        assert!(
+            !app.chat_lines
+                .iter()
+                .any(|l| l.contains("Attached src/foo.rs")),
+            "the terminal must not claim a file is attached"
+        );
+
+        // A protected file is refused and no reference is inserted.
+        app.composer.buffer.clear();
+        let _ = dispatch_submitted_line(&mut app, "/attach .env", &ctx, Some(&root), None);
+        assert_eq!(app.composer.buffer, "/attach .env");
+        assert!(app.attachments.is_empty());
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("Protected file blocked")),
+            "the terminal must block protected files"
+        );
+
+        // A missing file keeps the user's text so they can fix the path.
+        app.composer.buffer.clear();
+        let _ = dispatch_submitted_line(&mut app, "/attach nope.md", &ctx, Some(&root), None);
+        assert_eq!(app.composer.buffer, "/attach nope.md");
+        assert!(app.attachments.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
