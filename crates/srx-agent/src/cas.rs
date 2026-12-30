@@ -124,6 +124,12 @@ impl MemoryCasStore {
         let end = start.saturating_add(len as usize).min(data.len());
         Ok(data[start..end].to_vec())
     }
+
+    /// Returns the stored blob length in bytes, or None if the digest is absent.
+    pub fn blob_len_sync(&self, hash: BlobDigest) -> Option<usize> {
+        let guard = self.inner.read().ok()?;
+        guard.blobs.get(&hash).map(Vec::len)
+    }
 }
 
 #[async_trait]

@@ -53,6 +53,11 @@ const MAX_CMD_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_CMD_ARGS: usize = 128;
 const MAX_CMD_ARG_BYTES: usize = 16 * 1024;
 const TOOL_OUTPUT_CAS_SPILL_BYTES: usize = 4 * 1024;
+/// Raw byte window for one `read_cas_span` page (default and clamp ceiling).
+const CAS_SPAN_PAGE_BYTES: u32 = 3 * 1024;
+/// Hard ceiling on the string one `read_cas_span` call returns. It stays below
+/// `TOOL_OUTPUT_CAS_SPILL_BYTES` so the span reaches the model without a new spill.
+const CAS_SPAN_INLINE_CAP: usize = TOOL_OUTPUT_CAS_SPILL_BYTES - 256;
 const MAX_COMPACTION_SUMMARY_INPUT_CHARS: usize = 4 * 1024;
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(30);
 const LANE_C_STUB_PREFIX: &str = "[taint=LaneC ";
@@ -1309,25 +1314,57 @@ impl BuiltinWorkspaceTools {
         };
         let mut digest = [0u8; 32];
         digest.copy_from_slice(&raw);
+        let digest = BlobDigest(ContentDigest(digest));
+        let Some(total) = self.cas.blob_len_sync(digest) else {
+            return (false, "no CAS blob matches this digest_hex".to_owned());
+        };
         let offset = args
             .get("offset")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let len = args
+            .unwrap_or(0)
+            .min(total as u64);
+        // Clamp the window so one page never grows past the spill limit.
+        let want = args
             .get("len")
             .and_then(serde_json::Value::as_u64)
-            .map(|n| n.min(MAX_READ_BYTES as u64) as u32)
-            .unwrap_or(MAX_READ_BYTES as u32);
-        match self
-            .cas
-            .read_span_sync(BlobDigest(ContentDigest(digest)), offset, len)
-        {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let (redacted, _) = cached_secret_matcher().redact(&text);
-                (true, redacted)
+            .map(|n| n.min(CAS_SPAN_PAGE_BYTES as u64) as u32)
+            .unwrap_or(CAS_SPAN_PAGE_BYTES);
+        let mut window = want.max(1);
+        loop {
+            let bytes = match self.cas.read_span_sync(digest, offset, window) {
+                Ok(b) => b,
+                Err(e) => return (false, e.to_string()),
+            };
+            let start = offset as usize;
+            let mut end = start + bytes.len();
+            let mut slice: &[u8] = &bytes;
+            // Do not split a multi-byte character across pages.
+            if end < total
+                && let Err(e) = std::str::from_utf8(slice)
+            {
+                let valid = e.valid_up_to();
+                if valid > 0 {
+                    slice = &slice[..valid];
+                    end = start + valid;
+                }
             }
-            Err(e) => (false, e.to_string()),
+            let text = String::from_utf8_lossy(slice);
+            let (redacted, _) = cached_secret_matcher().redact(&text);
+            let header = if end < total {
+                format!(
+                    "[cas span offset={start} bytes={} of {total}; more remains, read next with offset={end}]\n",
+                    slice.len()
+                )
+            } else {
+                format!(
+                    "[cas span offset={start} bytes={} of {total}; end]\n",
+                    slice.len()
+                )
+            };
+            if header.len() + redacted.len() <= CAS_SPAN_INLINE_CAP || window <= 256 {
+                return (true, format!("{header}{redacted}"));
+            }
+            window = (window / 2).max(256);
         }
     }
 
@@ -2961,16 +2998,17 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 if tail.taint_lane == TaintLane::LaneC {
                     self.lane_c_digests.insert(digest);
                 }
-                let short = &digest_hex(&digest.0.0)[..16];
                 tail.cas_digest = Some(digest);
                 tail.content = if tail.taint_lane == TaintLane::LaneC {
+                    let short = &digest_hex(&digest.0.0)[..16];
                     format!(
                         "{LANE_C_STUB_PREFIX}cas={short} bytes={}]",
                         tail.content.len()
                     )
                 } else {
+                    let handle = digest_hex(&digest.0.0);
                     format!(
-                        "[compacted-tail lane={:?} cas={short} bytes={}]",
+                        "[compacted-tail lane={:?} cas={handle} bytes={}]",
                         tail.taint_lane,
                         tail.content.len()
                     )
@@ -3834,12 +3872,12 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 self.make_lane_c_stub_entry("user", &entry_content)?
             } else if output.len() > TOOL_OUTPUT_CAS_SPILL_BYTES {
                 let digest = self.tools.cas.put_sync(output.as_bytes())?;
-                let short = &digest_hex(&digest.0.0)[..16];
+                let handle = digest_hex(&digest.0.0);
                 let preview: String = output.chars().take(512).collect();
                 TranscriptEntry {
                     role: "user".to_owned(),
                     content: format!(
-                        "[tool-result name={} lane={result_lane:?} trust={result_rank:?} ok={ok}]\n{preview}\n[truncated; full output in cas={short} bytes={}]",
+                        "[tool-result name={} lane={result_lane:?} trust={result_rank:?} ok={ok}]\n{preview}\n[truncated; full output in cas={handle} bytes={}]",
                         safe_call.name,
                         output.len()
                     ),
@@ -5134,6 +5172,290 @@ mod batch_ag_tests {
         assert!(
             captured.contains("follow-up"),
             "missing current prompt: {captured}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_cas_span_pages_below_spill_limit_and_reaches_tail() {
+        let root = temp_dir("cas-span-page");
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools init: {e}"));
+        let mut data = String::new();
+        for i in 0..300 {
+            data.push_str(&format!("LINE{i:04} PAD ABCDEF 0123 KLMNO\n"));
+        }
+        let marker = "QQSPANTAILMARKERQQ";
+        data.push_str(marker);
+        data.push('\n');
+        let total = data.len();
+        assert!(
+            total > CAS_SPAN_PAGE_BYTES as usize,
+            "blob must exceed one page"
+        );
+        let digest = tools
+            .cas
+            .put_sync(data.as_bytes())
+            .unwrap_or_else(|e| panic!("put: {e}"));
+        let hex = digest_hex(&digest.0.0);
+        assert_eq!(hex.len(), 64, "handle must be the full 64-hex digest");
+
+        let (ok, first) =
+            tools.tool_read_cas_span(&serde_json::json!({ "digest_hex": hex.clone() }));
+        assert!(ok, "read_cas_span failed: {first}");
+        assert!(
+            first.len() <= TOOL_OUTPUT_CAS_SPILL_BYTES,
+            "first page re-spills: {} bytes",
+            first.len()
+        );
+        assert!(
+            first.starts_with("[cas span offset=0 "),
+            "missing header: {first}"
+        );
+        assert!(
+            first.contains("more remains, read next with offset="),
+            "missing paging note: {first}"
+        );
+
+        let mut collected = String::new();
+        let mut offset: u64 = 0;
+        let mut pages = 0u32;
+        loop {
+            let (ok, page) = tools.tool_read_cas_span(
+                &serde_json::json!({ "digest_hex": hex.clone(), "offset": offset }),
+            );
+            assert!(ok, "page read failed at offset {offset}: {page}");
+            assert!(
+                page.len() <= TOOL_OUTPUT_CAS_SPILL_BYTES,
+                "page re-spills at offset {offset}: {} bytes",
+                page.len()
+            );
+            let header_end = page.find('\n').unwrap_or(page.len());
+            let header = page[..header_end].to_owned();
+            if header_end < page.len() {
+                collected.push_str(&page[header_end + 1..]);
+            }
+            pages += 1;
+            assert!(pages < 200, "runaway paging");
+            if let Some(rest) = header.split("read next with offset=").nth(1) {
+                let n: u64 = rest
+                    .trim_end_matches(']')
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("bad next offset in header: {header}"));
+                assert!(n > offset, "offset did not advance: {header}");
+                offset = n;
+            } else {
+                assert!(
+                    header.contains("; end]"),
+                    "final header lacks end: {header}"
+                );
+                break;
+            }
+        }
+        assert!(pages >= 2, "expected multiple pages, got {pages}");
+        assert!(collected.contains(marker), "tail marker never reached");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lane_c_stub_handle_is_refused_by_read_cas_span() {
+        struct DeadTransport;
+        #[async_trait::async_trait]
+        impl LlmTransport for DeadTransport {
+            async fn complete(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+            async fn stream(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+                _c: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+            async fn soft_unload(&self, _t: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+        let root = temp_dir("cas-lanec");
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+        let mut runner =
+            AgentLoopRunner::new(DeadTransport, cfg).unwrap_or_else(|e| panic!("runner: {e}"));
+        let secret_body = "untrusted external content ".repeat(20);
+        let entry = runner
+            .make_lane_c_stub_entry("user", &secret_body)
+            .unwrap_or_else(|e| panic!("stub: {e}"));
+        assert_eq!(entry.taint_lane, TaintLane::LaneC);
+        let handle = entry
+            .content
+            .split("cas=")
+            .nth(1)
+            .and_then(|s| s.split(|c: char| !c.is_ascii_hexdigit()).next())
+            .unwrap_or("");
+        assert_eq!(
+            handle.len(),
+            16,
+            "lane C stub must stay 16-hex: {}",
+            entry.content
+        );
+        let (ok, msg) = runner
+            .tools
+            .tool_read_cas_span(&serde_json::json!({ "digest_hex": handle }));
+        assert!(!ok, "lane C 16-hex handle must be refused");
+        assert!(msg.contains("64 hexadecimal"), "unexpected refusal: {msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn spill_path_emits_full_handle_and_read_cas_span_reaches_tail() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct TurnTransport {
+            turn: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl LlmTransport for TurnTransport {
+            async fn complete(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+            async fn stream(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+                _c: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+            async fn stream_events(
+                &self,
+                _a: &AccountHandle,
+                _r: LlmRequest,
+                cancel: CancelToken,
+            ) -> Result<crate::AgentStreamHandle, crate::LlmError> {
+                let n = self.turn.fetch_add(1, Ordering::SeqCst);
+                let text = if n == 0 {
+                    "{\"tool_calls\":[{\"name\":\"read_file\",\"arguments\":{\"path\":\"big.txt\"}}]}"
+                        .to_owned()
+                } else {
+                    "all done".to_owned()
+                };
+                let (tx, rx) = tokio::sync::mpsc::channel(4);
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(Ok(srx_proto::StreamEvent::Delta(crate::StreamChunk {
+                            seq: 1,
+                            text_delta: text,
+                            done: false,
+                            usage: None,
+                        })))
+                        .await;
+                    let _ = tx
+                        .send(Ok(srx_proto::StreamEvent::Done(
+                            srx_proto::FinishReason::Stop,
+                        )))
+                        .await;
+                });
+                Ok(crate::AgentStreamHandle::new(rx, cancel))
+            }
+            async fn soft_unload(&self, _t: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        let root = temp_dir("cas-spill-path");
+        let mut body = String::new();
+        for i in 0..300 {
+            body.push_str(&format!("row {i:04} padding padding padding payload\n"));
+        }
+        let marker = "QQSPILLTAILMARKERQQ";
+        body.insert_str(body.len() / 2, &format!("{marker}\n"));
+        std::fs::write(root.join("big.txt"), body.as_bytes())
+            .unwrap_or_else(|e| panic!("write big.txt: {e}"));
+
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+        let mut runner = AgentLoopRunner::new(
+            TurnTransport {
+                turn: AtomicUsize::new(0),
+            },
+            cfg,
+        )
+        .unwrap_or_else(|e| panic!("runner: {e}"));
+        let _ = runner
+            .run_prompt("read it", CancelToken::new(), |_| {})
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+
+        let spill = runner
+            .transcript
+            .iter()
+            .find(|e| e.content.contains("full output in cas="))
+            .unwrap_or_else(|| panic!("no spilled tool result in transcript"));
+        let handle = spill
+            .content
+            .split("cas=")
+            .nth(1)
+            .and_then(|s| s.split(|c: char| !c.is_ascii_hexdigit()).next())
+            .unwrap_or("")
+            .to_owned();
+        assert_eq!(
+            handle.len(),
+            64,
+            "spill handle must be the full 64-hex digest: {}",
+            spill.content
+        );
+        assert!(
+            !spill.content.contains(marker),
+            "marker must be spilled out of the preview"
+        );
+
+        let mut collected = String::new();
+        let mut offset: u64 = 0;
+        let mut pages = 0u32;
+        loop {
+            let (ok, page) = runner.tools.tool_read_cas_span(
+                &serde_json::json!({ "digest_hex": handle.clone(), "offset": offset }),
+            );
+            assert!(ok, "page read failed at {offset}: {page}");
+            assert!(
+                page.len() <= TOOL_OUTPUT_CAS_SPILL_BYTES,
+                "page re-spills: {} bytes",
+                page.len()
+            );
+            let header_end = page.find('\n').unwrap_or(page.len());
+            let header = page[..header_end].to_owned();
+            if header_end < page.len() {
+                collected.push_str(&page[header_end + 1..]);
+            }
+            pages += 1;
+            assert!(pages < 200, "runaway paging");
+            if let Some(rest) = header.split("read next with offset=").nth(1) {
+                offset = rest
+                    .trim_end_matches(']')
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("bad offset: {header}"));
+            } else {
+                break;
+            }
+        }
+        assert!(
+            collected.contains(marker),
+            "model could not reach the spilled tail marker"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

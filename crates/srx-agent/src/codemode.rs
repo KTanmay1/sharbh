@@ -387,10 +387,10 @@ pub fn build_ptc_output_envelope(
                 })
             } else {
                 let digest = cas.put_sync(&output_json)?;
-                let short = &digest_hex(&digest.0.0)[..16];
+                let handle = digest_hex(&digest.0.0);
                 let preview = truncate_utf8(&full_text, cap);
                 let marker = format!(
-                    "\n[truncated; full output in cas={short} bytes={output_byte_len}; inspect with read_cas_span]"
+                    "\n[truncated; full output in cas={handle} bytes={output_byte_len}; inspect with read_cas_span]"
                 );
                 let inline_json = if marker.len() >= cap {
                     truncate_utf8(&marker, cap).to_owned()

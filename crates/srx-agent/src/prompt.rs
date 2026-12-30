@@ -547,7 +547,7 @@ pub fn zone0_tools_json() -> String {
             "type": "function",
             "function": {
                 "name": "read_cas_span",
-                "description": "Read a byte span from a spilled CAS output or trace.",
+                "description": "Read a byte span from a spilled CAS output or trace. Pass the 64-digit 'digest_hex' from a 'cas=' note. A call returns one page; when more remains, call again with the 'offset' the header gives.",
                 "parameters": {
                     "type": "object",
                     "properties": {
