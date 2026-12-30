@@ -16,6 +16,7 @@ mod lock;
 pub mod memory;
 mod platform;
 mod tar;
+pub mod timezone;
 pub mod workspace_ro;
 
 pub(crate) const fn is_bidi_or_invisible(c: char) -> bool {

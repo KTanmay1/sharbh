@@ -1951,11 +1951,12 @@ fn dispatch(
         }
         ("GET", "/journal") => {
             let now_secs = (now_ns / 1_000_000_000).max(0);
+            let tz_offset_secs = srx_sys::timezone::local_offset_secs_at(now_secs);
             let auth_ctx = authenticated_outliner_role_ctx(req, cfg, auth, now_ns);
             let default_rel = if let Some((_, workspace_dir, _, _, _)) = auth_ctx.as_ref() {
-                crate::outliner::today_journal_rel_path(workspace_dir, now_secs)
+                crate::outliner::today_journal_rel_path(workspace_dir, now_secs, tz_offset_secs)
             } else {
-                crate::outliner::default_today_journal_rel_path(now_secs)
+                crate::outliner::default_today_journal_rel_path(now_secs, tz_offset_secs)
             };
             let rel_path = req
                 .query
@@ -3151,7 +3152,10 @@ fn dispatch(
                 );
             };
             let now_secs = (now_ns / 1_000_000_000).max(0);
-            let today_rel = crate::outliner::default_today_journal_rel_path(now_secs);
+            let today_rel = crate::outliner::default_today_journal_rel_path(
+                now_secs,
+                srx_sys::timezone::local_offset_secs_at(now_secs),
+            );
             let today_ymd = crate::outliner::parse_journal_ymd(&today_rel).unwrap_or((2026, 1, 1));
             let tree = srx_editor::outliner::parse_outliner(safe_path, true, &current);
             let (start_byte, end_byte, replacement) = if let Some(last_idx) =

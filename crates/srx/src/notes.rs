@@ -497,53 +497,6 @@ fn read_regular_capped(path: &Path, max_bytes: usize, label: &str) -> Result<Vec
     srx_sys::read_regular_file_capped(path, max_bytes as u64, label).map_err(|e| e.to_string())
 }
 
-/// Parses a POSIX TZ footer into the standard UTC offset in seconds. Ignores daylight saving time.
-///
-/// The standard name is alphabetic (`IST`) or a bracketed numeric form (`<-03>`).
-/// The offset field follows the name. POSIX inverts the sign (`IST-5:30` gives +05:30).
-fn posix_tz_offset_secs(posix_tz: &str) -> i64 {
-    let tail = match posix_tz.strip_prefix('<') {
-        Some(rest) => match rest.split_once('>') {
-            Some((_, after)) => after,
-            None => return 0,
-        },
-        None => posix_tz.trim_start_matches(|c: char| c.is_ascii_alphabetic()),
-    };
-    if tail.is_empty() {
-        return 0;
-    }
-    let neg = tail.starts_with('-');
-    let rest = tail.trim_start_matches(['-', '+']);
-    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
-    if let Some(hh_s) = parts.next()
-        && let Ok(hh) = hh_s.parse::<i64>()
-        && hh <= 14
-    {
-        let mm = parts
-            .next()
-            .and_then(|s| s.parse::<i64>().ok())
-            .filter(|&m| m < 60)
-            .unwrap_or(0);
-        let mag = hh * 3600 + mm * 60;
-        return if neg { mag } else { -mag };
-    }
-    0
-}
-
-fn local_tz_offset_secs() -> i64 {
-    if let Some(bytes) = std::fs::canonicalize("/etc/localtime")
-        .ok()
-        .and_then(|p| srx_sys::read_regular_file_capped(&p, 1024 * 1024, "localtime").ok())
-        && bytes.starts_with(b"TZif")
-        && let Some(last_nl) = bytes.iter().rposition(|&b| b == b'\n')
-        && let Some(prev_nl) = bytes[..last_nl].iter().rposition(|&b| b == b'\n')
-        && let Ok(posix_tz) = std::str::from_utf8(&bytes[prev_nl + 1..last_nl])
-    {
-        return posix_tz_offset_secs(posix_tz);
-    }
-    0
-}
-
 struct CliVaultSettings {
     pages_dir: String,
     journals_dir: String,
@@ -1003,7 +956,7 @@ fn journal_rel_path_for_vault(
             .duration_since(UNIX_EPOCH)
             .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
             .unwrap_or(0);
-        secs.saturating_add(local_tz_offset_secs())
+        secs.saturating_add(srx_sys::timezone::local_offset_secs_at(secs))
     };
     if let Some(raw) = date_override {
         let lower = raw.trim().to_ascii_lowercase();
@@ -3247,19 +3200,6 @@ fn compute_cli_toggle_task_op(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn posix_tz_offset_handles_numeric_named_zones() {
-        // Alphabetic standard names keep working.
-        assert_eq!(posix_tz_offset_secs("IST-5:30"), 19_800);
-        assert_eq!(posix_tz_offset_secs("EST5EDT,M3.2.0,M11.1.0"), -18_000);
-        assert_eq!(posix_tz_offset_secs("GMT0"), 0);
-        // For a bracketed name, the parser reads the offset field, not the name.
-        assert_eq!(posix_tz_offset_secs("<-03>3"), -10_800);
-        assert_eq!(posix_tz_offset_secs("<+08>-8"), 28_800);
-        assert_eq!(posix_tz_offset_secs("<+0545>-5:45"), 20_700);
-        assert_eq!(posix_tz_offset_secs("<-0330>3:30"), -12_600);
-    }
 
     #[test]
     fn utc_date_conversion_and_journal_rel_path_format() {

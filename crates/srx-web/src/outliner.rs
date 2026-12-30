@@ -617,20 +617,27 @@ pub fn parse_journal_ymd(rel_path: &str) -> Option<(i32, u32, u32)> {
 }
 
 /// Formats today's dated journal path honoring `.srx/logseq.toml` dir and `.org`/`.md` format.
-pub fn today_journal_rel_path(workspace_dir: &std::path::Path, now_secs: i64) -> String {
+///
+/// `now_secs` is a UTC Unix timestamp. `tz_offset_secs` is the server local UTC
+/// offset in seconds, so the date is the server local calendar day.
+pub fn today_journal_rel_path(
+    workspace_dir: &std::path::Path,
+    now_secs: i64,
+    tz_offset_secs: i64,
+) -> String {
     let settings = read_web_vault_settings(workspace_dir);
     let ext = if settings.preferred_format == "org" {
         "org"
     } else {
         "md"
     };
-    let (y, m, d) = civil_ymd_from_unix_secs(now_secs);
+    let (y, m, d) = civil_ymd_from_unix_secs(now_secs.saturating_add(tz_offset_secs));
     format!("{}/{y:04}_{m:02}_{d:02}.{ext}", settings.journals_dir)
 }
 
-/// Formats today's UTC default journal path without reading disk.
-pub fn default_today_journal_rel_path(now_secs: i64) -> String {
-    let (y, m, d) = civil_ymd_from_unix_secs(now_secs);
+/// Formats today's default journal path without reading disk, in the server local zone.
+pub fn default_today_journal_rel_path(now_secs: i64, tz_offset_secs: i64) -> String {
+    let (y, m, d) = civil_ymd_from_unix_secs(now_secs.saturating_add(tz_offset_secs));
     format!("journals/{y:04}_{m:02}_{d:02}.md")
 }
 
@@ -2442,6 +2449,48 @@ mod tests {
         assert_zero_js_zero_storage(&pdf);
         assert!(pdf.contains("Source PDF read-only"));
         assert!(pdf.contains("&lt;script&gt;p&lt;/script&gt;"));
+    }
+
+    #[test]
+    fn default_today_journal_uses_the_server_local_date() {
+        // India (+05:30) just after local midnight: the previous UTC day.
+        let now = 1_798_585_200; // 2026-12-29 23:00:00 UTC.
+        assert_eq!(
+            default_today_journal_rel_path(now, 19_800),
+            "journals/2026_12_30.md"
+        );
+        // The old UTC behavior (zero offset) returns the wrong, earlier day.
+        assert_eq!(
+            default_today_journal_rel_path(now, 0),
+            "journals/2026_12_29.md"
+        );
+        // Los Angeles (-08:00) in the afternoon: the next UTC day.
+        let pm = 1_768_532_400; // 2026-01-16 03:00:00 UTC.
+        assert_eq!(
+            default_today_journal_rel_path(pm, -28_800),
+            "journals/2026_01_15.md"
+        );
+        assert_eq!(
+            default_today_journal_rel_path(pm, 0),
+            "journals/2026_01_16.md"
+        );
+        // Widest zones, a year rollover, and a leap day.
+        assert_eq!(
+            default_today_journal_rel_path(1_781_524_800, 50_400),
+            "journals/2026_06_16.md"
+        );
+        assert_eq!(
+            default_today_journal_rel_path(1_781_503_200, -43_200),
+            "journals/2026_06_14.md"
+        );
+        assert_eq!(
+            default_today_journal_rel_path(1_798_747_200, 19_800),
+            "journals/2027_01_01.md"
+        );
+        assert_eq!(
+            default_today_journal_rel_path(1_835_380_800, 19_800),
+            "journals/2028_02_29.md"
+        );
     }
 
     #[test]
