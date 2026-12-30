@@ -6733,27 +6733,24 @@ fn strip_ansi_escapes(input: &str) -> String {
     out
 }
 
+/// Removes a leading line number, its separator, and the one space or tab after it.
+///
+/// Any further whitespace is the indentation of the text and stays, so this reverses
+/// [`LinePermuteOp::NumberLines`]. A digit after the separator means a value such as
+/// `3.14` or `12:30`, not a line number.
 fn strip_line_number_prefix(line: &str) -> &str {
-    let lead_len = line
-        .bytes()
-        .take_while(|b| *b == b' ' || *b == b'\t')
-        .count();
-    let rest = &line[lead_len..];
-    let d_len = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if d_len == 0 {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    if after.len() == rest.len() {
         return line;
     }
-    let after = &rest[d_len..];
     if let Some(rem) = after.strip_prefix(['.', ':', ')']) {
-        let ws = rem
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .count();
-        &rem[ws..]
-    } else if let Some(rem) = after.strip_prefix('\t') {
-        rem
+        if rem.starts_with(|c: char| c.is_ascii_digit()) {
+            return line;
+        }
+        rem.strip_prefix([' ', '\t']).unwrap_or(rem)
     } else {
-        line
+        after.strip_prefix('\t').unwrap_or(line)
     }
 }
 
@@ -10002,6 +9999,37 @@ mod wave5h_tests {
         assert_eq!(
             build_extract_bookmarked_lines_text(&bbuf, &bm)?,
             ("l1\nl3".to_owned(), 2)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn strip_line_numbers_keeps_indentation_and_values() -> Result<(), BufferError> {
+        let run = |text: &str, op: LinePermuteOp| -> Result<String, BufferError> {
+            let buf = RopeBuffer::from_str(text);
+            let edits = permute_lines_edits(&buf, ByteOffset(0)..buf.len_bytes(), op)?;
+            Ok(edits.into_iter().map(|e| e.replacement).collect())
+        };
+        // Number, then strip, gives the same text back.
+        for text in [
+            "def f(x):\n    if x:\n        return 1\n\n    return 2\n",
+            "fn a() {\r\n\tlet x = 1;\r\n}\r\n",
+            "नमस्ते\n  日本語 🙂\nno final newline",
+        ] {
+            let numbered = run(text, LinePermuteOp::NumberLines)?;
+            assert_ne!(numbered, text);
+            assert_eq!(run(&numbered, LinePermuteOp::StripLineNumbers)?, text);
+        }
+        // A value at the start of a line is not a line number.
+        let values = "3.14 is pi\n1.000 ms\n12:30 lunch\n100px\n";
+        assert_eq!(run(values, LinePermuteOp::StripLineNumbers)?, values);
+        // Other listing styles, with padding before the number.
+        assert_eq!(
+            run(
+                "     9\tnine\n    10\t  ten\n1) a\n2: b\n3.c\n",
+                LinePermuteOp::StripLineNumbers
+            )?,
+            "nine\n  ten\na\nb\nc\n"
         );
         Ok(())
     }
