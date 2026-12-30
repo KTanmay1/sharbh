@@ -21,6 +21,9 @@ const MAX_MAP_ENTRIES: usize = 65_536;
 const MAX_INDEX_FILES: usize = 128;
 const MAX_INDEX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_MAP_NODES: usize = 64;
+// Over-fetch search hits so stale entries dropped from the result do not starve
+// live hits before the MAX_MAP_NODES cap.
+const MAX_MAP_SEARCH_HITS: usize = 256;
 
 #[cfg(unix)]
 use srx_sys::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
@@ -310,6 +313,27 @@ fn walk_workspace(workspace: &Path, max_depth: u8) -> Result<WalkOutput, String>
     })
 }
 
+// A result node is kept unless it is a plain workspace-relative path that is not a
+// regular file under the workspace. Namespaced keys (such as vault note keys
+// "vault:<id>:...") carry ':' and are always kept, so this never hides notes or
+// rows that belong to another writer of the shared index database. The index is
+// never modified: this only filters one map response.
+fn node_kept_in_workspace(workspace: &Path, file_path: &str) -> bool {
+    if file_path.is_empty()
+        || file_path.contains(':')
+        || file_path.starts_with('/')
+        || file_path.starts_with('\\')
+        || file_path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return true;
+    }
+    std::fs::symlink_metadata(workspace.join(file_path))
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+}
+
 fn run_map(args: &[String]) -> Result<(), String> {
     let as_json = args.iter().any(|a| a == "--json");
     validate_flag_list(
@@ -431,7 +455,7 @@ fn run_map(args: &[String]) -> Result<(), String> {
             let hits = if query.is_empty() {
                 Vec::new()
             } else {
-                idx.search_rrf(&query, MAX_MAP_NODES, 0.0)
+                idx.search_rrf(&query, MAX_MAP_SEARCH_HITS, 0.0)
                     .await
                     .unwrap_or_default()
             };
@@ -442,6 +466,9 @@ fn run_map(args: &[String]) -> Result<(), String> {
     let mut nodes: Vec<MapRpcNode> = Vec::new();
     let mut seen: BTreeSet<(String, u32)> = BTreeSet::new();
     let mut push_node = |file_path: String, kind: &str, line: u32| {
+        if !node_kept_in_workspace(&workspace, &file_path) {
+            return;
+        }
         if nodes.len() >= MAX_MAP_NODES {
             return;
         }
