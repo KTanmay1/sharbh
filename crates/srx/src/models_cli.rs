@@ -1,13 +1,22 @@
 //! `srx models pull` locates a local engine or GGUF and records a loopback endpoint.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Loopback ports probed in order for a local AI engine. Every port uses the same checks.
 const PROBE_PORTS: &[u16] = &[11434, 8080, 1234, 8000];
+
+/// Connect timeout per probe request. A closed port refuses at once, so the total stays small.
+const PROBE_CONNECT_TIMEOUT_MS: u64 = 150;
+/// Total deadline for all probe requests to one port, so a slow drip cannot hold the command.
+const PROBE_PORT_BUDGET_MS: u64 = 2_000;
+/// Maximum bytes read from one probe response (headers plus body).
+const MAX_PROBE_RAW_BYTES: usize = 256 * 1024;
+
 const ENDPOINT_FILE: &str = "llm-endpoint.toml";
 
 fn default_state_dir(opt: Option<PathBuf>) -> PathBuf {
@@ -36,8 +45,165 @@ fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok()
 }
 
-fn first_open_loopback_port() -> Option<u16> {
-    PROBE_PORTS.iter().copied().find(|port| port_open(*port))
+/// Performs a bounded HTTP/1.0 `GET` on `127.0.0.1:port` and returns `(status, body)`.
+///
+/// Connects with a short timeout, then reads until `deadline`. One `deadline` covers every probe
+/// request to a port, so a slow-drip service cannot hold the command. Requests `HTTP/1.0` with
+/// `Connection: close`, so the body runs to end of stream and no chunked decode is needed.
+fn probe_http_get(port: u16, path: &str, deadline: Instant) -> Option<(u16, Vec<u8>)> {
+    let now = Instant::now();
+    if now >= deadline {
+        return None;
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let connect_to = (deadline - now).min(Duration::from_millis(PROBE_CONNECT_TIMEOUT_MS));
+    let mut stream = TcpStream::connect_timeout(&addr, connect_to).ok()?;
+    let now = Instant::now();
+    if now >= deadline {
+        return None;
+    }
+    stream.set_write_timeout(Some(deadline - now)).ok()?;
+    let req = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if stream.set_read_timeout(Some(deadline - now)).is_err() {
+            break;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = MAX_PROBE_RAW_BYTES.saturating_sub(raw.len());
+                if remaining == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n.min(remaining)]);
+            }
+            Err(_) => break,
+        }
+    }
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(raw.get(..split)?).ok()?;
+    let status_line = head.split("\r\n").next()?;
+    let rest = status_line
+        .strip_prefix("HTTP/1.0 ")
+        .or_else(|| status_line.strip_prefix("HTTP/1.1 "))?;
+    let code: u16 = rest.split(' ').next()?.parse().ok()?;
+    let body = raw.get(split + 4..).unwrap_or(&[]).to_vec();
+    Some((code, body))
+}
+
+/// Outcome of fingerprinting one loopback port.
+enum PortOutcome {
+    /// A real local AI engine answered a metadata endpoint.
+    Engine,
+    /// Ollama answered but has no local model, so it cannot serve yet.
+    OllamaNoModel,
+    /// No local AI engine on this port.
+    NotEngine,
+}
+
+/// Fingerprints `127.0.0.1:port` as a real local AI engine, with one set of checks for every port.
+///
+/// A bare TCP connect accepted any open port before, which let a web page or a non-AI service
+/// (Jenkins, Spring Boot, a reverse proxy) record a false endpoint. The checks below accept only a
+/// reply whose JSON shape matches a real engine. The order is `GET /api/tags`, then `GET /v1/models`,
+/// then the loading case on `GET /health`. The metadata endpoints follow `design/inference.md`.
+fn fingerprint_loopback(port: u16) -> PortOutcome {
+    let deadline = Instant::now() + Duration::from_millis(PROBE_PORT_BUDGET_MS);
+
+    // 1. Ollama `/api/tags`. A `200` with a `models` array decides this port.
+    if let Some((200, body)) = probe_http_get(port, "/api/tags", deadline)
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body)
+        && let Some(models) = val.get("models").and_then(|m| m.as_array())
+    {
+        // Skip remote and cloud-only tags; a local model must remain.
+        let has_local = models.iter().any(|m| {
+            if m.get("remote_host").is_some_and(|v| !v.is_null()) {
+                return false;
+            }
+            m.get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| !n.ends_with(":cloud") && !n.ends_with(":latest-cloud"))
+        });
+        return if has_local {
+            PortOutcome::Engine
+        } else {
+            PortOutcome::OllamaNoModel
+        };
+    }
+
+    // 2. OpenAI-style `/v1/models`. Accept a `200` with a `data` array, or a `401`/`403` whose JSON
+    //    object carries an `error` or `detail` key (the engine runs but needs an API key). vLLM,
+    //    llama-server, and LM Studio send such a body.
+    if let Some((status, body)) = probe_http_get(port, "/v1/models", deadline) {
+        if status == 200
+            && serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .is_some_and(|v| v.get("data").is_some_and(|d| d.is_array()))
+        {
+            return PortOutcome::Engine;
+        }
+        if (status == 401 || status == 403)
+            && serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .is_some_and(|v| {
+                    v.is_object() && (v.get("error").is_some() || v.get("detail").is_some())
+                })
+        {
+            return PortOutcome::Engine;
+        }
+    }
+
+    // 3. Loading llama-server: `GET /health` returns `503` with an `error` object, such as
+    //    `{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}`.
+    //    See `GET /health` in llama.cpp `tools/server/README.md`.
+    if let Some((503, body)) = probe_http_get(port, "/health", deadline)
+        && serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .is_some_and(|v| v.get("error").is_some_and(|e| e.is_object()))
+    {
+        return PortOutcome::Engine;
+    }
+
+    PortOutcome::NotEngine
+}
+
+/// Result of scanning the loopback ports for a local AI engine.
+struct LoopbackProbe {
+    /// The first port that fingerprints as a real engine, if any.
+    engine_port: Option<u16>,
+    /// `true` when a scanned port was an Ollama with no local model.
+    ollama_without_model: bool,
+}
+
+/// Scans `ports` in order for a real local AI engine.
+///
+/// A non-AI service on an earlier port does not hide an engine on a later port. Records whether a
+/// scanned port was an Ollama with no local model, so the caller can give a precise next step.
+fn probe_loopback(ports: &[u16]) -> LoopbackProbe {
+    let mut ollama_without_model = false;
+    for &port in ports {
+        match fingerprint_loopback(port) {
+            PortOutcome::Engine => {
+                return LoopbackProbe {
+                    engine_port: Some(port),
+                    ollama_without_model,
+                };
+            }
+            PortOutcome::OllamaNoModel => ollama_without_model = true,
+            PortOutcome::NotEngine => {}
+        }
+    }
+    LoopbackProbe {
+        engine_port: None,
+        ollama_without_model,
+    }
 }
 
 fn write_endpoint(state_dir: &Path, port: u16) -> Result<PathBuf, String> {
@@ -140,14 +306,21 @@ pub fn run_models_pull(
     state_dir: Option<PathBuf>,
     json: bool,
 ) -> Result<(), String> {
-    if crate::init::is_airgap_env() && from.is_none() && first_open_loopback_port().is_none() {
+    let probe = probe_loopback(PROBE_PORTS);
+    if crate::init::is_airgap_env() && from.is_none() && probe.engine_port.is_none() {
+        if probe.ollama_without_model {
+            return Err(
+                "Ollama is running but has no local model, and SRX_AIRGAP=1 forbids a network download. Run `ollama pull <model>` when online, or pass --from <model.gguf>."
+                    .to_owned(),
+            );
+        }
         return Err(
             "SRX_AIRGAP=1 forbids a network model download. Pass --from <model.gguf> or start a loopback engine."
                 .to_owned(),
         );
     }
     let state = default_state_dir(state_dir);
-    if let Some(port) = first_open_loopback_port() {
+    if let Some(port) = probe.engine_port {
         let path = write_endpoint(&state, port)?;
         if json {
             println!(
@@ -160,6 +333,12 @@ pub fn run_models_pull(
         return Ok(());
     }
     let Some(gguf) = find_gguf(from.as_deref()) else {
+        if probe.ollama_without_model {
+            return Err(
+                "Ollama is running but has no local model. Run `ollama pull <model>`, or place a GGUF under the weights directory, or pass --from <model.gguf>."
+                    .to_owned(),
+            );
+        }
         return Err(
             "No local GGUF and no loopback engine. Place a model under the weights directory or pass --from <model.gguf>."
                 .to_owned(),
@@ -187,8 +366,72 @@ pub fn run_models_pull(
 
 #[cfg(test)]
 mod tests {
-    use super::write_endpoint;
+    use super::{LoopbackProbe, PortOutcome, fingerprint_loopback, probe_loopback, write_endpoint};
     use std::fs;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    /// Serves canned HTTP replies on an ephemeral loopback port, routed by request path.
+    /// Each `route` is `(path, status, body)`; an unknown path answers `404`. The checks are
+    /// port-independent, so an ephemeral port exercises the same logic as `11434`, `8080`, or `8000`.
+    fn fake_http(routes: &'static [(&'static str, u16, &'static str)]) -> u16 {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind loopback: {e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("local addr: {e}"))
+            .port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut sock) = conn else {
+                    continue;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("");
+                let (status, body) = routes
+                    .iter()
+                    .find(|(p, _, _)| *p == path)
+                    .map(|&(_, s, b)| (s, b))
+                    .unwrap_or((404, ""));
+                let reason = match status {
+                    401 => "Unauthorized",
+                    403 => "Forbidden",
+                    404 => "Not Found",
+                    503 => "Service Unavailable",
+                    _ => "OK",
+                };
+                let resp = format!(
+                    "HTTP/1.0 {status} {reason}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            }
+        });
+        port
+    }
+
+    /// Serves a partial status line, then stalls far past the port budget on every connection.
+    fn slow_drip_http() -> u16 {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind loopback: {e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("local addr: {e}"))
+            .port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut sock) = conn else {
+                    continue;
+                };
+                let _ = sock.write_all(b"HTTP/1.0 2");
+                let _ = sock.flush();
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
+        port
+    }
 
     #[test]
     fn write_endpoint_records_loopback_port() {
@@ -205,5 +448,129 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_engines_are_accepted_on_any_port() {
+        // Ollama with one local model (decided on /api/tags).
+        let p = fake_http(&[("/api/tags", 200, r#"{"models":[{"name":"llama3:8b"}]}"#)]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::Engine));
+        // lm-studio / vLLM over /v1/models. An empty data array is still a running engine.
+        let p = fake_http(&[("/v1/models", 200, r#"{"data":[]}"#)]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::Engine));
+        // A populated data array (any owner).
+        let p = fake_http(&[(
+            "/v1/models",
+            200,
+            r#"{"data":[{"id":"m","owned_by":"mlx-lm"}]}"#,
+        )]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::Engine));
+        // An engine that needs an API key: 401 with a JSON `error` object on /v1/models.
+        let p = fake_http(&[(
+            "/v1/models",
+            401,
+            r#"{"error":{"message":"missing api key"}}"#,
+        )]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::Engine));
+        // FastAPI-style 403 with a `detail` key on /v1/models.
+        let p = fake_http(&[("/v1/models", 403, r#"{"detail":"Not authenticated"}"#)]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::Engine));
+    }
+
+    #[test]
+    fn loading_llama_server_is_accepted_via_health_503() {
+        // Real llama.cpp loading body: `error` is an object. Same check runs on every port.
+        let p = fake_http(&[(
+            "/health",
+            503,
+            r#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#,
+        )]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::Engine));
+    }
+
+    #[test]
+    fn non_ai_services_are_rejected() {
+        // Jenkins-like: 403 HTML on every path (Jenkins default port 8080).
+        let p = fake_http(&[
+            ("/api/tags", 403, "<html>403</html>"),
+            ("/v1/models", 403, "<html>403</html>"),
+            ("/health", 403, "<html>403</html>"),
+        ]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::NotEngine));
+        // Spring Boot-like: /health 200 {"status":"UP"} but 404 on the model endpoints.
+        let p = fake_http(&[("/health", 200, r#"{"status":"UP"}"#)]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::NotEngine));
+        // Reverse-proxy 503 HTML on every path (not a JSON error object).
+        let p = fake_http(&[
+            ("/api/tags", 503, "<html>503</html>"),
+            ("/v1/models", 503, "<html>503</html>"),
+            ("/health", 503, "<html>503</html>"),
+        ]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::NotEngine));
+        // 503 on /health with a non-object `error` (a string) is not a loading llama-server.
+        let p = fake_http(&[("/health", 503, r#"{"error":"temporarily down"}"#)]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::NotEngine));
+        // 401 HTML (not JSON) on /v1/models is rejected.
+        let p = fake_http(&[("/v1/models", 401, "<html>login</html>")]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::NotEngine));
+        // A plain web page that answers 200 with HTML on /v1/models.
+        let p = fake_http(&[("/v1/models", 200, "<h1>my dev site</h1>")]);
+        assert!(matches!(fingerprint_loopback(p), PortOutcome::NotEngine));
+        // Nothing listening: refuses at once and returns NotEngine.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let dead = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("addr: {e}"))
+            .port();
+        drop(listener);
+        assert!(matches!(fingerprint_loopback(dead), PortOutcome::NotEngine));
+    }
+
+    #[test]
+    fn ollama_without_local_model_is_reported_not_silently_dropped() {
+        // Zero models.
+        let p = fake_http(&[("/api/tags", 200, r#"{"models":[]}"#)]);
+        assert!(matches!(
+            fingerprint_loopback(p),
+            PortOutcome::OllamaNoModel
+        ));
+        // Only a cloud-tagged model (no local model).
+        let p = fake_http(&[("/api/tags", 200, r#"{"models":[{"name":"gpt-oss:cloud"}]}"#)]);
+        assert!(matches!(
+            fingerprint_loopback(p),
+            PortOutcome::OllamaNoModel
+        ));
+    }
+
+    #[test]
+    fn slow_drip_service_is_bounded_by_the_port_budget() {
+        let port = slow_drip_http();
+        let start = Instant::now();
+        let outcome = fingerprint_loopback(port);
+        let elapsed = start.elapsed();
+        assert!(matches!(outcome, PortOutcome::NotEngine));
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "probe must stop near the 2 s port budget, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn engine_on_later_port_wins_over_non_ai_on_earlier_port() {
+        // The exact exploit: a non-AI web page on an earlier probe port must not be recorded, and a
+        // real engine on a later port must still win.
+        let web = fake_http(&[("/v1/models", 200, "<html>hello</html>")]);
+        let engine = fake_http(&[("/v1/models", 200, r#"{"data":[{"id":"m"}]}"#)]);
+        let probe: LoopbackProbe = probe_loopback(&[web, engine]);
+        assert_eq!(probe.engine_port, Some(engine));
+        assert!(!probe.ollama_without_model);
+    }
+
+    #[test]
+    fn scan_remembers_a_model_less_ollama_when_no_engine_is_found() {
+        let ollama = fake_http(&[("/api/tags", 200, r#"{"models":[]}"#)]);
+        let probe = probe_loopback(&[ollama]);
+        assert_eq!(probe.engine_port, None);
+        assert!(probe.ollama_without_model);
     }
 }
