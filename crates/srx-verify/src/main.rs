@@ -19,16 +19,17 @@ use srx_verify::{
     AdvisoryCache, AdvisoryStore, AiBlameSpan, AssertionBalanceGate, COMPSIG_MLDSA65_ED25519_LABEL,
     CacheKey, CallGraphEvidence, Cvc5BinaryPin, Cvc5RunnerConfig, DEFAULT_CVC5_TIMEOUT_MS,
     DiffScopeCeiling, FailureAttribution, FileAssertionDelta, HunkSnapshot, HybridManifestArtifact,
-    HybridReleaseManifest, HybridSignerKey, MAX_SARIF_BYTES, MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES,
-    MigrationCheck, MiriBoundarySample, MlDsa65Verifier, MutationReport, NonCargoComponent,
-    NonceReplayStore, OID_MLDSA65_ED25519_SHA512, PQC_RELEASE_MANIFEST_SCHEMA_V1,
-    PqcConstantTimeSample, QUICK_CHECK_MAX_MS, RawTurnInput, ReachabilityGap, ReachabilityState,
-    ReleaseArtifactDigest, ReleaseAttestationPredicate, ReplayTokenRunSample, Rp2350BudgetSample,
-    Rp2350Isa, Rp2350PqcRole, SarifAttestationProof, SmtOutcome, SmtPolicyProofSample,
-    SmtSolverKind, SqliteNonceReplayStore, SqliteVerifyCache, SteLintBackend, SupplyChainError,
-    SuppressionActor, SuppressionEvent, TrustRoot, TrustRootSigner, UnsafeSafetyAuditReport,
-    VerifierBackend, VerifyError, VerifyReport, VerifyRequest, VerifyScheduler, VerusOutcome,
-    VerusProofSample, audit_spdx_expression, audit_symbol_table, audit_unsafe_leaf_safety_comments,
+    HybridReleaseManifest, HybridSignerKey, MAX_SARIF_BYTES, MAX_SECRET_SCAN_BYTES,
+    MAX_VERIFY_PATHS, MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES, MigrationCheck, MiriBoundarySample,
+    MlDsa65Verifier, MutationReport, NonCargoComponent, NonceReplayStore,
+    OID_MLDSA65_ED25519_SHA512, PQC_RELEASE_MANIFEST_SCHEMA_V1, PqcConstantTimeSample,
+    QUICK_CHECK_MAX_MS, RawTurnInput, ReachabilityGap, ReachabilityState, ReleaseArtifactDigest,
+    ReleaseAttestationPredicate, ReplayTokenRunSample, Rp2350BudgetSample, Rp2350Isa,
+    Rp2350PqcRole, SarifAttestationProof, SmtOutcome, SmtPolicyProofSample, SmtSolverKind,
+    SqliteNonceReplayStore, SqliteVerifyCache, SteLintBackend, SupplyChainError, SuppressionActor,
+    SuppressionEvent, TrustRoot, TrustRootSigner, UnsafeSafetyAuditReport, VerifierBackend,
+    VerifyError, VerifyReport, VerifyRequest, VerifyScheduler, VerusOutcome, VerusProofSample,
+    audit_spdx_expression, audit_symbol_table, audit_unsafe_leaf_safety_comments,
     canonical_manifest_signing_bytes, check_deferred_ratchet, composite_mldsa65_ed25519_prehash,
     compute_file_assertion_delta, decode_base64_strict, detect_quick_check_plan,
     emit_cedar_invariants_smt2, encode_base64, evaluate_ade_bench, evaluate_adebench_memory,
@@ -51,6 +52,7 @@ use srx_verify::{
     verify_hybrid_release_manifest_persistent, verify_offline_proof_bundle,
     verify_release_attestation_bundle_json,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -65,6 +67,14 @@ const MAX_CARGO_MUTANTS_JSON_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CLI_DEPTH: usize = 8;
 const MAX_CLI_VISITED_ENTRIES: usize = 16_384;
 const MAX_CLI_SPDX: usize = 512;
+/// `--full` limits. They match the custody walk of `srx-oracle` where they can.
+const MAX_FULL_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_FULL_DEPTH: usize = 64;
+const MAX_FULL_VISITED_ENTRIES: usize = 4 * 65_536;
+/// Bytes that two adjacent scan windows share, so a split secret is still found.
+const SCAN_OVERLAP_BYTES: usize = 64 * 1024;
+/// Build output and tool state. The default walk skips them, and Markdown lint always does.
+const GENERATED_DIRS: [&str; 3] = ["target", "node_modules", ".srx"];
 
 fn is_safe_cli_rel_path(raw: &str) -> bool {
     !raw.trim().is_empty()
@@ -79,7 +89,7 @@ fn print_help() {
     println!();
     println!("USAGE:");
     println!(
-        "  srx-verify run --workspace <dir> [--path <rel>]... [--cache-db <path>] [--deferred <path>] [--max-deferred <N>] [--eval-utc <rfc3339>] [--json]"
+        "  srx-verify run --workspace <dir> [--path <rel>]... [--cache-db <path>] [--deferred <path>] [--max-deferred <N>] [--eval-utc <rfc3339>] [--full] [--json]"
     );
     println!("  srx-verify sarif --file <path> --root <dir> [--json]");
     println!("  srx-verify sbom [--spdx <name>=<expr>]... [--symbols <path>] [--json]");
@@ -217,7 +227,15 @@ fn write_confined_atomic_file(out_path: &Path, bytes: &[u8], label: &str) -> Res
         .map_err(|e| format!("failed to write {label} file: {e}"))
 }
 
-fn discover_cli_files(workspace: &Path) -> Result<Vec<String>, String> {
+/// The files of one walk, and whether the walk left nothing out.
+struct Discovered {
+    files: Vec<String>,
+    complete: bool,
+}
+
+/// Walks `workspace` for regular files. The default walk is small and fast.
+/// `full` takes every file, except Git metadata, up to the `--full` limits.
+fn discover_cli_files(workspace: &Path, full: bool) -> Result<Discovered, String> {
     let root_meta = fs::symlink_metadata(workspace)
         .map_err(|e| format!("workspace '{}' unavailable: {e}", workspace.display()))?;
     if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
@@ -228,48 +246,100 @@ fn discover_cli_files(workspace: &Path) -> Result<Vec<String>, String> {
     }
     let canon = fs::canonicalize(workspace)
         .map_err(|e| format!("workspace '{}' unavailable: {e}", workspace.display()))?;
+    let (max_files, max_file_bytes, max_depth, max_visited) = if full {
+        (
+            MAX_VERIFY_PATHS,
+            MAX_FULL_FILE_BYTES,
+            MAX_FULL_DEPTH,
+            MAX_FULL_VISITED_ENTRIES,
+        )
+    } else {
+        (
+            MAX_CLI_FILES,
+            MAX_CLI_FILE_BYTES,
+            MAX_CLI_DEPTH,
+            MAX_CLI_VISITED_ENTRIES,
+        )
+    };
     let mut stack = vec![(canon.clone(), 0usize)];
-    let mut out = Vec::new();
+    let mut files = Vec::new();
+    let mut complete = true;
     let mut visited = 0usize;
     'walk: while let Some((dir, depth)) = stack.pop() {
-        if out.len() >= MAX_CLI_FILES {
+        if files.len() >= max_files {
+            complete = false;
             break;
         }
         let Ok(rd) = fs::read_dir(&dir) else {
+            complete = false;
             continue;
         };
-        let mut children: Vec<_> = rd.filter_map(Result::ok).collect();
+        let mut children: Vec<_> = rd
+            .filter_map(|entry| {
+                complete &= entry.is_ok();
+                entry.ok()
+            })
+            .collect();
         children.sort_by_key(|e| e.file_name());
         for child in children {
             visited = visited.saturating_add(1);
-            if visited >= MAX_CLI_VISITED_ENTRIES || out.len() >= MAX_CLI_FILES {
+            if visited >= max_visited || files.len() >= max_files {
+                complete = false;
                 break 'walk;
             }
             let name = child.file_name().to_string_lossy().into_owned();
-            let path = child.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
+            // Git metadata is not tree content, so it does not count as a gap.
+            if name == ".git" {
                 continue;
             }
+            let path = child.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                complete = false;
+                continue;
+            };
             if meta.file_type().is_dir() {
-                if matches!(name.as_str(), ".git" | "target" | "node_modules" | ".srx") {
-                    continue;
-                }
-                if depth < MAX_CLI_DEPTH {
+                if (!full && GENERATED_DIRS.contains(&name.as_str())) || depth >= max_depth {
+                    complete = false;
+                } else {
                     stack.push((path, depth + 1));
                 }
-            } else if meta.file_type().is_file() && meta.len() <= MAX_CLI_FILE_BYTES {
-                let Ok(rel) = path.strip_prefix(&canon) else {
-                    continue;
-                };
-                out.push(rel.to_string_lossy().replace('\\', "/"));
+                continue;
+            }
+            match path.strip_prefix(&canon) {
+                Ok(rel) if meta.file_type().is_file() && meta.len() <= max_file_bytes => {
+                    files.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+                // A symlink, a special file, or a file over the size limit.
+                _ => complete = false,
             }
         }
     }
-    out.sort();
-    Ok(out)
+    files.sort();
+    Ok(Discovered { files, complete })
+}
+
+/// Lane-0 secret hits in `text`. The matcher takes a bounded input, so a large
+/// file is scanned in windows that overlap.
+fn scan_secret_windows(rel: &str, text: &str) -> Option<u32> {
+    let mut start = 0;
+    let mut hits = None;
+    loop {
+        let mut end = text.len().min(start + MAX_SECRET_SCAN_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let outcome = scan_secrets_lane0(rel, &text[start..end]);
+        if outcome.disposition == Disposition::Block {
+            hits = hits.max(Some(outcome.redaction_count.max(1)));
+        }
+        if end == text.len() {
+            return hits;
+        }
+        start = end - SCAN_OVERLAP_BYTES;
+        while !text.is_char_boundary(start) {
+            start -= 1;
+        }
+    }
 }
 
 fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
@@ -280,10 +350,12 @@ fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
     let mut max_deferred: Option<usize> = None;
     let mut eval_utc_arg: Option<String> = None;
     let mut as_json = false;
+    let mut full = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--full" => full = true,
             "--workspace" => set_once(
                 &mut workspace,
                 PathBuf::from(next_flag(args, &mut i, "--workspace")?),
@@ -324,10 +396,17 @@ fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
     if !is_valid_rfc3339_utc(&eval_utc) {
         return Err("--eval-utc must be a valid RFC 3339 UTC timestamp ending in Z".to_owned());
     }
+    // A cached or named selection cannot show that the whole tree was scanned.
+    if full && (!paths.is_empty() || cache_db.is_some()) {
+        return Err("--full does not accept --path or --cache-db".to_owned());
+    }
     let start = Instant::now();
 
+    let mut complete = paths.is_empty();
     let selected_paths = if paths.is_empty() {
-        discover_cli_files(&ws_root)?
+        let found = discover_cli_files(&ws_root, full)?;
+        complete = found.complete;
+        found.files
     } else {
         if paths.iter().any(|p| !is_safe_cli_rel_path(p)) {
             return Err(
@@ -367,6 +446,7 @@ fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
     let md_paths: Vec<String> = selected_paths
         .iter()
         .filter(|p| p.to_ascii_lowercase().ends_with(".md"))
+        .filter(|p| !p.split('/').any(|seg| GENERATED_DIRS.contains(&seg)))
         .cloned()
         .collect();
 
@@ -382,6 +462,8 @@ fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
         && let Some(cached) = cache.get(&cache_key, now_ns).map_err(|e| e.to_string())?
     {
         cache_hit = true;
+        // The cached report does not say which files the scan skipped.
+        complete = false;
         lint_findings_count = cached.findings.len();
         if cached.disposition == Disposition::Block {
             blocked = true;
@@ -426,18 +508,31 @@ fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
         let confined =
             ConfinedDir::open(&ws_root).map_err(|e| format!("open workspace failed: {e}"))?;
         let fs_ops = srx_sys::NativeFs;
+        let max_bytes = if full {
+            MAX_FULL_FILE_BYTES
+        } else {
+            MAX_CLI_FILE_BYTES
+        };
         for rel in &selected_paths {
             let Ok(bytes) =
-                srx_sys::OsFs::read_capped_under(&fs_ops, &confined, rel, MAX_CLI_FILE_BYTES)
+                srx_sys::OsFs::read_capped_under(&fs_ops, &confined, rel, max_bytes + 1)
             else {
+                complete = false;
                 continue;
             };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
+            // The read is capped, so a file that grew was not read to its end.
+            complete &= bytes.len() as u64 <= max_bytes;
+            // The full scan also reads binary files. The default scan reads text only.
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(text) => Cow::Borrowed(text),
+                Err(_) if full => String::from_utf8_lossy(&bytes),
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
             };
-            let outcome = scan_secrets_lane0(rel, text);
-            if outcome.disposition == Disposition::Block {
-                secret_hits.push((rel.clone(), outcome.redaction_count.max(1)));
+            if let Some(count) = scan_secret_windows(rel, &text) {
+                secret_hits.push((rel.clone(), count));
             }
         }
         if !secret_hits.is_empty() {
@@ -483,6 +578,7 @@ fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
         let payload = serde_json::json!({
             "verdict": summary_verdict,
             "blocked": blocked,
+            "complete": complete,
             "files_scanned": selected_paths.len(),
             "markdown_files": md_paths.len(),
             "tree_sha384": to_hex(&pre_sha.0),
@@ -497,7 +593,7 @@ fn run_cli_verify(args: &[String]) -> Result<ExitCode, String> {
         println!("{payload}");
     } else {
         println!(
-            "srx-verify run: verdict={summary_verdict} files={} md={} cache_hit={cache_hit} lint_findings={lint_findings_count} secret_files={} deferred_open={} elapsed_ms={elapsed_ms}",
+            "srx-verify run: verdict={summary_verdict} complete={complete} files={} md={} cache_hit={cache_hit} lint_findings={lint_findings_count} secret_files={} deferred_open={} elapsed_ms={elapsed_ms}",
             selected_paths.len(),
             md_paths.len(),
             secret_hits.len(),
@@ -4170,7 +4266,10 @@ fn load_bootstrap_trust_root(path: &Path) -> Result<TrustRoot, String> {
     serde_json::from_slice(&raw).map_err(|e| format!("invalid trust-root JSON: {e}"))
 }
 
-fn hash_bootstrap_bin(name: &str, path: &Path) -> Result<srx_verify::BootstrapBinaryDigest, String> {
+fn hash_bootstrap_bin(
+    name: &str,
+    path: &Path,
+) -> Result<srx_verify::BootstrapBinaryDigest, String> {
     const MAX_BOOTSTRAP_BIN_BYTES: u64 = 256 * 1024 * 1024;
     let bytes = read_capped_file(path, MAX_BOOTSTRAP_BIN_BYTES, name)?;
     let size_bytes = u64::try_from(bytes.len()).unwrap_or(0);
@@ -4201,7 +4300,10 @@ fn open_bootstrap_kernel_checked(path: &Path) -> Result<srx_store::KernelStore, 
         .is_bootstrap_selfhost_frozen()
         .map_err(|e| format!("check bootstrap:selfhost freeze failed: {e}"))?
     {
-        return Err("bootstrap operation blocked: org_policy_state 'bootstrap:selfhost' is frozen".to_owned());
+        return Err(
+            "bootstrap operation blocked: org_policy_state 'bootstrap:selfhost' is frozen"
+                .to_owned(),
+        );
     }
     Ok(store)
 }
@@ -4273,8 +4375,8 @@ fn resolve_bootstrap_signers(
     let mut resolved = Vec::with_capacity(signing_envs.len());
     for (idx, spec) in signing_envs.iter().enumerate() {
         let (explicit_kid, var_name) = parse_signing_env_spec(spec)?;
-        let raw = env::var(&var_name)
-            .map_err(|_| format!("missing signing key env var '{var_name}'"))?;
+        let raw =
+            env::var(&var_name).map_err(|_| format!("missing signing key env var '{var_name}'"))?;
         let seed = decode_hex_32(&raw, &var_name)?;
         let sk = SigningKey::from_bytes(&seed);
         let pk_bytes = sk.verifying_key().to_bytes();
@@ -5594,14 +5696,18 @@ mod batch_af_tests {
             use std::os::unix::fs::symlink;
             let link_file = dir.join("link.rs");
             symlink(&real_file, &link_file).unwrap_or_else(|e| panic!("symlink file: {e}"));
-            let found =
-                discover_cli_files(&dir).unwrap_or_else(|e| panic!("discover_cli_files: {e}"));
-            assert_eq!(found, vec!["ok.rs".to_owned()]);
+            for full in [false, true] {
+                let found = discover_cli_files(&dir, full)
+                    .unwrap_or_else(|e| panic!("discover_cli_files: {e}"));
+                assert_eq!(found.files, vec!["ok.rs".to_owned()]);
+                // A skipped symlink is a gap in the scan.
+                assert!(!found.complete);
+            }
 
             let link_root = temp_dir("discover-link");
             let sym_ws = link_root.join("sym-ws");
             symlink(&dir, &sym_ws).unwrap_or_else(|e| panic!("symlink root: {e}"));
-            assert!(discover_cli_files(&sym_ws).is_err());
+            assert!(discover_cli_files(&sym_ws, false).is_err());
             let _ = fs::remove_dir_all(&link_root);
         }
 
