@@ -1,30 +1,106 @@
 #![forbid(unsafe_code)]
 #![deny(rust_2018_idioms)]
 
-//! Integration tests verifying exclusive `ResourceLeaseBroker` slots for local weights (`Q7`, `#1561`).
+//! Integration tests verifying exclusive `WeightLeaseBroker` slots for local weights (`Q7`, `#1561`).
 
-use srx_kernel::{ResourceLeaseBroker, WorkerId};
 use srx_llm::{
     DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS, LlmError, ModelResidencyRequest, ResourceLease,
-    UNIFIED_16GB_MB, VramLeaseGuard,
+    UNIFIED_16GB_MB, VramLeaseGuard, WeightHolderId, WeightLeaseBroker, WeightLeaseGrant,
+    WeightLeaseRequest,
 };
-use srx_store::KernelStore;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 
 const SIXTEEN_GIB: u64 = 16 * 1024 * 1024 * 1024;
 const FOUR_GIB: u64 = 4 * 1024 * 1024 * 1024;
 const BASE_NOW_NS: i64 = 1_700_000_000_000_000_000;
 
-fn broker_16gb() -> Arc<KernelStore> {
-    let store = KernelStore::open_in_memory().unwrap_or_else(|e| panic!("open kernel store: {e}"));
-    store.set_host_budget_bytes(SIXTEEN_GIB);
-    Arc::new(store)
+#[derive(Default)]
+struct BrokerState {
+    next_id: u128,
+    grants: Vec<(WeightLeaseGrant, bool)>,
 }
 
-fn worker_id(tag: u8) -> WorkerId {
-    serde_json::from_str(&format!("\"00000000-0000-7000-8000-0000000000{tag:02x}\""))
-        .unwrap_or_else(|e| panic!("parse worker id: {e}"))
+struct InMemoryWeightLeaseBroker {
+    host_budget_bytes: u64,
+    state: Mutex<BrokerState>,
+}
+
+impl InMemoryWeightLeaseBroker {
+    fn new(host_budget_bytes: u64) -> Self {
+        Self {
+            host_budget_bytes,
+            state: Mutex::new(BrokerState::default()),
+        }
+    }
+
+    fn active_grant_count(&self, now_ns: i64) -> usize {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|_| panic!("broker mutex poisoned"));
+        state.grants.retain(|(grant, _)| grant.expires_ns > now_ns);
+        state.grants.len()
+    }
+}
+
+impl WeightLeaseBroker for InMemoryWeightLeaseBroker {
+    fn request_slot(
+        &self,
+        req: &WeightLeaseRequest,
+        now_ns: i64,
+    ) -> Result<Option<WeightLeaseGrant>, LlmError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|_| panic!("broker mutex poisoned"));
+        state.grants.retain(|(grant, _)| grant.expires_ns > now_ns);
+        if req.single_gpu_cap && state.grants.iter().any(|(_, exclusive)| *exclusive) {
+            return Ok(None);
+        }
+        let used_bytes = state.grants.iter().fold(0u64, |acc, (grant, _)| {
+            acc.saturating_add(grant.cpu_rss_bytes)
+                .saturating_add(grant.gpu_vram_bytes)
+        });
+        let needed_bytes = req.cpu_rss_bytes.saturating_add(req.gpu_vram_bytes);
+        if used_bytes.saturating_add(needed_bytes) > self.host_budget_bytes {
+            return Ok(None);
+        }
+        state.next_id = state.next_id.saturating_add(1);
+        let grant = WeightLeaseGrant {
+            grant_id: state.next_id.to_be_bytes(),
+            holder_id: req.holder_id,
+            cpu_rss_bytes: req.cpu_rss_bytes,
+            gpu_vram_bytes: req.gpu_vram_bytes,
+            granted_ns: now_ns,
+            expires_ns: now_ns.saturating_add(req.ttl_ns),
+            pid: req.pid,
+        };
+        state.grants.push((grant.clone(), req.single_gpu_cap));
+        Ok(Some(grant))
+    }
+
+    fn release_slot(&self, grant_id: [u8; 16], now_ns: i64) -> Result<(), LlmError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|_| panic!("broker mutex poisoned"));
+        state.grants.retain(|(grant, _)| grant.expires_ns > now_ns);
+        state.grants.retain(|(grant, _)| grant.grant_id != grant_id);
+        Ok(())
+    }
+}
+
+fn broker_16gb() -> Arc<InMemoryWeightLeaseBroker> {
+    Arc::new(InMemoryWeightLeaseBroker::new(SIXTEEN_GIB))
+}
+
+fn worker_id(tag: u8) -> WeightHolderId {
+    let mut id = [0u8; 16];
+    id[6] = 0x70;
+    id[8] = 0x80;
+    id[15] = tag;
+    id
 }
 
 #[test]
@@ -89,12 +165,7 @@ fn two_16gb_models_cannot_load_at_once_on_16gb_host() {
     lease_b
         .release(BASE_NOW_NS + 3_000)
         .unwrap_or_else(|e| panic!("release model B: {e}"));
-    assert!(
-        broker
-            .list_active_grants(BASE_NOW_NS + 4_000)
-            .unwrap_or_else(|e| panic!("list grants: {e}"))
-            .is_empty()
-    );
+    assert_eq!(broker.active_grant_count(BASE_NOW_NS + 4_000), 0);
 }
 
 #[test]

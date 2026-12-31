@@ -77,7 +77,8 @@ pub use gqa::{
 pub use guard::{
     AirgapLlmGate, DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS, DEFAULT_SOFT_UNLOAD_MS, GrammarValidator,
     ModelResidencyRequest, ResourceLease, SPIKE_RESERVE_MIB, TWO_TIER_HYSTERESIS_MS,
-    UNIFIED_16GB_MB, VramLeaseGuard,
+    UNIFIED_16GB_MB, VramLeaseGuard, WeightHolderId, WeightLeaseBroker, WeightLeaseGrant,
+    WeightLeaseRequest,
 };
 pub use http::{
     DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS, EngineKind, HyperLocalClient,

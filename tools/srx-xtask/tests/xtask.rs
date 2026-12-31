@@ -2512,7 +2512,11 @@ fn release_workflow_crates_io_publish_order_and_provenance_are_valid() {
         "release.yml must attest via subject-checksums SHA256SUMS"
     );
     assert!(
-        !workflow.contains("subject-path: dist/v"),
+        !workflow.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("subject-path:")
+                && (trimmed.contains('*') || trimmed.ends_with('/'))
+        }),
         "release.yml must not use subject-path directory glob"
     );
     for needle in [

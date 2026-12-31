@@ -2,7 +2,6 @@
 
 use crate::{GrammarConstraint, LlmError, LlmTransport, ModelIntent};
 use serde_json::Value;
-use srx_kernel::{ResourceGrant, ResourceLeaseBroker, ResourcePriority, ResourceRequest, WorkerId};
 use srx_proto::EgressTier;
 use std::fmt;
 use std::sync::Arc;
@@ -268,18 +267,58 @@ fn wall_clock_now_ns(fallback_ns: i64) -> i64 {
         .unwrap_or(fallback_ns)
 }
 
-/// Exclusive RAII lease backed by [`ResourceLeaseBroker`] for local model weights (`Q7`).
+/// Opaque 16-byte lease holder identifier decoupled from `srx-kernel`.
+pub type WeightHolderId = [u8; 16];
+
+/// Request for an exclusive or budgeted local model-weight lease slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeightLeaseRequest {
+    pub holder_id: WeightHolderId,
+    pub cpu_rss_bytes: u64,
+    pub gpu_vram_bytes: u64,
+    pub ttl_ns: i64,
+    pub enqueued_ns: i64,
+    pub pid: Option<u32>,
+    pub single_gpu_cap: bool,
+}
+
+/// Active lease grant returned by a [`WeightLeaseBroker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeightLeaseGrant {
+    pub grant_id: [u8; 16],
+    pub holder_id: WeightHolderId,
+    pub cpu_rss_bytes: u64,
+    pub gpu_vram_bytes: u64,
+    pub granted_ns: i64,
+    pub expires_ns: i64,
+    pub pid: Option<u32>,
+}
+
+/// Broker boundary for local model-weight slot leases without coupling `srx-llm` to `srx-kernel`.
+pub trait WeightLeaseBroker: Send + Sync {
+    /// Reserves a slot for `req` at `now_ns`, returning `Ok(None)` when denied by capacity.
+    fn request_slot(
+        &self,
+        req: &WeightLeaseRequest,
+        now_ns: i64,
+    ) -> Result<Option<WeightLeaseGrant>, LlmError>;
+
+    /// Releases the previously issued `grant_id` at `now_ns`.
+    fn release_slot(&self, grant_id: [u8; 16], now_ns: i64) -> Result<(), LlmError>;
+}
+
+/// Exclusive RAII lease backed by [`WeightLeaseBroker`] for local model weights (`Q7`).
 ///
 /// Acquires a single-GPU-capped slot before weight loading and releases it on [`Self::release`]
 /// or [`Drop`].
-pub struct ResourceLease<B: ResourceLeaseBroker + ?Sized = dyn ResourceLeaseBroker> {
+pub struct ResourceLease<B: WeightLeaseBroker + ?Sized = dyn WeightLeaseBroker> {
     broker: Arc<B>,
-    grant: ResourceGrant,
+    grant: WeightLeaseGrant,
     model_label: String,
     released: bool,
 }
 
-impl<B: ResourceLeaseBroker + ?Sized> fmt::Debug for ResourceLease<B> {
+impl<B: WeightLeaseBroker + ?Sized> fmt::Debug for ResourceLease<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResourceLease")
             .field("grant_id", &self.grant.grant_id)
@@ -290,11 +329,11 @@ impl<B: ResourceLeaseBroker + ?Sized> fmt::Debug for ResourceLease<B> {
     }
 }
 
-impl<B: ResourceLeaseBroker + ?Sized> ResourceLease<B> {
+impl<B: WeightLeaseBroker + ?Sized> ResourceLease<B> {
     /// Requests an exclusive `single_gpu_cap` slot for `required_bytes` of local weights.
     pub fn acquire_local_weights(
         broker: Arc<B>,
-        holder_id: WorkerId,
+        holder_id: WeightHolderId,
         model_label: impl Into<String>,
         required_bytes: u64,
         ttl_ns: i64,
@@ -306,44 +345,37 @@ impl<B: ResourceLeaseBroker + ?Sized> ResourceLease<B> {
                 budget_mb: 0,
             });
         }
-        let req = ResourceRequest {
+        let req = WeightLeaseRequest {
             holder_id,
-            task_id: None,
-            priority: ResourcePriority::Foreground,
             cpu_rss_bytes: 0,
             gpu_vram_bytes: required_bytes,
-            codec_slots: 0,
             ttl_ns,
-            parent_grant_id: None,
             enqueued_ns: now_ns,
             pid: Some(std::process::id()),
             single_gpu_cap: true,
         };
-        match broker.request_slot(&req, now_ns) {
-            Ok(Some(grant)) => Ok(Self {
+        match broker.request_slot(&req, now_ns)? {
+            Some(grant) => Ok(Self {
                 broker,
                 grant,
                 model_label: model_label.into(),
                 released: false,
             }),
-            Ok(None) => Err(LlmError::InsufficientMemory {
+            None => Err(LlmError::InsufficientMemory {
                 required_mb: bytes_to_mib_ceil(required_bytes),
                 budget_mb: 0,
-            }),
-            Err(err) => Err(LlmError::TransportFailed {
-                detail: format!("resource lease broker: {err}"),
             }),
         }
     }
 
     /// Returns the underlying broker grant metadata.
-    pub fn grant(&self) -> &ResourceGrant {
+    pub fn grant(&self) -> &WeightLeaseGrant {
         &self.grant
     }
 
     /// Returns the raw 16-byte grant identifier for IPC wire payloads.
     pub fn grant_id_bytes(&self) -> [u8; 16] {
-        *self.grant.grant_id.as_bytes()
+        self.grant.grant_id
     }
 
     /// Returns the model label bound to this lease.
@@ -361,15 +393,11 @@ impl<B: ResourceLeaseBroker + ?Sized> ResourceLease<B> {
     /// Explicitly releases the broker slot and surfaces any broker error.
     pub fn release(mut self, now_ns: i64) -> Result<(), LlmError> {
         self.released = true;
-        self.broker
-            .release_slot(self.grant.grant_id, now_ns)
-            .map_err(|e| LlmError::TransportFailed {
-                detail: format!("resource lease broker release: {e}"),
-            })
+        self.broker.release_slot(self.grant.grant_id, now_ns)
     }
 }
 
-impl<B: ResourceLeaseBroker + ?Sized> Drop for ResourceLease<B> {
+impl<B: WeightLeaseBroker + ?Sized> Drop for ResourceLease<B> {
     fn drop(&mut self) {
         if !self.released {
             self.released = true;
@@ -460,10 +488,10 @@ impl VramLeaseGuard {
     /// Checks `req` against memory limits and acquires an exclusive [`ResourceLease`] slot.
     ///
     /// Restores the prior hysteresis timestamp if the broker denies the slot.
-    pub fn admit_and_lease<B: ResourceLeaseBroker + ?Sized>(
+    pub fn admit_and_lease<B: WeightLeaseBroker + ?Sized>(
         &mut self,
         broker: Arc<B>,
-        holder_id: WorkerId,
+        holder_id: WeightHolderId,
         req: &ModelResidencyRequest,
         available_mib: u32,
         now_ns: i64,

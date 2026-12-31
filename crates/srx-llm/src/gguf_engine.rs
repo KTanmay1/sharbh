@@ -1978,18 +1978,18 @@ fn pick_argmax_masked(logits: &[f32], allow: impl Fn(u32) -> bool) -> Option<u32
 /// Field declaration order guarantees `model` drops and frees weight buffers before `lease`
 /// releases the broker slot.
 pub struct LeasedGgufModel<
-    B: srx_kernel::ResourceLeaseBroker + ?Sized = dyn srx_kernel::ResourceLeaseBroker,
+    B: crate::WeightLeaseBroker + ?Sized = dyn crate::WeightLeaseBroker,
 > {
     model: LoadedGgufModel,
     lease: crate::ResourceLease<B>,
 }
 
-impl<B: srx_kernel::ResourceLeaseBroker + ?Sized> LeasedGgufModel<B> {
+impl<B: crate::WeightLeaseBroker + ?Sized> LeasedGgufModel<B> {
     /// Acquires an exclusive broker lease and loads `path` with the env-selected [`KvBackend`].
     pub fn load(
         path: &Path,
         broker: Arc<B>,
-        holder_id: srx_kernel::WorkerId,
+        holder_id: crate::WeightHolderId,
         required_bytes: u64,
         ttl_ns: i64,
         now_ns: i64,
@@ -2013,7 +2013,7 @@ impl<B: srx_kernel::ResourceLeaseBroker + ?Sized> LeasedGgufModel<B> {
         backend: KvBackend,
         quant: KvQuant,
         broker: Arc<B>,
-        holder_id: srx_kernel::WorkerId,
+        holder_id: crate::WeightHolderId,
         required_bytes: u64,
         ttl_ns: i64,
         now_ns: i64,
