@@ -14331,15 +14331,15 @@ pub fn rollback_kernel_db_with_security_replay(
 
     // 5. Move current DB aside and rename backup into place.
     let rolled_back_path = state_dir.join(format!(".rolled-back-v{v_new}-{rolled_back_ts}"));
-    std::fs::rename(db_path, &rolled_back_path).map_err(|e| {
+    srx_sys::rename_nofollow(db_path, &rolled_back_path, "rolled-back db").map_err(|e| {
         KernelError::Storage(format!(
             "rename current db to {} failed: {e}",
             rolled_back_path.display()
         ))
     })?;
     let _ = srx_sys::harden_regular_file_mode_0600(&rolled_back_path, "rolled-back db");
-    if let Err(e) = std::fs::rename(backup_path, db_path) {
-        let _ = std::fs::rename(&rolled_back_path, db_path);
+    if let Err(e) = srx_sys::rename_nofollow(backup_path, db_path, "backup db") {
+        let _ = srx_sys::rename_nofollow(&rolled_back_path, db_path, "restore current db");
         return Err(KernelError::Storage(format!(
             "rename backup to {} failed: {e}",
             db_path.display()

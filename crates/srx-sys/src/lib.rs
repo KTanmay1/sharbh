@@ -79,9 +79,11 @@ pub use depot::{
 };
 pub use fs::{
     ConfinedDir, NativeFs, enforce_sqlite_sidecar_custody_0600, ensure_clean_dir,
-    ensure_private_dir, harden_regular_file_mode_0600, open_new_private_file,
-    open_private_lock_file, open_regular_read_nofollow, read_regular_file_capped,
-    remove_dir_all_nofollow, remove_regular_file_nofollow, sync_dir_nofollow,
+    ensure_private_dir, harden_file_mode_0400, harden_regular_file_mode_0600,
+    open_new_file_nofollow, open_new_private_file, open_private_lock_file,
+    open_private_truncate_nofollow, open_regular_read_nofollow,
+    open_regular_read_nofollow_if_exists, open_regular_rw_nofollow, read_regular_file_capped,
+    remove_dir_all_nofollow, remove_regular_file_nofollow, rename_nofollow, sync_dir_nofollow,
     validate_clean_dir_path, write_atomic_batch_under,
 };
 #[cfg(unix)]

@@ -343,9 +343,11 @@ async fn lock_record(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let file = options
-        .open(lock_dir.join(format!("oauth-{name}.lock")))
-        .map_err(unusable)?;
+    let file = srx_sys::open_private_lock_file(
+        &lock_dir.join(format!("oauth-{name}.lock")),
+        "oauth refresh lock",
+    )
+    .map_err(|_| Failed("cannot create the refresh lock"))?;
     let meta = file.metadata().map_err(unusable)?;
     if !meta.file_type().is_file() {
         return Err(Failed("cannot create the refresh lock"));

@@ -66,9 +66,7 @@ impl TarArchive for DeterministicTarArchive {
         if let Some(parent) = dst_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            crate::fs::check_ancestors_no_symlink(parent)?;
-            fs::create_dir_all(parent)
-                .map_err(|e| SysError::Io(format!("create tar parent failed: {e}")))?;
+            crate::fs::ensure_clean_dir(parent, "tar parent")?;
         }
         match fs::symlink_metadata(dst_path) {
             Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
@@ -702,11 +700,7 @@ impl DeterministicTarArchive {
         dst_dir: &Path,
         require_deterministic: bool,
     ) -> Result<TarExtractReport, SysError> {
-        crate::validate_clean_dir_path(dst_dir, "extract destination")?;
-        crate::fs::check_ancestors_no_symlink(dst_dir)?;
-        fs::create_dir_all(dst_dir)
-            .map_err(|e| SysError::Io(format!("create extract dst dir failed: {e}")))?;
-        let confined = ConfinedDir::open(dst_dir)?;
+        let confined = crate::fs::ensure_clean_dir(dst_dir, "extract destination")?;
         let mut pos = 0usize;
         let mut entries_seen = 0usize;
         let mut files_extracted = 0usize;

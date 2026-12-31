@@ -1818,15 +1818,8 @@ fn open_segment_nofollow(path: &std::path::Path, write: bool) -> Result<std::fs:
         }
         return Ok(file);
     }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).read(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK)
-            .mode(0o600);
-    }
-    let file = opts.open(path).map_err(|e| RelayError::Io(e.to_string()))?;
+    let file = srx_sys::open_private_lock_file(path, "mailbox-segment")
+        .map_err(|e| RelayError::Io(e.to_string()))?;
     let opened_meta = file.metadata().map_err(|e| RelayError::Io(e.to_string()))?;
     if !opened_meta.file_type().is_file() {
         return Err(RelayError::ConfigInvalid {

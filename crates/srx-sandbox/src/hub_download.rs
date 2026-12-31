@@ -24,7 +24,6 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
 use srx_proto::EgressTier;
-use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
@@ -379,15 +378,7 @@ fn ensure_regular_file(file: &std::fs::File) -> Result<std::fs::Metadata, Sandbo
 }
 
 fn open_part_file_truncate(part_path: &Path) -> Result<std::fs::File, SandboxError> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK)
-            .mode(0o600);
-    }
-    let file = opts.open(part_path).map_err(|e| {
+    let file = srx_sys::open_private_truncate_nofollow(part_path, "part file").map_err(|e| {
         SandboxError::HelperSpawnFailed(format!("open part {}: {e}", part_path.display()))
     })?;
     let _ = ensure_regular_file(&file)?;
@@ -395,15 +386,7 @@ fn open_part_file_truncate(part_path: &Path) -> Result<std::fs::File, SandboxErr
 }
 
 fn open_part_file_rw_nofollow(part_path: &Path) -> Result<std::fs::File, SandboxError> {
-    let mut opts = OpenOptions::new();
-    opts.read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK)
-            .mode(0o600);
-    }
-    let file = opts.open(part_path).map_err(|e| {
+    let file = srx_sys::open_regular_rw_nofollow(part_path, "resume part file").map_err(|e| {
         SandboxError::HelperSpawnFailed(format!("open resume part {}: {e}", part_path.display()))
     })?;
     let _ = ensure_regular_file(&file)?;
@@ -1024,16 +1007,11 @@ async fn download_verified_inner(
     part_file
         .sync_all()
         .map_err(|e| SandboxError::HelperSpawnFailed(format!("fsync part file: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        part_file
-            .set_permissions(std::fs::Permissions::from_mode(0o400))
-            .map_err(|e| SandboxError::HelperSpawnFailed(format!("fchmod part file: {e}")))?;
-    }
+    srx_sys::harden_file_mode_0400(&part_file, "part file")
+        .map_err(|e| SandboxError::HelperSpawnFailed(format!("fchmod part file: {e}")))?;
     drop(part_file);
     ensure_dest_not_symlink_or_special(dest_path)?;
-    std::fs::rename(&part_path, dest_path)
+    srx_sys::rename_nofollow(&part_path, dest_path, "verified weight")
         .map_err(|e| SandboxError::HelperSpawnFailed(format!("rename verified weight: {e}")))?;
 
     let (_, final_host, final_port, _) = parse_https_url(&cur_url)?;
@@ -1307,16 +1285,11 @@ pub async fn download_hub_artifact(
     part_file
         .sync_all()
         .map_err(|e| SandboxError::HelperSpawnFailed(format!("fsync hub part file: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        part_file
-            .set_permissions(std::fs::Permissions::from_mode(0o400))
-            .map_err(|e| SandboxError::HelperSpawnFailed(format!("fchmod hub part file: {e}")))?;
-    }
+    srx_sys::harden_file_mode_0400(&part_file, "hub part file")
+        .map_err(|e| SandboxError::HelperSpawnFailed(format!("fchmod hub part file: {e}")))?;
     drop(part_file);
     ensure_dest_not_symlink_or_special(dest_path)?;
-    std::fs::rename(&part_path, dest_path)
+    srx_sys::rename_nofollow(&part_path, dest_path, "hub artifact")
         .map_err(|e| SandboxError::HelperSpawnFailed(format!("rename hub artifact: {e}")))?;
 
     let (_, final_host, final_port, _) = parse_https_url(&cur_url)?;

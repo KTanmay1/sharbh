@@ -8,7 +8,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
@@ -924,16 +924,10 @@ fn read_regular_file_nofollow_capped(
     let meta = fs::symlink_metadata(&cur).map_err(|e| OcpatchError::InvalidPatch {
         detail: format!("cannot stat {label} '{rel_path}': {e}"),
     })?;
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK);
-    }
-    let file = opts.open(&cur).map_err(|e| OcpatchError::InvalidPatch {
-        detail: format!("cannot open {label} '{rel_path}': {e}"),
-    })?;
+    let file =
+        srx_sys::open_regular_read_nofollow(&cur).map_err(|e| OcpatchError::InvalidPatch {
+            detail: format!("cannot open {label} '{rel_path}': {e}"),
+        })?;
     let opened_meta = file.metadata().map_err(|e| OcpatchError::InvalidPatch {
         detail: format!("cannot stat opened {label} '{rel_path}': {e}"),
     })?;
@@ -1027,18 +1021,11 @@ fn write_staged_delta_file(
             detail: format!("refusing to overwrite existing staged target '{rel_path}'"),
         });
     }
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mode = if executable { 0o755 } else { 0o644 };
-        opts.mode(mode).custom_flags(srx_sys::UNIX_O_NOFOLLOW);
-    }
-    #[cfg(not(unix))]
-    let _ = executable;
-    let mut file = opts.open(&dst).map_err(|e| OcpatchError::InvalidPatch {
-        detail: format!("cannot create staged target '{rel_path}': {e}"),
+    let mode = if executable { 0o755 } else { 0o644 };
+    let mut file = srx_sys::open_new_file_nofollow(&dst, mode, "staged target").map_err(|e| {
+        OcpatchError::InvalidPatch {
+            detail: format!("cannot create staged target '{rel_path}': {e}"),
+        }
     })?;
     file.write_all(bytes)
         .map_err(|e| OcpatchError::InvalidPatch {

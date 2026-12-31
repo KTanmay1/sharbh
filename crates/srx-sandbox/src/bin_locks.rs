@@ -120,21 +120,10 @@ impl BinLockStore {
                 "bin-locks parent directory must be a non-symlink directory".to_owned(),
             ));
         }
-        let mut opts = fs::OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK);
-        }
-        let file = match opts.open(path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
-            Err(e) => {
-                return Err(SandboxError::PolicyDenied(format!(
-                    "open bin-locks.toml failed: {e}"
-                )));
-            }
+        let Some(file) = srx_sys::open_regular_read_nofollow_if_exists(path)
+            .map_err(|e| SandboxError::PolicyDenied(format!("open bin-locks.toml failed: {e}")))?
+        else {
+            return Ok(Self::new());
         };
         let meta = file
             .metadata()

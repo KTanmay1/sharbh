@@ -600,7 +600,11 @@ impl TuiOutlinerState {
                     if vault_notes.contains_key(&rel) {
                         continue;
                     }
-                    let Ok(bytes) = std::fs::read(&full) else {
+                    let Ok(bytes) = srx_sys::read_regular_file_capped(
+                        &full,
+                        srx_editor::outliner::MAX_OUTLINER_BYTES as u64,
+                        "outliner note",
+                    ) else {
                         continue;
                     };
                     if bytes.len() > srx_editor::outliner::MAX_OUTLINER_BYTES {

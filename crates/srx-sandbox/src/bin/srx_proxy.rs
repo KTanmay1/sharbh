@@ -22,7 +22,7 @@ use srx_sandbox::{
 use srx_sandbox_sys::keychain::MAX_KEYCHAIN_SECRET_BYTES;
 use srx_sandbox_sys::{KeychainRef, KeychainStore, OsKeychainStore};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -34,81 +34,6 @@ const MAX_BROKER_STDIN_BYTES: usize = 64 * 1024;
 const MAX_REFRESH_REQUEST_BYTES: u64 = 4 * 1024;
 
 use srx_proto::is_invisible_or_control as is_bidi_or_invisible_control;
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const fn unix_o_nofollow() -> i32 {
-    0x0100
-}
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )),
-    any(target_arch = "aarch64", target_arch = "arm")
-))]
-const fn unix_o_nofollow() -> i32 {
-    0o100000
-}
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )),
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-const fn unix_o_nofollow() -> i32 {
-    0o400000
-}
-
-#[cfg(unix)]
-const fn unix_o_nonblock() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        0x0004
-    }
-    #[cfg(target_os = "linux")]
-    {
-        0x0800
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
 
 fn print_help() {
     println!("srx-proxy - Isolated loopback reverse proxy, Hub fetcher, and Argon2id KDF helper");
@@ -395,15 +320,7 @@ fn read_bounded_regular_config(path: &str, flag_name: &str) -> Result<String, St
             "{flag_name} '{path}' exceeds {MAX_PROXY_CONFIG_BYTES} byte limit"
         ));
     }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
-    }
-    let file = opts
-        .open(path)
+    let file = srx_sys::open_regular_read_nofollow(Path::new(path))
         .map_err(|e| format!("failed to open {flag_name} '{path}': {e}"))?;
     let open_meta = file
         .metadata()
@@ -1055,20 +972,18 @@ fn write_oci_blob_atomic_0400(dest_path: &Path, bytes: &[u8]) -> Result<(), Stri
     for attempt in 0u32..16 {
         let candidate =
             dest_path.with_file_name(format!(".{filename}.{pid}.{nanos}.{attempt}.tmp"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(unix_o_nofollow() | unix_o_nonblock())
-                .mode(0o600);
-        }
-        match opts.open(&candidate) {
+        match srx_sys::open_new_file_nofollow(&candidate, 0o600, "temp OCI output") {
             Ok(file) => {
                 created = Some((candidate, file));
                 break;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err)
+                if err.to_string().contains("File exists")
+                    || err.to_string().contains("os error 17")
+                    || err.to_string().contains("AlreadyExists") =>
+            {
+                continue;
+            }
             Err(err) => return Err(format!("failed to create temp output: {err}")),
         }
     }
@@ -1078,35 +993,31 @@ fn write_oci_blob_atomic_0400(dest_path: &Path, bytes: &[u8]) -> Result<(), Stri
     let meta = match file.metadata() {
         Ok(m) => m,
         Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
+            let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "temp OCI output");
             return Err(format!("failed to stat temp output: {err}"));
         }
     };
     if !meta.file_type().is_file() {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "temp OCI output");
         return Err("temporary output path must be a regular file".to_owned());
     }
     if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "temp OCI output");
         return Err(format!("failed to write verified OCI blob: {err}"));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(err) = file.set_permissions(fs::Permissions::from_mode(0o400)) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("failed to set 0400 mode on OCI blob: {err}"));
-        }
+    if let Err(err) = srx_sys::harden_file_mode_0400(&file, "OCI blob") {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "temp OCI output");
+        return Err(format!("failed to set 0400 mode on OCI blob: {err}"));
     }
     drop(file);
     if let Ok(meta) = fs::symlink_metadata(dest_path)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "temp OCI output");
         return Err("dest_path must not be a symlink or special file".to_owned());
     }
-    if let Err(err) = fs::rename(&tmp_path, dest_path) {
-        let _ = fs::remove_file(&tmp_path);
+    if let Err(err) = srx_sys::rename_nofollow(&tmp_path, dest_path, "OCI blob") {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "temp OCI output");
         return Err(format!("failed to finalize OCI blob: {err}"));
     }
     Ok(())

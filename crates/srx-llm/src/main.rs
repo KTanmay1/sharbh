@@ -917,7 +917,7 @@ fn run_bench_pipe(args: &[String]) -> Result<(), String> {
             impl Drop for TempFileGuard {
                 fn drop(&mut self) {
                     if let Some(p) = self.0.take() {
-                        let _ = std::fs::remove_file(p);
+                        let _ = srx_sys::remove_regular_file_nofollow(&p, "bench rss temp");
                     }
                 }
             }
@@ -1264,7 +1264,7 @@ fn run_bench_pipe(args: &[String]) -> Result<(), String> {
 
             let macos_time_text: Option<String> = time_guard.0.take().and_then(|p| {
                 let txt = read_temp_file_bounded_nofollow(&p, MAX_BENCH_RSS_FILE_BYTES);
-                let _ = std::fs::remove_file(&p);
+                let _ = srx_sys::remove_regular_file_nofollow(&p, "bench rss temp");
                 txt
             });
             let macos_rss_mib = macos_time_text.as_deref().and_then(parse_macos_peak_rss_mib);

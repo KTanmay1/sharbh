@@ -251,22 +251,8 @@ pub fn load_update_state(prefix: &Path) -> Result<Option<UpdateState>, SysError>
         )));
     }
     let path = update_state_path(prefix);
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::UNIX_O_NOFOLLOW | crate::UNIX_O_NONBLOCK);
-    }
-    let file = match opts.open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(SysError::Io(format!(
-                "open update state {}: {e}",
-                path.display()
-            )));
-        }
+    let Some(file) = crate::fs::open_regular_read_nofollow_if_exists(&path)? else {
+        return Ok(None);
     };
     let meta = file
         .metadata()
@@ -361,31 +347,22 @@ fn ensure_not_symlink(path: &Path, label: &str) -> Result<(), SysError> {
     }
 }
 
-fn is_sharing_violation(err: &std::io::Error) -> bool {
-    #[cfg(windows)]
-    if err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33) {
-        return true;
-    }
-    err.kind() == ErrorKind::PermissionDenied
+fn is_sharing_violation_err(err: &SysError) -> bool {
+    let msg = err.to_string();
+    msg.contains("Permission denied") || msg.contains("os error 32") || msg.contains("os error 33")
 }
 
 fn rename_with_sharing_retry(src: &Path, dst: &Path) -> Result<(), SysError> {
     let mut last_err = None;
     for attempt in 0..SHARING_RETRY_ATTEMPTS {
-        match fs::rename(src, dst) {
+        match crate::fs::rename_nofollow(src, dst, "update artifact") {
             Ok(()) => return Ok(()),
-            Err(e) if is_sharing_violation(&e) && attempt + 1 < SHARING_RETRY_ATTEMPTS => {
+            Err(e) if is_sharing_violation_err(&e) && attempt + 1 < SHARING_RETRY_ATTEMPTS => {
                 last_err = Some(e);
                 let shift = attempt.min(4);
                 thread::sleep(Duration::from_millis(SHARING_RETRY_BASE_MS << shift));
             }
-            Err(e) => {
-                return Err(SysError::Io(format!(
-                    "rename {} -> {} failed: {e}",
-                    src.display(),
-                    dst.display()
-                )));
-            }
+            Err(e) => return Err(e),
         }
     }
     Err(SysError::Io(format!(
@@ -431,40 +408,7 @@ fn ensure_ancestors_not_symlink(root: &Path, rel: &str) -> Result<(), SysError> 
 
 fn create_failed_quarantine_dir(prefix: &Path, failed_ts: u64) -> Result<PathBuf, SysError> {
     let failed_dir = prefix.join(format!(".srx-failed-{failed_ts}"));
-    ensure_not_symlink(&failed_dir, "failed quarantine dir")?;
-    match fs::create_dir(&failed_dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            let meta = fs::symlink_metadata(&failed_dir).map_err(|err| {
-                SysError::Io(format!(
-                    "stat failed quarantine dir {}: {err}",
-                    failed_dir.display()
-                ))
-            })?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(SysError::PathTraversal(format!(
-                    "failed quarantine dir {} must be a regular non-symlink directory",
-                    failed_dir.display()
-                )));
-            }
-        }
-        Err(e) => {
-            return Err(SysError::Io(format!(
-                "create failed quarantine dir {}: {e}",
-                failed_dir.display()
-            )));
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&failed_dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
-            SysError::Io(format!(
-                "chmod failed quarantine dir {}: {e}",
-                failed_dir.display()
-            ))
-        })?;
-    }
+    let _ = crate::fs::ensure_private_dir(&failed_dir, "failed quarantine dir")?;
     Ok(failed_dir)
 }
 
@@ -530,7 +474,7 @@ pub fn rollback_standalone_slot(
         }
         if let Err(e) = rename_with_sharing_retry(&srx_prev, &srx_active) {
             if moved_active_srx {
-                let _ = fs::rename(&failed_srx, &srx_active);
+                let _ = crate::fs::rename_nofollow(&failed_srx, &srx_active, "restore srx");
             }
             return Err(e);
         }
@@ -538,19 +482,20 @@ pub fn rollback_standalone_slot(
         if moved_active_lib
             && let Err(e) = rename_with_sharing_retry(&libexec_active, &failed_libexec)
         {
-            let _ = fs::rename(&srx_active, &srx_prev);
+            let _ = crate::fs::rename_nofollow(&srx_active, &srx_prev, "restore srx.prev");
             if moved_active_srx {
-                let _ = fs::rename(&failed_srx, &srx_active);
+                let _ = crate::fs::rename_nofollow(&failed_srx, &srx_active, "restore srx");
             }
             return Err(e);
         }
         if let Err(e) = rename_with_sharing_retry(&libexec_prev, &libexec_active) {
             if moved_active_lib {
-                let _ = fs::rename(&failed_libexec, &libexec_active);
+                let _ =
+                    crate::fs::rename_nofollow(&failed_libexec, &libexec_active, "restore libexec");
             }
-            let _ = fs::rename(&srx_active, &srx_prev);
+            let _ = crate::fs::rename_nofollow(&srx_active, &srx_prev, "restore srx.prev");
             if moved_active_srx {
-                let _ = fs::rename(&failed_srx, &srx_active);
+                let _ = crate::fs::rename_nofollow(&failed_srx, &srx_active, "restore srx");
             }
             return Err(e);
         }
@@ -587,18 +532,13 @@ pub fn rollback_standalone_slot(
         let quarantined = if fs::symlink_metadata(&active).is_ok() {
             let dst = failed_dir.join(rel);
             if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    SysError::Io(format!(
-                        "create quarantine parent {}: {e}",
-                        parent.display()
-                    ))
-                })?;
+                crate::fs::ensure_clean_dir(parent, "quarantine parent")?;
             }
             if let Err(e) = rename_with_sharing_retry(&active, &dst) {
                 for (a, p, q) in restored.into_iter().rev() {
-                    let _ = fs::rename(&a, &p);
+                    let _ = crate::fs::rename_nofollow(&a, &p, "restore prev");
                     if let Some(old_q) = q {
-                        let _ = fs::rename(&old_q, &a);
+                        let _ = crate::fs::rename_nofollow(&old_q, &a, "restore active");
                     }
                 }
                 return Err(e);
@@ -609,12 +549,12 @@ pub fn rollback_standalone_slot(
         };
         if let Err(e) = rename_with_sharing_retry(&prev, &active) {
             if let Some(ref dst) = quarantined {
-                let _ = fs::rename(dst, &active);
+                let _ = crate::fs::rename_nofollow(dst, &active, "restore active");
             }
             for (a, p, q) in restored.into_iter().rev() {
-                let _ = fs::rename(&a, &p);
+                let _ = crate::fs::rename_nofollow(&a, &p, "restore prev");
                 if let Some(old_q) = q {
-                    let _ = fs::rename(&old_q, &a);
+                    let _ = crate::fs::rename_nofollow(&old_q, &a, "restore active");
                 }
             }
             return Err(e);

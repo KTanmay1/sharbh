@@ -78,7 +78,6 @@ const MAX_MEDIA_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MEDIA_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PATCH_BODY_BYTES: usize = 256 * 1024;
 #[cfg(unix)]
-use srx_sys::UNIX_O_NOFOLLOW;
 const MAX_IDENTITY_BODY_BYTES: usize = 64 * 1024;
 const MAX_MAILBOX_HTTP_BODY_BYTES: usize = 160 * 1024;
 const MAX_MAILBOX_TTL_SECS: u64 = 1_209_600;
@@ -5033,20 +5032,9 @@ fn resolve_confined_existing_path(
 fn open_regular_nofollow(
     path: &Path,
 ) -> Result<(std::fs::File, std::fs::Metadata), (u16, &'static str, &'static str)> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
-    }
-    let file = opts.open(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            (404, "Not Found", "file not found")
-        } else {
-            (403, "Forbidden", "refusing to open file")
-        }
-    })?;
+    let file = srx_sys::open_regular_read_nofollow_if_exists(path)
+        .map_err(|_| (403, "Forbidden", "refusing to open file"))?
+        .ok_or((404, "Not Found", "file not found"))?;
     let meta = file
         .metadata()
         .map_err(|_| (500, "Internal Server Error", "failed stating opened file"))?;

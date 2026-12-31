@@ -245,50 +245,6 @@ fn scrub_sse_line(raw_line: &[u8], injected_needle: Option<&str>) -> Bytes {
     }
 }
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-pub(crate) const fn unix_o_nofollow() -> i32 {
-    0x0100
-}
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )),
-    any(target_arch = "aarch64", target_arch = "arm")
-))]
-pub(crate) const fn unix_o_nofollow() -> i32 {
-    0o100000
-}
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )),
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-pub(crate) const fn unix_o_nofollow() -> i32 {
-    0o400000
-}
-
 /// Policy governing JSON-body inspection on external aggregator endpoints (`ADR-0014`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1866,19 +1822,13 @@ impl EgressProxy for ScopedProxySupervisor {
                     std::process::id(),
                     blake3::hash(&cfg.session_id.0).to_hex()
                 ));
-                let mut opts = std::fs::OpenOptions::new();
-                opts.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    opts.custom_flags(unix_o_nofollow()).mode(0o600);
-                }
-                let mut file = opts.open(&path).map_err(|e| {
-                    SandboxError::HelperSpawnFailed(format!("CA create failed: {e}"))
-                })?;
+                let mut file =
+                    srx_sys::open_new_private_file(&path, "proxy CA cert").map_err(|e| {
+                        SandboxError::HelperSpawnFailed(format!("CA create failed: {e}"))
+                    })?;
                 if let Err(e) = file.write_all(ca.cert_pem.as_bytes()) {
                     drop(file);
-                    let _ = std::fs::remove_file(&path);
+                    let _ = srx_sys::remove_regular_file_nofollow(&path, "proxy CA cert");
                     return Err(SandboxError::HelperSpawnFailed(format!(
                         "CA write failed: {e}"
                     )));
@@ -1910,7 +1860,8 @@ impl EgressProxy for ScopedProxySupervisor {
         if let Some(session) = removed
             && let Some(path) = session.ca_cert_path
         {
-            let _ = std::fs::remove_file(path);
+            let _ =
+                srx_sys::remove_regular_file_nofollow(std::path::Path::new(&path), "proxy CA cert");
         }
         Ok(())
     }

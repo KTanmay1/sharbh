@@ -8,7 +8,6 @@ use crate::RelayError;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
-use srx_sys::UNIX_O_NOFOLLOW;
 use std::io::Read;
 use std::path::Path;
 use subtle::ConstantTimeEq;
@@ -143,15 +142,7 @@ impl EdgeIngressTable {
     /// Loads `edge-ingress.json` with `O_NOFOLLOW`, owner-only `0600` mode check, and size cap.
     pub fn load_from_state_dir(state_dir: &Path) -> Result<Self, RelayError> {
         let path = state_dir.join(EDGE_INGRESS_CONFIG_FILENAME);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(UNIX_O_NOFOLLOW);
-        }
-        let mut file = opts
-            .open(&path)
+        let mut file = srx_sys::open_regular_read_nofollow(&path)
             .map_err(|e| RelayError::Io(format!("open {}: {e}", path.display())))?;
         let meta = file
             .metadata()
