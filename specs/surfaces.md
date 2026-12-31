@@ -1486,3 +1486,5 @@ pub trait ComputerControl: Send + Sync {
 | [`10.3390/app162211262`](https://doi.org/10.3390/app162211262) | `counterpoint` | [voice](../research/voice.md) | Noisy distant audio swings ASR error rates widely; show editable transcript previews in `srx-voice`. |
 | [`10.1145/3798249`](https://doi.org/10.1145/3798249) | `adopt` | [editor](../research/editor.md) | EditFlow scores suggestions on reconstructed edit flows; replay cursor traces in `srx-editor` evaluations. |
 | [`10.1145/3767308.3835771`](https://doi.org/10.1145/3767308.3835771) | `adopt` | [voice](../research/voice.md) | Audio-only semantic turn detectors distinguish pauses from turn ends; avoid premature dispatch in `srx-voice`. |
+| [`10.1145/3832783.3834377`](https://doi.org/10.1145/3832783.3834377) | `validate` | [editor](../research/editor.md) | 11,579 real IDE sessions rely on pinned context and plans; support both natively in `srx-editor`. |
+| [`10.18653/2026.findings-emnlp.2182`](https://doi.org/10.18653/2026.findings-emnlp.2182) | `validate` | [voice](../research/voice.md) | EVA-Bench separates peak from reliable noisy runs; test `srx-voice` across repeated accent perturbations. |

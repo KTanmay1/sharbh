@@ -873,3 +873,4 @@ These rules align `srx-pty` with Section 3.3.1, `PTY-18`, and [features/freeze.m
 | [`10.1007/s10664-025-10758-3`](https://doi.org/10.1007/s10664-025-10758-3) | `threat` | [terminal](../research/terminal.md) | GPT-4-Turbo exploits 33% to 83% of lab VM flaws; isolate `srx-pty` shells in unprivileged sandboxes. |
 | [`10.14722/last-x.2026.23049`](https://doi.org/10.14722/last-x.2026.23049) | `counterpoint` | [terminal](../research/terminal.md) | CoT and RAG hurt local 1B–32B NL2Bash accuracy; test compact role prompts inside `srx-pty`. |
 | [`10.1145/3832094`](https://doi.org/10.1145/3832094) | `adopt` | [terminal](../research/terminal.md) | BashCoder-R1 penalizes fragile shell scripts via R-GRPO; apply robustness checks to `srx-pty` previews. |
+| [`10.1145/3811545`](https://doi.org/10.1145/3811545) | `validate` | [terminal](../research/terminal.md) | KOALA curates real POSIX shell scripts; validate `srx-pty` helpers against diverse shell workflows. |

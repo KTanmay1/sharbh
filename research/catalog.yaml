@@ -1109,6 +1109,27 @@ swept:
     admitted: 12
     rejected: 385
     notes: Batch 52 targeted peer-reviewed T1 adopt DOI sweep across all 12 domains.
+  - from: 2018-01-01
+    to: 2026-12-31
+    run: 2026-12-31
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 334
+    admitted: 12
+    rejected: 322
+    notes: Batch 53 targeted peer-reviewed T1 validate DOI sweep across all 12 domains.
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -26969,6 +26990,538 @@ papers:
         sharbh_implication: Adopt semantic pause-versus-end detection inside srx-voice so developers pause mid-command without premature submission.
         target_artifact: specs/surfaces.md
     limitations: Acoustic-semantic turn detectors require extra on-device compute compared with energy-only VAD timers.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.18653/v1/2026.acl-long.399
+    pinned_id: 10.18653/v1/2026.acl-long.399
+    channel: doi
+    title: "From Laboratory to Real-World Applications: Benchmarking Agentic Code Reasoning at the Repository Level"
+    authors:
+      - Jia Li
+      - Yuxin Su
+      - Michael R. Lyu
+    published: 2026-01-01
+    venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.acl-long.399
+    pdf_url: null
+    doi: 10.18653/v1/2026.acl-long.399
+    code_url: null
+    domain: agents
+    subdomain: repo-level-agent-benchmark
+    sharbh_components:
+      - srx-agent
+      - srx-index
+    target_artifacts:
+      - specs/agent.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACL 2026 paper introduces RepoReason, an execution-driven benchmark for repository-level agentic code reasoning."
+    claims:
+      - id: C1
+        claim: Multi-source cross-file integration width limits coding agents more than local syntax or single-function logic depth.
+        evidence: "ACL 2026 uses abductive assertion checks across ESV, MCL, and DFI axes and reveals a widespread aggregation deficit in frontier models."
+        sharbh_implication: Evaluate srx-agent patch plans on wide cross-file repository graphs rather than isolated single-file benchmarks.
+        target_artifact: specs/agent.md
+    limitations: Benchmarks measure Python assertion tasks and do not test Rust workspace borrow-checker repairs.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3815789.3827958
+    pinned_id: 10.1145/3815789.3827958
+    channel: doi
+    title: Robust and efficient replication with CAV data structures
+    authors:
+      - Eliã Batista
+      - Eduardo Alchieri
+      - Paulo Coelho
+      - Fernando Dotti
+      - Fernando Pedone
+    published: 2026-11-18
+    venue: Proceedings of the 2026 ACM Symposium on Cloud Computing Volume 1
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3815789.3827958
+    pdf_url: null
+    doi: 10.1145/3815789.3827958
+    code_url: null
+    domain: crdt
+    subdomain: replicated-state-recovery
+    sharbh_components:
+      - srx-collab
+      - srx-mesh
+    target_artifacts:
+      - specs/collab.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ACM SoCC 2026 paper evaluates CAV data structures for robust and efficient state machine replication.
+    claims:
+      - id: C1
+        claim: Specialized replicated data structures reduce state transfer overhead and memory footprint during node recovery and crash failures.
+        evidence: SoCC 2026 validates CAV data structures across state machine replication workloads under network and node failure models.
+        sharbh_implication: Validate compact snapshot state transfers inside srx-collab when offline peers rejoin active workspace rooms.
+        target_artifact: specs/collab.md
+    limitations: SoCC 2026 targets consensus-backed server replication rather than serverless local-first document edits.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.3390/electronics15143179
+    pinned_id: 10.3390/electronics15143179
+    channel: doi
+    title: Runtime-Controlled Evaluation of Speculative Decoding Methods
+    authors:
+      - Sungkyun Kim
+      - Jaemin Kim
+      - Yeongpil Cho
+      - Jiwon Seo
+    published: 2026-07-20
+    venue: Electronics
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.3390/electronics15143179
+    pdf_url: null
+    doi: 10.3390/electronics15143179
+    code_url: null
+    domain: decoding
+    subdomain: speculative-runtime-evaluation
+    sharbh_components:
+      - srx-llm
+    target_artifacts:
+      - specs/agent.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Electronics 2026 study introduces SpecLLM, a runtime-controlled framework that compares eight speculative decoding methods fairly."
+    claims:
+      - id: C1
+        claim: "Framework variance in batch policy, KV-cache rules, and kernel graphs distorts reported speculative decode speedups across papers."
+        evidence: "SpecLLM normalizes scheduler, batch policy, KV cache, and backend settings across eight speculative methods at multiple model scales."
+        sharbh_implication: Benchmark every srx-llm speculative drafter inside one fixed runtime harness with identical KV-cache and batch settings.
+        target_artifact: specs/agent.md
+    limitations: Evaluations focus on GPU server workloads rather than unified-memory laptop inference loops.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3832783.3834377
+    pinned_id: 10.1145/3832783.3834377
+    channel: doi
+    title: "Programming by Chat: A Large-Scale Behavioral Analysis of 11,579 Real-World AI-Assisted IDE Sessions"
+    authors:
+      - Ningzhi Tang
+      - Chaoran Chen
+      - Zihan Fang
+      - Gelei Xu
+      - Maria Dhakal
+      - Yiyu Shi
+      - Collin McMillan
+      - Yu Huang
+      - Toby Jia-Jun Li
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3834377
+    pdf_url: null
+    doi: 10.1145/3832783.3834377
+    code_url: null
+    domain: editor
+    subdomain: ide-chat-behavior-study
+    sharbh_components:
+      - srx-editor
+      - srx-ui
+    target_artifacts:
+      - specs/surfaces.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ASE 2026 study analyzes 11,579 real-world AI-assisted IDE chat sessions across 1,300 repositories and 899 developers."
+    claims:
+      - id: C1
+        claim: "Developers rely on iterative progressive specs, pinned file context, and explicit plan artifacts instead of single upfront prompts."
+        evidence: "ASE 2026 inspects 74,998 real messages from Cursor and GitHub Copilot sessions stored inside public repositories."
+        sharbh_implication: "Support first-class pinned context chips, plan artifacts, and iterative edit threads inside srx-editor."
+        target_artifact: specs/surfaces.md
+    limitations: Publicly committed session logs may underrepresent private enterprise security workflows.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3787851
+    pinned_id: 10.1145/3787851
+    channel: doi
+    title: "A Comprehensive Empirical and Theoretical Analysis of Batching Algorithms for Efficient, Safe, Parallel Mutation Analysis in Rust"
+    authors:
+      - Zalán Lévai
+      - Donghwan Shin
+      - Phil McMinn
+    published: 2026-10-31
+    venue: ACM Transactions on Software Engineering and Methodology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3787851
+    pdf_url: null
+    doi: 10.1145/3787851
+    code_url: null
+    domain: fuzzing
+    subdomain: rust-parallel-mutation-batching
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACM TOSEM 2026 paper validates static mutation batching algorithms inside mutest-rs for safe, parallel Rust mutation tests."
+    claims:
+      - id: C1
+        claim: Static call-graph batch plans group non-conflicting Rust mutants safely and cut mutation test runtime significantly.
+        evidence: TOSEM 2026 evaluates approximation batch algorithms in mutest-rs and reports over 52% runtime reduction across Rust suites.
+        sharbh_implication: Adopt non-conflicting mutant batches inside srx-verify Rust test gates to lower CI turnaround time.
+        target_artifact: specs/verify.md
+    limitations: Static batch plans leave tail latency when one slow batch dominates thread-pool completion.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.18653/2026.findings-emnlp.1637
+    pinned_id: 10.18653/2026.findings-emnlp.1637
+    channel: doi
+    title: "From Memory to Skills: Evidence-Grounded Governance for Long-Horizon LLM Agents"
+    authors:
+      - Bo Tang
+      - Yang Zhang
+      - Guomian Zhuang
+      - Wenqiang Wei
+      - Gaoyang Zheng
+      - Lindong Xie
+      - Yanchao Tan
+      - Feiyu Xiong
+      - Qingyu Yang
+      - Edward Chung
+      - Zhiyu li
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.1637
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.1637
+    code_url: null
+    domain: memory
+    subdomain: evidence-grounded-skill-memory
+    sharbh_components:
+      - srx-memory
+      - srx-kernel
+    target_artifacts:
+      - specs/kernel.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This EMNLP 2026 Findings paper introduces MSCE, a three-tier memory-to-skill governance framework for long-horizon LLM agents."
+    claims:
+      - id: C1
+        claim: Evidence-grounded promotion from trace memory to procedural skills beats passive context retrieval on long-horizon tasks.
+        evidence: Evaluations on EvoAgentBench and LoCoMo show MSCE transfers verified L2 policies into callable skills with reliability metadata.
+        sharbh_implication: Link every reusable srx-memory skill record to verified trace receipts and applicability bounds before activation.
+        target_artifact: specs/kernel.md
+    limitations: Reflection-weighted value estimates still depend on periodic task feedback rather than formal proofs.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.18653/v1/2026.acl-long.790
+    pinned_id: 10.18653/v1/2026.acl-long.790
+    channel: doi
+    title: "Multi-Agent-as-Judge: Aligning LLM-Agent-Based Automated Evaluation with Multi-Dimensional Human Evaluation"
+    authors:
+      - Jiaju Chen
+      - Yuxuan Lu
+      - Xiaojie Wang
+      - Huimin Zeng
+      - Jing Huang
+      - Jiri Gesi
+      - Ying Xu
+      - Bingsheng Yao
+      - Dakuo Wang
+    published: 2026-01-01
+    venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.acl-long.790
+    pdf_url: null
+    doi: 10.18653/v1/2026.acl-long.790
+    code_url: null
+    domain: orchestration
+    subdomain: multi-agent-judge-validation
+    sharbh_components:
+      - srx-flow
+      - srx-verify
+    target_artifacts:
+      - specs/kernel.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACL 2026 paper introduces MAJ-EVAL, a multi-agent debate evaluator that aligns automated scores with human ratings."
+    claims:
+      - id: C1
+        claim: Structured stakeholder personas and cross-critique debate align automated judges closer to human ratings than single-agent judges.
+        evidence: ACL 2026 constructs personas from source criteria and validates MAJ-EVAL against human experts in education and medicine.
+        sharbh_implication: Validate multi-perspective Goldfish critique panels in srx-flow for rubric review beside deterministic CI checks.
+        target_artifact: specs/kernel.md
+    limitations: Debate rounds multiply inference token cost and do not replace deterministic unit test oracles.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1109/access.2026.3733354
+    pinned_id: 10.1109/access.2026.3733354
+    channel: doi
+    title: A Taxonomy and Empirical Evaluation of WebAssembly Runtimes for Performance and Energy Across Machine Learning and Arithmetic Workloads
+    authors:
+      - Sallar Khan
+      - Tania Malik
+      - Khalid Hasanov
+    published: 2026-01-01
+    venue: IEEE Access
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/access.2026.3733354
+    pdf_url: null
+    doi: 10.1109/access.2026.3733354
+    code_url: null
+    domain: security
+    subdomain: wasm-runtime-energy-eval
+    sharbh_components:
+      - srx-wasm
+      - srx-sandbox
+    target_artifacts:
+      - specs/sandbox.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This IEEE Access 2026 study benchmarks standalone WebAssembly runtimes for performance, memory, and energy across compute workloads."
+    claims:
+      - id: C1
+        claim: "Execution mode choices among interpreter, JIT, and AOT strongly alter WebAssembly throughput and energy draw across workloads."
+        evidence: "The study compares runtimes such as Wasmtime, Wasmer, WasmEdge, WAMR, and Wasm3 on arithmetic and ML tasks."
+        sharbh_implication: Validate Wasmtime AOT profiles inside srx-sandbox on both latency and energy budgets before plugin admission.
+        target_artifact: specs/sandbox.md
+    limitations: Benchmarks measure arithmetic and ML kernels rather than syscalls inside multi-tenant WASI plugins.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3811545
+    pinned_id: 10.1145/3811545
+    channel: doi
+    title: "The Koala Benchmarks for the Shell: Characterization, Implications, and Extensions"
+    authors:
+      - Evangelos Lamprou
+      - Ethan Williams
+      - Georgios Kaoukis
+      - Zhuoxuan Zhang
+      - Michael Greenberg
+      - Konstantinos Kallas
+      - Lukas Lazarek
+      - Nikos Vasilakis
+    published: 2026-08-07
+    venue: ACM Transactions on Computer Systems
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3811545
+    pdf_url: null
+    doi: 10.1145/3811545
+    code_url: null
+    domain: terminal
+    subdomain: koala-posix-shell-benchmark
+    sharbh_components:
+      - srx-pty
+    target_artifacts:
+      - specs/pty.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACM TOCS 2026 paper presents KOALA, a standardized POSIX shell benchmark suite across real-world command workflows."
+    claims:
+      - id: C1
+        claim: Representative POSIX shell suites expose language-feature and coreutils trade-offs missed by synthetic one-line command tests.
+        evidence: "TOCS 2026 curates real CI/CD, log, data, and system scripts with archival inputs to validate shell accelerators."
+        sharbh_implication: Validate srx-pty shell helpers and command-graph runners against diverse real POSIX workflows such as KOALA.
+        target_artifact: specs/pty.md
+    limitations: KOALA focuses on POSIX batch scripts rather than interactive TUI terminal multiplexers.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.56553/popets-2026-0014
+    pinned_id: 10.56553/popets-2026-0014
+    channel: doi
+    title: "QUICstep: Evaluating connection migration based QUIC censorship circumvention"
+    authors:
+      - Seungju Lee
+      - Mona Wang
+      - Watson Jia
+      - Qiang Wu
+      - Henry Birge-Lee
+      - Liang Wang
+      - Prateek Mittal
+    published: 2026-01-01
+    venue: Proceedings on Privacy Enhancing Technologies
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.56553/popets-2026-0014
+    pdf_url: null
+    doi: 10.56553/popets-2026-0014
+    code_url: null
+    domain: transport
+    subdomain: quic-connection-migration-eval
+    sharbh_components:
+      - srx-relay
+      - srx-proto
+    target_artifacts:
+      - specs/proto.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This PoPETs 2026 paper evaluates QUICstep, which hides TLS handshakes via proxy and migrates live QUIC flows to open paths."
+    claims:
+      - id: C1
+        claim: QUIC connection migration shifts bulk data off initial proxies with low latency overhead and broad real-world network support.
+        evidence: PoPETs 2026 measures global ISP migration support and validates SNI censorship bypass with reduced proxy bandwidth load.
+        sharbh_implication: Validate native QUIC connection migration paths in srx-relay so mobile sessions switch networks without stream resets.
+        target_artifact: specs/proto.md
+    limitations: "Some middleboxes still drop migrated UDP packets, so TCP/TLS fallback remains mandatory."
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3793656.3793687
+    pinned_id: 10.1145/3793656.3793687
+    channel: doi
+    title: "Cargo Sherlock: An SMT-Based Checker for Software Trust Costs"
+    authors:
+      - Muhammad Hassnain
+      - Anirudh Basu
+      - Ethan Ng
+      - Caleb Stanford
+    published: 2026-04-12
+    venue: Proceedings of the IEEE/ACM 14th International Conference on Formal Methods in Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3793656.3793687
+    pdf_url: null
+    doi: 10.1145/3793656.3793687
+    code_url: null
+    domain: verification
+    subdomain: smt-rust-supply-chain-trust
+    sharbh_components:
+      - srx-verify
+      - srx-policy
+    target_artifacts:
+      - specs/verify.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This FormaliSE 2026 paper introduces Cargo Sherlock, an SMT-based checker that quantifies trust costs across Rust dependencies."
+    claims:
+      - id: C1
+        claim: First-order relational SMT models combine code metrics and crate metadata to flag risky or typosquatted Rust dependencies.
+        evidence: FormaliSE 2026 catches synthetic attacks plus real incidents such as faster_log and serde_yml on crates with over 150 deps.
+        sharbh_implication: Validate dependency admission gates in srx-verify with SMT trust-cost models beside cargo-deny license rules.
+        target_artifact: specs/verify.md
+    limitations: "Assumption weights remain user-configured, and graphs over 150 dependencies can take minutes to solve."
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.18653/2026.findings-emnlp.2182
+    pinned_id: 10.18653/2026.findings-emnlp.2182
+    channel: doi
+    title: "EVA-Bench: A New End-to-end Framework for Evaluating Voice Agents"
+    authors:
+      - Tara Bogavelli
+      - Gabrielle Gauthier Melancon
+      - Katrina Stankiewicz
+      - Oluwanifemi Bamgbose
+      - Fanny Riols
+      - Hoang H Nguyen
+      - Raghav Mehndiratta
+      - Lindsay Devon Brin
+      - Hari Subramani
+      - Joseph Marinier
+      - Sridhar Krishna Nemala
+      - Anil Madamala
+      - Srinivas Sunkara
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.2182
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.2182
+    code_url: null
+    domain: voice
+    subdomain: voice-agent-e2e-benchmark
+    sharbh_components:
+      - srx-voice
+      - srx-surfaces
+    target_artifacts:
+      - specs/surfaces.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This EMNLP 2026 Findings paper introduces EVA-Bench, an end-to-end multilingual benchmark for multi-turn voice agents."
+    claims:
+      - id: C1
+        claim: "No tested voice system excels on both task accuracy and spoken user experience, and peak scores diverge from reliable runs."
+        evidence: EVA-Bench spans 213 scenarios in 9 languages with noise and accent perturbations scored by EVA-A and EVA-X.
+        sharbh_implication: Validate srx-voice across repeated noisy and accented multi-turn runs instead of single clean peak scores.
+        target_artifact: specs/surfaces.md
+    limitations: Simulated user bots approximate human prosody and domain-specific developer vocabulary.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2026-12-31

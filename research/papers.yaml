@@ -787,6 +787,28 @@
   relation: baseline
   sharbh_components: "srx-agent, srx-flow"
   summary: "This ACL 2026 benchmark measures scaffold-aware rule compliance across 34 environments, 217 tasks, and 7,098 objective checklist items."
+- id: 10.18653/v1/2026.acl-long.399
+  canonical_id: doi:10.18653/v1/2026.acl-long.399
+  channel: doi
+  title: "From Laboratory to Real-World Applications: Benchmarking Agentic Code Reasoning at the Repository Level"
+  authors:
+    - Jia Li
+    - Yuxin Su
+    - Michael R. Lyu
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.399
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.399
+  domain: agents
+  subdomain: repo-level-agent-benchmark
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-agent, srx-index"
+  summary: "This ACL 2026 paper introduces RepoReason, an execution-driven benchmark for repository-level agentic code reasoning."
 - id: 2511.16858v3
   canonical_id: arxiv:2511.16858
   channel: arxiv
@@ -2185,6 +2207,34 @@
   relation: validate
   sharbh_components: "srx-kernel, srx-agent"
   summary: This ACL 2026 paper validates a two-stage dynamic workflow router that pairs a lightweight output gate with an adaptive scheduler.
+- id: 10.18653/v1/2026.acl-long.790
+  canonical_id: doi:10.18653/v1/2026.acl-long.790
+  channel: doi
+  title: "Multi-Agent-as-Judge: Aligning LLM-Agent-Based Automated Evaluation with Multi-Dimensional Human Evaluation"
+  authors:
+    - Jiaju Chen
+    - Yuxuan Lu
+    - Xiaojie Wang
+    - Huimin Zeng
+    - Jing Huang
+    - Jiri Gesi
+    - Ying Xu
+    - Bingsheng Yao
+    - Dakuo Wang
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.790
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.790
+  domain: orchestration
+  subdomain: multi-agent-judge-validation
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-flow, srx-verify"
+  summary: "This ACL 2026 paper introduces MAJ-EVAL, a multi-agent debate evaluator that aligns automated scores with human ratings."
 - id: 10.18653/v1/2026.findings-eacl.268
   canonical_id: doi:10.18653/v1/2026.findings-eacl.268
   channel: doi
@@ -3223,6 +3273,28 @@
   relation: threat
   sharbh_components: "srx-sandbox, AgentPolicyGate"
   summary: Prompt Injection as Role Confusion shows LLMs infer text authority from phrasing instead of structured role tags.
+- id: 10.1109/access.2026.3733354
+  canonical_id: doi:10.1109/access.2026.3733354
+  channel: doi
+  title: A Taxonomy and Empirical Evaluation of WebAssembly Runtimes for Performance and Energy Across Machine Learning and Arithmetic Workloads
+  authors:
+    - Sallar Khan
+    - Tania Malik
+    - Khalid Hasanov
+  published: 2026-01-01
+  venue: IEEE Access
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/access.2026.3733354
+  pdf_url: null
+  doi: 10.1109/access.2026.3733354
+  domain: security
+  subdomain: wasm-runtime-energy-eval
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-wasm, srx-sandbox"
+  summary: "This IEEE Access 2026 study benchmarks standalone WebAssembly runtimes for performance, memory, and energy across compute workloads."
 - id: 10.18653/2026.findings-emnlp.1510
   canonical_id: doi:10.18653/2026.findings-emnlp.1510
   channel: doi
@@ -4526,6 +4598,29 @@
   relation: counterpoint
   sharbh_components: "srx-verify, srx-policy"
   summary: This PACMSE FSE 2026 study evaluates LLM Boolean satisfiability skills with matched SAT/UNSAT formula pairs and canonical problem reductions.
+- id: 10.1145/3793656.3793687
+  canonical_id: doi:10.1145/3793656.3793687
+  channel: doi
+  title: "Cargo Sherlock: An SMT-Based Checker for Software Trust Costs"
+  authors:
+    - Muhammad Hassnain
+    - Anirudh Basu
+    - Ethan Ng
+    - Caleb Stanford
+  published: 2026-04-12
+  venue: Proceedings of the IEEE/ACM 14th International Conference on Formal Methods in Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3793656.3793687
+  pdf_url: null
+  doi: 10.1145/3793656.3793687
+  domain: verification
+  subdomain: smt-rust-supply-chain-trust
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-verify, srx-policy"
+  summary: "This FormaliSE 2026 paper introduces Cargo Sherlock, an SMT-based checker that quantifies trust costs across Rust dependencies."
 - id: 2603.10558v1
   canonical_id: arxiv:2603.10558
   channel: arxiv
@@ -5459,6 +5554,36 @@
   relation: threat
   sharbh_components: "srx-memory, srx-kernel"
   summary: "This EMNLP 2026 Findings paper introduces AMIA, a query-efficient memory injection attack across single-agent and multi-agent LLM memory systems."
+- id: 10.18653/2026.findings-emnlp.1637
+  canonical_id: doi:10.18653/2026.findings-emnlp.1637
+  channel: doi
+  title: "From Memory to Skills: Evidence-Grounded Governance for Long-Horizon LLM Agents"
+  authors:
+    - Bo Tang
+    - Yang Zhang
+    - Guomian Zhuang
+    - Wenqiang Wei
+    - Gaoyang Zheng
+    - Lindong Xie
+    - Yanchao Tan
+    - Feiyu Xiong
+    - Qingyu Yang
+    - Edward Chung
+    - Zhiyu li
+  published: 2026-01-01
+  venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.findings-emnlp.1637
+  pdf_url: null
+  doi: 10.18653/2026.findings-emnlp.1637
+  domain: memory
+  subdomain: evidence-grounded-skill-memory
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-memory, srx-kernel"
+  summary: "This EMNLP 2026 Findings paper introduces MSCE, a three-tier memory-to-skill governance framework for long-horizon LLM agents."
 - id: 10.18653/2026.findings-emnlp.2222
   canonical_id: doi:10.18653/2026.findings-emnlp.2222
   channel: doi
@@ -6576,6 +6701,29 @@
   relation: counterpoint
   sharbh_components: "srx-llm, srx-agent"
   summary: This Software 2026 paper shows that strict grammar-constrained decode masks disrupt Chain-of-Thought logic inside niche DSL code tasks.
+- id: 10.3390/electronics15143179
+  canonical_id: doi:10.3390/electronics15143179
+  channel: doi
+  title: Runtime-Controlled Evaluation of Speculative Decoding Methods
+  authors:
+    - Sungkyun Kim
+    - Jaemin Kim
+    - Yeongpil Cho
+    - Jiwon Seo
+  published: 2026-07-20
+  venue: Electronics
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.3390/electronics15143179
+  pdf_url: null
+  doi: 10.3390/electronics15143179
+  domain: decoding
+  subdomain: speculative-runtime-evaluation
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-llm
+  summary: "This Electronics 2026 study introduces SpecLLM, a runtime-controlled framework that compares eight speculative decoding methods fairly."
 - id: 2607.24788v1
   canonical_id: arxiv:2607.24788
   channel: arxiv
@@ -7577,6 +7725,30 @@
   relation: threat
   sharbh_components: "srx-collab, srx-mesh"
   summary: "This JPDC 2026 survey reviews fifty years of Byzantine fault-tolerant consensus design, message costs, and dynamic adversary limits."
+- id: 10.1145/3815789.3827958
+  canonical_id: doi:10.1145/3815789.3827958
+  channel: doi
+  title: Robust and efficient replication with CAV data structures
+  authors:
+    - Eliã Batista
+    - Eduardo Alchieri
+    - Paulo Coelho
+    - Fernando Dotti
+    - Fernando Pedone
+  published: 2026-11-18
+  venue: Proceedings of the 2026 ACM Symposium on Cloud Computing Volume 1
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3815789.3827958
+  pdf_url: null
+  doi: 10.1145/3815789.3827958
+  domain: crdt
+  subdomain: replicated-state-recovery
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-collab, srx-mesh"
+  summary: This ACM SoCC 2026 paper evaluates CAV data structures for robust and efficient state machine replication.
 - id: 2612.25200v1
   canonical_id: arxiv:2612.25200
   channel: arxiv
@@ -8956,6 +9128,28 @@
   relation: validate
   sharbh_components: srx-verify
   summary: Reports that roughly 20 percent of OSS-Fuzz projects stay stuck in build-failure states and proposes automated repair for continuous fuzzing breakages.
+- id: 10.1145/3787851
+  canonical_id: doi:10.1145/3787851
+  channel: doi
+  title: "A Comprehensive Empirical and Theoretical Analysis of Batching Algorithms for Efficient, Safe, Parallel Mutation Analysis in Rust"
+  authors:
+    - Zalán Lévai
+    - Donghwan Shin
+    - Phil McMinn
+  published: 2026-10-31
+  venue: ACM Transactions on Software Engineering and Methodology
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3787851
+  pdf_url: null
+  doi: 10.1145/3787851
+  domain: fuzzing
+  subdomain: rust-parallel-mutation-batching
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-verify
+  summary: "This ACM TOSEM 2026 paper validates static mutation batching algorithms inside mutest-rs for safe, parallel Rust mutation tests."
 - id: 10.1145/3832100
   canonical_id: doi:10.1145/3832100
   channel: doi
@@ -9908,6 +10102,34 @@
   relation: validate
   sharbh_components: "srx-editor, srx-index"
   summary: "Validates edit-path prediction over sparse local changes, cutting P50 production latency by 39.0% with 2.78x faster inference."
+- id: 10.1145/3832783.3834377
+  canonical_id: doi:10.1145/3832783.3834377
+  channel: doi
+  title: "Programming by Chat: A Large-Scale Behavioral Analysis of 11,579 Real-World AI-Assisted IDE Sessions"
+  authors:
+    - Ningzhi Tang
+    - Chaoran Chen
+    - Zihan Fang
+    - Gelei Xu
+    - Maria Dhakal
+    - Yiyu Shi
+    - Collin McMillan
+    - Yu Huang
+    - Toby Jia-Jun Li
+  published: 2026-10-07
+  venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832783.3834377
+  pdf_url: null
+  doi: 10.1145/3832783.3834377
+  domain: editor
+  subdomain: ide-chat-behavior-study
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-editor, srx-ui"
+  summary: "This ASE 2026 study analyzes 11,579 real-world AI-assisted IDE chat sessions across 1,300 repositories and 899 developers."
 - id: 10.1145/3832783.3834386
   canonical_id: doi:10.1145/3832783.3834386
   channel: doi
@@ -11081,6 +11303,33 @@
   relation: validate
   sharbh_components: "srx-pty, srx-oracle"
   summary: This ACM KDD 2026 benchmark evaluates nine LLMs across 224 enterprise API workflow tasks inside ephemeral sandboxes with deterministic state-diff contracts.
+- id: 10.1145/3811545
+  canonical_id: doi:10.1145/3811545
+  channel: doi
+  title: "The Koala Benchmarks for the Shell: Characterization, Implications, and Extensions"
+  authors:
+    - Evangelos Lamprou
+    - Ethan Williams
+    - Georgios Kaoukis
+    - Zhuoxuan Zhang
+    - Michael Greenberg
+    - Konstantinos Kallas
+    - Lukas Lazarek
+    - Nikos Vasilakis
+  published: 2026-08-07
+  venue: ACM Transactions on Computer Systems
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3811545
+  pdf_url: null
+  doi: 10.1145/3811545
+  domain: terminal
+  subdomain: koala-posix-shell-benchmark
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-pty
+  summary: "This ACM TOCS 2026 paper presents KOALA, a standardized POSIX shell benchmark suite across real-world command workflows."
 - id: 2608.03743v1
   canonical_id: arxiv:2608.03743
   channel: arxiv
@@ -12584,6 +12833,32 @@
   relation: baseline
   sharbh_components: "srx-relay, iroh"
   summary: "This MADWeb 2026 measurement baselines real-world QUIC and HTTP/3 adoption and privacy leakage across 3,452 mobile applications."
+- id: 10.56553/popets-2026-0014
+  canonical_id: doi:10.56553/popets-2026-0014
+  channel: doi
+  title: "QUICstep: Evaluating connection migration based QUIC censorship circumvention"
+  authors:
+    - Seungju Lee
+    - Mona Wang
+    - Watson Jia
+    - Qiang Wu
+    - Henry Birge-Lee
+    - Liang Wang
+    - Prateek Mittal
+  published: 2026-01-01
+  venue: Proceedings on Privacy Enhancing Technologies
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.56553/popets-2026-0014
+  pdf_url: null
+  doi: 10.56553/popets-2026-0014
+  domain: transport
+  subdomain: quic-connection-migration-eval
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-relay, srx-proto"
+  summary: "This PoPETs 2026 paper evaluates QUICstep, which hides TLS handshakes via proxy and migrates live QUIC flows to open paths."
 - id: 10.23919/cnsm67658.2025.11297480
   canonical_id: doi:10.23919/cnsm67658.2025.11297480
   channel: doi
@@ -13592,6 +13867,38 @@
   relation: counterpoint
   sharbh_components: srx-voice
   summary: This Findings EMNLP 2026 benchmark tests 12 voice agents on four-party raw audio comprehension and turn timing.
+- id: 10.18653/2026.findings-emnlp.2182
+  canonical_id: doi:10.18653/2026.findings-emnlp.2182
+  channel: doi
+  title: "EVA-Bench: A New End-to-end Framework for Evaluating Voice Agents"
+  authors:
+    - Tara Bogavelli
+    - Gabrielle Gauthier Melancon
+    - Katrina Stankiewicz
+    - Oluwanifemi Bamgbose
+    - Fanny Riols
+    - Hoang H Nguyen
+    - Raghav Mehndiratta
+    - Lindsay Devon Brin
+    - Hari Subramani
+    - Joseph Marinier
+    - Sridhar Krishna Nemala
+    - Anil Madamala
+    - Srinivas Sunkara
+  published: 2026-01-01
+  venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.findings-emnlp.2182
+  pdf_url: null
+  doi: 10.18653/2026.findings-emnlp.2182
+  domain: voice
+  subdomain: voice-agent-e2e-benchmark
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-voice, srx-surfaces"
+  summary: "This EMNLP 2026 Findings paper introduces EVA-Bench, an end-to-end multilingual benchmark for multi-turn voice agents."
 - id: 10.18653/v1/2026.acl-short.4
   canonical_id: doi:10.18653/v1/2026.acl-short.4
   channel: doi
