@@ -839,8 +839,17 @@ fn quota_rotation_divider_and_exhausted_popover_render_in_headless_gpui() {
     view.update(vcx, |v, cx| {
         v.pin_back_rotated_account();
         assert!(
+            v.status_message.starts_with("Pool action failed"),
+            "offline pin back must report pool action failure"
+        );
+        assert!(
+            v.rotation_notice.as_ref().is_some_and(|n| !n.dismissed),
+            "failed pin back must preserve rotation notice"
+        );
+        v.dismiss_rotation_notice();
+        assert!(
             v.rotation_notice.as_ref().is_some_and(|n| n.dismissed),
-            "pin back must dismiss rotation notice"
+            "explicit dismiss must dismiss rotation notice"
         );
         cx.notify();
     });
