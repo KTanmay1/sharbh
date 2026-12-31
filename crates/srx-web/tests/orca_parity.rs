@@ -204,6 +204,31 @@ fn orca_routes_enforce_auth_kiosk_readonly_and_zero_js_panel() {
             "/api/v1/daemon/gates/resolve",
             "{\"gate_id\":\"g1\",\"actor\":\"  \",\"decision\":\"approve\",\"note\":null}",
         ),
+        (
+            "/api/v1/daemon/worktrees",
+            "{\"slug\":\"   \",\"branch\":null,\"base_ref\":null,\"cow_seed\":false}",
+        ),
+        (
+            "/api/v1/daemon/worktrees/card",
+            "{\"id\":\"  \",\"card_state\":\"in-progress\"}",
+        ),
+        (
+            "/api/v1/daemon/worktrees/remove",
+            "{\"id\":\"  \",\"force\":false}",
+        ),
+        (
+            "/api/v1/daemon/worktrees/commit",
+            "{\"worktree_id\":\"  \",\"message\":\"feat: test\",\"stage_all\":false}",
+        ),
+        (
+            "/api/v1/daemon/worktrees/commit",
+            "{\"worktree_id\":\"wt1\",\"message\":\"   \",\"stage_all\":false}",
+        ),
+        ("/api/v1/daemon/worktrees/push", "{\"worktree_id\":\"  \"}"),
+        (
+            "/api/v1/daemon/worktrees/pr-draft",
+            "{\"worktree_id\":\"  \"}",
+        ),
     ] {
         let (st, body) = call_once(&server, "POST", path, payload, Some(op_tok));
         assert_eq!(st, 400, "{path} {payload}: {body}");

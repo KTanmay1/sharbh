@@ -6524,7 +6524,7 @@ fn orca_migration_page_builds_cleanly_for_website() {
     assert!(html.contains("bounded mailbox address, gate option, and task dependency caps"));
     assert!(html.contains("single-active-dispatch"));
     assert!(html.contains(
-        "all <code>10</code> Orca POST routes in <code>srx-web</code> and <code>srx-relay</code>"
+        "all Orca and worktree JSON POST routes (<code>16</code> in <code>srx-web</code>, <code>18</code> in <code>srx-relay</code>), Operator HTML Orca forms, and <code>srx</code> Orca CLI"
     ));
     assert!(html.contains("constrained worker outcome chips and Run ID sync"));
     assert!(

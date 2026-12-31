@@ -18582,6 +18582,11 @@ fn dispatch(
             let parsed: Result<WorktreeCreateReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid worktree create JSON: {e}")));
             match parsed.and_then(|req_body| {
+                if req_body.slug.trim().is_empty() {
+                    return Err(WebError::BadRequest(
+                        "Worktree slug cannot be empty.".to_owned(),
+                    ));
+                }
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -18643,6 +18648,11 @@ fn dispatch(
             let parsed: Result<WorktreeCardUpdateReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid worktree card JSON: {e}")));
             match parsed.and_then(|req_body| {
+                if req_body.id.trim().is_empty() {
+                    return Err(WebError::BadRequest(
+                        "Worktree ID cannot be empty.".to_owned(),
+                    ));
+                }
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -18704,6 +18714,11 @@ fn dispatch(
             let parsed: Result<WorktreeRemoveReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid worktree remove JSON: {e}")));
             match parsed.and_then(|req_body| {
+                if req_body.id.trim().is_empty() {
+                    return Err(WebError::BadRequest(
+                        "Worktree ID cannot be empty.".to_owned(),
+                    ));
+                }
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -20529,6 +20544,16 @@ fn dispatch(
             let parsed: Result<WorktreeCommitReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid worktree commit JSON: {e}")));
             match parsed.and_then(|body| {
+                if body.worktree_id.trim().is_empty() {
+                    return Err(WebError::BadRequest(
+                        "Worktree ID cannot be empty.".to_owned(),
+                    ));
+                }
+                if body.message.trim().is_empty() {
+                    return Err(WebError::BadRequest(
+                        "Commit message cannot be empty.".to_owned(),
+                    ));
+                }
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -20562,6 +20587,11 @@ fn dispatch(
             let parsed: Result<WorktreePushReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid worktree push JSON: {e}")));
             match parsed.and_then(|body| {
+                if body.worktree_id.trim().is_empty() {
+                    return Err(WebError::BadRequest(
+                        "Worktree ID cannot be empty.".to_owned(),
+                    ));
+                }
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -20591,6 +20621,11 @@ fn dispatch(
             let parsed: Result<WorktreePrDraftReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid PR draft JSON: {e}")));
             match parsed.and_then(|body| {
+                if body.worktree_id.trim().is_empty() {
+                    return Err(WebError::BadRequest(
+                        "Worktree ID cannot be empty.".to_owned(),
+                    ));
+                }
                 let sd = cfg
                     .state_dir
                     .as_deref()

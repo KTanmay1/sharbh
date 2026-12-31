@@ -1620,7 +1620,7 @@ fn emit<T: Serialize>(value: &T, json: bool, human: &str) -> Result<(), String> 
 }
 
 fn parse_card_state(raw: &str) -> Result<WorktreeCardState, String> {
-    match raw {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "todo" => Ok(WorktreeCardState::Todo),
         "in-progress" => Ok(WorktreeCardState::InProgress),
         "in-review" => Ok(WorktreeCardState::InReview),
@@ -1651,7 +1651,7 @@ fn parse_run_status(raw: &str) -> Result<String, String> {
 }
 
 fn parse_task_update_status(raw: &str) -> Result<OrchTaskStatus, String> {
-    match raw.to_ascii_lowercase().as_str() {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "pending" => Ok(OrchTaskStatus::Pending),
         "ready" => Ok(OrchTaskStatus::Ready),
         "dispatched" => {
@@ -1665,7 +1665,7 @@ fn parse_task_update_status(raw: &str) -> Result<OrchTaskStatus, String> {
 }
 
 fn parse_worker_outcome(raw: &str) -> Result<OrchTaskStatus, String> {
-    match raw.to_ascii_lowercase().as_str() {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "completed" => Ok(OrchTaskStatus::Completed),
         "failed" => Ok(OrchTaskStatus::Failed),
         "blocked" => Ok(OrchTaskStatus::Blocked),
@@ -1969,8 +1969,26 @@ mod approval_binding_tests {
     #[test]
     fn parse_task_update_status_and_worker_outcome_enforce_invariants() {
         for (raw, expected) in [
+            ("todo", WorktreeCardState::Todo),
+            ("in-progress", WorktreeCardState::InProgress),
+            ("  in-review  ", WorktreeCardState::InReview),
+            ("COMPLETED", WorktreeCardState::Completed),
+        ] {
+            assert_eq!(parse_card_state(raw), Ok(expected));
+        }
+        for bad in ["", "   ", "archived"] {
+            assert!(
+                parse_card_state(bad)
+                    .err()
+                    .is_some_and(|e| e.contains("invalid card state")),
+                "expected invalid card state for {bad:?}"
+            );
+        }
+
+        for (raw, expected) in [
             ("pending", OrchTaskStatus::Pending),
             ("ready", OrchTaskStatus::Ready),
+            ("  READY  ", OrchTaskStatus::Ready),
             ("completed", OrchTaskStatus::Completed),
             ("failed", OrchTaskStatus::Failed),
             ("blocked", OrchTaskStatus::Blocked),
@@ -1978,10 +1996,12 @@ mod approval_binding_tests {
         ] {
             assert_eq!(parse_task_update_status(raw), Ok(expected));
         }
-        let disp_err = parse_task_update_status("dispatched")
-            .err()
-            .unwrap_or_else(|| panic!("expected reject for dispatched"));
-        assert!(disp_err.contains("srx worker start"), "{disp_err}");
+        for disp in ["dispatched", "  dispatched  "] {
+            let disp_err = parse_task_update_status(disp)
+                .err()
+                .unwrap_or_else(|| panic!("expected reject for {disp:?}"));
+            assert!(disp_err.contains("srx worker start"), "{disp_err}");
+        }
         assert!(parse_task_update_status("bogus").is_err());
 
         for (raw, expected) in [
@@ -1989,10 +2009,17 @@ mod approval_binding_tests {
             ("failed", OrchTaskStatus::Failed),
             ("blocked", OrchTaskStatus::Blocked),
             ("FAILED", OrchTaskStatus::Failed),
+            ("  BLOCKED  ", OrchTaskStatus::Blocked),
         ] {
             assert_eq!(parse_worker_outcome(raw), Ok(expected));
         }
-        for bad in ["pending", "ready", "dispatched", "unknown"] {
+        for bad in [
+            "pending",
+            "ready",
+            "dispatched",
+            "  dispatched  ",
+            "unknown",
+        ] {
             let err = parse_worker_outcome(bad)
                 .err()
                 .unwrap_or_else(|| panic!("expected reject for worker outcome {bad}"));

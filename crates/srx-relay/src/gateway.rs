@@ -2549,6 +2549,73 @@ fn validate_orca_post_body(path: &str, body: &[u8]) -> Result<(), &'static str> 
             }
             Ok(())
         }
+        "/api/v1/worktrees" => {
+            let parsed: srx_proto::WorktreeCreateReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree create payload")?;
+            if parsed.slug.trim().is_empty() {
+                return Err("worktree slug must be non-empty");
+            }
+            Ok(())
+        }
+        "/api/v1/worktrees/status" => {
+            let parsed: srx_proto::WorktreeStatusReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree status payload")?;
+            if parsed.id.trim().is_empty() {
+                return Err("worktree id must be non-empty");
+            }
+            Ok(())
+        }
+        "/api/v1/worktrees/card" => {
+            let parsed: srx_proto::WorktreeCardUpdateReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree card payload")?;
+            if parsed.id.trim().is_empty() {
+                return Err("worktree id must be non-empty");
+            }
+            Ok(())
+        }
+        "/api/v1/worktrees/remove" => {
+            let parsed: srx_proto::WorktreeRemoveReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree remove payload")?;
+            if parsed.id.trim().is_empty() {
+                return Err("worktree id must be non-empty");
+            }
+            Ok(())
+        }
+        "/api/v1/worktrees/diff" => {
+            let parsed: srx_proto::WorktreeDiffReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree diff payload")?;
+            if parsed.id.trim().is_empty() {
+                return Err("worktree id must be non-empty");
+            }
+            Ok(())
+        }
+        "/api/v1/worktrees/commit" => {
+            let parsed: srx_proto::WorktreeCommitReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree commit payload")?;
+            if parsed.worktree_id.trim().is_empty() {
+                return Err("worktree_id must be non-empty");
+            }
+            if parsed.message.trim().is_empty() {
+                return Err("commit message must be non-empty");
+            }
+            Ok(())
+        }
+        "/api/v1/worktrees/push" => {
+            let parsed: srx_proto::WorktreePushReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree push payload")?;
+            if parsed.worktree_id.trim().is_empty() {
+                return Err("worktree_id must be non-empty");
+            }
+            Ok(())
+        }
+        "/api/v1/worktrees/pr-draft" => {
+            let parsed: srx_proto::WorktreePrDraftReq =
+                serde_json::from_slice(body).map_err(|_| "invalid worktree pr-draft payload")?;
+            if parsed.worktree_id.trim().is_empty() {
+                return Err("worktree_id must be non-empty");
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -7810,6 +7877,90 @@ mod opencode_tests {
             "not-json",
         ] {
             assert!(validate_orca_post_body("/api/v1/gates/resolve", bad.as_bytes()).is_err());
+        }
+
+        // Worktree JSON POST routes: valid + invalid (blank/malformed).
+        assert!(
+            validate_orca_post_body(
+                "/api/v1/worktrees",
+                br#"{"slug":"wt-1","branch":null,"base_ref":null,"cow_seed":false}"#,
+            )
+            .is_ok()
+        );
+        for bad in [
+            r#"{"slug":"   ","branch":null,"base_ref":null,"cow_seed":false}"#,
+            "not-json",
+        ] {
+            assert!(validate_orca_post_body("/api/v1/worktrees", bad.as_bytes()).is_err());
+        }
+
+        assert!(validate_orca_post_body("/api/v1/worktrees/status", br#"{"id":"wt-1"}"#).is_ok());
+        for bad in [r#"{"id":"  "}"#, "not-json"] {
+            assert!(validate_orca_post_body("/api/v1/worktrees/status", bad.as_bytes()).is_err());
+        }
+
+        assert!(
+            validate_orca_post_body(
+                "/api/v1/worktrees/card",
+                br#"{"id":"wt-1","card_state":"in-progress"}"#,
+            )
+            .is_ok()
+        );
+        for bad in [
+            r#"{"id":"  ","card_state":"in-progress"}"#,
+            r#"{"id":"wt-1","card_state":"bogus"}"#,
+            "not-json",
+        ] {
+            assert!(validate_orca_post_body("/api/v1/worktrees/card", bad.as_bytes()).is_err());
+        }
+
+        assert!(
+            validate_orca_post_body(
+                "/api/v1/worktrees/remove",
+                br#"{"id":"wt-1","force":false}"#
+            )
+            .is_ok()
+        );
+        for bad in [r#"{"id":"  ","force":false}"#, "not-json"] {
+            assert!(validate_orca_post_body("/api/v1/worktrees/remove", bad.as_bytes()).is_err());
+        }
+
+        assert!(
+            validate_orca_post_body("/api/v1/worktrees/diff", br#"{"id":"wt-1","cached":false}"#)
+                .is_ok()
+        );
+        for bad in [r#"{"id":"  ","cached":false}"#, "not-json"] {
+            assert!(validate_orca_post_body("/api/v1/worktrees/diff", bad.as_bytes()).is_err());
+        }
+
+        assert!(
+            validate_orca_post_body(
+                "/api/v1/worktrees/commit",
+                br#"{"worktree_id":"wt-1","message":"feat: test","stage_all":false}"#,
+            )
+            .is_ok()
+        );
+        for bad in [
+            r#"{"worktree_id":"  ","message":"feat: test","stage_all":false}"#,
+            r#"{"worktree_id":"wt-1","message":"   ","stage_all":false}"#,
+            "not-json",
+        ] {
+            assert!(validate_orca_post_body("/api/v1/worktrees/commit", bad.as_bytes()).is_err());
+        }
+
+        assert!(
+            validate_orca_post_body("/api/v1/worktrees/push", br#"{"worktree_id":"wt-1"}"#).is_ok()
+        );
+        for bad in [r#"{"worktree_id":"  "}"#, "not-json"] {
+            assert!(validate_orca_post_body("/api/v1/worktrees/push", bad.as_bytes()).is_err());
+        }
+
+        assert!(
+            validate_orca_post_body("/api/v1/worktrees/pr-draft", br#"{"worktree_id":"wt-1"}"#)
+                .is_ok()
+        );
+        for bad in [r#"{"worktree_id":"  "}"#, "not-json"] {
+            assert!(validate_orca_post_body("/api/v1/worktrees/pr-draft", bad.as_bytes()).is_err());
         }
 
         assert!(validate_orca_post_body("/api/v1/status", b"").is_ok());
