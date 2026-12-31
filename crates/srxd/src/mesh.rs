@@ -71,9 +71,11 @@ pub const MESH_HEARTBEAT_TTL_NS: i64 = 15_000_000_000;
 
 const BLOB_HASH_BUF_BYTES: usize = 64 * 1024;
 const MAX_JOB_ID_BYTES: usize = 128;
+#[cfg(target_os = "macos")]
 const MAX_HOST_PROBE_OUTPUT_BYTES: usize = 8 * 1024;
 const MAX_HOST_PROBE_FILE_BYTES: usize = 8 * 1024;
 const MAX_SYSFS_POWER_SUPPLY_ENTRIES: usize = 64;
+#[cfg(target_os = "macos")]
 const HOST_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
