@@ -1139,8 +1139,9 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn assert_live_linked_pqc_loopback_block(
+fn assert_live_linked_pqc_ssrf_block(
     label: &str,
+    block: &str,
     out: &std::process::Output,
     dir: &std::path::Path,
 ) -> TestResult {
@@ -1158,8 +1159,8 @@ fn assert_live_linked_pqc_loopback_block(
         "{label}: live-linked PQC TLS preflight failed: {err}"
     );
     assert!(
-        err.contains("ipv4_loopback"),
-        "{label}: expected ipv4_loopback SSRF block after PQC TLS preflight: {err}"
+        err.contains(block),
+        "{label}: expected {block} SSRF block after PQC TLS preflight: {err}"
     );
     assert_no_hub_temp_files(dir)?;
     Ok(())
@@ -1209,13 +1210,15 @@ fn srx_cli_live_linked_pqc_strict_tls_cross_binary_parity_with_real_srx_proxy() 
         ])
         .arg(&proxy_bin)
         .output()?;
-    assert_live_linked_pqc_loopback_block("hub sync", &sync_out, &dir)?;
+    assert_live_linked_pqc_ssrf_block("hub sync", "ipv4_loopback", &sync_out, &dir)?;
     assert!(!sync_dest.exists());
 
     // 2. srx hub pin-pull --pqc-strict-tls -> linked srx-proxy mode=weight.
     let commit = "c".repeat(40);
     let sha = "d".repeat(64);
-    let weight_url = format!("https://127.0.0.1:443/org/demo/resolve/{commit}/model.gguf");
+    // Hub policy rejects a loopback pin-pull URL before the proxy starts. TEST-NET-1 passes the
+    // policy, so this case still reaches the linked proxy and its SSRF guard blocks it.
+    let weight_url = format!("https://192.0.2.1:443/org/demo/resolve/{commit}/model.gguf");
     let pin_dest = dir.join("model.gguf");
     let prov_dest = dir.join("provenance.json");
     let pin_out = srx_bin()
@@ -1245,7 +1248,7 @@ fn srx_cli_live_linked_pqc_strict_tls_cross_binary_parity_with_real_srx_proxy() 
         ])
         .arg(&proxy_bin)
         .output()?;
-    assert_live_linked_pqc_loopback_block("hub pin-pull", &pin_out, &dir)?;
+    assert_live_linked_pqc_ssrf_block("hub pin-pull", "ipv4_testnet_192_0_2_24", &pin_out, &dir)?;
     assert!(!pin_dest.exists());
     assert!(!prov_dest.exists());
 
@@ -1277,7 +1280,7 @@ fn srx_cli_live_linked_pqc_strict_tls_cross_binary_parity_with_real_srx_proxy() 
         ])
         .arg(&proxy_bin)
         .output()?;
-    assert_live_linked_pqc_loopback_block("hub webseed-pull", &ws_out, &dir)?;
+    assert_live_linked_pqc_ssrf_block("hub webseed-pull", "ipv4_loopback", &ws_out, &dir)?;
     assert!(!ws_dest.exists());
 
     // 4. srx gateway probe --pqc-strict-tls -> linked srx-proxy mode=artifact.
@@ -1296,7 +1299,7 @@ fn srx_cli_live_linked_pqc_strict_tls_cross_binary_parity_with_real_srx_proxy() 
         ])
         .arg(&proxy_bin)
         .output()?;
-    assert_live_linked_pqc_loopback_block("gateway probe", &probe_out, &dir)?;
+    assert_live_linked_pqc_ssrf_block("gateway probe", "ipv4_loopback", &probe_out, &dir)?;
 
     // 5. srx plugin pull-oci --pqc-strict-tls -> linked srx-proxy --oci-pull-json.
     let oci_dest = dir.join("plugin.wasm");
@@ -1314,7 +1317,7 @@ fn srx_cli_live_linked_pqc_strict_tls_cross_binary_parity_with_real_srx_proxy() 
         ])
         .arg(&proxy_bin)
         .output()?;
-    assert_live_linked_pqc_loopback_block("plugin pull-oci", &oci_out, &dir)?;
+    assert_live_linked_pqc_ssrf_block("plugin pull-oci", "ipv4_loopback", &oci_out, &dir)?;
     assert!(!oci_dest.exists());
 
     Ok(())
