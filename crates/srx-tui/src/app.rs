@@ -1110,7 +1110,12 @@ pub struct McpAppManifest {
 /// In-flight chat turn that streams tokens from `srxd` state.
 pub struct LiveChatWait {
     pub session_id: String,
+    /// `stream.txt` modified time and length at the wait's start, for new-turn detection.
+    pub baseline: Option<(std::time::SystemTime, u64)>,
+    /// True once the poll sees this turn's write; while false nothing was shown.
+    pub turn_started: bool,
     pub shown: usize,
+    pub streamed_text: String,
     pub rx: std::sync::mpsc::Receiver<Result<srx_proto::ChatPromptResp, String>>,
 }
 

@@ -75,6 +75,20 @@ fn start_live_chat(
     if !session_id.is_empty() {
         app.active_chat_session_id = Some(session_id.clone());
     }
+    // Record stream.txt identity now, so the poll shows only this turn's write
+    // and never re-shows a past turn's text.
+    let baseline = if session_id.is_empty() {
+        None
+    } else {
+        let path = bridge
+            .state_dir()
+            .join("cuj1")
+            .join(&session_id)
+            .join("stream.txt");
+        std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok().map(|t| (t, m.len())))
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     let state_dir = bridge.state_dir().to_path_buf();
     let prompt = prompt.to_owned();
@@ -95,9 +109,50 @@ fn start_live_chat(
     });
     app.live_chat = Some(crate::app::LiveChatWait {
         session_id,
+        baseline,
+        turn_started: false,
         shown: 0,
+        streamed_text: String::new(),
         rx,
     });
+}
+
+/// True when stream.txt shows this turn's write: the file appeared, vanished,
+/// changed length, or has a later modified time than the baseline. The daemon
+/// rewrites the file at a turn's start. When two writes share a modified time
+/// and a length, this stays false and the final reply shows the complete text.
+fn turn_write_seen(
+    baseline: Option<(std::time::SystemTime, u64)>,
+    current: Option<(std::time::SystemTime, u64)>,
+) -> bool {
+    match (baseline, current) {
+        (None, Some(_)) | (Some(_), None) => true,
+        (None, None) => false,
+        (Some((bt, bl)), Some((ct, cl))) => ct != bt || cl != bl,
+    }
+}
+
+/// The final text repeats the streamed answer and may add a trailing note the
+/// stream never carries. A plain prefix test fails when the stream holds other
+/// text before the answer. This returns the final text after the longest stream
+/// suffix that is a prefix of it, so the answer never repeats and no note is lost.
+fn unshown_suffix<'a>(streamed: &str, full: &'a str) -> &'a str {
+    let max = streamed.len().min(full.len());
+    let mut overlap = 0usize;
+    let mut len = max;
+    while len > 0 {
+        if full.is_char_boundary(len) {
+            let start = streamed.len() - len;
+            if streamed.is_char_boundary(start)
+                && streamed.as_bytes()[start..] == full.as_bytes()[..len]
+            {
+                overlap = len;
+                break;
+            }
+        }
+        len -= 1;
+    }
+    &full[overlap..]
 }
 
 fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
@@ -122,14 +177,22 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
                 .join("cuj1")
                 .join(&session_id)
                 .join("stream.txt");
-            if let Some(text) =
-                srx_sys::read_regular_file_capped(&path, 4 * 1024 * 1024, "cuj1-stream")
+            if !live.turn_started {
+                let current = std::fs::metadata(&path)
                     .ok()
-                    .and_then(|b| String::from_utf8(b).ok())
+                    .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+                live.turn_started = turn_write_seen(live.baseline, current);
+            }
+            if live.turn_started
+                && let Some(text) =
+                    srx_sys::read_regular_file_capped(&path, 4 * 1024 * 1024, "cuj1-stream")
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
                 && text.len() > live.shown
             {
                 let delta = text[live.shown..].to_owned();
                 live.shown = text.len();
+                live.streamed_text = text.clone();
                 if !delta.is_empty() {
                     if live.shown == delta.len() {
                         app.push_chat_line(&delta);
@@ -156,18 +219,22 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
     }
     match app.live_chat.as_ref().map(|live| live.rx.try_recv()) {
         Some(Ok(Ok(resp))) => {
-            let streamed = app.live_chat.as_ref().is_some_and(|live| live.shown > 0);
+            let (started, streamed_text) = app
+                .live_chat
+                .as_ref()
+                .map(|live| (live.turn_started, live.streamed_text.clone()))
+                .unwrap_or((false, String::new()));
             app.live_chat = None;
-            if !streamed {
+            if !started {
+                // The poll saw no write for this turn, so nothing was shown. Show
+                // the complete final text, even when it equals the last answer.
                 app.push_chat_line(&resp.assistant_text);
             } else if resp.assistant_text != "Steered immediately" {
-                // Keep the streamed tokens. Append apply notes that arrived after the stream.
-                if let Some(extra) = resp
-                    .assistant_text
-                    .strip_prefix(app.chat_lines.last().map(String::as_str).unwrap_or(""))
-                    && !extra.is_empty()
-                {
-                    app.push_chat_line(extra.trim_start());
+                // The final text repeats the streamed answer and may add a trailing
+                // note. Show only the part the stream did not already show.
+                let tail = unshown_suffix(&streamed_text, &resp.assistant_text);
+                if !tail.trim().is_empty() {
+                    app.push_chat_line(tail.trim_start());
                 }
             }
             true
@@ -9891,6 +9958,35 @@ mod sublime_runtime_tests {
     use super::*;
 
     #[test]
+    fn turn_write_seen_detects_any_change_in_the_stream_file() {
+        use std::time::{Duration, SystemTime};
+        let t0 = SystemTime::UNIX_EPOCH;
+        let t1 = t0 + Duration::from_millis(1);
+        assert!(turn_write_seen(None, Some((t0, 5)))); // file appeared
+        assert!(turn_write_seen(Some((t0, 5)), None)); // file vanished
+        assert!(turn_write_seen(Some((t0, 5)), Some((t1, 5)))); // later write, same length
+        assert!(turn_write_seen(Some((t0, 5)), Some((t0, 9)))); // same time, new length
+        // Identical time and length (coarse clock): the final reply shows the text.
+        assert!(!turn_write_seen(Some((t0, 5)), Some((t0, 5))));
+        assert!(!turn_write_seen(None, None));
+    }
+
+    #[test]
+    fn unshown_suffix_keeps_a_note_the_stream_did_not_show() {
+        // Stream held tool-call text before the answer; the final adds a note.
+        assert_eq!(
+            unshown_suffix("[call] ans.", "ans. Patch applied."),
+            " Patch applied."
+        );
+        assert_eq!(
+            unshown_suffix("ans.", "ans. Restore saved."),
+            " Restore saved."
+        );
+        assert_eq!(unshown_suffix("ans.", "ans."), "");
+        assert_eq!(unshown_suffix("[call]", "Apply failed."), "Apply failed.");
+    }
+
+    #[test]
     fn parse_marketplace_slash_arg_handles_multitap_and_shards() {
         assert_eq!(
             parse_marketplace_slash_arg("shards"),
@@ -11349,7 +11445,10 @@ mod sublime_runtime_tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         app.live_chat = Some(crate::app::LiveChatWait {
             session_id: "sess-live".to_owned(),
+            baseline: None,
+            turn_started: false,
             shown: 0,
+            streamed_text: String::new(),
             rx,
         });
         let active_action = handle_key_event(&mut app, ctrl_c, &ctx, None, None);
