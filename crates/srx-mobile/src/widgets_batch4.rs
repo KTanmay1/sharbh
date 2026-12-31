@@ -7,6 +7,47 @@ use srx_kit::{
     RadioOrientation, RangeSliderModel, ToastSeverity,
 };
 
+const MAX_RADIO_OPTIONS: usize = 64;
+const MAX_PROPERTY_ROWS: usize = 128;
+
+fn sanitize_mobile_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 const fn severity_name(severity: ToastSeverity) -> &'static str {
     match severity {
         ToastSeverity::Pass => "pass",
@@ -42,9 +83,9 @@ impl MobileRangeSliderView {
     ) -> Self {
         let (min, max) = model.bounds_range();
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
-            display: model.format_display(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
+            display: sanitize_mobile_text(&model.format_display()),
             min,
             max,
             low: model.low(),
@@ -91,13 +132,14 @@ impl MobileRadioGroupView {
         let options = model
             .options()
             .iter()
+            .take(MAX_RADIO_OPTIONS)
             .enumerate()
             .map(|(idx, opt)| {
                 let is_sel = selected == Some(idx);
                 MobileRadioOptionView {
                     id: opt.id,
-                    label: opt.label.clone(),
-                    marker: opt.format_marker(is_sel),
+                    label: sanitize_mobile_text(&opt.label),
+                    marker: sanitize_mobile_text(&opt.format_marker(is_sel)),
                     selected: is_sel,
                     disabled: opt.disabled,
                     min_target_pt,
@@ -105,8 +147,8 @@ impl MobileRadioGroupView {
             })
             .collect();
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             horizontal: model.orientation() == RadioOrientation::Horizontal,
             options,
             read_only: form.is_read_only(),
@@ -136,11 +178,11 @@ impl MobilePaginationBarView {
         form: MobileSurfaceForm,
     ) -> Self {
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             current_page: model.current_page(),
             total_pages: model.total_pages(),
-            formatted_bar: model.format_bar(max_chars),
+            formatted_bar: sanitize_mobile_text(&model.format_bar(max_chars)),
             read_only: form.is_read_only(),
             min_target_pt: form.min_target_pt(),
         }
@@ -176,19 +218,19 @@ impl MobilePropertyInspectorView {
         form: MobileSurfaceForm,
     ) -> Self {
         let rows = model
-            .visible_entries(max_rows)
+            .visible_entries(max_rows.min(MAX_PROPERTY_ROWS))
             .into_iter()
             .map(|entry| MobilePropertyRowView {
                 id: entry.id,
-                section: entry.section.clone(),
-                key: entry.key.clone(),
-                value: entry.value.clone(),
+                section: sanitize_mobile_text(&entry.section),
+                key: sanitize_mobile_text(&entry.key),
+                value: sanitize_mobile_text(&entry.value),
                 read_only: entry.read_only || form.is_read_only(),
             })
             .collect();
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             rows,
             read_only: form.is_read_only(),
         }
@@ -217,16 +259,16 @@ impl MobileAlertBannerView {
     ) -> Self {
         let visible = !model.is_dismissed();
         Self {
-            id: id.into(),
+            id: sanitize_mobile_text(&id.into()),
             visible,
             severity: severity_name(model.severity()).to_owned(),
             banner: if visible {
-                model.format_banner()
+                sanitize_mobile_text(&model.format_banner())
             } else {
                 String::new()
             },
             action_label: if visible {
-                model.action_label().map(str::to_owned)
+                model.action_label().map(sanitize_mobile_text)
             } else {
                 None
             },
@@ -298,6 +340,59 @@ mod tests {
         ] {
             match res {
                 Ok(json) => assert!(!json.is_empty()),
+                Err(e) => panic!("serialize failed: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn batch4_snapshots_strip_ansi_bidi_and_cap_rows() {
+        let phone = MobileSurfaceForm::Phone;
+        let hostile = "\x1b[31m\x1b]0;osc\x07\u{202E}\u{200B}safe";
+
+        let slider = RangeSliderModel::single(10, hostile, 0, 100, 1, 50).with_unit(hostile);
+        let radio = RadioGroupModel::new(
+            11,
+            hostile,
+            (0..80)
+                .map(|i| RadioOption::new(i + 1, format!("{hostile}-{i}")))
+                .collect(),
+            RadioOrientation::Horizontal,
+        )
+        .with_selected(0);
+        let pager = PaginationBarModel::new(12, hostile, 1, 5);
+        let inspector = PropertyInspectorModel::new(
+            13,
+            hostile,
+            (0..180)
+                .map(|i| PropertyEntry::new(i + 1, hostile, format!("k{i}"), hostile))
+                .collect(),
+        );
+        let alert = AlertBannerModel::new(14, ToastSeverity::Warn, hostile, hostile)
+            .with_action_label(hostile);
+
+        let slider_view = MobileRangeSliderView::from_model(hostile, &slider, phone);
+        let radio_view = MobileRadioGroupView::from_model(hostile, &radio, phone);
+        let pager_view = MobilePaginationBarView::from_model(hostile, &pager, 40, phone);
+        let insp_view = MobilePropertyInspectorView::from_model(hostile, &inspector, 500, phone);
+        let alert_view = MobileAlertBannerView::from_model(hostile, &alert, phone);
+
+        assert!(radio_view.options.len() <= MAX_RADIO_OPTIONS);
+        assert!(insp_view.rows.len() <= MAX_PROPERTY_ROWS);
+
+        for res in [
+            serde_json::to_string(&slider_view),
+            serde_json::to_string(&radio_view),
+            serde_json::to_string(&pager_view),
+            serde_json::to_string(&insp_view),
+            serde_json::to_string(&alert_view),
+        ] {
+            match res {
+                Ok(json) => {
+                    assert!(!json.contains("\\u001b"));
+                    assert!(!json.contains('\u{202E}'));
+                    assert!(!json.contains('\u{200B}'));
+                }
                 Err(e) => panic!("serialize failed: {e}"),
             }
         }

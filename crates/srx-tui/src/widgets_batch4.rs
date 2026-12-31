@@ -8,6 +8,47 @@ use srx_kit::{
     RadioOrientation, RangeSliderModel, ToastSeverity,
 };
 
+const MAX_RADIO_OPTIONS: usize = 64;
+const MAX_PROPERTY_ROWS: usize = 128;
+
+fn sanitize_tui_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn slider_ascii_bar(model: &RangeSliderModel) -> String {
     const CELLS: usize = 10;
     let hi_pos = usize::from(model.thumb_ratio_bps(model.high())) * CELLS / 10_000;
@@ -41,9 +82,16 @@ pub fn render_range_slider_line(model: &RangeSliderModel, theme: &TuiWidgetTheme
         theme.fg
     };
     Line::from(vec![
-        Span::styled(format!("{}: ", model.label()), theme.muted),
         Span::styled(
-            format!("{} [{}]", model.format_display(), slider_ascii_bar(model)),
+            format!("{}: ", sanitize_tui_text(model.label())),
+            theme.muted,
+        ),
+        Span::styled(
+            format!(
+                "{} [{}]",
+                sanitize_tui_text(&model.format_display()),
+                slider_ascii_bar(model)
+            ),
             style,
         ),
     ])
@@ -59,8 +107,11 @@ pub fn render_radio_group_lines(
     let active = model.active_index();
     match model.orientation() {
         RadioOrientation::Horizontal => {
-            let mut spans = vec![Span::styled(format!("{}: ", model.label()), theme.muted)];
-            for (idx, opt) in model.options().iter().enumerate() {
+            let mut spans = vec![Span::styled(
+                format!("{}: ", sanitize_tui_text(model.label())),
+                theme.muted,
+            )];
+            for (idx, opt) in model.options().iter().take(MAX_RADIO_OPTIONS).enumerate() {
                 let is_sel = selected == Some(idx);
                 let style = if opt.disabled {
                     theme.muted
@@ -72,16 +123,19 @@ pub fn render_radio_group_lines(
                 if idx > 0 {
                     spans.push(Span::raw(" "));
                 }
-                spans.push(Span::styled(opt.format_marker(is_sel), style));
+                spans.push(Span::styled(
+                    sanitize_tui_text(&opt.format_marker(is_sel)),
+                    style,
+                ));
             }
             vec![Line::from(spans)]
         }
         RadioOrientation::Vertical => {
             let mut lines = vec![Line::from(Span::styled(
-                format!("{}:", model.label()),
+                format!("{}:", sanitize_tui_text(model.label())),
                 theme.muted,
             ))];
-            for (idx, opt) in model.options().iter().enumerate() {
+            for (idx, opt) in model.options().iter().take(MAX_RADIO_OPTIONS).enumerate() {
                 let is_sel = selected == Some(idx);
                 let style = if opt.disabled {
                     theme.muted
@@ -91,7 +145,7 @@ pub fn render_radio_group_lines(
                     theme.fg
                 };
                 lines.push(Line::from(Span::styled(
-                    format!("  {}", opt.format_marker(is_sel)),
+                    format!("  {}", sanitize_tui_text(&opt.format_marker(is_sel))),
                     style,
                 )));
             }
@@ -113,8 +167,11 @@ pub fn render_pagination_bar_line(
         theme.fg
     };
     Line::from(vec![
-        Span::styled(format!("{}: ", model.label()), theme.muted),
-        Span::styled(model.format_bar(max_chars), style),
+        Span::styled(
+            format!("{}: ", sanitize_tui_text(model.label())),
+            theme.muted,
+        ),
+        Span::styled(sanitize_tui_text(&model.format_bar(max_chars)), style),
     ])
 }
 
@@ -126,10 +183,10 @@ pub fn render_property_inspector_lines(
     theme: &TuiWidgetTheme,
 ) -> Vec<Line<'static>> {
     let mut lines = vec![Line::from(Span::styled(
-        model.label().to_owned(),
+        sanitize_tui_text(model.label()),
         theme.accent.add_modifier(Modifier::BOLD),
     ))];
-    for entry in model.visible_entries(max_rows) {
+    for entry in model.visible_entries(max_rows.min(MAX_PROPERTY_ROWS)) {
         let ro = if entry.read_only { " [RO]" } else { "" };
         let style = if entry.read_only {
             theme.muted
@@ -137,7 +194,12 @@ pub fn render_property_inspector_lines(
             theme.fg
         };
         lines.push(Line::from(Span::styled(
-            format!("[{}] {}: {}{ro}", entry.section, entry.key, entry.value),
+            format!(
+                "[{}] {}: {}{ro}",
+                sanitize_tui_text(&entry.section),
+                sanitize_tui_text(&entry.key),
+                sanitize_tui_text(&entry.value),
+            ),
             style,
         )));
     }
@@ -159,7 +221,10 @@ pub fn render_alert_banner_line(
         ToastSeverity::Fail => theme.fail,
         ToastSeverity::Info => theme.accent,
     };
-    Some(Line::from(Span::styled(model.format_banner(), style)))
+    Some(Line::from(Span::styled(
+        sanitize_tui_text(&model.format_banner()),
+        style,
+    )))
 }
 
 #[cfg(test)]
@@ -234,5 +299,59 @@ mod tests {
         assert!(render_alert_banner_line(&alert, &theme).is_some());
         assert!(alert.dismiss());
         assert!(render_alert_banner_line(&alert, &theme).is_none());
+    }
+
+    #[test]
+    fn batch4_presenters_strip_ansi_bidi_and_cap_rows() {
+        let theme = nocolor_theme();
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+
+        let slider = RangeSliderModel::single(1, dirty, 0, 100, 10, 50).with_unit(dirty);
+        let slider_text = render_range_slider_line(&slider, &theme).to_string();
+        assert!(!slider_text.contains('\x1b'));
+        assert!(!slider_text.contains('\u{202E}'));
+        assert!(!slider_text.contains('\n'));
+        assert!(slider_text.contains("Redtxt"));
+
+        let radio_opts = (0..100)
+            .map(|i| RadioOption::new(i, format!("{dirty}opt-{i}")))
+            .collect();
+        let v_radio = RadioGroupModel::new(2, dirty, radio_opts, RadioOrientation::Vertical);
+        let v_lines = render_radio_group_lines(&v_radio, &theme);
+        assert!(v_lines.len() > 1 && v_lines.len() <= MAX_RADIO_OPTIONS + 1);
+        for line in &v_lines {
+            let text = line.to_string();
+            assert!(!text.contains('\x1b'));
+            assert!(!text.contains('\u{202E}'));
+            assert!(!text.contains('\n'));
+        }
+
+        let pager = PaginationBarModel::new(3, dirty, 1, 5);
+        let pager_text = render_pagination_bar_line(&pager, 32, &theme).to_string();
+        assert!(!pager_text.contains('\x1b'));
+        assert!(!pager_text.contains('\u{202E}'));
+        assert!(!pager_text.contains('\n'));
+
+        let entries = (0..200)
+            .map(|i| PropertyEntry::new(i, dirty, format!("{dirty}k{i}"), dirty))
+            .collect();
+        let inspector = PropertyInspectorModel::new(4, dirty, entries);
+        let insp_lines = render_property_inspector_lines(&inspector, 250, &theme);
+        assert!(insp_lines.len() > 1 && insp_lines.len() <= MAX_PROPERTY_ROWS + 1);
+        for line in &insp_lines {
+            let text = line.to_string();
+            assert!(!text.contains('\x1b'));
+            assert!(!text.contains('\u{202E}'));
+            assert!(!text.contains('\n'));
+        }
+
+        let alert = AlertBannerModel::new(5, ToastSeverity::Fail, dirty, dirty);
+        let alert_text = match render_alert_banner_line(&alert, &theme) {
+            Some(line) => line.to_string(),
+            None => panic!("undismissed alert must render"),
+        };
+        assert!(!alert_text.contains('\x1b'));
+        assert!(!alert_text.contains('\u{202E}'));
+        assert!(!alert_text.contains('\n'));
     }
 }

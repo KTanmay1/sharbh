@@ -6,6 +6,47 @@ use srx_kit::{
     RangeSliderModel, ToastSeverity,
 };
 
+const MAX_RADIO_OPTIONS: usize = 64;
+const MAX_PROPERTY_ROWS: usize = 128;
+
+fn escape_clean_html(input: &str) -> String {
+    let mut cleaned = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    escape_html(&cleaned)
+}
+
 const fn alert_severity_class(severity: ToastSeverity) -> &'static str {
     match severity {
         ToastSeverity::Pass => "srx-widget-pass",
@@ -28,9 +69,9 @@ pub fn render_range_slider_html(id: &str, model: &RangeSliderModel) -> String {
         "<div class=\"srx-widget srx-widget-slider{state_cls}\" data-widget-id=\"{id}\" data-min=\"{min}\" data-max=\"{max}\">\
 <span class=\"srx-widget-muted\">{label}:</span> {display}\
 </div>",
-        id = escape_html(id),
-        label = escape_html(model.label()),
-        display = escape_html(&model.format_display()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
+        display = escape_clean_html(&model.format_display()),
     )
 }
 
@@ -39,11 +80,11 @@ pub fn render_range_slider_html(id: &str, model: &RangeSliderModel) -> String {
 pub fn render_radio_group_html(id: &str, model: &RadioGroupModel) -> String {
     let mut out = format!(
         "<div class=\"srx-widget srx-widget-radio-group\" data-widget-id=\"{id}\" role=\"radiogroup\" aria-label=\"{label}\">",
-        id = escape_html(id),
-        label = escape_html(model.label()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
     );
     let selected = model.selected_index();
-    for (idx, opt) in model.options().iter().enumerate() {
+    for (idx, opt) in model.options().iter().take(MAX_RADIO_OPTIONS).enumerate() {
         let is_sel = selected == Some(idx);
         let cls = if opt.disabled {
             "srx-widget-muted"
@@ -54,7 +95,7 @@ pub fn render_radio_group_html(id: &str, model: &RadioGroupModel) -> String {
         };
         out.push_str(&format!(
             "<span role=\"radio\" aria-checked=\"{is_sel}\" class=\"badge {cls}\">{}</span>",
-            escape_html(&opt.format_marker(is_sel)),
+            escape_clean_html(&opt.format_marker(is_sel)),
         ));
     }
     out.push_str("</div>");
@@ -70,9 +111,9 @@ pub fn render_pagination_bar_html(
 ) -> String {
     format!(
         "<nav class=\"srx-widget srx-widget-pagination\" data-widget-id=\"{id}\" aria-label=\"{label}\">{bar}</nav>",
-        id = escape_html(id),
-        label = escape_html(model.label()),
-        bar = escape_html(&model.format_bar(max_chars)),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
+        bar = escape_clean_html(&model.format_bar(max_chars)),
     )
 }
 
@@ -85,16 +126,16 @@ pub fn render_property_inspector_html(
 ) -> String {
     let mut out = format!(
         "<dl class=\"srx-widget srx-widget-inspector\" data-widget-id=\"{id}\" aria-label=\"{label}\">",
-        id = escape_html(id),
-        label = escape_html(model.label()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
     );
-    for entry in model.visible_entries(max_rows) {
+    for entry in model.visible_entries(max_rows.min(MAX_PROPERTY_ROWS)) {
         let ro = if entry.read_only { " [RO]" } else { "" };
         out.push_str(&format!(
             "<dt>[{}] {}</dt><dd>{}{ro}</dd>",
-            escape_html(&entry.section),
-            escape_html(&entry.key),
-            escape_html(&entry.value),
+            escape_clean_html(&entry.section),
+            escape_clean_html(&entry.key),
+            escape_clean_html(&entry.value),
         ));
     }
     out.push_str("</dl>");
@@ -110,8 +151,8 @@ pub fn render_alert_banner_html(id: &str, model: &AlertBannerModel) -> String {
     let sev_cls = alert_severity_class(model.severity());
     format!(
         "<div class=\"srx-widget srx-widget-alert {sev_cls}\" role=\"status\" data-widget-id=\"{id}\">{banner}</div>",
-        id = escape_html(id),
-        banner = escape_html(&model.format_banner()),
+        id = escape_clean_html(id),
+        banner = escape_clean_html(&model.format_banner()),
     )
 }
 
@@ -153,5 +194,45 @@ mod tests {
         }
         assert!(alert.dismiss());
         assert!(render_alert_banner_html("a", &alert).is_empty());
+    }
+
+    #[test]
+    fn batch4_html_presenters_strip_ansi_bidi_and_cap_rows() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n<img src=x>";
+
+        let slider = RangeSliderModel::single(1, dirty, 0, 100, 10, 50).with_unit(dirty);
+        let radio_opts = (0..100)
+            .map(|i| RadioOption::new(i, format!("{dirty}opt-{i}")))
+            .collect();
+        let radio = RadioGroupModel::new(2, dirty, radio_opts, RadioOrientation::Horizontal);
+        let pager = PaginationBarModel::new(3, dirty, 1, 5);
+        let entries = (0..200)
+            .map(|i| PropertyEntry::new(i, dirty, format!("{dirty}k{i}"), dirty))
+            .collect();
+        let inspector = PropertyInspectorModel::new(4, dirty, entries);
+        let alert = AlertBannerModel::new(5, ToastSeverity::Fail, dirty, dirty);
+
+        let radio_html = render_radio_group_html(dirty, &radio);
+        let radio_count = radio_html.matches("role=\"radio\"").count();
+        assert!(radio_count > 0 && radio_count <= MAX_RADIO_OPTIONS);
+        let insp_html = render_property_inspector_html(dirty, &inspector, 250);
+        let insp_count = insp_html.matches("<dt>").count();
+        assert!(insp_count > 0 && insp_count <= MAX_PROPERTY_ROWS);
+
+        for html in [
+            render_range_slider_html(dirty, &slider),
+            radio_html,
+            render_pagination_bar_html(dirty, &pager, 32),
+            insp_html,
+            render_alert_banner_html(dirty, &alert),
+        ] {
+            assert!(!html.contains('\x1b'));
+            assert!(!html.contains('\u{202E}'));
+            assert!(!html.contains('\n'));
+            assert!(!html.contains("<img"));
+            assert!(!html.contains("style="));
+            assert!(html.contains("&lt;img src=x&gt;"));
+            assert!(html.contains("Redtxt"));
+        }
     }
 }
