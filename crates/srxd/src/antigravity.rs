@@ -409,6 +409,21 @@ fn validate_printable_field(val: &str, max_len: usize, label: &str) -> Result<St
     Ok(trimmed.to_owned())
 }
 
+fn validate_browser_profile(raw: &str) -> Result<String, DaemonError> {
+    let profile = validate_printable_field(raw, 64, "profile")?;
+    if profile.starts_with('-')
+        || profile.contains('/')
+        || profile.contains('\\')
+        || profile.contains("..")
+        || profile.chars().any(char::is_whitespace)
+    {
+        return Err(DaemonError::BadRequest(
+            "Invalid profile: must be a safe single identifier.".to_owned(),
+        ));
+    }
+    Ok(profile)
+}
+
 fn validate_settings_list(items: &[String], label: &str) -> Result<Vec<String>, DaemonError> {
     if items.len() > MAX_SETTINGS_LIST_ENTRIES {
         return Err(DaemonError::BadRequest(format!(
@@ -1856,9 +1871,10 @@ impl DaemonRuntime {
         &self,
         req: &BrowserLogsReq,
     ) -> Result<BrowserLogsPayload, DaemonError> {
+        let profile = validate_browser_profile(&req.profile)?;
         let ipc = serde_json::json!({
             "op": "InspectLogs",
-            "profile": req.profile,
+            "profile": profile,
         });
         if let Some(payload) = self.forward_webview_json(&ipc)? {
             let console: Vec<BrowserConsoleLogDto> = payload
@@ -1872,14 +1888,14 @@ impl DaemonRuntime {
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default();
             return Ok(BrowserLogsPayload {
-                profile: req.profile.clone(),
+                profile,
                 trust_rank: TrustRank::ToolOutput,
                 console,
                 network,
             });
         }
         Ok(BrowserLogsPayload {
-            profile: req.profile.clone(),
+            profile,
             trust_rank: TrustRank::ToolOutput,
             console: Vec::new(),
             network: Vec::new(),
@@ -1939,16 +1955,27 @@ impl DaemonRuntime {
         &self,
         req: &BrowserOpenReq,
     ) -> Result<serde_json::Value, DaemonError> {
-        if req.profile.trim().is_empty() {
-            return Err(DaemonError::BadRequest(
-                "Browser profile id must be non-empty.".to_owned(),
-            ));
-        }
+        let profile = validate_browser_profile(&req.profile)?;
+        let user_agent_override = match req.user_agent_override.as_deref() {
+            Some(ua) if !ua.trim().is_empty() => {
+                Some(validate_printable_field(ua, 256, "user_agent_override")?)
+            }
+            Some(ua)
+                if ua
+                    .chars()
+                    .any(|c| c.is_control() || is_invisible_or_bidi(c)) =>
+            {
+                return Err(DaemonError::BadRequest(
+                    "Invalid user_agent_override.".to_owned(),
+                ));
+            }
+            _ => None,
+        };
         let ipc = serde_json::json!({
             "op": "OpenProfile",
             "policy": {
-                "profile": req.profile,
-                "user_agent_override": req.user_agent_override,
+                "profile": profile,
+                "user_agent_override": user_agent_override,
                 "allow_downloads": req.allow_downloads,
                 "preview_proxy_only": req.preview_proxy_only,
             }
@@ -1958,7 +1985,7 @@ impl DaemonRuntime {
         }
         Ok(serde_json::json!({
             "opened": true,
-            "profile": req.profile,
+            "profile": profile,
             "trust_rank": TrustRank::ToolOutput,
             "webview_ipc": "offline-fallback"
         }))
@@ -1969,11 +1996,17 @@ impl DaemonRuntime {
         &self,
         req: &BrowserNavigateReq,
     ) -> Result<serde_json::Value, DaemonError> {
+        let profile = validate_browser_profile(&req.profile)?;
+        if req.elements.len() > 256 {
+            return Err(DaemonError::BadRequest(
+                "Too many seeded browser elements (max 256).".to_owned(),
+            ));
+        }
         if is_vault_url_blocked(&req.url)? {
             self.append_ag_audit(
                 "srxd:browser",
                 "vault_domain_blocked",
-                &serde_json::json!({ "profile": req.profile, "blocked": true }).to_string(),
+                &serde_json::json!({ "profile": profile, "blocked": true }).to_string(),
             );
             return Err(DaemonError::Policy(format!(
                 "Navigation to password-manager vault domain is blocked: {}",
@@ -1989,7 +2022,7 @@ impl DaemonRuntime {
             self.append_ag_audit(
                 "srxd:browser",
                 "airgap_browser_blocked",
-                &serde_json::json!({ "profile": req.profile, "host": host }).to_string(),
+                &serde_json::json!({ "profile": profile, "host": host }).to_string(),
             );
             return Err(DaemonError::Policy(format!(
                 "Navigation host '{host}' denied under AirgapLocal (loopback .localhost only)."
@@ -2004,7 +2037,7 @@ impl DaemonRuntime {
             self.append_ag_audit(
                 "srxd:browser",
                 "browser_allowlist_blocked",
-                &serde_json::json!({ "profile": req.profile, "host": host }).to_string(),
+                &serde_json::json!({ "profile": profile, "host": host }).to_string(),
             );
             return Err(DaemonError::Policy(format!(
                 "Navigation host '{host}' is not in browser_allowlist."
@@ -2012,7 +2045,7 @@ impl DaemonRuntime {
         }
         let ipc = serde_json::json!({
             "op": "Navigate",
-            "profile": req.profile,
+            "profile": profile,
             "url": req.url,
             "resolved_ips": resolve_browser_ips(&req.url),
             "elements": req.elements,
@@ -2036,9 +2069,15 @@ impl DaemonRuntime {
         &self,
         req: &BrowserSnapshotReq,
     ) -> Result<BrowserSnapshotPayload, DaemonError> {
+        let profile = validate_browser_profile(&req.profile)?;
+        if !(1..=32_768).contains(&req.max_tokens) {
+            return Err(DaemonError::BadRequest(
+                "Browser snapshot max_tokens must be within 1..=32768.".to_owned(),
+            ));
+        }
         let ipc = serde_json::json!({
             "op": "SnapshotRefs",
-            "profile": req.profile,
+            "profile": profile,
             "max_tokens": req.max_tokens,
         });
         if let Some(payload) = self.forward_webview_json(&ipc)? {
@@ -2046,14 +2085,14 @@ impl DaemonRuntime {
                 serde_json::from_value(payload).unwrap_or_default();
             let epoch = elements.first().map_or(1, |e| e.frame_epoch);
             return Ok(BrowserSnapshotPayload {
-                profile: req.profile.clone(),
+                profile,
                 frame_epoch: epoch,
                 trust_rank: TrustRank::UntrustedExternal,
                 elements,
             });
         }
         Ok(BrowserSnapshotPayload {
-            profile: req.profile.clone(),
+            profile,
             frame_epoch: 1,
             trust_rank: TrustRank::UntrustedExternal,
             elements: Vec::new(),
@@ -2065,9 +2104,22 @@ impl DaemonRuntime {
         &self,
         req: &BrowserActReq,
     ) -> Result<serde_json::Value, DaemonError> {
+        let profile = validate_browser_profile(&req.profile)?;
+        let _handle = validate_printable_field(&req.target.handle, 64, "handle")?;
+        if req.action_json.trim().is_empty()
+            || req.action_json.len() > 4_096
+            || req
+                .action_json
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        {
+            return Err(DaemonError::BadRequest(
+                "Invalid browser action_json.".to_owned(),
+            ));
+        }
         let ipc = serde_json::json!({
             "op": "InvokeRef",
-            "profile": req.profile,
+            "profile": profile,
             "target": req.target,
             "action_json": req.action_json,
         });
@@ -2084,10 +2136,12 @@ impl DaemonRuntime {
         &self,
         req: &BrowserAddToChatReq,
     ) -> Result<BrowserSelectionPayload, DaemonError> {
+        let profile = validate_browser_profile(&req.profile)?;
+        let handle = validate_printable_field(&req.handle, 64, "handle")?;
         let ipc = serde_json::json!({
             "op": "AddToChat",
-            "profile": req.profile,
-            "handle": req.handle,
+            "profile": profile,
+            "handle": handle,
             "frame_epoch": req.frame_epoch,
         });
         if let Some(payload) = self.forward_webview_json(&ipc)? {
@@ -2095,7 +2149,7 @@ impl DaemonRuntime {
                 profile: payload
                     .get("profile_id")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&req.profile)
+                    .unwrap_or(&profile)
                     .to_owned(),
                 origin: payload
                     .get("origin")
@@ -2109,7 +2163,7 @@ impl DaemonRuntime {
                 element_handle: payload
                     .get("element_handle")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&req.handle)
+                    .unwrap_or(&handle)
                     .to_owned(),
                 role: payload
                     .get("role")
@@ -2138,7 +2192,7 @@ impl DaemonRuntime {
         &self,
         req: &BrowserResizeReq,
     ) -> Result<BrowserViewportResp, DaemonError> {
-        let profile = validate_printable_field(&req.profile, 64, "profile")?;
+        let profile = validate_browser_profile(&req.profile)?;
         if !(1..=4096).contains(&req.width) || !(1..=4096).contains(&req.height) {
             return Err(DaemonError::BadRequest(format!(
                 "Browser viewport {}x{} outside 1..=4096.",
@@ -2187,14 +2241,19 @@ impl DaemonRuntime {
         &self,
         req: &BrowserInputReq,
     ) -> Result<BrowserInputResp, DaemonError> {
-        let profile = validate_printable_field(&req.profile, 64, "profile")?;
+        let profile = validate_browser_profile(&req.profile)?;
         let kind = req.kind.trim().to_ascii_lowercase();
         if !matches!(kind.as_str(), "click" | "type" | "key" | "scroll" | "pinch") {
             return Err(DaemonError::BadRequest(format!(
                 "Unsupported browser input kind '{kind}'."
             )));
         }
-        if req.payload_json.len() > 4096 || req.payload_json.chars().any(char::is_control) {
+        if req.payload_json.len() > 4096
+            || req
+                .payload_json
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        {
             return Err(DaemonError::BadRequest(
                 "Browser input payload exceeds 4 KiB or contains control characters.".to_owned(),
             ));
@@ -2241,7 +2300,7 @@ impl DaemonRuntime {
         &self,
         req: &BrowserHistoryReq,
     ) -> Result<BrowserHistoryResp, DaemonError> {
-        let profile = validate_printable_field(&req.profile, 64, "profile")?;
+        let profile = validate_browser_profile(&req.profile)?;
         let action = req.action.trim().to_ascii_lowercase();
         if !matches!(action.as_str(), "list" | "back" | "forward" | "reload") {
             return Err(DaemonError::BadRequest(format!(
@@ -2291,7 +2350,7 @@ impl DaemonRuntime {
         &self,
         req: &BrowserCloseReq,
     ) -> Result<BrowserCloseResp, DaemonError> {
-        let profile = validate_printable_field(&req.profile, 64, "profile")?;
+        let profile = validate_browser_profile(&req.profile)?;
         let ipc = serde_json::json!({
             "op": "CloseProfile",
             "profile": profile,
@@ -5318,5 +5377,118 @@ mod tests {
         let encoded = encode_yaml_scalar("a\npreset: auto\r\t\"x");
         assert!(!encoded.contains('\n'));
         assert!(!encoded.contains('\r'));
+    }
+
+    #[test]
+    fn wave33_daemon_browser_rpcs_validate_profile_bounds_and_bidi_fail_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::env::temp_dir().join(format!("srxd-ag-wave33-{}", uuid::Uuid::now_v7()));
+        let ws = base.join("ws");
+        let st = base.join("state");
+        std::fs::create_dir_all(&ws)?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+
+        for bad_profile in ["", "../escape", "bad\u{202E}p", "-flag", "a/b"] {
+            assert!(matches!(
+                rt.handle_browser_open(&BrowserOpenReq {
+                    profile: bad_profile.to_owned(),
+                    user_agent_override: None,
+                    preview_proxy_only: true,
+                    allow_downloads: false,
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+            assert!(matches!(
+                rt.handle_browser_logs(&BrowserLogsReq {
+                    profile: bad_profile.to_owned(),
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+            assert!(matches!(
+                rt.handle_browser_snapshot(&BrowserSnapshotReq {
+                    profile: bad_profile.to_owned(),
+                    max_tokens: 256,
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+        assert!(matches!(
+            rt.handle_browser_open(&BrowserOpenReq {
+                profile: "default".to_owned(),
+                user_agent_override: Some("a".repeat(257)),
+                preview_proxy_only: true,
+                allow_downloads: false,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        let many_elements = (0..257)
+            .map(|i| srx_proto::BrowserElementSeedDto {
+                role: "button".to_owned(),
+                accessible_name: format!("b{i}"),
+            })
+            .collect();
+        assert!(matches!(
+            rt.handle_browser_navigate(&BrowserNavigateReq {
+                profile: "default".to_owned(),
+                url: "http://127.0.0.1/".to_owned(),
+                elements: many_elements,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        for bad_tokens in [0, 32_769] {
+            assert!(matches!(
+                rt.handle_browser_snapshot(&BrowserSnapshotReq {
+                    profile: "default".to_owned(),
+                    max_tokens: bad_tokens,
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+        assert!(matches!(
+            rt.handle_browser_act(&BrowserActReq {
+                profile: "default".to_owned(),
+                target: BrowserElementRefDto {
+                    handle: "@e1".to_owned(),
+                    frame_epoch: 1,
+                    role: "button".to_owned(),
+                    accessible_name: String::new(),
+                },
+                action_json: "   ".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_browser_act(&BrowserActReq {
+                profile: "default".to_owned(),
+                target: BrowserElementRefDto {
+                    handle: "@e1".to_owned(),
+                    frame_epoch: 1,
+                    role: "button".to_owned(),
+                    accessible_name: String::new(),
+                },
+                action_json: "{\"k\":\"\u{202E}\"}".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_browser_add_to_chat(&BrowserAddToChatReq {
+                profile: "default".to_owned(),
+                handle: "bad\u{202E}h".to_owned(),
+                frame_epoch: 1,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_browser_input(&BrowserInputReq {
+                profile: "default".to_owned(),
+                frame_epoch: 1,
+                kind: "type".to_owned(),
+                payload_json: "{\"t\":\"\u{202E}\"}".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 }

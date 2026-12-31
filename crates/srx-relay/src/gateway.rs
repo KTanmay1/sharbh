@@ -1675,6 +1675,14 @@ async fn handle_client(
     }
 
     if req.method == "POST"
+        && req.path.starts_with("/api/v1/browser/")
+        && let Err(msg) = validate_gateway_browser_body(&req.path, &req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
         && req.path == "/api/v1/approvals/decide"
         && let Err(msg) = validate_gateway_approval_decide_body(&req.body)
     {
@@ -7033,6 +7041,158 @@ fn validate_gateway_opencode_settings_body(body: &[u8]) -> Result<(), &'static s
     Ok(())
 }
 
+fn is_valid_gateway_browser_profile(raw: &str) -> bool {
+    if has_unsafe_gateway_field_char(raw) {
+        return false;
+    }
+    let p = raw.trim();
+    !p.is_empty()
+        && p.len() <= 64
+        && !p.starts_with('-')
+        && !p.contains('/')
+        && !p.contains('\\')
+        && !p.contains("..")
+        && !p.chars().any(char::is_whitespace)
+}
+
+fn validate_gateway_browser_body(path: &str, body: &[u8]) -> Result<(), &'static str> {
+    match path {
+        "/api/v1/browser/open" => {
+            let req: srx_proto::BrowserOpenReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser open payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            if let Some(ua) = req.user_agent_override.as_deref()
+                && (ua.len() > 256 || has_unsafe_gateway_field_char(ua))
+            {
+                return Err("user_agent_override is invalid");
+            }
+        }
+        "/api/v1/browser/navigate" => {
+            let req: srx_proto::BrowserNavigateReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser navigate payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            let url = req.url.trim();
+            let lower = url.to_ascii_lowercase();
+            if url.is_empty()
+                || url.len() > 2_048
+                || url.chars().any(char::is_whitespace)
+                || has_unsafe_gateway_field_char(&req.url)
+                || !(lower.starts_with("http://") || lower.starts_with("https://"))
+            {
+                return Err("browser url is invalid");
+            }
+            if req.elements.len() > 256 {
+                return Err("too many browser elements");
+            }
+        }
+        "/api/v1/browser/snapshot" => {
+            let req: srx_proto::BrowserSnapshotReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser snapshot payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            if !(1..=32_768).contains(&req.max_tokens) {
+                return Err("max_tokens must be within 1..=32768");
+            }
+        }
+        "/api/v1/browser/act" => {
+            let req: srx_proto::BrowserActReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser act payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            let handle = req.target.handle.trim();
+            if handle.is_empty()
+                || handle.len() > 64
+                || has_unsafe_gateway_field_char(&req.target.handle)
+            {
+                return Err("browser handle is invalid");
+            }
+            if req.action_json.trim().is_empty()
+                || req.action_json.len() > 4_096
+                || has_unsafe_gateway_field_char(&req.action_json)
+            {
+                return Err("browser action_json is invalid");
+            }
+        }
+        "/api/v1/browser/add-to-chat" => {
+            let req: srx_proto::BrowserAddToChatReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser add-to-chat payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            let handle = req.handle.trim();
+            if handle.is_empty() || handle.len() > 64 || has_unsafe_gateway_field_char(&req.handle)
+            {
+                return Err("browser handle is invalid");
+            }
+        }
+        "/api/v1/browser/logs" => {
+            let req: srx_proto::BrowserLogsReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser logs payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+        }
+        "/api/v1/browser/resize" => {
+            let req: srx_proto::BrowserResizeReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser resize payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            if !(1..=4_096).contains(&req.width) || !(1..=4_096).contains(&req.height) {
+                return Err("browser viewport dimensions must be within 1..=4096");
+            }
+        }
+        "/api/v1/browser/input" => {
+            let req: srx_proto::BrowserInputReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser input payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            if has_unsafe_gateway_field_char(&req.kind)
+                || !matches!(
+                    req.kind.trim().to_ascii_lowercase().as_str(),
+                    "click" | "type" | "key" | "scroll" | "pinch"
+                )
+            {
+                return Err("browser input kind is invalid");
+            }
+            if req.payload_json.len() > 4_096 || has_unsafe_gateway_field_char(&req.payload_json) {
+                return Err("browser payload_json is invalid");
+            }
+        }
+        "/api/v1/browser/history" => {
+            let req: srx_proto::BrowserHistoryReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser history payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+            if has_unsafe_gateway_field_char(&req.action)
+                || !matches!(
+                    req.action.trim().to_ascii_lowercase().as_str(),
+                    "list" | "back" | "forward" | "reload"
+                )
+            {
+                return Err("browser history action is invalid");
+            }
+        }
+        "/api/v1/browser/close" => {
+            let req: srx_proto::BrowserCloseReq =
+                serde_json::from_slice(body).map_err(|_| "invalid browser close payload")?;
+            if !is_valid_gateway_browser_profile(&req.profile) {
+                return Err("browser profile is invalid");
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod opencode_tests {
     use super::*;
@@ -10043,6 +10203,81 @@ mod opencode_tests {
             br#"{"work_mode":"invalid"}"#.as_slice(),
         ] {
             assert!(validate_gateway_opencode_settings_body(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn wave33_gateway_validates_browser_routes_fail_closed() {
+        for (path, ok_body) in [
+            ("/api/v1/browser/open", br#"{"profile":"default"}"#.as_slice()),
+            (
+                "/api/v1/browser/navigate",
+                br#"{"profile":"default","url":"http://127.0.0.1:8080/"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/snapshot",
+                br#"{"profile":"default","max_tokens":512}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/act",
+                br#"{"profile":"default","target":{"handle":"@e1","frame_epoch":1,"role":"button","accessible_name":""},"action_json":"{\"kind\":\"click\"}"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/add-to-chat",
+                br#"{"profile":"default","handle":"@e1","frame_epoch":1}"#.as_slice(),
+            ),
+            ("/api/v1/browser/logs", br#"{"profile":"default"}"#.as_slice()),
+            (
+                "/api/v1/browser/resize",
+                br#"{"profile":"default","width":1280,"height":720}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/input",
+                br#"{"profile":"default","frame_epoch":1,"kind":"click","payload_json":"{}"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/history",
+                br#"{"profile":"default","action":"reload"}"#.as_slice(),
+            ),
+            ("/api/v1/browser/close", br#"{"profile":"default"}"#.as_slice()),
+        ] {
+            assert!(validate_gateway_browser_body(path, ok_body).is_ok());
+        }
+
+        for (path, bad_body) in [
+            ("/api/v1/browser/open", br#"{"profile":"../escape"}"#.as_slice()),
+            (
+                "/api/v1/browser/navigate",
+                br#"{"profile":"default","url":"javascript:alert(1)"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/snapshot",
+                br#"{"profile":"default","max_tokens":0}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/act",
+                br#"{"profile":"default","target":{"handle":"@e1","frame_epoch":1,"role":"button","accessible_name":""},"action_json":"   "}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/add-to-chat",
+                br#"{"profile":"default","handle":"bad\u202eh","frame_epoch":1}"#.as_slice(),
+            ),
+            ("/api/v1/browser/logs", br#"{"profile":"-flag"}"#.as_slice()),
+            (
+                "/api/v1/browser/resize",
+                br#"{"profile":"default","width":0,"height":720}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/input",
+                br#"{"profile":"default","frame_epoch":1,"kind":"eval","payload_json":"{}"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/browser/history",
+                br#"{"profile":"default","action":"wipe"}"#.as_slice(),
+            ),
+            ("/api/v1/browser/close", br#"{"profile":"a/b"}"#.as_slice()),
+        ] {
+            assert!(validate_gateway_browser_body(path, bad_body).is_err());
         }
     }
 }

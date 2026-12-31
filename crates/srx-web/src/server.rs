@@ -25394,17 +25394,21 @@ fn dispatch(
                             .get("profile")
                             .cloned()
                             .unwrap_or_else(|| "default".to_owned());
-                        match browser_daemon_open(
-                            sd,
-                            &BrowserOpenReq {
-                                profile,
-                                user_agent_override: None,
-                                preview_proxy_only: true,
-                                allow_downloads: false,
-                            },
-                        ) {
-                            Ok(_) => ("alert-ok", "Opened isolated browser profile.".to_owned()),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let open_req = BrowserOpenReq {
+                            profile,
+                            user_agent_override: None,
+                            preview_proxy_only: true,
+                            allow_downloads: false,
+                        };
+                        if let Err(msg) = validate_web_browser_open(&open_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_open(sd, &open_req) {
+                                Ok(_) => {
+                                    ("alert-ok", "Opened isolated browser profile.".to_owned())
+                                }
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/navigate" => {
@@ -25413,16 +25417,18 @@ fn dispatch(
                             .cloned()
                             .unwrap_or_else(|| "default".to_owned());
                         let url = form.get("url").cloned().unwrap_or_default();
-                        match browser_daemon_navigate(
-                            sd,
-                            &BrowserNavigateReq {
-                                profile,
-                                url,
-                                elements: Vec::new(),
-                            },
-                        ) {
-                            Ok(_) => ("alert-ok", "Browser navigated.".to_owned()),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let nav_req = BrowserNavigateReq {
+                            profile,
+                            url,
+                            elements: Vec::new(),
+                        };
+                        if let Err(msg) = validate_web_browser_navigate(&nav_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_navigate(sd, &nav_req) {
+                                Ok(_) => ("alert-ok", "Browser navigated.".to_owned()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/snapshot" => {
@@ -25430,19 +25436,21 @@ fn dispatch(
                             .get("profile")
                             .cloned()
                             .unwrap_or_else(|| "default".to_owned());
-                        match browser_daemon_snapshot(
-                            sd,
-                            &BrowserSnapshotReq {
-                                profile,
-                                max_tokens: 1500,
-                            },
-                        ) {
-                            Ok(s) => {
-                                let count = s.elements.len();
-                                captured_browser_snapshot = Some(s);
-                                ("alert-ok", format!("Snapshot captured ({count} refs)."))
+                        let snap_req = BrowserSnapshotReq {
+                            profile,
+                            max_tokens: 1500,
+                        };
+                        if let Err(msg) = validate_web_browser_snapshot(&snap_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_snapshot(sd, &snap_req) {
+                                Ok(s) => {
+                                    let count = s.elements.len();
+                                    captured_browser_snapshot = Some(s);
+                                    ("alert-ok", format!("Snapshot captured ({count} refs)."))
+                                }
+                                Err(e) => ("alert-bad", e.to_string()),
                             }
-                            Err(e) => ("alert-bad", e.to_string()),
                         }
                     }
                     "/workspace/daemon/browser/act" => {
@@ -25459,21 +25467,23 @@ fn dispatch(
                             .get("action_json")
                             .cloned()
                             .unwrap_or_else(|| r#"{"kind":"click"}"#.to_owned());
-                        match browser_daemon_act(
-                            sd,
-                            &BrowserActReq {
-                                profile,
-                                target: srx_proto::BrowserElementRefDto {
-                                    handle,
-                                    frame_epoch,
-                                    role: "button".to_owned(),
-                                    accessible_name: String::new(),
-                                },
-                                action_json,
+                        let act_req = BrowserActReq {
+                            profile,
+                            target: srx_proto::BrowserElementRefDto {
+                                handle,
+                                frame_epoch,
+                                role: "button".to_owned(),
+                                accessible_name: String::new(),
                             },
-                        ) {
-                            Ok(_) => ("alert-ok", "Browser action executed.".to_owned()),
-                            Err(e) => ("alert-bad", e.to_string()),
+                            action_json,
+                        };
+                        if let Err(msg) = validate_web_browser_act(&act_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_act(sd, &act_req) {
+                                Ok(_) => ("alert-ok", "Browser action executed.".to_owned()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/add-to-chat" => {
@@ -25486,37 +25496,39 @@ fn dispatch(
                             .get("frame_epoch")
                             .and_then(|s| s.parse::<u64>().ok())
                             .unwrap_or(0);
-                        match browser_daemon_add_to_chat(
-                            sd,
-                            &BrowserAddToChatReq {
-                                profile,
-                                handle,
-                                frame_epoch,
-                            },
-                        ) {
-                            Ok(sel) => {
-                                let framed =
-                                    LinearSecretMatcher::new().redact(&sel.chat_context()).0;
-                                let held = auth
-                                    .lock()
-                                    .is_ok_and(|mut a| a.queue_web_context(token, framed.clone()));
-                                if held {
-                                    (
-                                        "alert-ok",
-                                        format!(
-                                            "Added to chat as untrusted content. It goes with \
-                                             your next prompt. {framed}"
-                                        ),
-                                    )
-                                } else {
-                                    (
-                                        "alert-bad",
-                                        "Not added: too much page content waits. Send a prompt first."
-                                            .to_owned(),
-                                    )
+                        let add_req = BrowserAddToChatReq {
+                            profile,
+                            handle,
+                            frame_epoch,
+                        };
+                        if let Err(msg) = validate_web_browser_add_to_chat(&add_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_add_to_chat(sd, &add_req) {
+                                Ok(sel) => {
+                                    let framed =
+                                        LinearSecretMatcher::new().redact(&sel.chat_context()).0;
+                                    let held = auth.lock().is_ok_and(|mut a| {
+                                        a.queue_web_context(token, framed.clone())
+                                    });
+                                    if held {
+                                        (
+                                            "alert-ok",
+                                            format!(
+                                                "Added to chat as untrusted content. It goes with \
+                                                 your next prompt. {framed}"
+                                            ),
+                                        )
+                                    } else {
+                                        (
+                                            "alert-bad",
+                                            "Not added: too much page content waits. Send a prompt first."
+                                                .to_owned(),
+                                        )
+                                    }
                                 }
+                                Err(e) => ("alert-bad", e.to_string()),
                             }
-                            Err(e) => ("alert-bad", e.to_string()),
                         }
                     }
                     "/workspace/daemon/browser/logs" => {
@@ -25524,16 +25536,21 @@ fn dispatch(
                             .get("profile")
                             .cloned()
                             .unwrap_or_else(|| "default".to_owned());
-                        match browser_daemon_logs(sd, &BrowserLogsReq { profile }) {
-                            Ok(logs) => (
-                                "alert-ok",
-                                format!(
-                                    "Browser logs: console={} network={}.",
-                                    logs.console.len(),
-                                    logs.network.len()
+                        let logs_req = BrowserLogsReq { profile };
+                        if let Err(msg) = validate_web_browser_logs(&logs_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_logs(sd, &logs_req) {
+                                Ok(logs) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Browser logs: console={} network={}.",
+                                        logs.console.len(),
+                                        logs.network.len()
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/history" => {
@@ -25545,17 +25562,22 @@ fn dispatch(
                             .get("action")
                             .cloned()
                             .unwrap_or_else(|| "reload".to_owned());
-                        match browser_daemon_history(sd, &BrowserHistoryReq { profile, action }) {
-                            Ok(resp) => (
-                                "alert-ok",
-                                format!(
-                                    "Browser history: index={} entries={} epoch={}.",
-                                    resp.index,
-                                    resp.entries.len(),
-                                    resp.frame_epoch
+                        let hist_req = BrowserHistoryReq { profile, action };
+                        if let Err(msg) = validate_web_browser_history(&hist_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_history(sd, &hist_req) {
+                                Ok(resp) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Browser history: index={} entries={} epoch={}.",
+                                        resp.index,
+                                        resp.entries.len(),
+                                        resp.frame_epoch
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/close" => {
@@ -25563,15 +25585,20 @@ fn dispatch(
                             .get("profile")
                             .cloned()
                             .unwrap_or_else(|| "default".to_owned());
-                        match browser_daemon_close(sd, &BrowserCloseReq { profile }) {
-                            Ok(resp) => (
-                                "alert-ok",
-                                format!(
-                                    "Browser profile '{}' closed={}.",
-                                    resp.profile, resp.closed
+                        let close_req = BrowserCloseReq { profile };
+                        if let Err(msg) = validate_web_browser_close(&close_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_close(sd, &close_req) {
+                                Ok(resp) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Browser profile '{}' closed={}.",
+                                        resp.profile, resp.closed
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/resize" => {
@@ -25587,22 +25614,24 @@ fn dispatch(
                             .get("height")
                             .and_then(|v| v.trim().parse::<u32>().ok())
                             .unwrap_or(720);
-                        match browser_daemon_resize(
-                            sd,
-                            &BrowserResizeReq {
-                                profile,
-                                width,
-                                height,
-                            },
-                        ) {
-                            Ok(resp) => (
-                                "alert-ok",
-                                format!(
-                                    "Browser viewport resized: {}x{} (epoch {}).",
-                                    resp.width, resp.height, resp.frame_epoch
+                        let resize_req = BrowserResizeReq {
+                            profile,
+                            width,
+                            height,
+                        };
+                        if let Err(msg) = validate_web_browser_resize(&resize_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_resize(sd, &resize_req) {
+                                Ok(resp) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Browser viewport resized: {}x{} (epoch {}).",
+                                        resp.width, resp.height, resp.frame_epoch
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/input" => {
@@ -25622,23 +25651,25 @@ fn dispatch(
                             .get("payload_json")
                             .cloned()
                             .unwrap_or_else(|| "{}".to_owned());
-                        match browser_daemon_input(
-                            sd,
-                            &BrowserInputReq {
-                                profile,
-                                frame_epoch,
-                                kind,
-                                payload_json,
-                            },
-                        ) {
-                            Ok(resp) => (
-                                "alert-ok",
-                                format!(
-                                    "Browser input accepted={} (epoch {}): {}.",
-                                    resp.accepted, resp.frame_epoch, resp.detail
+                        let input_req = BrowserInputReq {
+                            profile,
+                            frame_epoch,
+                            kind,
+                            payload_json,
+                        };
+                        if let Err(msg) = validate_web_browser_input(&input_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match browser_daemon_input(sd, &input_req) {
+                                Ok(resp) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Browser input accepted={} (epoch {}): {}.",
+                                        resp.accepted, resp.frame_epoch, resp.detail
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/design/overlay" => {
@@ -26812,6 +26843,8 @@ fn dispatch(
             let parsed: Result<BrowserOpenReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid browser open JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_browser_open(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -26859,6 +26892,8 @@ fn dispatch(
             let parsed: Result<BrowserNavigateReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid browser navigate JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_browser_navigate(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -26908,6 +26943,8 @@ fn dispatch(
             let parsed: Result<BrowserSnapshotReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid browser snapshot JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_browser_snapshot(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -26942,6 +26979,8 @@ fn dispatch(
             let parsed: Result<BrowserActReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid browser act JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_browser_act(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -26991,6 +27030,8 @@ fn dispatch(
                     WebError::BadRequest(format!("Invalid browser add-to-chat JSON: {e}"))
                 });
             match parsed.and_then(|req_body| {
+                validate_web_browser_add_to_chat(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -27040,6 +27081,8 @@ fn dispatch(
             let parsed: Result<BrowserLogsReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid browser logs JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_browser_logs(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -31426,6 +31469,116 @@ mod editor_web_tests {
             assert!(validate_web_opencode_settings_update(&bad).is_err());
         }
     }
+
+    #[test]
+    fn wave33_web_validates_browser_requests_fail_closed() {
+        assert!(
+            validate_web_browser_open(&BrowserOpenReq {
+                profile: "default".to_owned(),
+                user_agent_override: None,
+                preview_proxy_only: true,
+                allow_downloads: false,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_browser_open(&BrowserOpenReq {
+                profile: "../escape".to_owned(),
+                user_agent_override: None,
+                preview_proxy_only: true,
+                allow_downloads: false,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_navigate(&BrowserNavigateReq {
+                profile: "default".to_owned(),
+                url: "https://127.0.0.1/".to_owned(),
+                elements: Vec::new(),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_browser_navigate(&BrowserNavigateReq {
+                profile: "default".to_owned(),
+                url: "javascript:alert(1)".to_owned(),
+                elements: Vec::new(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_snapshot(&BrowserSnapshotReq {
+                profile: "default".to_owned(),
+                max_tokens: 0,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_act(&BrowserActReq {
+                profile: "default".to_owned(),
+                target: srx_proto::BrowserElementRefDto {
+                    handle: "@e1".to_owned(),
+                    frame_epoch: 1,
+                    role: "button".to_owned(),
+                    accessible_name: String::new(),
+                },
+                action_json: "   ".to_owned(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_add_to_chat(&BrowserAddToChatReq {
+                profile: "default".to_owned(),
+                handle: "bad\u{202E}h".to_owned(),
+                frame_epoch: 1,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_logs(&BrowserLogsReq {
+                profile: "-flag".to_owned(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_resize(&BrowserResizeReq {
+                profile: "default".to_owned(),
+                width: 1280,
+                height: 720,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_browser_resize(&BrowserResizeReq {
+                profile: "default".to_owned(),
+                width: 5000,
+                height: 720,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_input(&BrowserInputReq {
+                profile: "default".to_owned(),
+                frame_epoch: 1,
+                kind: "eval".to_owned(),
+                payload_json: "{}".to_owned(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_history(&BrowserHistoryReq {
+                profile: "default".to_owned(),
+                action: "wipe".to_owned(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_browser_close(&BrowserCloseReq {
+                profile: "a/b".to_owned(),
+            })
+            .is_err()
+        );
+    }
 }
 
 fn extract_outliner_page_title(content: &str, is_org: bool, fallback: &str) -> String {
@@ -32293,6 +32446,127 @@ fn validate_web_opencode_settings_update(
         return Err("work_mode is invalid.");
     }
     Ok(())
+}
+
+fn validate_web_browser_profile(raw: &str) -> Result<(), &'static str> {
+    let p = raw.trim();
+    if has_unsafe_web_form_char(raw)
+        || p.is_empty()
+        || p.len() > 64
+        || p.starts_with('-')
+        || p.contains('/')
+        || p.contains('\\')
+        || p.contains("..")
+        || p.chars().any(char::is_whitespace)
+    {
+        return Err("browser profile is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_open(req: &BrowserOpenReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    if let Some(ua) = req.user_agent_override.as_deref()
+        && (ua.len() > 256 || has_unsafe_web_form_char(ua))
+    {
+        return Err("user_agent_override is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_navigate(req: &BrowserNavigateReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    let url = req.url.trim();
+    let lower = url.to_ascii_lowercase();
+    if url.is_empty()
+        || url.len() > 2_048
+        || url.chars().any(char::is_whitespace)
+        || has_unsafe_web_form_char(&req.url)
+        || !(lower.starts_with("http://") || lower.starts_with("https://"))
+    {
+        return Err("browser url is invalid.");
+    }
+    if req.elements.len() > 256 {
+        return Err("too many browser elements.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_snapshot(req: &BrowserSnapshotReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    if !(1..=32_768).contains(&req.max_tokens) {
+        return Err("max_tokens must be within 1..=32768.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_act(req: &BrowserActReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    let handle = req.target.handle.trim();
+    if handle.is_empty() || handle.len() > 64 || has_unsafe_web_form_char(&req.target.handle) {
+        return Err("browser handle is invalid.");
+    }
+    if req.action_json.trim().is_empty()
+        || req.action_json.len() > 4_096
+        || has_unsafe_web_form_char(&req.action_json)
+    {
+        return Err("browser action_json is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_add_to_chat(req: &BrowserAddToChatReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    let handle = req.handle.trim();
+    if handle.is_empty() || handle.len() > 64 || has_unsafe_web_form_char(&req.handle) {
+        return Err("browser handle is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_logs(req: &BrowserLogsReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)
+}
+
+fn validate_web_browser_resize(req: &BrowserResizeReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    if !(1..=4_096).contains(&req.width) || !(1..=4_096).contains(&req.height) {
+        return Err("browser viewport dimensions must be within 1..=4096.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_input(req: &BrowserInputReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    if has_unsafe_web_form_char(&req.kind)
+        || !matches!(
+            req.kind.trim().to_ascii_lowercase().as_str(),
+            "click" | "type" | "key" | "scroll" | "pinch"
+        )
+    {
+        return Err("browser input kind is invalid.");
+    }
+    if req.payload_json.len() > 4_096 || has_unsafe_web_form_char(&req.payload_json) {
+        return Err("browser payload_json is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_history(req: &BrowserHistoryReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)?;
+    if has_unsafe_web_form_char(&req.action)
+        || !matches!(
+            req.action.trim().to_ascii_lowercase().as_str(),
+            "list" | "back" | "forward" | "reload"
+        )
+    {
+        return Err("browser history action is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_browser_close(req: &BrowserCloseReq) -> Result<(), &'static str> {
+    validate_web_browser_profile(&req.profile)
 }
 
 fn map_frontier_status_code(raw: &str) -> Option<&'static str> {
