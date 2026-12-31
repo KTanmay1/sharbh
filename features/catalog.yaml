@@ -1208,6 +1208,7 @@ capabilities:
       - ADR-0038
       - ADR-0042
       - ADR-0045
+      - ADR-0049
     specs:
       - specs/verify.md
       - features/frontier.md

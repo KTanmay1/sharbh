@@ -87,7 +87,7 @@ gh attestation verify oci://ghcr.io/tantrh/sharbh:0.0.1 --owner Tantrh
 
 <!-- srx:sync:start:readme_status -->
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 48 ADRs (45 accepted, 3 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1198-tool audit](./dossiers/README.md), [584 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
+> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 49 ADRs (46 accepted, 3 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1198-tool audit](./dossiers/README.md), [584 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
 <!-- srx:sync:end:readme_status -->
 
 ---
@@ -323,7 +323,7 @@ Full budget details live in [design/architecture.md](./design/architecture.md).
 
 <!-- srx:sync:start:readme_adr_drawer -->
 <details>
-<summary><strong>Architecture Decisions (48 ADRs: 45 Accepted, 3 Proposed)</strong></summary>
+<summary><strong>Architecture Decisions (49 ADRs: 46 Accepted, 3 Proposed)</strong></summary>
 
 Each external library sits behind a first-party Sharbh trait in [adr/README.md](./adr/README.md):
 
@@ -377,6 +377,7 @@ Each external library sits behind a first-party Sharbh trait in [adr/README.md](
 | [ADR-0046](./adr/0046-ingress.md) | Edge Ingress, ScheduledGrantV1, and Managed CLI Catalog | `KERNEL_V23_DDL` (`96` tables), `EXT_CAP_EDGE_INGRESS_V1`, `EDGE_INGRESS_RANGE` (`0x0148..=0x0151`), `srx_scheduled_grant_v1` audit `ext_jcs`, `inv-sched-1..5`, `srx-bots.db` v4, `RFC 9728`/`RFC 8707` custody boundary, `FF-037` `ManagedCliCatalog`, and `jiff` timezone gate (`srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-bots`, `srx-mcp`, `srx-sandbox`, `srx-agent`, `srx-sys`, `srxd`, `srx`) |
 | [ADR-0047](./adr/0047-studios.md) | Retain WebGL2 Games with Verified Engineering Narrative and References | `Trika` web portals (`sharbh`, `shulni`, `prangri`), `tools/srx-site`, `tools/srx-flagship`, `tools/srx-arcade`, `crates/sn-site`, `crates/pn-site`, and `GameNarrativeRecord` build-time validation (keeps `adr/0013-arcade.md`, `design/flagship.md`, `design/arcade.md`, and `design/optics.md` active) |
 | [ADR-0048](./adr/0048-twin.md) | Stateful Runtime Twins via Mandrh `fork_world()` and Scrubbed OTLP Ingestion (`RFC-C2`) | `EXT_CAP_TWIN_V1`, `MANDRH_RANGE` `0x0D99..=0x0D9C`, `inv-twin-*` Cedar invariants, `RuntimeTwinProvider`, `4 KiB` OTLP skeleton scrubbing, snapshot diffing, `srxd` lane isolation, stale-lease reaping, and six-surface parity (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srxd`, `srx`, `srx-tui`, `srx-ui`, `srx-web`). |
+| [ADR-0049](./adr/0049-speculate.md) | Speculative Drafts, Fail-Closed AC Power Gate, and Bounded Dream Worker (`RFC-H1B`) | `EXT_CAP_SPECULATE_V1`, `DREAM` range `0x0BE0..=0x0BE3`, `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe`, `inv-speculate-1..4`, `"srx_speculate_v1"` audit `ext_jcs`, `srx-dream --serve`, `srx-telemetry` counters, `srxd` lane isolation, `srx speculate` CLI, `srx diag top`, and `0 B JS` `srx-web` `/speculate` UI (`srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
 
 </details>
 <!-- srx:sync:end:readme_adr_drawer -->
@@ -516,7 +517,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 | [specs/README.md](./specs/README.md) | 10 normative Rust crate specifications, workspace DAG, and config map. |
 | [design/architecture.md](./design/architecture.md) | Master system architecture, CUJs, alternatives, NFRs, and file-by-file plan. |
 | [features/matrix.md](./features/matrix.md) | Cross-ADE feature matrix, token-overhead matrix, and auth-rotation matrix. |
-| [adr/README.md](./adr/README.md) | 48 Architecture Decision Records (45 accepted, 3 proposed) and exit triggers. |
+| [adr/README.md](./adr/README.md) | 49 Architecture Decision Records (46 accepted, 3 proposed) and exit triggers. |
 | [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, Mermaid standard, and ASD-STE100 rules. |
 <!-- srx:sync:end:readme_docs_table -->
 

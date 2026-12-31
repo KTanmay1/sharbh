@@ -2,10 +2,10 @@
 
 * **Author:** Sarvex ☠ Jatasra (@sarvex) <sarvex.jatasra@gmail.com>
 * **Version:** `0.0.1`
-* **Status:** Draft (`v0.2.0` / `v0.3.0` Opt-In RFC)
+* **Status:** Implemented (`01e444d71`, `65e0899a9`, `0ed44915f`, `3c61bb6ca`, [ADR-0049](../adr/0049-speculate.md))
 * **Date:** `2026-12-31`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **References:** [Design Index](./README.md) | [HAVO Umbrella](./havo.md) | [RFC-H1 Attention](./attention.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Frontier](./frontier.md) | [Convergence](./convergence.md) | [Edge Ingress](./ingress.md) | [Review Units (RFC-A)](./review.md) | [Storage](./storage.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0046: Ingress](../adr/0046-ingress.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
+* **References:** [Design Index](./README.md) | [HAVO Umbrella](./havo.md) | [RFC-H1 Attention](./attention.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Frontier](./frontier.md) | [Convergence](./convergence.md) | [Edge Ingress](./ingress.md) | [Review Units (RFC-A)](./review.md) | [Storage](./storage.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0046: Ingress](../adr/0046-ingress.md) | [ADR-0049: Speculate](../adr/0049-speculate.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
 
 ---
 
@@ -29,7 +29,7 @@
 
 If the developer opens that task later, Sharbh shows the verified draft immediately. If `HEAD` moves, AC power drops, or input arrives, Sharbh aborts or discards the draft cleanly.
 
-All normative extensions stay additive atop `KERNEL_V22_DDL` (`95` tables, [ADR-0046](../adr/0046-ingress.md)). This RFC targets `KERNEL_V23_DDL` (`96` tables), spends `0` primary `CapFlags` bits, reuses the reserved `DREAM` opcode range (`0x0BE0..=0x0BE3`), and keeps `srx-audit.db` frozen at `user_version = 1`.
+All normative extensions land additively atop `KERNEL_V23_DDL` (`96` tables, [ADR-0046](../adr/0046-ingress.md)). This implementation ships `KERNEL_V24_DDL` (`97` tables, [ADR-0049](../adr/0049-speculate.md)), spends `0` primary `CapFlags` bits, reuses the reserved `DREAM` opcode range (`0x0BE0..=0x0BE3`), and keeps `srx-audit.db` frozen at `user_version = 1`.
 
 ---
 

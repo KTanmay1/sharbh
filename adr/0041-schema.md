@@ -11,13 +11,13 @@
 
 The first freeze text planned four schema versions, one for each release from `v0.1.0` to `v0.4.0`. It planned `46` tables at `user_version = 1`.
 
-The code now has `21` versions. `KERNEL_SCHEMA_VERSION` is `21`, and a new database holds `94` tables. Issue `#1492` asks for one record that agrees with the code.
+The code now has `24` versions. `KERNEL_SCHEMA_VERSION` is `24`, and a new database holds `97` tables. Issue `#1492` asks for one record that agrees with the code.
 
 This ADR records the shipped code. It does not change the code.
 
 ## Decision
 
-The kernel schema contract is the forward-only ladder `1..21` in `crates/srx-store/src/ddl.rs`. The code does not squash the ladder into one baseline.
+The kernel schema contract is the forward-only ladder `1..24` in `crates/srx-store/src/ddl.rs`. The code does not squash the ladder into one baseline.
 
 | `user_version` | Tables added | Total | Change | Source |
 | ---: | ---: | ---: | :--- | :--- |
@@ -42,18 +42,21 @@ The kernel schema contract is the forward-only ladder `1..21` in `crates/srx-sto
 | `19` | `1` | `89` | `incident_reproducers` | [repro.md](../design/repro.md) |
 | `20` | `2` | `91` | `wakeup_rules` and `wakeup_windows` (plus `plan_exec_links`, `local_automations`, and `worktree_ports` columns) | [multica.md](../design/multica.md), [ADR-0044](./0044-multica.md) |
 | `21` | `3` | `94` | `havo_attention_rollups`, `taste_priors`, and `taste_event_dedup` (plus `trg_org_policy_state_taste_monotonic`) | [attention.md](../design/attention.md), [ADR-0045](./0045-attention.md) |
+| `22` | `1` | `95` | `scheduled_grants` | [ingress.md](../design/ingress.md), [ADR-0046](./0046-ingress.md) |
+| `23` | `1` | `96` | `scheduled_grant_daily_spend` (plus `spend_reservations` table-swap and `trg_scheduled_grants_monotonic`) | [ingress.md](../design/ingress.md), [ADR-0046](./0046-ingress.md) |
+| `24` | `1` | `97` | `speculative_prebuilds` | [speculate.md](../design/speculate.md), [ADR-0049](./0049-speculate.md) |
 
 ### Open and Migration Behavior
 
-* A new database runs all DDL in one transaction and sets `user_version = 21`.
-* A database at `1..20` first gets one backup file, `<db>.pre-v21.bak`. Then each version step runs in its own transaction.
+* A new database runs all DDL in one transaction and sets `user_version = 24`.
+* A database at `1..23` first gets one backup file, `<db>.pre-v24.bak`. Then each version step runs in its own transaction.
 * A failed step restores the backup.
-* The store refuses a `user_version` above `21`.
+* The store refuses a `user_version` above `24`.
 * There is no downgrade migration.
 
 ### Release Labels
 
-The `ddl.rs` comments give `v0.2.0`, `v0.3.0`, and `v0.4.0` labels to versions `2`, `3`, and `4`. These labels do not gate the DDL. Each build creates all `94` tables.
+The `ddl.rs` comments give `v0.2.0`, `v0.3.0`, and `v0.4.0` labels to versions `2`, `3`, and `4`. These labels do not gate the DDL. Each build creates all `97` tables.
 
 ### Other Stores
 
@@ -61,7 +64,7 @@ The `ddl.rs` comments give `v0.2.0`, `v0.3.0`, and `v0.4.0` labels to versions `
 
 ## Consequences
 
-* A new kernel schema change adds version `22`. It does not edit the DDL of an earlier version.
+* A new kernel schema change adds version `25`. It does not edit the DDL of an earlier version.
 * The `46`-table count is the content of version `1`. It is not the size of a new database.
 * A squash before the first release tag needs a new ADR.
 

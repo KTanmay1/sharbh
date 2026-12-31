@@ -9,7 +9,7 @@
 These records lock Sharbh's foundation crates and runtime boundaries. Each record documents trade-offs, a first-party library or fork path, future enhancements, rejected options, and an exit trigger.
 
 <!-- srx:sync:start:adr_index_summary -->
-* **Records:** 48 (45 Accepted, 3 Proposed) | **Version:** `0.0.1`
+* **Records:** 49 (46 Accepted, 3 Proposed) | **Version:** `0.0.1`
 
 | ID | Title | Status | Scope |
 | :--- | :--- | :--- | :--- |
@@ -61,6 +61,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0046](./0046-ingress.md) | Edge Ingress, ScheduledGrantV1, and Managed CLI Catalog | **Accepted** | `KERNEL_V23_DDL` (`96` tables), `EXT_CAP_EDGE_INGRESS_V1`, `EDGE_INGRESS_RANGE` (`0x0148..=0x0151`), `srx_scheduled_grant_v1` audit `ext_jcs`, `inv-sched-1..5`, `srx-bots.db` v4, `RFC 9728`/`RFC 8707` custody boundary, `FF-037` `ManagedCliCatalog`, and `jiff` timezone gate (`srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-bots`, `srx-mcp`, `srx-sandbox`, `srx-agent`, `srx-sys`, `srxd`, `srx`) |
 | [ADR-0047](./0047-studios.md) | Retain WebGL2 Games with Verified Engineering Narrative and References | **Proposed** | `Trika` web portals (`sharbh`, `shulni`, `prangri`), `tools/srx-site`, `tools/srx-flagship`, `tools/srx-arcade`, `crates/sn-site`, `crates/pn-site`, and `GameNarrativeRecord` build-time validation (keeps `adr/0013-arcade.md`, `design/flagship.md`, `design/arcade.md`, and `design/optics.md` active) |
 | [ADR-0048](./0048-twin.md) | Stateful Runtime Twins via Mandrh `fork_world()` and Scrubbed OTLP Ingestion (`RFC-C2`) | **Accepted** | `EXT_CAP_TWIN_V1`, `MANDRH_RANGE` `0x0D99..=0x0D9C`, `inv-twin-*` Cedar invariants, `RuntimeTwinProvider`, `4 KiB` OTLP skeleton scrubbing, snapshot diffing, `srxd` lane isolation, stale-lease reaping, and six-surface parity (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srxd`, `srx`, `srx-tui`, `srx-ui`, `srx-web`). |
+| [ADR-0049](./0049-speculate.md) | Speculative Drafts, Fail-Closed AC Power Gate, and Bounded Dream Worker (`RFC-H1B`) | **Accepted** | `EXT_CAP_SPECULATE_V1`, `DREAM` range `0x0BE0..=0x0BE3`, `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe`, `inv-speculate-1..4`, `"srx_speculate_v1"` audit `ext_jcs`, `srx-dream --serve`, `srx-telemetry` counters, `srxd` lane isolation, `srx speculate` CLI, `srx diag top`, and `0 B JS` `srx-web` `/speculate` UI (`srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
 <!-- srx:sync:end:adr_index_summary -->
 
 ## First-Party Library and Fork Policy
@@ -176,6 +177,7 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0046](./0046-ingress.md) | Edge ingress and `ScheduledGrantV1` add `KERNEL_V22_DDL` (`95` tables), `0x0148..=0x014F`, and `jiff` timezone gates | `inv-sched-1..5` Cedar guards, `srx-bots.db` v3, `RFC 9728`/`RFC 8707` custody wall, `ManagedCliCatalog` | `srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-bots`, `srx-mcp`, `srx-sandbox`, `srx-agent`, `srx-sys`, `srxd`, `srx` | Signed external webhook relays and multi-tenant trigger pools |
 | [ADR-0047](./0047-studios.md) | Proposed retirement of `125` WebGL2 arcade routes drops interactive games for `301` redirects | Retain `srx-island`, `sn-island`, and `pn-island` studios with host Cedar parity and zero-egress JSON | `tools/srx-site`, `tools/srx-island`, `crates/sn-island`, `crates/pn-island` | Phase `0`–`2` retirement and superseding `ADR-0013` once accepted |
 | [ADR-0048](./0048-twin.md) | Unconfigured hosts lack live `Mandrh` or `Tier1MicroVm` drivers; `<= 1` laptop VM twin | Fail-closed `TwinInfraDiverged`, `RFC-C1` default fast path, `Lane::Control` teardown, startup lease reap | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srxd`, `srx`, `srx-tui`, `srx-ui`, `srx-web` | Live `Mandrh` CI VM-fork runners and `srx-cluster` twin pools |
+| [ADR-0049](./0049-speculate.md) | Battery-only laptops and drifting branches skip speculation; `<= 2` leases and `$0.00` cap | `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe` AC gate, `inv-speculate-1..4`, `< 5 s` `Lane::Control` freeze | `srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `RFC-H1C` `.wasm` checker lifecycle and symbol-level OCC |
 
 ## Dependency Map to Normative Specs
 
