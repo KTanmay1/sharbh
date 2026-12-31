@@ -23,7 +23,8 @@ fn snap(
 }
 
 #[test]
-fn twin_diff_classifies_fixed_red_decayed_and_infra_diverged() -> Result<(), Box<dyn std::error::Error>> {
+fn twin_diff_classifies_fixed_red_decayed_and_infra_diverged()
+-> Result<(), Box<dyn std::error::Error>> {
     let skel = [1u8; 32];
     let base_fail = snap(skel, [2u8; 32], true, false, ("fs.order", "bad"));
     let cand_fix = snap(skel, [3u8; 32], false, false, ("fs.order", "ok"));
@@ -32,7 +33,10 @@ fn twin_diff_classifies_fixed_red_decayed_and_infra_diverged() -> Result<(), Box
     assert_eq!(r1.verdict, TwinDiffVerdict::FixedGreen);
     assert_eq!(r1.evidence_ref.status, EvidenceRefStatus::Passed);
     assert_eq!(r1.counterfactual_diff_digest, r2.counterfactual_diff_digest);
-    assert_eq!(r1.evidence_ref.counterfactual_diff_digest, Some(r1.counterfactual_diff_digest));
+    assert_eq!(
+        r1.evidence_ref.counterfactual_diff_digest,
+        Some(r1.counterfactual_diff_digest)
+    );
     assert_eq!(r1.changed_keys, vec!["fs.order".to_owned()]);
 
     // Host/hypervisor fault MUST classify as TwinInfraDiverged, never FixedGreen.
@@ -45,7 +49,10 @@ fn twin_diff_classifies_fixed_red_decayed_and_infra_diverged() -> Result<(), Box
     let cand_red = snap(skel, [4u8; 32], true, false, ("fs.order", "bad"));
     let rr = build_twin_snapshot_diff(&base_fail, &cand_red)?;
     assert_eq!(rr.verdict, TwinDiffVerdict::ReproducedRed);
-    assert_eq!(rr.evidence_ref.status, EvidenceRefStatus::CounterexampleFound);
+    assert_eq!(
+        rr.evidence_ref.status,
+        EvidenceRefStatus::CounterexampleFound
+    );
 
     // Non-failing base drifted relative to candidate -> ProofDecayed.
     let base_ok = snap(skel, [5u8; 32], false, false, ("fs.order", "old"));
@@ -57,5 +64,36 @@ fn twin_diff_classifies_fixed_red_decayed_and_infra_diverged() -> Result<(), Box
     // Mismatched skeleton digest fails closed.
     let other_skel = snap([9u8; 32], [3u8; 32], false, false, ("fs.order", "ok"));
     assert!(build_twin_snapshot_diff(&base_fail, &other_skel).is_err());
+    Ok(())
+}
+
+#[test]
+fn twin_diff_rejects_zero_digest_unless_infra_diverged_and_bounds_keys()
+-> Result<(), Box<dyn std::error::Error>> {
+    let skel = [1u8; 32];
+    let base_fail = snap(skel, [2u8; 32], true, false, ("fs.order", "bad"));
+    let cand_zero = snap(skel, [0u8; 32], false, false, ("fs.order", "ok"));
+    assert!(build_twin_snapshot_diff(&base_fail, &cand_zero).is_err());
+
+    let cand_zero_div = snap(skel, [0u8; 32], false, true, ("fs.order", "ok"));
+    let div_res = build_twin_snapshot_diff(&base_fail, &cand_zero_div)?;
+    assert_eq!(div_res.verdict, TwinDiffVerdict::TwinInfraDiverged);
+    assert_eq!(div_res.evidence_ref.status, EvidenceRefStatus::Incomplete);
+
+    let dirty_key = snap(skel, [3u8; 32], false, false, ("bad\u{202E}k", "ok"));
+    assert!(build_twin_snapshot_diff(&base_fail, &dirty_key).is_err());
+
+    let mut huge = BTreeMap::new();
+    for i in 0..1025 {
+        huge.insert(format!("k{i}"), "v".to_owned());
+    }
+    let huge_snap = TwinSnapshotSummary {
+        skeleton_blake3: skel,
+        state_digest: [3u8; 32],
+        reproduced_failure: false,
+        infra_diverged: false,
+        observed_keys: huge,
+    };
+    assert!(build_twin_snapshot_diff(&base_fail, &huge_snap).is_err());
     Ok(())
 }
