@@ -16,7 +16,7 @@ use srx_proto::{
     DiffCommentRecord, InboxDeliveryMode, LearnDraftResp, MachineRecord, SubagentDto,
     ThreadCheckpointRecord, ThreadQueueItem, ThreadRecord, WorktreePrDraftResp,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path};
 
 /// Maximum warm session snapshots retained in the desktop LRU cache (`design/opencode.md`).
@@ -422,6 +422,9 @@ pub struct OpenCodeDeskState {
     pub mutations_locked_until_refresh: bool,
     pub agent_profile: AgentProfileKind,
     pub chat_composer: ChatComposerState,
+    /// Per-session prompts that failed before srxd accepted them, kept so the text
+    /// returns to its own session when the composer is free again.
+    pub pending_prompt_drafts: BTreeMap<String, String>,
     pub chat_messages: Vec<String>,
     pub thread_cards: Vec<ThreadCard>,
     pub selected_turn_id: Option<u64>,
@@ -495,6 +498,7 @@ impl Default for OpenCodeDeskState {
             mutations_locked_until_refresh: false,
             agent_profile: AgentProfileKind::Write,
             chat_composer: ChatComposerState::default(),
+            pending_prompt_drafts: BTreeMap::new(),
             chat_messages: vec![
                 "Sharbh ADE ready. Use / for commands or @ for context.".to_owned(),
             ],

@@ -2960,6 +2960,9 @@ pub(crate) fn is_transport_disconnect(err: &SurfaceError) -> bool {
         || lower.contains("response plane mismatch")
         || lower.contains("sequence")
         || lower.contains("eof")
+        // `read_exact` on a socket the daemon closed mid-frame reports this std message, which
+        // has no "eof" text; a dropped daemon connection must still read as a transport loss.
+        || lower.contains("failed to fill whole buffer")
 }
 
 #[cfg(unix)]

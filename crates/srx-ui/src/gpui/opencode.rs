@@ -809,6 +809,42 @@ impl SharbhDesktopView {
         self.status_message = "Offline: connect with --state-dir to import sessions.".to_owned();
     }
 
+    /// Puts an unsent prompt back into the composer. The submit path cleared the composer
+    /// first, so this never clobbers newer text. A `/btw` prompt keeps its prefix.
+    fn restore_prompt_to_composer(&mut self, prompt: String, btw: bool) {
+        self.oc.chat_composer.input = if btw {
+            format!("/btw {prompt}")
+        } else {
+            prompt
+        };
+    }
+
+    /// Keeps a prompt that failed before srxd accepted it, so the text is never lost. It
+    /// returns to the composer when its own session is active and the composer is free;
+    /// otherwise it waits in a per-session draft (restored on switch) so two sessions never
+    /// cross. `sid` is `None` only for a failed first send that had no session yet.
+    fn keep_failed_prompt(&mut self, sid: Option<&str>, prompt: String, btw: bool, err: &str) {
+        if !btw {
+            self.chat_turn_streamed_delta = false;
+        }
+        let text = if btw {
+            format!("/btw {prompt}")
+        } else {
+            prompt
+        };
+        let active_here = sid.is_none_or(|s| self.oc.active_session_id.as_deref() == Some(s));
+        if active_here && self.oc.chat_composer.input.trim().is_empty() {
+            self.oc.chat_composer.input = text;
+            self.status_message = format!("Prompt failed: {err} (message kept in the composer)");
+        } else if let Some(s) = sid {
+            self.oc.pending_prompt_drafts.insert(s.to_owned(), text);
+            self.status_message = format!("Prompt failed: {err} (message kept for session {s})");
+        } else {
+            self.last_submitted_prompt = Some(text);
+            self.status_message = format!("Prompt failed: {err} (message kept)");
+        }
+    }
+
     pub fn submit_chat_composer_live(&mut self) {
         if self.shell.is_kiosk_tv() {
             self.status_message = "TV Kiosk is read-only.".to_owned();
@@ -1550,6 +1586,13 @@ impl SharbhDesktopView {
     fn oc_create_and_send_prompt(&mut self, prompt: String, btw: bool) {
         #[cfg(unix)]
         if let Some(sd) = self.shell.daemon_state_dir() {
+            if let Some(msg) = chat_prompt_oversize_message(&prompt) {
+                self.chat_composer_model.set_streaming(false);
+                self.restore_prompt_to_composer(prompt, btw);
+                self.status_message = msg;
+                return;
+            }
+            let keep = prompt.clone();
             let delivery = self.oc.delivery_mode;
             let agent_mode = self.oc.agent_mode.clone();
             let model_id = self.selected_chat_model_id();
@@ -1567,13 +1610,11 @@ impl SharbhDesktopView {
                 }) {
                     Ok(c) => c,
                     Err(e) => {
-                        let msg = format!("Create session failed: {e}");
+                        let msg = format!("session create failed: {e}");
+                        let keep = keep.clone();
                         return Box::new(move |view| {
                             view.chat_composer_model.set_streaming(false);
-                            if !btw {
-                                view.chat_turn_streamed_delta = false;
-                            }
-                            view.status_message = msg;
+                            view.keep_failed_prompt(None, keep, btw, &msg);
                         });
                     }
                 };
@@ -1622,17 +1663,26 @@ impl SharbhDesktopView {
                             };
                         }
                         Err(e) => {
-                            if !btw {
+                            if !btw && crate::daemon::is_transport_disconnect(&e) {
+                                // Connection lost after the request reached srxd (unknown) = treat
+                                // as accepted. The turn may have run, so do not return the text to
+                                // the composer. It stays reachable through last_submitted_prompt;
+                                // the StreamReset banner tells the user to reload, not resend.
                                 view.chat_turn_streamed_delta = false;
+                                view.apply_prompt_send_error(btw, &e);
+                            } else {
+                                // Error before srxd accepted the prompt (connect refused, session
+                                // create failure, BadRequest, or a read-only /btw query) = safe to
+                                // return the text to the composer.
+                                view.keep_failed_prompt(Some(&sid), keep, btw, &e.to_string());
                             }
-                            view.apply_prompt_send_error(btw, &e);
                         }
                     }
                 })
             });
             return;
         }
-        let _ = (prompt, btw);
+        self.restore_prompt_to_composer(prompt, btw);
         self.status_message = "Offline: connect with --state-dir to send prompts.".to_owned();
     }
 
@@ -1641,6 +1691,11 @@ impl SharbhDesktopView {
     /// Returns `true` when cached detail nodes were immediately available.
     pub fn oc_switch_session(&mut self, session_id: String) -> bool {
         let hit = self.oc.begin_session_switch(&session_id);
+        if self.oc.chat_composer.input.trim().is_empty()
+            && let Some(text) = self.oc.pending_prompt_drafts.remove(&session_id)
+        {
+            self.oc.chat_composer.input = text;
+        }
         self.status_message = if hit {
             format!("Switched to cached session {session_id} (refreshing)...")
         } else {
@@ -1695,8 +1750,10 @@ impl SharbhDesktopView {
 
     pub(crate) fn oc_send_prompt(&mut self, prompt: String, btw: bool) {
         if !btw && !self.oc.can_mutate_active_session(None) {
+            self.restore_prompt_to_composer(prompt, btw);
             self.status_message =
-                "Session switch refresh in progress; retry once synced.".to_owned();
+                "Session switch refresh in progress; retry once synced (message kept in the composer)."
+                    .to_owned();
             return;
         }
         #[cfg(unix)]
@@ -1704,6 +1761,13 @@ impl SharbhDesktopView {
             self.shell.daemon_state_dir(),
             self.oc.active_session_id.clone(),
         ) {
+            if let Some(msg) = chat_prompt_oversize_message(&prompt) {
+                self.chat_composer_model.set_streaming(false);
+                self.restore_prompt_to_composer(prompt, btw);
+                self.status_message = msg;
+                return;
+            }
+            let keep = prompt.clone();
             let delivery = self.oc.delivery_mode;
             let agent_mode = self.oc.agent_mode.clone();
             let model_id = self.selected_chat_model_id();
@@ -1764,16 +1828,26 @@ impl SharbhDesktopView {
                             };
                         }
                         Err(e) => {
-                            if !btw {
+                            if !btw && crate::daemon::is_transport_disconnect(&e) {
+                                // Connection lost after the request reached srxd (unknown) = treat
+                                // as accepted. The turn may have run, so do not return the text to
+                                // the composer. It stays reachable through last_submitted_prompt;
+                                // the StreamReset banner tells the user to reload, not resend.
                                 view.chat_turn_streamed_delta = false;
+                                view.apply_prompt_send_error(btw, &e);
+                            } else {
+                                // Error before srxd accepted the prompt (connect refused, session
+                                // create failure, BadRequest, or a read-only /btw query) = safe to
+                                // return the text to the composer.
+                                view.keep_failed_prompt(Some(&sid), keep, btw, &e.to_string());
                             }
-                            view.apply_prompt_send_error(btw, &e);
                         }
                     }
                 })
             });
             return;
         }
+        self.restore_prompt_to_composer(prompt, btw);
         self.status_message = "Offline: connect with --state-dir to send prompts.".to_owned();
     }
 
@@ -2959,6 +3033,34 @@ fn validate_ui_json_doc(raw: &str, label: &str) -> Result<String, String> {
 
 /// Upper bound on workspace files scanned for `@` mention matches (bounds time).
 const MENTION_FILE_SCAN_CAP: usize = 4096;
+
+/// Headroom under `INLINE_PAYLOAD_CAP` reserved for the `ChatPromptReq` JSON envelope
+/// (session id, mode, model, field names) when checking an outgoing prompt. It mirrors the
+/// srx-tui composer send guard, so the desktop never attempts a send the client frame cap
+/// would reject.
+const CHAT_PROMPT_SEND_RESERVE_BYTES: usize = 2 * 1024;
+
+/// Returns a message when a prompt would push `CMD_CHAT_PROMPT` past `SocketPlane::Client`'s
+/// 64 KiB frame cap, so the desktop refuses the send before it fails. `None` means it fits.
+/// The length is the JSON-escaped text, because escaping quotes, newlines, and Unicode makes
+/// the encoded request larger than the raw text.
+fn chat_prompt_oversize_message(prompt: &str) -> Option<String> {
+    let escaped_len = serde_json::to_string(prompt)
+        .map(|s| s.len())
+        .unwrap_or(prompt.len());
+    let cap = srx_proto::INLINE_PAYLOAD_CAP;
+    let budget = cap.saturating_sub(CHAT_PROMPT_SEND_RESERVE_BYTES);
+    if escaped_len > budget {
+        Some(format!(
+            "prompt too large for the local daemon. The encoded request is {escaped_len} bytes. \
+             The local IPC frame limit is {cap} bytes (64 KiB). JSON escaping of quotes, \
+             newlines, and Unicode makes the encoded request larger than the text. \
+             Shorten the prompt, or split the work into smaller prompts."
+        ))
+    } else {
+        None
+    }
+}
 
 fn is_confined_composer_rel_path(raw: &str) -> bool {
     let trimmed = raw.trim();
