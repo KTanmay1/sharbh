@@ -2312,6 +2312,20 @@ impl DaemonRuntime {
         Ok(self.org_status_from_row(&next, now_ns))
     }
 
+    /// Returns `true` when `org_policy_state` marks `'bootstrap:selfhost'` frozen.
+    pub fn is_bootstrap_selfhost_frozen(&self) -> Result<bool, DaemonError> {
+        if let Ok(states) = self.org_states.lock()
+            && let Some(row) = states.get(srx_store::BOOTSTRAP_ORG_SCOPE)
+        {
+            return Ok(row.freeze_active);
+        }
+        self.kernel_db
+            .lock()
+            .map_err(|_| DaemonError::Io("kernel_db lock poisoned".to_owned()))?
+            .is_bootstrap_selfhost_frozen()
+            .map_err(|e| DaemonError::Store(e.to_string()))
+    }
+
     fn handle_org_freeze(
         &self,
         req: &EmergencyFreezeFrameV1,
@@ -2339,11 +2353,28 @@ impl DaemonRuntime {
             freeze_epoch: req.policy_epoch,
             updated_ns: now_ns,
         };
-        self.kernel_db
+        let db = self
+            .kernel_db
             .lock()
-            .map_err(|_| DaemonError::Io("kernel_db lock poisoned".to_owned()))?
-            .upsert_org_policy_state(&next)
+            .map_err(|_| DaemonError::Io("kernel_db lock poisoned".to_owned()))?;
+        db.upsert_org_policy_state(&next)
             .map_err(|e| DaemonError::Store(e.to_string()))?;
+        if req.org_scope == srx_store::BOOTSTRAP_ORG_SCOPE {
+            let ext = srx_store::BootstrapExtV1 {
+                schema_ver: srx_store::BOOTSTRAP_EXT_SCHEMA_VER,
+                action: "freeze_scope".to_owned(),
+                generation: req.policy_epoch,
+                manifest_sha256: None,
+                candidate_oid: None,
+                quorum_verified: 1,
+                walkthrough_required: true,
+                freeze_scope: Some(srx_store::BOOTSTRAP_ORG_SCOPE.to_owned()),
+                reason: Some(format!("reason_code={}", req.reason_code)),
+            };
+            db.enqueue_bootstrap_audit(&ext, "srxd", now_ns)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+        }
+        drop(db);
         if let Ok(mut states) = self.org_states.lock() {
             states.insert(next.org_scope.clone(), next.clone());
         }
@@ -2383,11 +2414,28 @@ impl DaemonRuntime {
             updated_ns: now_ns,
             ..existing
         };
-        self.kernel_db
+        let db = self
+            .kernel_db
             .lock()
-            .map_err(|_| DaemonError::Io("kernel_db lock poisoned".to_owned()))?
-            .upsert_org_policy_state(&next)
+            .map_err(|_| DaemonError::Io("kernel_db lock poisoned".to_owned()))?;
+        db.upsert_org_policy_state(&next)
             .map_err(|e| DaemonError::Store(e.to_string()))?;
+        if req.org_scope == srx_store::BOOTSTRAP_ORG_SCOPE {
+            let ext = srx_store::BootstrapExtV1 {
+                schema_ver: srx_store::BOOTSTRAP_EXT_SCHEMA_VER,
+                action: "freeze_clear".to_owned(),
+                generation: next.policy_epoch,
+                manifest_sha256: None,
+                candidate_oid: None,
+                quorum_verified: u16::try_from(req.signatures.len()).unwrap_or(u16::MAX),
+                walkthrough_required: true,
+                freeze_scope: Some(srx_store::BOOTSTRAP_ORG_SCOPE.to_owned()),
+                reason: None,
+            };
+            db.enqueue_bootstrap_audit(&ext, "srxd", now_ns)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+        }
+        drop(db);
         if let Ok(mut states) = self.org_states.lock() {
             states.insert(next.org_scope.clone(), next.clone());
         }

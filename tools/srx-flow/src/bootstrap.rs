@@ -1,6 +1,6 @@
 //! Zero-dependency Checkpoint `0C` `N-1` bootstrap verifier launcher and state manager.
 
-use crate::worktree::{is_bidi_override, run_command_bounded};
+use crate::worktree::is_bidi_override;
 use std::collections::BTreeSet;
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -731,11 +731,35 @@ pub fn format_bootstrap_receipt_trailer(blake3_hex: &str) -> Result<String, Stri
     ))
 }
 
+/// Optional verification flags forwarded to `n-minus-1/srx-verify`.
+#[derive(Debug, Clone, Default)]
+pub struct BootstrapVerifyOptions<'a> {
+    pub min_quorum: Option<u16>,
+    pub nonce_db: Option<&'a Path>,
+    pub kernel_db: Option<&'a Path>,
+}
+
 /// Verifies the `$SRX_BOOTSTRAP_HOME/n-minus-1` bundle, state permissions, and freeze posture.
 pub fn verify_n1_bundle(
     repo: &Path,
     bootstrap_home: Option<&Path>,
     trust_root: Option<&Path>,
+) -> Result<(PathBuf, BootstrapState), String> {
+    verify_n1_bundle_with_options(
+        repo,
+        bootstrap_home,
+        trust_root,
+        &BootstrapVerifyOptions::default(),
+    )
+}
+
+/// Verifies the `$SRX_BOOTSTRAP_HOME/n-minus-1` bundle and forwards optional quorum, nonce,
+/// and kernel-db flags to `n-minus-1/srx-verify`.
+pub fn verify_n1_bundle_with_options(
+    repo: &Path,
+    bootstrap_home: Option<&Path>,
+    trust_root: Option<&Path>,
+    options: &BootstrapVerifyOptions<'_>,
 ) -> Result<(PathBuf, BootstrapState), String> {
     let home = resolve_bootstrap_home(repo, bootstrap_home)?;
     verify_bootstrap_home_permissions(&home)?;
@@ -781,13 +805,21 @@ pub fn verify_n1_bundle(
             "--dir",
             &n1_dir.to_string_lossy(),
         ]);
+        if let Some(q) = options.min_quorum {
+            cmd.args(["--min-quorum", &q.to_string()]);
+        }
+        if let Some(kdb) = options.kernel_db {
+            cmd.arg("--kernel-db").arg(kdb);
+        }
         apply_scrubbed_env(&mut cmd, Some(&home), &[])?;
-        let out = run_command_bounded(
+        let freeze_path = home.join("FREEZE");
+        let out = crate::worktree::run_command_bounded_with_freeze(
             &mut cmd,
             None,
             VERIFY_BIN_TIMEOUT,
             MAX_VERIFY_OUT_BYTES,
             MAX_VERIFY_OUT_BYTES,
+            Some(&freeze_path),
         )
         .map_err(|e| format!("failed to run N-1 srx-verify: {e}"))?;
         if !out.status.success() {

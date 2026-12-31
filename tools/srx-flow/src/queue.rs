@@ -770,15 +770,42 @@ fn eval_subset(
     let mut base_extra: Vec<(&str, String)> = vec![
         ("CARGO_INCREMENTAL", "0".to_owned()),
         ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
+        ("NO_COLOR", "1".to_owned()),
     ];
     #[cfg(unix)]
     base_extra.push(("GIT_CONFIG_GLOBAL", "/dev/null".to_owned()));
+    #[cfg(windows)]
+    base_extra.push(("GIT_CONFIG_GLOBAL", "NUL".to_owned()));
+    if n1_home.is_some() {
+        base_extra.push(("CARGO_NET_OFFLINE", "true".to_owned()));
+    }
     if let Some(ref sdir) = sandbox_home_guard.0 {
+        let tmp_dir = sdir.join("tmp");
+        let xdg_cfg = sdir.join("xdg-config");
+        let xdg_cache = sdir.join("xdg-cache");
+        for sub in [&tmp_dir, &xdg_cfg, &xdg_cache] {
+            fs::create_dir_all(sub).map_err(|_| FailureAttribution::ToolchainFault)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(sub, fs::Permissions::from_mode(0o700))
+                    .map_err(|_| FailureAttribution::ToolchainFault)?;
+            }
+        }
         let s = sdir.to_string_lossy().into_owned();
+        let t = tmp_dir.to_string_lossy().into_owned();
+        let xc = xdg_cfg.to_string_lossy().into_owned();
+        let xca = xdg_cache.to_string_lossy().into_owned();
         base_extra.push(("HOME", s.clone()));
+        base_extra.push(("TMPDIR", t.clone()));
+        base_extra.push(("TEMP", t.clone()));
+        base_extra.push(("TMP", t));
+        base_extra.push(("XDG_CONFIG_HOME", xc));
+        base_extra.push(("XDG_CACHE_HOME", xca));
         #[cfg(windows)]
         base_extra.push(("USERPROFILE", s));
     }
+    let freeze_file = n1_home.as_ref().map(|h| h.join("FREEZE"));
 
     let fold_report =
         fold_changelog_fragments(stage, false).map_err(|_| FailureAttribution::CodeDefect)?;
@@ -800,12 +827,13 @@ fn eval_subset(
         crate::bootstrap::apply_scrubbed_env(&mut sync_cmd, n1_home.as_deref(), &extra_env)
             .map_err(|_| FailureAttribution::ToolchainFault)?;
         sync_cmd.current_dir(stage);
-        let sync_out = run_command_bounded(
+        let sync_out = crate::worktree::run_command_bounded_with_freeze(
             &mut sync_cmd,
             None,
             BUILD_VERIFY_TIMEOUT,
             MAX_CMD_STDOUT_BYTES,
             MAX_CMD_STDERR_BYTES,
+            freeze_file.as_deref(),
         )
         .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !sync_out.status.success() {
@@ -823,12 +851,13 @@ fn eval_subset(
         crate::bootstrap::apply_scrubbed_env(&mut check_cmd, n1_home.as_deref(), &extra_env)
             .map_err(|_| FailureAttribution::ToolchainFault)?;
         check_cmd.current_dir(stage);
-        let check_out = run_command_bounded(
+        let check_out = crate::worktree::run_command_bounded_with_freeze(
             &mut check_cmd,
             None,
             BUILD_VERIFY_TIMEOUT,
             MAX_CMD_STDOUT_BYTES,
             MAX_CMD_STDERR_BYTES,
+            freeze_file.as_deref(),
         )
         .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !check_out.status.success() {
@@ -852,12 +881,13 @@ fn eval_subset(
         verify.args(["-c", cmd]).current_dir(stage);
         crate::bootstrap::apply_scrubbed_env(&mut verify, n1_home.as_deref(), &extra)
             .map_err(|_| FailureAttribution::ToolchainFault)?;
-        let out = run_command_bounded(
+        let out = crate::worktree::run_command_bounded_with_freeze(
             &mut verify,
             None,
             BUILD_VERIFY_TIMEOUT,
             MAX_CMD_STDOUT_BYTES,
             MAX_CMD_STDERR_BYTES,
+            freeze_file.as_deref(),
         )
         .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !out.status.success() {

@@ -973,6 +973,9 @@ fn dispatch_bootstrap(args: &[String]) -> Result<ExitCode, String> {
     let mut repo = default_repo()?;
     let mut home: Option<PathBuf> = None;
     let mut trust_root: Option<PathBuf> = None;
+    let mut min_quorum: Option<u16> = None;
+    let mut nonce_db: Option<PathBuf> = None;
+    let mut kernel_db: Option<PathBuf> = None;
     let mut source_dir: Option<PathBuf> = None;
     let mut generation: Option<u64> = None;
     let mut trust_root_version: u64 = 1;
@@ -985,6 +988,21 @@ fn dispatch_bootstrap(args: &[String]) -> Result<ExitCode, String> {
             "--home" => home = Some(PathBuf::from(next_val(args, &mut i, "--home")?)),
             "--trust-root" => {
                 trust_root = Some(PathBuf::from(next_val(args, &mut i, "--trust-root")?));
+            }
+            "--min-quorum" => {
+                let q = next_val(args, &mut i, "--min-quorum")?
+                    .parse::<u16>()
+                    .map_err(|e| format!("invalid --min-quorum: {e}"))?;
+                if q == 0 {
+                    return Err("--min-quorum must be >= 1".to_owned());
+                }
+                min_quorum = Some(q);
+            }
+            "--nonce-db" => {
+                nonce_db = Some(PathBuf::from(next_val(args, &mut i, "--nonce-db")?));
+            }
+            "--kernel-db" => {
+                kernel_db = Some(PathBuf::from(next_val(args, &mut i, "--kernel-db")?));
             }
             "--source-dir" => {
                 source_dir = Some(PathBuf::from(next_val(args, &mut i, "--source-dir")?));
@@ -1014,10 +1032,16 @@ fn dispatch_bootstrap(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "verify" => {
-            let (_resolved, state) = srx_flow::bootstrap::verify_n1_bundle(
+            let opts = srx_flow::bootstrap::BootstrapVerifyOptions {
+                min_quorum,
+                nonce_db: nonce_db.as_deref(),
+                kernel_db: kernel_db.as_deref(),
+            };
+            let (_resolved, state) = srx_flow::bootstrap::verify_n1_bundle_with_options(
                 &repo,
                 home.as_deref(),
                 trust_root.as_deref(),
+                &opts,
             )?;
             println!(
                 "OK: verified N-1 bootstrap bundle gen={} trust_root_v={}",

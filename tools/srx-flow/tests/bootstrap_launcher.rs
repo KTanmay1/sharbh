@@ -259,4 +259,37 @@ fn env_scrub_eval_policy_and_receipt_trailer_work() {
         format!("Bootstrap-Receipt: blake3:{}", "aa".repeat(32))
     );
     assert!(format_bootstrap_receipt_trailer("short").is_err());
+
+    // Strict cross-OS sandbox env does not forward ambient XDG_* or CARGO_NET_OFFLINE unless explicit.
+    let default_env = scrubbed_child_env(None, &[]).unwrap_or_else(|e| panic!("default env: {e}"));
+    assert!(!default_env.iter().any(|(k, _)| k.starts_with("XDG_")));
+    assert!(!default_env.iter().any(|(k, _)| k == "CARGO_NET_OFFLINE"));
+
+    let scrubbed = scrubbed_child_env(
+        None,
+        &[
+            ("TMPDIR", "/tmp/sb/tmp".to_owned()),
+            ("XDG_CONFIG_HOME", "/tmp/sb/xdg-config".to_owned()),
+            ("XDG_CACHE_HOME", "/tmp/sb/xdg-cache".to_owned()),
+            ("NO_COLOR", "1".to_owned()),
+            ("CARGO_NET_OFFLINE", "true".to_owned()),
+        ],
+    )
+    .unwrap_or_else(|e| panic!("scrubbed sandbox ok: {e}"));
+    assert!(
+        scrubbed
+            .iter()
+            .any(|(k, v)| k == "XDG_CONFIG_HOME" && v == "/tmp/sb/xdg-config")
+    );
+    assert!(
+        scrubbed
+            .iter()
+            .any(|(k, v)| k == "XDG_CACHE_HOME" && v == "/tmp/sb/xdg-cache")
+    );
+    assert!(
+        scrubbed
+            .iter()
+            .any(|(k, v)| k == "CARGO_NET_OFFLINE" && v == "true")
+    );
+    assert!(scrubbed.iter().any(|(k, v)| k == "NO_COLOR" && v == "1"));
 }

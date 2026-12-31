@@ -30,6 +30,7 @@ pub(crate) enum BoundedCommandError {
     Spawn(std::io::Error),
     StdinWrite(std::io::Error),
     TimedOut,
+    Frozen,
     Io(String),
 }
 
@@ -39,6 +40,7 @@ impl std::fmt::Display for BoundedCommandError {
             Self::Spawn(e) => write!(f, "{e}"),
             Self::StdinWrite(e) => write!(f, "stdin write failed: {e}"),
             Self::TimedOut => write!(f, "command timed out"),
+            Self::Frozen => write!(f, "command aborted by FREEZE sentinel"),
             Self::Io(msg) => write!(f, "{msg}"),
         }
     }
@@ -65,6 +67,50 @@ fn drain_bounded_reader<R: Read>(
     Ok(out)
 }
 
+fn terminate_process_group(child: &mut std::process::Child, is_pgroup: bool) {
+    let pid = child.id();
+    #[cfg(unix)]
+    if is_pgroup {
+        let neg_pid = format!("-{pid}");
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &neg_pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let grace_deadline = Instant::now() + Duration::from_millis(1_500);
+        while Instant::now() < grace_deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    let _ = Command::new("kill")
+                        .args(["-KILL", "--", &neg_pid])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &neg_pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    if is_pgroup {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = is_pgroup;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Runs `cmd` with piped output, a wall-clock `timeout`, and capped capture buffers.
 ///
 /// On success the function joins the reader threads and returns the captured output.
@@ -78,6 +124,32 @@ pub(crate) fn run_command_bounded(
     max_stdout_bytes: usize,
     max_stderr_bytes: usize,
 ) -> Result<BoundedCommandOutput, BoundedCommandError> {
+    run_command_bounded_with_freeze(
+        cmd,
+        stdin_bytes,
+        timeout,
+        max_stdout_bytes,
+        max_stderr_bytes,
+        None,
+    )
+}
+
+/// Runs `cmd` with bounded capture buffers, wall-clock `timeout`, and optional `freeze_file`
+/// abort that terminates the spawned process group in under 5 seconds.
+pub(crate) fn run_command_bounded_with_freeze(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+    freeze_file: Option<&Path>,
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
+    let is_pgroup = freeze_file.is_some();
+    #[cfg(unix)]
+    if is_pgroup {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
     cmd.stdin(if stdin_bytes.is_some() {
         Stdio::piped()
     } else {
@@ -88,15 +160,13 @@ pub(crate) fn run_command_bounded(
 
     let mut child = cmd.spawn().map_err(BoundedCommandError::Spawn)?;
     let Some(stdout_pipe) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_process_group(&mut child, is_pgroup);
         return Err(BoundedCommandError::Io(
             "stdout pipe unavailable".to_owned(),
         ));
     };
     let Some(stderr_pipe) = child.stderr.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_process_group(&mut child, is_pgroup);
         return Err(BoundedCommandError::Io(
             "stderr pipe unavailable".to_owned(),
         ));
@@ -112,8 +182,7 @@ pub(crate) fn run_command_bounded(
             }))
         }
         (Some(_), None) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_process_group(&mut child, is_pgroup);
             return Err(BoundedCommandError::Io("stdin pipe unavailable".to_owned()));
         }
         (None, _) => None,
@@ -126,6 +195,10 @@ pub(crate) fn run_command_bounded(
 
     let deadline = Instant::now() + timeout;
     let status = loop {
+        if freeze_file.is_some_and(Path::exists) {
+            terminate_process_group(&mut child, is_pgroup);
+            return Err(BoundedCommandError::Frozen);
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
@@ -135,16 +208,14 @@ pub(crate) fn run_command_bounded(
                     // pipe write ends open after the direct child is killed, and a
                     // join would block until it exits. The dropped handles detach the
                     // threads, which end when the last writer closes the pipe.
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_process_group(&mut child, is_pgroup);
                     return Err(BoundedCommandError::TimedOut);
                 }
                 let wait_for = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
                 std::thread::sleep(wait_for);
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_process_group(&mut child, is_pgroup);
                 return Err(BoundedCommandError::Io(e.to_string()));
             }
         }
@@ -1539,6 +1610,63 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout waited for the grandchild: {elapsed:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_bounded_with_freeze_kills_process_group_under_5s() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-flow-freeze-pg-{}-{}",
+            std::process::id(),
+            now_epoch_secs()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::create_dir_all(&dir);
+        let freeze_path = dir.join("FREEZE");
+        let pid_path = dir.join("grandchild.pid");
+
+        let freeze_writer = freeze_path.clone();
+        let waiter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = fs::write(&freeze_writer, b"freeze");
+        });
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $! > \"$PIDFILE\"; wait"])
+            .env("PIDFILE", &pid_path);
+        let started = Instant::now();
+        let res = run_command_bounded_with_freeze(
+            &mut cmd,
+            None,
+            Duration::from_secs(15),
+            1_024,
+            1_024,
+            Some(&freeze_path),
+        );
+        let elapsed = started.elapsed();
+        let _ = waiter.join();
+        assert!(
+            matches!(res, Err(BoundedCommandError::Frozen)),
+            "expected Frozen abort"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "FREEZE abort took too long: {elapsed:?}"
+        );
+        if let Ok(pid_raw) = fs::read_to_string(&pid_path) {
+            let gpid = pid_raw.trim();
+            if !gpid.is_empty() {
+                std::thread::sleep(Duration::from_millis(100));
+                let alive = Command::new("kill")
+                    .args(["-0", gpid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                assert!(!alive, "grandchild PID {gpid} survived FREEZE abort");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
