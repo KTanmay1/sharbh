@@ -57,6 +57,50 @@ const MAX_FORGE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FORGE_ITEMS: usize = 1_000;
 const MAX_STACK_BRANCHES: usize = 128;
 const MAX_GRAPHQL_ID_BYTES: usize = 256;
+const MAX_PR_TITLE_BYTES: usize = 512;
+const MAX_PR_BODY_BYTES: usize = 262_144;
+const MAX_PR_STATE_BYTES: usize = 64;
+
+fn validate_git_branch_ref(label: &str, value: &str) -> Result<(), AgentError> {
+    if value.is_empty()
+        || value.len() > 256
+        || value.starts_with('-')
+        || value.starts_with('/')
+        || value.starts_with('.')
+        || value.ends_with('/')
+        || value.ends_with('.')
+        || value.ends_with(".lock")
+        || value.contains("..")
+        || value.contains("//")
+        || value.contains("@{")
+        || value.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || is_bidi_or_invisible(c)
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+    {
+        return Err(AgentError::TransportFailed {
+            detail: format!("invalid {label} for draft pull request"),
+        });
+    }
+    Ok(())
+}
+
+fn sanitize_forge_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= max_chars {
+            break;
+        }
+        if ch.is_control() || is_bidi_or_invisible(ch) {
+            out.push('\u{FFFD}');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
 
 use srx_proto::is_invisible_format as is_bidi_or_invisible;
 
@@ -590,24 +634,33 @@ impl GitHubForgeClient {
         verify_mutation_approval(ctx.approval, ctx.now_ns)?;
         validate_url_segment("owner", owner, false)?;
         validate_url_segment("repo", repo, false)?;
-        for (label, value) in [
-            ("head_branch", draft.head_branch.as_str()),
-            ("base_branch", draft.base_branch.as_str()),
-        ] {
-            if value.is_empty()
-                || value.len() > 256
-                || value
-                    .chars()
-                    .any(|c| c.is_control() || is_bidi_or_invisible(c))
-            {
-                return Err(AgentError::TransportFailed {
-                    detail: format!("invalid {label} for draft pull request"),
-                });
-            }
-        }
-        if draft.title.trim().is_empty() {
+        validate_git_branch_ref("head_branch", &draft.head_branch)?;
+        validate_git_branch_ref("base_branch", &draft.base_branch)?;
+        if draft.head_branch == draft.base_branch {
             return Err(AgentError::TransportFailed {
-                detail: "draft pull request title must not be empty".to_owned(),
+                detail: "draft pull request head_branch and base_branch must differ".to_owned(),
+            });
+        }
+        if draft.title.trim().is_empty()
+            || draft.title.len() > MAX_PR_TITLE_BYTES
+            || draft
+                .title
+                .chars()
+                .any(|c| c.is_control() || is_bidi_or_invisible(c))
+        {
+            return Err(AgentError::TransportFailed {
+                detail: "draft pull request title is empty, oversized, or contains forbidden chars"
+                    .to_owned(),
+            });
+        }
+        if draft.body_markdown.len() > MAX_PR_BODY_BYTES
+            || draft.body_markdown.chars().any(|c| {
+                is_bidi_or_invisible(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            })
+        {
+            return Err(AgentError::TransportFailed {
+                detail: "draft pull request body is oversized or contains forbidden chars"
+                    .to_owned(),
             });
         }
         let body = serde_json::json!({
@@ -650,28 +703,32 @@ impl GitHubForgeClient {
             })?;
         Ok(PullRequestSummary {
             number,
-            title: val
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(&draft.title)
-                .to_owned(),
-            head_ref: val
-                .get("head")
-                .and_then(|h| h.get("ref"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(&draft.head_branch)
-                .to_owned(),
-            base_ref: val
-                .get("base")
-                .and_then(|b| b.get("ref"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(&draft.base_branch)
-                .to_owned(),
-            state: val
-                .get("state")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("draft")
-                .to_owned(),
+            title: sanitize_forge_text(
+                val.get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&draft.title),
+                MAX_PR_TITLE_BYTES,
+            ),
+            head_ref: sanitize_forge_text(
+                val.get("head")
+                    .and_then(|h| h.get("ref"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&draft.head_branch),
+                256,
+            ),
+            base_ref: sanitize_forge_text(
+                val.get("base")
+                    .and_then(|b| b.get("ref"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&draft.base_branch),
+                256,
+            ),
+            state: sanitize_forge_text(
+                val.get("state")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("draft"),
+                MAX_PR_STATE_BYTES,
+            ),
         })
     }
 }
@@ -1112,5 +1169,114 @@ mod tests {
             );
         }
         assert!(validate_url_segment("project", "org%2Fsub%2Frepo", true).is_ok());
+    }
+
+    struct StubTransport {
+        body: String,
+    }
+
+    impl ForgeHttpTransport for StubTransport {
+        fn send(&self, _req: &ForgeHttpRequest) -> Result<ForgeHttpResponse, AgentError> {
+            Ok(ForgeHttpResponse {
+                status: 201,
+                headers: BTreeMap::new(),
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    fn approved_receipt(now_ns: i64) -> ApprovalReceipt {
+        ApprovalReceipt {
+            receipt_id: [1u8; 16],
+            host_node_id: [0u8; 32],
+            device_id: [2u8; 16],
+            session_id: srx_proto::SessionId([3u8; 16]),
+            request_id: [4u8; 16],
+            challenge_nonce: [5u8; 32],
+            card_display_digest: srx_proto::Sha256Digest([6u8; 32]),
+            action_digest: srx_proto::ContentDigest([7u8; 32]),
+            decision: ApprovalDecision::ApproveOnce,
+            expires_ns: now_ns + 60_000,
+            signature: HardwareSig::Ed25519([9u8; 64]),
+        }
+    }
+
+    #[test]
+    fn create_draft_pr_validates_git_refs_title_body_and_sanitizes_response() {
+        let client = GitHubForgeClient::new("keychain://gh/token");
+        let transport = StubTransport {
+            body: r#"{"number":42,"title":"bad\u001b\u202etitle","head":{"ref":"feat/ok"},"base":{"ref":"main"},"state":"open\u001b"}"#.to_owned(),
+        };
+        let receipt = approved_receipt(1_000);
+        let ctx = MutationContext {
+            approval: Some(&receipt),
+            now_ns: 1_000,
+            egress: EgressTier::InternetRelay,
+        };
+        let make_draft =
+            |head: &str, base: &str, title: &str, body: &str| srx_proto::WorktreePrDraftResp {
+                worktree_id: "wt-test".to_owned(),
+                head_branch: head.to_owned(),
+                base_branch: base.to_owned(),
+                title: title.to_owned(),
+                body_markdown: body.to_owned(),
+                files_changed: 1,
+                insertions: 2,
+                deletions: 0,
+            };
+        for bad_head in ["--flag", "a..b", "main/.lock", "a~1", "a b", "main"] {
+            let draft = make_draft(bad_head, "main", "Valid title", "Valid body");
+            assert!(
+                client
+                    .create_draft_pull_request(&transport, "org", "repo", &draft, ctx)
+                    .is_err(),
+                "expected bad head '{bad_head}' rejected"
+            );
+        }
+        assert!(
+            client
+                .create_draft_pull_request(
+                    &transport,
+                    "org",
+                    "repo",
+                    &make_draft("feat/ok", "main", &"t".repeat(MAX_PR_TITLE_BYTES + 1), "ok"),
+                    ctx,
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .create_draft_pull_request(
+                    &transport,
+                    "org",
+                    "repo",
+                    &make_draft("feat/ok", "main", "bad\x1btitle", "ok"),
+                    ctx,
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .create_draft_pull_request(
+                    &transport,
+                    "org",
+                    "repo",
+                    &make_draft("feat/ok", "main", "ok", "bad\x1bbody"),
+                    ctx,
+                )
+                .is_err()
+        );
+        let summary = client
+            .create_draft_pull_request(
+                &transport,
+                "org",
+                "repo",
+                &make_draft("feat/ok", "main", "Valid title", "Line 1\nLine 2\tOK"),
+                ctx,
+            )
+            .unwrap_or_else(|e| panic!("valid draft PR failed: {e}"));
+        assert!(!summary.title.contains('\x1b'));
+        assert!(!summary.title.contains('\u{202E}'));
+        assert!(!summary.state.contains('\x1b'));
     }
 }

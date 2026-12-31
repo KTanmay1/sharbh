@@ -251,3 +251,157 @@ fn bin_locks_pin_verifies_and_builds_tier2_acp_config() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn install_and_acp_config_reject_flag_version_zero_sha_zero_witness_bad_key_and_ctrl_args()
+-> TestResult {
+    let now = 1_800_000_000u64;
+    let seed = [17u8; 32];
+    let sha = "b".repeat(64);
+    let old_enough = now - WITNESS_MIN_RELEASE_AGE_SECS;
+    let ok_witness = vec![WitnessTimestamp {
+        class: WitnessClass::TransparencyLog,
+        observed_unix_secs: old_enough,
+    }];
+
+    let (flag_ver, pk_flag) = signed_candidate(
+        "claude-code",
+        "--registry=https://evil.example",
+        &sha,
+        &seed,
+        ok_witness.clone(),
+        PluginCrlState::Fresh,
+    )?;
+    assert!(matches!(
+        evaluate_managed_cli_install(
+            &flag_ver,
+            true,
+            EgressTier::InternetRelay,
+            "key-1",
+            &pk_flag,
+            now
+        ),
+        Err(CliCatalogError::InvalidInput(_))
+    ));
+
+    let (zero_sha, pk_zero) = signed_candidate(
+        "claude-code",
+        "1.2.3",
+        &"0".repeat(64),
+        &seed,
+        ok_witness.clone(),
+        PluginCrlState::Fresh,
+    )?;
+    assert!(matches!(
+        evaluate_managed_cli_install(
+            &zero_sha,
+            true,
+            EgressTier::InternetRelay,
+            "key-1",
+            &pk_zero,
+            now
+        ),
+        Err(CliCatalogError::InvalidInput(_))
+    ));
+
+    let (zero_witness, pk_zw) = signed_candidate(
+        "claude-code",
+        "1.2.3",
+        &sha,
+        &seed,
+        vec![WitnessTimestamp {
+            class: WitnessClass::TransparencyLog,
+            observed_unix_secs: 0,
+        }],
+        PluginCrlState::Fresh,
+    )?;
+    assert!(matches!(
+        evaluate_managed_cli_install(
+            &zero_witness,
+            true,
+            EgressTier::InternetRelay,
+            "key-1",
+            &pk_zw,
+            now
+        ),
+        Err(CliCatalogError::InvalidInput(_))
+    ));
+
+    let (too_many_w, pk_tmw) = signed_candidate(
+        "claude-code",
+        "1.2.3",
+        &sha,
+        &seed,
+        vec![
+            WitnessTimestamp {
+                class: WitnessClass::TransparencyLog,
+                observed_unix_secs: old_enough,
+            };
+            65
+        ],
+        PluginCrlState::Fresh,
+    )?;
+    assert!(matches!(
+        evaluate_managed_cli_install(
+            &too_many_w,
+            true,
+            EgressTier::InternetRelay,
+            "key-1",
+            &pk_tmw,
+            now
+        ),
+        Err(CliCatalogError::InvalidInput(_))
+    ));
+
+    let (ok_cand, pk_ok) = signed_candidate(
+        "claude-code",
+        "1.2.3",
+        &sha,
+        &seed,
+        ok_witness,
+        PluginCrlState::Fresh,
+    )?;
+    for bad_key in ["", "bad key", "key\u{202E}"] {
+        assert!(matches!(
+            evaluate_managed_cli_install(
+                &ok_cand,
+                true,
+                EgressTier::InternetRelay,
+                bad_key,
+                &pk_ok,
+                now
+            ),
+            Err(CliCatalogError::InvalidInput(_))
+        ));
+    }
+
+    let dir = TempDir::new("acp-hard")?;
+    let bin_path = dir.0.join("fake-claude");
+    fs::write(&bin_path, b"#!/bin/sh\necho ok\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o700))?;
+    }
+    let lock_path = dir.0.join("bin-locks.toml");
+    let mut store = BinLockStore::new();
+    let _ = pin_managed_cli_binary(&mut store, &lock_path, "claude-code", &bin_path, 1_700)?;
+    for bad_args in [
+        vec!["ok\0bad".to_owned()],
+        vec!["ok\u{202E}bad".to_owned()],
+        vec!["x".repeat(4_097)],
+        vec!["a".to_owned(); 65],
+    ] {
+        assert!(matches!(
+            build_sandboxed_acp_config(
+                &store,
+                "claude-code",
+                dir.0.clone(),
+                EgressTier::InternetRelay,
+                bad_args
+            ),
+            Err(CliCatalogError::InvalidInput(_))
+        ));
+    }
+    Ok(())
+}

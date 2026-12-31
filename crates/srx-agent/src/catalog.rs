@@ -438,16 +438,24 @@ pub fn select_authoritative_witness(witnesses: &[WitnessTimestamp]) -> Option<Wi
         .max_by_key(|w| w.observed_unix_secs)
 }
 
+const MAX_WITNESSES: usize = 64;
+const MAX_KEY_ID_BYTES: usize = 128;
+const MAX_ACP_ARGS: usize = 64;
+const MAX_ACP_ARG_BYTES: usize = 4_096;
+
 fn validate_safe_version(version: &str) -> Result<(), CliCatalogError> {
     if version.is_empty()
         || version.len() > 64
+        || version.starts_with('-')
+        || version.starts_with('.')
+        || version.ends_with('.')
         || version.contains("..")
         || !version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
     {
         return Err(CliCatalogError::InvalidInput(
-            "version must be 1..=64 ASCII [A-Za-z0-9.+-_] chars without '..'".to_owned(),
+            "version must be 1..=64 ASCII [A-Za-z0-9.+-_] chars without '..', leading '-', or edge '.'".to_owned(),
         ));
     }
     Ok(())
@@ -458,9 +466,10 @@ fn validate_sha256_hex(hex: &str) -> Result<(), CliCatalogError> {
         || !hex
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || hex.bytes().all(|b| b == b'0')
     {
         return Err(CliCatalogError::InvalidInput(
-            "artifact_sha256_hex must be 64 lowercase hex characters".to_owned(),
+            "artifact_sha256_hex must be 64 non-zero lowercase hex characters".to_owned(),
         ));
     }
     Ok(())
@@ -493,6 +502,30 @@ pub fn evaluate_managed_cli_install(
     }
     validate_safe_version(&candidate.version)?;
     validate_sha256_hex(&candidate.artifact_sha256_hex)?;
+    if key_id.is_empty()
+        || key_id.len() > MAX_KEY_ID_BYTES
+        || key_id
+            .chars()
+            .any(|c| c.is_whitespace() || srx_proto::is_invisible_or_control(c))
+    {
+        return Err(CliCatalogError::InvalidInput(
+            "key_id must be 1..=128 non-whitespace printable characters".to_owned(),
+        ));
+    }
+    if candidate.witnesses.len() > MAX_WITNESSES {
+        return Err(CliCatalogError::InvalidInput(format!(
+            "witnesses count exceeds maximum of {MAX_WITNESSES}"
+        )));
+    }
+    if candidate
+        .witnesses
+        .iter()
+        .any(|w| w.observed_unix_secs == 0)
+    {
+        return Err(CliCatalogError::InvalidInput(
+            "witness observed_unix_secs must be non-zero".to_owned(),
+        ));
+    }
     if candidate.crl_state != PluginCrlState::Fresh {
         return Err(CliCatalogError::CrlNotGood {
             state: candidate.crl_state,
@@ -504,6 +537,11 @@ pub fn evaluate_managed_cli_install(
             required_hours: WITNESS_MIN_RELEASE_AGE_HOURS,
         });
     };
+    if selected_witness.observed_unix_secs == 0 {
+        return Err(CliCatalogError::InvalidInput(
+            "selected witness observed_unix_secs must be non-zero".to_owned(),
+        ));
+    }
     let age_secs = now_unix_secs.saturating_sub(selected_witness.observed_unix_secs);
     let age_hours = age_secs / 3_600;
     if now_unix_secs < selected_witness.observed_unix_secs
@@ -634,6 +672,28 @@ pub fn build_sandboxed_acp_config(
 ) -> Result<AcpClientConfig, CliCatalogError> {
     if find_managed_cli(slug).is_none() {
         return Err(CliCatalogError::UnknownTool(slug.to_owned()));
+    }
+    if cwd.as_os_str().is_empty()
+        || cwd
+            .to_string_lossy()
+            .chars()
+            .any(srx_proto::is_invisible_or_control)
+    {
+        return Err(CliCatalogError::InvalidInput(
+            "cwd must be non-empty and free of control or invisible characters".to_owned(),
+        ));
+    }
+    if args.len() > MAX_ACP_ARGS {
+        return Err(CliCatalogError::InvalidInput(format!(
+            "ACP args count exceeds maximum of {MAX_ACP_ARGS}"
+        )));
+    }
+    for arg in &args {
+        if arg.len() > MAX_ACP_ARG_BYTES || arg.chars().any(srx_proto::is_invisible_or_control) {
+            return Err(CliCatalogError::InvalidInput(
+                "ACP arg exceeds length bound or contains control/invisible characters".to_owned(),
+            ));
+        }
     }
     let Some(entry) = store.entries().get(slug) else {
         return Err(CliCatalogError::BinLock(format!(
