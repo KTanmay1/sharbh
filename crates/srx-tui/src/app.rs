@@ -8,6 +8,7 @@ use srx_kernel::PathRedactionContext;
 use srx_kit::ResolvedFontProfile;
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
 use srx_proto::{ApprovalCard, ContentDigest, ReportKind};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use thiserror::Error;
 
@@ -1143,6 +1144,16 @@ pub struct TuiApp {
     pub sessions: Vec<String>,
     pub active_chat_session_id: Option<String>,
     pub chat_lines: Vec<String>,
+    /// Chat pane scroll offset in wrapped rows from the top (used when not following the tail).
+    pub chat_scroll_offset: usize,
+    /// When true, the chat pane stays pinned to the newest line.
+    pub chat_follow_tail: bool,
+    /// Visible chat rows from the last render, for scroll bounds.
+    pub chat_viewport_rows: Cell<usize>,
+    /// Total wrapped chat rows from the last render, for scroll bounds.
+    pub chat_total_rows: Cell<usize>,
+    /// Inner chat width in cells from the last render, for cap-drop offset math.
+    pub chat_inner_width: Cell<usize>,
     pub live_chat: Option<LiveChatWait>,
     pub dag_lines: Vec<String>,
     pub swarm_events: Vec<srx_proto::SwarmPushEvent>,
@@ -1425,6 +1436,11 @@ impl TuiApp {
             chat_lines: vec![
                 "Sharbh ready. Press Tab to switch panes. Press Ctrl+Q to quit.".to_owned(),
             ],
+            chat_scroll_offset: 0,
+            chat_follow_tail: true,
+            chat_viewport_rows: Cell::new(0),
+            chat_total_rows: Cell::new(0),
+            chat_inner_width: Cell::new(1),
             live_chat: None,
             dag_lines: vec!["[done] 0A  [done] 0B  [active] 0C".to_owned()],
             swarm_events: Vec::new(),
@@ -2043,6 +2059,62 @@ impl TuiApp {
     /// Resets the diff pane scroll offset to the top row.
     pub fn reset_diff_scroll(&mut self) {
         self.diff_scroll_offset = 0;
+    }
+
+    /// Records the chat pane metrics from the last render, for scroll bounds.
+    pub fn set_chat_metrics(&self, total_rows: usize, viewport_rows: usize, inner_width: usize) {
+        self.chat_total_rows.set(total_rows);
+        self.chat_viewport_rows.set(viewport_rows);
+        self.chat_inner_width.set(inner_width.max(1));
+    }
+
+    /// Returns the largest valid chat scroll offset (top row) for the last render.
+    fn chat_max_scroll(&self) -> usize {
+        self.chat_total_rows
+            .get()
+            .saturating_sub(self.chat_viewport_rows.get().max(1))
+    }
+
+    /// Returns the top row the chat pane renders at, following the tail when enabled.
+    #[must_use]
+    pub fn chat_scroll_row(&self) -> usize {
+        if self.chat_follow_tail {
+            self.chat_max_scroll()
+        } else {
+            self.chat_scroll_offset.min(self.chat_max_scroll())
+        }
+    }
+
+    /// Reports whether the chat pane is scrolled up, so newer lines sit below the view.
+    #[must_use]
+    pub fn chat_scrolled_up(&self) -> bool {
+        !self.chat_follow_tail && self.chat_scroll_row() < self.chat_max_scroll()
+    }
+
+    /// Scrolls the chat pane by whole pages. A negative count scrolls up and stops
+    /// following; reaching the bottom follows the tail again (srx-kit scroll semantics).
+    pub fn scroll_chat_page(&mut self, pages: isize) {
+        let viewport = i64::try_from(self.chat_viewport_rows.get().max(1)).unwrap_or(i64::MAX);
+        let max_scroll = self.chat_max_scroll();
+        let cur = i64::try_from(self.chat_scroll_row()).unwrap_or(i64::MAX);
+        let delta = i64::from(i32::try_from(pages).unwrap_or(0)).saturating_mul(viewport);
+        let next = usize::try_from(cur.saturating_add(delta).max(0))
+            .unwrap_or(0)
+            .min(max_scroll);
+        self.chat_scroll_offset = next;
+        self.chat_follow_tail = next >= max_scroll;
+    }
+
+    /// Snaps the chat pane to the newest line and follows new output.
+    pub fn chat_scroll_to_bottom(&mut self) {
+        self.chat_follow_tail = true;
+        self.chat_scroll_offset = self.chat_max_scroll();
+    }
+
+    /// Jumps the chat pane to the oldest line and stops following the tail.
+    pub fn chat_scroll_to_top(&mut self) {
+        self.chat_follow_tail = false;
+        self.chat_scroll_offset = 0;
     }
 
     /// Returns `true` when an approval modal is currently open and capturing keys.
@@ -2957,6 +3029,21 @@ impl TuiApp {
         self.chat_lines.push(clean);
         if self.chat_lines.len() > MAX_CHAT_LINES {
             let overflow = self.chat_lines.len() - MAX_CHAT_LINES;
+            if !self.chat_follow_tail {
+                // Keep the read position on the same content when old entries leave
+                // the front: drop the scroll offset by the wrapped rows they held, so
+                // the view does not jump while the user is scrolled up.
+                let inner_w = self.chat_inner_width.get().max(1);
+                let dropped_rows: usize = self.chat_lines[..overflow]
+                    .iter()
+                    .map(|l| {
+                        srx_kit::text::display_cell_width(l)
+                            .max(1)
+                            .div_ceil(inner_w)
+                    })
+                    .sum();
+                self.chat_scroll_offset = self.chat_scroll_offset.saturating_sub(dropped_rows);
+            }
             self.chat_lines.drain(0..overflow);
         }
     }
@@ -3737,5 +3824,209 @@ foreground = "#f0f0f8"
             SlashCommandResult::None
         );
         assert_eq!(app.extra_dirs.len(), MAX_TUI_EXTRA_DIRS);
+    }
+
+    #[test]
+    fn chat_scroll_follows_tail_until_paged_up_then_snaps_back() {
+        let mut app = TuiApp::new();
+        // 100 rows of content in a 10-row viewport: max top row is 90.
+        app.set_chat_metrics(100, 10, 80);
+        assert!(app.chat_follow_tail);
+        assert_eq!(app.chat_scroll_row(), 90);
+        assert!(!app.chat_scrolled_up());
+
+        // One page up stops following and moves the top row up by one viewport.
+        app.scroll_chat_page(-1);
+        assert!(!app.chat_follow_tail);
+        assert_eq!(app.chat_scroll_row(), 80);
+        assert!(app.chat_scrolled_up());
+
+        // Fresh output while scrolled up keeps the read position fixed.
+        app.set_chat_metrics(130, 10, 80);
+        assert_eq!(app.chat_scroll_row(), 80);
+        assert!(app.chat_scrolled_up());
+
+        // Paging to the bottom follows the tail again; the hint clears.
+        app.scroll_chat_page(10);
+        assert!(app.chat_follow_tail);
+        assert_eq!(app.chat_scroll_row(), 120);
+        assert!(!app.chat_scrolled_up());
+    }
+
+    #[test]
+    fn chat_scroll_home_end_clamp_and_fit_is_noop() {
+        let mut app = TuiApp::new();
+        app.set_chat_metrics(50, 10, 80);
+        app.chat_scroll_to_top();
+        assert!(!app.chat_follow_tail);
+        assert_eq!(app.chat_scroll_row(), 0);
+        assert!(app.chat_scrolled_up());
+        app.chat_scroll_to_bottom();
+        assert!(app.chat_follow_tail);
+        assert_eq!(app.chat_scroll_row(), 40);
+        assert!(!app.chat_scrolled_up());
+
+        // When all content fits, there is no scrollback and paging stays put.
+        app.set_chat_metrics(5, 10, 80);
+        assert_eq!(app.chat_scroll_row(), 0);
+        app.scroll_chat_page(-1);
+        assert_eq!(app.chat_scroll_row(), 0);
+        assert!(!app.chat_scrolled_up());
+    }
+
+    #[test]
+    fn chat_scroll_holds_content_when_old_lines_drop_past_the_cap() {
+        let mut app = TuiApp::new();
+        // Wide inner width, so each short entry occupies exactly one wrapped row.
+        app.set_chat_metrics(0, 10, 1000);
+        // Fill the chat to the 256-entry cap (new() seeds one banner line).
+        while app.chat_lines.len() < 256 {
+            let i = app.chat_lines.len();
+            app.push_chat_line(&format!("entry-{i:04}"));
+        }
+        assert_eq!(app.chat_lines.len(), 256);
+
+        // Scroll up so the entry at row 100 sits at the top of the view.
+        app.set_chat_metrics(256, 10, 1000);
+        app.chat_follow_tail = false;
+        app.chat_scroll_offset = 100;
+        let top_before = app.chat_lines[100].clone();
+        assert!(app.chat_scrolled_up());
+
+        // One more line overflows the cap and drops the front entry (one wrapped row).
+        app.push_chat_line("fresh");
+        assert_eq!(app.chat_lines.len(), 256);
+
+        // The offset drops by that row, so the same content stays on top: no jump.
+        assert_eq!(app.chat_scroll_offset, 99);
+        assert_eq!(app.chat_lines[99], top_before);
+    }
+
+    #[test]
+    fn chat_scroll_keys_move_history_and_hold_position_on_new_output() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let ctx = srx_kernel::PathRedactionContext::default();
+        let mut app = TuiApp::new();
+        assert_eq!(app.active_pane, TuiPane::ChatPty);
+        for i in 0..80 {
+            app.push_chat_line(&format!("row-marker-{i:03}"));
+        }
+
+        let render_text = |state: &TuiApp| -> String {
+            let backend = TestBackend::new(100, 30);
+            let mut terminal = Terminal::new(backend).unwrap_or_else(|e| panic!("term: {e}"));
+            terminal
+                .draw(|f| crate::render::render_app(f, state))
+                .unwrap_or_else(|e| panic!("draw: {e}"));
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<Vec<_>>()
+                .join("")
+        };
+
+        // The tail follows the newest output and shows no scrollback hint.
+        let latest = render_text(&app);
+        assert!(latest.contains("row-marker-079"));
+        assert!(!latest.contains("more below"));
+        assert!(!app.chat_scrolled_up());
+
+        // PageUp scrolls earlier history into view and shows the return hint.
+        let act = crate::runtime::handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(act, crate::runtime::TuiLoopAction::Continue);
+        let paged = render_text(&app);
+        assert!(app.chat_scrolled_up());
+        assert!(paged.contains("more below"));
+        assert!(!paged.contains("row-marker-079"));
+
+        // Fresh output while scrolled up keeps the read position fixed.
+        app.push_chat_line("row-marker-late");
+        let held = render_text(&app);
+        assert!(app.chat_scrolled_up());
+        assert!(held.contains("more below"));
+        assert!(!held.contains("row-marker-late"));
+
+        // End returns to the newest line and clears the hint.
+        let act = crate::runtime::handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(act, crate::runtime::TuiLoopAction::Continue);
+        let back = render_text(&app);
+        assert!(!app.chat_scrolled_up());
+        assert!(back.contains("row-marker-late"));
+        assert!(!back.contains("more below"));
+    }
+
+    #[test]
+    fn chat_scroll_keys_ignored_when_composer_has_draft() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let ctx = srx_kernel::PathRedactionContext::default();
+        let mut app = TuiApp::new();
+        for i in 0..80 {
+            app.push_chat_line(&format!("row-marker-{i:03}"));
+        }
+        // Render once so the scroll metrics reflect the chat viewport.
+        {
+            let backend = TestBackend::new(100, 30);
+            let mut terminal = Terminal::new(backend).unwrap_or_else(|e| panic!("term: {e}"));
+            terminal
+                .draw(|f| crate::render::render_app(f, &app))
+                .unwrap_or_else(|e| panic!("draw: {e}"));
+        }
+        // A draft in the composer means PageUp must stay a composer key, not scroll.
+        app.composer.buffer.push('x');
+        let before = app.chat_scroll_row();
+        let _ = crate::runtime::handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.chat_scroll_row(), before);
+        assert!(!app.chat_scrolled_up());
+    }
+
+    #[test]
+    fn submitting_a_user_line_snaps_chat_to_the_newest_message() {
+        let ctx = srx_kernel::PathRedactionContext::default();
+        let mut app = TuiApp::new();
+        for i in 0..80 {
+            app.push_chat_line(&format!("row-marker-{i:03}"));
+        }
+        // Render once so the chat metrics reflect a real viewport, then scroll up.
+        {
+            let backend = TestBackend::new(100, 30);
+            let mut terminal = Terminal::new(backend).unwrap_or_else(|e| panic!("term: {e}"));
+            terminal
+                .draw(|f| crate::render::render_app(f, &app))
+                .unwrap_or_else(|e| panic!("draw: {e}"));
+        }
+        app.chat_scroll_to_top();
+        assert!(app.chat_scrolled_up());
+
+        // A submitted user line (no daemon bridge) must return the view to the tail.
+        let act =
+            crate::runtime::dispatch_submitted_line(&mut app, "hello there", &ctx, None, None);
+        assert_eq!(act, crate::runtime::TuiLoopAction::Continue);
+        assert!(app.chat_follow_tail);
+        assert!(!app.chat_scrolled_up());
+        assert_eq!(
+            app.chat_lines.last().map(String::as_str),
+            Some("> hello there")
+        );
     }
 }

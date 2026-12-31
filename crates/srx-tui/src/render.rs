@@ -10,7 +10,7 @@ use crate::{ApprovalDecisionOption, LayoutMode, LeaderGroup, TuiApp, TuiError, T
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Sparkline, Wrap};
@@ -1024,12 +1024,45 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding
             w.max(1).div_ceil(inner_w)
         })
         .sum();
-    let scroll_y = u16::try_from(wrapped_rows.saturating_sub(inner_h)).unwrap_or(u16::MAX);
+    app.set_chat_metrics(wrapped_rows, inner_h, inner_w);
+    let scroll_y = u16::try_from(app.chat_scroll_row()).unwrap_or(u16::MAX);
+    let block = pane_block(TuiPane::ChatPty, app).padding(padding);
+    let scrolled_up = app.chat_scrolled_up();
     let widget = Paragraph::new(lines)
-        .block(pane_block(TuiPane::ChatPty, app).padding(padding))
+        .block(block)
         .wrap(Wrap { trim: true })
         .scroll((scroll_y, 0));
     frame.render_widget(widget, area);
+    // The scrollback hint sits on the pane's last row, right-aligned, so it shows in
+    // every layout including the borderless Minimal default. The inset mirrors the
+    // canvas turn-0 hint, so the hint keeps clear of an outer border when one exists.
+    let inset = u16::from(!app.resolved_chrome_policy().mask.hide_outer_borders);
+    let hint_width = area.width.saturating_sub(inset.saturating_mul(2));
+    if scrolled_up && hint_width > 0 && area.height > inset.saturating_mul(2).saturating_add(1) {
+        let spec = app.active_palette();
+        let spec = &spec;
+        let role = spec.ansi().role_muted;
+        let hint_style = fg_style(
+            role,
+            spec.chrome().fg_muted,
+            idx256_for_palette_role(spec, role),
+            app.output_cap,
+        );
+        let hint_area = Rect {
+            x: area.x.saturating_add(inset),
+            y: area.y.saturating_add(area.height).saturating_sub(1 + inset),
+            width: hint_width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "more below - End for latest",
+                hint_style,
+            )))
+            .alignment(Alignment::Right),
+            hint_area,
+        );
+    }
 }
 
 fn render_dag(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding) {
@@ -2473,13 +2506,14 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                         srx_kit::ShortcutEntry::new(4, "Diff", "f", "Toggle boilerplate fold"),
                         srx_kit::ShortcutEntry::new(5, "IDE", "/zen", "Toggle Zen mode"),
                         srx_kit::ShortcutEntry::new(6, "Chat", "Alt+Enter", "Steer active turn"),
+                        srx_kit::ShortcutEntry::new(7, "Chat", "PgUp/PgDn/Home/End", "Scroll chat; End jumps to latest"),
                     ],
                     true,
                 );
                 lines.extend(crate::widgets::render_shortcut_help_lines(
                     &sheet,
                     app.has_open_approval(),
-                    6,
+                    7,
                     &widget_theme,
                 ));
                 let palette_hotkey = srx_kit::HotkeyRecorderModel::new(

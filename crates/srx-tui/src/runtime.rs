@@ -959,6 +959,33 @@ pub fn handle_key_event(
         }
     }
 
+    if app.active_pane == crate::app::TuiPane::ChatPty
+        && app.composer.buffer.is_empty()
+        && !app.leader_hud.active
+        && app.overlay == crate::app::TuiOverlay::None
+        && !app.outliner.active
+    {
+        match key.code {
+            KeyCode::PageUp => {
+                app.scroll_chat_page(-1);
+                return TuiLoopAction::Continue;
+            }
+            KeyCode::PageDown => {
+                app.scroll_chat_page(1);
+                return TuiLoopAction::Continue;
+            }
+            KeyCode::Home => {
+                app.chat_scroll_to_top();
+                return TuiLoopAction::Continue;
+            }
+            KeyCode::End => {
+                app.chat_scroll_to_bottom();
+                return TuiLoopAction::Continue;
+            }
+            _ => {}
+        }
+    }
+
     if app.active_pane == crate::app::TuiPane::Editor
         && app.composer.buffer.is_empty()
         && !app.leader_hud.active
@@ -1916,6 +1943,7 @@ pub fn dispatch_submitted_line(
     app.dismiss_canvas_turn0_hint();
     if !trimmed.starts_with('/') {
         app.push_chat_line(&format!("> {trimmed}"));
+        app.chat_scroll_to_bottom();
         if let Some(b) = bridge {
             if app.live_chat.is_some() {
                 let repo_id = canonical_tui_repo_id(workspace_root);
