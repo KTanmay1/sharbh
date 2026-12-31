@@ -3069,9 +3069,16 @@ impl OrchestrationStore {
             MAX_GIT_STDERR_BYTES,
         )?;
         if !commit.status.success() {
+            // git prints "nothing to commit" to stdout, so fall back to stdout
+            // when stderr is empty to keep the failure reason visible.
+            let stderr = String::from_utf8_lossy(&commit.stderr);
+            let detail = if stderr.trim().is_empty() {
+                String::from_utf8_lossy(&commit.stdout).trim().to_owned()
+            } else {
+                stderr.trim().to_owned()
+            };
             return Err(DaemonError::BadRequest(format!(
-                "git commit failed: {}",
-                String::from_utf8_lossy(&commit.stderr).trim()
+                "git commit failed: {detail}"
             )));
         }
         let oid = run_git_stdout(&cwd, &["rev-parse", "HEAD"])?;
@@ -5197,6 +5204,57 @@ mod tests {
         assert!(!wt_path.join(".npmrc").exists());
         assert!(!wt_path.join(".srx/keys.bin").exists());
         assert!(!wt_path.join(".env.local").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_commit_explains_nothing_to_commit() {
+        let dir = std::env::temp_dir().join(format!("srxd-wtci-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("f"), "x\n").unwrap_or_else(|e| panic!("write f: {e}"));
+        git(&["add", "f"]);
+        git(&["commit", "-m", "init"]);
+
+        let store = OrchestrationStore::open(&dir.join("state"), repo)
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "clean".to_owned(),
+                branch: Some("task/clean".to_owned()),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+
+        // The worktree matches HEAD, so commit must explain why it failed.
+        let result = store.worktree_commit(&WorktreeCommitReq {
+            worktree_id: wt.id,
+            message: "noop".to_owned(),
+            stage_all: true,
+        });
+        let Err(err) = result else {
+            panic!("commit with no changes must fail");
+        };
+        assert!(
+            format!("{err}").contains("nothing to commit"),
+            "commit error must explain nothing to commit, got: {err}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
