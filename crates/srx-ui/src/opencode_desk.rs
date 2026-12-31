@@ -688,19 +688,20 @@ impl OpenCodeDeskState {
             s.chars()
                 .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
         };
+        if has_bad(label) || has_bad(transport) || has_bad(host) {
+            return None;
+        }
         let label = label.trim();
         let transport = transport.trim().to_ascii_lowercase();
         let host = host.trim();
         if label.is_empty()
             || label.len() > 64
             || label.starts_with('-')
-            || has_bad(label)
             || !matches!(transport.as_str(), "ssh" | "wsl" | "relay" | "iroh")
             || host.is_empty()
             || host.len() > 128
             || host.starts_with('-')
             || host.chars().any(char::is_whitespace)
-            || has_bad(host)
         {
             return None;
         }
@@ -733,6 +734,12 @@ impl OpenCodeDeskState {
 
     /// Sanitizes a repository or account identifier, rejecting traversal, slashes, leading `-`, and BiDi chars.
     pub fn sanitize_repo_id(raw: &str) -> Option<String> {
+        if raw
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+        {
+            return None;
+        }
         let trimmed = raw.trim();
         if trimmed.is_empty()
             || trimmed.len() > 96
@@ -740,9 +747,7 @@ impl OpenCodeDeskState {
             || trimmed.contains("..")
             || trimmed.contains('/')
             || trimmed.contains('\\')
-            || trimmed
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || srx_policy::is_invisible_format(c))
+            || trimmed.chars().any(char::is_whitespace)
         {
             return None;
         }
@@ -1562,6 +1567,12 @@ impl OpenCodeDeskState {
 
     /// Sanitizes a model identifier (allows internal `/` such as `openai/gpt-5`).
     pub fn sanitize_model_id(raw: &str) -> Option<String> {
+        if raw
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+        {
+            return None;
+        }
         let trimmed = raw.trim();
         if trimmed.is_empty()
             || trimmed.len() > 96
@@ -1569,9 +1580,7 @@ impl OpenCodeDeskState {
             || trimmed.starts_with('/')
             || trimmed.contains("..")
             || trimmed.contains('\\')
-            || trimmed
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || srx_policy::is_invisible_format(c))
+            || trimmed.chars().any(char::is_whitespace)
         {
             return None;
         }
@@ -2179,5 +2188,31 @@ mod tests {
         assert!(desk.toggle_pin_local(" s1\n").is_empty());
         assert!(desk.toggle_pin_local("s\u{202E}1").is_empty());
         assert_eq!(desk.toggle_pin_local("sess-1"), vec!["sess-1"]);
+    }
+
+    #[test]
+    fn wave32_desk_rejects_pretrim_control_and_bidi_in_model_repo_and_machine() {
+        assert_eq!(
+            OpenCodeDeskState::sanitize_model_id(" gpt-5 "),
+            Some("gpt-5".to_owned())
+        );
+        assert!(OpenCodeDeskState::sanitize_model_id("\ngpt-5").is_none());
+        assert!(OpenCodeDeskState::sanitize_model_id("gpt-5\t").is_none());
+        assert!(OpenCodeDeskState::sanitize_model_id("gpt-5\u{202E}").is_none());
+
+        assert_eq!(
+            OpenCodeDeskState::sanitize_repo_id(" repo-1 "),
+            Some("repo-1".to_owned())
+        );
+        assert!(OpenCodeDeskState::sanitize_repo_id("repo-1\r").is_none());
+        assert!(OpenCodeDeskState::sanitize_repo_id("\u{202E}repo-1").is_none());
+
+        assert_eq!(
+            OpenCodeDeskState::validate_machine_spec(" box ", " ssh ", " dev.local "),
+            Some(("box".to_owned(), "ssh".to_owned(), "dev.local".to_owned()))
+        );
+        assert!(OpenCodeDeskState::validate_machine_spec("box\n", "ssh", "dev.local").is_none());
+        assert!(OpenCodeDeskState::validate_machine_spec("box", "ssh\t", "dev.local").is_none());
+        assert!(OpenCodeDeskState::validate_machine_spec("box", "ssh", "dev.local\r").is_none());
     }
 }

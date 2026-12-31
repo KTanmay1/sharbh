@@ -22860,6 +22860,63 @@ fn dispatch(
                 Err(err) => HttpResponse::err_json(&err),
             }
         }
+        ("POST", "/api/v1/daemon/pool/action") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(auth, now_ns, "pool_action", &session.role, "api", "DENY");
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can run pool actions.".to_owned(),
+                ));
+            }
+            if req.body.len() > 16 * 1024 {
+                return HttpResponse::err_json(&WebError::PayloadTooLarge(
+                    "Pool action payload exceeds 16 KiB cap.".to_owned(),
+                ));
+            }
+            let parsed: Result<srx_proto::PoolActionReq, WebError> =
+                serde_json::from_slice(&req.body)
+                    .map_err(|e| WebError::BadRequest(format!("Invalid pool action JSON: {e}")));
+            match parsed.and_then(|req_body| {
+                if let Err(msg) = validate_web_pool_action_request(&req_body) {
+                    return Err(WebError::BadRequest(msg.to_owned()));
+                }
+                let sd = cfg
+                    .state_dir
+                    .as_deref()
+                    .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
+                run_daemon_pool_action(sd, &req_body)
+            }) {
+                Ok(resp) => {
+                    let verdict = if resp.ok { "OK" } else { "DENY" };
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "pool_action",
+                        &session.role,
+                        &resp.account_fp,
+                        verdict,
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(auth, now_ns, "pool_action", &session.role, "api", "DENY");
+                    HttpResponse::err_json(&err)
+                }
+            }
+        }
         ("GET", "/api/v1/daemon/schedules") => {
             let Some(token) = bearer_token(&req.headers) else {
                 return HttpResponse::err_json(&WebError::Unauthorized(
@@ -25816,19 +25873,23 @@ fn dispatch(
                             trusted_workspace: !project_scoped,
                             ..AntigravitySettingsUpdateReq::default()
                         };
-                        match update_daemon_settings(sd, &req) {
-                            Ok(s) => (
-                                "alert-ok",
-                                format!(
-                                    "Saved ADE settings (preset={}, sandbox={}, provider={}, env={}, delivery={}).",
-                                    s.preset,
-                                    s.sandbox_enabled,
-                                    s.default_thread_provider,
-                                    s.default_thread_env_mode,
-                                    s.default_prompt_delivery
+                        if let Err(msg) = validate_web_opencode_settings_update(&req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match update_daemon_settings(sd, &req) {
+                                Ok(s) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Saved ADE settings (preset={}, sandbox={}, provider={}, env={}, delivery={}).",
+                                        s.preset,
+                                        s.sandbox_enabled,
+                                        s.default_thread_provider,
+                                        s.default_thread_env_mode,
+                                        s.default_prompt_delivery
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/pool/action" => {
@@ -27184,6 +27245,8 @@ fn dispatch(
                 serde_json::from_slice(&req.body)
                     .map_err(|e| WebError::BadRequest(format!("Invalid settings JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_opencode_settings_update(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -31116,6 +31179,60 @@ mod editor_web_tests {
             assert!(validate_web_session_fork_request(&bad).is_err());
         }
     }
+
+    #[test]
+    fn wave32_web_validates_opencode_settings_update_fail_closed() {
+        assert!(
+            validate_web_opencode_settings_update(&AntigravitySettingsUpdateReq::default()).is_ok()
+        );
+        let ok = AntigravitySettingsUpdateReq {
+            default_agent_mode: Some(" Plan ".to_owned()),
+            compaction_buffer_pct: Some(20),
+            theme_slug: Some("sharbh-dark".to_owned()),
+            diff_mode: Some("split".to_owned()),
+            keymap_mode: Some("sublime".to_owned()),
+            work_mode: Some("software_engineering".to_owned()),
+            ..AntigravitySettingsUpdateReq::default()
+        };
+        assert!(validate_web_opencode_settings_update(&ok).is_ok());
+
+        for bad in [
+            AntigravitySettingsUpdateReq {
+                default_agent_mode: Some("root".to_owned()),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+            AntigravitySettingsUpdateReq {
+                compaction_buffer_pct: Some(4),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+            AntigravitySettingsUpdateReq {
+                compaction_buffer_pct: Some(51),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+            AntigravitySettingsUpdateReq {
+                theme_slug: Some("../bad".to_owned()),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+            AntigravitySettingsUpdateReq {
+                theme_slug: Some("dark\u{202E}".to_owned()),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+            AntigravitySettingsUpdateReq {
+                diff_mode: Some("side".to_owned()),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+            AntigravitySettingsUpdateReq {
+                keymap_mode: Some("emacs".to_owned()),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+            AntigravitySettingsUpdateReq {
+                work_mode: Some("other".to_owned()),
+                ..AntigravitySettingsUpdateReq::default()
+            },
+        ] {
+            assert!(validate_web_opencode_settings_update(&bad).is_err());
+        }
+    }
 }
 
 fn extract_outliner_page_title(content: &str, is_org: bool, fallback: &str) -> String {
@@ -31891,6 +32008,65 @@ fn validate_web_session_fork_request(req: &SessionForkReq) -> Result<(), &'stati
         {
             return Err("worktree_slug is invalid.");
         }
+    }
+    Ok(())
+}
+
+fn validate_web_opencode_settings_update(
+    req: &AntigravitySettingsUpdateReq,
+) -> Result<(), &'static str> {
+    if let Some(raw) = req.default_agent_mode.as_deref()
+        && (has_unsafe_web_form_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "build" | "plan" | "general" | "explore"
+            ))
+    {
+        return Err("default_agent_mode is invalid.");
+    }
+    if let Some(pct) = req.compaction_buffer_pct
+        && !(5..=50).contains(&pct)
+    {
+        return Err("compaction_buffer_pct must be within 5..=50.");
+    }
+    if let Some(raw) = req.theme_slug.as_deref() {
+        let slug = raw.trim().to_ascii_lowercase();
+        if has_unsafe_web_form_char(raw)
+            || slug.is_empty()
+            || slug.len() > 64
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err("theme_slug is invalid.");
+        }
+    }
+    if let Some(raw) = req.diff_mode.as_deref()
+        && (has_unsafe_web_form_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "unified" | "split"
+            ))
+    {
+        return Err("diff_mode is invalid.");
+    }
+    if let Some(raw) = req.keymap_mode.as_deref()
+        && (has_unsafe_web_form_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "cua" | "vim" | "helix" | "sublime" | "vscode"
+            ))
+    {
+        return Err("keymap_mode is invalid.");
+    }
+    if let Some(raw) = req.work_mode.as_deref()
+        && (has_unsafe_web_form_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "software_engineering" | "knowledge_work"
+            ))
+    {
+        return Err("work_mode is invalid.");
     }
     Ok(())
 }

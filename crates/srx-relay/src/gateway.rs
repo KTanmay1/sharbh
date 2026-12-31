@@ -1594,6 +1594,22 @@ async fn handle_client(
     }
 
     if req.method == "POST"
+        && req.path == "/api/v1/sessions/fork"
+        && let Err(msg) = validate_gateway_session_fork_body(&req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
+        && req.path == "/api/v1/settings/antigravity"
+        && let Err(msg) = validate_gateway_opencode_settings_body(&req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
         && req.path == "/api/v1/approvals/decide"
         && let Err(msg) = validate_gateway_approval_decide_body(&req.body)
     {
@@ -6778,6 +6794,93 @@ fn validate_gateway_models_query(
     Ok(Some(p.to_ascii_lowercase()))
 }
 
+fn validate_gateway_session_fork_body(body: &[u8]) -> Result<(), &'static str> {
+    let req: srx_proto::SessionForkReq =
+        serde_json::from_slice(body).map_err(|_| "invalid session fork payload")?;
+    let sid = req.session_id.trim();
+    if sid.is_empty()
+        || sid.chars().count() > 128
+        || sid.chars().any(char::is_whitespace)
+        || has_unsafe_gateway_field_char(&req.session_id)
+    {
+        return Err("session_id is invalid");
+    }
+    if let Some(raw) = req.worktree_slug.as_deref() {
+        let slug = raw.trim();
+        if has_unsafe_gateway_field_char(raw)
+            || slug.is_empty()
+            || slug.len() > 64
+            || slug.starts_with('-')
+            || slug.contains("..")
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err("worktree_slug is invalid");
+        }
+    }
+    Ok(())
+}
+
+fn validate_gateway_opencode_settings_body(body: &[u8]) -> Result<(), &'static str> {
+    let req: srx_proto::AntigravitySettingsUpdateReq =
+        serde_json::from_slice(body).map_err(|_| "invalid settings payload")?;
+    if let Some(raw) = req.default_agent_mode.as_deref()
+        && (has_unsafe_gateway_field_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "build" | "plan" | "general" | "explore"
+            ))
+    {
+        return Err("default_agent_mode is invalid");
+    }
+    if let Some(pct) = req.compaction_buffer_pct
+        && !(5..=50).contains(&pct)
+    {
+        return Err("compaction_buffer_pct must be within 5..=50");
+    }
+    if let Some(raw) = req.theme_slug.as_deref() {
+        let slug = raw.trim().to_ascii_lowercase();
+        if has_unsafe_gateway_field_char(raw)
+            || slug.is_empty()
+            || slug.len() > 64
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err("theme_slug is invalid");
+        }
+    }
+    if let Some(raw) = req.diff_mode.as_deref()
+        && (has_unsafe_gateway_field_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "unified" | "split"
+            ))
+    {
+        return Err("diff_mode is invalid");
+    }
+    if let Some(raw) = req.keymap_mode.as_deref()
+        && (has_unsafe_gateway_field_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "cua" | "vim" | "helix" | "sublime" | "vscode"
+            ))
+    {
+        return Err("keymap_mode is invalid");
+    }
+    if let Some(raw) = req.work_mode.as_deref()
+        && (has_unsafe_gateway_field_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "software_engineering" | "knowledge_work"
+            ))
+    {
+        return Err("work_mode is invalid");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod opencode_tests {
     use super::*;
@@ -9638,6 +9741,42 @@ mod opencode_tests {
             br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"s\u202e1"}"#.as_slice(),
         ] {
             assert!(validate_gateway_pool_action_body(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn wave32_gateway_validates_session_fork_and_opencode_settings_fail_closed() {
+        assert!(
+            validate_gateway_session_fork_body(
+                br#"{"session_id":"sess-1","turn_index":1,"isolated_worktree":true,"worktree_slug":"fork-1"}"#
+            )
+            .is_ok()
+        );
+        for bad in [
+            br#"{"session_id":"   "}"#.as_slice(),
+            br#"{"session_id":"s\u202e1"}"#.as_slice(),
+            br#"{"session_id":"sess-1","worktree_slug":"../escape"}"#.as_slice(),
+            br#"{"session_id":"sess-1","worktree_slug":"-flag"}"#.as_slice(),
+        ] {
+            assert!(validate_gateway_session_fork_body(bad).is_err());
+        }
+
+        assert!(
+            validate_gateway_opencode_settings_body(
+                br#"{"default_agent_mode":"plan","compaction_buffer_pct":20,"theme_slug":"sharbh-dark","diff_mode":"split","keymap_mode":"sublime","work_mode":"knowledge_work"}"#
+            )
+            .is_ok()
+        );
+        for bad in [
+            br#"{"default_agent_mode":"root"}"#.as_slice(),
+            br#"{"compaction_buffer_pct":4}"#.as_slice(),
+            br#"{"compaction_buffer_pct":51}"#.as_slice(),
+            br#"{"theme_slug":"../dark"}"#.as_slice(),
+            br#"{"diff_mode":"side"}"#.as_slice(),
+            br#"{"keymap_mode":"emacs"}"#.as_slice(),
+            br#"{"work_mode":"invalid"}"#.as_slice(),
+        ] {
+            assert!(validate_gateway_opencode_settings_body(bad).is_err());
         }
     }
 }

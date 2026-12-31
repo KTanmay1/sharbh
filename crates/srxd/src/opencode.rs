@@ -1400,6 +1400,11 @@ impl DaemonRuntime {
                 "unexpected chat worker_id".to_owned(),
             ));
         }
+        if req.supported_tiers.len() > 16 {
+            return Err(DaemonError::BadRequest(
+                "too many supported tiers".to_owned(),
+            ));
+        }
         self.chat_workers
             .register_worker(req.supported_tiers.clone());
         Ok(true)
@@ -1975,11 +1980,20 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
         prefix.copy_from_slice(&b3.as_bytes()[..8]);
         let aid = *uuid::Uuid::now_v7().as_bytes();
         let now_ns = SystemClock.now_ns();
-        let parsed_sid = req
-            .session_id
-            .as_deref()
-            .and_then(|s| uuid::Uuid::parse_str(s.trim()).ok())
-            .map(|u| *u.as_bytes());
+        let parsed_sid = match req.session_id.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                if has_unsafe_opencode_field_char(raw) {
+                    return Err(DaemonError::BadRequest("invalid session_id".to_owned()));
+                }
+                let parsed = uuid::Uuid::parse_str(raw.trim())
+                    .map_err(|_| DaemonError::BadRequest("invalid session_id".to_owned()))?;
+                Some(*parsed.as_bytes())
+            }
+            Some(raw) if has_unsafe_opencode_field_char(raw) => {
+                return Err(DaemonError::BadRequest("invalid session_id".to_owned()));
+            }
+            _ => None,
+        };
         let row = DiffAnnotationRow {
             annotation_id: aid,
             file_path: req.file_path.trim().to_owned(),
@@ -5996,6 +6010,67 @@ mod tests {
             }),
             Err(DaemonError::BadRequest(_))
         ));
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn wave32_daemon_validates_diff_comment_session_id_and_worker_register_fail_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-oc-wave32-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+
+        for bad_sid in ["not-a-uuid", "\u{202E}", "bad\nsid"] {
+            let err = rt.handle_diff_comment_add(&DiffCommentAddReq {
+                worktree_id: None,
+                file_path: "src/lib.rs".to_owned(),
+                content_hash: "abc123".to_owned(),
+                line_start: 1,
+                line_end: 1,
+                author: "dev".to_owned(),
+                body: "Check bounds".to_owned(),
+                session_id: Some(bad_sid.to_owned()),
+            });
+            assert!(matches!(err, Err(DaemonError::BadRequest(_))));
+        }
+
+        let valid_sid = uuid::Uuid::now_v7().to_string();
+        assert!(
+            rt.handle_diff_comment_add(&DiffCommentAddReq {
+                worktree_id: None,
+                file_path: "src/lib.rs".to_owned(),
+                content_hash: "abc123".to_owned(),
+                line_start: 1,
+                line_end: 1,
+                author: "dev".to_owned(),
+                body: "Valid uuid".to_owned(),
+                session_id: Some(valid_sid),
+            })
+            .is_ok()
+        );
+        assert!(
+            rt.handle_diff_comment_add(&DiffCommentAddReq {
+                worktree_id: None,
+                file_path: "src/lib.rs".to_owned(),
+                content_hash: "abc123".to_owned(),
+                line_start: 1,
+                line_end: 1,
+                author: "dev".to_owned(),
+                body: "No session".to_owned(),
+                session_id: None,
+            })
+            .is_ok()
+        );
+
+        let err_tiers = rt.handle_chat_worker_register(&srx_proto::ChatWorkerRegisterReq {
+            worker_id: srx_proto::WORKER_ID_CHAT_AGENT_BYTES,
+            supported_tiers: vec![srx_proto::BackendTrustTier::NativeLocal; 17],
+        });
+        assert!(matches!(err_tiers, Err(DaemonError::BadRequest(_))));
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
