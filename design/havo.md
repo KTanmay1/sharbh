@@ -5,7 +5,7 @@
 * **Status:** Draft (Non-Normative Multi-Horizon Umbrella Map)
 * **Date:** `2026-12-31`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **References:** [Design Index](./README.md) | [Vyuha Consolidation](./vyuha.md) | [Convergence](./convergence.md) | [RFC-H1 Attention](./attention.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Review Units (RFC-A)](./review.md) | [Contracts (RFC-B)](./contracts.md) | [Reproducers (RFC-C1)](./repro.md) | [Runtime Twins (RFC-C2)](./twin.md) | [Frontier](./frontier.md) | [Reality-to-Proof](./reality.md) | [Multica Parity](./multica.md) | [Edge Ingress](./ingress.md) | [Enterprise](./enterprise.md) | [Business Model](./business.md) | [Roadmap](./roadmap.md) | [ADR-0007: Sandbox](../adr/0007-sandbox.md) | [ADR-0009: Shulni](../adr/0009-shulini.md) | [ADR-0020: Commercial](../adr/0020-commercial.md) | [ADR-0033: Mandrh](../adr/0033-mandrh.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0042: Bootstrap](../adr/0042-bootstrap.md) | [ADR-0044: Multica](../adr/0044-multica.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0046: Ingress](../adr/0046-ingress.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
+* **References:** [Design Index](./README.md) | [Vyuha Consolidation](./vyuha.md) | [Convergence](./convergence.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [RFC-H1C Checkers](./checkers.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Review Units (RFC-A)](./review.md) | [Contracts (RFC-B)](./contracts.md) | [Reproducers (RFC-C1)](./repro.md) | [Runtime Twins (RFC-C2)](./twin.md) | [Frontier](./frontier.md) | [Reality-to-Proof](./reality.md) | [Multica Parity](./multica.md) | [Edge Ingress](./ingress.md) | [Enterprise](./enterprise.md) | [Business Model](./business.md) | [Roadmap](./roadmap.md) | [ADR-0007: Sandbox](../adr/0007-sandbox.md) | [ADR-0009: Shulni](../adr/0009-shulini.md) | [ADR-0020: Commercial](../adr/0020-commercial.md) | [ADR-0033: Mandrh](../adr/0033-mandrh.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0042: Bootstrap](../adr/0042-bootstrap.md) | [ADR-0044: Multica](../adr/0044-multica.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0046: Ingress](../adr/0046-ingress.md) | [ADR-0047: Studios](../adr/0047-studios.md) | [ADR-0048: Twins](../adr/0048-twin.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
 
 ---
 
@@ -36,16 +36,16 @@ This document is the non-normative umbrella map for all `18` **Sharbh Vyuha** se
 
 > **Non-Normative Rule:** This document defines zero `CREATE TABLE` DDL, allocates zero `CapFlags` bits, assigns zero `rpc_kind` opcodes, and proposes zero new Track A crates. Owning RFCs and ADRs hold all normative contracts.
 
-### Live `origin/main` Baseline (`fa22622b0`)
+### Live `origin/main` Baseline (`ff32a6452`)
 
 * **Workspace freeze:** `44` pure-Rust Track A crates across `L0`–`L4` with zero upward Cargo edges ([ADR-0034](../adr/0034-rings.md), [ADR-0040](../adr/0040-convergence.md)).
 * **Daemon budget:** `L0` `srxd` targets `< 50 MiB` idle RSS and `< 150 ms` cold start on `16 GiB` laptops.
 * **Audit store:** `srx-audit.db` remains frozen at `user_version = 1` with append-only hash chains and `< 4 KiB` RFC 8785 JCS pointers.
-* **Kernel schema ladder:** `KERNEL_SCHEMA_VERSION = 21` (`94` `STRICT` tables, [ADR-0045](../adr/0045-attention.md)); [ADR-0046](../adr/0046-ingress.md) reserves `KERNEL_V22_DDL` (`95` tables). Future HAVO and envelope migrations start at `KERNEL_V23_DDL+`.
+* **Kernel schema ladder:** `KERNEL_SCHEMA_VERSION = 22` (`95` `STRICT` tables, [ADR-0046](../adr/0046-ingress.md)). Next migrations target `KERNEL_V23_DDL` (`96` tables, [speculate.md](./speculate.md)) and `KERNEL_V24_DDL` (`98` tables, [checkers.md](./checkers.md)).
 * **Wire budget:** `CapFlags` uses `52/64` bits (`1 << 0..=1 << 51`). All new Vyuha capabilities spend `0` primary `CapFlags` bits and negotiate via UTF-8 tokens in `EXT_TAG_CAP_EXT_V2 = 0x0009`.
-* **Opcode budget:** `HAVO_RANGE` occupies `0x0DF0..=0x0DF5`. Tail `0x0DF6..=0x0DFF` stays free (`0x0DF6..=0x0DF7` earmarked for `RFC-H1C`). `DREAM` block `0x0BE0..=0x0BFF` stays reserved for `srx-dream`.
-* **Landed Track A milestones:** `ADR-0038` (`Accepted`), `RFC-A` (`design/review.md`, `review_proof.rs`, `Lane::Control`/`Lane::Serial` routing for `0x0DDB`/`0x0DDA`), `RFC-B` (`design/contracts.md`, `KERNEL_V17_DDL`, `0x0DE5..=0x0DEA`), `RFC-C1` (`design/repro.md`, `KERNEL_V19_DDL`, `0x0DBC..=0x0DBF`), `ADR-0044` (`design/multica.md`, `KERNEL_V20_DDL`), `RFC-H1` (`design/attention.md`, `ADR-0045`, `KERNEL_V21_DDL`), Checkpoint `0C` (`design/bootstrap.md`, `ADR-0042`, Waves `1–2B` with Round 1 hardening `8a9fa51a1`), and `ADR-0046` (`design/ingress.md`, `EXT_CAP_EDGE_INGRESS_V1`, `0x0148..=0x014F`).
-* **Open pre-Horizon-2 baseline seams:** `crates/srx-verify/src/replay.rs` and `crates/srx-verify/src/replay_tape.rs` still coexist. `Tier1MicroVm` (`MandrhRpcSandbox`) and `Mandrh` defect `DEF-MN-02` (multi-libc PRNG reseed) stay open. `srx-dream` needs `srx-sys::PowerSourceProbe` and a live worker loop. Checkpoint `0C-B` follow-up hardening remains open.
+* **Opcode budget:** `HAVO_RANGE` occupies `0x0DF0..=0x0DF5`. Tail `0x0DF6..=0x0DFF` stays free (`0x0DF6..=0x0DF8` drafted in [checkers.md](./checkers.md)). `DREAM` block `0x0BE0..=0x0BFF` stays reserved for `srx-dream` (`0x0BE0..=0x0BE3` drafted in [speculate.md](./speculate.md)).
+* **Landed Track A milestones:** `ADR-0038` (`Accepted`), `RFC-A` (`design/review.md`, `review_proof.rs`, `Lane::Control`/`Lane::Serial` routing for `0x0DDB`/`0x0DDA`), `RFC-B` (`design/contracts.md`, `KERNEL_V17_DDL`, `0x0DE5..=0x0DEA`), `RFC-C1` (`design/repro.md`, `KERNEL_V19_DDL`, `0x0DBC..=0x0DBF`), `RFC-C2` (`design/twin.md`, `ADR-0048`, `EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`), `ADR-0044` (`design/multica.md`, `KERNEL_V20_DDL`), `RFC-H1` (`design/attention.md`, `ADR-0045`, `KERNEL_V21_DDL`, taste hardening `50f2a5765`), Checkpoint `0C` (`design/bootstrap.md`, `ADR-0042`, Waves `1–2B` with Round 1 hardening `8a9fa51a1`), `ADR-0046` (`design/ingress.md`, `KERNEL_V22_DDL`, `EXT_CAP_EDGE_INGRESS_V1`, `0x0148..=0x014F`), and `ADR-0047` (`studios`).
+* **Open pre-Horizon-2 baseline seams:** `crates/srx-verify/src/replay.rs` and `crates/srx-verify/src/replay_tape.rs` still coexist (unification drafted in [checkers.md](./checkers.md)). `Mandrh` defect `DEF-MN-02` (multi-libc PRNG reseed) stays open. `srx-dream` needs a `PowerSourceProbe` wrapper over `srx-sys::hardware` and a live worker loop (drafted in [speculate.md](./speculate.md)). Checkpoint `0C-B` follow-up hardening remains open.
 
 ---
 
@@ -107,7 +107,7 @@ Scalar `HAVO` rewards unsafe click-through speed. Sharbh uses **Lexicographic `H
 ```mermaid
 flowchart LR
     subgraph TrackA["Track A: sharbh (44 Crates, L0-L4)"]
-        BASE["Landed: RFC-A, B, C1, H1, 0C, ADR-0046"]
+        BASE["Landed: RFC-A, B, C1, C2, H1, 0C, ADR-0046"]
         CB["0C-B: Hub + Outbox + Quorum"]
         H1B["RFC-H1B: Speculative Drafts"]
         H1C["RFC-H1C: Lane 1 Wasm + OCC"]
@@ -139,10 +139,10 @@ flowchart LR
 | # | Capability | Owning Repo | RFC Track | Live Status | Owning Doc / ADR | Net-New Seam or Quarantine Boundary |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | Human bandwidth: taste capture, assumption lists, reversibility prompts | `sharbh` | `RFC-A` + `RFC-H1` | `Landed` | [review.md](./review.md), [attention.md](./attention.md), [ADR-0045](../adr/0045-attention.md) | `taste_priors`, `taste_event_dedup`, `havo_attention_rollups`, `0x0DF0..=0x0DF5`. |
-| 2 | Verification: `Checkers-First` and reusable checker library | `sharbh` | `RFC-H1` + `RFC-H1C` | `Landed` (`Lane 0`) / `Staged` (`Lane 1`) | [attention.md](./attention.md), [convergence.md](./convergence.md) | `Lane 0` live; `checker_library_stats` (`0x0DF6..=0x0DF7`) staged in `RFC-H1C`. |
-| 3 | Consistency: semantic index and symbol-level OCC transactions | `sharbh` | `ADR-0040` + `RFC-H1C` | `Folded` (`Tier 0/1/2`) / `Staged` (OCC) | [convergence.md](./convergence.md) | Contention-gated `symbol_edit_leases` (`Exact` graph only, max `2` retries). |
-| 4 | Memory and context: scrubbed trajectory logs and prefix leases | `sharbh` | `ADR-0038` + `RFC-H1` | `Folded` / Open Seam | [frontier.md](./frontier.md), [ADR-0038](../adr/0038-frontier.md) | Merge `replay.rs` and `replay_tape.rs`; zero laptop disk/`mmap` KV cache share. |
-| 5 | Latency: idle, AC-only local speculative pre-builds | `sharbh` | `RFC-H1B` | `Staged` | [attention.md](./attention.md) (deferred) | `speculative_prebuilds`, `srx-sys::PowerSourceProbe`, Cedar `SpeculatePlanItem`. |
+| 2 | Verification: `Checkers-First` and reusable checker library | `sharbh` | `RFC-H1` + `RFC-H1C` | `Landed` (`Lane 0`) / `Draft` (`Lane 1`) | [attention.md](./attention.md), [checkers.md](./checkers.md) | `Lane 0` live; `checker_library_stats` drafted in `RFC-H1C`. |
+| 3 | Consistency: semantic index and symbol-level OCC transactions | `sharbh` | `ADR-0040` + `RFC-H1C` | `Folded` (`Tier 0/1/2`) / `Draft` (OCC) | [convergence.md](./convergence.md), [checkers.md](./checkers.md) | Contention-gated `symbol_edit_leases` (`Exact` graph only, max `2` retries). |
+| 4 | Memory and context: scrubbed trajectory logs and prefix leases | `sharbh` | `ADR-0038` + `RFC-H1C` | `Folded` / `Draft` (Merge) | [frontier.md](./frontier.md), [checkers.md](./checkers.md) | Canonical `replay_tape.rs` merge drafted in `RFC-H1C`; zero laptop KV share. |
+| 5 | Latency: idle, AC-only local speculative pre-builds | `sharbh` | `RFC-H1B` | `Draft` | [speculate.md](./speculate.md) | `speculative_prebuilds`, `srx-sys::hardware` `PowerSourceProbe`, `SpeculatePlanItem`. |
 | 6 | Trust: capability-sealed generated code components | `sharbh` -> `shulni` | `ADR-0040` -> `RFC-H4` | `Folded` (MVP) / `Staged` (`WASI 0.3`) | [ADR-0007](../adr/0007-sandbox.md), [ADR-0009](../adr/0009-shulini.md) | Linear-memory `srx_eval_v1` now; `WASI 0.3` waits for `Shulni` gate `G10`. |
 | 7 | Empirical future-cost badges (fan-out, churn, RSS deltas) | `sharbh` | `RFC-A` + `RFC-H1` | `Landed` | [attention.md](./attention.md), [ADR-0045](../adr/0045-attention.md) | Unweighted `ReviewProofGetV2Resp` badges on `0x0DD9`; no composite gate score. |
 | 8 | ADE builds itself (self-host gated by own evals) | `sharbh` | `Checkpoint 0C` + `0C-B` | `Landed` (`0C`) / `Staged` (`0C-B`) | [bootstrap.md](./bootstrap.md), [ADR-0042](../adr/0042-bootstrap.md) | External `N-1` verifier live; `hub` merge, outbox, and `quorum_m >= 2` in `0C-B`. |
@@ -151,7 +151,7 @@ flowchart LR
 | 11 | Nightly per-repo LoRA adapters and off-box context forks | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-H3` | `Staged` (`v0.4.0+`) | [enterprise.md](./enterprise.md), [ADR-0020](../adr/0020-commercial.md) | Off-box `>= 64 GiB` GPU, `LoraJobAdapter`, blind `eval_runs`, `DeclassificationReceipt`. |
 | 12 | Code world model, partial-change scorer, and guided search | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-H3` | `Staged` (`v0.4.0+`) | [frontier.md](./frontier.md) | `ChangeValueRanker` probabilistic rank only; `SearchUsdCap <= 2x` single-shot. |
 | 13 | Evolving agent populations (prompts, tools, heuristics) | `sharbh` + `mandrh` | `RFC-H3` | `Staged` (`v0.3.0+`) | [ADR-0038](../adr/0038-frontier.md) | `PolicyNonWideningVerifier` (`cedar_smt`/`cvc5`); `Zone 0`/`Zone 1` locked. |
-| 14 | Dev/prod closed loop behind proof and policy gates | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-C1`/`C2` + `RFC-H2` | `Landed` (`C1`) / `Staged` (`C2`/`H2`) | [repro.md](./repro.md), [twin.md](./twin.md) | `DelegatedPolicyEnvelopeV1` with `< 5 s` `Lane::Control` revoke; `P-03` ceiling. |
+| 14 | Dev/prod closed loop behind proof and policy gates | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-C1`/`C2` + `RFC-H2` | `Landed` (`C1`/`C2`) / `Staged` (`H2`) | [repro.md](./repro.md), [twin.md](./twin.md), [ADR-0048](../adr/0048-twin.md) | `DelegatedPolicyEnvelopeV1` with `< 5 s` `Lane::Control` revoke; `P-03` ceiling. |
 | 15 | Company as a compiler (product/QA/security/growth loop) | `sharbh` + `sharbh-enterprise` | `RFC-H2` | `Staged` (`v0.3.0+`) | [business.md](./business.md), [enterprise.md](./enterprise.md) | Hypothesis, draft experiment, proof receipt, and human ratification loop only. |
 | 16 | Cross-company A2A contract negotiation and upstream fixes | `sharbh` + `sharbh-enterprise` | `RFC-B` + `RFC-H2` | `Landed` (`B`) / `Staged` (`H2`) | [contracts.md](./contracts.md) | Proposal, counteroffer, and human ratification state machine (`CallA2a`). |
 | 17 | Trustless compute markets, ZK proofs, and on-chain escrow | `mandrh` + external `Interop` | Quarantine | `Quarantined` | [mandrh.md](./mandrh.md), [ADR-0033](../adr/0033-mandrh.md) | Core keeps `mn-attest` TEE/UKI only; markets/ZK run behind `srx-proxy`. |
@@ -169,10 +169,12 @@ flowchart LR
 * **`RFC-A` (`Landed`):** Proof-carrying `ReviewUnit` records, `review_proof.rs`, and `Lane::Control` / `Lane::Serial` routing for `0x0DDB` / `0x0DDA` ([review.md](./review.md)).
 * **`RFC-B` (`Landed`):** Cross-repo contract batches (`KERNEL_V17_DDL`, `0x0DE5..=0x0DEA`, [contracts.md](./contracts.md)).
 * **`RFC-C1` (`Landed`):** Causal incident reproducers and counterfactual replay (`KERNEL_V19_DDL`, `0x0DBC..=0x0DBF`, [repro.md](./repro.md)).
+* **`RFC-C2` (`Landed`):** Stateful runtime twins via `Mandrh` `fork_world()`, `RuntimeTwinProvider`, and scrubbed `OTLP` ingestion (`EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`, [twin.md](./twin.md), [ADR-0048](../adr/0048-twin.md)).
 * **`ADR-0044` (`Landed`):** Solo Multica workflow parity (`KERNEL_V20_DDL`, [multica.md](./multica.md)).
-* **`RFC-H1` (`Landed`):** Lexicographic `HAVO`, taste priors, `Lane 0` `Checkers-First`, and future-cost badges (`KERNEL_V21_DDL` = `94` tables, `EXT_CAP_HAVO_V1`, `0x0DF0..=0x0DF5`, [attention.md](./attention.md), [ADR-0045](../adr/0045-attention.md)).
+* **`RFC-H1` (`Landed`):** Lexicographic `HAVO`, taste priors, `Lane 0` `Checkers-First`, and future-cost badges (`KERNEL_V21_DDL` = `94` tables, `EXT_CAP_HAVO_V1`, `0x0DF0..=0x0DF5`, taste hardening `50f2a5765`, [attention.md](./attention.md), [ADR-0045](../adr/0045-attention.md)).
 * **Checkpoint `0C` (`Landed`):** External `N-1` bootstrap verifier, `DSSE` receipts, `is_bootstrap_protected_path`, scrubbed launcher, and Round 1 hardening `8a9fa51a1` ([bootstrap.md](./bootstrap.md), [ADR-0042](../adr/0042-bootstrap.md)).
-* **`ADR-0046` (`Accepted`):** Edge ingress and `ScheduledGrantV1` reserving `KERNEL_V22_DDL` (`95` tables), `EXT_CAP_EDGE_INGRESS_V1`, and `0x0148..=0x014F` ([ingress.md](./ingress.md)).
+* **`ADR-0046` (`Landed`):** Edge ingress and `ScheduledGrantV1` (`KERNEL_V22_DDL` = `95` tables, `EXT_CAP_EDGE_INGRESS_V1`, `0x0148..=0x014F`, [ingress.md](./ingress.md)).
+* **`ADR-0047` (`Landed`):** Phase 0 game retirement ([ADR-0047](../adr/0047-studios.md)).
 
 ### Checkpoint `0C-B` — Bootstrap Hardening Follow-Up
 
@@ -181,20 +183,20 @@ flowchart LR
 * Add `org_policy_state` `'bootstrap:selfhost'` scope and IPC enforcement.
 * Add `< 5 s` mid-build `FREEZE` process-group termination, `quorum_m >= 2` ceremonies, `SqliteNonceReplayStore`, and strict cross-OS sandboxing.
 
-### `RFC-H1B` — Speculative Drafts and AC Power Gate
+### `RFC-H1B` — Speculative Drafts and AC Power Gate (`Draft`: [speculate.md](./speculate.md))
 
-* Place disposable pre-builds in a separate `speculative_prebuilds` table (`KERNEL_V23_DDL+`). Never route them through `shadow_outbox`.
-* Gate runs behind fail-closed `srx-sys::PowerSourceProbe` (AC-only; `None` blocks speculation) and Cedar `SpeculatePlanItem` (keeps `inv-3e` intact).
+* Place disposable pre-builds in a separate `speculative_prebuilds` table (`KERNEL_V23_DDL`, `96` tables). Never route them through `shadow_outbox`.
+* Wrap existing `srx-sys::hardware` (`RawPowerState`, `RawProbeStatus`) behind `PowerSourceProbe` (AC-only; `Unsupported` blocks speculation) and Cedar `SpeculatePlanItem` (keeps `inv-3e` intact).
 * Enforce `ResourcePriority::BackgroundIo (0)`, `<= 2` active compile leases, `<= 12 GiB` aggregate RAM, `OperatorSigned` `plan/` digests, and `$0.00` default cloud spend.
-* Replace the `srx-dream` `--self-test` entry point with a bounded worker loop.
+* Add `--serve` bounded worker mode to `srx-dream` and `CMD_SPECULATE_FREEZE` on `Lane::Control`.
 
-### `RFC-H1C` — `Lane 1` `.wasm` Checker Lifecycle and Contention-Gated OCC
+### `RFC-H1C` — `Lane 1` `.wasm` Checker Lifecycle and Contention-Gated OCC (`Draft`: [checkers.md](./checkers.md))
 
-* Add `checker_library_stats` under earmarked `0x0DF6..=0x0DF7` and `EXT_CAP_CHECKER_LIB_V1` after a real `srx_eval_v1` checker suite runs.
+* Add `checker_library_stats` and `symbol_edit_leases` (`KERNEL_V24_DDL`, `98` tables) with `EXT_CAP_CHECKER_LIB_V1` in `EXT_TAG_CAP_EXT_V2`.
 * Require `TwoHalvesLivenessReceipt` (one clean control and one planted defect) for promotion.
 * Quarantine noisy checkers with an `srx-audit.db` tombstone and `WalkthroughRequired` alert. Require human `ApprovalReceipt` for retirement.
 * Merge `crates/srx-verify/src/replay.rs` and `crates/srx-verify/src/replay_tape.rs` into one canonical CAS replay format.
-* Gate `symbol_edit_leases` behind measured `Tier 0/1` contention, `GraphCompleteness == Exact`, and a cap of `2` retries.
+* Gate `symbol_edit_leases` behind live `tier01_leaf_conflicts_total()` contention, `GraphCompleteness == Exact`, and a cap of `2` retries.
 
 ### `RFC-H2` — Delegated Policy Envelopes and Ratified Loops (`v0.3.0+`)
 

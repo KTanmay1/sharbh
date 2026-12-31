@@ -1201,6 +1201,8 @@ capabilities:
       - design/attention.md
       - design/bootstrap.md
       - design/havo.md
+      - design/speculate.md
+      - design/checkers.md
     adrs:
       - ADR-0038
       - ADR-0042
