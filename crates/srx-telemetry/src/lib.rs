@@ -10,6 +10,7 @@ pub mod otlp;
 pub mod ring;
 pub mod sarif;
 pub mod scrub;
+pub mod speculate;
 pub mod twin;
 
 pub(crate) use srx_proto::is_invisible_format;
@@ -38,6 +39,7 @@ pub use scrub::{
     MAX_SPAN_VAL_BYTES, scrub_span_event, scrub_span_event_with_havo, scrub_text_value,
     validate_active_span_buckets,
 };
+pub use speculate::{SpeculateMetricsSnapshot, SpeculateTelemetryCounters};
 pub use srx_proto::{
     ActiveSpanBuckets, AdeSpanEvent, DistillationRecord, ScrubStatus, SourceModelMeta, SpanBucket,
 };

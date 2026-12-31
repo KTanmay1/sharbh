@@ -6,8 +6,9 @@
 use srx_dream::{
     CandidateProposal, CandidateProposer, DEFAULT_MIN_RULE_TRUST_RANK, DeterministicVerifier,
     DreamBudget, DreamError, DreamLedger, DreamRunConfig, DreamWorker, IdleResourceGate,
-    MAX_LOCAL_RULE_BYTES, RoundContext, StopReason, compute_prompt_digest, default_rules_dir,
-    persist_local_ast_rule, persist_local_ast_rule_isolated,
+    MAX_LOCAL_RULE_BYTES, RoundContext, SpeculateAdmissionVerdict, SpeculateIdleConfig, StopReason,
+    compute_prompt_digest, default_rules_dir, persist_local_ast_rule,
+    persist_local_ast_rule_isolated, run_speculate_serve_tick,
 };
 use srx_oracle::{
     AuthorView, EvalUtc, HoldoutProbe, LocalOracleBarrier, OracleError, OracleStore, ProbeLiveness,
@@ -171,6 +172,7 @@ fn print_help() {
     println!();
     println!("USAGE:");
     println!("  srx-dream --run-idle [OPTIONS]");
+    println!("  srx-dream --serve [OPTIONS]");
     println!("  srx-dream --self-test");
     println!("  srx-dream --help");
     println!("  srx-dream --version");
@@ -192,6 +194,83 @@ fn print_help() {
     println!("  --required-headroom-mib <u64>  Required RAM headroom in MiB");
     println!("  --active-sessions <u32>        Active foreground session count");
     println!("  --json                         Print structured JSON output");
+    println!();
+    println!("SERVE OPTIONS:");
+    println!("  --once                         Run one bounded speculative tick and exit");
+    println!("  --opt-in                       Enable opt-in speculative drafts for this tick");
+    println!("  --allow-headless-mains         Allow Unknown/Unsupported probes on mains hosts");
+    println!("  --safe-mode                    Force-disable speculation (or set SRX_SAFE_MODE=1)");
+    println!("  --json                         Print structured JSON output");
+}
+
+struct ServeCliArgs {
+    opt_in: bool,
+    allow_headless_mains: bool,
+    safe_mode: bool,
+    json_output: bool,
+}
+
+fn parse_serve_args(args: &[&str]) -> Result<ServeCliArgs, String> {
+    let mut opt_in = false;
+    let mut allow_headless_mains = false;
+    let mut safe_mode = std::env::var("SRX_SAFE_MODE").ok().as_deref() == Some("1");
+    let mut json_output = false;
+    for arg in args {
+        match *arg {
+            "--once" => {}
+            "--opt-in" => opt_in = true,
+            "--allow-headless-mains" => allow_headless_mains = true,
+            "--safe-mode" => safe_mode = true,
+            "--json" => json_output = true,
+            other => return Err(format!("unknown flag '{other}' for --serve")),
+        }
+    }
+    Ok(ServeCliArgs {
+        opt_in,
+        allow_headless_mains,
+        safe_mode,
+        json_output,
+    })
+}
+
+fn run_serve_once(args: &ServeCliArgs) -> Result<(), String> {
+    let cfg = SpeculateIdleConfig {
+        opt_in: args.opt_in,
+        allow_headless_mains: args.allow_headless_mains,
+        ..SpeculateIdleConfig::default()
+    };
+    let probe = srx_sys::NativePowerSourceProbe;
+    let tick = run_speculate_serve_tick(
+        &cfg,
+        &probe,
+        || false,
+        0,
+        0,
+        cfg.min_input_idle_ms,
+        args.safe_mode,
+        0,
+        || Ok(()),
+    );
+    if args.json_output {
+        let rendered = serde_json::to_string_pretty(&tick).map_err(|e| e.to_string())?;
+        println!("{rendered}");
+    } else {
+        let status = match &tick.verdict {
+            SpeculateAdmissionVerdict::Admitted => "admitted",
+            SpeculateAdmissionVerdict::PowerSkip(_) => "power_skip",
+            SpeculateAdmissionVerdict::Yielded(_) => "yielded",
+            SpeculateAdmissionVerdict::Blocked(_) => "blocked",
+        };
+        println!(
+            "srx-dream serve: status={status} power={} probe={} work_executed={} ac_power_skips_delta={} evictions_delta={}",
+            tick.power_state,
+            tick.probe_status,
+            tick.work_executed,
+            tick.ac_power_skips_delta,
+            tick.speculative_evictions_delta
+        );
+    }
+    Ok(())
 }
 
 struct IdleCliArgs {
@@ -627,6 +706,20 @@ fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     eprintln!("srx-dream idle dispatch failed: {err}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(err) => {
+                eprintln!("invalid arguments: {err}");
+                print_help();
+                ExitCode::FAILURE
+            }
+        },
+        ["--serve", rest @ ..] => match parse_serve_args(rest) {
+            Ok(parsed) => match run_serve_once(&parsed) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("srx-dream serve failed: {err}");
                     ExitCode::FAILURE
                 }
             },

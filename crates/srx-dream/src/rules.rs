@@ -360,3 +360,382 @@ pub fn load_local_ast_rules(rules_dir: &Path) -> Result<Vec<LocalAstRuleRecord>,
     out.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
     Ok(out)
 }
+
+/// Minimum foreground input idle duration (ms) before speculative drafts may run (`RFC-H1B`).
+pub const DEFAULT_SPECULATE_MIN_INPUT_IDLE_MS: u64 = 50;
+
+/// Configuration for the fail-closed speculative pre-build idle gate (`RFC-H1B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeculateIdleConfig {
+    pub opt_in: bool,
+    pub allow_headless_mains: bool,
+    pub max_compile_leases: usize,
+    pub max_ram_mib: u64,
+    pub min_input_idle_ms: u64,
+    pub cloud_spend_cap_micro_usd: u64,
+}
+
+impl Default for SpeculateIdleConfig {
+    fn default() -> Self {
+        Self {
+            opt_in: false,
+            allow_headless_mains: false,
+            max_compile_leases: srx_proto::MAX_SPECULATE_COMPILE_LEASES,
+            max_ram_mib: srx_proto::MAX_SPECULATE_RAM_MIB,
+            min_input_idle_ms: DEFAULT_SPECULATE_MIN_INPUT_IDLE_MS,
+            cloud_spend_cap_micro_usd: srx_proto::DEFAULT_SPECULATE_CLOUD_CAP_MICRO_USD,
+        }
+    }
+}
+
+/// Runtime sample evaluated by [`check_speculate_admission`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpeculateAdmissionInput {
+    pub power_state: srx_sys::RawPowerState,
+    pub probe_status: srx_sys::RawProbeStatus,
+    pub active_compile_leases: usize,
+    pub aggregate_ram_mib: u64,
+    pub input_idle_ms: u64,
+    pub priority_u8: u8,
+    pub scope_frozen: bool,
+    pub safe_mode: bool,
+    pub projected_cloud_spend_micro_usd: u64,
+}
+
+/// Outcome of evaluating the `RFC-H1B` fail-closed speculative admission gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeculateAdmissionVerdict {
+    Admitted,
+    PowerSkip(String),
+    Yielded(String),
+    Blocked(String),
+}
+
+/// Checks whether a speculative build tick may start or continue under `RFC-H1B` bounds.
+pub fn check_speculate_admission(
+    cfg: &SpeculateIdleConfig,
+    input: &SpeculateAdmissionInput,
+) -> SpeculateAdmissionVerdict {
+    if input.safe_mode {
+        return SpeculateAdmissionVerdict::Blocked("safe mode disables speculation".to_owned());
+    }
+    if !cfg.opt_in {
+        return SpeculateAdmissionVerdict::Blocked(
+            "speculation disabled (opt_in=false)".to_owned(),
+        );
+    }
+    if input.scope_frozen {
+        return SpeculateAdmissionVerdict::Blocked(
+            "speculation scope 'speculate:drafts' is frozen".to_owned(),
+        );
+    }
+    if !srx_sys::is_speculation_power_admitted(
+        input.power_state,
+        input.probe_status,
+        cfg.allow_headless_mains,
+    ) {
+        return SpeculateAdmissionVerdict::PowerSkip(format!(
+            "power gate closed (state={:?}, status={:?})",
+            input.power_state, input.probe_status
+        ));
+    }
+    if input.priority_u8 != 0 {
+        return SpeculateAdmissionVerdict::Blocked(format!(
+            "speculation requires BackgroundIo priority 0, got {}",
+            input.priority_u8
+        ));
+    }
+    let lease_cap = cfg
+        .max_compile_leases
+        .min(srx_proto::MAX_SPECULATE_COMPILE_LEASES);
+    if lease_cap == 0 || input.active_compile_leases >= lease_cap {
+        return SpeculateAdmissionVerdict::Blocked(format!(
+            "compile lease cap reached ({}/{lease_cap})",
+            input.active_compile_leases
+        ));
+    }
+    let ram_cap = cfg.max_ram_mib.min(srx_proto::MAX_SPECULATE_RAM_MIB);
+    if input.aggregate_ram_mib > ram_cap {
+        return SpeculateAdmissionVerdict::Blocked(format!(
+            "aggregate RAM {} MiB exceeds cap {ram_cap} MiB",
+            input.aggregate_ram_mib
+        ));
+    }
+    if input.input_idle_ms < cfg.min_input_idle_ms {
+        return SpeculateAdmissionVerdict::Yielded(format!(
+            "foreground input idle {} ms below {} ms",
+            input.input_idle_ms, cfg.min_input_idle_ms
+        ));
+    }
+    if input.projected_cloud_spend_micro_usd > cfg.cloud_spend_cap_micro_usd {
+        return SpeculateAdmissionVerdict::Blocked(format!(
+            "projected cloud spend {} exceeds cap {}",
+            input.projected_cloud_spend_micro_usd, cfg.cloud_spend_cap_micro_usd
+        ));
+    }
+    SpeculateAdmissionVerdict::Admitted
+}
+
+/// Result summary for one bounded `srx-dream --serve` speculative worker tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeculateServeTick {
+    pub verdict: SpeculateAdmissionVerdict,
+    pub work_executed: bool,
+    pub aborted_mid_tick: bool,
+    pub power_state: String,
+    pub probe_status: String,
+    pub ac_power_skips_delta: u64,
+    pub speculative_evictions_delta: u64,
+}
+
+/// Runs one bounded speculative worker tick, re-checking power and freeze before and after work.
+#[allow(clippy::too_many_arguments)]
+pub fn run_speculate_serve_tick<P, F, W>(
+    cfg: &SpeculateIdleConfig,
+    probe: &P,
+    is_frozen: F,
+    active_compile_leases: usize,
+    aggregate_ram_mib: u64,
+    input_idle_ms: u64,
+    safe_mode: bool,
+    projected_cloud_spend_micro_usd: u64,
+    work: W,
+) -> SpeculateServeTick
+where
+    P: srx_sys::PowerSourceProbe,
+    F: Fn() -> bool,
+    W: FnOnce() -> Result<(), DreamError>,
+{
+    let (power_state, probe_status) = probe.probe_power();
+    let input = SpeculateAdmissionInput {
+        power_state,
+        probe_status,
+        active_compile_leases,
+        aggregate_ram_mib,
+        input_idle_ms,
+        priority_u8: 0,
+        scope_frozen: is_frozen(),
+        safe_mode,
+        projected_cloud_spend_micro_usd,
+    };
+    let initial = check_speculate_admission(cfg, &input);
+    if initial != SpeculateAdmissionVerdict::Admitted {
+        let power_skip = u64::from(matches!(initial, SpeculateAdmissionVerdict::PowerSkip(_)));
+        return SpeculateServeTick {
+            verdict: initial,
+            work_executed: false,
+            aborted_mid_tick: false,
+            power_state: format!("{power_state:?}"),
+            probe_status: format!("{probe_status:?}"),
+            ac_power_skips_delta: power_skip,
+            speculative_evictions_delta: 0,
+        };
+    }
+
+    if let Err(err) = work() {
+        return SpeculateServeTick {
+            verdict: SpeculateAdmissionVerdict::Blocked(err.to_string()),
+            work_executed: true,
+            aborted_mid_tick: true,
+            power_state: format!("{power_state:?}"),
+            probe_status: format!("{probe_status:?}"),
+            ac_power_skips_delta: 0,
+            speculative_evictions_delta: 1,
+        };
+    }
+
+    let (post_power, post_status) = probe.probe_power();
+    let post_input = SpeculateAdmissionInput {
+        power_state: post_power,
+        probe_status: post_status,
+        active_compile_leases,
+        aggregate_ram_mib,
+        input_idle_ms,
+        priority_u8: 0,
+        scope_frozen: is_frozen(),
+        safe_mode,
+        projected_cloud_spend_micro_usd,
+    };
+    let post = check_speculate_admission(cfg, &post_input);
+    if post != SpeculateAdmissionVerdict::Admitted {
+        let power_skip = u64::from(matches!(post, SpeculateAdmissionVerdict::PowerSkip(_)));
+        return SpeculateServeTick {
+            verdict: post,
+            work_executed: true,
+            aborted_mid_tick: true,
+            power_state: format!("{post_power:?}"),
+            probe_status: format!("{post_status:?}"),
+            ac_power_skips_delta: power_skip,
+            speculative_evictions_delta: 1,
+        };
+    }
+
+    SpeculateServeTick {
+        verdict: SpeculateAdmissionVerdict::Admitted,
+        work_executed: true,
+        aborted_mid_tick: false,
+        power_state: format!("{post_power:?}"),
+        probe_status: format!("{post_status:?}"),
+        ac_power_skips_delta: 0,
+        speculative_evictions_delta: 0,
+    }
+}
+
+#[cfg(test)]
+mod speculate_tests {
+    use super::*;
+    use srx_sys::{PowerSourceProbe, RawPowerState, RawProbeStatus};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct SeqProbe {
+        states: Vec<(RawPowerState, RawProbeStatus)>,
+        idx: AtomicUsize,
+    }
+
+    impl PowerSourceProbe for SeqProbe {
+        fn probe_power(&self) -> (RawPowerState, RawProbeStatus) {
+            let i = self.idx.fetch_add(1, Ordering::Relaxed);
+            self.states
+                .get(i)
+                .or_else(|| self.states.last())
+                .copied()
+                .unwrap_or((RawPowerState::Unknown, RawProbeStatus::Unsupported))
+        }
+    }
+
+    fn base_cfg() -> SpeculateIdleConfig {
+        SpeculateIdleConfig {
+            opt_in: true,
+            ..SpeculateIdleConfig::default()
+        }
+    }
+
+    fn base_input() -> SpeculateAdmissionInput {
+        SpeculateAdmissionInput {
+            power_state: RawPowerState::Ac,
+            probe_status: RawProbeStatus::Live,
+            active_compile_leases: 0,
+            aggregate_ram_mib: 1_024,
+            input_idle_ms: 100,
+            priority_u8: 0,
+            scope_frozen: false,
+            safe_mode: false,
+            projected_cloud_spend_micro_usd: 0,
+        }
+    }
+
+    #[test]
+    fn admission_gate_fails_closed_for_power_safe_mode_caps_and_yield() {
+        let cfg = base_cfg();
+        assert_eq!(
+            check_speculate_admission(&cfg, &base_input()),
+            SpeculateAdmissionVerdict::Admitted
+        );
+
+        for (state, status) in [
+            (RawPowerState::Battery, RawProbeStatus::Live),
+            (RawPowerState::LowPower, RawProbeStatus::Live),
+            (RawPowerState::Unknown, RawProbeStatus::Live),
+            (RawPowerState::Unknown, RawProbeStatus::Unsupported),
+        ] {
+            let mut input = base_input();
+            input.power_state = state;
+            input.probe_status = status;
+            assert!(matches!(
+                check_speculate_admission(&cfg, &input),
+                SpeculateAdmissionVerdict::PowerSkip(_)
+            ));
+        }
+
+        // Safe mode, lease cap 2, RAM cap 12_288 MiB, priority > 0, cloud spend > 0.
+        let mut safe = base_input();
+        safe.safe_mode = true;
+        assert!(matches!(
+            check_speculate_admission(&cfg, &safe),
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+
+        let mut lease_full = base_input();
+        lease_full.active_compile_leases = 2;
+        assert!(matches!(
+            check_speculate_admission(&cfg, &lease_full),
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+
+        let mut ram_high = base_input();
+        ram_high.aggregate_ram_mib = 12_289;
+        assert!(matches!(
+            check_speculate_admission(&cfg, &ram_high),
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+
+        let mut prio = base_input();
+        prio.priority_u8 = 1;
+        assert!(matches!(
+            check_speculate_admission(&cfg, &prio),
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+
+        let mut spend = base_input();
+        spend.projected_cloud_spend_micro_usd = 1;
+        assert!(matches!(
+            check_speculate_admission(&cfg, &spend),
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+
+        // Input idle < 50 ms yields immediately.
+        let mut busy = base_input();
+        busy.input_idle_ms = 49;
+        assert!(matches!(
+            check_speculate_admission(&cfg, &busy),
+            SpeculateAdmissionVerdict::Yielded(_)
+        ));
+    }
+
+    #[test]
+    fn serve_tick_aborts_on_mid_tick_freeze_or_battery_drop() {
+        let cfg = base_cfg();
+        let probe = SeqProbe {
+            states: vec![
+                (RawPowerState::Ac, RawProbeStatus::Live),
+                (RawPowerState::Battery, RawProbeStatus::Live),
+            ],
+            idx: AtomicUsize::new(0),
+        };
+        let tick =
+            run_speculate_serve_tick(&cfg, &probe, || false, 0, 512, 100, false, 0, || Ok(()));
+        assert!(tick.work_executed);
+        assert!(tick.aborted_mid_tick);
+        assert_eq!(tick.ac_power_skips_delta, 1);
+        assert_eq!(tick.speculative_evictions_delta, 1);
+
+        let frozen = AtomicBool::new(false);
+        let ac_probe = SeqProbe {
+            states: vec![(RawPowerState::Ac, RawProbeStatus::Live)],
+            idx: AtomicUsize::new(0),
+        };
+        let tick_freeze = run_speculate_serve_tick(
+            &cfg,
+            &ac_probe,
+            || frozen.load(Ordering::Relaxed),
+            0,
+            512,
+            100,
+            false,
+            0,
+            || {
+                frozen.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+        );
+        assert!(tick_freeze.aborted_mid_tick);
+        assert_eq!(tick_freeze.speculative_evictions_delta, 1);
+        assert!(matches!(
+            tick_freeze.verdict,
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+    }
+}

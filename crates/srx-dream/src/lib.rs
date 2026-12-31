@@ -22,9 +22,12 @@ pub use redact::{
     sanitize_proposal_for_admission,
 };
 pub use rules::{
-    DEFAULT_MIN_RULE_TRUST_RANK, IdleResourceGate, MAX_AST_PATTERN_BYTES, MAX_LOCAL_RULE_BYTES,
-    MAX_RULE_ID_BYTES, default_rules_dir, load_local_ast_rules, persist_local_ast_rule,
-    persist_local_ast_rule_isolated, promote_and_persist_local_ast_rule, validate_local_ast_rule,
+    DEFAULT_MIN_RULE_TRUST_RANK, DEFAULT_SPECULATE_MIN_INPUT_IDLE_MS, IdleResourceGate,
+    MAX_AST_PATTERN_BYTES, MAX_LOCAL_RULE_BYTES, MAX_RULE_ID_BYTES, SpeculateAdmissionInput,
+    SpeculateAdmissionVerdict, SpeculateIdleConfig, SpeculateServeTick, check_speculate_admission,
+    default_rules_dir, load_local_ast_rules, persist_local_ast_rule,
+    persist_local_ast_rule_isolated, promote_and_persist_local_ast_rule, run_speculate_serve_tick,
+    validate_local_ast_rule,
 };
 pub use worker::{
     CandidateProposer, DeterministicVerifier, DreamRunConfig, DreamRunSummary, DreamWorker,
