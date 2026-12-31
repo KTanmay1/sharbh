@@ -1,0 +1,3 @@
+section: Fixed
+* A normal file edit in a Git LFS project now always applies. Before, a chat turn could fail at random with "cannot apply binary patch" and lose the edit, because the copy-on-write seed left the large smudged bytes in the turn worktree while the index held the LFS pointer.
+* The chat turn now leaves out files that already differed from HEAD at the seed and that the agent did not change, checked by type, mode, and content. So the patch never carries a file the agent did not touch and the large bytes never enter the shared Git object store.

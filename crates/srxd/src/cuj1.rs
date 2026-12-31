@@ -1075,6 +1075,311 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
+/// File identity of one turn-worktree path that already differs from `HEAD` right
+/// after the copy-on-write seed, captured before the agent runs.
+///
+/// The seed keeps the user's real working-tree bytes. For a Git LFS file that is
+/// the smudged object, while `read-tree HEAD` leaves the index at the committed
+/// pointer, so the filter-less turn `git` reports a difference the agent did not
+/// make. The finalize step compares this snapshot against the worktree after the
+/// turn and leaves out every path the agent did not change, so a normal edit
+/// never carries a file the agent did not touch and the large seed bytes never
+/// enter the shared object store.
+///
+/// The snapshot keeps the file type, the executable mode bit that Git tracks, a
+/// content hash, and cheap `stat` fields. The `stat` fields let the finalize step
+/// skip a re-hash of a file the agent did not rewrite.
+#[derive(Clone, Debug)]
+struct SeedSnap {
+    kind: SeedKind,
+    exec: bool,
+    len: u64,
+    mtime: Option<(i64, i64)>,
+    ctime: Option<(i64, i64)>,
+    ino: u64,
+    hash: [u8; 32],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SeedKind {
+    File,
+    Symlink,
+    Other,
+    Missing,
+}
+
+#[cfg(unix)]
+fn mode_is_exec(md: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    md.permissions().mode() & 0o111 != 0
+}
+#[cfg(not(unix))]
+fn mode_is_exec(_md: &fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn inode_of(md: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    md.ino()
+}
+#[cfg(not(unix))]
+fn inode_of(_md: &fs::Metadata) -> u64 {
+    0
+}
+
+#[cfg(unix)]
+fn ctime_pair(md: &fs::Metadata) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((md.ctime(), md.ctime_nsec()))
+}
+#[cfg(not(unix))]
+fn ctime_pair(_md: &fs::Metadata) -> Option<(i64, i64)> {
+    None
+}
+
+fn mtime_pair(md: &fs::Metadata) -> Option<(i64, i64)> {
+    let since = md
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some((since.as_secs() as i64, i64::from(since.subsec_nanos())))
+}
+
+#[cfg(unix)]
+fn link_hash(abs: &Path) -> Option<[u8; 32]> {
+    use std::os::unix::ffi::OsStrExt;
+    let target = fs::read_link(abs).ok()?;
+    Some(*blake3::hash(target.as_os_str().as_bytes()).as_bytes())
+}
+#[cfg(not(unix))]
+fn link_hash(abs: &Path) -> Option<[u8; 32]> {
+    let target = fs::read_link(abs).ok()?;
+    Some(*blake3::hash(target.to_string_lossy().as_bytes()).as_bytes())
+}
+
+/// Hashes a regular file in bounded chunks, so a multi-gigabyte Git LFS object
+/// never loads whole into memory.
+fn file_hash(abs: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut reader = BufReader::new(fs::File::open(abs).ok()?);
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let read = reader.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(*hasher.finalize().as_bytes())
+}
+
+/// Captures the identity of `abs` for the seed baseline. A hash of `0` marks a
+/// type Git does not track; `Missing` marks an absent path.
+fn seed_snapshot(abs: &Path) -> SeedSnap {
+    let Ok(md) = fs::symlink_metadata(abs) else {
+        return SeedSnap {
+            kind: SeedKind::Missing,
+            exec: false,
+            len: 0,
+            mtime: None,
+            ctime: None,
+            ino: 0,
+            hash: [0u8; 32],
+        };
+    };
+    let file_type = md.file_type();
+    let (kind, exec, hash) = if file_type.is_symlink() {
+        (
+            SeedKind::Symlink,
+            false,
+            link_hash(abs).unwrap_or([0u8; 32]),
+        )
+    } else if file_type.is_file() {
+        (
+            SeedKind::File,
+            mode_is_exec(&md),
+            file_hash(abs).unwrap_or([0u8; 32]),
+        )
+    } else {
+        (SeedKind::Other, false, [0u8; 32])
+    };
+    SeedSnap {
+        kind,
+        exec,
+        len: md.len(),
+        mtime: mtime_pair(&md),
+        ctime: ctime_pair(&md),
+        ino: inode_of(&md),
+        hash,
+    }
+}
+
+/// Reports whether `abs` still holds its seed-baseline identity, so the finalize
+/// step can leave it out of the patch. The agent is the author of any change of
+/// type, mode, size, or content, and of a deletion; such a path is kept.
+///
+/// It compares the file type, the executable mode bit, and the size first. If
+/// those match it trusts an unchanged `inode`, `mtime`, and `ctime` as proof the
+/// file was not rewritten. Only when a timestamp moved does it read the bytes and
+/// compare the content hash, so a same-size edit is never left out and a bare
+/// timestamp touch is not kept.
+fn seed_unchanged(abs: &Path, base: &SeedSnap) -> bool {
+    let Ok(md) = fs::symlink_metadata(abs) else {
+        return false;
+    };
+    let file_type = md.file_type();
+    let kind = if file_type.is_symlink() {
+        SeedKind::Symlink
+    } else if file_type.is_file() {
+        SeedKind::File
+    } else {
+        SeedKind::Other
+    };
+    if kind != base.kind {
+        return false;
+    }
+    let exec = kind == SeedKind::File && mode_is_exec(&md);
+    if exec != base.exec || md.len() != base.len {
+        return false;
+    }
+    let mtime = mtime_pair(&md);
+    let ctime = ctime_pair(&md);
+    if base.mtime.is_some()
+        && mtime == base.mtime
+        && ctime == base.ctime
+        && inode_of(&md) == base.ino
+    {
+        return true;
+    }
+    let now = match kind {
+        SeedKind::Symlink => link_hash(abs),
+        SeedKind::File => file_hash(abs),
+        _ => return false,
+    };
+    now == Some(base.hash)
+}
+
+/// Lists every turn-worktree path that differs from `HEAD`, tracked or not. This
+/// is the set `git add -A` would stage: modified and deleted tracked files, plus
+/// untracked files that are not ignored. The paths come from `-z` output, which
+/// Git emits literally, without quoting. It returns `None` only when Git cannot
+/// read the tracked difference (a broken repository).
+fn seed_diff_paths(run_root: &Path) -> Option<Vec<String>> {
+    let tracked = git_output(run_root, &["diff", "HEAD", "--name-only", "-z"])?;
+    let mut set: BTreeSet<String> = tracked
+        .split('\0')
+        .filter(|rel| !rel.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if let Some(untracked) = git_output(
+        run_root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    ) {
+        for rel in untracked.split('\0').filter(|rel| !rel.is_empty()) {
+            set.insert(rel.to_owned());
+        }
+    }
+    Some(set.into_iter().collect())
+}
+
+/// Records the identity of every tracked file that already differs from `HEAD`
+/// right after the copy-on-write seed, before the agent runs. See [`SeedSnap`].
+///
+/// The seed noise a clean or smudge filter creates is always a tracked file: Git
+/// holds the committed pointer in the index while the worktree holds the real
+/// bytes. So the baseline reads only the tracked difference, not the untracked
+/// set, and a normal repository with no such difference pays one cheap `diff`.
+/// It returns `None` when Git cannot list the worktree; an empty map means the
+/// worktree matches `HEAD`.
+fn turn_baseline(run_root: &Path) -> Option<BTreeMap<String, SeedSnap>> {
+    let tracked = git_output(run_root, &["diff", "HEAD", "--name-only", "-z"])?;
+    let mut map = BTreeMap::new();
+    for rel in tracked.split('\0').filter(|rel| !rel.is_empty()) {
+        let snap = seed_snapshot(&run_root.join(rel));
+        map.insert(rel.to_owned(), snap);
+    }
+    Some(map)
+}
+
+/// Stages the turn worktree with the kept `paths`, read from stdin one per `NUL`,
+/// matched literally. Stdin avoids the argument-length limit of a repository with
+/// very many paths, and `--pathspec-file-nul` keeps a name with a space, a glob
+/// character, or a leading colon literal. It returns `None` when the Git command
+/// fails, such as a Git older than `2.25` without `--pathspec-from-file`.
+fn git_stage_paths(run_root: &Path, paths: &[&str]) -> Option<()> {
+    let mut input = Vec::new();
+    for rel in paths {
+        input.extend_from_slice(rel.as_bytes());
+        input.push(0);
+    }
+    let mut child = Command::new("git")
+        .args(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        .current_dir(run_root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(&input).ok()?;
+    child.wait().ok()?.success().then_some(())
+}
+
+/// Stages the turn worktree and returns the patch to apply to the user workspace.
+///
+/// With a `baseline` it leaves out every path that already differed from `HEAD`
+/// at the seed and that the agent left unchanged by type, mode, and content (see
+/// [`seed_unchanged`]). So the patch never carries a file the agent did not touch
+/// and Git never hashes those bytes into the shared object store. A path the
+/// agent changed, deleted, or replaced still flows into the patch.
+///
+/// When nothing is left out, or when Git cannot build the baseline or stage the
+/// kept paths, it keeps the historical `HEAD` comparison, byte for byte. That
+/// comparison can still produce an unapplyable binary patch for a real Git LFS or
+/// binary edit, which the apply-failed note surfaces rather than losing silently.
+fn turn_applied_diff(run_root: &Path, baseline: Option<&BTreeMap<String, SeedSnap>>) -> String {
+    let historical = || {
+        let _ = git_output(run_root, &["add", "-A"]);
+        git_output(run_root, &["diff", "--cached", "--"]).unwrap_or_default()
+    };
+    let Some(baseline) = baseline else {
+        return historical();
+    };
+    if baseline.is_empty() {
+        return historical();
+    }
+    let mut excluded: BTreeSet<&str> = BTreeSet::new();
+    for (rel, snap) in baseline {
+        if seed_unchanged(&run_root.join(rel), snap) {
+            excluded.insert(rel.as_str());
+        }
+    }
+    if excluded.is_empty() {
+        return historical();
+    }
+    let Some(current) = seed_diff_paths(run_root) else {
+        return historical();
+    };
+    let keep: Vec<&str> = current
+        .iter()
+        .map(String::as_str)
+        .filter(|rel| !excluded.contains(rel))
+        .collect();
+    if keep.is_empty() {
+        return String::new();
+    }
+    if git_stage_paths(run_root, &keep).is_none() {
+        return historical();
+    }
+    git_output(run_root, &["diff", "--cached", "--"]).unwrap_or_default()
+}
+
 /// Slug prefix of the temporary worktree that isolates one chat turn.
 const TURN_WORKTREE_PREFIX: &str = "cuj1-";
 /// Number of hexadecimal nonce characters after [`TURN_WORKTREE_PREFIX`].
@@ -1337,6 +1642,12 @@ impl DaemonRuntime {
             }
         }
 
+        let turn_seed_baseline = if isolated {
+            turn_baseline(&run_root)
+        } else {
+            None
+        };
+
         let steer_path = dir.join("steer.txt");
         let cancel_path = dir.join("cancel");
         let stream_path = dir.join("stream.txt");
@@ -1508,8 +1819,7 @@ impl DaemonRuntime {
         }
 
         if isolated {
-            let _ = git_output(&run_root, &["add", "-A"]);
-            let diff = git_output(&run_root, &["diff", "--cached", "--"]).unwrap_or_default();
+            let diff = turn_applied_diff(&run_root, turn_seed_baseline.as_ref());
             if !diff.trim().is_empty() {
                 if is_read_only_agent_mode(agent_mode) {
                     let note = "\nRead-only mode active. Patch apply skipped.";
@@ -3510,6 +3820,335 @@ mod tests {
             paths.len(),
             "all paths match the ignore rule"
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn applied_diff_excludes_untouched_smudged_file_and_keeps_edit() {
+        // Regression: a Git LFS file is a small pointer in the index and HEAD but
+        // holds the real smudged bytes in the copy-on-write turn worktree. A normal
+        // edit to a different file must not drag the untouched binary into the patch
+        // (that made `git apply` fail at random and dropped the user's real edit), and
+        // must not hash the big bytes into the shared object store. The finalize step
+        // now stages everything except the untouched baseline paths.
+        let base = std::env::temp_dir().join(format!("srxd-lfsbase-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(base.join("art")).ok();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        git(&["config", "user.email", "t@e.x"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        // Committed state: a small pointer-sized blob and a text file.
+        fs::write(
+            base.join("art/p.bin"),
+            b"version https://git-lfs.github.com/spec/v1\n",
+        )
+        .ok();
+        fs::write(base.join("notes.txt"), "one\ntwo\n    a - b\n").ok();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        // Simulate the CoW seed: the worktree holds the real (smudged) bytes while the
+        // index and HEAD still hold the small committed blob.
+        fs::write(base.join("art/p.bin"), vec![0x42u8; 300_000]).ok();
+        // Baseline captured before the agent runs.
+        let Some(baseline) = super::turn_baseline(&base) else {
+            let _ = fs::remove_dir_all(&base);
+            panic!("baseline listing should succeed");
+        };
+        assert!(
+            baseline.contains_key("art/p.bin"),
+            "baseline should record the pre-existing smudge difference: {baseline:?}"
+        );
+        // The agent edits only the text file.
+        fs::write(base.join("notes.txt"), "one\ntwo\n    a + b\n").ok();
+        // Historical behaviour (stage all, diff vs HEAD) leaks the untouched binary.
+        git(&["read-tree", "HEAD"]);
+        let old = super::turn_applied_diff(&base, None);
+        assert!(
+            old.contains("art/p.bin"),
+            "pre-fix diff should include the untouched smudged file: {old}"
+        );
+        // Fixed behaviour excludes the untouched file and keeps the real edit.
+        git(&["read-tree", "HEAD"]);
+        let new = super::turn_applied_diff(&base, Some(&baseline));
+        assert!(
+            !new.contains("art/p.bin"),
+            "fixed diff must not include the untouched file: {new}"
+        );
+        assert!(
+            new.contains("notes.txt"),
+            "fixed diff must include the real edit: {new}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn applied_diff_always_keeps_a_seed_path_the_agent_changed() {
+        // A path that already differed from HEAD at the seed must stay in the patch
+        // whenever the agent changed it, by content, by mode, by type, or by a
+        // deletion. Only a byte-for-byte, mode-for-mode, type-for-type match is left
+        // out. Each scenario rebuilds a fresh repository so the states do not mix.
+        let scenario = |label: &str, mutate: &dyn Fn(&std::path::Path)| -> Option<String> {
+            let base =
+                std::env::temp_dir().join(format!("srxd-keep-{label}-{}", uuid::Uuid::now_v7()));
+            fs::create_dir_all(&base).ok();
+            let git = |args: &[&str]| {
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&base)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            };
+            if !git(&["init", "-q"]) {
+                let _ = fs::remove_dir_all(&base);
+                return None; // git is not available; skip
+            }
+            git(&["config", "user.email", "t@e.x"]);
+            git(&["config", "user.name", "t"]);
+            git(&["config", "commit.gpgsign", "false"]);
+            fs::write(
+                base.join("a.bin"),
+                b"version https://git-lfs.github.com/spec/v1\n",
+            )
+            .ok();
+            fs::write(base.join("keep.txt"), "x\n").ok();
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", "base"]);
+            // Seed: the worktree holds the real smudged bytes; the index holds the
+            // small committed pointer.
+            fs::write(base.join("a.bin"), vec![0x11u8; 200_000]).ok();
+            git(&["read-tree", "HEAD"]);
+            let Some(baseline) = super::turn_baseline(&base) else {
+                let _ = fs::remove_dir_all(&base);
+                return None;
+            };
+            assert!(
+                baseline.contains_key("a.bin"),
+                "baseline should record the seeded difference"
+            );
+            mutate(&base.join("a.bin"));
+            git(&["read-tree", "HEAD"]);
+            let diff = super::turn_applied_diff(&base, Some(&baseline));
+            let _ = fs::remove_dir_all(&base);
+            Some(diff)
+        };
+        // Content change with a different size.
+        if let Some(diff) = scenario("content", &|p| {
+            let _ = fs::write(p, vec![0x22u8; 250_000]);
+        }) {
+            assert!(
+                diff.contains("a.bin"),
+                "content change must be kept: {diff}"
+            );
+        }
+        // Deletion.
+        if let Some(diff) = scenario("delete", &|p| {
+            let _ = fs::remove_file(p);
+        }) {
+            assert!(diff.contains("a.bin"), "deletion must be kept: {diff}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Mode-only change, same bytes.
+            if let Some(diff) = scenario("mode", &|p| {
+                let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
+            }) {
+                assert!(diff.contains("a.bin"), "mode change must be kept: {diff}");
+            }
+            // Replaced by a symlink.
+            if let Some(diff) = scenario("symlink", &|p| {
+                let _ = fs::remove_file(p);
+                let _ = std::os::unix::fs::symlink("keep.txt", p);
+            }) {
+                assert!(
+                    diff.contains("a.bin"),
+                    "type change to a symlink must be kept: {diff}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn applied_diff_matches_literal_names_with_glob_and_colon() {
+        // The kept paths are matched literally. A name with a space, a quote, a
+        // glob character, or a leading colon must be staged as itself, so a changed
+        // file is kept and an untouched one is left out, without glob expansion.
+        let base = std::env::temp_dir().join(format!("srxd-literal-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&base).ok();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        git(&["config", "user.email", "t@e.x"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let names = [
+            "a b.bin",
+            "q'q.bin",
+            "star*.bin",
+            "br[ack].bin",
+            ":colon.bin",
+        ];
+        for name in names {
+            fs::write(
+                base.join(name),
+                b"version https://git-lfs.github.com/spec/v1\n",
+            )
+            .ok();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        // Seed: every file holds the real smudged bytes.
+        for name in names {
+            fs::write(base.join(name), vec![0x11u8; 200_000]).ok();
+        }
+        git(&["read-tree", "HEAD"]);
+        let Some(baseline) = super::turn_baseline(&base) else {
+            let _ = fs::remove_dir_all(&base);
+            panic!("baseline listing should succeed");
+        };
+        // The agent changes only the bracket name, with a different size.
+        fs::write(base.join("br[ack].bin"), vec![0x22u8; 250_000]).ok();
+        git(&["read-tree", "HEAD"]);
+        let diff = super::turn_applied_diff(&base, Some(&baseline));
+        assert!(
+            diff.contains("br[ack"),
+            "the changed bracket name must be staged literally and kept: {diff}"
+        );
+        assert!(
+            !diff.contains("colon"),
+            "an untouched name must be left out, not glob-matched: {diff}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn applied_diff_other_files_byte_identical_to_historical() {
+        // With one seeded-smudge file left out, every other file's diff must be
+        // byte-for-byte what the historical `add -A; diff --cached` produced: an
+        // edit, a new file, a deletion, a rename, and a mode change.
+        let base = std::env::temp_dir().join(format!("srxd-ident-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&base).ok();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        git(&["config", "user.email", "t@e.x"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["config", "diff.renames", "true"]);
+        fs::write(
+            base.join("smudge.bin"),
+            b"version https://git-lfs.github.com/spec/v1\n",
+        )
+        .ok();
+        fs::write(base.join("edit.txt"), "v1\n").ok();
+        fs::write(base.join("del.txt"), "bye\n").ok();
+        fs::write(base.join("ren_old.txt"), "stable rename body\n").ok();
+        fs::write(base.join("mode.sh"), "#!/bin/sh\necho hi\n").ok();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        // Seed: the smudge file holds the real bytes; the index holds the pointer.
+        fs::write(base.join("smudge.bin"), vec![0x11u8; 200_000]).ok();
+        git(&["read-tree", "HEAD"]);
+        let Some(baseline) = super::turn_baseline(&base) else {
+            let _ = fs::remove_dir_all(&base);
+            panic!("baseline listing should succeed");
+        };
+        // The agent's changes: edit, new, delete, rename, mode.
+        fs::write(base.join("edit.txt"), "v2\n").ok();
+        fs::write(base.join("new.txt"), "fresh\n").ok();
+        let _ = fs::remove_file(base.join("del.txt"));
+        let _ = fs::rename(base.join("ren_old.txt"), base.join("ren_new.txt"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(base.join("mode.sh"), fs::Permissions::from_mode(0o755));
+        }
+        git(&["read-tree", "HEAD"]);
+        let historical = super::turn_applied_diff(&base, None);
+        git(&["read-tree", "HEAD"]);
+        let fixed = super::turn_applied_diff(&base, Some(&baseline));
+        let sections = |diff: &str| -> std::collections::BTreeMap<String, String> {
+            let mut map = std::collections::BTreeMap::new();
+            let mut key: Option<String> = None;
+            let mut body = String::new();
+            for line in diff.lines() {
+                if line.starts_with("diff --git ") {
+                    if let Some(k) = key.take() {
+                        map.insert(k, std::mem::take(&mut body));
+                    }
+                    key = Some(line.to_owned());
+                }
+                if key.is_some() {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+            if let Some(k) = key.take() {
+                map.insert(k, body);
+            }
+            map
+        };
+        let h = sections(&historical);
+        let n = sections(&fixed);
+        assert!(
+            h.keys().any(|k| k.contains("smudge.bin")),
+            "historical must include the smudge file: {historical}"
+        );
+        assert!(
+            !n.keys().any(|k| k.contains("smudge.bin")),
+            "fixed must exclude the smudge file: {fixed}"
+        );
+        for (key, body) in &n {
+            assert_eq!(
+                h.get(key),
+                Some(body),
+                "section must be byte-identical to historical: {key}"
+            );
+        }
+        for key in h.keys().filter(|k| !k.contains("smudge.bin")) {
+            assert!(
+                n.contains_key(key),
+                "fixed is missing a historical section: {key}"
+            );
+        }
         let _ = fs::remove_dir_all(&base);
     }
 
