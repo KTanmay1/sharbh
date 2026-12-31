@@ -1676,14 +1676,21 @@ impl SharbhDesktopView {
                 });
                 Box::new(move |view| {
                     view.chat_composer_model.set_streaming(false);
-                    view.oc.active_session_id = Some(sid.clone());
-                    view.oc.nodes.clear();
-                    view.oc.inbox.clear();
+                    // Adopt the newly created chat into the view only when the user has not
+                    // moved to a different chat while it was created. Otherwise this late turn
+                    // must not drag them back or overwrite the chat now on screen.
+                    let adopt = view.oc.active_session_id.is_none()
+                        || view.oc.active_session_id.as_deref() == Some(sid.as_str());
+                    if adopt {
+                        view.oc.active_session_id = Some(sid.clone());
+                        view.oc.nodes.clear();
+                        view.oc.inbox.clear();
+                    }
                     match result {
                         Ok((assistant_text, nodes, sessions)) => {
                             if btw {
                                 view.oc.btw_answer = Some(assistant_text);
-                            } else {
+                            } else if adopt {
                                 view.finish_chat_turn_timeline(&assistant_text);
                                 if let Some(n) = nodes {
                                     view.oc.nodes = n;
@@ -1693,11 +1700,11 @@ impl SharbhDesktopView {
                                 view.oc.sessions = s;
                                 view.persist_session_headers_best_effort();
                             }
-                            view.status_message = if btw {
-                                "Updated read-only /btw sidecar.".to_owned()
-                            } else {
-                                format!("Sent prompt to {sid}.")
-                            };
+                            if btw {
+                                view.status_message = "Updated read-only /btw sidecar.".to_owned();
+                            } else if adopt {
+                                view.status_message = format!("Sent prompt to {sid}.");
+                            }
                         }
                         Err(e) => {
                             if !btw && crate::daemon::is_transport_disconnect(&e) {
@@ -1852,21 +1859,25 @@ impl SharbhDesktopView {
                         Ok((assistant_text, nodes, sessions)) => {
                             if btw {
                                 view.oc.btw_answer = Some(assistant_text);
+                                view.status_message = "Updated read-only /btw sidecar.".to_owned();
                             } else {
-                                view.finish_chat_turn_timeline(&assistant_text);
-                                if let Some(n) = nodes {
-                                    view.oc.nodes = n;
+                                // Apply the finished turn to the chat view only while its own
+                                // session is still open. If the user switched chats mid-turn,
+                                // this late result must not overwrite the chat now on screen.
+                                let active_here =
+                                    view.oc.active_session_id.as_deref() == Some(sid.as_str());
+                                if active_here {
+                                    view.finish_chat_turn_timeline(&assistant_text);
+                                    if let Some(n) = nodes {
+                                        view.oc.nodes = n;
+                                    }
+                                    view.status_message = format!("Sent prompt to {sid}.");
                                 }
                                 if let Some(s) = sessions {
                                     view.oc.sessions = s;
                                     view.persist_session_headers_best_effort();
                                 }
                             }
-                            view.status_message = if btw {
-                                "Updated read-only /btw sidecar.".to_owned()
-                            } else {
-                                format!("Sent prompt to {sid}.")
-                            };
                         }
                         Err(e) => {
                             if !btw && crate::daemon::is_transport_disconnect(&e) {
