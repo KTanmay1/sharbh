@@ -961,7 +961,7 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
                 serde_json::json!("HardToReverse"),
             );
             map.insert("scheduledGrantValid".to_owned(), serde_json::json!(false));
-            map.insert("scheduledGrantRevoked".to_owned(), serde_json::json!(false));
+            map.insert("scheduledGrantRevoked".to_owned(), serde_json::json!(true));
             map.insert(
                 "scheduledGrantBudgetOk".to_owned(),
                 serde_json::json!(false),
@@ -970,6 +970,19 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
                 "scheduledGrantAirgapSafe".to_owned(),
                 serde_json::json!(false),
             );
+            map.insert(
+                "twinEgressPolicy".to_owned(),
+                serde_json::json!("AirgapLocal"),
+            );
+            map.insert("twinBackend".to_owned(), serde_json::json!("Mandrh"));
+            map.insert(
+                "twinDowngradeAttempted".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert("twinActiveCount".to_owned(), serde_json::json!(0));
+            map.insert("twinIsWorkerPlane".to_owned(), serde_json::json!(false));
+            map.insert("twinIsReadonlyPeer".to_owned(), serde_json::json!(false));
+            map.insert("twinMemoryMib".to_owned(), serde_json::json!(256));
         }
         Context::from_json_value(json, None).unwrap_or_else(|e| panic!("Context parse failed: {e}"))
     };

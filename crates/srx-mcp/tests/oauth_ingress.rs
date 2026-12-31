@@ -292,6 +292,7 @@ fn outbound_oauth_custody_and_reverse_rpc_gate_fail_closed() -> TestResult {
             allow_elicitation: false,
             allow_sampling: true,
             human_approved: true,
+            ..McpReverseRpcPolicy::default()
         },
     )?;
     assert_eq!(

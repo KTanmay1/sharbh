@@ -244,9 +244,21 @@ namespace Srx {
         context: SecurityContext
     };
 
+    action MintScheduledGrant, RevokeScheduledGrant appliesTo {
+        principal: [User, Peer, Agent, Worker, Plugin],
+        resource: [File],
+        context: SecurityContext
+    };
+
     action ExecuteScheduledAutomation appliesTo {
-        principal: [User, Agent, Worker, Plugin, Peer],
+        principal: [User, Peer, Agent, Worker, Plugin],
         resource: [Repo, File, Endpoint, Tool],
+        context: SecurityContext
+    };
+
+    action McpSampling, McpElicitation appliesTo {
+        principal: [Agent, Worker],
+        resource: [File],
         context: SecurityContext
     };
 

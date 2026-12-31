@@ -1,12 +1,12 @@
-//! Signed `ScheduledGrantV1` contracts and verification helpers (`ADR-0046`).
+//! Signed `ScheduledGrantV1` contracts and canonical binary verification helpers (`ADR-0046`).
 
 use crate::{
     EgressTier, KernelError, LinearSecretMatcher, SandboxTier, is_bidi_override,
-    is_invisible_format, to_jcs,
+    is_invisible_format,
 };
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use srx_proto::{MAX_GRANT_KEY_ID_BYTES, ScheduledGrantDepClass};
+use srx_proto::{MAX_GRANT_KEY_ID_BYTES, ScheduledGrantDepClass, ScheduledGrantKind};
 use subtle::ConstantTimeEq;
 
 /// Domain-separation prefix for Ed25519 `ScheduledGrantV1` signatures.
@@ -107,6 +107,21 @@ pub fn derive_scheduled_grant_id(
     id
 }
 
+/// Supported canonical binary schema version for [`ScheduledGrantV1`].
+pub const SCHEDULED_GRANT_SCHEMA_VER: u16 = 1;
+
+/// Maximum number of pinned edge endpoint IDs per grant.
+pub const MAX_GRANT_ENDPOINTS: usize = 16;
+
+/// Maximum number of allowlisted model names per grant.
+pub const MAX_GRANT_MODELS: usize = 16;
+
+/// Maximum UTF-8 byte length of one model name in `model_allowlist`.
+pub const MAX_GRANT_MODEL_BYTES: usize = 128;
+
+/// Maximum canonical binary byte length of one signed [`ScheduledGrantV1`] payload.
+pub const MAX_SCHEDULED_GRANT_BYTES: usize = 8 * 1024;
+
 /// Maximum TTL for a `RepoScoped` scheduled grant (`7 days`).
 pub const MAX_GRANT_TTL_REPO_SCOPED_NS: i64 = 7 * 24 * 3_600 * 1_000_000_000;
 
@@ -120,13 +135,25 @@ pub struct ScheduledGrantV1 {
     pub grant_id: [u8; 16],
     pub automation_id: [u8; 16],
     pub workspace_id: [u8; 16],
+    #[serde(default)]
+    pub grant_kind: ScheduledGrantKind,
     pub dep_class: ScheduledGrantDepClass,
     pub issuer_key_id: String,
     pub revocation_epoch: u64,
+    #[serde(default)]
+    pub repo_root_blake3: [u8; 32],
     pub repo_head_oid: Vec<u8>,
+    #[serde(default)]
+    pub scoped_paths_blake3: [u8; 32],
     pub allow_head_drift: bool,
     pub prompt_blake3: [u8; 32],
     pub allowed_tools_blake3: [u8; 32],
+    #[serde(default)]
+    pub allowed_endpoint_ids: Vec<[u8; 16]>,
+    #[serde(default)]
+    pub model_allowlist: Vec<String>,
+    #[serde(default)]
+    pub max_action_risk: u8,
     pub max_runs: u64,
     pub max_usd_per_day_micro_usd: u64,
     pub max_usd_total_micro_usd: u64,
@@ -137,7 +164,17 @@ pub struct ScheduledGrantV1 {
 }
 
 impl ScheduledGrantV1 {
-    /// Validates identifiers, bounds, sandbox floor, TTL cap, and `K-INV-12` hygiene.
+    /// Returns the effective `ActionRisk` ceiling; `allow_head_drift == true` clamps to `ReadOnly` (`0`).
+    #[must_use]
+    pub const fn effective_max_action_risk(&self) -> u8 {
+        if self.allow_head_drift {
+            0
+        } else {
+            self.max_action_risk
+        }
+    }
+
+    /// Validates identifiers, bounds, sorting/dedup, sandbox floor, TTL cap, and `K-INV-12` hygiene.
     pub fn validate(&self) -> Result<(), KernelError> {
         if self.grant_id == [0u8; 16] {
             return Err(KernelError::Storage(
@@ -179,7 +216,8 @@ impl ScheduledGrantV1 {
                     .to_owned(),
             ));
         }
-        if !LinearSecretMatcher::new()
+        let matcher = LinearSecretMatcher::new();
+        if !matcher
             .find_matches(self.issuer_key_id.as_bytes())
             .is_empty()
         {
@@ -192,6 +230,59 @@ impl ScheduledGrantV1 {
         {
             return Err(KernelError::Storage(
                 "scheduled repo_head_oid must be a non-zero 20-byte or 32-byte digest".to_owned(),
+            ));
+        }
+        if self.allowed_endpoint_ids.len() > MAX_GRANT_ENDPOINTS {
+            return Err(KernelError::Storage(format!(
+                "scheduled allowed_endpoint_ids must have <= {MAX_GRANT_ENDPOINTS} entries"
+            )));
+        }
+        for pair in self.allowed_endpoint_ids.windows(2) {
+            if pair[0] >= pair[1] {
+                return Err(KernelError::Storage(
+                    "scheduled allowed_endpoint_ids must be strictly sorted and deduplicated"
+                        .to_owned(),
+                ));
+            }
+        }
+        if self.model_allowlist.len() > MAX_GRANT_MODELS {
+            return Err(KernelError::Storage(format!(
+                "scheduled model_allowlist must have <= {MAX_GRANT_MODELS} entries"
+            )));
+        }
+        for (idx, model) in self.model_allowlist.iter().enumerate() {
+            if model.is_empty() || model.len() > MAX_GRANT_MODEL_BYTES {
+                return Err(KernelError::Storage(format!(
+                    "scheduled model_allowlist entry must be 1..={MAX_GRANT_MODEL_BYTES} bytes"
+                )));
+            }
+            if !model.is_ascii()
+                || model.chars().any(|c| {
+                    c.is_control()
+                        || c.is_whitespace()
+                        || is_invisible_format(c)
+                        || is_bidi_override(c)
+                })
+            {
+                return Err(KernelError::Storage(
+                    "scheduled model_allowlist entry must be printable ASCII without whitespace"
+                        .to_owned(),
+                ));
+            }
+            if !matcher.find_matches(model.as_bytes()).is_empty() {
+                return Err(KernelError::Storage(
+                    "scheduled model_allowlist entry contains potential secret material".to_owned(),
+                ));
+            }
+            if idx > 0 && self.model_allowlist[idx - 1].as_str() >= model.as_str() {
+                return Err(KernelError::Storage(
+                    "scheduled model_allowlist must be strictly sorted and deduplicated".to_owned(),
+                ));
+            }
+        }
+        if self.max_action_risk > 4 {
+            return Err(KernelError::Storage(
+                "scheduled max_action_risk must be in 0..=4".to_owned(),
             ));
         }
         if self.max_runs < 1 {
@@ -211,6 +302,11 @@ impl ScheduledGrantV1 {
         ) {
             return Err(KernelError::Storage(
                 "scheduled sandbox_tier must be Tier1MicroVm or Tier2OsSandbox".to_owned(),
+            ));
+        }
+        if self.not_before_ns < 0 {
+            return Err(KernelError::Storage(
+                "scheduled not_before_ns must be non-negative".to_owned(),
             ));
         }
         if self.expires_ns <= self.not_before_ns {
@@ -235,15 +331,69 @@ impl ScheduledGrantV1 {
         Ok(())
     }
 
-    /// Returns domain-separated RFC 8785 JCS bytes ready for Ed25519 signing or verification.
+    /// Returns domain-separated canonical little-endian binary bytes for Ed25519 signing.
+    ///
+    /// Uses fixed-width integer encodings with `u16_le` variable lengths to avoid IEEE-754
+    /// precision loss on `i64` Unix nanosecond timestamps.
     pub fn canonical_signing_bytes(&self) -> Result<Vec<u8>, KernelError> {
         self.validate()?;
-        let val = serde_json::to_value(self)
-            .map_err(|e| KernelError::Storage(format!("serialize ScheduledGrantV1: {e}")))?;
-        let jcs = to_jcs(&val)?;
-        let mut out = Vec::with_capacity(SCHEDULED_GRANT_DOMAIN.len() + jcs.len());
+        let mut out = Vec::with_capacity(256 + self.model_allowlist.len() * 32);
         out.extend_from_slice(SCHEDULED_GRANT_DOMAIN);
-        out.extend_from_slice(jcs.as_bytes());
+        out.extend_from_slice(&SCHEDULED_GRANT_SCHEMA_VER.to_le_bytes());
+        out.extend_from_slice(&self.grant_id);
+        out.extend_from_slice(&self.automation_id);
+        out.extend_from_slice(&self.workspace_id);
+        out.push(self.grant_kind.as_u8());
+        out.push(self.dep_class.as_u8());
+        let key_id_len = u16::try_from(self.issuer_key_id.len()).map_err(|_| {
+            KernelError::Storage("scheduled issuer_key_id length exceeds u16".to_owned())
+        })?;
+        out.extend_from_slice(&key_id_len.to_le_bytes());
+        out.extend_from_slice(self.issuer_key_id.as_bytes());
+        out.extend_from_slice(&self.revocation_epoch.to_le_bytes());
+        out.extend_from_slice(&self.repo_root_blake3);
+        let head_len = u8::try_from(self.repo_head_oid.len()).map_err(|_| {
+            KernelError::Storage("scheduled repo_head_oid length exceeds u8".to_owned())
+        })?;
+        out.push(head_len);
+        out.extend_from_slice(&self.repo_head_oid);
+        out.extend_from_slice(&self.scoped_paths_blake3);
+        out.push(u8::from(self.allow_head_drift));
+        out.extend_from_slice(&self.prompt_blake3);
+        out.extend_from_slice(&self.allowed_tools_blake3);
+        let ep_count = u16::try_from(self.allowed_endpoint_ids.len()).map_err(|_| {
+            KernelError::Storage("scheduled allowed_endpoint_ids count exceeds u16".to_owned())
+        })?;
+        out.extend_from_slice(&ep_count.to_le_bytes());
+        for ep in &self.allowed_endpoint_ids {
+            out.extend_from_slice(ep);
+        }
+        out.push(self.max_action_risk);
+        let model_count = u16::try_from(self.model_allowlist.len()).map_err(|_| {
+            KernelError::Storage("scheduled model_allowlist count exceeds u16".to_owned())
+        })?;
+        out.extend_from_slice(&model_count.to_le_bytes());
+        for model in &self.model_allowlist {
+            let model_len = u16::try_from(model.len()).map_err(|_| {
+                KernelError::Storage(
+                    "scheduled model_allowlist entry length exceeds u16".to_owned(),
+                )
+            })?;
+            out.extend_from_slice(&model_len.to_le_bytes());
+            out.extend_from_slice(model.as_bytes());
+        }
+        out.extend_from_slice(&self.max_runs.to_le_bytes());
+        out.extend_from_slice(&self.max_usd_per_day_micro_usd.to_le_bytes());
+        out.extend_from_slice(&self.max_usd_total_micro_usd.to_le_bytes());
+        out.push(self.sandbox_tier as u8);
+        out.push(self.egress_tier as u8);
+        out.extend_from_slice(&self.not_before_ns.to_le_bytes());
+        out.extend_from_slice(&self.expires_ns.to_le_bytes());
+        if out.len() > MAX_SCHEDULED_GRANT_BYTES {
+            return Err(KernelError::Storage(format!(
+                "scheduled grant canonical bytes exceed {MAX_SCHEDULED_GRANT_BYTES} bytes"
+            )));
+        }
         Ok(out)
     }
 }
@@ -329,18 +479,24 @@ mod tests {
     use super::*;
 
     fn sample_grant(dep_class: ScheduledGrantDepClass) -> ScheduledGrantV1 {
-        let now = 1_700_000_000_000_000_000i64;
+        let now = 1_700_000_000_000_000_001i64;
         ScheduledGrantV1 {
             grant_id: [0x11; 16],
             automation_id: [0x22; 16],
             workspace_id: [0x33; 16],
+            grant_kind: ScheduledGrantKind::Timer,
             dep_class,
             issuer_key_id: "operator-key-01".to_owned(),
             revocation_epoch: 0,
+            repo_root_blake3: [0x12; 32],
             repo_head_oid: vec![0xAB; 20],
+            scoped_paths_blake3: [0x13; 32],
             allow_head_drift: false,
             prompt_blake3: [0x44; 32],
             allowed_tools_blake3: [0x55; 32],
+            allowed_endpoint_ids: vec![[0x01; 16], [0x02; 16]],
+            model_allowlist: vec!["claude-sonnet".to_owned(), "gemini-pro".to_owned()],
+            max_action_risk: 2,
             max_runs: 10,
             max_usd_per_day_micro_usd: 1_000_000,
             max_usd_total_micro_usd: 2_000_000,
@@ -352,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_verify_window_and_head_pin() -> Result<(), KernelError> {
+    fn sign_verify_window_head_pin_and_nanosecond_precision() -> Result<(), KernelError> {
         let sk = SigningKey::from_bytes(&[7u8; 32]);
         let pk = sk.verifying_key().to_bytes();
         let grant = sample_grant(ScheduledGrantDepClass::RepoScoped);
@@ -363,6 +519,15 @@ mod tests {
         signed.verify(&pk, grant.expires_ns - 1)?;
         assert!(signed.verify(&pk, now - 1).is_err());
         assert!(signed.verify(&pk, grant.expires_ns).is_err());
+
+        // Single-nanosecond flip must change canonical LE bytes (no IEEE-754 drift).
+        let mut ns_flipped = grant.clone();
+        ns_flipped.not_before_ns += 1;
+        ns_flipped.expires_ns += 1;
+        assert_ne!(
+            grant.canonical_signing_bytes()?,
+            ns_flipped.canonical_signing_bytes()?
+        );
 
         let other_pk = SigningKey::from_bytes(&[8u8; 32])
             .verifying_key()
@@ -378,12 +543,13 @@ mod tests {
 
         let mut drift_ok = signed;
         drift_ok.grant.allow_head_drift = true;
+        assert_eq!(drift_ok.grant.effective_max_action_risk(), 0);
         drift_ok.check_head_pin(&[0xCD; 20])?;
         Ok(())
     }
 
     #[test]
-    fn rejects_weak_zero_keys_ttl_caps_tier3_and_secrets() -> Result<(), KernelError> {
+    fn rejects_weak_zero_keys_ttl_caps_tier3_unsorted_and_secrets() -> Result<(), KernelError> {
         assert!(validate_grant_pubkey(&[0u8; 32]).is_err());
         let mut weak = [0u8; 32];
         weak[0] = 1;
@@ -396,6 +562,27 @@ mod tests {
         let mut ext_too_long = sample_grant(ScheduledGrantDepClass::ExternalOnly);
         ext_too_long.expires_ns = ext_too_long.not_before_ns + MAX_GRANT_TTL_EXTERNAL_ONLY_NS + 1;
         assert!(ext_too_long.validate().is_err());
+
+        let mut neg_nb = sample_grant(ScheduledGrantDepClass::ExternalOnly);
+        neg_nb.not_before_ns = -1;
+        neg_nb.expires_ns = 100;
+        assert!(neg_nb.validate().is_err());
+
+        let mut unsorted_ep = sample_grant(ScheduledGrantDepClass::ExternalOnly);
+        unsorted_ep.allowed_endpoint_ids = vec![[0x02; 16], [0x01; 16]];
+        assert!(unsorted_ep.validate().is_err());
+
+        let mut dup_ep = sample_grant(ScheduledGrantDepClass::ExternalOnly);
+        dup_ep.allowed_endpoint_ids = vec![[0x01; 16], [0x01; 16]];
+        assert!(dup_ep.validate().is_err());
+
+        let mut unsorted_models = sample_grant(ScheduledGrantDepClass::ExternalOnly);
+        unsorted_models.model_allowlist = vec!["z-model".to_owned(), "a-model".to_owned()];
+        assert!(unsorted_models.validate().is_err());
+
+        let mut bad_risk = sample_grant(ScheduledGrantDepClass::ExternalOnly);
+        bad_risk.max_action_risk = 5;
+        assert!(bad_risk.validate().is_err());
 
         let mut tier3 = sample_grant(ScheduledGrantDepClass::ExternalOnly);
         tier3.sandbox_tier = SandboxTier::Tier3WorktreeOnly;

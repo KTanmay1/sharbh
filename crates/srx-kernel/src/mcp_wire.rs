@@ -162,13 +162,24 @@ impl McpServerReverseMethod {
     }
 }
 
-/// Fail-closed policy controlling MCP `2025-11-25` server-initiated reverse-RPCs.
+/// Fail-closed policy controlling MCP `2025-11-25` server-initiated reverse-RPCs and subscriptions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpReverseRpcPolicy {
     pub allow_roots_list: bool,
     pub allow_elicitation: bool,
     pub allow_sampling: bool,
     pub human_approved: bool,
+    #[serde(default)]
+    pub allow_resource_subscriptions: bool,
+}
+
+/// Evaluates whether `resources/subscribe` is permitted under `policy` (default fail-closed).
+pub fn evaluate_resource_subscription(policy: McpReverseRpcPolicy) -> Result<(), &'static str> {
+    if policy.allow_resource_subscriptions {
+        Ok(())
+    } else {
+        Err("resources/subscribe denied by default fail-closed policy")
+    }
 }
 
 /// Evaluates whether a server-initiated MCP reverse-RPC is permitted under `policy`.

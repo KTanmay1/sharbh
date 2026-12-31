@@ -2256,18 +2256,20 @@ CI executes every gate below before any commit lands on `main`.
 
 ### Edge Ingress and External Automation Contracts ([ADR-0046](../adr/0046-ingress.md))
 
-`EXT_CAP_EDGE_INGRESS_V1` (`"edge_ingress_v1"`) negotiates inside `EXT_TAG_CAP_EXT_V2` (`0x0009`). It uses zero new `CapFlags` bits. It reserves opcodes `0x0148..=0x014F`:
+`EXT_CAP_EDGE_INGRESS_V1` (`"edge_ingress_v1"`) negotiates inside `EXT_TAG_CAP_EXT_V2` (`0x0009`). It uses zero new `CapFlags` bits. It reserves opcodes `0x0148..=0x0151`:
 
 | Opcode | Constant | Lane | Request / Response | Error Codes |
 | :--- | :--- | :--- | :--- | :--- |
-| `0x0148` | `CMD_GRANT_MINT` | `Lane::Control` | `GrantMintReq` / `ScheduledGrantDto` | `BIOMETRIC_REQUIRED`, `INVALID_GRANT_BOUNDS`, `UNTRUSTED_HEAD` |
+| `0x0148` | `CMD_GRANT_MINT` | `Lane::Serial` | `GrantMintReq` / `ScheduledGrantDto` | `BIOMETRIC_REQUIRED`, `INVALID_GRANT_BOUNDS`, `UNTRUSTED_HEAD` |
 | `0x0149` | `CMD_GRANT_LIST` | `Lane::Serial` | `GrantListReq` / `Vec<ScheduledGrantDto>` | `NOT_FOUND` |
-| `0x014A` | `CMD_GRANT_REVOKE` | `Lane::Control` | `GrantRevokeReq` / `EmptyOk` | `NOT_FOUND`, `ALREADY_REVOKED` |
+| `0x014A` | `CMD_GRANT_REVOKE` | `Lane::Serial` | `GrantRevokeReq` / `EmptyOk` | `NOT_FOUND`, `ALREADY_REVOKED` |
 | `0x014B` | `CMD_GRANT_EXPLAIN` | `Lane::Serial` | `GrantExplainReq` / `GrantExplainDto` | `NOT_FOUND` |
 | `0x014C` | `CMD_EDGE_ENDPOINT_UPSERT` | `Lane::Serial` | `EdgeEndpointUpsertReq` / `EdgeEndpointDto` | `INVALID_AUTH_SCHEME`, `INVALID_RULE` |
 | `0x014D` | `CMD_EDGE_ENDPOINT_LIST` | `Lane::Serial` | `EdgeEndpointListReq` / `Vec<EdgeEndpointDto>` | `NOT_FOUND` |
 | `0x014E` | `CMD_EDGE_ENDPOINT_DELETE` | `Lane::Serial` | `EdgeEndpointDeleteReq` / `EmptyOk` | `NOT_FOUND` |
 | `0x014F` | `CMD_CLI_CATALOG_STATUS` | `Lane::Serial` | `CliCatalogStatusReq` / `Vec<CliCatalogEntryDto>` | `AIRGAP_BLOCKED`, `WITNESS_AGE_HOLD` |
+| `0x0150` | `CMD_GRANT_RESERVE` | `Lane::Serial` | `GrantReserveReq` / `GrantReserveResp` | `GRANT_DENIED`, `BUDGET_EXHAUSTED`, `GRANT_REVOKED` |
+| `0x0151` | `CMD_GRANT_SETTLE` | `Lane::Serial` | `GrantSettleReq` / `EmptyOk` | `NOT_FOUND`, `ALREADY_SETTLED` |
 
 ## Research Evidence Base
 

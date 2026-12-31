@@ -1163,9 +1163,13 @@ pub const MAX_SCHEDULED_GRANT_EXT_JCS_BYTES: usize = 2048;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScheduledGrantEventKind {
     Mint,
+    Reserve,
+    Settle,
+    Release,
     Execute,
     BudgetExhausted,
     Revoke,
+    RevokeAll,
     HeadDriftDenied,
 }
 

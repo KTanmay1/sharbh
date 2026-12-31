@@ -61,6 +61,8 @@ pub fn default_trinity_tuf_root() -> Result<TufRootMetadata, HubTrustError> {
 
 /// Artifact class identifier used for OS release binaries inside [`ReleaseTrustBundle`] (`ADR-0043`).
 pub const RELEASE_ARTIFACT_CLASS_ID: &str = "os_release";
+/// Artifact class identifier used for the signed `FF-037` managed CLI catalog (`ADR-0046`).
+pub const CLI_CATALOG_ARTIFACT_CLASS_ID: &str = "cli_catalog";
 /// Maximum allowed forward clock skew (`300 s`) for online release bundle verification.
 pub const RELEASE_MAX_CLOCK_SKEW_SECS: i64 = 300;
 /// Maximum TTL (`7 d`) for release `TUF` timestamp metadata.
@@ -97,6 +99,141 @@ pub const DEFAULT_RELEASE_TUF_ROOT_JSON: &str = r#"{
     "os_release": { "threshold": 1, "key_ids": ["release-targets-1"] }
   }
 }"#;
+
+/// Disjoint compiled-in OS release + CLI catalog Ed25519 `TUF` root v2 (`ADR-0046`).
+///
+/// Rotates `v1` (`DEFAULT_RELEASE_TUF_ROOT_JSON`) via `root_chain`, adding the
+/// `cli-catalog-targets-1` delegation for `targets.cli_catalog`. Public keys only.
+pub const DEFAULT_RELEASE_TUF_ROOT_V2_JSON: &str = r#"{
+  "schema_version": 1,
+  "version": 2,
+  "expires_utc_secs": 2000000000,
+  "keys": {
+    "release-root-1": "0a2a6ac8ff69bc5d5f3cbbf4774fe811889f4c9e5149e94c4b75dd2a57f5593a",
+    "release-root-2": "e801e4b7efd0a0ea0ffa104aae98bcd044938e402b36f4a3791c3b5dd5a72226",
+    "release-root-3": "a3d69bac31505054ace7439f0b293025d9e33b614a1b49e6f327e67d15594721",
+    "release-timestamp-1": "a03ebe959a75715e5e5d2237eb2b3fd2b39d09ef05a1efa2fb20e744b9319986",
+    "release-snapshot-1": "397dba2364d94c1b1f6e636ff3d53c1958f1925a88776abe90a9aadd11de0092",
+    "release-revocation-1": "3876f670a67efcc7eac12a4d6532440c93e910ce03290ce8e0df1eed24bd63b3",
+    "release-targets-1": "7aadd372225e08f4eb29aa62a93bbe4a0d4376ce11a6f04605cb7b59309bda60",
+    "cli-catalog-targets-1": "b4d115726386416c8d8b7b0e95f861d408cb7b1b3220cb91ea8f327b25dc83d1"
+  },
+  "root": { "threshold": 2, "key_ids": ["release-root-1", "release-root-2", "release-root-3"] },
+  "timestamp": { "threshold": 1, "key_ids": ["release-timestamp-1"] },
+  "snapshot": { "threshold": 1, "key_ids": ["release-snapshot-1"] },
+  "revocation": { "threshold": 1, "key_ids": ["release-revocation-1"] },
+  "targets": {
+    "os_release": { "threshold": 1, "key_ids": ["release-targets-1"] },
+    "cli_catalog": { "threshold": 1, "key_ids": ["cli-catalog-targets-1"] }
+  }
+}"#;
+
+/// Returns the [`HubArtifactClass`] assigned to the `FF-037` managed CLI catalog.
+pub fn cli_catalog_artifact_class() -> HubArtifactClass {
+    HubArtifactClass::Unknown(CLI_CATALOG_ARTIFACT_CLASS_ID.to_owned())
+}
+
+/// Parses the compiled-in v2 OS release + CLI catalog Ed25519 `TUF` root metadata.
+pub fn default_release_tuf_root_v2() -> Result<TufRootMetadata, HubTrustError> {
+    serde_json::from_str(DEFAULT_RELEASE_TUF_ROOT_V2_JSON).map_err(|e| {
+        HubTrustError::InvalidEncoding {
+            detail: format!("invalid compiled-in release TUF root v2 JSON: {e}"),
+        }
+    })
+}
+
+/// Verifies a `FF-037` CLI catalog bundle anchored to a release root containing `targets.cli_catalog`.
+///
+/// Reuses [`verify_release_trust_bundle`] for full `root_chain`, timestamp, snapshot, and revocation checks,
+/// then verifies the `cli_catalog` DSSE targets envelope against `active_root.targets["cli_catalog"]`.
+pub fn verify_cli_catalog_bundle(
+    bundle_json: &[u8],
+    compiled_root: &TufRootMetadata,
+    persisted_root: Option<&TufRootMetadata>,
+    local_state: &TufClientState,
+    now_utc_secs: i64,
+    opts: ReleaseVerifyOptions,
+) -> Result<(VerifiedReleaseBundle, TufTargetsMetadata), HubTrustError> {
+    let verified = verify_release_trust_bundle(
+        bundle_json,
+        compiled_root,
+        persisted_root,
+        local_state,
+        now_utc_secs,
+        opts,
+    )?;
+    let bundle: ReleaseTrustBundle =
+        serde_json::from_slice(bundle_json).map_err(|e| HubTrustError::InvalidEncoding {
+            detail: format!("invalid ReleaseTrustBundle JSON: {e}"),
+        })?;
+    let cli_class = cli_catalog_artifact_class();
+    let Some(delegation) = verified.active_root.targets.get(&cli_class) else {
+        return Err(HubTrustError::CrossClassKeyViolation {
+            key_id: String::new(),
+            role: CLI_CATALOG_ARTIFACT_CLASS_ID.to_owned(),
+        });
+    };
+    let Some(target_meta) = verified.snapshot.targets_versions.get(&cli_class) else {
+        return Err(HubTrustError::DigestMismatch {
+            context: "missing cli_catalog entry in snapshot.targets_versions".to_owned(),
+        });
+    };
+    let Some(targets_env) = bundle.snapshot.targets_envelopes.get(&cli_class) else {
+        return Err(HubTrustError::DigestMismatch {
+            context: "missing cli_catalog envelope in targets_envelopes".to_owned(),
+        });
+    };
+    let revoked_keys: BTreeSet<String> = verified
+        .revocation
+        .revoked_key_ids
+        .iter()
+        .cloned()
+        .collect();
+    let (targets_bytes, verified_ids) = verify_dsse_threshold(
+        CLI_CATALOG_ARTIFACT_CLASS_ID,
+        HUB_DSSE_TARGETS_PAYLOAD_TYPE,
+        targets_env,
+        &verified.active_root.keys,
+        delegation,
+        &revoked_keys,
+        MAX_TUF_METADATA_BYTES,
+    )?;
+    ensure_no_revoked_signer_digests(
+        CLI_CATALOG_ARTIFACT_CLASS_ID,
+        &verified_ids,
+        &verified.active_root.keys,
+        &revoked_keys,
+    )?;
+    if targets_bytes.len() as u64 != target_meta.bytes {
+        return Err(HubTrustError::DigestMismatch {
+            context: "cli_catalog targets byte size mismatch".to_owned(),
+        });
+    }
+    ct_eq_hex_digest(
+        &targets_bytes,
+        &target_meta.sha256,
+        CLI_CATALOG_ARTIFACT_CLASS_ID,
+    )?;
+    let targets: TufTargetsMetadata =
+        serde_json::from_slice(&targets_bytes).map_err(|e| HubTrustError::InvalidEncoding {
+            detail: format!("invalid cli_catalog TufTargetsMetadata JSON: {e}"),
+        })?;
+    if targets.class != cli_class || targets.version != target_meta.version {
+        return Err(HubTrustError::DigestMismatch {
+            context: "cli_catalog targets metadata mismatch".to_owned(),
+        });
+    }
+    if let Some(&prev) = local_state.targets_versions.get(&cli_class)
+        && targets.version < prev
+    {
+        return Err(HubTrustError::RollbackDetected {
+            role: CLI_CATALOG_ARTIFACT_CLASS_ID.to_owned(),
+            incoming: targets.version,
+            pinned: prev,
+        });
+    }
+    Ok((verified, targets))
+}
 
 /// Returns the [`HubArtifactClass`] assigned to OS release binaries.
 pub fn release_artifact_class() -> HubArtifactClass {
@@ -3335,6 +3472,29 @@ mod dsse_seed_tests {
             assert!(!trinity_keys.contains(pk.as_str()));
         }
         assert!(release.targets.contains_key(&release_artifact_class()));
+    }
+
+    #[test]
+    fn default_release_tuf_root_v2_validates_structure_and_cli_catalog_delegation() {
+        let trinity = default_trinity_tuf_root().unwrap_or_else(|e| panic!("trinity: {e}"));
+        let v1 = default_release_tuf_root().unwrap_or_else(|e| panic!("v1: {e}"));
+        let v2 = default_release_tuf_root_v2().unwrap_or_else(|e| panic!("v2: {e}"));
+        validate_root_structure(&v2).unwrap_or_else(|e| panic!("v2 structure invalid: {e}"));
+        assert_eq!(v2.version, 2);
+        assert_eq!(v2.root.threshold, 2);
+        assert_eq!(v2.root.key_ids.len(), 3);
+        let trinity_keys: BTreeSet<&str> = trinity.keys.values().map(String::as_str).collect();
+        for pk in v2.keys.values() {
+            assert!(!trinity_keys.contains(pk.as_str()));
+        }
+        assert!(v2.targets.contains_key(&release_artifact_class()));
+        assert!(v2.targets.contains_key(&cli_catalog_artifact_class()));
+        let v1_keys: BTreeSet<&str> = v1.keys.values().map(String::as_str).collect();
+        let cli_pk = v2
+            .keys
+            .get("cli-catalog-targets-1")
+            .unwrap_or_else(|| panic!("missing cli-catalog-targets-1"));
+        assert!(!v1_keys.contains(cli_pk.as_str()));
     }
 
     #[test]

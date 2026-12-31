@@ -511,7 +511,7 @@ pub mod rpc_kind {
 
     // Edge ingress, scheduled grants, and managed CLI catalog RPCs (`ADR-0046`, `EXT_CAP_EDGE_INGRESS_V1`).
     pub const EDGE_INGRESS_RANGE_START: u16 = 0x0148;
-    pub const EDGE_INGRESS_RANGE_END: u16 = 0x014F;
+    pub const EDGE_INGRESS_RANGE_END: u16 = 0x0151;
     pub const CMD_GRANT_MINT: u16 = 0x0148;
     pub const CMD_GRANT_LIST: u16 = 0x0149;
     pub const CMD_GRANT_REVOKE: u16 = 0x014A;
@@ -520,6 +520,8 @@ pub mod rpc_kind {
     pub const CMD_EDGE_ENDPOINT_LIST: u16 = 0x014D;
     pub const CMD_EDGE_ENDPOINT_DELETE: u16 = 0x014E;
     pub const CMD_CLI_CATALOG_STATUS: u16 = 0x014F;
+    pub const CMD_GRANT_RESERVE: u16 = 0x0150;
+    pub const CMD_GRANT_SETTLE: u16 = 0x0151;
 
     pub const POLICY_RANGE_START: u16 = 0x0200;
     pub const PREVIEW_PROXY_START: u16 = 0x0210;

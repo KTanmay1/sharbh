@@ -285,18 +285,33 @@ pub struct TaskEnvPolicyContext {
 
 /// Sidecar scheduled grant attributes (`ADR-0046`, `design/ingress.md`).
 ///
-/// Defaults fail closed (`valid = false`, `budget_ok = false`, `airgap_safe = false`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Defaults fail closed (`valid = false`, `revoked = true`, `budget_ok = false`, `airgap_safe = false`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledGrantPolicyContext {
     #[serde(default)]
     pub valid: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub revoked: bool,
     #[serde(default)]
     pub budget_ok: bool,
     #[serde(default)]
     pub airgap_safe: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for ScheduledGrantPolicyContext {
+    fn default() -> Self {
+        Self {
+            valid: false,
+            revoked: true,
+            budget_ok: false,
+            airgap_safe: false,
+        }
+    }
 }
 
 fn parse_https_origin_and_path(raw: &str) -> Result<(String, u16, String), PolicyError> {

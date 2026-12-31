@@ -23,6 +23,41 @@ pub const MIN_EDGE_REPLAY_WINDOW_SECS: i64 = 60;
 /// Maximum allowed webhook replay window in seconds (`24 h`).
 pub const MAX_EDGE_REPLAY_WINDOW_SECS: i64 = 86_400;
 
+/// Trigger kind distinguishing timer-fired vs webhook-fired scheduled grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ScheduledGrantKind {
+    #[default]
+    Timer,
+    Webhook,
+}
+
+impl ScheduledGrantKind {
+    /// Returns the canonical SQLite and wire string label.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Timer => "Timer",
+            Self::Webhook => "Webhook",
+        }
+    }
+
+    /// Returns the compact binary encoding byte used in canonical signing.
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::Timer => 0,
+            Self::Webhook => 1,
+        }
+    }
+
+    /// Parses a canonical label into [`Self`].
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw {
+            "Timer" => Some(Self::Timer),
+            "Webhook" => Some(Self::Webhook),
+            _ => None,
+        }
+    }
+}
+
 /// Dependency classification bounding the maximum TTL of a scheduled grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScheduledGrantDepClass {
@@ -36,6 +71,14 @@ impl ScheduledGrantDepClass {
         match self {
             Self::ExternalOnly => "ExternalOnly",
             Self::RepoScoped => "RepoScoped",
+        }
+    }
+
+    /// Returns the compact binary encoding byte used in canonical signing.
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::ExternalOnly => 0,
+            Self::RepoScoped => 1,
         }
     }
 
@@ -76,18 +119,24 @@ impl EdgeAuthScheme {
     }
 }
 
-/// Canonical error codes returned by `0x0148..=0x014F` edge ingress RPCs.
+/// Canonical error codes returned by `0x0148..=0x0151` edge ingress RPCs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EdgeIngressErrorCode {
     BiometricRequired,
     InvalidGrantBounds,
     UntrustedHead,
+    UntrustedIssuer,
     NotFound,
     AlreadyRevoked,
     InvalidAuthScheme,
     InvalidRule,
     AirgapBlocked,
     WitnessAgeHold,
+    GrantDenied,
+    BudgetExhausted,
+    GrantRevoked,
+    AlreadySettled,
+    CapabilityRequired,
 }
 
 impl EdgeIngressErrorCode {
@@ -97,12 +146,18 @@ impl EdgeIngressErrorCode {
             Self::BiometricRequired => "BIOMETRIC_REQUIRED",
             Self::InvalidGrantBounds => "INVALID_GRANT_BOUNDS",
             Self::UntrustedHead => "UNTRUSTED_HEAD",
+            Self::UntrustedIssuer => "UNTRUSTED_ISSUER",
             Self::NotFound => "NOT_FOUND",
             Self::AlreadyRevoked => "ALREADY_REVOKED",
             Self::InvalidAuthScheme => "INVALID_AUTH_SCHEME",
             Self::InvalidRule => "INVALID_RULE",
             Self::AirgapBlocked => "AIRGAP_BLOCKED",
             Self::WitnessAgeHold => "WITNESS_AGE_HOLD",
+            Self::GrantDenied => "GRANT_DENIED",
+            Self::BudgetExhausted => "BUDGET_EXHAUSTED",
+            Self::GrantRevoked => "GRANT_REVOKED",
+            Self::AlreadySettled => "ALREADY_SETTLED",
+            Self::CapabilityRequired => "CAPABILITY_REQUIRED",
         }
     }
 }
@@ -175,6 +230,40 @@ pub struct GrantListReq {
 pub struct GrantRevokeReq {
     pub grant_id: [u8; 16],
     pub reason: Option<String>,
+    /// When set, revokes all active grants for this workspace and advances the revocation epoch.
+    #[serde(default)]
+    pub revoke_all_for_workspace: Option<[u8; 16]>,
+}
+
+/// Request payload for `CMD_GRANT_RESERVE` (`0x0150`).
+///
+/// The daemon supplies the authoritative host timestamp; callers must not pass `now_ns`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantReserveReq {
+    pub grant_id: [u8; 16],
+    pub request_id: String,
+    pub reserve_micro_usd: u64,
+}
+
+/// Response payload for `CMD_GRANT_RESERVE` (`0x0150`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantReserveResp {
+    pub leg_id: String,
+    pub granted: bool,
+    pub runs_used: u64,
+    pub day_utc: u64,
+    pub revocation_epoch: u64,
+}
+
+/// Request payload for `CMD_GRANT_SETTLE` (`0x0151`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantSettleReq {
+    pub leg_id: String,
+    pub actual_micro_usd: u64,
+    pub release: bool,
 }
 
 /// Request payload for `CMD_GRANT_EXPLAIN` (`0x014B`).
@@ -280,9 +369,11 @@ mod tests {
         assert_eq!(decoded, vec![String::from("edge_ingress_v1")]);
         assert_eq!(CapFlags::WORKFLOW_PARITY_V1.bits(), 1 << 51);
         assert_eq!(rpc_kind::EDGE_INGRESS_RANGE_START, 0x0148);
-        assert_eq!(rpc_kind::EDGE_INGRESS_RANGE_END, 0x014F);
+        assert_eq!(rpc_kind::EDGE_INGRESS_RANGE_END, 0x0151);
         assert_eq!(rpc_kind::CMD_GRANT_MINT, 0x0148);
         assert_eq!(rpc_kind::CMD_CLI_CATALOG_STATUS, 0x014F);
+        assert_eq!(rpc_kind::CMD_GRANT_RESERVE, 0x0150);
+        assert_eq!(rpc_kind::CMD_GRANT_SETTLE, 0x0151);
         Ok(())
     }
 

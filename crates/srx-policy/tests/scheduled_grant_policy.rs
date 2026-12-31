@@ -1,4 +1,4 @@
-//! External Tier 1 tests for `ExecuteScheduledAutomation` invariants (`inv-sched-1..5`, `ADR-0046`).
+//! External Tier 1 tests for converged `ADR-0046` scheduled grant and MCP reverse-RPC invariants.
 
 use ed25519_dalek::SigningKey;
 use srx_policy::{
@@ -7,12 +7,18 @@ use srx_policy::{
     TrustRank,
 };
 
-fn base_req(action: &str, principal_type: &str, egress_tier: EgressTier) -> PolicyRequest {
+fn base_req(
+    action: &str,
+    principal_type: &str,
+    principal_id: &str,
+    resource_type: &str,
+    egress_tier: EgressTier,
+) -> PolicyRequest {
     PolicyRequest {
         principal_type: principal_type.to_owned(),
-        principal_id: "actor-1".to_owned(),
+        principal_id: principal_id.to_owned(),
         action: action.to_owned(),
-        resource_type: "Repo".to_owned(),
+        resource_type: resource_type.to_owned(),
         resource_id: "repo-1".to_owned(),
         context: PolicyContext {
             session_id: SessionId([1u8; 16]),
@@ -51,7 +57,7 @@ fn engine() -> Result<CedarPolicyEngine, PolicyError> {
 }
 
 #[test]
-fn inv_sched_1_through_5_forbid_and_valid_grant_permits() -> Result<(), PolicyError> {
+fn permit_worker_and_inv_sched_1_through_5_fail_closed() -> Result<(), PolicyError> {
     let eng = engine()?;
     let now = 1_700_000_000_000_000_000i64;
     let valid = ScheduledGrantPolicyContext {
@@ -61,118 +67,216 @@ fn inv_sched_1_through_5_forbid_and_valid_grant_permits() -> Result<(), PolicyEr
         airgap_safe: true,
     };
 
-    let ok = eng.evaluate_with_scheduled_grant_attrs(
+    // ScheduledGrantRunner permits in both AirgapLocal (when airgap_safe) and LanVpnMesh.
+    let ok_airgap = eng.evaluate_with_scheduled_grant_attrs(
         &base_req(
             "ExecuteScheduledAutomation",
             "Worker",
+            "ScheduledGrantRunner",
+            "Repo",
             EgressTier::AirgapLocal,
         ),
         &valid,
         now,
     )?;
-    assert_eq!(ok.verdict, PolicyVerdict::Permit);
+    assert_eq!(ok_airgap.verdict, PolicyVerdict::Permit);
 
-    let mut bad1 = valid.clone();
-    bad1.valid = false;
-    let d1 = eng.evaluate_with_scheduled_grant_attrs(
+    // inv-sched-1: non-Worker or wrong workerKind forbidden.
+    let wrong_worker = eng.evaluate_with_scheduled_grant_attrs(
         &base_req(
             "ExecuteScheduledAutomation",
             "Worker",
-            EgressTier::AirgapLocal,
+            "OtherWorker",
+            "Repo",
+            EgressTier::LanVpnMesh,
         ),
-        &bad1,
+        &valid,
         now,
     )?;
-    assert_eq!(
-        d1.verdict,
-        PolicyVerdict::Forbid {
-            rule_id: "inv-sched-1-invalid-grant".to_owned()
-        }
+    assert!(matches!(wrong_worker.verdict, PolicyVerdict::Forbid { .. }));
+    assert!(
+        wrong_worker
+            .determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-sched-1-deny-non-worker-exec")
     );
 
-    let mut bad2 = valid.clone();
-    bad2.revoked = true;
-    let d2 = eng.evaluate_with_scheduled_grant_attrs(
-        &base_req(
-            "ExecuteScheduledAutomation",
-            "Worker",
-            EgressTier::AirgapLocal,
-        ),
-        &bad2,
-        now,
-    )?;
-    assert_eq!(
-        d2.verdict,
-        PolicyVerdict::Forbid {
-            rule_id: "inv-sched-2-revoked-grant".to_owned()
-        }
-    );
-
-    let mut bad3 = valid.clone();
-    bad3.budget_ok = false;
-    let d3 = eng.evaluate_with_scheduled_grant_attrs(
-        &base_req(
-            "ExecuteScheduledAutomation",
-            "Worker",
-            EgressTier::AirgapLocal,
-        ),
-        &bad3,
-        now,
-    )?;
-    assert_eq!(
-        d3.verdict,
-        PolicyVerdict::Forbid {
-            rule_id: "inv-sched-3-budget-exhausted".to_owned()
-        }
-    );
-
-    let mut bad4 = valid.clone();
-    bad4.airgap_safe = false;
+    // inv-sched-4: AirgapLocal requires airgap_safe == true.
+    let mut bad_airgap = valid.clone();
+    bad_airgap.airgap_safe = false;
     let d4 = eng.evaluate_with_scheduled_grant_attrs(
         &base_req(
             "ExecuteScheduledAutomation",
             "Worker",
+            "ScheduledGrantRunner",
+            "Repo",
             EgressTier::AirgapLocal,
         ),
-        &bad4,
+        &bad_airgap,
         now,
     )?;
-    assert_eq!(
-        d4.verdict,
-        PolicyVerdict::Forbid {
-            rule_id: "inv-sched-4-airgap-egress".to_owned()
-        }
+    assert!(
+        d4.determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-sched-4-airgap-egress")
     );
 
-    let mut voice_req = base_req(
-        "ExecuteScheduledAutomation",
-        "User",
-        EgressTier::AirgapLocal,
-    );
-    voice_req.context.voice_confirmed = true;
-    voice_req.context.hardware_biometric_verified = false;
-    let d5 = eng.evaluate_with_scheduled_grant_attrs(&voice_req, &valid, now)?;
-    assert_eq!(
-        d5.verdict,
-        PolicyVerdict::Forbid {
-            rule_id: "inv-sched-5-voice-only-block".to_owned()
-        }
-    );
+    // inv-sched-5: invalid, revoked, or over-budget MUST be forbidden even outside AirgapLocal.
+    let cases = [
+        ScheduledGrantPolicyContext {
+            valid: false,
+            ..valid.clone()
+        },
+        ScheduledGrantPolicyContext {
+            revoked: true,
+            ..valid.clone()
+        },
+        ScheduledGrantPolicyContext {
+            budget_ok: false,
+            ..valid.clone()
+        },
+    ];
+    for bad in &cases {
+        let d = eng.evaluate_with_scheduled_grant_attrs(
+            &base_req(
+                "ExecuteScheduledAutomation",
+                "Worker",
+                "ScheduledGrantRunner",
+                "Repo",
+                EgressTier::LanVpnMesh,
+            ),
+            bad,
+            now,
+        )?;
+        assert!(matches!(d.verdict, PolicyVerdict::Forbid { .. }));
+        assert!(
+            d.determining_policy_ids
+                .iter()
+                .any(|id| id == "inv-sched-5-grant-state-valid")
+        );
+    }
 
-    voice_req.context.hardware_biometric_verified = true;
-    let d5_ok = eng.evaluate_with_scheduled_grant_attrs(&voice_req, &valid, now)?;
-    assert_eq!(d5_ok.verdict, PolicyVerdict::Permit);
-
+    // Default context MUST fail closed (revoked = true, valid = false, budget_ok = false).
+    let def = ScheduledGrantPolicyContext::default();
+    assert!(!def.valid && def.revoked && !def.budget_ok && !def.airgap_safe);
     let default_deny = eng.evaluate_with_scheduled_grant_attrs(
         &base_req(
             "ExecuteScheduledAutomation",
             "Worker",
-            EgressTier::AirgapLocal,
+            "ScheduledGrantRunner",
+            "Repo",
+            EgressTier::LanVpnMesh,
         ),
-        &ScheduledGrantPolicyContext::default(),
+        &def,
         now,
     )?;
     assert!(matches!(default_deny.verdict, PolicyVerdict::Forbid { .. }));
+    Ok(())
+}
+
+#[test]
+fn mint_biometric_only_and_frictionless_revoke_and_mcp_reverse() -> Result<(), PolicyError> {
+    let eng = engine()?;
+    let now = 1_700_000_000_000_000_000i64;
+    let valid = ScheduledGrantPolicyContext {
+        valid: true,
+        revoked: false,
+        budget_ok: true,
+        airgap_safe: true,
+    };
+
+    // Agent cannot mint or revoke.
+    let agent_mint = eng.evaluate_with_scheduled_grant_attrs(
+        &base_req(
+            "MintScheduledGrant",
+            "Agent",
+            "agent-1",
+            "File",
+            EgressTier::LanVpnMesh,
+        ),
+        &valid,
+        now,
+    )?;
+    assert!(
+        agent_mint
+            .determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-sched-2-mint-human-only")
+    );
+    let agent_revoke = eng.evaluate_with_scheduled_grant_attrs(
+        &base_req(
+            "RevokeScheduledGrant",
+            "Agent",
+            "agent-1",
+            "File",
+            EgressTier::LanVpnMesh,
+        ),
+        &valid,
+        now,
+    )?;
+    assert!(
+        agent_revoke
+            .determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-sched-3-revoke-no-agent")
+    );
+
+    // Peer without biometric is forbidden by inv-8 on Mint, NOT on Revoke.
+    let mut peer_mint = base_req(
+        "MintScheduledGrant",
+        "Peer",
+        "phone-1",
+        "File",
+        EgressTier::LanVpnMesh,
+    );
+    peer_mint.context.peer_verified = true;
+    peer_mint.context.peer_role = "Operator".to_owned();
+    peer_mint.context.surface_kind = SurfaceKind::Mobile;
+    peer_mint.context.hardware_biometric_verified = false;
+    let pm = eng.evaluate_with_scheduled_grant_attrs(&peer_mint, &valid, now)?;
+    assert!(
+        pm.determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-8-peer-biometric-required")
+    );
+
+    let mut peer_revoke = peer_mint;
+    peer_revoke.action = "RevokeScheduledGrant".to_owned();
+    let pr = eng.evaluate_with_scheduled_grant_attrs(&peer_revoke, &valid, now)?;
+    assert!(
+        !pr.determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-8-peer-biometric-required")
+    );
+
+    // McpSampling / McpElicitation default-deny without human approval or in AirgapLocal.
+    let mut mcp_unapproved = base_req(
+        "McpSampling",
+        "Agent",
+        "agent-1",
+        "File",
+        EgressTier::LanVpnMesh,
+    );
+    mcp_unapproved.context.human_approved = false;
+    let md = eng.evaluate_with_scheduled_grant_attrs(&mcp_unapproved, &valid, now)?;
+    assert!(
+        md.determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-mcp-reverse-default-deny")
+    );
+    let mcp_airgap = base_req(
+        "McpElicitation",
+        "Agent",
+        "agent-1",
+        "File",
+        EgressTier::AirgapLocal,
+    );
+    let ma = eng.evaluate_with_scheduled_grant_attrs(&mcp_airgap, &valid, now)?;
+    assert!(
+        ma.determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-mcp-reverse-default-deny")
+    );
     Ok(())
 }
 
@@ -187,7 +291,13 @@ fn inv_3e_stays_intact_on_dispatch_plan_task() -> Result<(), PolicyError> {
         airgap_safe: true,
     };
     let d = eng.evaluate_with_scheduled_grant_attrs(
-        &base_req("DispatchPlanTask", "Agent", EgressTier::AirgapLocal),
+        &base_req(
+            "DispatchPlanTask",
+            "Agent",
+            "actor-1",
+            "Repo",
+            EgressTier::AirgapLocal,
+        ),
         &valid,
         now,
     )?;

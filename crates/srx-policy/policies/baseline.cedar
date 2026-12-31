@@ -170,7 +170,9 @@ forbid (
         Srx::Action::"OffloadInference",
         Srx::Action::"PairMeshPeer",
         Srx::Action::"ServeInferenceShard",
-        Srx::Action::"InvokeDeepLink"
+        Srx::Action::"InvokeDeepLink",
+        Srx::Action::"MintScheduledGrant",
+        Srx::Action::"RevokeScheduledGrant"
     ],
     resource
 ) when {
@@ -267,7 +269,8 @@ forbid (
         Srx::Action::"BundlePromote",
         Srx::Action::"ProximitySync",
         Srx::Action::"UnfreezeAutoclear",
-        Srx::Action::"StartTaskEnvironment"
+        Srx::Action::"StartTaskEnvironment",
+        Srx::Action::"MintScheduledGrant"
     ],
     resource
 ) when {
@@ -300,7 +303,9 @@ forbid (
         Srx::Action::"ReportHavoSample",
         Srx::Action::"BackfillHavoEscape",
         Srx::Action::"RecordTasteEvent",
-        Srx::Action::"MutateTastePrior"
+        Srx::Action::"MutateTastePrior",
+        Srx::Action::"MintScheduledGrant",
+        Srx::Action::"RevokeScheduledGrant"
     ],
     resource
 ) when {
@@ -1081,26 +1086,53 @@ forbid (
     context.actorPlane != "Admin"
 };
 
-// Edge Ingress RFC (ADR-0046): ExecuteScheduledAutomation invariants (inv-sched-1..5).
-@id("inv-sched-1-invalid-grant")
-forbid (principal, action == Srx::Action::"ExecuteScheduledAutomation", resource)
-when { !context.scheduledGrantValid };
+// Edge Ingress RFC (ADR-0046): ScheduledGrantV1 and MCP reverse-RPC invariants.
+@id("permit-scheduled-grant-worker")
+permit (
+    principal is Srx::Worker,
+    action == Srx::Action::"ExecuteScheduledAutomation",
+    resource
+) when {
+    principal.workerKind == "ScheduledGrantRunner" &&
+    context.scheduledGrantValid &&
+    !context.scheduledGrantRevoked &&
+    context.scheduledGrantBudgetOk &&
+    (context.axes.egressTier != "AirgapLocal" || context.scheduledGrantAirgapSafe)
+};
 
-@id("inv-sched-2-revoked-grant")
+@id("inv-sched-1-deny-non-worker-exec")
 forbid (principal, action == Srx::Action::"ExecuteScheduledAutomation", resource)
-when { context.scheduledGrantRevoked };
+when { !(principal is Srx::Worker) || principal.workerKind != "ScheduledGrantRunner" };
 
-@id("inv-sched-3-budget-exhausted")
-forbid (principal, action == Srx::Action::"ExecuteScheduledAutomation", resource)
-when { !context.scheduledGrantBudgetOk };
+@id("inv-sched-2-mint-human-only")
+forbid (principal, action == Srx::Action::"MintScheduledGrant", resource)
+when {
+    principal is Srx::Agent || principal is Srx::Worker || principal is Srx::Plugin ||
+    (principal is Srx::Peer && (principal.surfaceKind == "TvKiosk" || principal.role == "KioskViewer" || principal.role == "Observer"))
+};
+
+@id("inv-sched-3-revoke-no-agent")
+forbid (principal, action == Srx::Action::"RevokeScheduledGrant", resource)
+when {
+    principal is Srx::Agent || principal is Srx::Worker || principal is Srx::Plugin ||
+    (principal is Srx::Peer && (principal.surfaceKind == "TvKiosk" || principal.role == "KioskViewer" || principal.role == "Observer"))
+};
 
 @id("inv-sched-4-airgap-egress")
 forbid (principal, action == Srx::Action::"ExecuteScheduledAutomation", resource)
 when { context.axes.egressTier == "AirgapLocal" && !context.scheduledGrantAirgapSafe };
 
-@id("inv-sched-5-voice-only-block")
+@id("inv-sched-5-grant-state-valid")
 forbid (principal, action == Srx::Action::"ExecuteScheduledAutomation", resource)
-when { context.voiceConfirmed && !context.hardwareBiometricVerified };
+when {
+    !context.scheduledGrantValid ||
+    context.scheduledGrantRevoked ||
+    !context.scheduledGrantBudgetOk
+};
+
+@id("inv-mcp-reverse-default-deny")
+forbid (principal, action in [Srx::Action::"McpSampling", Srx::Action::"McpElicitation"], resource)
+when { !context.humanApproved || context.axes.egressTier == "AirgapLocal" };
 
 // RFC-C2 Invariant 1: Forbid spawning or stepping a runtime twin outside AirgapLocal.
 @id("inv-twin-airgap")
