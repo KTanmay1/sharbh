@@ -41,6 +41,7 @@ pub mod spaces;
 pub mod surfaces;
 pub mod twin;
 pub mod unicode;
+pub mod untrusted;
 pub mod verify;
 pub mod version;
 pub mod viewport;
@@ -99,6 +100,10 @@ pub use spaces::*;
 pub use surfaces::*;
 pub use twin::*;
 pub use unicode::{is_bidi_override, is_invisible_format, is_invisible_or_control};
+pub use untrusted::{
+    MAX_PENDING_WEB_CONTEXT_BYTES, PromptSpan, contains_untrusted_web, frame_untrusted_web,
+    split_untrusted_web,
+};
 pub use verify::*;
 pub use version::*;
 pub use viewport::*;

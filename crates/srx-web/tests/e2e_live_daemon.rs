@@ -5,16 +5,18 @@ mod unix_e2e_web_daemon_tests {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use srx_proto::{
-        ActionRisk, CMD_GATE_CREATE, EgressTier, GateCreateReq, GateRecord, GateResolveReq,
-        LocalRpcClient, McpCallReq, McpGrantReq, McpRevokeReq, PairCreateReq, PairRevokeReq,
-        RunCreateReq, SocketPlane, WorktreeCardState, WorktreeCardUpdateReq, WorktreeCreateReq,
-        WorktreeRemoveReq,
+        ActionRisk, CMD_GATE_CREATE, ChatSessionCreateReq, ChatSessionIdReq, EgressTier,
+        GateCreateReq, GateRecord, GateResolveReq, LocalRpcClient, McpCallReq, McpGrantReq,
+        McpRevokeReq, PairCreateReq, PairRevokeReq, RunCreateReq, SocketPlane, WorktreeCardState,
+        WorktreeCardUpdateReq, WorktreeCreateReq, WorktreeRemoveReq,
     };
+    use srx_web::daemon::{create_daemon_chat_session, get_daemon_chat_session};
     use srx_web::{WebSecurityConfig, WebServer};
     use std::fs;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpStream};
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::process::{Child, Command};
     use std::sync::Arc;
@@ -2121,21 +2123,93 @@ done\n",
             ssr_br_logs.body
         );
 
+        // A stand-in `srx-webview` worker answers one `AddToChat` call. The socket of a
+        // real worker waits aside, so later browser calls still reach it.
+        let webview_sock = state_dir.join("srx-webview.sock");
+        let parked_sock = state_dir.join("srx-webview.parked");
+        let parked = fs::rename(&webview_sock, &parked_sock).is_ok();
+        let webview = UnixListener::bind(&webview_sock)
+            .unwrap_or_else(|e| panic!("bind webview stand-in: {e}"));
+        thread::spawn(move || {
+            for stream in webview.incoming().flatten() {
+                // A liveness probe connects and sends nothing.
+                let mut request = String::new();
+                if BufReader::new(&stream).read_line(&mut request).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let reply = json!({"ok": true, "payload": {
+                    "profile_id": "default",
+                    "origin": "https://example.test",
+                    "frame_epoch": 1,
+                    "element_handle": "@e1",
+                    "role": "button",
+                    "text_snippet": "PAGE-PAYLOAD",
+                }});
+                let _ = writeln!(&stream, "{reply}");
+                break;
+            }
+        });
+
         let h = spawn_one_shot(Arc::clone(&server));
         let ssr_br_add = send_http(
             addr,
             "POST",
             "/workspace/daemon/browser/add-to-chat",
             &[("Content-Type", "application/x-www-form-urlencoded")],
-            &format!("session_token={op_token}&dir=&profile=default&handle=%40e1&frame_epoch=0"),
+            &format!("session_token={op_token}&dir=&profile=default&handle=%40e1&frame_epoch=1"),
         );
         let _ = h.join();
+        let _ = fs::remove_file(&webview_sock);
+        if parked {
+            fs::rename(&parked_sock, &webview_sock)
+                .unwrap_or_else(|e| panic!("restore webview socket: {e}"));
+        }
         assert_eq!(ssr_br_add.status, 200, "{}", ssr_br_add.body);
         assert!(
-            ssr_br_add.body.contains("Attached browser element")
-                || ssr_br_add.body.contains("alert-bad"),
+            ssr_br_add.body.contains("SRX_UNTRUSTED_WEB_BEGIN")
+                && ssr_br_add.body.contains("PAGE-PAYLOAD"),
             "{}",
             ssr_br_add.body
+        );
+
+        // The next prompt carries the selection into the chat, tagged untrusted.
+        let chat = create_daemon_chat_session(
+            &state_dir,
+            &ChatSessionCreateReq {
+                repo_id: Some("add-to-chat".to_owned()),
+                ..ChatSessionCreateReq::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("create chat session: {e}"));
+        let h = spawn_one_shot(Arc::clone(&server));
+        let ssr_ask = send_http(
+            addr,
+            "POST",
+            "/workspace/daemon/chat/prompt",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &format!(
+                "session_token={op_token}&dir=&session_id={}&prompt=what+is+this",
+                chat.session_id
+            ),
+        );
+        let _ = h.join();
+        assert_eq!(ssr_ask.status, 200, "{}", ssr_ask.body);
+        let detail = get_daemon_chat_session(
+            &state_dir,
+            &ChatSessionIdReq {
+                session_id: chat.session_id,
+            },
+        )
+        .unwrap_or_else(|e| panic!("read chat session: {e}"));
+        assert!(
+            detail.nodes.iter().any(|n| n.role == "user"
+                && n.tainted
+                && n.content.contains("PAGE-PAYLOAD")
+                && n.content.ends_with("what is this")
+                && srx_proto::contains_untrusted_web(&n.content)),
+            "{:?} / {}",
+            detail.nodes,
+            ssr_ask.body
         );
 
         let h = spawn_one_shot(Arc::clone(&server));

@@ -16797,3 +16797,95 @@ fn zed_phase44_targeted_lsp_code_action_and_named_rename()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn browser_selection_waits_in_the_composer_tagged_untrusted() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    let sel = srx_proto::BrowserSelectionPayload {
+        profile: "default".to_owned(),
+        origin: "https://example.test".to_owned(),
+        frame_epoch: 1,
+        element_handle: "@e1".to_owned(),
+        role: "button".to_owned(),
+        text_snippet: "Buy now".to_owned(),
+        screenshot_digest_hex: None,
+        trust_rank: srx_proto::TrustRank::UntrustedExternal,
+    };
+
+    view.attach_browser_selection(&sel);
+    assert_eq!(view.chat_composer_model.chips().len(), 1);
+    assert_eq!(
+        view.chat_composer_model.chips()[0].payload,
+        sel.chat_context()
+    );
+    assert!(
+        view.oc
+            .chat_messages
+            .last()
+            .is_some_and(|m| srx_proto::contains_untrusted_web(m))
+    );
+
+    // A slash command neither carries nor drops the waiting page content.
+    view.oc.chat_composer.input = "/themes".to_owned();
+    view.submit_chat_composer_live();
+    assert_eq!(view.chat_composer_model.chips().len(), 1);
+
+    view.oc.chat_composer.input = "what is this".to_owned();
+    view.submit_chat_composer_live();
+    assert!(
+        view.last_submitted_prompt
+            .as_deref()
+            .is_some_and(|p| p.starts_with("what is this") && p.contains(&sel.chat_context()))
+    );
+    assert!(view.chat_composer_model.chips().is_empty());
+
+    // The daemon did not take a prompt: the typed text returns to the box, the frame to its chip.
+    view.oc_send_prompt(format!("what is this\n\n{}", sel.chat_context()), false);
+    assert_eq!(view.oc.chat_composer.input, "what is this");
+    assert_eq!(view.chat_composer_model.chips().len(), 1);
+    assert_eq!(
+        view.chat_composer_model.chips()[0].payload,
+        sel.chat_context()
+    );
+
+    // A draft that waited for another session returns the same way.
+    view.chat_composer_model.clear();
+    view.oc.chat_composer.input.clear();
+    view.oc.pending_prompt_drafts.insert(
+        "other-session".to_owned(),
+        format!("and this\n\n{}", sel.chat_context()),
+    );
+    view.oc_switch_session("other-session".to_owned());
+    assert_eq!(view.oc.chat_composer.input, "and this");
+    assert_eq!(view.chat_composer_model.chips().len(), 1);
+}
+
+#[test]
+fn browser_selection_with_a_secret_does_not_jam_the_composer() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    let secret = format!("sk-proj-{}", "a1B2".repeat(12));
+    view.attach_browser_selection(&srx_proto::BrowserSelectionPayload {
+        profile: "default".to_owned(),
+        origin: "https://example.test".to_owned(),
+        frame_epoch: 1,
+        element_handle: "@e1".to_owned(),
+        role: "text".to_owned(),
+        text_snippet: format!("key {secret}"),
+        screenshot_digest_hex: None,
+        trust_rank: srx_proto::TrustRank::UntrustedExternal,
+    });
+
+    view.oc.chat_composer.input = "what is this".to_owned();
+    view.submit_chat_composer_live();
+
+    assert!(
+        view.chat_composer_model.chips().is_empty(),
+        "status: {}",
+        view.status_message
+    );
+    assert!(
+        view.last_submitted_prompt
+            .as_deref()
+            .is_some_and(|p| srx_proto::contains_untrusted_web(p) && !p.contains(&secret))
+    );
+}

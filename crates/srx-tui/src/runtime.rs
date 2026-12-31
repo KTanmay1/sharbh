@@ -1461,9 +1461,10 @@ pub fn handle_key_event(
                 }
                 if let Some(b) = bridge {
                     let repo_id = canonical_tui_repo_id(workspace_root);
+                    let prompt = prompt_with_browser_context(&app.browser_context, &text);
                     match b.send_chat_prompt_with_options(
                         app.active_chat_session_id.as_deref(),
-                        &text,
+                        &prompt,
                         srx_proto::InboxDeliveryMode::Steer,
                         false,
                         &app.active_mode,
@@ -1471,6 +1472,7 @@ pub fn handle_key_event(
                         repo_id.as_deref(),
                     ) {
                         Ok(resp) => {
+                            app.browser_context.clear();
                             if resp.assistant_text == "Steered immediately" {
                                 app.push_chat_line("Steered immediately");
                             } else {
@@ -2226,6 +2228,31 @@ fn is_outliner_planning_arg(rest: &str) -> bool {
     )
 }
 
+/// Holds a browser selection for the next prompt and shows it in chat, tagged untrusted.
+fn attach_browser_selection(app: &mut TuiApp, sel: &srx_proto::BrowserSelectionPayload) {
+    let framed = sel.chat_context();
+    let held: usize = app.browser_context.iter().map(|f| f.len() + 2).sum();
+    if held.saturating_add(framed.len()) > srx_proto::MAX_PENDING_WEB_CONTEXT_BYTES {
+        app.push_chat_line(
+            "[browser] not added: too much page content waits. Send it or use /browser drop.",
+        );
+        return;
+    }
+    for line in framed.lines() {
+        app.push_chat_line(line);
+    }
+    app.push_chat_line("[browser] added as untrusted content. It goes with your next message.");
+    app.browser_context.push(framed);
+}
+
+/// Returns `text` with the waiting browser selections in front of it.
+fn prompt_with_browser_context(context: &[String], text: &str) -> String {
+    if context.is_empty() {
+        return text.to_owned();
+    }
+    format!("{}\n\n{text}", context.join("\n\n"))
+}
+
 pub fn dispatch_submitted_line(
     app: &mut TuiApp,
     text: &str,
@@ -2243,6 +2270,9 @@ pub fn dispatch_submitted_line(
         // (64 KiB). Escaping can roughly double a prompt full of quotes or newlines, so a
         // 48 KiB message can still overflow the frame. Refuse an oversize prompt, keep it
         // in the composer, and tell the user, rather than losing it to a failed send.
+        let typed = trimmed;
+        let prompt = prompt_with_browser_context(&app.browser_context, typed);
+        let trimmed = prompt.as_str();
         let escaped_len = serde_json::to_string(trimmed)
             .map(|s| s.len())
             .unwrap_or_else(|_| trimmed.len());
@@ -2256,9 +2286,10 @@ pub fn dispatch_submitted_line(
             ));
             return TuiLoopAction::Continue;
         }
-        app.push_chat_line(&format!("> {trimmed}"));
+        app.push_chat_line(&format!("> {typed}"));
         app.chat_scroll_to_bottom();
         if let Some(b) = bridge {
+            let attached = std::mem::take(&mut app.browser_context);
             if app.live_chat.is_some() {
                 let repo_id = canonical_tui_repo_id(workspace_root);
                 match b.send_chat_prompt_with_options(
@@ -2273,6 +2304,7 @@ pub fn dispatch_submitted_line(
                     Ok(resp) => app.push_chat_line(&resp.assistant_text),
                     Err(err) => {
                         app.composer.buffer = text.to_owned();
+                        app.browser_context = attached;
                         app.push_chat_line(&format!(
                             "[chat error] {err} (message kept in the composer)"
                         ));
@@ -8446,10 +8478,7 @@ pub fn dispatch_submitted_line(
                                 handle: handle.trim().to_owned(),
                                 frame_epoch,
                             }) {
-                                Ok(sel) => app.push_chat_line(&format!(
-                                    "[browser] attached {}",
-                                    sel.element_handle
-                                )),
+                                Ok(sel) => attach_browser_selection(app, &sel),
                                 Err(e) => app.push_chat_line(&format!("[browser] {e}")),
                             }
                         } else {
@@ -8457,6 +8486,9 @@ pub fn dispatch_submitted_line(
                                 "[browser] usage: /browser add-to-chat <@eN> <epoch>",
                             );
                         }
+                    } else if arg.trim() == "drop" {
+                        app.browser_context.clear();
+                        app.push_chat_line("[browser] dropped the waiting page content");
                     } else if matches!(arg.trim(), "list" | "back" | "forward" | "reload") {
                         let action = arg.trim().to_owned();
                         match b.browser_history(&srx_proto::BrowserHistoryReq {
@@ -12394,5 +12426,65 @@ mod sublime_runtime_tests {
         let last = app.chat_lines.last().cloned().unwrap_or_default();
         assert!(last.contains("msg-44"));
         assert!(!last.contains("ghp_"), "secret leaked in replay: {last}");
+    }
+}
+
+#[cfg(test)]
+mod browser_add_to_chat_tests {
+    use super::*;
+
+    fn selection(element: &str) -> srx_proto::BrowserSelectionPayload {
+        srx_proto::BrowserSelectionPayload {
+            profile: "default".to_owned(),
+            origin: "https://example.test".to_owned(),
+            frame_epoch: 1,
+            element_handle: element.to_owned(),
+            role: "button".to_owned(),
+            text_snippet: "Buy now".to_owned(),
+            screenshot_digest_hex: None,
+            trust_rank: srx_proto::TrustRank::UntrustedExternal,
+        }
+    }
+
+    #[test]
+    fn selection_shows_in_chat_and_joins_the_next_prompt_tagged_untrusted() {
+        let mut app = TuiApp::new();
+        attach_browser_selection(&mut app, &selection("@e1"));
+        attach_browser_selection(&mut app, &selection("@e2"));
+
+        let chat = app.chat_lines.join("\n");
+        assert!(chat.contains("SRX_UNTRUSTED_WEB_BEGIN"), "{chat}");
+        assert!(chat.contains("Buy now"), "{chat}");
+        assert!(app.composer.buffer.is_empty(), "slash commands must work");
+
+        let prompt = prompt_with_browser_context(&app.browser_context, "what is this");
+        assert!(prompt.ends_with("\n\nwhat is this"), "{prompt}");
+        let frames = srx_proto::split_untrusted_web(&prompt)
+            .into_iter()
+            .filter(|s| matches!(s, srx_proto::PromptSpan::UntrustedWeb(_)))
+            .count();
+        assert_eq!(frames, 2, "{prompt}");
+    }
+
+    #[test]
+    fn selections_over_the_send_budget_are_refused() {
+        let mut app = TuiApp::new();
+        let mut big = selection("@e1");
+        big.text_snippet = "x".repeat(4096);
+        for _ in 0..32 {
+            attach_browser_selection(&mut app, &big);
+        }
+        let prompt = prompt_with_browser_context(&app.browser_context, "q");
+        assert!(
+            prompt.len() < srx_proto::MAX_PENDING_WEB_CONTEXT_BYTES + 16,
+            "{}",
+            prompt.len()
+        );
+        assert!(app.chat_lines.join("\n").contains("[browser] not added"));
+    }
+
+    #[test]
+    fn prompt_without_selection_is_unchanged() {
+        assert_eq!(prompt_with_browser_context(&[], "hi"), "hi");
     }
 }

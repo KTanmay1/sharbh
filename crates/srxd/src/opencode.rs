@@ -16,8 +16,9 @@ use srx_proto::{
     ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq, DiffCommentAddReq,
     DiffCommentListReq, DiffCommentRecord, DiffCommentResolveReq, DiffCommentResolveResp,
     InboxDeliveryMode, MachineManageReq, MachineRecord, PairExchangeReq, PairExchangeResp,
-    PinSyncAction, PinSyncReq, PinSyncResp, PushClearReq, PushRegisterReq, RevertPhaseDto,
-    VoiceSessionReq, VoiceSessionResp,
+    PinSyncAction, PinSyncReq, PinSyncResp, PromptSpan, PushClearReq, PushRegisterReq,
+    RevertPhaseDto, TrustRank, VoiceSessionReq, VoiceSessionResp, contains_untrusted_web,
+    split_untrusted_web,
 };
 use srx_store::{DiffAnnotationRow, SessionNodeRow, SessionRow};
 use srx_sys::{NativeFs, OsClock, OsFs, SystemClock};
@@ -235,6 +236,27 @@ fn validate_worker_ident(raw: &str, field: &str) -> Result<(), DaemonError> {
 
 fn has_unsafe_opencode_field_char(s: &str) -> bool {
     s.chars().any(srx_proto::is_invisible_or_control)
+}
+
+/// Returns the text to build an automatic session title from. Web content is left out.
+fn chat_title_source(prompt: &str) -> String {
+    if !contains_untrusted_web(prompt) {
+        return prompt.to_owned();
+    }
+    let operator = split_untrusted_web(prompt)
+        .into_iter()
+        .filter_map(|span| match span {
+            PromptSpan::Operator(text) => Some(text.trim()),
+            PromptSpan::UntrustedWeb(_) => None,
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if operator.is_empty() {
+        "Web selection (untrusted)".to_owned()
+    } else {
+        operator
+    }
 }
 
 fn sanitize_session_title(raw: &str, max_chars: usize) -> String {
@@ -657,6 +679,10 @@ impl DaemonRuntime {
                 .map_err(|e| DaemonError::Store(e.to_string()))?;
                 prev_nid = Some(new_nid);
             }
+            // A fork keeps the web taint of its parent (`V-AGT-13`).
+            if self.chat_session_web_tainted(&uuid::Uuid::from_bytes(parent_sid).to_string()) {
+                self.latch_chat_session_web_taint(sid)?;
+            }
         }
         Ok(to_session_record(row))
     }
@@ -955,6 +981,15 @@ impl DaemonRuntime {
             )
             .map_err(|e| DaemonError::Store(e.to_string()))?
         };
+        // Web taint travels with a snapshot. Later turns of a web session hold no frame,
+        // so the node flag counts too (`V-AGT-13`).
+        if req
+            .nodes
+            .iter()
+            .any(|n| n.tainted || contains_untrusted_web(&n.content))
+        {
+            self.latch_chat_session_web_taint(new_sid)?;
+        }
         let mut parent_nid = None;
         for (idx, (node, role)) in req.nodes.iter().zip(normalized_roles).enumerate() {
             let payload = StoredNodePayload {
@@ -983,6 +1018,30 @@ impl DaemonRuntime {
             parent_nid = Some(nid);
         }
         Ok(to_session_record(sess_row))
+    }
+
+    /// Returns `true` when browser web content ever entered the chat session.
+    ///
+    /// The latch only ever turns on. It fails closed when the marker cannot be read.
+    pub fn chat_session_web_tainted(&self, session_id: &str) -> bool {
+        parse_uuid16(session_id, "session_id")
+            .is_ok_and(|sid| self.web_taint_marker(sid).try_exists().unwrap_or(true))
+    }
+
+    fn web_taint_marker(&self, sid: [u8; 16]) -> PathBuf {
+        self.config
+            .state_dir
+            .join("web-taint")
+            .join(uuid::Uuid::from_bytes(sid).to_string())
+    }
+
+    fn latch_chat_session_web_taint(&self, sid: [u8; 16]) -> Result<(), DaemonError> {
+        let marker = self.web_taint_marker(sid);
+        if let Some(parent) = marker.parent() {
+            fs::create_dir_all(parent).map_err(|e| DaemonError::Io(e.to_string()))?;
+            fs::write(&marker, b"1").map_err(|e| DaemonError::Io(e.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Submits a prompt via durable `session_inbox` or runs a read-only `/btw` side query (`CMD_CHAT_PROMPT`).
@@ -1076,7 +1135,8 @@ impl DaemonRuntime {
                 assistant_text: answer,
                 turn_index: None,
                 model_id,
-                tainted: false,
+                tainted: contains_untrusted_web(&prompt_redacted)
+                    || self.chat_session_web_tainted(&req.session_id),
             });
         }
 
@@ -1135,6 +1195,15 @@ impl DaemonRuntime {
             })
             .collect();
 
+        // Latch before the steer branch: a steered web selection also taints the session.
+        if contains_untrusted_web(&prompt_redacted)
+            || history
+                .iter()
+                .any(|(_, content)| contains_untrusted_web(content))
+        {
+            self.latch_chat_session_web_taint(sid)?;
+        }
+
         let user_cas = self.write_chat_cas(&StoredNodePayload {
             role: "user".to_owned(),
             content: prompt_redacted.clone(),
@@ -1153,7 +1222,7 @@ impl DaemonRuntime {
                 assistant_text: "Steered immediately".to_owned(),
                 turn_index: Some(next_turn),
                 model_id,
-                tainted: false,
+                tainted: self.chat_session_web_tainted(&req.session_id),
             });
         }
 
@@ -1180,13 +1249,25 @@ impl DaemonRuntime {
         })?;
         let asst_nid = *uuid::Uuid::now_v7().as_bytes();
 
+        // Read again: a web steer can arrive while the turn runs.
+        let tainted = self.chat_session_web_tainted(&req.session_id);
+        let (user_rank, asst_rank) = if tainted {
+            (
+                TrustRank::UntrustedExternal as u8,
+                TrustRank::UntrustedExternal as u8,
+            )
+        } else {
+            (3, 2)
+        };
+        let title_source = chat_title_source(&prompt_redacted);
+
         {
             let db = self
                 .kernel_db
                 .lock()
                 .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
             db.append_session_node(
-                user_nid, sid, parent_nid, next_turn, 3, false, user_cas, now_ns,
+                user_nid, sid, parent_nid, next_turn, user_rank, tainted, user_cas, now_ns,
             )
             .map_err(|e| DaemonError::Store(e.to_string()))?;
             db.append_session_node(
@@ -1194,8 +1275,8 @@ impl DaemonRuntime {
                 sid,
                 Some(user_nid),
                 asst_turn,
-                2,
-                false,
+                asst_rank,
+                tainted,
                 asst_cas,
                 now_ns.saturating_add(1),
             )
@@ -1206,7 +1287,7 @@ impl DaemonRuntime {
             if let Ok(Some(sess)) = db.get_chat_session(sid)
                 && sess.title.is_empty()
             {
-                let auto_title = sanitize_session_title(&prompt_redacted, 72);
+                let auto_title = sanitize_session_title(&title_source, 72);
                 if !auto_title.is_empty() {
                     let _ = db.update_chat_session(sid, Some(&auto_title), None, None, now_ns);
                 }
@@ -1262,7 +1343,7 @@ impl DaemonRuntime {
             assistant_text,
             turn_index: Some(asst_turn),
             model_id,
-            tainted: false,
+            tainted,
         })
     }
 

@@ -2007,6 +2007,10 @@ impl DaemonRuntime {
             args.push("--history-file".to_owned());
             args.push(hp.to_string_lossy().into_owned());
         }
+        // History clamping can drop a web frame, so the latch travels as a flag too.
+        if self.chat_session_web_tainted(session_id) {
+            args.push("--untrusted-web".to_owned());
+        }
         if isolated {
             // The worktree is disposable and the Restore Point covers the workspace.
             args.push("--ephemeral-checkpoints".to_owned());

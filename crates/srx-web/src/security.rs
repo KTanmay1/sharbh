@@ -537,6 +537,7 @@ pub struct WebAuthState {
     initial_morph_profile: String,
     pending_edits: PendingEditStore,
     review_csrf_tokens: BTreeMap<String, ([u8; 16], i64)>,
+    pending_web_context: BTreeMap<String, Vec<String>>,
 }
 
 /// Staged two-step `0 B JS` `"Edit Before Approve"` preview slot (`ADR-0036`).
@@ -802,6 +803,7 @@ impl WebAuthState {
             initial_morph_profile: "auto".to_owned(),
             pending_edits: PendingEditStore::default(),
             review_csrf_tokens: BTreeMap::new(),
+            pending_web_context: BTreeMap::new(),
         }
     }
 
@@ -1255,6 +1257,39 @@ impl WebAuthState {
             return false;
         }
         self.sessions.remove(token).is_some()
+    }
+
+    /// Holds a framed browser selection until the next chat prompt of session `token`.
+    ///
+    /// Returns `false` for an unknown session or when the held content would pass
+    /// [`srx_proto::MAX_PENDING_WEB_CONTEXT_BYTES`].
+    pub fn queue_web_context(&mut self, token: &str, framed: String) -> bool {
+        let sessions = &self.sessions;
+        self.pending_web_context
+            .retain(|held, _| sessions.contains_key(held));
+        if !sessions.contains_key(token) {
+            return false;
+        }
+        let held = self
+            .pending_web_context
+            .entry(token.to_owned())
+            .or_default();
+        let used: usize = held.iter().map(String::len).sum();
+        if used.saturating_add(framed.len()) > srx_proto::MAX_PENDING_WEB_CONTEXT_BYTES {
+            return false;
+        }
+        held.push(framed);
+        true
+    }
+
+    /// Removes and returns the browser selections that wait for session `token`.
+    pub fn take_web_context(&mut self, token: &str) -> Vec<String> {
+        let held = self.pending_web_context.remove(token).unwrap_or_default();
+        if self.sessions.contains_key(token) {
+            held
+        } else {
+            Vec::new()
+        }
     }
 
     /// Returns the number of active unexpired sessions after pruning expired ones.
@@ -1756,5 +1791,37 @@ mod tests {
         );
         assert!(mint_signed_ticket(&key, 60, 1_000, None, 2).is_ok());
         assert!(mint_signed_ticket(&key, 60, 1_000, Some(String::new()), 3).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod web_context_tests {
+    use super::*;
+
+    #[test]
+    fn web_context_waits_for_the_next_prompt_of_its_own_session() {
+        let mut auth = WebAuthState::new();
+        let first = auth.insert_test_operator_session(0);
+        let second = auth.insert_test_operator_session(0);
+
+        assert!(auth.queue_web_context(&first, "frame".to_owned()));
+        assert!(auth.take_web_context(&second).is_empty());
+        assert_eq!(auth.take_web_context(&first), vec!["frame".to_owned()]);
+        assert!(auth.take_web_context(&first).is_empty());
+    }
+
+    #[test]
+    fn web_context_refuses_unknown_sessions_and_oversize_content() {
+        let mut auth = WebAuthState::new();
+        assert!(!auth.queue_web_context("no-such-token", "frame".to_owned()));
+
+        let token = auth.insert_test_operator_session(0);
+        assert!(!auth.queue_web_context(
+            &token,
+            "x".repeat(srx_proto::MAX_PENDING_WEB_CONTEXT_BYTES + 1)
+        ));
+        assert!(auth.queue_web_context(&token, "frame".to_owned()));
+        assert!(auth.logout(&token));
+        assert!(auth.take_web_context(&token).is_empty());
     }
 }

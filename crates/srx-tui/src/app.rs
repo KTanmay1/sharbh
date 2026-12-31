@@ -1219,6 +1219,8 @@ pub struct TuiApp {
     pub browser_url: String,
     pub browser_frame_epoch: u64,
     pub browser_refs: Vec<BrowserTextRef>,
+    /// Untrusted web frames that join the next chat prompt (`Add to Chat`).
+    pub browser_context: Vec<String>,
     pub media_preview: Option<MediaPreviewSummary>,
     pub active_spaces: Vec<srx_proto::SpaceSummaryDto>,
     pub active_viewport: Option<srx_proto::ViewportSessionDto>,
@@ -1514,6 +1516,7 @@ impl TuiApp {
             browser_url: String::new(),
             browser_frame_epoch: 0,
             browser_refs: Vec::new(),
+            browser_context: Vec::new(),
             media_preview: None,
             active_spaces: Vec::new(),
             active_viewport: None,

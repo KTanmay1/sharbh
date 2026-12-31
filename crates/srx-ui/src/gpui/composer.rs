@@ -11,6 +11,7 @@ use gpui::{
 };
 use srx_editor::{CursorSelection, ImePreedit, RopeBuffer, TextBuffer, TextEdit};
 use srx_kit::SurfaceError;
+use srx_policy::{LinearSecretMatcher, SecretMatcher};
 use srx_proto::{ByteOffset, CHAT_INLINE_PROMPT_MAX_BYTES, CharOffset, EgressTier};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -174,6 +175,38 @@ impl ComposerModel {
         let before = self.chips.len();
         self.chips.retain(|c| c.id != id);
         self.chips.len() != before
+    }
+
+    /// Adds framed web content as an attachment chip, whatever its size.
+    ///
+    /// The frame goes in unchanged, so its end marker stays intact.
+    pub fn push_web_context_chip(
+        &mut self,
+        label: &str,
+        framed: String,
+    ) -> Result<(), SurfaceError> {
+        let held: usize = self
+            .chips
+            .iter()
+            .filter(|c| srx_proto::contains_untrusted_web(&c.payload))
+            .map(|c| c.payload.len())
+            .sum();
+        if held.saturating_add(framed.len()) > srx_proto::MAX_PENDING_WEB_CONTEXT_BYTES
+            || self.composed_byte_len().saturating_add(framed.len()) > self.max_bytes
+        {
+            return Err(SurfaceError::Platform(
+                "too much page content waits; send a prompt first".to_owned(),
+            ));
+        }
+        let id = self.next_chip_id;
+        self.next_chip_id = self.next_chip_id.saturating_add(1);
+        self.chips.push(LargePasteChip {
+            id,
+            byte_len: framed.len(),
+            preview: label.chars().take(48).collect(),
+            payload: framed,
+        });
+        Ok(())
     }
 
     /// Inserts sanitized plain text at the current selection.
@@ -461,6 +494,39 @@ pub const fn trust_tier_label(tier: srx_proto::BackendTrustTier) -> &'static str
 }
 
 impl crate::gpui_app::SharbhDesktopView {
+    /// Adds a browser selection to the chat, tagged untrusted. It goes with the next prompt.
+    pub fn attach_browser_selection(&mut self, sel: &srx_proto::BrowserSelectionPayload) {
+        if self.shell.is_kiosk_tv() {
+            self.status_message = "TV Kiosk is read-only.".to_owned();
+            return;
+        }
+        // The send guard scans chips and a chip cannot be removed, so redact secrets first
+        // and never attach content that the guard would still block.
+        let framed = LinearSecretMatcher::default().redact(&sel.chat_context()).0;
+        if DropPasteGuard::new()
+            .validate_submit_text(&framed, EgressTier::AirgapLocal, false)
+            .is_err()
+        {
+            self.status_message =
+                "Not added to Chat: the page content looks like a secret.".to_owned();
+            return;
+        }
+        let label = format!("untrusted web {}", sel.element_handle);
+        match self
+            .chat_composer_model
+            .push_web_context_chip(&label, framed.clone())
+        {
+            Ok(()) => {
+                self.oc.push_chat(framed);
+                self.status_message = format!(
+                    "Added {} to Chat as untrusted content. It goes with your next message.",
+                    sel.element_handle
+                );
+            }
+            Err(e) => self.status_message = format!("Not added to Chat: {e}"),
+        }
+    }
+
     /// Pastes sanitized plain text into the chat composer, collapsing large pastes into chips.
     pub fn paste_into_chat_composer(&mut self, raw: &str) -> Result<bool, SurfaceError> {
         if self.shell.is_kiosk_tv() {

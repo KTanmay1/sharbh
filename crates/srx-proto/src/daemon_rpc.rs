@@ -1991,6 +1991,20 @@ pub struct BrowserSelectionPayload {
     pub trust_rank: TrustRank,
 }
 
+impl BrowserSelectionPayload {
+    /// Returns the text to put in a chat message for this selection.
+    ///
+    /// Web content is always framed as untrusted, whatever `trust_rank` claims.
+    pub fn chat_context(&self) -> String {
+        crate::untrusted::frame_untrusted_web(
+            &self.origin,
+            &self.element_handle,
+            &self.role,
+            &self.text_snippet,
+        )
+    }
+}
+
 /// Response returned by `CMD_USAGE_SUMMARY` (`0x006D`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

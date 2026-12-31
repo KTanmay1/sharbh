@@ -24841,7 +24841,7 @@ fn dispatch(
                             InboxDeliveryMode::Steer
                         };
                         let session_id = form.get("session_id").cloned().unwrap_or_default();
-                        let prompt = form.get("prompt").cloned().unwrap_or_default();
+                        let typed = form.get("prompt").cloned().unwrap_or_default();
                         let agent_mode = form
                             .get("agent_mode")
                             .cloned()
@@ -24850,6 +24850,21 @@ fn dispatch(
                             .get("model_id")
                             .cloned()
                             .filter(|s| !s.trim().is_empty());
+                        // Browser selections join the next real prompt, not a side question.
+                        let attached = if is_btw || typed.trim().is_empty() {
+                            Vec::new()
+                        } else {
+                            auth.lock()
+                                .map(|mut a| a.take_web_context(token))
+                                .unwrap_or_default()
+                        };
+                        // A draft page gives back the typed text only. The selections stay queued.
+                        let draft = typed.clone();
+                        let prompt = if attached.is_empty() {
+                            typed
+                        } else {
+                            format!("{}\n\n{typed}", attached.join("\n\n"))
+                        };
                         let prompt_req = ChatPromptReq {
                             session_id,
                             prompt,
@@ -24858,6 +24873,14 @@ fn dispatch(
                             model_id,
                             attachments: Vec::new(),
                             btw: is_btw,
+                        };
+                        // A failed send keeps the selections for the next try.
+                        let requeue = || {
+                            if let Ok(mut a) = auth.lock() {
+                                for framed in &attached {
+                                    let _ = a.queue_web_context(token, framed.clone());
+                                }
+                            }
                         };
                         match validate_web_chat_prompt_request(&prompt_req) {
                             Ok(()) => match send_daemon_chat_prompt(sd, &prompt_req) {
@@ -24875,17 +24898,19 @@ fn dispatch(
                                 // Give the typed text back on every failure. Only an unreachable
                                 // `srxd` proves that the turn did not start.
                                 Err(e @ WebError::ServiceUnavailable(_)) => {
+                                    requeue();
                                     return HttpResponse::html(
                                         e.http_status(),
                                         render_chat_draft_page(
                                             cfg.egress,
                                             "Message not sent",
                                             &format!("{e} Then send the message again."),
-                                            &prompt_req.prompt,
+                                            &draft,
                                         ),
                                     );
                                 }
                                 Err(e) => {
+                                    requeue();
                                     return HttpResponse::html(
                                         e.http_status(),
                                         render_chat_draft_page(
@@ -24894,19 +24919,20 @@ fn dispatch(
                                             &format!(
                                                 "{e} The turn can still be active. Look at the chat before you send the message again."
                                             ),
-                                            &prompt_req.prompt,
+                                            &draft,
                                         ),
                                     );
                                 }
                             },
                             Err(msg) => {
+                                requeue();
                                 return HttpResponse::html(
                                     400,
                                     render_chat_draft_page(
                                         cfg.egress,
                                         "Message not sent",
                                         msg,
-                                        &prompt_req.prompt,
+                                        &draft,
                                     ),
                                 );
                             }
@@ -25469,12 +25495,26 @@ fn dispatch(
                             },
                         ) {
                             Ok(sel) => {
-                                let matcher = LinearSecretMatcher::new();
-                                let clean_handle = matcher.redact(&sel.element_handle).0;
-                                (
-                                    "alert-ok",
-                                    format!("Attached browser element {clean_handle} to chat."),
-                                )
+                                let framed =
+                                    LinearSecretMatcher::new().redact(&sel.chat_context()).0;
+                                let held = auth
+                                    .lock()
+                                    .is_ok_and(|mut a| a.queue_web_context(token, framed.clone()));
+                                if held {
+                                    (
+                                        "alert-ok",
+                                        format!(
+                                            "Added to chat as untrusted content. It goes with \
+                                             your next prompt. {framed}"
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        "alert-bad",
+                                        "Not added: too much page content waits. Send a prompt first."
+                                            .to_owned(),
+                                    )
+                                }
                             }
                             Err(e) => ("alert-bad", e.to_string()),
                         }
@@ -29849,6 +29889,54 @@ mod editor_web_tests {
             !body.contains("KEEP<b>me</b>"),
             "draft is escaped, never raw"
         );
+    }
+
+    #[test]
+    fn failed_chat_send_returns_only_typed_text_and_keeps_the_browser_selection() {
+        // No daemon listens in this state dir, so the send fails.
+        let state_dir = std::env::temp_dir().join(format!("srx-web-nosrxd-{}", std::process::id()));
+        let cfg = WebSecurityConfig {
+            state_dir: Some(state_dir),
+            ..WebSecurityConfig::default()
+        };
+        let auth = Mutex::new(WebAuthState::new());
+        let framed =
+            srx_proto::frame_untrusted_web("https://example.test", "@e1", "button", "PAGE-PAYLOAD");
+        let token = {
+            let mut state = auth.lock().unwrap_or_else(|e| panic!("lock auth: {e}"));
+            let token = state.insert_test_operator_session(system_now_ns());
+            assert!(state.queue_web_context(&token, framed.clone()));
+            token
+        };
+        let peer: SocketAddr = "127.0.0.1:12345"
+            .parse()
+            .unwrap_or_else(|e| panic!("parse addr: {e}"));
+        let mut headers = BTreeMap::new();
+        headers.insert("host".to_owned(), "127.0.0.1:8080".to_owned());
+        headers.insert("origin".to_owned(), "http://127.0.0.1:8080".to_owned());
+        headers.insert(
+            "content-type".to_owned(),
+            "application/x-www-form-urlencoded".to_owned(),
+        );
+        let req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/workspace/daemon/chat/prompt".to_owned(),
+            query: BTreeMap::new(),
+            headers,
+            body: format!("session_token={token}&session_id=s1&agent_mode=Build&prompt=TYPED")
+                .into_bytes(),
+        };
+
+        let resp = dispatch(&req, peer, &cfg, &auth, &[], &[]);
+
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(body.contains(">TYPED</textarea>"), "{body}");
+        assert!(!body.contains("PAGE-PAYLOAD"), "{body}");
+        let held = auth
+            .lock()
+            .unwrap_or_else(|e| panic!("lock auth: {e}"))
+            .take_web_context(&token);
+        assert_eq!(held, vec![framed]);
     }
 
     #[test]

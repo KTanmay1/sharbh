@@ -32,7 +32,10 @@ use srx_policy::{
     classify_agent_tool, is_protected_path,
 };
 use srx_proto::ptc::{PtcRunReq, PtcScriptLimits, PtcScriptOutcome};
-use srx_proto::{ContentDigest, IdempotencyKey, SessionId};
+use srx_proto::{
+    ContentDigest, IdempotencyKey, PromptSpan, SessionId, contains_untrusted_web,
+    split_untrusted_web,
+};
 use srx_store::TurnCheckpointStore;
 use srx_sys::ConfinedDir;
 use srx_sys::workspace_ro::{
@@ -64,6 +67,21 @@ const CAS_SPAN_INLINE_CAP: usize = TOOL_OUTPUT_CAS_SPILL_BYTES - 256;
 const MAX_COMPACTION_SUMMARY_INPUT_CHARS: usize = 4 * 1024;
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(30);
 const LANE_C_STUB_PREFIX: &str = "[taint=LaneC ";
+
+/// Returns the content of `entry` for a view that keeps `LaneC` as a CAS stub (`V-AGT-13`).
+fn lane_c_view(entry: &TranscriptEntry) -> String {
+    if entry.taint_lane != TaintLane::LaneC || entry.content.starts_with(LANE_C_STUB_PREFIX) {
+        return entry.content.clone();
+    }
+    let cas = entry.cas_digest.map_or_else(
+        || "unavailable".to_owned(),
+        |digest| digest_hex(&digest.0.0)[..16].to_owned(),
+    );
+    format!(
+        "{LANE_C_STUB_PREFIX}cas={cas} bytes={}]",
+        entry.content.len()
+    )
+}
 const MAX_WEBFETCH_URL_BYTES: usize = 2_048;
 const MAX_TODO_JSON_BYTES: usize = 256 * 1024;
 const MAX_APPROVAL_RESPONSE_BYTES: u64 = 16 * 1024;
@@ -2601,14 +2619,25 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
     ///
     /// Keeps at most the newest `48` valid turns fitting within `256 KiB`, rejects all other roles
     /// (such as `"system"`), and redacts secrets (`K-INV-12`) before appending.
+    ///
+    /// An untrusted web frame latches `LaneC`. Frames and the assistant turns that follow the
+    /// first frame are appended as CAS stubs (`V-AGT-13`).
     pub fn seed_history(&mut self, turns: &[(String, String)]) -> usize {
         const MAX_SEEDED_HISTORY_TURNS: usize = 48;
         const MAX_SEEDED_HISTORY_BYTES: usize = 256 * 1024;
         let matcher = cached_secret_matcher();
+        // Look at every turn, so a frame outside the kept window still latches taint.
+        let first_web = turns
+            .iter()
+            .position(|(_, content)| contains_untrusted_web(content));
+        if first_web.is_some() {
+            self.taint.observe(TrustRank::UntrustedExternal);
+        }
         let mut selected: Vec<TranscriptEntry> = Vec::new();
+        let mut seeded = 0usize;
         let mut used_bytes = 0usize;
-        for (raw_role, raw_content) in turns.iter().rev() {
-            if selected.len() >= MAX_SEEDED_HISTORY_TURNS {
+        for (index, (raw_role, raw_content)) in turns.iter().enumerate().rev() {
+            if seeded >= MAX_SEEDED_HISTORY_TURNS {
                 break;
             }
             let norm_role = raw_role.trim().to_ascii_lowercase();
@@ -2626,19 +2655,101 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 break;
             }
             used_bytes = used_bytes.saturating_add(entry_bytes);
-            selected.push(TranscriptEntry {
+            seeded += 1;
+            let entry = TranscriptEntry {
                 role: role.to_owned(),
                 content: scrubbed,
                 pinned_zone0: false,
                 taint_lane,
                 trust_rank,
                 cas_digest: None,
-            });
+            };
+            if first_web.is_none_or(|at| index < at) {
+                selected.push(entry);
+            } else if role == "assistant" {
+                selected.push(self.lane_c_history_entry(role, &entry.content));
+            } else {
+                // Newest first here, because `selected` is reversed below.
+                for span in split_untrusted_web(&entry.content).into_iter().rev() {
+                    match span {
+                        PromptSpan::UntrustedWeb(frame) => {
+                            selected.push(self.lane_c_history_entry(role, frame));
+                        }
+                        PromptSpan::Operator(text) if !text.trim().is_empty() => {
+                            selected.push(TranscriptEntry {
+                                content: text.trim().to_owned(),
+                                ..entry.clone()
+                            });
+                        }
+                        PromptSpan::Operator(_) => {}
+                    }
+                }
+            }
         }
         selected.reverse();
-        let count = selected.len();
         self.transcript.extend(selected);
-        count
+        seeded
+    }
+
+    /// Stores `content` in CAS and returns its `LaneC` stub entry.
+    ///
+    /// A failed CAS write still returns a stub, so raw content never reaches the model.
+    fn lane_c_history_entry(&mut self, role: &str, content: &str) -> TranscriptEntry {
+        self.make_lane_c_stub_entry(role, content)
+            .unwrap_or_else(|_| {
+                let mut entry = TranscriptEntry {
+                    role: role.to_owned(),
+                    content: content.to_owned(),
+                    pinned_zone0: false,
+                    taint_lane: TaintLane::LaneC,
+                    trust_rank: TrustRank::UntrustedExternal,
+                    cas_digest: None,
+                };
+                entry.content = lane_c_view(&entry);
+                entry
+            })
+    }
+
+    /// Appends operator input, with each untrusted web frame as its own `LaneC` entry.
+    ///
+    /// A frame reaches the model in full, tagged, for the turn that carries it. It latches
+    /// the session to `LaneC`, so later tool calls get the tainted policy.
+    fn push_operator_input(&mut self, prefix: &str, safe_text: &str) {
+        let framed = contains_untrusted_web(safe_text);
+        let spans = if framed {
+            split_untrusted_web(safe_text)
+        } else {
+            vec![PromptSpan::Operator(safe_text)]
+        };
+        for span in spans {
+            let entry = match span {
+                PromptSpan::Operator(text) if framed && text.trim().is_empty() => continue,
+                PromptSpan::Operator(text) => TranscriptEntry {
+                    role: "user".to_owned(),
+                    content: format!("{prefix}{}", if framed { text.trim() } else { text }),
+                    pinned_zone0: false,
+                    taint_lane: TaintLane::LaneA,
+                    trust_rank: TrustRank::OperatorSigned,
+                    cas_digest: None,
+                },
+                PromptSpan::UntrustedWeb(frame) => {
+                    self.taint.observe(TrustRank::UntrustedExternal);
+                    let cas_digest = self.tools.cas.put_sync(frame.as_bytes()).ok();
+                    if let Some(digest) = cas_digest {
+                        self.lane_c_digests.insert(digest);
+                    }
+                    TranscriptEntry {
+                        role: "user".to_owned(),
+                        content: frame.to_owned(),
+                        pinned_zone0: false,
+                        taint_lane: TaintLane::LaneC,
+                        trust_rank: TrustRank::UntrustedExternal,
+                        cas_digest,
+                    }
+                }
+            };
+            self.transcript.push(entry);
+        }
     }
 
     /// Replaces the Cedar receipt key and rejects an all-zero key.
@@ -3036,7 +3147,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             .transcript
             .iter()
             .map(|e| {
-                let (content, _) = matcher.redact(&e.content);
+                let (content, _) = matcher.redact(&lane_c_view(e));
                 TranscriptEntry {
                     role: matcher.redact(&e.role).0,
                     content,
@@ -3243,7 +3354,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             .map(|entry| {
                 serde_json::json!({
                     "role": matcher.redact(&entry.role).0,
-                    "content": matcher.redact(&entry.content).0,
+                    "content": matcher.redact(&lane_c_view(entry)).0,
                 })
             })
             .collect();
@@ -4136,15 +4247,14 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 },
             );
         }
+        // Web frames of earlier prompts go back to CAS stubs before the new prompt.
+        for entry in &mut self.transcript {
+            if entry.taint_lane == TaintLane::LaneC {
+                entry.content = lane_c_view(entry);
+            }
+        }
         let (safe_prompt, _) = cached_secret_matcher().redact(user_prompt);
-        self.transcript.push(TranscriptEntry {
-            role: "user".to_owned(),
-            content: safe_prompt,
-            pinned_zone0: false,
-            taint_lane: TaintLane::LaneA,
-            trust_rank: TrustRank::OperatorSigned,
-            cas_digest: None,
-        });
+        self.push_operator_input("", &safe_prompt);
         Ok(())
     }
 
@@ -4991,14 +5101,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 && msg.mode == InboxMode::Steer
             {
                 let (safe, _) = cached_secret_matcher().redact(&msg.text);
-                self.transcript.push(TranscriptEntry {
-                    role: "user".to_owned(),
-                    content: format!("[steer] {safe}"),
-                    pinned_zone0: false,
-                    taint_lane: TaintLane::LaneA,
-                    trust_rank: TrustRank::OperatorSigned,
-                    cas_digest: None,
-                });
+                self.push_operator_input("[steer] ", &safe);
                 let ev = AgentTurnEvent::SteerIngested { turn, text: safe };
                 on_event(&ev);
                 events.push(ev);
@@ -5007,14 +5110,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         }
         for text in self.steer_handle.drain_steer() {
             let (safe, _) = cached_secret_matcher().redact(&text);
-            self.transcript.push(TranscriptEntry {
-                role: "user".to_owned(),
-                content: format!("[steer] {safe}"),
-                pinned_zone0: false,
-                taint_lane: TaintLane::LaneA,
-                trust_rank: TrustRank::OperatorSigned,
-                cas_digest: None,
-            });
+            self.push_operator_input("[steer] ", &safe);
             let ev = AgentTurnEvent::SteerIngested { turn, text: safe };
             on_event(&ev);
             events.push(ev);

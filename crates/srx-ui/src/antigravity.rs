@@ -11,9 +11,10 @@ use srx_kit::{
 };
 use srx_policy::hub::sha256_hex_lower;
 use srx_proto::{
-    AntigravitySettingsDto, AntigravitySettingsUpdateReq, BrowserElementRefDto, ChangeId,
-    CustomizationListResp, LearnDraftResp, ScheduleRecord, SubagentDto, ThreadCheckpointRecord,
-    ThreadQueueItem, ThreadRecord, UsageSummaryResp, WorktreePrDraftResp,
+    AntigravitySettingsDto, AntigravitySettingsUpdateReq, BrowserElementRefDto,
+    BrowserSelectionPayload, ChangeId, CustomizationListResp, LearnDraftResp, ScheduleRecord,
+    SubagentDto, ThreadCheckpointRecord, ThreadQueueItem, ThreadRecord, TrustRank,
+    UsageSummaryResp, WorktreePrDraftResp,
 };
 use std::path::{Component, Path};
 
@@ -129,6 +130,20 @@ pub struct AntigravityDeskState {
     pub thread_queue: Vec<ThreadQueueItem>,
     pub thread_checkpoints: Vec<ThreadCheckpointRecord>,
     pub last_pr_draft: Option<WorktreePrDraftResp>,
+}
+
+/// Builds the selection for a snapshot element when the daemon cannot confirm it.
+fn browser_ref_selection(url: &str, r: &BrowserElementRefDto) -> BrowserSelectionPayload {
+    BrowserSelectionPayload {
+        profile: "default".to_owned(),
+        origin: url.to_owned(),
+        frame_epoch: r.frame_epoch,
+        element_handle: r.handle.clone(),
+        role: r.role.clone(),
+        text_snippet: r.accessible_name.clone(),
+        screenshot_digest_hex: None,
+        trust_rank: TrustRank::UntrustedExternal,
+    }
 }
 
 impl Default for AntigravityDeskState {
@@ -589,13 +604,11 @@ impl AntigravityDeskState {
         format!("Submitted {mode:?} prompt.")
     }
 
-    /// Appends a snapshotted `@eN` browser element reference to the chat transcript.
+    /// Appends a snapshotted `@eN` browser element reference to the chat transcript,
+    /// tagged untrusted.
     pub fn add_browser_ref_to_chat(&mut self, index: usize) -> Option<String> {
         let r = self.browser_refs.get(index)?;
-        let snippet = format!(
-            "[browser {}] {} ({}) on {}",
-            r.handle, r.role, r.accessible_name, self.browser_url
-        );
+        let snippet = browser_ref_selection(&self.browser_url, r).chat_context();
         self.push_chat(snippet.clone());
         Some(snippet)
     }
@@ -1185,35 +1198,16 @@ mod gpui_views {
                                                 ) {
                                                     Ok(DesktopLiveResult::BrowserSelection(
                                                         sel,
-                                                    )) => {
-                                                        let snippet = format!(
-                                                            "[browser {}] {} ({}) on {}",
-                                                            sel.element_handle,
-                                                            sel.role,
-                                                            sel.text_snippet,
-                                                            sel.origin
-                                                        );
-                                                        this.oc.push_chat(snippet);
-                                                        this.status_message = format!(
-                                                            "Added {} to Chat.",
-                                                            sel.element_handle
-                                                        );
-                                                    }
+                                                    )) => this.attach_browser_selection(&sel),
                                                     _ => {
                                                         if let Some(r) =
                                                             this.browser_tool.refs.get(idx)
                                                         {
-                                                            let snippet = format!(
-                                                                "[browser {}] {} ({}) on {}",
-                                                                r.handle,
-                                                                r.role,
-                                                                r.accessible_name,
-                                                                this.browser_tool.url
+                                                            let sel = super::browser_ref_selection(
+                                                                &this.browser_tool.url,
+                                                                r,
                                                             );
-                                                            this.oc.push_chat(snippet);
-                                                            this.status_message =
-                                                                "Added browser element to Chat."
-                                                                    .to_owned();
+                                                            this.attach_browser_selection(&sel);
                                                         }
                                                     }
                                                 }
@@ -2193,7 +2187,7 @@ mod tests {
             state
                 .chat_messages
                 .last()
-                .is_some_and(|m| m.contains("@e1"))
+                .is_some_and(|m| m.contains("@e1") && srx_proto::contains_untrusted_web(m))
         );
 
         assert_eq!(

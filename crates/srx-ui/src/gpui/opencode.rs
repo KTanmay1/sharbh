@@ -809,14 +809,44 @@ impl SharbhDesktopView {
         self.status_message = "Offline: connect with --state-dir to import sessions.".to_owned();
     }
 
+    /// Puts unsent prompt text back into the composer. Web frames return as chips, so an
+    /// edit of the text box cannot strip their untrusted markers.
+    fn put_prompt_in_composer(&mut self, text: String) {
+        if !srx_proto::contains_untrusted_web(&text) {
+            self.oc.chat_composer.input = text;
+            return;
+        }
+        let mut typed = Vec::new();
+        for span in srx_proto::split_untrusted_web(&text) {
+            match span {
+                srx_proto::PromptSpan::Operator(part) if !part.trim().is_empty() => {
+                    typed.push(part.trim());
+                }
+                srx_proto::PromptSpan::Operator(_) => {}
+                srx_proto::PromptSpan::UntrustedWeb(frame) => {
+                    // A full chip list keeps the frame in the text, so it is never lost.
+                    if self
+                        .chat_composer_model
+                        .push_web_context_chip("untrusted web", frame.to_owned())
+                        .is_err()
+                    {
+                        typed.push(frame);
+                    }
+                }
+            }
+        }
+        self.oc.chat_composer.input = typed.join("\n\n");
+    }
+
     /// Puts an unsent prompt back into the composer. The submit path cleared the composer
     /// first, so this never clobbers newer text. A `/btw` prompt keeps its prefix.
     fn restore_prompt_to_composer(&mut self, prompt: String, btw: bool) {
-        self.oc.chat_composer.input = if btw {
+        let text = if btw {
             format!("/btw {prompt}")
         } else {
             prompt
         };
+        self.put_prompt_in_composer(text);
     }
 
     /// Keeps a prompt that failed before srxd accepted it, so the text is never lost. It
@@ -834,7 +864,7 @@ impl SharbhDesktopView {
         };
         let active_here = sid.is_none_or(|s| self.oc.active_session_id.as_deref() == Some(s));
         if active_here && self.oc.chat_composer.input.trim().is_empty() {
-            self.oc.chat_composer.input = text;
+            self.put_prompt_in_composer(text);
             self.status_message = format!("Prompt failed: {err} (message kept in the composer)");
         } else if let Some(s) = sid {
             self.oc.pending_prompt_drafts.insert(s.to_owned(), text);
@@ -850,14 +880,17 @@ impl SharbhDesktopView {
             self.status_message = "TV Kiosk is read-only.".to_owned();
             return;
         }
-        let chip_payloads: Vec<String> = self
+        let raw_inline = self.oc.chat_composer.input.trim().to_owned();
+        // Page content waits for a real prompt, so a slash command neither carries nor drops it.
+        let is_command = raw_inline.starts_with('/');
+        let (chip_ids, chip_payloads): (Vec<u64>, Vec<String>) = self
             .chat_composer_model
             .chips()
             .iter()
-            .map(|c| c.payload.clone())
-            .collect();
+            .filter(|c| !(is_command && srx_proto::contains_untrusted_web(&c.payload)))
+            .map(|c| (c.id, c.payload.clone()))
+            .unzip();
         let has_chips = !chip_payloads.is_empty();
-        let raw_inline = self.oc.chat_composer.input.trim().to_owned();
         // `/attach <file>` inserts the workspace file reference the same way the
         // `@` typeahead does, because srxd drops ChatPromptReq file attachments.
         if let Some(arg) = raw_inline.strip_prefix("/attach")
@@ -912,7 +945,11 @@ impl SharbhDesktopView {
             self.last_chat_error = None;
             self.last_submitted_prompt = Some(raw.clone());
         }
-        if has_chips {
+        if has_chips && is_command {
+            for id in chip_ids {
+                self.chat_composer_model.remove_chip(id);
+            }
+        } else if has_chips {
             self.chat_composer_model.clear();
         }
         let local_status = self.oc.submit_chat_composer();
@@ -1694,7 +1731,7 @@ impl SharbhDesktopView {
         if self.oc.chat_composer.input.trim().is_empty()
             && let Some(text) = self.oc.pending_prompt_drafts.remove(&session_id)
         {
-            self.oc.chat_composer.input = text;
+            self.put_prompt_in_composer(text);
         }
         self.chat_timeline.clear();
         self.chat_turn_streamed_delta = false;

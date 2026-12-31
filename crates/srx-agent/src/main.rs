@@ -914,7 +914,11 @@ fn reject_unknown_run_flags(args: &[String]) -> Result<(), String> {
         }
         let known = matches!(
             arg,
-            "--receipt-stdin" | "--json" | "--force" | "--ephemeral-checkpoints"
+            "--receipt-stdin"
+                | "--json"
+                | "--force"
+                | "--ephemeral-checkpoints"
+                | "--untrusted-web"
         ) || RUN_VALUE_FLAGS.iter().any(|f| {
             arg.strip_prefix(f)
                 .is_some_and(|rest| rest.starts_with('='))
@@ -976,6 +980,10 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     if let Some(path) = history_file.as_deref() {
         let history = load_history_file(path)?;
         let _ = runner.seed_history(&history);
+    }
+    // The daemon sets this when browser web content ever entered the chat session.
+    if args.iter().any(|a| a == "--untrusted-web") {
+        runner.observe_taint(TrustRank::UntrustedExternal);
     }
     if !args.iter().any(|a| a == "--ephemeral-checkpoints") {
         let store = open_turn_checkpoints(
@@ -2036,6 +2044,7 @@ mod run_flag_tests {
             "--approval-dir",
             "/tmp/approvals",
             "--receipt-stdin",
+            "--untrusted-web",
             "--json",
         ]);
         assert_eq!(reject_unknown_run_flags(&valid), Ok(()));
