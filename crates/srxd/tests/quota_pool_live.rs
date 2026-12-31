@@ -13,6 +13,7 @@ use srx_proto::{
 };
 use srxd::{DaemonConfig, DaemonRuntime, server::serve_daemon};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
@@ -21,7 +22,11 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("srxd-quota-live-{tag}-{nanos}"));
+    // The macOS clock ticks in microseconds, so parallel tests can read the same value. The name
+    // stays short because the directory holds Unix sockets.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("srxd-ql-{tag}-{nanos}-{n}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
     dir
