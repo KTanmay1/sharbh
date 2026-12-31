@@ -552,3 +552,246 @@ fn cli_wsl_check_and_layout_check_enforce_ff110_and_ff113()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn cli_ssh_check_and_oauth_check_enforce_ff111_and_ff118()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-remote");
+    let raw_dir = std::env::temp_dir().join(format!(
+        "srx-rem-ssh-oauth-{}-{}",
+        std::process::id(),
+        Uuid::now_v7().simple()
+    ));
+    std::fs::create_dir_all(&raw_dir)?;
+    let dir = std::fs::canonicalize(&raw_dir)?;
+
+    let sk = SigningKey::from_bytes(&[0x51; 32]);
+    let vk_hex: String = sk
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let wrong_vk_hex: String = SigningKey::from_bytes(&[0x52; 32])
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let bin_path = dir.join("srxd-v2");
+    let bin_bytes = b"srxd-v2-signed-release";
+    std::fs::write(&bin_path, bin_bytes)?;
+    let bad_bin_path = dir.join("srxd-tampered");
+    std::fs::write(&bad_bin_path, b"tampered-release")?;
+
+    let plan = sign_remote_server_plan(
+        &sk,
+        RemoteServerPlan {
+            target_id: "prod-1".to_owned(),
+            binary_sha256: sha256(bin_bytes),
+            ed25519_sig: [0u8; 64],
+            min_protocol_ver: ProtoVersion { major: 1, minor: 2 },
+            release_epoch_ns: 2_000,
+            health_timeout_ms: 5_000,
+        },
+    );
+    let plan_path = dir.join("plan.json");
+    std::fs::write(&plan_path, serde_json::to_vec(&plan)?)?;
+
+    let bin_str = bin_path.to_string_lossy().into_owned();
+    let bad_bin_str = bad_bin_path.to_string_lossy().into_owned();
+    let plan_str = plan_path.to_string_lossy().into_owned();
+
+    let ok_ssh = Command::new(bin)
+        .args([
+            "ssh-check",
+            "--binary",
+            &bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &vk_hex,
+            "--host-proto",
+            "1.2",
+            "--active-epoch-ns",
+            "1000",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        ok_ssh.status.success(),
+        "ssh-check failed: {}",
+        String::from_utf8_lossy(&ok_ssh.stderr)
+    );
+    let sj: serde_json::Value = serde_json::from_slice(&ok_ssh.stdout)?;
+    assert_eq!(sj["activated"].as_bool(), Some(true));
+    assert_eq!(sj["active_epoch_ns"].as_i64(), Some(2_000));
+
+    for bad_args in [
+        // Epoch downgrade rejected.
+        vec![
+            "ssh-check",
+            "--binary",
+            &bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &vk_hex,
+            "--host-proto",
+            "1.2",
+            "--active-epoch-ns",
+            "2000",
+        ],
+        // Protocol floor mismatch rejected.
+        vec![
+            "ssh-check",
+            "--binary",
+            &bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &vk_hex,
+            "--host-proto",
+            "1.0",
+            "--active-epoch-ns",
+            "1000",
+        ],
+        // Health probe failure rolls back and exits non-zero.
+        vec![
+            "ssh-check",
+            "--binary",
+            &bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &vk_hex,
+            "--host-proto",
+            "1.2",
+            "--active-epoch-ns",
+            "1000",
+            "--simulate-probe-fail",
+        ],
+        // Tampered binary rejected.
+        vec![
+            "ssh-check",
+            "--binary",
+            &bad_bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &vk_hex,
+            "--host-proto",
+            "1.2",
+            "--active-epoch-ns",
+            "1000",
+        ],
+        // Wrong verifying key rejected.
+        vec![
+            "ssh-check",
+            "--binary",
+            &bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &wrong_vk_hex,
+            "--host-proto",
+            "1.2",
+            "--active-epoch-ns",
+            "1000",
+        ],
+    ] {
+        let out = Command::new(bin).args(&bad_args).output()?;
+        assert!(
+            !out.status.success(),
+            "expected ssh-check failure for {bad_args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let sym_plan = dir.join("plan-sym.json");
+        std::os::unix::fs::symlink(&plan_path, &sym_plan)?;
+        assert!(
+            !Command::new(bin)
+                .args([
+                    "ssh-check",
+                    "--binary",
+                    &bin_str,
+                    "--plan",
+                    &sym_plan.to_string_lossy(),
+                    "--verifying-key",
+                    &vk_hex,
+                ])
+                .output()?
+                .status
+                .success()
+        );
+    }
+
+    let ok_oauth = Command::new(bin)
+        .args([
+            "oauth-check",
+            "--bind",
+            "127.0.0.1:48080",
+            "--provider-host",
+            "github.com",
+            "--ttl-secs",
+            "120",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        ok_oauth.status.success(),
+        "oauth-check failed: {}",
+        String::from_utf8_lossy(&ok_oauth.stderr)
+    );
+    let oj: serde_json::Value = serde_json::from_slice(&ok_oauth.stdout)?;
+    assert_eq!(oj["verified"].as_bool(), Some(true));
+    assert_eq!(oj["pkce_method"].as_str(), Some("S256"));
+    assert_eq!(oj["replay_blocked"].as_bool(), Some(true));
+
+    for bad_oauth in [
+        vec![
+            "oauth-check",
+            "--bind",
+            "0.0.0.0:48080",
+            "--provider-host",
+            "github.com",
+        ],
+        vec![
+            "oauth-check",
+            "--bind",
+            "127.0.0.1:0",
+            "--provider-host",
+            "github.com",
+        ],
+        vec![
+            "oauth-check",
+            "--bind",
+            "127.0.0.1:48080",
+            "--provider-host",
+            "github.com",
+            "--ttl-secs",
+            "901",
+        ],
+        vec![
+            "oauth-check",
+            "--bind",
+            "127.0.0.1:48080",
+            "--provider-host",
+            "bad..host",
+        ],
+    ] {
+        let out = Command::new(bin).args(&bad_oauth).output()?;
+        assert!(
+            !out.status.success(),
+            "expected oauth-check failure for {bad_oauth:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

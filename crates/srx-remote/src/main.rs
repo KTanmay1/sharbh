@@ -2,22 +2,25 @@
 #![deny(rust_2018_idioms)]
 
 //! Lazy pure-Rust `srx-remote` worker binary (`0 MB` idle RSS) exposing
-//! `env-sync`, `FF-003` `forward-check`, `FF-110` `wsl-check`, and `FF-113` `layout-check`.
+//! `env-sync`, `FF-003` `forward-check`, `FF-110` `wsl-check`, `FF-111` `ssh-check`,
+//! `FF-113` `layout-check`, and `FF-118` `oauth-check`.
 
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
 use srx_policy::LinearSecretMatcher;
-use srx_proto::{EgressTier, Sha256Digest};
+use srx_proto::{EgressTier, ProtoVersion, Sha256Digest};
 use srx_remote::{
-    ForwardLeaseStore, MAX_LAYOUT_JSON_BYTES, MAX_SYNC_ENV_VARS, MAX_WILDCARD_FORWARDS,
-    MAX_WSL_RELAY_BINARY_BYTES, PaneLayoutNode, RemoteForwardPolicy, RemoteForwardRegistry,
-    RemoteForwardRequest, SshEnvSnapshot, SshEnvSyncPlan, SshEnvSyncPolicy,
-    TransactionalSshEnvSyncer, WildcardHttpsZone, WslAuthChallenge, WslDistroSpec,
-    WslTransportBinding, sanitize_and_validate_layout, sign_wsl_challenge, verify_wsl_challenge,
-    verify_wsl_launch,
+    ForwardLeaseStore, HostOAuthBroker, HostOAuthBrokerConfig, MAX_LAYOUT_JSON_BYTES,
+    MAX_STAGED_BINARY_BYTES, MAX_SYNC_ENV_VARS, MAX_WILDCARD_FORWARDS, MAX_WSL_RELAY_BINARY_BYTES,
+    ManagedRemoteServer, PaneLayoutNode, RemoteError, RemoteForwardPolicy, RemoteForwardRegistry,
+    RemoteForwardRequest, RemoteServerPlan, SshEnvSnapshot, SshEnvSyncPlan, SshEnvSyncPolicy,
+    TransactionalSshActivator, TransactionalSshEnvSyncer, WildcardHttpsZone, WslAuthChallenge,
+    WslDistroSpec, WslTransportBinding, compute_pkce_s256_challenge, sanitize_and_validate_layout,
+    sign_wsl_challenge, verify_wsl_challenge, verify_wsl_launch,
 };
 use std::collections::BTreeMap;
 use std::env;
+use std::net::SocketAddr;
 use std::path::{Component, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,7 +28,7 @@ use uuid::Uuid;
 
 fn print_help() {
     println!(
-        "srx-remote - SSH env sync, FF-003 forward, FF-110 WSL vsock, and FF-113 layout worker"
+        "srx-remote - SSH env sync, FF-003 forward, FF-110 WSL vsock, FF-111 SSH upgrade, FF-113 layout, and FF-118 OAuth worker"
     );
     println!();
     println!("USAGE:");
@@ -43,6 +46,12 @@ fn print_help() {
         "  srx-remote wsl-check --distro <name> --binary <abs_path> --sha256 <hex64> [--cid <u32> --port <u32> | --tcp-loopback <u16> | --tcp-any <addr>] [--login-shell] [--json]"
     );
     println!("  srx-remote layout-check --file <path> [--json]");
+    println!(
+        "  srx-remote ssh-check --binary <abs_path> --plan <json_path> --verifying-key <hex64> [--host-proto <major.minor>] [--active-epoch-ns <i64>] [--simulate-probe-fail] [--json]"
+    );
+    println!(
+        "  srx-remote oauth-check --bind <SocketAddr> --provider-host <host> [--ttl-secs <i64>] [--json]"
+    );
     println!("  srx-remote --help");
     println!("  srx-remote --version");
 }
@@ -834,6 +843,217 @@ fn cmd_layout_check(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn poll_ready<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
+    use std::task::{Context, Poll, Waker};
+    let mut pinned = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    match pinned.as_mut().poll(&mut cx) {
+        Poll::Ready(val) => Ok(val),
+        Poll::Pending => Err("async operation unexpectedly yielded pending".to_owned()),
+    }
+}
+
+fn parse_proto_version(raw: &str) -> Result<ProtoVersion, String> {
+    let Some((maj_s, min_s)) = raw.split_once('.') else {
+        return Err(format!(
+            "invalid --host-proto '{raw}': expected <major.minor>"
+        ));
+    };
+    let major = maj_s
+        .parse::<u16>()
+        .map_err(|_| format!("invalid --host-proto major '{maj_s}'"))?;
+    let minor = min_s
+        .parse::<u16>()
+        .map_err(|_| format!("invalid --host-proto minor '{min_s}'"))?;
+    Ok(ProtoVersion { major, minor })
+}
+
+fn cmd_ssh_check(args: &[String]) -> Result<ExitCode, String> {
+    let mut binary: Option<PathBuf> = None;
+    let mut plan_path: Option<PathBuf> = None;
+    let mut verifying_key: Option<[u8; 32]> = None;
+    let mut host_proto: Option<ProtoVersion> = None;
+    let mut active_epoch_ns: Option<i64> = None;
+    let mut simulate_probe_fail = false;
+    let mut as_json = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--binary" => {
+                let raw = next_flag(args, &mut i, "--binary")?;
+                set_once(&mut binary, parse_clean_path_flag(raw, "--binary")?, "--binary")?;
+            }
+            "--plan" => {
+                let raw = next_flag(args, &mut i, "--plan")?;
+                set_once(&mut plan_path, parse_clean_path_flag(raw, "--plan")?, "--plan")?;
+            }
+            "--verifying-key" => {
+                let raw = next_flag(args, &mut i, "--verifying-key")?;
+                set_once(
+                    &mut verifying_key,
+                    parse_hex_32(raw, "--verifying-key")?,
+                    "--verifying-key",
+                )?;
+            }
+            "--host-proto" => {
+                let raw = next_flag(args, &mut i, "--host-proto")?;
+                set_once(&mut host_proto, parse_proto_version(raw)?, "--host-proto")?;
+            }
+            "--active-epoch-ns" => {
+                let raw = next_flag(args, &mut i, "--active-epoch-ns")?;
+                let val = raw
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid --active-epoch-ns value '{raw}'"))?;
+                set_once(&mut active_epoch_ns, val, "--active-epoch-ns")?;
+            }
+            "--simulate-probe-fail" => simulate_probe_fail = true,
+            "--json" => as_json = true,
+            other => return Err(format!("unknown ssh-check option: {other}")),
+        }
+        i += 1;
+    }
+
+    let binary_path = binary.ok_or_else(|| "missing required --binary <abs_path>".to_owned())?;
+    let plan_file = plan_path.ok_or_else(|| "missing required --plan <json_path>".to_owned())?;
+    let vk = verifying_key.ok_or_else(|| "missing required --verifying-key <hex64>".to_owned())?;
+    let host_ver = host_proto.unwrap_or(ProtoVersion { major: 1, minor: 2 });
+    let initial_epoch = active_epoch_ns.unwrap_or(0);
+
+    let bin_bytes = srx_sys::read_regular_file_capped(
+        &binary_path,
+        MAX_STAGED_BINARY_BYTES as u64,
+        "staged remote binary",
+    )
+    .map_err(|e| e.to_string())?;
+    let plan_bytes =
+        srx_sys::read_regular_file_capped(&plan_file, 64 * 1024, "remote server plan")
+            .map_err(|e| e.to_string())?;
+    let plan: RemoteServerPlan =
+        serde_json::from_slice(&plan_bytes).map_err(|e| format!("invalid plan JSON: {e}"))?;
+
+    let act = TransactionalSshActivator::new(vk, host_ver, "releases/current", initial_epoch);
+    act.upload_candidate_bytes(&plan.target_id, bin_bytes)
+        .map_err(|e| e.to_string())?;
+    if simulate_probe_fail {
+        act.set_health_probe_outcome(false)
+            .map_err(|e| e.to_string())?;
+    }
+    let staged_ref = poll_ready(act.stage_and_verify(&plan))?.map_err(|e| e.to_string())?;
+    poll_ready(act.activate_with_rollback(&plan, &staged_ref))?.map_err(|e| e.to_string())?;
+
+    let active_ref = act.active_ref().map_err(|e| e.to_string())?;
+    let new_epoch = act.active_epoch_ns().map_err(|e| e.to_string())?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "activated": true,
+                "target_id": plan.target_id,
+                "staged_ref": staged_ref,
+                "active_ref": active_ref,
+                "active_epoch_ns": new_epoch,
+                "binary_sha256_hex": hex_encode(&plan.binary_sha256.0),
+            })
+        );
+    } else {
+        println!(
+            "srx-remote ssh-check OK: target={} active_ref={active_ref} active_epoch_ns={new_epoch}",
+            plan.target_id
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_oauth_check(args: &[String]) -> Result<ExitCode, String> {
+    let mut bind: Option<SocketAddr> = None;
+    let mut provider_host: Option<String> = None;
+    let mut ttl_secs: Option<i64> = None;
+    let mut as_json = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bind" => {
+                let raw = next_flag(args, &mut i, "--bind")?;
+                let addr = raw
+                    .parse::<SocketAddr>()
+                    .map_err(|_| format!("invalid --bind socket address '{raw}'"))?;
+                set_once(&mut bind, addr, "--bind")?;
+            }
+            "--provider-host" => {
+                let raw = next_flag(args, &mut i, "--provider-host")?;
+                if raw.trim().is_empty()
+                    || raw != raw.trim()
+                    || raw.starts_with('-')
+                    || raw.chars().any(srx_proto::is_invisible_or_control)
+                {
+                    return Err("invalid --provider-host value".to_owned());
+                }
+                set_once(&mut provider_host, raw.to_owned(), "--provider-host")?;
+            }
+            "--ttl-secs" => {
+                let raw = next_flag(args, &mut i, "--ttl-secs")?;
+                let val = raw
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid --ttl-secs value '{raw}'"))?;
+                set_once(&mut ttl_secs, val, "--ttl-secs")?;
+            }
+            "--json" => as_json = true,
+            other => return Err(format!("unknown oauth-check option: {other}")),
+        }
+        i += 1;
+    }
+
+    let bind_addr = bind.ok_or_else(|| "missing required --bind <SocketAddr>".to_owned())?;
+    let host = provider_host.ok_or_else(|| "missing required --provider-host <host>".to_owned())?;
+    let ttl = ttl_secs.unwrap_or(120);
+
+    let mut broker = HostOAuthBroker::new(HostOAuthBrokerConfig {
+        bind_addr,
+        state_ttl_secs: ttl,
+        max_pending_states: 16,
+    })
+    .map_err(|e| e.to_string())?;
+
+    // Ephemeral RFC 7636 PKCE verifier (never logged or emitted).
+    let verifier = format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple());
+    let challenge = compute_pkce_s256_challenge(&verifier).map_err(|e| e.to_string())?;
+    let now_secs = (now_unix_ns() / 1_000_000_000).max(1);
+    let state = format!("st-{}", Uuid::now_v7().simple());
+    broker
+        .begin_session(&state, &challenge, &host, now_secs)
+        .map_err(|e| e.to_string())?;
+    let verified_host = broker
+        .complete_exchange(&state, &verifier, now_secs)
+        .map_err(|e| e.to_string())?;
+    match broker.complete_exchange(&state, &verifier, now_secs) {
+        Err(RemoteError::NonceReplayed) => {}
+        other => {
+            return Err(format!(
+                "expected NonceReplayed on second PKCE exchange, got {other:?}"
+            ));
+        }
+    }
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "verified": true,
+                "bind_addr": bind_addr.to_string(),
+                "provider_host": verified_host,
+                "ttl_secs": ttl,
+                "pkce_method": "S256",
+                "replay_blocked": true,
+            })
+        );
+    } else {
+        println!(
+            "srx-remote oauth-check OK: bind={bind_addr} provider={verified_host} pkce=S256 replay_blocked=true"
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let res = match args.first().map(String::as_str) {
@@ -853,8 +1073,10 @@ fn main() -> ExitCode {
         Some("forward-revoke") => cmd_forward_revoke(&args[1..]),
         Some("wsl-check") => cmd_wsl_check(&args[1..]),
         Some("layout-check") => cmd_layout_check(&args[1..]),
+        Some("ssh-check") => cmd_ssh_check(&args[1..]),
+        Some("oauth-check") => cmd_oauth_check(&args[1..]),
         Some(other) => Err(format!(
-            "unknown subcommand '{other}'; expected env-sync, env-list, env-clear, forward-check, forward-list, forward-revoke, wsl-check, or layout-check"
+            "unknown subcommand '{other}'; expected env-sync, env-list, env-clear, forward-check, forward-list, forward-revoke, wsl-check, layout-check, ssh-check, or oauth-check"
         )),
     };
     match res {
