@@ -100,14 +100,7 @@ fn write_twin_skeleton_atomic(dest: &Path, contents: &str) -> Result<(), String>
         Uuid::now_v7()
     );
     let tmp_path = parent.join(tmp_name);
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600).custom_flags(srx_sys::UNIX_O_NOFOLLOW);
-    }
-    let mut file = opts.open(&tmp_path).map_err(|e| {
+    let mut file = srx_sys::open_new_private_file(&tmp_path, "twin skeleton").map_err(|e| {
         format!(
             "create temp file '{}': {e}",
             sanitize_terminal_field(&tmp_path.to_string_lossy(), 256)
@@ -122,11 +115,11 @@ fn write_twin_skeleton_atomic(dest: &Path, contents: &str) -> Result<(), String>
     })();
     drop(file);
     if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "twin skeleton");
         return Err(err);
     }
-    if let Err(e) = fs::rename(&tmp_path, dest) {
-        let _ = fs::remove_file(&tmp_path);
+    if let Err(e) = srx_sys::rename_nofollow(&tmp_path, dest, "twin skeleton") {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "twin skeleton");
         return Err(format!("rename skeleton into destination: {e}"));
     }
     Ok(())

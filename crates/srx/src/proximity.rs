@@ -449,12 +449,8 @@ fn validate_persisted_state(state: &PersistedProximityState) -> Result<(), Strin
 
 fn save_state(state_dir: &Path, state: &PersistedProximityState) -> Result<(), String> {
     if !crate::audit::check_optional_state_dir(state_dir)? {
-        fs::create_dir_all(state_dir).map_err(|e| format!("create state dir: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700));
-        }
+        let _ = srx_sys::ensure_private_dir(state_dir, "proximity state dir")
+            .map_err(|e| format!("create state dir: {e}"))?;
     }
     let text = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
     if text.len() as u64 > MAX_PROXIMITY_STATE_BYTES {

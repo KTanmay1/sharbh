@@ -1486,46 +1486,29 @@ fn write_bytes_atomic_mode(
     let parent = validate_output_target(path, label)?;
     let seq = STATE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".srx-hub.tmp.{}.{seq}", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
-    }
     let write_res: Result<(), String> = (|| {
-        let mut f = opts
-            .open(&tmp)
+        let mut f = srx_sys::open_new_file_nofollow(&tmp, mode_unix, label)
             .map_err(|e| format!("create temp {label} file: {e}"))?;
         f.write_all(bytes)
             .map_err(|e| format!("write temp {label} file: {e}"))?;
         f.sync_all()
             .map_err(|e| format!("fsync temp {label} file: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(mode_unix))
-                .map_err(|e| format!("chmod temp {label} file: {e}"))?;
-        }
-        #[cfg(not(unix))]
-        let _ = mode_unix;
         Ok(())
     })();
     if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp, label);
         return Err(err);
     }
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp, label);
         return Err(format!(
             "{label} target changed to symlink or non-regular file"
         ));
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = srx_sys::rename_nofollow(&tmp, path, label) {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp, label);
         return Err(format!("rename {label}: {e}"));
     }
     Ok(())

@@ -501,15 +501,7 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
             max_bytes
         ));
     }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
-    }
-    let file = opts
-        .open(path)
+    let file = srx_sys::open_regular_read_nofollow(path)
         .map_err(|e| format!("cannot open '{}': {e}", path.display()))?;
     let opened_meta = file
         .metadata()
@@ -565,15 +557,7 @@ fn sha256_hex_file(path: &Path) -> Result<String, String> {
             path.display()
         ));
     }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
-    }
-    let mut file = opts
-        .open(path)
+    let mut file = srx_sys::open_regular_read_nofollow(path)
         .map_err(|e| format!("cannot open '{}': {e}", path.display()))?;
     let opened_meta = file
         .metadata()
@@ -2111,21 +2095,25 @@ fn apply_standalone_stage(
             if had_old_lib {
                 if promote_prev && libexec_prev.exists() {
                     let old_prev = libexec_parent.join(format!(".sharbh-prev-old-{pid}-{nanos}"));
-                    fs::rename(&libexec_prev, &old_prev)
+                    srx_sys::rename_nofollow(&libexec_prev, &old_prev, "rotate libexec prev")
                         .map_err(|e| format!("cannot rotate '{}': {e}", libexec_prev.display()))?;
-                    if let Err(e) = fs::rename(&libexec_dst, &libexec_bak) {
-                        let _ = fs::rename(&old_prev, &libexec_prev);
+                    if let Err(e) =
+                        srx_sys::rename_nofollow(&libexec_dst, &libexec_bak, "backup libexec")
+                    {
+                        let _ =
+                            srx_sys::rename_nofollow(&old_prev, &libexec_prev, "restore libexec");
                         return Err(format!("cannot back up '{}': {e}", libexec_dst.display()));
                     }
-                    let _ = fs::remove_dir_all(&old_prev);
+                    let _ = srx_sys::remove_dir_all_nofollow(&old_prev, "old libexec prev");
                 } else {
-                    fs::rename(&libexec_dst, &libexec_bak)
+                    srx_sys::rename_nofollow(&libexec_dst, &libexec_bak, "backup libexec")
                         .map_err(|e| format!("cannot back up '{}': {e}", libexec_dst.display()))?;
                 }
             }
-            if let Err(e) = fs::rename(&staged_libexec, &libexec_dst) {
+            if let Err(e) = srx_sys::rename_nofollow(&staged_libexec, &libexec_dst, "swap libexec")
+            {
                 if had_old_lib {
-                    let _ = fs::rename(&libexec_bak, &libexec_dst);
+                    let _ = srx_sys::rename_nofollow(&libexec_bak, &libexec_dst, "restore libexec");
                 }
                 return Err(format!("cannot swap '{}': {e}", libexec_dst.display()));
             }
@@ -2134,34 +2122,42 @@ fn apply_standalone_stage(
             if had_old_srx {
                 if promote_prev && srx_prev.exists() {
                     let old_srx_prev = bin_dir.join(format!(".srx-prev-old-{pid}-{nanos}"));
-                    fs::rename(&srx_prev, &old_srx_prev)
+                    srx_sys::rename_nofollow(&srx_prev, &old_srx_prev, "rotate srx prev")
                         .map_err(|e| format!("cannot rotate '{}': {e}", srx_prev.display()))?;
-                    if let Err(e) = fs::rename(&srx_dst, &srx_bak) {
-                        let _ = fs::rename(&old_srx_prev, &srx_prev);
-                        let _ = fs::remove_dir_all(&libexec_dst);
+                    if let Err(e) = srx_sys::rename_nofollow(&srx_dst, &srx_bak, "backup srx") {
+                        let _ = srx_sys::rename_nofollow(&old_srx_prev, &srx_prev, "restore srx");
+                        let _ = srx_sys::remove_dir_all_nofollow(&libexec_dst, "new libexec");
                         if had_old_lib {
-                            let _ = fs::rename(&libexec_bak, &libexec_dst);
+                            let _ = srx_sys::rename_nofollow(
+                                &libexec_bak,
+                                &libexec_dst,
+                                "restore libexec",
+                            );
                         }
                         return Err(format!("cannot back up '{}': {e}", srx_dst.display()));
                     }
-                    let _ = fs::remove_file(&old_srx_prev);
+                    let _ = srx_sys::remove_regular_file_nofollow(&old_srx_prev, "old srx prev");
                 } else {
-                    if let Err(e) = fs::rename(&srx_dst, &srx_bak) {
-                        let _ = fs::remove_dir_all(&libexec_dst);
+                    if let Err(e) = srx_sys::rename_nofollow(&srx_dst, &srx_bak, "backup srx") {
+                        let _ = srx_sys::remove_dir_all_nofollow(&libexec_dst, "new libexec");
                         if had_old_lib {
-                            let _ = fs::rename(&libexec_bak, &libexec_dst);
+                            let _ = srx_sys::rename_nofollow(
+                                &libexec_bak,
+                                &libexec_dst,
+                                "restore libexec",
+                            );
                         }
                         return Err(format!("cannot back up '{}': {e}", srx_dst.display()));
                     }
                 }
             }
-            if let Err(e) = fs::rename(&staged_srx, &srx_dst) {
+            if let Err(e) = srx_sys::rename_nofollow(&staged_srx, &srx_dst, "swap srx") {
                 if had_old_srx {
-                    let _ = fs::rename(&srx_bak, &srx_dst);
+                    let _ = srx_sys::rename_nofollow(&srx_bak, &srx_dst, "restore srx");
                 }
-                let _ = fs::remove_dir_all(&libexec_dst);
+                let _ = srx_sys::remove_dir_all_nofollow(&libexec_dst, "new libexec");
                 if had_old_lib {
-                    let _ = fs::rename(&libexec_bak, &libexec_dst);
+                    let _ = srx_sys::rename_nofollow(&libexec_bak, &libexec_dst, "restore libexec");
                 }
                 return Err(format!("cannot swap '{}': {e}", srx_dst.display()));
             }
@@ -2205,27 +2201,27 @@ fn apply_standalone_stage(
                             ));
                         }
                         if promote_prev {
-                            let _ = fs::remove_file(&bak);
+                            let _ = srx_sys::remove_regular_file_nofollow(&bak, "old backup");
                         }
                     }
-                    if let Err(e) = fs::rename(&dst, &bak) {
+                    if let Err(e) = srx_sys::rename_nofollow(&dst, &bak, "backup file") {
                         for (m_dst, m_bak, m_had) in moved.into_iter().rev() {
-                            let _ = fs::remove_file(&m_dst);
+                            let _ = srx_sys::remove_regular_file_nofollow(&m_dst, "new file");
                             if m_had {
-                                let _ = fs::rename(&m_bak, &m_dst);
+                                let _ = srx_sys::rename_nofollow(&m_bak, &m_dst, "restore file");
                             }
                         }
                         return Err(format!("cannot move aside '{}': {e}", dst.display()));
                     }
                 }
-                if let Err(e) = fs::rename(&src, &dst) {
+                if let Err(e) = srx_sys::rename_nofollow(&src, &dst, "install file") {
                     if had_old {
-                        let _ = fs::rename(&bak, &dst);
+                        let _ = srx_sys::rename_nofollow(&bak, &dst, "restore file");
                     }
                     for (m_dst, m_bak, m_had) in moved.into_iter().rev() {
-                        let _ = fs::remove_file(&m_dst);
+                        let _ = srx_sys::remove_regular_file_nofollow(&m_dst, "new file");
                         if m_had {
-                            let _ = fs::rename(&m_bak, &m_dst);
+                            let _ = srx_sys::rename_nofollow(&m_bak, &m_dst, "restore file");
                         }
                     }
                     return Err(format!("cannot install '{}': {e}", dst.display()));
@@ -2242,7 +2238,7 @@ fn apply_standalone_stage(
         Ok(())
     })();
 
-    let _ = fs::remove_dir_all(&staging);
+    let _ = srx_sys::remove_dir_all_nofollow(&staging, "update staging");
     res
 }
 
