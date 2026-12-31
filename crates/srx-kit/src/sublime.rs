@@ -315,6 +315,20 @@ fn map_sublime_command(cmd: &str) -> Option<&'static str> {
         "select_to_bol" => Some("editor.select_to_bol"),
         "select_to_eol" => Some("editor.select_to_eol"),
         "duplicate_selections" => Some("editor.duplicate_selections"),
+        "sort_lines_by_word_count_desc" => Some("editor.sort_lines_by_word_count_desc"),
+        "split_lines_on_semicolon" => Some("editor.split_lines_on_semicolon"),
+        "join_lines_semicolon" => Some("editor.join_lines_semicolon"),
+        "toggle_blockquote" => Some("editor.toggle_blockquote"),
+        "xml_escape" => Some("editor.xml_escape"),
+        "xml_unescape" => Some("editor.xml_unescape"),
+        "strip_digits" => Some("editor.strip_digits"),
+        "keep_digits_only" => Some("editor.keep_digits_only"),
+        "reverse_words" => Some("editor.reverse_words"),
+        "strip_markdown" => Some("editor.strip_markdown"),
+        "select_to_bof" => Some("editor.select_to_bof"),
+        "select_to_eof" => Some("editor.select_to_eof"),
+        "collapse_selections_to_start" => Some("editor.collapse_selections_to_start"),
+        "collapse_selections_to_end" => Some("editor.collapse_selections_to_end"),
         _ => None,
     }
 }
@@ -603,6 +617,20 @@ fn is_allowed_sublime_command_id(cmd_id: &str) -> bool {
             | "editor.select_to_bol"
             | "editor.select_to_eol"
             | "editor.duplicate_selections"
+            | "editor.sort_lines_by_word_count_desc"
+            | "editor.split_lines_on_semicolon"
+            | "editor.join_lines_semicolon"
+            | "editor.toggle_blockquote"
+            | "editor.xml_escape"
+            | "editor.xml_unescape"
+            | "editor.strip_digits"
+            | "editor.keep_digits_only"
+            | "editor.reverse_words"
+            | "editor.strip_markdown"
+            | "editor.select_to_bof"
+            | "editor.select_to_eof"
+            | "editor.collapse_selections_to_start"
+            | "editor.collapse_selections_to_end"
     )
 }
 
@@ -3306,6 +3334,52 @@ command = "editor.add_next_match"
             import_sublime_keymap_jsonc(raw).unwrap_or_else(|e| panic!("import failed: {e}"));
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].command_id, "editor.dec_to_oct");
+        assert_eq!(report.blocked_safety_chords.len(), 2);
+    }
+
+    #[test]
+    fn wave6d_word_desc_semicolon_blockquote_xml_digits_md_and_doc_edge_mappings() {
+        let cases = [
+            (
+                "sort_lines_by_word_count_desc",
+                "editor.sort_lines_by_word_count_desc",
+            ),
+            (
+                "split_lines_on_semicolon",
+                "editor.split_lines_on_semicolon",
+            ),
+            ("join_lines_semicolon", "editor.join_lines_semicolon"),
+            ("toggle_blockquote", "editor.toggle_blockquote"),
+            ("xml_escape", "editor.xml_escape"),
+            ("xml_unescape", "editor.xml_unescape"),
+            ("strip_digits", "editor.strip_digits"),
+            ("keep_digits_only", "editor.keep_digits_only"),
+            ("reverse_words", "editor.reverse_words"),
+            ("strip_markdown", "editor.strip_markdown"),
+            ("select_to_bof", "editor.select_to_bof"),
+            ("select_to_eof", "editor.select_to_eof"),
+            (
+                "collapse_selections_to_start",
+                "editor.collapse_selections_to_start",
+            ),
+            (
+                "collapse_selections_to_end",
+                "editor.collapse_selections_to_end",
+            ),
+        ];
+        for (sub_cmd, srx_cmd) in cases {
+            assert_eq!(map_sublime_command(sub_cmd), Some(srx_cmd));
+            assert!(is_allowed_sublime_command_id(srx_cmd));
+        }
+        let raw = r#"[
+            { "keys": ["alt+a"], "command": "xml_escape" },
+            { "keys": ["escape"], "command": "collapse_selections_to_start" },
+            { "keys": ["super+alt+x"], "command": "xml_escape" }
+        ]"#;
+        let (rules, report) =
+            import_sublime_keymap_jsonc(raw).unwrap_or_else(|e| panic!("import failed: {e}"));
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].command_id, "editor.xml_escape");
         assert_eq!(report.blocked_safety_chords.len(), 2);
     }
 }
