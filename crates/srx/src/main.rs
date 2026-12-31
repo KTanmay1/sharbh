@@ -2299,7 +2299,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 attachments: Vec::new(),
                 btw: trimmed.starts_with("/btw"),
             };
-            let stream_path = state_dir.join("cuj1").join(&sid).join("stream.txt");
+            let cuj1_session_dir = state_dir.join("cuj1").join(&sid);
+            let stream_path = cuj1_session_dir.join("stream.txt");
+            let events_path = cuj1_session_dir.join("events.jsonl");
+            let events_baseline = std::fs::metadata(&events_path)
+                .ok()
+                .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+            let mut events_started = false;
+            let mut events_shown = 0usize;
             let mut shown = 0usize;
             // Headless `srx -p` watches Ctrl-C (SIGINT) and SIGTERM, so a signal or
             // a `timeout`-killed one-shot stops the turn in srxd instead of leaving
@@ -2336,7 +2343,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         }
                         let _ = std::io::Write::flush(&mut std::io::stdout());
                     }
+                    emit_cli_tool_events(
+                        &events_path,
+                        &sid,
+                        fmt,
+                        events_baseline,
+                        &mut events_started,
+                        &mut events_shown,
+                    );
                 })?;
+            emit_cli_tool_events(
+                &events_path,
+                &sid,
+                fmt,
+                events_baseline,
+                &mut events_started,
+                &mut events_shown,
+            );
             let assistant_text = resp.assistant_text;
             // `srxd` may resolve the internal default to a real local model. Show
             // that model in the structured output, and in text mode tell the user
@@ -8121,6 +8144,200 @@ fn format_quota_window_line(w: &srx_proto::QuotaWindowStatusDto, now_ns: i64) ->
     )
 }
 
+fn cli_turn_write_seen(
+    baseline: Option<(std::time::SystemTime, u64)>,
+    current: Option<(std::time::SystemTime, u64)>,
+) -> bool {
+    match (baseline, current) {
+        (None, Some(_)) | (Some(_), None) => true,
+        (None, None) => false,
+        (Some((bt, bl)), Some((ct, cl))) => ct != bt || cl != bl,
+    }
+}
+
+fn sanitize_cli_tool_field(raw: &str, max_chars: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for c in raw.chars() {
+        if srx_proto::is_invisible_format(c) {
+            continue;
+        }
+        if matches!(c, '\r' | '\n' | '\t' | ' ') {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        cleaned.push(c);
+        prev_space = false;
+    }
+    let trimmed = cleaned.trim_end();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars <= 3 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let mut out: String = trimmed.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+fn format_cli_tool_event_record(
+    raw_json_line: &str,
+    session_id: &str,
+    fmt: &str,
+) -> Option<String> {
+    if fmt == "json" {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(raw_json_line.trim()).ok()?;
+    let kind = val.get("kind")?.as_str()?;
+    let turn = val.get("turn").and_then(|v| v.as_u64()).unwrap_or(0);
+    let call_id = sanitize_cli_tool_field(
+        val.get("call_id").and_then(|v| v.as_str()).unwrap_or(""),
+        64,
+    );
+    let name = sanitize_cli_tool_field(
+        val.get("name").and_then(|v| v.as_str()).unwrap_or("tool"),
+        64,
+    );
+    match kind {
+        "tool_start" => {
+            let args_preview = sanitize_cli_tool_field(
+                val.get("args_preview")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                240,
+            );
+            if fmt == "stream-json" {
+                Some(
+                    serde_json::json!({
+                        "event": "tool_start",
+                        "session_id": session_id,
+                        "turn": turn,
+                        "call_id": call_id,
+                        "name": name,
+                        "args_preview": args_preview,
+                    })
+                    .to_string(),
+                )
+            } else if args_preview.is_empty() {
+                Some(format!("[tool] {name}"))
+            } else {
+                Some(format!("[tool] {name} {args_preview}"))
+            }
+        }
+        "tool_done" => {
+            let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let summary = sanitize_cli_tool_field(
+                val.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
+                240,
+            );
+            if fmt == "stream-json" {
+                Some(
+                    serde_json::json!({
+                        "event": "tool_done",
+                        "session_id": session_id,
+                        "turn": turn,
+                        "call_id": call_id,
+                        "name": name,
+                        "ok": ok,
+                        "summary": summary,
+                    })
+                    .to_string(),
+                )
+            } else {
+                let tag = if ok { "tool ok" } else { "tool err" };
+                if summary.is_empty() {
+                    Some(format!("[{tag}] {name}"))
+                } else {
+                    Some(format!("[{tag}] {name}: {summary}"))
+                }
+            }
+        }
+        "tool_denied" => {
+            let reason = sanitize_cli_tool_field(
+                val.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
+                240,
+            );
+            if fmt == "stream-json" {
+                Some(
+                    serde_json::json!({
+                        "event": "tool_denied",
+                        "session_id": session_id,
+                        "turn": turn,
+                        "call_id": call_id,
+                        "name": name,
+                        "reason": reason,
+                    })
+                    .to_string(),
+                )
+            } else if reason.is_empty() {
+                Some(format!("[tool denied] {name}"))
+            } else {
+                Some(format!("[tool denied] {name}: {reason}"))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn emit_cli_tool_events(
+    events_path: &Path,
+    session_id: &str,
+    fmt: &str,
+    baseline: Option<(std::time::SystemTime, u64)>,
+    started: &mut bool,
+    shown: &mut usize,
+) {
+    if fmt == "json" {
+        return;
+    }
+    if !*started {
+        let current = std::fs::metadata(events_path)
+            .ok()
+            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+        *started = cli_turn_write_seen(baseline, current);
+    }
+    if !*started {
+        return;
+    }
+    let Some(text) = srx_sys::read_regular_file_capped(events_path, 4 * 1024 * 1024, "cuj1-events")
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+    else {
+        return;
+    };
+    if text.len() <= *shown || !text.is_char_boundary(*shown) {
+        return;
+    }
+    let Some(rel_end) = text[*shown..].rfind('\n') else {
+        return;
+    };
+    let end = *shown + rel_end + 1;
+    let slice = &text[*shown..end];
+    *shown = end;
+    let mut wrote_stdout = false;
+    for line in slice.lines() {
+        if let Some(rendered) = format_cli_tool_event_record(line, session_id, fmt) {
+            if fmt == "stream-json" {
+                println!("{rendered}");
+                wrote_stdout = true;
+            } else {
+                eprintln!("{rendered}");
+            }
+        }
+    }
+    if wrote_stdout {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9446,5 +9663,38 @@ mod llm_pool_cli_tests {
                 action: havo::TasteAction::Reset { .. }
             }))
         ));
+    }
+
+    #[test]
+    fn format_cli_tool_event_record_supports_stream_json_and_text_modes() {
+        let start =
+            r#"{"kind":"tool_start","turn":1,"call_id":"c1","name":"read","args_preview":"a.rs"}"#;
+        let json_line = format_cli_tool_event_record(start, "sess-1", "stream-json")
+            .unwrap_or_else(|| panic!("expected stream-json start"));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json_line).unwrap_or_else(|e| panic!("parse json: {e}"));
+        assert_eq!(parsed["event"], "tool_start");
+        assert_eq!(parsed["session_id"], "sess-1");
+        assert_eq!(parsed["turn"], 1);
+        assert_eq!(parsed["call_id"], "c1");
+        assert_eq!(parsed["name"], "read");
+        assert_eq!(parsed["args_preview"], "a.rs");
+
+        assert_eq!(
+            format_cli_tool_event_record(start, "sess-1", "text"),
+            Some("[tool] read a.rs".to_owned())
+        );
+        assert_eq!(format_cli_tool_event_record(start, "sess-1", "json"), None);
+
+        let done = r#"{"kind":"tool_done","turn":1,"call_id":"c1","name":"read","ok":true,"summary":"ok"}"#;
+        assert_eq!(
+            format_cli_tool_event_record(done, "sess-1", "text"),
+            Some("[tool ok] read: ok".to_owned())
+        );
+        let denied = r#"{"kind":"tool_denied","turn":2,"call_id":"c2","name":"exec","reason":"policy\u202E\ndenied"}"#;
+        assert_eq!(
+            format_cli_tool_event_record(denied, "sess-1", "text"),
+            Some("[tool denied] exec: policy denied".to_owned())
+        );
     }
 }

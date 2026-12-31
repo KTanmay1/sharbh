@@ -1125,6 +1125,14 @@ pub struct LiveChatWait {
     pub turn_started: bool,
     pub shown: usize,
     pub streamed_text: String,
+    /// `events.jsonl` modified time and length at the wait's start, for new-turn detection.
+    pub events_baseline: Option<(std::time::SystemTime, u64)>,
+    /// True once the poll sees this turn's `events.jsonl` write.
+    pub events_started: bool,
+    /// Byte offset of consumed complete JSONL lines in `events.jsonl`.
+    pub events_shown: usize,
+    /// True when the last pushed chat line holds the open streamed assistant delta.
+    pub assistant_line_open: bool,
     pub rx: std::sync::mpsc::Receiver<Result<srx_proto::ChatPromptResp, String>>,
 }
 

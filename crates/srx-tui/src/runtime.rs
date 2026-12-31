@@ -138,19 +138,18 @@ fn start_live_chat(
     if !session_id.is_empty() {
         app.active_chat_session_id = Some(session_id.clone());
     }
-    // Record stream.txt identity now, so the poll shows only this turn's write
-    // and never re-shows a past turn's text.
-    let baseline = if session_id.is_empty() {
-        None
+    // Record stream.txt and events.jsonl identity now, so the poll shows only this
+    // turn's writes and never re-shows a past turn's output.
+    let (baseline, events_baseline) = if session_id.is_empty() {
+        (None, None)
     } else {
-        let path = bridge
-            .state_dir()
-            .join("cuj1")
-            .join(&session_id)
-            .join("stream.txt");
-        std::fs::metadata(&path)
-            .ok()
-            .and_then(|m| m.modified().ok().map(|t| (t, m.len())))
+        let cuj1_dir = bridge.state_dir().join("cuj1").join(&session_id);
+        let meta_of = |name: &str| {
+            std::fs::metadata(cuj1_dir.join(name))
+                .ok()
+                .and_then(|m| m.modified().ok().map(|t| (t, m.len())))
+        };
+        (meta_of("stream.txt"), meta_of("events.jsonl"))
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let state_dir = bridge.state_dir().to_path_buf();
@@ -176,8 +175,129 @@ fn start_live_chat(
         turn_started: false,
         shown: 0,
         streamed_text: String::new(),
+        events_baseline,
+        events_started: false,
+        events_shown: 0,
+        assistant_line_open: false,
         rx,
     });
+}
+
+fn sanitize_tui_tool_field(raw: &str, max_chars: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for c in raw.chars() {
+        if srx_proto::is_invisible_format(c) {
+            continue;
+        }
+        if matches!(c, '\r' | '\n' | '\t' | ' ') {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        cleaned.push(c);
+        prev_space = false;
+    }
+    let trimmed = cleaned.trim_end();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars <= 3 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let mut out: String = trimmed.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+fn format_live_tool_event_line(raw_json_line: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw_json_line.trim()).ok()?;
+    let kind = val.get("kind")?.as_str()?;
+    let name = sanitize_tui_tool_field(val.get("name")?.as_str().unwrap_or("tool"), 64);
+    match kind {
+        "tool_start" => {
+            let args_preview = val
+                .get("args_preview")
+                .and_then(|v| v.as_str())
+                .map(|s| sanitize_tui_tool_field(s, 180))
+                .unwrap_or_default();
+            if args_preview.is_empty() {
+                Some(format!("[tool] {name}"))
+            } else {
+                Some(format!("[tool] {name} {args_preview}"))
+            }
+        }
+        "tool_done" => {
+            let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let tag = if ok { "tool ok" } else { "tool err" };
+            let summary = val
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .map(|s| sanitize_tui_tool_field(s, 180))
+                .unwrap_or_default();
+            if summary.is_empty() {
+                Some(format!("[{tag}] {name}"))
+            } else {
+                Some(format!("[{tag}] {name}: {summary}"))
+            }
+        }
+        "tool_denied" => {
+            let reason = val
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| sanitize_tui_tool_field(s, 180))
+                .unwrap_or_default();
+            if reason.is_empty() {
+                Some(format!("[tool denied] {name}"))
+            } else {
+                Some(format!("[tool denied] {name}: {reason}"))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn read_new_live_tool_lines(state_dir: &Path, live: &mut crate::app::LiveChatWait) -> Vec<String> {
+    if live.session_id.is_empty() {
+        return Vec::new();
+    }
+    let path = state_dir
+        .join("cuj1")
+        .join(&live.session_id)
+        .join("events.jsonl");
+    if !live.events_started {
+        let current = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+        live.events_started = turn_write_seen(live.events_baseline, current);
+    }
+    if !live.events_started {
+        return Vec::new();
+    }
+    let Some(text) = srx_sys::read_regular_file_capped(&path, 4 * 1024 * 1024, "cuj1-events")
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+    else {
+        return Vec::new();
+    };
+    if text.len() <= live.events_shown || !text.is_char_boundary(live.events_shown) {
+        return Vec::new();
+    }
+    let Some(rel_end) = text[live.events_shown..].rfind('\n') else {
+        return Vec::new();
+    };
+    let end = live.events_shown + rel_end + 1;
+    let slice = &text[live.events_shown..end];
+    live.events_shown = end;
+    slice
+        .lines()
+        .filter_map(format_live_tool_event_line)
+        .collect()
 }
 
 /// True when stream.txt shows this turn's write: the file appeared, vanished,
@@ -219,54 +339,85 @@ fn unshown_suffix<'a>(streamed: &str, full: &'a str) -> &'a str {
 }
 
 fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
-    let Some(live) = app.live_chat.as_mut() else {
+    if app.live_chat.is_none() {
         return false;
-    };
+    }
     let mut dirty = false;
     if let Some(b) = bridge {
-        let session_id = if live.session_id.is_empty() {
-            b.list_chat_sessions()
-                .ok()
-                .and_then(|rows| rows.first().map(|row| row.session_id.clone()))
-                .unwrap_or_default()
-        } else {
-            live.session_id.clone()
-        };
-        if !session_id.is_empty() {
-            live.session_id = session_id.clone();
-            app.active_chat_session_id = Some(session_id.clone());
-            let path = b
-                .state_dir()
-                .join("cuj1")
-                .join(&session_id)
-                .join("stream.txt");
-            if !live.turn_started {
-                let current = std::fs::metadata(&path)
+        let mut pending_delta: Option<String> = None;
+        let mut pending_tool_lines: Vec<String> = Vec::new();
+        let mut resolved_sid: Option<String> = None;
+        if let Some(live) = app.live_chat.as_mut() {
+            let session_id = if live.session_id.is_empty() {
+                b.list_chat_sessions()
                     .ok()
-                    .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
-                live.turn_started = turn_write_seen(live.baseline, current);
-            }
-            if live.turn_started
-                && let Some(text) =
-                    srx_sys::read_regular_file_capped(&path, 4 * 1024 * 1024, "cuj1-stream")
+                    .and_then(|rows| rows.first().map(|row| row.session_id.clone()))
+                    .unwrap_or_default()
+            } else {
+                live.session_id.clone()
+            };
+            if !session_id.is_empty() {
+                live.session_id = session_id.clone();
+                resolved_sid = Some(session_id.clone());
+                let path = b
+                    .state_dir()
+                    .join("cuj1")
+                    .join(&session_id)
+                    .join("stream.txt");
+                if !live.turn_started {
+                    let current = std::fs::metadata(&path)
                         .ok()
-                        .and_then(|b| String::from_utf8(b).ok())
-                && text.len() > live.shown
-            {
-                let delta = text[live.shown..].to_owned();
-                live.shown = text.len();
-                live.streamed_text = text.clone();
-                if !delta.is_empty() {
-                    if live.shown == delta.len() {
-                        app.push_chat_line(&delta);
-                    } else if let Some(last) = app.chat_lines.last_mut() {
-                        last.push_str(&delta);
-                    } else {
-                        app.push_chat_line(&delta);
+                        .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+                    live.turn_started = turn_write_seen(live.baseline, current);
+                }
+                if live.turn_started
+                    && let Some(text) =
+                        srx_sys::read_regular_file_capped(&path, 4 * 1024 * 1024, "cuj1-stream")
+                            .ok()
+                            .and_then(|b| String::from_utf8(b).ok())
+                    && text.len() > live.shown
+                    && text.is_char_boundary(live.shown)
+                {
+                    let delta = text[live.shown..].to_owned();
+                    live.shown = text.len();
+                    live.streamed_text = text;
+                    if !delta.is_empty() {
+                        pending_delta = Some(delta);
                     }
-                    dirty = true;
+                }
+                pending_tool_lines = read_new_live_tool_lines(b.state_dir(), live);
+            }
+        }
+        if let Some(sid) = resolved_sid {
+            app.active_chat_session_id = Some(sid);
+        }
+        if let Some(delta) = pending_delta {
+            let open = app
+                .live_chat
+                .as_ref()
+                .is_some_and(|live| live.assistant_line_open);
+            if open {
+                if let Some(last) = app.chat_lines.last_mut() {
+                    last.push_str(&delta);
+                } else {
+                    app.push_chat_line(&delta);
+                }
+            } else {
+                app.push_chat_line(&delta);
+                if let Some(live) = app.live_chat.as_mut() {
+                    live.assistant_line_open = true;
                 }
             }
+            dirty = true;
+        }
+        if !pending_tool_lines.is_empty() {
+            for line in pending_tool_lines {
+                app.push_chat_line(&line);
+            }
+            if let Some(live) = app.live_chat.as_mut() {
+                live.assistant_line_open = false;
+            }
+            dirty = true;
         }
         let should_poll_approvals = app
             .last_live_approval_poll
@@ -282,6 +433,16 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
     }
     match app.live_chat.as_ref().map(|live| live.rx.try_recv()) {
         Some(Ok(Ok(resp))) => {
+            if let Some(b) = bridge {
+                let final_tool_lines = app
+                    .live_chat
+                    .as_mut()
+                    .map(|live| read_new_live_tool_lines(b.state_dir(), live))
+                    .unwrap_or_default();
+                for line in final_tool_lines {
+                    app.push_chat_line(&line);
+                }
+            }
             let (started, streamed_text) = app
                 .live_chat
                 .as_ref()
@@ -12593,6 +12754,10 @@ mod sublime_runtime_tests {
             turn_started: false,
             shown: 0,
             streamed_text: String::new(),
+            events_baseline: None,
+            events_started: false,
+            events_shown: 0,
+            assistant_line_open: false,
             rx,
         });
         let active_action = handle_key_event(&mut app, ctrl_c, &ctx, None, None);
@@ -12728,5 +12893,87 @@ mod browser_add_to_chat_tests {
     #[test]
     fn prompt_without_selection_is_unchanged() {
         assert_eq!(prompt_with_browser_context(&[], "hi"), "hi");
+    }
+
+    #[test]
+    fn format_live_tool_event_line_formats_start_done_denied() {
+        assert_eq!(
+            format_live_tool_event_line(
+                r#"{"kind":"tool_start","turn":1,"call_id":"c1","name":"read","args_preview":"{\"path\":\"a.rs\"}"}"#
+            ),
+            Some("[tool] read {\"path\":\"a.rs\"}".to_owned())
+        );
+        assert_eq!(
+            format_live_tool_event_line(
+                r#"{"kind":"tool_done","turn":1,"call_id":"c1","name":"read","ok":true,"summary":"ok"}"#
+            ),
+            Some("[tool ok] read: ok".to_owned())
+        );
+        assert_eq!(
+            format_live_tool_event_line(
+                r#"{"kind":"tool_done","turn":1,"call_id":"c1","name":"exec","ok":false,"summary":"exit 1"}"#
+            ),
+            Some("[tool err] exec: exit 1".to_owned())
+        );
+        assert_eq!(
+            format_live_tool_event_line(
+                r#"{"kind":"tool_denied","turn":1,"call_id":"c2","name":"write","reason":"blocked\u202E\nnow"}"#
+            ),
+            Some("[tool denied] write: blocked now".to_owned())
+        );
+        assert_eq!(format_live_tool_event_line(r#"{"kind":"other"}"#), None);
+    }
+
+    #[test]
+    fn poll_live_chat_interleaves_tool_events_without_corrupting_assistant_stream() {
+        let dir = std::env::temp_dir().join(format!("srx-tui-live-tools-{}", std::process::id()));
+        let sess_dir = dir.join("cuj1").join("sess-tools");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&sess_dir);
+        let stream_path = sess_dir.join("stream.txt");
+        let events_path = sess_dir.join("events.jsonl");
+
+        let mut app = TuiApp::new();
+        app.chat_lines.clear();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.live_chat = Some(crate::app::LiveChatWait {
+            session_id: "sess-tools".to_owned(),
+            baseline: None,
+            turn_started: false,
+            shown: 0,
+            streamed_text: String::new(),
+            events_baseline: None,
+            events_started: false,
+            events_shown: 0,
+            assistant_line_open: false,
+            rx,
+        });
+        let bridge = DaemonBridge::new(dir.clone());
+
+        let _ = std::fs::write(&stream_path, "Checking");
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(app.chat_lines, vec!["Checking".to_owned()]);
+
+        let ev1 = "{\"kind\":\"tool_start\",\"turn\":1,\"call_id\":\"c1\",\"name\":\"read\",\"args_preview\":\"src/lib.rs\"}\n";
+        let partial = "{\"kind\":\"tool_done\",\"turn\":1,\"call_id\":\"c1\"";
+        let _ = std::fs::write(&events_path, format!("{ev1}{partial}"));
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(
+            app.chat_lines,
+            vec!["Checking".to_owned(), "[tool] read src/lib.rs".to_owned()]
+        );
+
+        let _ = std::fs::write(&stream_path, "Checking done.");
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(
+            app.chat_lines,
+            vec![
+                "Checking".to_owned(),
+                "[tool] read src/lib.rs".to_owned(),
+                " done.".to_owned(),
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
