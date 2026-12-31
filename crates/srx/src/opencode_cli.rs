@@ -2643,6 +2643,38 @@ pub enum VoiceAction {
         #[arg(long)]
         json: bool,
     },
+    /// Run the offline `srx-voice --self-test` verification suite.
+    SelfTest,
+    /// Run offline dictation reranking, airgap audio boundary, and ActionRisk checks via srx-voice.
+    Dictate {
+        #[arg(long)]
+        text: String,
+        #[arg(long = "term")]
+        terms: Vec<String>,
+        #[arg(long = "alias")]
+        aliases: Vec<String>,
+        #[arg(long, default_value_t = 9_500)]
+        confidence_bps: u16,
+        #[arg(long, default_value = "read-only")]
+        risk: String,
+        #[arg(long, default_value = "airgap")]
+        egress: String,
+        #[arg(long)]
+        upload_url: Option<String>,
+        #[arg(long)]
+        speaker_id: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run zero-GPL G2P phonemization and offline Kokoro synthesis via srx-voice.
+    Phonemize {
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        barge_in: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn read_regular_bounded_utf8(path: &Path) -> Result<Option<String>, String> {
@@ -3059,6 +3091,119 @@ pub fn run_import_opencode(args: ImportOpencodeArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn run_voice_helper(args: &[String]) -> Result<(), String> {
+    let bin = srx_sys::resolve_helper_bin("srx-voice")
+        .ok_or_else(|| "helper binary 'srx-voice' not found next to srx".to_owned())?;
+    let status = std::process::Command::new(&bin)
+        .args(args)
+        .status()
+        .map_err(|e| format!("failed to launch 'srx-voice': {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "srx-voice exited with status {}",
+            status.code().unwrap_or(1)
+        ));
+    }
+    Ok(())
+}
+
+fn validate_voice_text_flag(raw: &str, flag: &str) -> Result<String, String> {
+    if raw.trim().is_empty()
+        || raw != raw.trim()
+        || raw.starts_with('-')
+        || raw.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return Err(format!("invalid {flag} value"));
+    }
+    Ok(raw.to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_voice_dictate_args(
+    text: &str,
+    terms: &[String],
+    aliases: &[String],
+    confidence_bps: u16,
+    risk: &str,
+    egress: &str,
+    upload_url: Option<&str>,
+    speaker_id: bool,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    if confidence_bps > 10_000 {
+        return Err("--confidence-bps must be in 0..=10000".to_owned());
+    }
+    if !matches!(
+        risk,
+        "read-only" | "local-write" | "external-mutation" | "destructive"
+    ) {
+        return Err("invalid --risk value".to_owned());
+    }
+    if !matches!(egress, "airgap" | "lan" | "internet") {
+        return Err("invalid --egress value".to_owned());
+    }
+    if terms.len() > 64 {
+        return Err("too many --term entries (max 64)".to_owned());
+    }
+    if aliases.len() > 64 {
+        return Err("too many --alias entries (max 64)".to_owned());
+    }
+    let mut out = vec![
+        "dictate".to_owned(),
+        "--text".to_owned(),
+        validate_voice_text_flag(text, "--text")?,
+        "--confidence-bps".to_owned(),
+        confidence_bps.to_string(),
+        "--risk".to_owned(),
+        risk.to_owned(),
+        "--egress".to_owned(),
+        egress.to_owned(),
+    ];
+    for term in terms {
+        out.push("--term".to_owned());
+        out.push(validate_voice_text_flag(term, "--term")?);
+    }
+    for alias in aliases {
+        let Some((from, to)) = alias.split_once('=') else {
+            return Err("invalid --alias: expected <from>=<to>".to_owned());
+        };
+        let clean_from = validate_voice_text_flag(from, "--alias")?;
+        let clean_to = validate_voice_text_flag(to, "--alias")?;
+        out.push("--alias".to_owned());
+        out.push(format!("{clean_from}={clean_to}"));
+    }
+    if let Some(url) = upload_url {
+        out.push("--upload-url".to_owned());
+        out.push(validate_voice_text_flag(url, "--upload-url")?);
+    }
+    if speaker_id {
+        out.push("--speaker-id".to_owned());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
+fn build_voice_phonemize_args(
+    text: &str,
+    barge_in: bool,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    let mut out = vec![
+        "phonemize".to_owned(),
+        "--text".to_owned(),
+        validate_voice_text_flag(text, "--text")?,
+    ];
+    if barge_in {
+        out.push("--barge-in".to_owned());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
 /// Dispatches `srx voice`.
 pub fn run_voice(action: VoiceAction) -> Result<(), String> {
     match action {
@@ -3096,6 +3241,41 @@ pub fn run_voice(action: VoiceAction) -> Result<(), String> {
             } else {
                 println!("Voice {}: {}", resp.status, resp.sanitized_transcript);
             }
+        }
+        VoiceAction::SelfTest => {
+            run_voice_helper(&["--self-test".to_owned()])?;
+        }
+        VoiceAction::Dictate {
+            text,
+            terms,
+            aliases,
+            confidence_bps,
+            risk,
+            egress,
+            upload_url,
+            speaker_id,
+            json,
+        } => {
+            let args = build_voice_dictate_args(
+                &text,
+                &terms,
+                &aliases,
+                confidence_bps,
+                &risk,
+                &egress,
+                upload_url.as_deref(),
+                speaker_id,
+                json,
+            )?;
+            run_voice_helper(&args)?;
+        }
+        VoiceAction::Phonemize {
+            text,
+            barge_in,
+            json,
+        } => {
+            let args = build_voice_phonemize_args(&text, barge_in, json)?;
+            run_voice_helper(&args)?;
         }
     }
     Ok(())
@@ -4194,5 +4374,88 @@ mod tests {
         );
         assert!(super::validate_cli_search_query(Some("bad\u{202E}q"), "query").is_err());
         assert!(super::validate_cli_search_query(Some(&"a".repeat(257)), "find").is_err());
+    }
+
+    #[test]
+    fn voice_helper_arg_builders_fail_closed() {
+        let ok = super::build_voice_dictate_args(
+            "check sharp",
+            &["Sharbh".to_owned()],
+            &["sharp=Sharbh".to_owned()],
+            9_500,
+            "read-only",
+            "airgap",
+            None,
+            false,
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid dictate args failed: {e}"));
+        assert_eq!(ok[0], "dictate");
+        assert!(ok.contains(&"--json".to_owned()));
+
+        assert!(
+            super::build_voice_dictate_args(
+                "hi",
+                &[],
+                &[],
+                10_001,
+                "read-only",
+                "airgap",
+                None,
+                false,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_voice_dictate_args(
+                "hi",
+                &[],
+                &["missing_eq".to_owned()],
+                9_500,
+                "read-only",
+                "airgap",
+                None,
+                false,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_voice_dictate_args(
+                "hi",
+                &[],
+                &[],
+                9_500,
+                "sudo",
+                "airgap",
+                None,
+                false,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_voice_dictate_args(
+                "--inject",
+                &[],
+                &[],
+                9_500,
+                "read-only",
+                "airgap",
+                None,
+                false,
+                false
+            )
+            .is_err()
+        );
+
+        let ph = super::build_voice_phonemize_args("sharbh build", true, true)
+            .unwrap_or_else(|e| panic!("valid phonemize args failed: {e}"));
+        assert_eq!(
+            ph,
+            vec!["phonemize", "--text", "sharbh build", "--barge-in", "--json"]
+        );
+        assert!(super::build_voice_phonemize_args("   ", false, false).is_err());
     }
 }

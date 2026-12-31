@@ -1670,3 +1670,172 @@ fn srx_machine_wsl_check_and_layout_check_enforce_ff110_ff113_rules()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn srx_voice_self_test_dictate_phonemize_and_live_srxd_check_roundtrip()
+-> Result<(), Box<dyn std::error::Error>> {
+    if find_sibling_bin("srx-voice").is_none() {
+        eprintln!("skipping srx_voice test: sibling srx-voice binary not yet built");
+        return Ok(());
+    }
+
+    let st = run_srx(&["voice", "self-test"])?;
+    assert!(
+        st.status.success(),
+        "srx voice self-test failed: {}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+    let st_out = String::from_utf8_lossy(&st.stdout);
+    assert!(
+        st_out.contains("license=pass airgap=pass vad=pass g2p=pass lease=pass safety=pass"),
+        "unexpected srx voice self-test output: {st_out}"
+    );
+
+    let dic = run_srx(&[
+        "voice",
+        "dictate",
+        "--text",
+        "check sharp build",
+        "--term",
+        "Sharbh",
+        "--alias",
+        "sharp=Sharbh",
+        "--risk",
+        "read-only",
+        "--json",
+    ])?;
+    assert!(
+        dic.status.success(),
+        "srx voice dictate failed: {}",
+        String::from_utf8_lossy(&dic.stderr)
+    );
+    let dj: Value = serde_json::from_slice(&dic.stdout)?;
+    assert_eq!(dj["transcript"].as_str(), Some("check Sharbh build"));
+    assert_eq!(dj["human_approved"].as_bool(), Some(false));
+    assert_eq!(dj["verdict"].as_str(), Some("stage_draft_only"));
+    assert_eq!(dj["vad_state"].as_str(), Some("mic"));
+
+    for bad_args in [
+        vec!["voice", "dictate", "--text", "deploy prod", "--risk", "external-mutation"],
+        vec![
+            "voice",
+            "dictate",
+            "--text",
+            "hello",
+            "--egress",
+            "airgap",
+            "--upload-url",
+            "https://cloud.example/mic",
+        ],
+        vec!["voice", "dictate", "--text", "hello", "--speaker-id"],
+    ] {
+        let out = run_srx(&bad_args)?;
+        assert!(
+            !out.status.success(),
+            "expected srx voice failure for {bad_args:?}"
+        );
+    }
+
+    let ph_live = run_srx(&[
+        "voice",
+        "phonemize",
+        "--text",
+        "sharbh build passed",
+        "--json",
+    ])?;
+    assert!(
+        ph_live.status.success(),
+        "srx voice phonemize failed: {}",
+        String::from_utf8_lossy(&ph_live.stderr)
+    );
+    let plj: Value = serde_json::from_slice(&ph_live.stdout)?;
+    assert!(plj["phoneme_count"].as_u64().unwrap_or(0) > 0);
+    assert!(plj["sample_count"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(plj["barge_in"].as_bool(), Some(false));
+
+    let ph_barge = run_srx(&[
+        "voice",
+        "phonemize",
+        "--text",
+        "sharbh build passed",
+        "--barge-in",
+        "--json",
+    ])?;
+    assert!(
+        ph_barge.status.success(),
+        "srx voice phonemize --barge-in failed: {}",
+        String::from_utf8_lossy(&ph_barge.stderr)
+    );
+    let pbj: Value = serde_json::from_slice(&ph_barge.stdout)?;
+    assert!(pbj["phoneme_count"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(pbj["barge_in"].as_bool(), Some(true));
+    assert_eq!(pbj["barge_in_zeroed"].as_bool(), Some(true));
+
+    #[cfg(unix)]
+    if let Some(srxd_bin) = find_sibling_bin("srxd") {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        let state_dir = temp_dir("vc-s")?;
+        let work_dir = temp_dir("vc-w")?;
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let work_str = work_dir.to_string_lossy().into_owned();
+        let srxd = Command::new(&srxd_bin)
+            .args(["--state-dir", &state_str, "--workspace", &work_str])
+            .spawn()?;
+
+        struct Guard {
+            child: Option<std::process::Child>,
+            state_dir: PathBuf,
+            work_dir: PathBuf,
+            state_str: String,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = run_srx(&["daemon", "stop", "--state-dir", &self.state_str]);
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.state_dir);
+                let _ = std::fs::remove_dir_all(&self.work_dir);
+            }
+        }
+        let _guard = Guard {
+            child: Some(srxd),
+            state_dir: state_dir.clone(),
+            work_dir,
+            state_str: state_str.clone(),
+        };
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !sock.exists() {
+            return Err("srxd did not bind client.sock within 5s".into());
+        }
+
+        let chk = run_srx(&[
+            "voice",
+            "check",
+            "status",
+            "check",
+            "--state-dir",
+            &state_str,
+            "--json",
+        ])?;
+        assert!(
+            chk.status.success(),
+            "srx voice check failed: {}",
+            String::from_utf8_lossy(&chk.stderr)
+        );
+        let cj: Value = serde_json::from_slice(&chk.stdout)?;
+        assert!(
+            cj["sanitized_transcript"].is_string(),
+            "voice check JSON missing sanitized_transcript: {cj}"
+        );
+    }
+
+    Ok(())
+}
