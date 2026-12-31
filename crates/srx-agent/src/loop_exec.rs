@@ -3994,21 +3994,32 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
     }
 
     fn ensure_zone0_and_prompt(&mut self, user_prompt: &str) -> Result<(), AgentError> {
-        if self.transcript.is_empty() {
+        // The Zone 0 system entry must lead every turn. A resumed turn seeds the prior
+        // user and assistant history first, so the transcript is not empty, and it carries
+        // no Zone 0 entry because `seed_history` refuses the system role. Insert the entry
+        // at the front when it is absent. Leave a transcript that already leads with it as is.
+        let has_zone0 = self
+            .transcript
+            .first()
+            .is_some_and(|entry| entry.pinned_zone0 && entry.role == "system");
+        if !has_zone0 {
             let assembled = self.assembler.assemble(
                 PromptBudget::Minimal,
                 &self.config.system_prompt,
                 &[],
                 "Follow ASD-STE100 and stay inside the workspace root.",
             )?;
-            self.transcript.push(TranscriptEntry {
-                role: "system".to_owned(),
-                content: assembled.system_prompt,
-                pinned_zone0: true,
-                taint_lane: TaintLane::LaneA,
-                trust_rank: TrustRank::OperatorSigned,
-                cas_digest: None,
-            });
+            self.transcript.insert(
+                0,
+                TranscriptEntry {
+                    role: "system".to_owned(),
+                    content: assembled.system_prompt,
+                    pinned_zone0: true,
+                    taint_lane: TaintLane::LaneA,
+                    trust_rank: TrustRank::OperatorSigned,
+                    cas_digest: None,
+                },
+            );
         }
         let (safe_prompt, _) = cached_secret_matcher().redact(user_prompt);
         self.transcript.push(TranscriptEntry {
@@ -5955,6 +5966,119 @@ mod batch_ag_tests {
             captured.contains("follow-up"),
             "missing current prompt: {captured}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn resumed_turn_leads_with_zone0_system_prompt() {
+        use std::sync::Mutex;
+
+        struct CaptureTransport {
+            seen_messages: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmTransport for CaptureTransport {
+            async fn complete(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+
+            async fn stream(
+                &self,
+                _account: &AccountHandle,
+                req: LlmRequest,
+                _cancel: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                if let Ok(mut guard) = self.seen_messages.lock() {
+                    guard.push(req.messages_json.clone());
+                }
+                Ok((
+                    vec![crate::StreamChunk {
+                        seq: 1,
+                        text_delta: "ok".to_owned(),
+                        done: true,
+                        usage: None,
+                    }],
+                    crate::LlmUsage {
+                        input_tokens: 1,
+                        cached_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                        output_tokens: 1,
+                        cache_miss_reason: None,
+                        estimated_usd_micros: 0,
+                    },
+                ))
+            }
+
+            async fn soft_unload(&self, _timeout_ms: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        let root = temp_dir("zone0-resume");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+        let mut runner = AgentLoopRunner::new(
+            CaptureTransport {
+                seen_messages: Arc::clone(&seen),
+            },
+            cfg,
+        )
+        .unwrap_or_else(|e| panic!("runner init: {e}"));
+
+        // Resume: seed prior user and assistant history, then run a turn.
+        let seeded = runner.seed_history(&[
+            ("user".to_owned(), "earlier question".to_owned()),
+            ("assistant".to_owned(), "earlier answer".to_owned()),
+        ]);
+        assert_eq!(seeded, 2, "expected two seeded turns");
+
+        let _ = runner
+            .run_prompt("new question", CancelToken::new(), |_| {})
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+        // A second in-process turn must not add a second Zone 0 entry.
+        let _ = runner
+            .run_prompt("another question", CancelToken::new(), |_| {})
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt 2: {e}"));
+
+        let requests = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(requests.len() >= 2, "expected two captured requests");
+        for (idx, raw) in requests.iter().enumerate() {
+            let arr: Vec<serde_json::Value> =
+                serde_json::from_str(raw).unwrap_or_else(|e| panic!("messages json: {e} in {raw}"));
+            // The Zone 0 system prompt leads a resumed request (fails on old code).
+            assert_eq!(
+                arr[0]["role"], "system",
+                "req {idx} does not lead with system: {raw}"
+            );
+            assert!(
+                arr[0]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("You are Sharbh"),
+                "req {idx} Zone 0 content missing: {raw}"
+            );
+            let system_count = arr.iter().filter(|m| m["role"] == "system").count();
+            assert_eq!(
+                system_count, 1,
+                "req {idx} expected exactly one system message: {raw}"
+            );
+            assert!(
+                arr.iter().any(|m| m["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("earlier question")),
+                "req {idx} seeded history dropped: {raw}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
