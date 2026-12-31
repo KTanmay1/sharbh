@@ -983,6 +983,24 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
             map.insert("twinIsWorkerPlane".to_owned(), serde_json::json!(false));
             map.insert("twinIsReadonlyPeer".to_owned(), serde_json::json!(false));
             map.insert("twinMemoryMib".to_owned(), serde_json::json!(256));
+            map.insert("speculateOptIn".to_owned(), serde_json::json!(false));
+            map.insert(
+                "speculatePowerAdmitted".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert("speculateScopeFrozen".to_owned(), serde_json::json!(false));
+            map.insert(
+                "speculatePlanDigestSigned".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert(
+                "speculateProjectedCloudSpendMicroUsd".to_owned(),
+                serde_json::json!(0),
+            );
+            map.insert(
+                "speculateCapCloudSpendMicroUsd".to_owned(),
+                serde_json::json!(0),
+            );
         }
         Context::from_json_value(json, None).unwrap_or_else(|e| panic!("Context parse failed: {e}"))
     };
