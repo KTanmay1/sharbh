@@ -1460,6 +1460,7 @@ pub fn render_thread_stage(
                 .flex_row()
                 .flex_wrap()
                 .items_center()
+                .justify_center()
                 .gap(px(item_gap));
             for (id, label, action) in [
                 ("thread-starter-files", "Browse Files", "files"),
@@ -2087,7 +2088,7 @@ pub fn render_thread_stage(
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .p_5()
+                        .p_4()
                         .rounded(px(card_r.max(10.0)))
                         .bg(rgba8(chrome.bg_elevated))
                         .border_1()
@@ -2098,7 +2099,9 @@ pub fn render_thread_stage(
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
-                                .child(icon("sharbh-mono", 18.0, chrome.accent_primary))
+                                .when(!is_empty_zero_backend, |el| {
+                                    el.child(icon("sharbh-mono", 18.0, chrome.accent_primary))
+                                })
                                 .child(
                                     div()
                                         .text_base()

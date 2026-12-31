@@ -645,7 +645,7 @@ fn render_approval_beacon_popover(
         .id("workbench-approval-popover")
         .debug_selector(|| "workbench-approval-popover".to_owned())
         .absolute()
-        .top_2()
+        .top(px(72.0))
         .right_3()
         .min_w(px(260.0))
         .max_w(px(360.0))
