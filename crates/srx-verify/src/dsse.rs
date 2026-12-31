@@ -2,11 +2,19 @@
 
 use crate::engine::is_valid_rfc3339_utc;
 use crate::gates::verify_trust_root;
+use crate::pqc::SqliteNonceReplayStore;
 use crate::types::{AttestationRecord, SupplyChainError, TrustRoot, VerifyReport};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use srx_policy::hub::{
+    HubTrustError, sign_dsse_envelope as hub_sign_dsse_envelope,
+    verify_dsse_threshold as hub_verify_dsse_threshold,
+};
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
-use srx_proto::{Disposition, VerifyLane, is_invisible_format as is_bidi_override};
+use srx_proto::{
+    Disposition, HubDsseEnvelope, HubDsseSignature, TufRoleDelegation, VerifyLane,
+    is_invisible_format as is_bidi_override,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Current [`OfflineProofBundle`] schema version.
@@ -1325,6 +1333,18 @@ fn reject_ssh_sig_in_dsse(entry: &DsseSignature) -> Result<(), SupplyChainError>
     Ok(())
 }
 
+fn map_hub_trust_error(err: HubTrustError) -> SupplyChainError {
+    match err {
+        HubTrustError::KeyRevoked { key_id } => SupplyChainError::RevokedSigner(key_id),
+        HubTrustError::ThresholdNotMet {
+            verified, required, ..
+        } => SupplyChainError::SodViolation(format!(
+            "bootstrap quorum requires {required} valid signatures, got {verified}"
+        )),
+        other => SupplyChainError::SignatureInvalid(other.to_string()),
+    }
+}
+
 fn sign_bootstrap_envelope(
     payload_bytes: &[u8],
     trust_root: &TrustRoot,
@@ -1341,9 +1361,7 @@ fn sign_bootstrap_envelope(
         )));
     }
     let known = index_trust_root_signers(trust_root)?;
-    let pae = dsse_pae(IN_TOTO_DSSE_PAYLOAD_TYPE, payload_bytes);
     let mut seen_key_ids: BTreeSet<&str> = BTreeSet::new();
-    let mut signatures = Vec::with_capacity(signers.len());
     for &(key_id, sk) in signers {
         if key_id.starts_with("ssh-") {
             return Err(SupplyChainError::SignatureInvalid(
@@ -1368,18 +1386,23 @@ fn sign_bootstrap_envelope(
                 "signing key bytes mismatch trust root entry {key_id}"
             )));
         }
-        let sig = sk.sign(&pae);
-        signatures.push(DsseSignature {
-            keyid: key_id.to_owned(),
-            sig: encode_base64(&sig.to_bytes()),
-        });
     }
+    let hub_env = hub_sign_dsse_envelope(IN_TOTO_DSSE_PAYLOAD_TYPE, payload_bytes, signers)
+        .map_err(map_hub_trust_error)?;
+    let signatures = hub_env
+        .signatures
+        .into_iter()
+        .map(|s| DsseSignature {
+            keyid: s.keyid,
+            sig: s.sig,
+        })
+        .collect();
     let bundle = OfflineProofBundle {
         schema_version: OFFLINE_BUNDLE_SCHEMA_VERSION,
         trust_root: trust_root.clone(),
         envelope: DsseEnvelope {
-            payload_type: IN_TOTO_DSSE_PAYLOAD_TYPE.to_owned(),
-            payload: encode_base64(payload_bytes),
+            payload_type: hub_env.payload_type,
+            payload: hub_env.payload,
             signatures,
         },
         offline_only: true,
@@ -1392,9 +1415,21 @@ fn sign_bootstrap_envelope(
 fn verify_bootstrap_envelope_bytes(
     bundle_json: &[u8],
     expected_trust_root: &TrustRoot,
+    min_quorum: u16,
     last_seen_trust_root_version: u64,
     now_ns: i64,
-) -> Result<Vec<u8>, SupplyChainError> {
+) -> Result<(Vec<u8>, u16), SupplyChainError> {
+    if min_quorum == 0 {
+        return Err(SupplyChainError::SodViolation(
+            "bootstrap min_quorum must be >= 1".to_owned(),
+        ));
+    }
+    if expected_trust_root.quorum_m < min_quorum {
+        return Err(SupplyChainError::SodViolation(format!(
+            "bootstrap trust root quorum_m {} below required min_quorum {min_quorum}",
+            expected_trust_root.quorum_m
+        )));
+    }
     if bundle_json.len() > MAX_BUNDLE_JSON_BYTES {
         return Err(SupplyChainError::SignatureInvalid(
             "bootstrap DSSE bundle JSON exceeds size cap".to_owned(),
@@ -1425,62 +1460,57 @@ fn verify_bootstrap_envelope_bytes(
             "signature count must be 1..={MAX_DSSE_SIGNATURES}"
         )));
     }
+    for entry in &bundle.envelope.signatures {
+        reject_ssh_sig_in_dsse(entry)?;
+    }
 
-    let payload_bytes = decode_base64_bounded(&bundle.envelope.payload, MAX_DSSE_PAYLOAD_BYTES)?;
+    // Verify strictly against caller-provided expected_trust_root, never the bundle's copy.
+    let known = index_trust_root_signers(expected_trust_root)?;
+    let mut keys: BTreeMap<String, String> = BTreeMap::new();
+    let mut key_ids: Vec<String> = Vec::with_capacity(known.len());
+    for (&key_id, &(_principal, pk_bytes)) in &known {
+        if pk_bytes.len() != 32 {
+            return Err(SupplyChainError::SignatureInvalid(format!(
+                "ed25519 public key for '{key_id}' must be 32 bytes"
+            )));
+        }
+        keys.insert(key_id.to_owned(), encode_hex_lower(pk_bytes));
+        key_ids.push(key_id.to_owned());
+    }
+    let threshold = u8::try_from(expected_trust_root.quorum_m).map_err(|_| {
+        SupplyChainError::SignatureInvalid("bootstrap quorum_m exceeds u8::MAX".to_owned())
+    })?;
+    let delegation = TufRoleDelegation { threshold, key_ids };
+    let hub_env = HubDsseEnvelope {
+        payload_type: bundle.envelope.payload_type,
+        payload: bundle.envelope.payload,
+        signatures: bundle
+            .envelope
+            .signatures
+            .into_iter()
+            .map(|s| HubDsseSignature {
+                keyid: s.keyid,
+                sig: s.sig,
+            })
+            .collect(),
+    };
+    let (payload_bytes, verified_key_ids) = hub_verify_dsse_threshold(
+        "bootstrap",
+        IN_TOTO_DSSE_PAYLOAD_TYPE,
+        &hub_env,
+        &keys,
+        &delegation,
+        &expected_trust_root.revoked_key_ids,
+        MAX_DSSE_PAYLOAD_BYTES,
+    )
+    .map_err(map_hub_trust_error)?;
+
     if let Ok(text) = std::str::from_utf8(&payload_bytes)
         && text.contains("BEGIN SSH SIGNATURE")
     {
         return Err(SupplyChainError::SignatureInvalid(
             "SSHSIG payload is forbidden inside bootstrap DSSE envelopes".to_owned(),
         ));
-    }
-    let pae = dsse_pae(&bundle.envelope.payload_type, &payload_bytes);
-    // Verify strictly against caller-provided expected_trust_root, never the bundle's copy.
-    let known = index_trust_root_signers(expected_trust_root)?;
-
-    let mut seen_key_ids: BTreeSet<&str> = BTreeSet::new();
-    let mut verified_key_ids: Vec<String> = Vec::with_capacity(bundle.envelope.signatures.len());
-    for entry in &bundle.envelope.signatures {
-        reject_ssh_sig_in_dsse(entry)?;
-        if !seen_key_ids.insert(entry.keyid.as_str()) {
-            return Err(SupplyChainError::SignatureInvalid(format!(
-                "duplicate signature keyid {}",
-                entry.keyid
-            )));
-        }
-        if expected_trust_root.revoked_key_ids.contains(&entry.keyid) {
-            return Err(SupplyChainError::RevokedSigner(entry.keyid.clone()));
-        }
-        let Some(&(_principal, pk_bytes)) = known.get(entry.keyid.as_str()) else {
-            return Err(SupplyChainError::SignatureInvalid(format!(
-                "unknown signer keyid {}",
-                entry.keyid
-            )));
-        };
-        let pk_arr: [u8; 32] = pk_bytes.try_into().map_err(|_| {
-            SupplyChainError::SignatureInvalid("ed25519 public key must be 32 bytes".to_owned())
-        })?;
-        let vk = VerifyingKey::from_bytes(&pk_arr).map_err(|e| {
-            SupplyChainError::SignatureInvalid(format!("invalid ed25519 public key: {e}"))
-        })?;
-        if vk.is_weak() {
-            return Err(SupplyChainError::SignatureInvalid(format!(
-                "weak ed25519 public key for {}",
-                entry.keyid
-            )));
-        }
-        let sig_bytes = decode_base64_bounded(&entry.sig, 64)?;
-        let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| {
-            SupplyChainError::SignatureInvalid("ed25519 signature must be 64 bytes".to_owned())
-        })?;
-        let sig = Signature::from_bytes(&sig_arr);
-        vk.verify_strict(&pae, &sig).map_err(|e| {
-            SupplyChainError::SignatureInvalid(format!(
-                "DSSE signature mismatch for {}: {e}",
-                entry.keyid
-            ))
-        })?;
-        verified_key_ids.push(entry.keyid.clone());
     }
 
     verify_trust_root(
@@ -1489,7 +1519,19 @@ fn verify_bootstrap_envelope_bytes(
         now_ns,
         &verified_key_ids,
     )?;
-    Ok(payload_bytes)
+    let mut distinct_principals: BTreeSet<String> = BTreeSet::new();
+    for key_id in &verified_key_ids {
+        if let Some(&(principal, _)) = known.get(key_id.as_str()) {
+            distinct_principals.insert(principal.to_ascii_lowercase());
+        }
+    }
+    let quorum_verified = u16::try_from(distinct_principals.len()).unwrap_or(u16::MAX);
+    if quorum_verified < min_quorum {
+        return Err(SupplyChainError::SodViolation(format!(
+            "bootstrap quorum requires {min_quorum} distinct principals, got {quorum_verified}"
+        )));
+    }
+    Ok((payload_bytes, quorum_verified))
 }
 
 /// Exports an Ed25519-only `DSSE` v1.0 manifest sealing one Checkpoint `0C` `N-1` verifier bundle.
@@ -1563,9 +1605,54 @@ pub fn verify_bootstrap_manifest_json(
     replay_store: &mut NonceReplayStore,
     now_ns: i64,
 ) -> Result<BootstrapManifestPredicate, SupplyChainError> {
-    let payload_bytes = verify_bootstrap_envelope_bytes(
+    let (pred, _quorum_verified) = verify_bootstrap_manifest_json_with_policy_inner(
         bundle_json,
         expected_trust_root,
+        expected_binaries,
+        min_generation,
+        1,
+        last_seen_trust_root_version,
+        now_ns,
+    )?;
+    replay_store.check_and_record(&pred.eval_nonce)?;
+    Ok(pred)
+}
+
+/// Verifies a Checkpoint `0C-B` `DSSE` manifest enforcing `min_quorum` distinct principals and
+/// returns `(predicate, verified_distinct_principals)`.
+pub fn verify_bootstrap_manifest_json_with_policy(
+    bundle_json: &[u8],
+    expected_trust_root: &TrustRoot,
+    expected_binaries: &[BootstrapBinaryDigest],
+    min_generation: u64,
+    min_quorum: u16,
+    last_seen_trust_root_version: u64,
+    now_ns: i64,
+) -> Result<(BootstrapManifestPredicate, u16), SupplyChainError> {
+    verify_bootstrap_manifest_json_with_policy_inner(
+        bundle_json,
+        expected_trust_root,
+        expected_binaries,
+        min_generation,
+        min_quorum,
+        last_seen_trust_root_version,
+        now_ns,
+    )
+}
+
+fn verify_bootstrap_manifest_json_with_policy_inner(
+    bundle_json: &[u8],
+    expected_trust_root: &TrustRoot,
+    expected_binaries: &[BootstrapBinaryDigest],
+    min_generation: u64,
+    min_quorum: u16,
+    last_seen_trust_root_version: u64,
+    now_ns: i64,
+) -> Result<(BootstrapManifestPredicate, u16), SupplyChainError> {
+    let (payload_bytes, quorum_verified) = verify_bootstrap_envelope_bytes(
+        bundle_json,
+        expected_trust_root,
+        min_quorum,
         last_seen_trust_root_version,
         now_ns,
     )?;
@@ -1652,8 +1739,7 @@ pub fn verify_bootstrap_manifest_json(
         }
     }
 
-    replay_store.check_and_record(&pred.eval_nonce)?;
-    Ok(pred)
+    Ok((pred, quorum_verified))
 }
 
 /// Exports an Ed25519-only `DSSE` v1.0 evaluation receipt for one Checkpoint `0C` candidate diff.
@@ -1758,14 +1844,94 @@ pub fn verify_bootstrap_eval_bundle_json(
     replay_store: &mut NonceReplayStore,
     now_ns: i64,
 ) -> Result<BootstrapEvalPredicate, SupplyChainError> {
+    let (pred, _quorum_verified) = verify_bootstrap_eval_bundle_json_with_policy(
+        bundle_json,
+        expected_trust_root,
+        expected_manifest_sha256,
+        min_generation,
+        1,
+        last_seen_trust_root_version,
+        replay_store,
+        now_ns,
+    )?;
+    Ok(pred)
+}
+
+/// Verifies a Checkpoint `0C-B` `DSSE` evaluation receipt enforcing `min_quorum` distinct
+/// principals and records `replay_nonce` in an in-memory [`NonceReplayStore`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_bootstrap_eval_bundle_json_with_policy(
+    bundle_json: &[u8],
+    expected_trust_root: &TrustRoot,
+    expected_manifest_sha256_hex: &str,
+    min_generation: u64,
+    min_quorum: u16,
+    last_seen_trust_root_version: u64,
+    replay_store: &mut NonceReplayStore,
+    now_ns: i64,
+) -> Result<(BootstrapEvalPredicate, u16), SupplyChainError> {
+    let (pred, quorum_verified) = verify_bootstrap_eval_bundle_json_inner(
+        bundle_json,
+        expected_trust_root,
+        expected_manifest_sha256_hex,
+        min_generation,
+        min_quorum,
+        last_seen_trust_root_version,
+        now_ns,
+    )?;
+    replay_store.check_and_record(&pred.replay_nonce)?;
+    Ok((pred, quorum_verified))
+}
+
+/// Verifies a Checkpoint `0C-B` `DSSE` evaluation receipt enforcing `min_quorum` distinct
+/// principals and persists `replay_nonce` in [`SqliteNonceReplayStore`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_bootstrap_eval_bundle_json_persistent(
+    bundle_json: &[u8],
+    expected_trust_root: &TrustRoot,
+    expected_manifest_sha256_hex: &str,
+    min_generation: u64,
+    min_quorum: u16,
+    last_seen_trust_root_version: u64,
+    replay_store: &mut SqliteNonceReplayStore,
+    now_ns: i64,
+) -> Result<(BootstrapEvalPredicate, u16), SupplyChainError> {
+    let (pred, quorum_verified) = verify_bootstrap_eval_bundle_json_inner(
+        bundle_json,
+        expected_trust_root,
+        expected_manifest_sha256_hex,
+        min_generation,
+        min_quorum,
+        last_seen_trust_root_version,
+        now_ns,
+    )?;
+    replay_store.record_once(
+        &pred.replay_nonce,
+        &format!("bootstrap-gen-{}", pred.generation),
+        "bootstrap-eval",
+        now_ns,
+    )?;
+    Ok((pred, quorum_verified))
+}
+
+fn verify_bootstrap_eval_bundle_json_inner(
+    bundle_json: &[u8],
+    expected_trust_root: &TrustRoot,
+    expected_manifest_sha256: &str,
+    min_generation: u64,
+    min_quorum: u16,
+    last_seen_trust_root_version: u64,
+    now_ns: i64,
+) -> Result<(BootstrapEvalPredicate, u16), SupplyChainError> {
     if !is_valid_sha256_hex(expected_manifest_sha256) {
         return Err(SupplyChainError::SignatureInvalid(
             "expected_manifest_sha256 must be 64 hex chars".to_owned(),
         ));
     }
-    let payload_bytes = verify_bootstrap_envelope_bytes(
+    let (payload_bytes, quorum_verified) = verify_bootstrap_envelope_bytes(
         bundle_json,
         expected_trust_root,
+        min_quorum,
         last_seen_trust_root_version,
         now_ns,
     )?;
@@ -1836,8 +2002,7 @@ pub fn verify_bootstrap_eval_bundle_json(
         ));
     }
 
-    replay_store.check_and_record(&pred.replay_nonce)?;
-    Ok(pred)
+    Ok((pred, quorum_verified))
 }
 
 #[cfg(test)]

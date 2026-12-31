@@ -82,7 +82,11 @@ pub use partitions::{
 };
 pub use seal::{CheckpointKey, CheckpointKeyStore, open_checkpoint_bytes, seal_checkpoint_bytes};
 pub use spaces_db::{SPACES_V1_DDL, SPACES_V1_USER_VERSION, SpacesStore};
-pub use srx_kernel::{SyncQueueEnqueueOutcome, SyncQueueEntry, SyncQueueState, SyncQueueStore};
+pub use srx_kernel::{
+    AuditCategory, BOOTSTRAP_EXT_KEY, BOOTSTRAP_EXT_SCHEMA_VER, BOOTSTRAP_ORG_SCOPE,
+    BootstrapExtV1, BreakerConfig, OutboxRelay, SyncQueueEnqueueOutcome, SyncQueueEntry,
+    SyncQueueState, SyncQueueStore,
+};
 pub use srx_proto::{
     ComputeReceiptDto as ComputeReceiptRow, RouteDecisionDto as RouteDecisionEvent,
 };

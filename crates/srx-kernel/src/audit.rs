@@ -1011,6 +1011,147 @@ pub const HAVO_EXT_SCHEMA_VER: u32 = 1;
 /// Maximum serialized byte size of the `"srx_havo_v1"` entry (`2 KiB`).
 pub const MAX_HAVO_EXT_JCS_BYTES: usize = 2048;
 
+/// JSON namespace key for versioned Checkpoint `0C-B` bootstrap audit metadata inside `ext_jcs`.
+pub const BOOTSTRAP_EXT_KEY: &str = "srx_bootstrap_v1";
+/// Supported schema version for [`BootstrapExtV1`].
+pub const BOOTSTRAP_EXT_SCHEMA_VER: u32 = 1;
+/// Monotonic `org_policy_state` scope governing self-host bootstrap promotion and verification.
+pub const BOOTSTRAP_ORG_SCOPE: &str = "bootstrap:selfhost";
+/// Maximum serialized byte size of the `"srx_bootstrap_v1"` entry (`4 KiB`).
+pub const MAX_BOOTSTRAP_EXT_JCS_BYTES: usize = 4096;
+
+/// Versioned Checkpoint `0C-B` bootstrap audit metadata stored under `ext_jcs["srx_bootstrap_v1"]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootstrapExtV1 {
+    pub schema_ver: u32,
+    pub action: String,
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_oid: Option<String>,
+    pub quorum_verified: u16,
+    pub walkthrough_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn validate_bootstrap_opt_text(
+    val: Option<&str>,
+    max_bytes: usize,
+    label: &str,
+) -> Result<(), KernelError> {
+    if let Some(raw) = val {
+        if raw.trim().is_empty() || raw.len() > max_bytes {
+            return Err(KernelError::Storage(format!(
+                "srx_bootstrap_v1 {label} must be 1..={max_bytes} bytes"
+            )));
+        }
+        if raw
+            .chars()
+            .any(|c| c.is_control() || crate::is_invisible_format(c) || crate::is_bidi_override(c))
+        {
+            return Err(KernelError::Storage(format!(
+                "srx_bootstrap_v1 {label} contains forbidden control or invisible characters"
+            )));
+        }
+        if !crate::LinearSecretMatcher::new()
+            .find_matches(raw.as_bytes())
+            .is_empty()
+        {
+            return Err(KernelError::Storage(format!(
+                "srx_bootstrap_v1 {label} contains potential secret material"
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl BootstrapExtV1 {
+    /// Validates schema version, action enum, lowercase hex digests, secret hygiene, and `4 KiB` cap.
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.schema_ver != BOOTSTRAP_EXT_SCHEMA_VER {
+            return Err(KernelError::Storage(format!(
+                "srx_bootstrap_v1 schema_ver must equal {BOOTSTRAP_EXT_SCHEMA_VER}"
+            )));
+        }
+        if !matches!(
+            self.action.as_str(),
+            "manifest_emit"
+                | "manifest_verify"
+                | "eval_emit"
+                | "eval_verify"
+                | "promote_slot"
+                | "recover_n2"
+                | "freeze_scope"
+                | "freeze_clear"
+                | "freeze_abort"
+        ) {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_bootstrap_v1 action '{}'",
+                self.action
+            )));
+        }
+        if let Some(hex) = self.manifest_sha256.as_deref()
+            && !is_lower_hex_exact(hex, 64)
+        {
+            return Err(KernelError::Storage(
+                "srx_bootstrap_v1 manifest_sha256 must be 64 lowercase hex chars".to_owned(),
+            ));
+        }
+        if let Some(oid) = self.candidate_oid.as_deref() {
+            validate_lower_hex_oid("srx_bootstrap_v1 candidate_oid", oid)?;
+        }
+        validate_bootstrap_opt_text(self.freeze_scope.as_deref(), 128, "freeze_scope")?;
+        validate_bootstrap_opt_text(self.reason.as_deref(), 256, "reason")?;
+        let encoded = crate::to_jcs(
+            &serde_json::to_value(self)
+                .map_err(|e| KernelError::Storage(format!("serialize srx_bootstrap_v1: {e}")))?,
+        )?;
+        if encoded.len() > MAX_BOOTSTRAP_EXT_JCS_BYTES {
+            return Err(KernelError::Storage(format!(
+                "srx_bootstrap_v1 exceeds {MAX_BOOTSTRAP_EXT_JCS_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merges `"srx_bootstrap_v1"` into an existing `ext_jcs` object, rejecting collisions.
+    pub fn merge_into_ext_jcs(&self, existing_ext_jcs: &str) -> Result<String, KernelError> {
+        self.validate()?;
+        let val = serde_json::to_value(self)
+            .map_err(|e| KernelError::Storage(format!("serialize srx_bootstrap_v1: {e}")))?;
+        merge_namespaced_ext_jcs(
+            existing_ext_jcs,
+            BOOTSTRAP_EXT_KEY,
+            val,
+            MAX_BOOTSTRAP_EXT_JCS_BYTES,
+        )
+    }
+
+    /// Extracts and validates `"srx_bootstrap_v1"` if present in an `ext_jcs` JSON object.
+    pub fn extract_from_ext_jcs(ext_jcs: &str) -> Result<Option<Self>, KernelError> {
+        let Some(raw) = extract_namespaced_ext_jcs(ext_jcs, BOOTSTRAP_EXT_KEY)? else {
+            return Ok(None);
+        };
+        let ext: Self = serde_json::from_value(raw)
+            .map_err(|e| KernelError::Storage(format!("invalid srx_bootstrap_v1: {e}")))?;
+        ext.validate()?;
+        Ok(Some(ext))
+    }
+
+    /// Extracts `"srx_bootstrap_v1"` from an `audit_outbox.payload_jcs` JSON object.
+    pub fn extract_from_payload_jcs(payload_jcs: &str) -> Result<Option<String>, KernelError> {
+        let Some(ext) = Self::extract_from_ext_jcs(payload_jcs)? else {
+            return Ok(None);
+        };
+        Ok(Some(ext.merge_into_ext_jcs("{}")?))
+    }
+}
+
 /// JSON namespace key for versioned scheduled grant metadata inside `ext_jcs` (`ADR-0046`).
 pub const SCHEDULED_GRANT_EXT_JCS_KEY: &str = "srx_scheduled_grant_v1";
 /// Supported schema version for [`ScheduledGrantReceiptExtV1`].
@@ -1860,6 +2001,48 @@ mod assurance_tests {
         let mut bad_key = ev;
         bad_key.decision_key = Some("FMT:BadKey".to_owned());
         assert!(bad_key.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bootstrap_ext_roundtrip_and_rejects_bad_fields() -> Result<(), KernelError> {
+        let ext = BootstrapExtV1 {
+            schema_ver: BOOTSTRAP_EXT_SCHEMA_VER,
+            action: "manifest_verify".to_owned(),
+            generation: 3,
+            manifest_sha256: Some("a".repeat(64)),
+            candidate_oid: Some("b".repeat(40)),
+            quorum_verified: 2,
+            walkthrough_required: true,
+            freeze_scope: Some(BOOTSTRAP_ORG_SCOPE.to_owned()),
+            reason: Some("Checkpoint 0C-B quorum check".to_owned()),
+        };
+        let merged = ext.merge_into_ext_jcs("{}")?;
+        assert_eq!(
+            BootstrapExtV1::extract_from_ext_jcs(&merged)?,
+            Some(ext.clone())
+        );
+        assert_eq!(
+            BootstrapExtV1::extract_from_payload_jcs(&merged)?,
+            Some(merged.clone())
+        );
+        assert!(ext.merge_into_ext_jcs(&merged).is_err());
+
+        let mut bad_action = ext.clone();
+        bad_action.action = "bypass".to_owned();
+        assert!(bad_action.validate().is_err());
+
+        let mut bad_hex = ext.clone();
+        bad_hex.manifest_sha256 = Some("A".repeat(64));
+        assert!(bad_hex.validate().is_err());
+
+        let mut bad_oid = ext.clone();
+        bad_oid.candidate_oid = Some("1234".to_owned());
+        assert!(bad_oid.validate().is_err());
+
+        let mut bad_secret = ext;
+        bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());
+        assert!(bad_secret.validate().is_err());
         Ok(())
     }
 }

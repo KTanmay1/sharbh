@@ -45,8 +45,9 @@ use srx_verify::{
     parse_cargo_metadata_components, parse_deferred_register, record_replay_tape,
     replay_tape_offline, run_cedar_invariant_witness_checks, run_cvc5_formal_proof,
     scan_disallowed_method_allows, scan_patch_antigaming, scan_secrets_lane0,
-    sign_suppression_event, validate_lean4_proof_source, verify_bootstrap_eval_bundle_json,
-    verify_bootstrap_manifest_json, verify_hybrid_release_manifest,
+    sign_suppression_event, validate_lean4_proof_source,
+    verify_bootstrap_eval_bundle_json_persistent, verify_bootstrap_eval_bundle_json_with_policy,
+    verify_bootstrap_manifest_json_with_policy, verify_hybrid_release_manifest,
     verify_hybrid_release_manifest_persistent, verify_offline_proof_bundle,
     verify_release_attestation_bundle_json,
 };
@@ -92,10 +93,10 @@ fn print_help() {
         "  srx-verify attest --verify-release <bundle.json> --sbom <path> --sha256sums <path> [--json]"
     );
     println!(
-        "  srx-verify bootstrap-manifest (--emit --generation <N> --source-commit <oid> --source-tree <oid> --target-triple <str> --rustc-version <str> --built-utc <rfc3339> --bin <name>=<path>... --out <path> [--trust-root <path>] (--signing-key-hex-env <VAR> | --ephemeral-test-key) | --verify <bundle.json> --trust-root <path> --min-generation <N> (--dir <dir> | --bin <name>=<path>...)) [--json]"
+        "  srx-verify bootstrap-manifest (--emit --generation <N> --source-commit <oid> --source-tree <oid> --target-triple <str> --rustc-version <str> --built-utc <rfc3339> --bin <name>=<path>... --out <path> [--trust-root <path>] [--kernel-db <path>] (--signing-key-hex-env [<key_id>=]<VAR>... | --ephemeral-test-key) | --verify <bundle.json> --trust-root <path> --min-generation <N> [--min-quorum <M>] [--kernel-db <path>] (--dir <dir> | --bin <name>=<path>...)) [--json]"
     );
     println!(
-        "  srx-verify bootstrap-eval (--emit --manifest <path> --generation <N> --base <oid> --candidate <oid> --tree <oid> [--protected-paths <csv>] [--static-ok] [--sandbox-ok] --eval-utc <rfc3339> --out <path> [--trust-root <path>] (--signing-key-hex-env <VAR> | --ephemeral-test-key) | --verify <bundle.json> --manifest <path> --trust-root <path> --min-generation <N>) [--json]"
+        "  srx-verify bootstrap-eval (--emit --manifest <path> --generation <N> --base <oid> --candidate <oid> --tree <oid> [--protected-paths <csv>] [--static-ok] [--sandbox-ok] --eval-utc <rfc3339> --out <path> [--trust-root <path>] [--kernel-db <path>] (--signing-key-hex-env [<key_id>=]<VAR>... | --ephemeral-test-key) | --verify <bundle.json> --manifest <path> --trust-root <path> --min-generation <N> [--min-quorum <M>] [--nonce-db <path>] [--kernel-db <path>]) [--json]"
     );
     println!(
         "  srx-verify cedar-proof [--cvc5 <path> --cvc5-sha256 <hex>] [--timeout-ms <ms>] [--policy <path>] [--emit-smt2 <path>] [--json]"
@@ -4193,61 +4194,146 @@ fn parse_bin_flag_pair(raw: &str) -> Result<(String, PathBuf), String> {
     Ok((name.to_owned(), PathBuf::from(path)))
 }
 
-fn resolve_bootstrap_signer(
-    signing_env: Option<&str>,
+fn open_bootstrap_kernel_checked(path: &Path) -> Result<srx_store::KernelStore, String> {
+    let store =
+        srx_store::KernelStore::open(path).map_err(|e| format!("open --kernel-db failed: {e}"))?;
+    if store
+        .is_bootstrap_selfhost_frozen()
+        .map_err(|e| format!("check bootstrap:selfhost freeze failed: {e}"))?
+    {
+        return Err("bootstrap operation blocked: org_policy_state 'bootstrap:selfhost' is frozen".to_owned());
+    }
+    Ok(store)
+}
+
+fn parse_signing_env_spec(raw: &str) -> Result<(Option<String>, String), String> {
+    if raw.trim().is_empty() {
+        return Err("--signing-key-hex-env value must not be empty".to_owned());
+    }
+    if let Some((kid, var)) = raw.split_once('=') {
+        if kid.trim().is_empty() || var.trim().is_empty() {
+            return Err(format!(
+                "--signing-key-hex-env expects [<key_id>=]<VAR>, got '{raw}'"
+            ));
+        }
+        Ok((Some(kid.trim().to_owned()), var.trim().to_owned()))
+    } else {
+        Ok((None, raw.trim().to_owned()))
+    }
+}
+
+fn resolve_bootstrap_signers(
+    signing_envs: &[String],
     ephemeral: bool,
     trust_root_opt: Option<TrustRoot>,
     now_ns: i64,
-) -> Result<(String, ed25519_dalek::SigningKey, TrustRoot), String> {
+) -> Result<(Vec<(String, ed25519_dalek::SigningKey)>, TrustRoot), String> {
     use ed25519_dalek::SigningKey;
-    let (key_id, principal, seed) = match (signing_env, ephemeral) {
-        (Some(var_name), false) => {
-            let raw = env::var(var_name)
-                .map_err(|_| format!("missing signing key env var '{var_name}'"))?;
-            (
-                "sharbh-bootstrap-ed25519".to_owned(),
-                "bootstrap@sharbh.dev".to_owned(),
-                decode_hex_32(&raw, var_name)?,
-            )
+    if ephemeral && !signing_envs.is_empty() {
+        return Err(
+            "--ephemeral-test-key cannot be combined with --signing-key-hex-env".to_owned(),
+        );
+    }
+    if ephemeral {
+        let key_id = "sharbh-bootstrap-ephemeral-k1".to_owned();
+        let sk = SigningKey::from_bytes(&[0x53u8; 32]);
+        let tr = match trust_root_opt {
+            Some(existing) => {
+                let matched = existing.signers.iter().find(|s| {
+                    s.public_key_bytes.as_slice() == sk.verifying_key().to_bytes().as_slice()
+                });
+                let kid = matched
+                    .map(|s| s.key_id.clone())
+                    .unwrap_or_else(|| key_id.clone());
+                return Ok((vec![(kid, sk)], existing));
+            }
+            None => TrustRoot {
+                version: 1,
+                not_before_ns: 0,
+                expires_ns: now_ns.saturating_add(365_i64 * 86_400 * 1_000_000_000),
+                quorum_m: 1,
+                signers: vec![TrustRootSigner {
+                    key_id: key_id.clone(),
+                    principal_nfc: "ephemeral-bootstrap@sharbh.dev".to_owned(),
+                    public_key_bytes: sk.verifying_key().to_bytes().to_vec(),
+                }],
+                revoked_key_ids: BTreeSet::new(),
+            },
+        };
+        return Ok((vec![(key_id, sk)], tr));
+    }
+    if signing_envs.is_empty() {
+        return Err(
+            "bootstrap --emit requires at least one --signing-key-hex-env or --ephemeral-test-key"
+                .to_owned(),
+        );
+    }
+
+    let mut seen_ids = BTreeSet::new();
+    let mut resolved = Vec::with_capacity(signing_envs.len());
+    for (idx, spec) in signing_envs.iter().enumerate() {
+        let (explicit_kid, var_name) = parse_signing_env_spec(spec)?;
+        let raw = env::var(&var_name)
+            .map_err(|_| format!("missing signing key env var '{var_name}'"))?;
+        let seed = decode_hex_32(&raw, &var_name)?;
+        let sk = SigningKey::from_bytes(&seed);
+        let pk_bytes = sk.verifying_key().to_bytes();
+        let kid = if let Some(ref existing) = trust_root_opt {
+            if let Some(k) = explicit_kid {
+                k
+            } else {
+                existing
+                    .signers
+                    .iter()
+                    .find(|s| s.public_key_bytes.as_slice() == pk_bytes.as_slice())
+                    .map(|s| s.key_id.clone())
+                    .unwrap_or_else(|| {
+                        if signing_envs.len() == 1 {
+                            "sharbh-bootstrap-ed25519".to_owned()
+                        } else {
+                            format!("sharbh-bootstrap-ed25519-{}", idx + 1)
+                        }
+                    })
+            }
+        } else {
+            explicit_kid.unwrap_or_else(|| {
+                if signing_envs.len() == 1 {
+                    "sharbh-bootstrap-ed25519".to_owned()
+                } else {
+                    format!("sharbh-bootstrap-ed25519-{}", idx + 1)
+                }
+            })
+        };
+        if !seen_ids.insert(kid.clone()) {
+            return Err(format!("duplicate bootstrap signing key_id '{kid}'"));
         }
-        (None, true) => (
-            "sharbh-bootstrap-ephemeral-k1".to_owned(),
-            "ephemeral-bootstrap@sharbh.dev".to_owned(),
-            [0x53u8; 32],
-        ),
-        _ => {
-            return Err(
-                "bootstrap --emit requires exactly one of --signing-key-hex-env or --ephemeral-test-key"
-                    .to_owned(),
-            );
-        }
-    };
-    let sk = SigningKey::from_bytes(&seed);
+        resolved.push((kid, sk));
+    }
+
     let tr = match trust_root_opt {
-        Some(existing) => {
-            let matched = existing
-                .signers
-                .iter()
-                .find(|s| s.public_key_bytes.as_slice() == sk.verifying_key().to_bytes().as_slice());
-            let kid = matched
-                .map(|s| s.key_id.clone())
-                .unwrap_or_else(|| key_id.clone());
-            return Ok((kid, sk, existing));
+        Some(existing) => existing,
+        None => {
+            if resolved.len() != 1 {
+                return Err(
+                    "multi-signer bootstrap --emit requires an explicit --trust-root".to_owned(),
+                );
+            }
+            let (kid, sk) = &resolved[0];
+            TrustRoot {
+                version: 1,
+                not_before_ns: 0,
+                expires_ns: now_ns.saturating_add(365_i64 * 86_400 * 1_000_000_000),
+                quorum_m: 1,
+                signers: vec![TrustRootSigner {
+                    key_id: kid.clone(),
+                    principal_nfc: "bootstrap@sharbh.dev".to_owned(),
+                    public_key_bytes: sk.verifying_key().to_bytes().to_vec(),
+                }],
+                revoked_key_ids: BTreeSet::new(),
+            }
         }
-        None => TrustRoot {
-            version: 1,
-            not_before_ns: 0,
-            expires_ns: now_ns.saturating_add(365_i64 * 86_400 * 1_000_000_000),
-            quorum_m: 1,
-            signers: vec![TrustRootSigner {
-                key_id: key_id.clone(),
-                principal_nfc: principal,
-                public_key_bytes: sk.verifying_key().to_bytes().to_vec(),
-            }],
-            revoked_key_ids: BTreeSet::new(),
-        },
     };
-    Ok((key_id, sk, tr))
+    Ok((resolved, tr))
 }
 
 fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
@@ -4255,15 +4341,17 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
     let mut verify_path: Option<PathBuf> = None;
     let mut generation: Option<u64> = None;
     let mut min_generation: u64 = 1;
+    let mut min_quorum: u16 = 1;
     let mut source_commit: Option<String> = None;
     let mut source_tree: Option<String> = None;
     let mut target_triple: Option<String> = None;
     let mut rustc_version: Option<String> = None;
     let mut built_utc: Option<String> = None;
     let mut trust_root_path: Option<PathBuf> = None;
+    let mut kernel_db_path: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut dir_path: Option<PathBuf> = None;
-    let mut signing_env: Option<String> = None;
+    let mut signing_envs: Vec<String> = Vec::new();
     let mut ephemeral = false;
     let mut as_json = false;
     let mut bins: Vec<(String, PathBuf)> = Vec::new();
@@ -4288,6 +4376,14 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
                 min_generation = next_flag(args, &mut i, "--min-generation")?
                     .parse::<u64>()
                     .map_err(|e| format!("invalid --min-generation: {e}"))?;
+            }
+            "--min-quorum" => {
+                min_quorum = next_flag(args, &mut i, "--min-quorum")?
+                    .parse::<u16>()
+                    .map_err(|e| format!("invalid --min-quorum: {e}"))?;
+                if min_quorum == 0 {
+                    return Err("--min-quorum must be >= 1".to_owned());
+                }
             }
             "--source-commit" => set_once(
                 &mut source_commit,
@@ -4319,6 +4415,11 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
                 PathBuf::from(next_flag(args, &mut i, "--trust-root")?),
                 "--trust-root",
             )?,
+            "--kernel-db" => set_once(
+                &mut kernel_db_path,
+                PathBuf::from(next_flag(args, &mut i, "--kernel-db")?),
+                "--kernel-db",
+            )?,
             "--out" => set_once(
                 &mut out_path,
                 PathBuf::from(next_flag(args, &mut i, "--out")?),
@@ -4329,11 +4430,9 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
                 PathBuf::from(next_flag(args, &mut i, "--dir")?),
                 "--dir",
             )?,
-            "--signing-key-hex-env" => set_once(
-                &mut signing_env,
-                next_flag(args, &mut i, "--signing-key-hex-env")?.to_owned(),
-                "--signing-key-hex-env",
-            )?,
+            "--signing-key-hex-env" => {
+                signing_envs.push(next_flag(args, &mut i, "--signing-key-hex-env")?.to_owned());
+            }
             "--bin" => {
                 bins.push(parse_bin_flag_pair(next_flag(args, &mut i, "--bin")?)?);
             }
@@ -4344,6 +4443,10 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
     if emit == verify_path.is_some() {
         return Err("bootstrap-manifest requires exactly one of --emit or --verify".to_owned());
     }
+    let kernel_store = match kernel_db_path.as_deref() {
+        Some(path) => Some(open_bootstrap_kernel_checked(path)?),
+        None => None,
+    };
     if let Some(dir) = dir_path {
         if !bins.is_empty() {
             return Err("bootstrap-manifest accepts --dir or --bin, not both".to_owned());
@@ -4369,8 +4472,12 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
             Some(ref p) => Some(load_bootstrap_trust_root(p)?),
             None => None,
         };
-        let (key_id, sk, tr) =
-            resolve_bootstrap_signer(signing_env.as_deref(), ephemeral, existing_tr, now_ns)?;
+        let (signers_owned, tr) =
+            resolve_bootstrap_signers(&signing_envs, ephemeral, existing_tr, now_ns)?;
+        let signer_refs: Vec<(&str, &ed25519_dalek::SigningKey)> = signers_owned
+            .iter()
+            .map(|(k, sk)| (k.as_str(), sk))
+            .collect();
         let pred = srx_verify::BootstrapManifestPredicate {
             generation: gen_num,
             source_commit_oid: commit,
@@ -4382,9 +4489,26 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
             binaries: digests,
             eval_nonce: format!("bman-{gen_num}-{now_ns}"),
         };
-        let json_str = export_bootstrap_manifest_json(&pred, &tr, &[(&key_id, &sk)])
+        let json_str = export_bootstrap_manifest_json(&pred, &tr, &signer_refs)
             .map_err(|e| format!("emit bootstrap manifest failed: {e}"))?;
+        let manifest_sha256 = sha256_hex(json_str.as_bytes());
         write_confined_atomic_file(&out, json_str.as_bytes(), "bootstrap-manifest")?;
+        if let Some(ref store) = kernel_store {
+            let ext = srx_store::BootstrapExtV1 {
+                schema_ver: srx_store::BOOTSTRAP_EXT_SCHEMA_VER,
+                action: "manifest_emit".to_owned(),
+                generation: gen_num,
+                manifest_sha256: Some(manifest_sha256),
+                candidate_oid: Some(pred.source_commit_oid.to_ascii_lowercase()),
+                quorum_verified: u16::try_from(signer_refs.len()).unwrap_or(u16::MAX),
+                walkthrough_required: false,
+                freeze_scope: None,
+                reason: None,
+            };
+            store
+                .enqueue_bootstrap_audit(&ext, "srx-verify", now_ns)
+                .map_err(|e| format!("enqueue srx_bootstrap_v1 audit failed: {e}"))?;
+        }
         if as_json {
             println!(
                 "{}",
@@ -4403,25 +4527,41 @@ fn run_cli_bootstrap_manifest(args: &[String]) -> Result<ExitCode, String> {
     let tr_path = trust_root_path.ok_or_else(|| "missing --trust-root path".to_owned())?;
     let tr = load_bootstrap_trust_root(&tr_path)?;
     let bundle_bytes = read_capped_file(&bundle_path, 2 * 1024 * 1024, "bootstrap-manifest")?;
-    let mut nonces = NonceReplayStore::new(64);
-    let verified = verify_bootstrap_manifest_json(
+    let manifest_sha256 = sha256_hex(&bundle_bytes);
+    let (verified, quorum_verified) = verify_bootstrap_manifest_json_with_policy(
         &bundle_bytes,
         &tr,
         &digests,
         min_generation,
+        min_quorum,
         0,
-        &mut nonces,
         now_ns,
     )
     .map_err(|e| format!("bootstrap manifest verification failed: {e}"))?;
+    if let Some(ref store) = kernel_store {
+        let ext = srx_store::BootstrapExtV1 {
+            schema_ver: srx_store::BOOTSTRAP_EXT_SCHEMA_VER,
+            action: "manifest_verify".to_owned(),
+            generation: verified.generation,
+            manifest_sha256: Some(manifest_sha256),
+            candidate_oid: Some(verified.source_commit_oid.to_ascii_lowercase()),
+            quorum_verified,
+            walkthrough_required: false,
+            freeze_scope: None,
+            reason: None,
+        };
+        store
+            .enqueue_bootstrap_audit(&ext, "srx-verify", now_ns)
+            .map_err(|e| format!("enqueue srx_bootstrap_v1 audit failed: {e}"))?;
+    }
     if as_json {
         println!(
             "{}",
-            serde_json::json!({ "ok": true, "generation": verified.generation, "trust_root_version": verified.trust_root_version })
+            serde_json::json!({ "ok": true, "generation": verified.generation, "trust_root_version": verified.trust_root_version, "quorum_verified": quorum_verified })
         );
     } else {
         println!(
-            "srx-verify bootstrap-manifest OK: verified gen={} trust_root_v={}",
+            "srx-verify bootstrap-manifest OK: verified gen={} trust_root_v={} quorum={quorum_verified}",
             verified.generation, verified.trust_root_version
         );
     }
@@ -4434,6 +4574,7 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
     let mut manifest_path: Option<PathBuf> = None;
     let mut generation: Option<u64> = None;
     let mut min_generation: u64 = 1;
+    let mut min_quorum: u16 = 1;
     let mut base_oid: Option<String> = None;
     let mut candidate_oid: Option<String> = None;
     let mut tree_oid: Option<String> = None;
@@ -4442,8 +4583,10 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
     let mut sandbox_ok = false;
     let mut eval_utc: Option<String> = None;
     let mut trust_root_path: Option<PathBuf> = None;
+    let mut nonce_db_path: Option<PathBuf> = None;
+    let mut kernel_db_path: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
-    let mut signing_env: Option<String> = None;
+    let mut signing_envs: Vec<String> = Vec::new();
     let mut ephemeral = false;
     let mut as_json = false;
     let mut i = 0usize;
@@ -4475,6 +4618,14 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
                     .parse::<u64>()
                     .map_err(|e| format!("invalid --min-generation: {e}"))?;
             }
+            "--min-quorum" => {
+                min_quorum = next_flag(args, &mut i, "--min-quorum")?
+                    .parse::<u16>()
+                    .map_err(|e| format!("invalid --min-quorum: {e}"))?;
+                if min_quorum == 0 {
+                    return Err("--min-quorum must be >= 1".to_owned());
+                }
+            }
             "--base" => set_once(
                 &mut base_oid,
                 next_flag(args, &mut i, "--base")?.to_owned(),
@@ -4505,16 +4656,24 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
                 PathBuf::from(next_flag(args, &mut i, "--trust-root")?),
                 "--trust-root",
             )?,
+            "--nonce-db" => set_once(
+                &mut nonce_db_path,
+                PathBuf::from(next_flag(args, &mut i, "--nonce-db")?),
+                "--nonce-db",
+            )?,
+            "--kernel-db" => set_once(
+                &mut kernel_db_path,
+                PathBuf::from(next_flag(args, &mut i, "--kernel-db")?),
+                "--kernel-db",
+            )?,
             "--out" => set_once(
                 &mut out_path,
                 PathBuf::from(next_flag(args, &mut i, "--out")?),
                 "--out",
             )?,
-            "--signing-key-hex-env" => set_once(
-                &mut signing_env,
-                next_flag(args, &mut i, "--signing-key-hex-env")?.to_owned(),
-                "--signing-key-hex-env",
-            )?,
+            "--signing-key-hex-env" => {
+                signing_envs.push(next_flag(args, &mut i, "--signing-key-hex-env")?.to_owned());
+            }
             other => return Err(format!("unknown bootstrap-eval flag '{other}'")),
         }
         i += 1;
@@ -4522,6 +4681,10 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
     if emit == verify_path.is_some() {
         return Err("bootstrap-eval requires exactly one of --emit or --verify".to_owned());
     }
+    let kernel_store = match kernel_db_path.as_deref() {
+        Some(path) => Some(open_bootstrap_kernel_checked(path)?),
+        None => None,
+    };
     let m_path = manifest_path.ok_or_else(|| "missing --manifest path".to_owned())?;
     let manifest_bytes = read_capped_file(&m_path, 2 * 1024 * 1024, "bootstrap-manifest")?;
     let manifest_sha256_hex = sha256_hex(&manifest_bytes);
@@ -4545,13 +4708,17 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
             Some(ref p) => Some(load_bootstrap_trust_root(p)?),
             None => None,
         };
-        let (key_id, sk, tr) =
-            resolve_bootstrap_signer(signing_env.as_deref(), ephemeral, existing_tr, now_ns)?;
+        let (signers_owned, tr) =
+            resolve_bootstrap_signers(&signing_envs, ephemeral, existing_tr, now_ns)?;
+        let signer_refs: Vec<(&str, &ed25519_dalek::SigningKey)> = signers_owned
+            .iter()
+            .map(|(k, sk)| (k.as_str(), sk))
+            .collect();
         let pred = srx_verify::BootstrapEvalPredicate {
             generation: gen_num,
-            manifest_sha256_hex,
+            manifest_sha256_hex: manifest_sha256_hex.clone(),
             base_oid: base,
-            candidate_oid: cand,
+            candidate_oid: cand.clone(),
             candidate_tree_oid: tree,
             protected_paths_hit,
             walkthrough_required,
@@ -4562,9 +4729,25 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
             eval_utc: utc,
             replay_nonce: format!("beval-{gen_num}-{now_ns}"),
         };
-        let json_str = export_bootstrap_eval_bundle_json(&pred, &tr, &[(&key_id, &sk)])
+        let json_str = export_bootstrap_eval_bundle_json(&pred, &tr, &signer_refs)
             .map_err(|e| format!("emit bootstrap eval failed: {e}"))?;
         write_confined_atomic_file(&out, json_str.as_bytes(), "bootstrap-eval")?;
+        if let Some(ref store) = kernel_store {
+            let ext = srx_store::BootstrapExtV1 {
+                schema_ver: srx_store::BOOTSTRAP_EXT_SCHEMA_VER,
+                action: "eval_emit".to_owned(),
+                generation: gen_num,
+                manifest_sha256: Some(manifest_sha256_hex),
+                candidate_oid: Some(cand.to_ascii_lowercase()),
+                quorum_verified: u16::try_from(signer_refs.len()).unwrap_or(u16::MAX),
+                walkthrough_required,
+                freeze_scope: None,
+                reason: None,
+            };
+            store
+                .enqueue_bootstrap_audit(&ext, "srx-verify", now_ns)
+                .map_err(|e| format!("enqueue srx_bootstrap_v1 audit failed: {e}"))?;
+        }
         if as_json {
             println!(
                 "{}",
@@ -4583,25 +4766,58 @@ fn run_cli_bootstrap_eval(args: &[String]) -> Result<ExitCode, String> {
     let tr_path = trust_root_path.ok_or_else(|| "missing --trust-root path".to_owned())?;
     let tr = load_bootstrap_trust_root(&tr_path)?;
     let bundle_bytes = read_capped_file(&bundle_path, 2 * 1024 * 1024, "bootstrap-eval")?;
-    let mut nonces = NonceReplayStore::new(64);
-    let verified = verify_bootstrap_eval_bundle_json(
-        &bundle_bytes,
-        &tr,
-        &manifest_sha256_hex,
-        min_generation,
-        0,
-        &mut nonces,
-        now_ns,
-    )
-    .map_err(|e| format!("bootstrap eval verification failed: {e}"))?;
+    let (verified, quorum_verified) = if let Some(ref ndb) = nonce_db_path {
+        let mut store = SqliteNonceReplayStore::open(ndb)
+            .map_err(|e| format!("open --nonce-db failed: {e}"))?;
+        verify_bootstrap_eval_bundle_json_persistent(
+            &bundle_bytes,
+            &tr,
+            &manifest_sha256_hex,
+            min_generation,
+            min_quorum,
+            0,
+            &mut store,
+            now_ns,
+        )
+        .map_err(|e| format!("bootstrap eval verification failed: {e}"))?
+    } else {
+        let mut nonces = NonceReplayStore::new(64);
+        verify_bootstrap_eval_bundle_json_with_policy(
+            &bundle_bytes,
+            &tr,
+            &manifest_sha256_hex,
+            min_generation,
+            min_quorum,
+            0,
+            &mut nonces,
+            now_ns,
+        )
+        .map_err(|e| format!("bootstrap eval verification failed: {e}"))?
+    };
+    if let Some(ref store) = kernel_store {
+        let ext = srx_store::BootstrapExtV1 {
+            schema_ver: srx_store::BOOTSTRAP_EXT_SCHEMA_VER,
+            action: "eval_verify".to_owned(),
+            generation: verified.generation,
+            manifest_sha256: Some(manifest_sha256_hex),
+            candidate_oid: Some(verified.candidate_oid.to_ascii_lowercase()),
+            quorum_verified,
+            walkthrough_required: verified.walkthrough_required,
+            freeze_scope: None,
+            reason: None,
+        };
+        store
+            .enqueue_bootstrap_audit(&ext, "srx-verify", now_ns)
+            .map_err(|e| format!("enqueue srx_bootstrap_v1 audit failed: {e}"))?;
+    }
     if as_json {
         println!(
             "{}",
-            serde_json::json!({ "ok": true, "generation": verified.generation, "walkthrough_required": verified.walkthrough_required })
+            serde_json::json!({ "ok": true, "generation": verified.generation, "walkthrough_required": verified.walkthrough_required, "quorum_verified": quorum_verified })
         );
     } else {
         println!(
-            "srx-verify bootstrap-eval OK: verified gen={} walkthrough_required={}",
+            "srx-verify bootstrap-eval OK: verified gen={} walkthrough_required={} quorum={quorum_verified}",
             verified.generation, verified.walkthrough_required
         );
     }

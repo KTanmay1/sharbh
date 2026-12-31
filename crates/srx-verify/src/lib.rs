@@ -68,7 +68,9 @@ pub use dsse::{
     decode_base64_strict, dsse_pae, encode_base64, export_bootstrap_eval_bundle_json,
     export_bootstrap_manifest_json, export_offline_proof_bundle,
     export_offline_proof_bundle_json, export_release_attestation_bundle_json,
-    verify_bootstrap_eval_bundle_json, verify_bootstrap_manifest_json, verify_offline_proof_bundle,
+    verify_bootstrap_eval_bundle_json, verify_bootstrap_eval_bundle_json_persistent,
+    verify_bootstrap_eval_bundle_json_with_policy, verify_bootstrap_manifest_json,
+    verify_bootstrap_manifest_json_with_policy, verify_offline_proof_bundle,
     verify_offline_proof_bundle_json, verify_release_attestation_bundle_json,
 };
 pub use engine::{

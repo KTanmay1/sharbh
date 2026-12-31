@@ -21,7 +21,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use srx_kernel::{
-    AuditCategory, AuditOutboxEntry, ByteOffset, CONTRACT_EXT_SCHEMA_VER, CampaignId, ChangeId,
+    AuditCategory, AuditOutboxEntry, BOOTSTRAP_ORG_SCOPE, BootstrapExtV1, ByteOffset,
+    CONTRACT_EXT_SCHEMA_VER, CampaignId, ChangeId,
     CheckpointCoordinator, CheckpointId, CheckpointPhase, ConfigLayer, ConflictPolicy,
     ContentDigest, ContractExtV1, DagEdge, DagNode, DagStore, EdgeKind, EffectClass, GcReport,
     Generation, HAVO_EXT_SCHEMA_VER, HavoExtKind, HavoExtV1, HolisticCheckpoint, IdempotencyKey,
@@ -15286,6 +15287,44 @@ impl KernelStore {
         Ok(())
     }
 
+    /// Enqueues a `"srx_bootstrap_v1"` lifecycle audit entry into `audit_outbox`.
+    pub fn enqueue_bootstrap_audit(
+        &self,
+        ext: &BootstrapExtV1,
+        actor: &str,
+        now_ns: i64,
+    ) -> Result<(), KernelError> {
+        require_clean_text("actor", actor)?;
+        let payload_jcs = ext.merge_into_ext_jcs("{}")?;
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| KernelError::Storage(format!("begin bootstrap audit tx: {e}")))?;
+        let event_id = Uuid::now_v7();
+        tx.execute(
+            "INSERT INTO audit_outbox (event_id, category, actor, payload_jcs, created_ns)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                event_id.as_bytes().as_slice(),
+                audit_category_name(AuditCategory::PolicyDecision),
+                actor,
+                payload_jcs,
+                now_ns,
+            ],
+        )
+        .map_err(|e| KernelError::Storage(format!("enqueue srx_bootstrap_v1 audit_outbox: {e}")))?;
+        tx.commit()
+            .map_err(|e| KernelError::Storage(format!("commit bootstrap audit tx: {e}")))?;
+        Ok(())
+    }
+
+    /// Returns `true` when `org_policy_state` marks `'bootstrap:selfhost'` frozen.
+    pub fn is_bootstrap_selfhost_frozen(&self) -> Result<bool, KernelError> {
+        Ok(self
+            .get_org_policy_state(BOOTSTRAP_ORG_SCOPE)?
+            .is_some_and(|row| row.freeze_active))
+    }
+
     /// Reaps dead `worktree_leases` rows tagged with `runtime-twin://<twin_id_hex>` and unpins
     /// matching `cas_pins` rows (`owner_kind = "runtime_twin"`).
     pub fn reap_stale_runtime_twin_leases<F>(
@@ -17971,6 +18010,64 @@ mod local_automation_tests {
         assert!(bak2.exists());
         assert!(restored.finalize_migration_backup(1_000 + MIGRATION_BACKUP_HOLD_NS + 1)?);
         assert!(!bak2.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn bootstrap_audit_drains_to_audit_v1_and_freeze_helper_reads_scope() -> Result<(), KernelError> {
+        use srx_kernel::{BreakerConfig, OutboxRelay as _};
+
+        let dir = std::env::temp_dir().join(format!(
+            "srx-bootstrap-audit-0cb-{}-{}",
+            std::process::id(),
+            system_now_ns()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| KernelError::Storage(e.to_string()))?;
+        let dir = std::fs::canonicalize(&dir).map_err(|e| KernelError::Storage(e.to_string()))?;
+        let kernel_path = dir.join("srx-kernel.db");
+        let audit_path = dir.join("srx-audit.db");
+        let store = KernelStore::open_at(&kernel_path, 1_000)?;
+        let audit = crate::AuditStore::open(&audit_path, BreakerConfig::default())?;
+
+        assert!(!store.is_bootstrap_selfhost_frozen()?);
+        store.upsert_org_policy_state(&OrgPolicyStateRow {
+            org_scope: BOOTSTRAP_ORG_SCOPE.to_owned(),
+            signer_set_epoch: 1,
+            policy_epoch: 1,
+            not_after_ns: 9_000_000_000,
+            max_wall_ns: 8_000_000_000,
+            elapsed_wall_ns: 0,
+            freeze_active: true,
+            freeze_epoch: 1,
+            updated_ns: 1_100,
+        })?;
+        assert!(store.is_bootstrap_selfhost_frozen()?);
+
+        let ext = BootstrapExtV1 {
+            schema_ver: srx_kernel::BOOTSTRAP_EXT_SCHEMA_VER,
+            action: "freeze_scope".to_owned(),
+            generation: 2,
+            manifest_sha256: Some("d".repeat(64)),
+            candidate_oid: None,
+            quorum_verified: 2,
+            walkthrough_required: true,
+            freeze_scope: Some(BOOTSTRAP_ORG_SCOPE.to_owned()),
+            reason: Some("Emergency bootstrap pause".to_owned()),
+        };
+        store.enqueue_bootstrap_audit(&ext, "srx-verify", 1_200)?;
+
+        let relay = crate::SqliteOutboxRelay::new(&store, &audit);
+        let drained = relay.drain_batch(16, 1_300)?;
+        assert_eq!(drained, 1);
+
+        let events = audit.recent_events(10, Some(AuditCategory::PolicyDecision))?;
+        assert_eq!(events.len(), 1);
+        let parsed = BootstrapExtV1::extract_from_payload_jcs(&events[0].payload_jcs)?;
+        assert!(parsed.is_some());
+        let extracted = BootstrapExtV1::extract_from_ext_jcs(&events[0].payload_jcs)?;
+        assert_eq!(extracted, Some(ext));
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
