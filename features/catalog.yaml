@@ -979,6 +979,7 @@ capabilities:
       - ADR-0030
     design_docs:
       - design/quota.md
+      - design/autodetect.md
     specs:
       - specs/agent.md
       - features/auth.md
@@ -1959,6 +1960,9 @@ non_product_design_docs:
   - path: design/settings.md
     category: meta
     reason: "Cross-ADE settings synthesis reference."
+  - path: design/critique.md
+    category: meta
+    reason: "Consolidated 5-stage EGM Goldfish review report for design/autodetect.md."
   - path: design/sharbh.md
     category: meta
     reason: "High-level concept brief and strategic frameworks."
