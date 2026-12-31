@@ -410,7 +410,7 @@ mod tool_row_drain_tests {
     use crate::gpui::markdown::{MarkdownBlock, ToolRowStatus};
     use crate::gpui_app::SharbhDesktopView;
     use srx_icons::theme::ThemeId;
-    use srx_proto::ChatStreamEvent;
+    use srx_proto::{BackendTrustTier, ChatStreamEvent, ChatStreamEventKind};
 
     /// Real ACP tool events recorded by `srx-agent` `tests/acp_tool_events_record.rs`.
     const FIXTURE: &str = include_str!("testdata/acp_tool_events.jsonl");
@@ -621,5 +621,148 @@ mod tool_row_drain_tests {
         assert_eq!(view.chat_timeline.block_count(), 1);
         assert_eq!(tool_row(&view, 0).0, ToolRowStatus::Ok);
         assert_eq!(tool_output(&view, 0), "partial bytes");
+    }
+
+    fn ev(seq: u64, turn: &str, kind: ChatStreamEventKind) -> ChatStreamEvent {
+        ChatStreamEvent {
+            seq,
+            session_id: "s-1".to_owned(),
+            turn_id: turn.to_owned(),
+            trust_tier: BackendTrustTier::NativeLocal,
+            kind,
+        }
+    }
+
+    fn text(seq: u64, body: &str) -> ChatStreamEvent {
+        ev(
+            seq,
+            "t-1",
+            ChatStreamEventKind::TextDelta {
+                text: body.to_owned(),
+            },
+        )
+    }
+
+    fn start(seq: u64, call_id: &str, name: &str) -> ChatStreamEvent {
+        ev(
+            seq,
+            "t-1",
+            ChatStreamEventKind::ToolCallStart {
+                call_id: call_id.to_owned(),
+                name: name.to_owned(),
+                args_preview: String::new(),
+            },
+        )
+    }
+
+    fn completed(seq: u64) -> ChatStreamEvent {
+        ev(
+            seq,
+            "t-1",
+            ChatStreamEventKind::TurnCompleted {
+                tokens_in: 0,
+                tokens_out: 0,
+                ttft_ms: 0,
+            },
+        )
+    }
+
+    fn para_text(view: &SharbhDesktopView, idx: usize) -> String {
+        match view.chat_timeline.block_at(idx) {
+            Some(MarkdownBlock::Paragraph { text, .. }) => text.clone(),
+            other => panic!("expected Paragraph at {idx}, got {other:?}"),
+        }
+    }
+
+    // The daemon streams text, a tool call, then more text in one turn. The tool row must render
+    // below the earlier text and above the later text. No text repeats and none drops.
+    #[test]
+    fn text_then_tool_then_text_keeps_write_order() {
+        let seq = [
+            text(1, "I will look at the file."),
+            start(2, "c-1", "read_file"),
+            ev(
+                3,
+                "t-1",
+                ChatStreamEventKind::ToolCallOutput {
+                    call_id: "c-1".to_owned(),
+                    inline_output: Some("file body".to_owned()),
+                    cas_digest: None,
+                    total_bytes: 9,
+                },
+            ),
+            ev(
+                4,
+                "t-1",
+                ChatStreamEventKind::ToolCallDone {
+                    call_id: "c-1".to_owned(),
+                    ok: true,
+                },
+            ),
+            text(5, "Here is the answer."),
+            completed(6),
+        ];
+        let mut view = new_view();
+        feed(&mut view, &seq);
+        assert_eq!(view.chat_timeline.block_count(), 3);
+        assert_eq!(para_text(&view, 0), "I will look at the file.");
+        let (status, title, _, _) = tool_row(&view, 1);
+        assert_eq!(status, ToolRowStatus::Ok);
+        assert_eq!(title, "read_file");
+        assert_eq!(para_text(&view, 2), "Here is the answer.");
+    }
+
+    // Two tool calls after one line of text both stay below that text, in call order.
+    #[test]
+    fn two_tools_after_text_stay_below_it() {
+        let seq = [
+            text(1, "Let me check two things."),
+            start(2, "c-1", "read_file"),
+            start(3, "c-2", "grep"),
+            completed(4),
+        ];
+        let mut view = new_view();
+        feed(&mut view, &seq);
+        assert_eq!(view.chat_timeline.block_count(), 3);
+        assert_eq!(para_text(&view, 0), "Let me check two things.");
+        assert_eq!(tool_row(&view, 1).1, "read_file");
+        assert_eq!(tool_row(&view, 2).1, "grep");
+    }
+
+    // A cancelled turn keeps the earlier text above the stopped tool row.
+    #[test]
+    fn cancelled_turn_keeps_text_above_tool() {
+        let seq = [
+            text(1, "Working on it."),
+            start(2, "c-1", "sleep"),
+            ev(3, "t-1", ChatStreamEventKind::TurnCancelled),
+        ];
+        let mut view = new_view();
+        feed(&mut view, &seq);
+        assert_eq!(view.chat_timeline.block_count(), 2);
+        assert_eq!(para_text(&view, 0), "Working on it.");
+        assert_eq!(tool_row(&view, 1).0, ToolRowStatus::Stopped);
+    }
+
+    // An open code fence before a tool call stays one fence, never two broken halves.
+    #[test]
+    fn open_code_fence_before_tool_is_not_split() {
+        let seq = [
+            text(1, "Here:\n```rust\nlet x = 1;"),
+            start(2, "c-1", "read_file"),
+            text(3, "\nlet y = 2;\n```\n"),
+            completed(4),
+        ];
+        let mut view = new_view();
+        feed(&mut view, &seq);
+        let fences = (0..view.chat_timeline.block_count())
+            .filter(|&i| {
+                matches!(
+                    view.chat_timeline.block_at(i),
+                    Some(MarkdownBlock::CodeFence { .. })
+                )
+            })
+            .count();
+        assert_eq!(fences, 1, "open fence must not split into two halves");
     }
 }

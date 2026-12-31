@@ -161,6 +161,26 @@ impl IncrementalMarkdownDoc {
         self.streaming_tail_raw.clear();
     }
 
+    /// Seals the streaming tail before a thinking or tool row joins the sealed prefix.
+    ///
+    /// A row goes into `sealed_blocks`, which renders above the streaming tail. Text that the
+    /// model wrote earlier in the same turn sits in the tail. Without this step, a new row jumps
+    /// above that earlier text. This seals the earlier text first, so the row stays below it.
+    ///
+    /// An open code fence stays unsealed. If the tail sealed mid-fence, the parser would close the
+    /// fence at the text end, and the next delta would open a second fence. One block would split
+    /// into two broken halves. The open fence stays in the tail and completes with later deltas.
+    fn seal_tail_before_row(&mut self) {
+        if self.streaming_tail_raw.is_empty() {
+            return;
+        }
+        if tail_in_open_code_fence(&self.streaming_tail_raw) {
+            return;
+        }
+        self.sealed_blocks.append(&mut self.streaming_tail_blocks);
+        self.streaming_tail_raw.clear();
+    }
+
     /// Clears all sealed and unsealed blocks from the timeline.
     pub fn clear(&mut self) {
         self.sealed_blocks.clear();
@@ -176,6 +196,7 @@ impl IncrementalMarkdownDoc {
 
     /// Appends a collapsible thinking row to the sealed timeline and returns its id.
     pub fn push_thinking(&mut self, summary: impl Into<String>, body: impl Into<String>) -> u64 {
+        self.seal_tail_before_row();
         let id = self.next_row_id;
         self.next_row_id = self.next_row_id.saturating_add(1);
         self.sealed_blocks.push(MarkdownBlock::ThinkingRow {
@@ -264,6 +285,7 @@ impl IncrementalMarkdownDoc {
             }
             return *id;
         }
+        self.seal_tail_before_row();
         let id = self.next_row_id;
         self.next_row_id = self.next_row_id.saturating_add(1);
         self.sealed_blocks.push(MarkdownBlock::ToolRow {
@@ -307,6 +329,7 @@ impl IncrementalMarkdownDoc {
             *row_total = total_bytes;
             return *id;
         }
+        self.seal_tail_before_row();
         let id = self.next_row_id;
         self.next_row_id = self.next_row_id.saturating_add(1);
         self.sealed_blocks.push(MarkdownBlock::ToolRow {
@@ -448,6 +471,44 @@ fn heading_level_num(level: HeadingLevel) -> u8 {
         HeadingLevel::H5 => 5,
         HeadingLevel::H6 => 6,
     }
+}
+
+/// Returns `true` when `raw` ends inside an unclosed fenced code block.
+///
+/// The scan tracks backtick and tilde fences. An opening fence needs three or more marker
+/// characters. A closing fence uses the same character, a length at or above the opening run, and
+/// no trailing text. The scan ignores indented code, which never leaves a stray fence marker.
+fn tail_in_open_code_fence(raw: &str) -> bool {
+    let mut open: Option<(char, usize)> = None;
+    for line in raw.split('\n') {
+        let trimmed = line.trim_start();
+        let marker = match trimmed.chars().next() {
+            Some(c @ ('`' | '~')) => {
+                let run = trimmed.chars().take_while(|&x| x == c).count();
+                if run >= 3 { Some((c, run)) } else { None }
+            }
+            _ => None,
+        };
+        match (open, marker) {
+            (None, Some((marker_char, run))) => {
+                let info = &trimmed[run..];
+                // A backtick fence info string must hold no backtick, so inline code never opens one.
+                if marker_char == '`' && info.contains('`') {
+                    continue;
+                }
+                open = Some((marker_char, run));
+            }
+            (Some((open_char, open_run)), Some((marker_char, run)))
+                if marker_char == open_char
+                    && run >= open_run
+                    && trimmed[run..].trim().is_empty() =>
+            {
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    open.is_some()
 }
 
 fn parse_markdown_blocks(input: &str, link_guard: &Osc8LinkGuard) -> Vec<MarkdownBlock> {
@@ -883,5 +944,49 @@ mod tests {
         } else {
             panic!("expected streaming paragraph");
         }
+    }
+
+    #[test]
+    fn open_code_fence_detector_tracks_backtick_and_tilde() {
+        assert!(!tail_in_open_code_fence("I will look at the file."));
+        assert!(!tail_in_open_code_fence("```rust\nlet x = 1;\n```"));
+        assert!(tail_in_open_code_fence("Here:\n```rust\nlet x = 1;"));
+        assert!(tail_in_open_code_fence("~~~\ncode"));
+        assert!(!tail_in_open_code_fence("~~~\ncode\n~~~"));
+        // A shorter run does not close a longer fence; a longer run does.
+        assert!(tail_in_open_code_fence("````\ncode\n```"));
+        assert!(!tail_in_open_code_fence("```\ncode\n````"));
+        // Inline backticks do not open a fence.
+        assert!(!tail_in_open_code_fence("use `cargo` now"));
+    }
+
+    #[test]
+    fn row_seals_open_text_but_keeps_open_fence_whole() {
+        // A tool row seals the earlier text first, so the row stays below it.
+        let mut doc = IncrementalMarkdownDoc::new("/tmp/repo");
+        doc.push_delta("I will look at the file.");
+        let _ = doc.upsert_tool_start("t-1", "c-1", "read_file");
+        assert_eq!(doc.sealed_len(), 2);
+        assert!(matches!(
+            doc.block_at(0),
+            Some(MarkdownBlock::Paragraph { .. })
+        ));
+        assert!(matches!(
+            doc.block_at(1),
+            Some(MarkdownBlock::ToolRow { .. })
+        ));
+        assert!(!doc.has_streaming_tail());
+
+        // An open fence stays in the tail, so a later delta completes one fence, not two halves.
+        let mut doc2 = IncrementalMarkdownDoc::new("/tmp/repo");
+        doc2.push_delta("Here:\n```rust\nlet x = 1;");
+        let _ = doc2.upsert_tool_start("t-1", "c-1", "read_file");
+        assert!(doc2.has_streaming_tail());
+        doc2.push_delta("\nlet y = 2;\n```\n");
+        doc2.seal_turn();
+        let fences = (0..doc2.block_count())
+            .filter(|&i| matches!(doc2.block_at(i), Some(MarkdownBlock::CodeFence { .. })))
+            .count();
+        assert_eq!(fences, 1, "open fence must not split into two halves");
     }
 }
