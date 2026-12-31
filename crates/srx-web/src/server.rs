@@ -24297,8 +24297,17 @@ fn dispatch(
                     "Invalid or revoked session token.".to_owned(),
                 ));
             };
+            let provider_filter = match validate_web_models_provider_query(
+                req.query.get("provider").map(String::as_str),
+            ) {
+                Ok(f) => f,
+                Err(msg) => {
+                    return HttpResponse::err_json(&WebError::BadRequest(msg.to_owned()));
+                }
+            };
             let providers: Vec<_> = crate::ui::OPENCODE_WEB_PROVIDERS
                 .iter()
+                .filter(|(id, _, _)| provider_filter.as_deref().is_none_or(|f| *id == f))
                 .map(|(id, category, capabilities)| {
                     json!({
                         "id": id,
@@ -25544,17 +25553,21 @@ fn dispatch(
                             .get("session_id")
                             .cloned()
                             .unwrap_or_else(|| "active".to_owned());
-                        match fork_daemon_session(
-                            sd,
-                            &SessionForkReq {
-                                session_id,
-                                turn_index: None,
-                                isolated_worktree: false,
-                                worktree_slug: None,
-                            },
-                        ) {
-                            Ok(f) => ("alert-ok", format!("Forked session {}.", f.new_session_id)),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let fork_req = SessionForkReq {
+                            session_id,
+                            turn_index: None,
+                            isolated_worktree: false,
+                            worktree_slug: None,
+                        };
+                        if let Err(msg) = validate_web_session_fork_request(&fork_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match fork_daemon_session(sd, &fork_req) {
+                                Ok(f) => {
+                                    ("alert-ok", format!("Forked session {}.", f.new_session_id))
+                                }
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/question/answer" => {
@@ -25773,6 +25786,14 @@ fn dispatch(
                             .get("trust_ring")
                             .map(|s| s.trim().to_owned())
                             .filter(|s| !s.is_empty());
+                        let scope = form
+                            .get("scope")
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty());
+                        let session_id = form
+                            .get("session_id")
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty());
                         let pool_req = srx_proto::PoolActionReq {
                             action,
                             provider,
@@ -25780,8 +25801,8 @@ fn dispatch(
                             trust_ring,
                             expected_token_epoch: None,
                             surface_kind: Some("web".to_owned()),
-                            scope: None,
-                            session_id: None,
+                            scope,
+                            session_id,
                         };
                         if let Err(msg) = validate_web_pool_action_request(&pool_req) {
                             record_audit(
@@ -26521,6 +26542,8 @@ fn dispatch(
             let parsed: Result<SessionForkReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid session fork JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_session_fork_request(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -30828,6 +30851,8 @@ mod editor_web_tests {
             trust_ring: Some("org_zdr".to_owned()),
             expected_token_epoch: None,
             surface_kind: Some("web".to_owned()),
+            scope: None,
+            session_id: None,
         };
         assert!(validate_web_pool_action_request(&valid_pool).is_ok());
 
@@ -30888,6 +30913,103 @@ mod editor_web_tests {
         assert_eq!(validate_web_include_archived_query(Some("true")), Ok(true));
         assert!(validate_web_include_archived_query(Some("yes")).is_err());
         assert!(validate_web_include_archived_query(Some("1\u{202E}")).is_err());
+    }
+
+    #[test]
+    fn wave31_web_validates_models_provider_pool_scope_and_session_fork_fail_closed() {
+        assert_eq!(validate_web_models_provider_query(None), Ok(None));
+        assert_eq!(
+            validate_web_models_provider_query(Some(" OpenAI ")),
+            Ok(Some("openai".to_owned()))
+        );
+        for bad in ["", "   ", "bad provider", "a/b", "x\u{202E}y"] {
+            assert!(validate_web_models_provider_query(Some(bad)).is_err());
+        }
+
+        let scoped_ok = srx_proto::PoolActionReq {
+            action: "switch".to_owned(),
+            provider: "anthropic".to_owned(),
+            account_fp: "fp-01".to_owned(),
+            trust_ring: None,
+            expected_token_epoch: None,
+            surface_kind: Some("web".to_owned()),
+            scope: Some("pin_thread".to_owned()),
+            session_id: Some("sess-1".to_owned()),
+        };
+        assert!(validate_web_pool_action_request(&scoped_ok).is_ok());
+        assert!(
+            validate_web_pool_action_request(&srx_proto::PoolActionReq {
+                scope: Some("next_turn".to_owned()),
+                ..scoped_ok.clone()
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_pool_action_request(&srx_proto::PoolActionReq {
+                scope: Some("default".to_owned()),
+                session_id: None,
+                ..scoped_ok.clone()
+            })
+            .is_ok()
+        );
+        for bad in [
+            srx_proto::PoolActionReq {
+                session_id: None,
+                ..scoped_ok.clone()
+            },
+            srx_proto::PoolActionReq {
+                action: "drain".to_owned(),
+                ..scoped_ok.clone()
+            },
+            srx_proto::PoolActionReq {
+                scope: Some("forever".to_owned()),
+                ..scoped_ok.clone()
+            },
+            srx_proto::PoolActionReq {
+                session_id: Some("bad id".to_owned()),
+                ..scoped_ok
+            },
+        ] {
+            assert!(validate_web_pool_action_request(&bad).is_err());
+        }
+
+        assert!(
+            validate_web_session_fork_request(&SessionForkReq {
+                session_id: "sess-1".to_owned(),
+                turn_index: Some(2),
+                isolated_worktree: true,
+                worktree_slug: Some("fork-1".to_owned()),
+            })
+            .is_ok()
+        );
+        for bad in [
+            SessionForkReq {
+                session_id: "   ".to_owned(),
+                turn_index: None,
+                isolated_worktree: false,
+                worktree_slug: None,
+            },
+            SessionForkReq {
+                session_id: "s\u{202E}1".to_owned(),
+                turn_index: None,
+                isolated_worktree: false,
+                worktree_slug: None,
+            },
+            SessionForkReq {
+                session_id: "sess-1".to_owned(),
+                turn_index: None,
+                isolated_worktree: true,
+                worktree_slug: Some("../escape".to_owned()),
+            },
+            SessionForkReq {
+                session_id: "sess-1".to_owned(),
+                turn_index: None,
+                isolated_worktree: true,
+                worktree_slug: Some("-flag".to_owned()),
+            },
+        ] {
+            assert!(validate_web_session_fork_request(&bad).is_err());
+        }
     }
 }
 
@@ -31547,6 +31669,42 @@ fn validate_web_pool_action_request(req: &srx_proto::PoolActionReq) -> Result<()
             return Err("surface_kind is invalid.");
         }
     }
+    let normalized_scope = match req.scope.as_deref() {
+        Some(raw) => {
+            if has_unsafe_web_form_char(raw) || raw.trim().len() > 32 {
+                return Err("pool scope is invalid.");
+            }
+            let scope = raw.trim().to_ascii_lowercase();
+            if !matches!(scope.as_str(), "default" | "pin_thread" | "next_turn") {
+                return Err("pool scope is invalid.");
+            }
+            Some(scope)
+        }
+        None => None,
+    };
+    if let Some(raw_sid) = req.session_id.as_deref() {
+        let sid = raw_sid.trim();
+        if has_unsafe_web_form_char(raw_sid)
+            || sid.is_empty()
+            || sid.len() > 128
+            || !sid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err("session_id is invalid.");
+        }
+    }
+    if matches!(
+        normalized_scope.as_deref(),
+        Some("pin_thread" | "next_turn")
+    ) {
+        if action != "switch" {
+            return Err("scope requires switch action.");
+        }
+        if req.session_id.is_none() {
+            return Err("session_id is required for scoped switch.");
+        }
+    }
     Ok(())
 }
 
@@ -31585,6 +31743,51 @@ fn validate_web_include_archived_query(raw: Option<&str>) -> Result<bool, &'stat
         "1" | "true" => Ok(true),
         _ => Err("include_archived query parameter is invalid."),
     }
+}
+
+fn validate_web_models_provider_query(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    if has_unsafe_web_form_char(s) {
+        return Err("provider query parameter is invalid.");
+    }
+    let p = s.trim();
+    if p.is_empty()
+        || p.len() > 64
+        || !p
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        return Err("provider query parameter is invalid.");
+    }
+    Ok(Some(p.to_ascii_lowercase()))
+}
+
+fn validate_web_session_fork_request(req: &SessionForkReq) -> Result<(), &'static str> {
+    let sid = req.session_id.trim();
+    if sid.is_empty()
+        || sid.chars().count() > 128
+        || sid.chars().any(char::is_whitespace)
+        || has_unsafe_web_form_char(&req.session_id)
+    {
+        return Err("session_id is invalid.");
+    }
+    if let Some(raw) = req.worktree_slug.as_deref() {
+        let slug = raw.trim();
+        if has_unsafe_web_form_char(raw)
+            || slug.is_empty()
+            || slug.len() > 64
+            || slug.starts_with('-')
+            || slug.contains("..")
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err("worktree_slug is invalid.");
+        }
+    }
+    Ok(())
 }
 
 fn map_frontier_status_code(raw: &str) -> Option<&'static str> {

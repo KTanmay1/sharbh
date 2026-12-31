@@ -535,6 +535,12 @@ impl OpenCodeDeskState {
 
     /// Toggles `session_id` in the local pinned list and returns the new ordered IDs.
     pub fn toggle_pin_local(&mut self, session_id: &str) -> Vec<String> {
+        if session_id
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+        {
+            return self.pinned_ids.clone();
+        }
         let clean = session_id.trim();
         if let Some(pos) = self
             .pinned_ids
@@ -543,10 +549,8 @@ impl OpenCodeDeskState {
         {
             self.pinned_ids.remove(pos);
         } else if !clean.is_empty()
-            && clean.len() <= MAX_PIN_ID_BYTES
-            && !clean
-                .chars()
-                .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+            && clean.chars().count() <= MAX_PIN_ID_BYTES
+            && !clean.chars().any(char::is_whitespace)
             && self.pinned_ids.len() < MAX_PINNED_SESSIONS
             && !self.pinned_ids.iter().any(|id| id == clean)
         {
@@ -626,17 +630,21 @@ impl OpenCodeDeskState {
 
     /// Sanitizes a workspace-relative path for a hash-anchored diff comment.
     pub fn sanitize_diff_comment_path(raw: &str) -> Option<String> {
+        if raw
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+        {
+            return None;
+        }
         let mut trimmed = raw.trim();
         while let Some(rest) = trimmed.strip_prefix("./") {
             trimmed = rest;
         }
         if trimmed.is_empty()
+            || trimmed.chars().count() > 512
             || trimmed.starts_with('/')
             || trimmed.contains('\0')
             || trimmed.contains('\\')
-            || trimmed
-                .chars()
-                .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
         {
             return None;
         }
@@ -697,14 +705,23 @@ impl OpenCodeDeskState {
 
     /// Validates an OS-keychain reference (`keychain://...`), rejecting raw secrets fail-closed.
     pub fn validate_keychain_ref(raw: &str) -> Option<String> {
+        if raw
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+        {
+            return None;
+        }
         let trimmed = raw.trim();
         let suffix = trimmed.strip_prefix("keychain://")?;
         if suffix.is_empty()
             || trimmed.len() > 160
-            || trimmed
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || srx_policy::is_invisible_format(c))
+            || trimmed.contains("..")
+            || trimmed.chars().any(char::is_whitespace)
         {
+            return None;
+        }
+        let (svc, acct) = suffix.split_once('/')?;
+        if svc.is_empty() || acct.is_empty() || acct.contains('/') {
             return None;
         }
         Some(trimmed.to_owned())
@@ -2129,5 +2146,34 @@ mod tests {
         );
         assert!(OpenCodeDeskState::parse_auth_add_draft("openai empty keychain://").is_none());
         assert!(OpenCodeDeskState::parse_auth_add_draft("openai onlytwo").is_none());
+    }
+
+    #[test]
+    fn wave31_desk_keychain_diff_path_and_pin_hardening() {
+        assert_eq!(
+            OpenCodeDeskState::validate_keychain_ref("keychain://sharbh.openai/work"),
+            Some("keychain://sharbh.openai/work".to_owned())
+        );
+        for bad in [
+            "keychain://onlyservice",
+            "keychain://svc/a/b",
+            "keychain://svc/../x",
+            "keychain://svc/acct\u{202E}",
+        ] {
+            assert!(OpenCodeDeskState::validate_keychain_ref(bad).is_none());
+        }
+
+        assert!(OpenCodeDeskState::sanitize_diff_comment_path(&"a".repeat(513)).is_none());
+        assert!(OpenCodeDeskState::sanitize_diff_comment_path(" src/lib.rs\u{202E} ").is_none());
+        assert_eq!(
+            OpenCodeDeskState::sanitize_diff_comment_path("./src/lib.rs"),
+            Some("src/lib.rs".to_owned())
+        );
+
+        let mut desk = OpenCodeDeskState::default();
+        assert!(desk.toggle_pin_local("bad id").is_empty());
+        assert!(desk.toggle_pin_local(" s1\n").is_empty());
+        assert!(desk.toggle_pin_local("s\u{202E}1").is_empty());
+        assert_eq!(desk.toggle_pin_local("sess-1"), vec!["sess-1"]);
     }
 }

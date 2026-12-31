@@ -2105,6 +2105,21 @@ fn validate_tui_search_needle(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_ascii_lowercase())
 }
 
+fn validate_tui_machine_label(raw: &str) -> Result<String, &'static str> {
+    if has_unsafe_tui_field_char(raw) {
+        return Err("machine label contains invalid characters");
+    }
+    let label = raw.trim();
+    if label.is_empty()
+        || label.chars().count() > 64
+        || label.starts_with('-')
+        || label.chars().any(char::is_whitespace)
+    {
+        return Err("machine label must be 1 to 64 safe non-flag non-whitespace characters");
+    }
+    Ok(label.to_owned())
+}
+
 pub fn sanitize_tui_diff_comment_path(raw: &str) -> Option<String> {
     let mut trimmed = raw.trim();
     while let Some(rest) = trimmed.strip_prefix("./") {
@@ -3934,7 +3949,13 @@ pub fn dispatch_submitted_line(
                 }
             };
             let session_id = if let Some(explicit) = parts.next() {
-                explicit.to_owned()
+                match validate_tui_opencode_id(explicit) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        app.push_chat_line(&format!("[move] Refused: {msg}."));
+                        return TuiLoopAction::Continue;
+                    }
+                }
             } else {
                 match b.list_chat_sessions() {
                     Ok(rows) => match resolve_active_chat_session(app, &rows) {
@@ -4182,12 +4203,22 @@ pub fn dispatch_submitted_line(
                 }
             }
             let query_str = query_parts.join(" ");
+            let q = if query_str.trim().is_empty() {
+                String::new()
+            } else {
+                match validate_tui_search_needle(&query_str) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        app.push_chat_line(&format!("[sessions] Refused: {msg}."));
+                        return TuiLoopAction::Continue;
+                    }
+                }
+            };
             match b.list_chat_sessions_with_archived(include_archived) {
                 Ok(rows) if rows.is_empty() => {
                     app.push_chat_line("[sessions] No durable chat sessions yet.");
                 }
                 Ok(rows) => {
-                    let q = query_str.trim().to_ascii_lowercase();
                     let filtered: Vec<_> = if q.is_empty() {
                         rows.iter().collect()
                     } else {
@@ -4590,27 +4621,24 @@ pub fn dispatch_submitted_line(
                         }
                     }
                     ["remove", label] | ["remove", label, _, _] => {
-                        let clean_label = label.trim();
-                        if clean_label.is_empty()
-                            || clean_label.chars().count() > 64
-                            || clean_label
-                                .chars()
-                                .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
-                        {
-                            app.push_chat_line("[machines] Refused: invalid label.");
-                            return TuiLoopAction::Continue;
-                        }
+                        let clean_label = match validate_tui_machine_label(label) {
+                            Ok(v) => v,
+                            Err(msg) => {
+                                app.push_chat_line(&format!("[machines] Refused: {msg}."));
+                                return TuiLoopAction::Continue;
+                            }
+                        };
                         match b.manage_machine(&srx_proto::MachineManageReq {
                             action: "remove".to_owned(),
                             machine_id: None,
-                            label: clean_label.to_owned(),
+                            label: clean_label.clone(),
                             transport: String::new(),
                             host: String::new(),
                             user: None,
                         }) {
                             Ok(rows) => app.push_chat_line(&format!(
                                 "[machines] remove '{}' ok ({} configured).",
-                                app.scrub_text(clean_label),
+                                app.scrub_text(&clean_label),
                                 rows.len()
                             )),
                             Err(e) => app.push_chat_line(&format!("[machines] {e}")),
@@ -12088,6 +12116,21 @@ mod sublime_runtime_tests {
         assert!(validate_tui_search_needle("   ").is_err());
         assert!(validate_tui_search_needle("q\u{202E}").is_err());
         assert!(validate_tui_search_needle(&"a".repeat(257)).is_err());
+    }
+
+    #[test]
+    fn wave31_tui_move_sessions_and_machine_remove_validators_fail_closed() {
+        assert_eq!(
+            validate_tui_machine_label(" build-box "),
+            Ok("build-box".to_owned())
+        );
+        for bad in ["", "   ", "-flag", "bad label", "box\u{202E}1"] {
+            assert!(validate_tui_machine_label(bad).is_err());
+        }
+        assert!(validate_tui_opencode_id("sess-1").is_ok());
+        assert!(validate_tui_opencode_id("sess\u{202E}1").is_err());
+        assert_eq!(validate_tui_search_needle(" Plan "), Ok("plan".to_owned()));
+        assert!(validate_tui_search_needle("bad\u{202E}q").is_err());
     }
 
     #[test]

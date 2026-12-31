@@ -6645,6 +6645,42 @@ fn validate_gateway_pool_action_body(body: &[u8]) -> Result<(), &'static str> {
             return Err("surface_kind is invalid");
         }
     }
+    let normalized_scope = match req.scope.as_deref() {
+        Some(raw) => {
+            if has_unsafe_gateway_field_char(raw) || raw.trim().len() > 32 {
+                return Err("pool scope is invalid");
+            }
+            let scope = raw.trim().to_ascii_lowercase();
+            if !matches!(scope.as_str(), "default" | "pin_thread" | "next_turn") {
+                return Err("pool scope is invalid");
+            }
+            Some(scope)
+        }
+        None => None,
+    };
+    if let Some(raw_sid) = req.session_id.as_deref() {
+        let sid = raw_sid.trim();
+        if has_unsafe_gateway_field_char(raw_sid)
+            || sid.is_empty()
+            || sid.len() > 128
+            || !sid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err("session_id is invalid");
+        }
+    }
+    if matches!(
+        normalized_scope.as_deref(),
+        Some("pin_thread" | "next_turn")
+    ) {
+        if action != "switch" {
+            return Err("scope requires switch action");
+        }
+        if req.session_id.is_none() {
+            return Err("session_id is required for scoped switch");
+        }
+    }
     Ok(())
 }
 
@@ -9582,6 +9618,26 @@ mod opencode_tests {
             let mut q = BTreeMap::new();
             q.insert("provider".to_owned(), bad_val.to_owned());
             assert!(validate_gateway_models_query(&q).is_err());
+        }
+    }
+
+    #[test]
+    fn wave31_gateway_validates_scoped_pool_action_overrides_fail_closed() {
+        for ok in [
+            br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"sess-1"}"#.as_slice(),
+            br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"next_turn","session_id":"sess-1"}"#.as_slice(),
+            br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"default"}"#.as_slice(),
+        ] {
+            assert!(validate_gateway_pool_action_body(ok).is_ok());
+        }
+        for bad in [
+            br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread"}"#.as_slice(),
+            br#"{"action":"drain","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"sess-1"}"#.as_slice(),
+            br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"forever","session_id":"sess-1"}"#.as_slice(),
+            br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"bad id"}"#.as_slice(),
+            br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"s\u202e1"}"#.as_slice(),
+        ] {
+            assert!(validate_gateway_pool_action_body(bad).is_err());
         }
     }
 }
