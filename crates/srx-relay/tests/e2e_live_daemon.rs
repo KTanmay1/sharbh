@@ -1431,7 +1431,10 @@ done\n",
             rd_head.starts_with("HTTP/1.1 200 OK"),
             "{rd_head} {rd_body}"
         );
-        assert!(rd_body.contains("\"status\":\"redone\""), "{rd_body}");
+        assert!(
+            rd_body.contains("\"status\":\"redo_chat_only\""),
+            "{rd_body}"
+        );
         assert!(rd_body.contains("\"affected_turns\":1"), "{rd_body}");
 
         let (in_head, in_body) = http_post(

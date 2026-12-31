@@ -3768,7 +3768,7 @@ done\n",
         let _ = h.join();
         assert_eq!(redo_resp.status, 200, "{}", redo_resp.body);
         assert!(
-            redo_resp.body.contains("\"status\":\"redone\""),
+            redo_resp.body.contains("\"status\":\"redo_chat_only\""),
             "{}",
             redo_resp.body
         );

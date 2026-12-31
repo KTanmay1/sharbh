@@ -1630,6 +1630,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                         (Vec::new(), 0)
                     }
                 };
+                let files_restored = !restore_points.is_empty();
                 if !removed_rows.is_empty() || !restore_points.is_empty() {
                     let mut undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
                         DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned())
@@ -1649,12 +1650,21 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                         restore_points,
                     });
                 }
-                let st = if matches!(req.phase, RevertPhaseDto::Commit) {
-                    "committed"
+                if matches!(req.phase, RevertPhaseDto::Commit) {
+                    ("committed", deleted)
+                } else if files_restored {
+                    // A Restore Point put the files of the turn back.
+                    ("undone", deleted)
+                } else if deleted > 0 {
+                    // The chat went back, but no Restore Point exists for these
+                    // turns, so no file changed. Report that plainly.
+                    ("undo_chat_only", deleted)
                 } else {
-                    "undone"
-                };
-                (st, deleted)
+                    return Err(DaemonError::BadRequest(
+                        "Nothing to undo: there is no earlier turn and no Restore Point."
+                            .to_owned(),
+                    ));
+                }
             }
             RevertPhaseDto::Redo => {
                 let frame = {
@@ -1691,7 +1701,13 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                         )
                         .map_err(|e| DaemonError::Store(e.to_string()))?;
                     }
-                    ("redone", restored)
+                    if restore_points.is_empty() {
+                        // The chat moved forward, but no Restore Point was re-applied,
+                        // so no file changed.
+                        ("redo_chat_only", restored)
+                    } else {
+                        ("redone", restored)
+                    }
                 } else {
                     ("redo_noop", 0)
                 }
@@ -3285,6 +3301,84 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use srx_proto::{ApprovalDecideSignedReq, PairCreateReq, PinSyncAction};
 
+    fn chatonly_prompt(
+        rt: &DaemonRuntime,
+        session_id: &str,
+        text: &str,
+    ) -> Result<(), DaemonError> {
+        rt.handle_chat_prompt(&ChatPromptReq {
+            session_id: session_id.to_owned(),
+            prompt: text.to_owned(),
+            delivery: InboxDeliveryMode::Steer,
+            agent_mode: "Build".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn chat_revert_without_a_restore_point_reports_chat_only()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-oc-chatonly-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+        let sess = rt.handle_chat_session_create(&ChatSessionCreateReq::default())?;
+        chatonly_prompt(&rt, &sess.session_id, "hello world")?;
+
+        // The turn saved no Restore Point (no file edit), so an undo reverts only
+        // the chat. The status must not claim a Restore Point was undone.
+        let undo = rt.handle_chat_revert(&ChatRevertReq {
+            session_id: sess.session_id.clone(),
+            phase: RevertPhaseDto::Undo,
+            target_node_id: None,
+            expected_worktree_digest: None,
+        })?;
+        assert_eq!(undo.status, "undo_chat_only");
+        assert!(undo.affected_turns >= 1);
+
+        let redo = rt.handle_chat_revert(&ChatRevertReq {
+            session_id: sess.session_id.clone(),
+            phase: RevertPhaseDto::Redo,
+            target_node_id: None,
+            expected_worktree_digest: None,
+        })?;
+        assert_eq!(redo.status, "redo_chat_only");
+        assert!(redo.affected_turns >= 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn chat_undo_with_nothing_to_revert_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-oc-nothing-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+        let sess = rt.handle_chat_session_create(&ChatSessionCreateReq::default())?;
+
+        // No turn and no Restore Point: an undo must refuse like other failures,
+        // not report a false success.
+        let outcome = rt.handle_chat_revert(&ChatRevertReq {
+            session_id: sess.session_id.clone(),
+            phase: RevertPhaseDto::Undo,
+            target_node_id: None,
+            expected_worktree_digest: None,
+        });
+        assert!(
+            matches!(outcome, Err(DaemonError::BadRequest(_))),
+            "undo with nothing to revert must be refused: {outcome:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
     #[test]
     fn opencode_chat_btw_revert_pin_diff_auth_machine_and_signed_approval()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3336,7 +3430,7 @@ mod tests {
             target_node_id: None,
             expected_worktree_digest: None,
         })?;
-        assert_eq!(rev.status, "undone");
+        assert_eq!(rev.status, "undo_chat_only");
         assert_eq!(rev.affected_turns, 1);
 
         let redo = rt.handle_chat_revert(&ChatRevertReq {
@@ -3345,7 +3439,7 @@ mod tests {
             target_node_id: None,
             expected_worktree_digest: None,
         })?;
-        assert_eq!(redo.status, "redone");
+        assert_eq!(redo.status, "redo_chat_only");
         assert_eq!(redo.affected_turns, 1);
 
         let redo_empty = rt.handle_chat_revert(&ChatRevertReq {
@@ -3419,7 +3513,7 @@ mod tests {
             target_node_id: None,
             expected_worktree_digest: None,
         })?;
-        assert_eq!(redone_all.status, "redone");
+        assert_eq!(redone_all.status, "redo_chat_only");
         assert_eq!(redone_all.affected_turns, 2);
         assert_eq!(
             rt.handle_chat_session_get(&ChatSessionIdReq {

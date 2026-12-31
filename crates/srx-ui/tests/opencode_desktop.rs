@@ -131,7 +131,7 @@ mod unix_ui_opencode_tests {
             })
             .unwrap_or_else(|e| panic!("revert_chat undo: {e}"));
         assert_eq!(undone.phase, "undo");
-        assert_eq!(undone.status, "undone");
+        assert_eq!(undone.status, "undo_chat_only");
         assert_eq!(undone.affected_turns, 1);
 
         let redone = client
@@ -143,7 +143,7 @@ mod unix_ui_opencode_tests {
             })
             .unwrap_or_else(|e| panic!("revert_chat redo: {e}"));
         assert_eq!(redone.phase, "redo");
-        assert_eq!(redone.status, "redone");
+        assert_eq!(redone.status, "redo_chat_only");
         assert_eq!(redone.affected_turns, 1);
 
         let pair = client

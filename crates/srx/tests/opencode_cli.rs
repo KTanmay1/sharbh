@@ -223,8 +223,8 @@ mod unix_opencode_cli_tests {
         );
         let redo_stdout = String::from_utf8_lossy(&redo_out.stdout);
         assert!(
-            redo_stdout.contains("redone") && redo_stdout.contains("1"),
-            "expected redo to restore 1 turn: {redo_stdout}"
+            redo_stdout.contains("chat moved forward") && redo_stdout.contains("1"),
+            "expected redo to move the chat forward 1 turn: {redo_stdout}"
         );
 
         // `srx sessions fork`, `interrupt`, and `cancel-inbox` (Wave 7).
