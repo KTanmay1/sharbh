@@ -378,6 +378,34 @@ fn format_request_id(bytes: [u8; 16]) -> String {
     )
 }
 
+const MAX_TUI_RESUME_REPLAY_NODES: usize = 40;
+
+fn approval_decision_note(decision: ApprovalDecisionOption) -> Option<String> {
+    match decision {
+        ApprovalDecisionOption::AllowScopedSession => Some("allow_for_session".to_owned()),
+        ApprovalDecisionOption::AllowOnce
+        | ApprovalDecisionOption::Deny
+        | ApprovalDecisionOption::AskQuestion => None,
+    }
+}
+
+fn replay_session_nodes_into_chat(app: &mut TuiApp, nodes: &[srx_proto::ChatNodeRecord]) {
+    app.chat_lines.clear();
+    let start = nodes.len().saturating_sub(MAX_TUI_RESUME_REPLAY_NODES);
+    for node in &nodes[start..] {
+        let content = app.scrub_text(&node.content);
+        if content.trim().is_empty() {
+            continue;
+        }
+        let prefix = match node.role.trim().to_ascii_lowercase().as_str() {
+            "user" => "you> ".to_owned(),
+            "assistant" => "assistant> ".to_owned(),
+            _ => format!("[{}] ", app.scrub_text(&node.role)),
+        };
+        app.push_chat_line(&format!("{prefix}{content}"));
+    }
+}
+
 fn handle_approval_modal_key(app: &mut TuiApp, key: KeyEvent, bridge: Option<&DaemonBridge>) {
     let Some(modal) = app.approval_modal.as_mut() else {
         return;
@@ -414,7 +442,7 @@ fn handle_approval_modal_key(app: &mut TuiApp, key: KeyEvent, bridge: Option<&Da
                     approval_id,
                     allow,
                     actor: "srx-tui".to_owned(),
-                    note: None,
+                    note: approval_decision_note(decision),
                     payload_blake3,
                 };
                 match b.decide_approval(&req) {
@@ -3757,16 +3785,28 @@ pub fn dispatch_submitted_line(
                     });
                     if let Some(m) = matched {
                         app.active_chat_session_id = Some(m.session_id.clone());
+                        if !m.agent_mode.trim().is_empty() {
+                            app.active_mode = m.agent_mode.clone();
+                        }
+                        let turn_tag = match b.get_chat_session(&m.session_id) {
+                            Ok(detail) => {
+                                let count = detail.nodes.len();
+                                replay_session_nodes_into_chat(app, &detail.nodes);
+                                format!(" [{count} turn(s)]")
+                            }
+                            Err(_) => String::new(),
+                        };
                         let title_tag = if m.title.is_empty() {
                             String::new()
                         } else {
                             format!(" \"{}\"", app.scrub_text(&m.title))
                         };
                         app.push_chat_line(&format!(
-                            "[resume] active session set to {} ({}){}",
+                            "[resume] active session set to {} ({}){}{}",
                             app.scrub_text(&m.session_id),
                             app.scrub_text(&m.agent_mode),
-                            title_tag
+                            title_tag,
+                            turn_tag
                         ));
                     } else {
                         app.push_chat_line(&format!("[resume] No session matches '{rest}'."));
@@ -3883,13 +3923,21 @@ pub fn dispatch_submitted_line(
             };
             match b.create_chat_session(&srx_proto::ChatSessionCreateReq {
                 agent_mode,
+                repo_id: canonical_tui_repo_id(workspace_root),
                 ..srx_proto::ChatSessionCreateReq::default()
             }) {
-                Ok(s) => app.push_chat_line(&format!(
-                    "[new] created {} ({})",
-                    app.scrub_text(&s.session_id),
-                    app.scrub_text(&s.agent_mode)
-                )),
+                Ok(s) => {
+                    app.active_chat_session_id = Some(s.session_id.clone());
+                    if !s.agent_mode.trim().is_empty() {
+                        app.active_mode = s.agent_mode.clone();
+                    }
+                    app.chat_lines.clear();
+                    app.push_chat_line(&format!(
+                        "[new] created {} ({})",
+                        app.scrub_text(&s.session_id),
+                        app.scrub_text(&s.agent_mode)
+                    ));
+                }
                 Err(e) => app.push_chat_line(&format!("[new] {e}")),
             }
             return TuiLoopAction::Continue;
@@ -12160,5 +12208,69 @@ mod sublime_runtime_tests {
             "expected cancel line in {:?}",
             app.chat_lines
         );
+    }
+
+    #[test]
+    fn approval_decision_note_maps_scoped_session_only() {
+        assert_eq!(
+            approval_decision_note(ApprovalDecisionOption::AllowScopedSession),
+            Some("allow_for_session".to_owned())
+        );
+        assert_eq!(
+            approval_decision_note(ApprovalDecisionOption::AllowOnce),
+            None
+        );
+        assert_eq!(approval_decision_note(ApprovalDecisionOption::Deny), None);
+        assert_eq!(
+            approval_decision_note(ApprovalDecisionOption::AskQuestion),
+            None
+        );
+    }
+
+    #[test]
+    fn replay_session_nodes_into_chat_clears_stale_lines_caps_and_scrubs_secrets() {
+        let mut app = TuiApp::new();
+        app.push_chat_line("stale line from previous session");
+        let secret = format!("{}{}", "ghp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+        let nodes: Vec<srx_proto::ChatNodeRecord> = (0..45)
+            .map(|i| srx_proto::ChatNodeRecord {
+                node_id: format!("n-{i}"),
+                session_id: "sess-r".to_owned(),
+                turn_index: i,
+                role: if i % 2 == 0 {
+                    "user".to_owned()
+                } else {
+                    "assistant".to_owned()
+                },
+                content: if i == 44 {
+                    format!("msg-{i} {secret}")
+                } else {
+                    format!("msg-{i}")
+                },
+                model_id: None,
+                reasoning: None,
+                trust_rank: 0,
+                tainted: false,
+                payload_cas_hex: String::new(),
+                created_ns: i as i64,
+            })
+            .collect();
+
+        replay_session_nodes_into_chat(&mut app, &nodes);
+        assert_eq!(app.chat_lines.len(), MAX_TUI_RESUME_REPLAY_NODES);
+        assert!(
+            !app.chat_lines.iter().any(|l| l.contains("stale line")),
+            "stale line must be cleared"
+        );
+        assert!(
+            !app.chat_lines.iter().any(|l| l.contains("msg-0")),
+            "oldest nodes beyond cap must be dropped"
+        );
+        assert!(app.chat_lines[0].contains("msg-5"));
+        assert!(app.chat_lines[0].starts_with("assistant> "));
+        assert!(app.chat_lines[1].starts_with("you> "));
+        let last = app.chat_lines.last().cloned().unwrap_or_default();
+        assert!(last.contains("msg-44"));
+        assert!(!last.contains("ghp_"), "secret leaked in replay: {last}");
     }
 }
