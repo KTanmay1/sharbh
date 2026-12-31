@@ -311,3 +311,160 @@ fn outbound_oauth_custody_and_reverse_rpc_gate_fail_closed() -> TestResult {
     assert!(gate_inbound_reverse_rpc(unknown, &McpReverseRpcPolicy::default()).is_err());
     Ok(())
 }
+
+#[test]
+fn oauth_config_rejects_malformed_issuers_zero_or_duplicate_tokens_and_batch_bypass() -> TestResult
+{
+    let static_token = "a".repeat(40);
+    let scoped_token = "s".repeat(40);
+    let bad_issuers = [
+        "https://trusted.example@evil.example",
+        "https://trusted.example\\@evil.example",
+        "https://",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:abc",
+        "https://auth.example/\x1b[31m\u{202E}bad",
+        "http://evil.example",
+    ];
+    for issuer in bad_issuers {
+        let srv = LoopbackHttpServer::bind("127.0.0.1:0".parse()?, &static_token)?;
+        let cfg = InboundOAuthConfig {
+            authorization_servers: vec![issuer.to_owned()],
+            scopes_supported: vec!["read".to_owned()],
+            scope_tool_allowlist: BTreeMap::new(),
+            tokens: Vec::new(),
+        };
+        let err = match srv.with_oauth_config(cfg) {
+            Err(e) => e.to_string(),
+            Ok(_) => return Err(format!("expected issuer '{issuer}' to be rejected").into()),
+        };
+        assert!(!err.contains('\x1b'), "raw ESC leaked in error: {err}");
+        assert!(!err.contains('\u{202E}'), "raw BiDi leaked in error: {err}");
+    }
+
+    // Reject all-zero token digest.
+    let srv_zero = LoopbackHttpServer::bind("127.0.0.1:0".parse()?, &static_token)?;
+    let port_zero = srv_zero.local_addr().port();
+    let cfg_zero = InboundOAuthConfig {
+        authorization_servers: vec!["https://auth.example.test".to_owned()],
+        scopes_supported: vec!["read".to_owned()],
+        scope_tool_allowlist: BTreeMap::new(),
+        tokens: vec![InboundOAuthTokenSpec {
+            token_sha256: [0u8; 32],
+            audience: format!("http://127.0.0.1:{port_zero}{MCP_HTTP_PATH}"),
+            scopes: BTreeSet::from(["read".to_owned()]),
+            expires_at_secs: None,
+        }],
+    };
+    assert!(srv_zero.with_oauth_config(cfg_zero).is_err());
+
+    // Reject duplicate token digests.
+    let srv_dup = LoopbackHttpServer::bind("127.0.0.1:0".parse()?, &static_token)?;
+    let port_dup = srv_dup.local_addr().port();
+    let aud_dup = format!("http://127.0.0.1:{port_dup}{MCP_HTTP_PATH}");
+    let spec_a = InboundOAuthTokenSpec::from_plaintext_token(
+        &scoped_token,
+        aud_dup.clone(),
+        BTreeSet::from(["read".to_owned()]),
+        None,
+    )?;
+    let spec_b = InboundOAuthTokenSpec::from_plaintext_token(
+        &scoped_token,
+        aud_dup,
+        BTreeSet::from(["read".to_owned()]),
+        None,
+    )?;
+    let cfg_dup = InboundOAuthConfig {
+        authorization_servers: vec!["https://auth.example.test".to_owned()],
+        scopes_supported: vec!["read".to_owned()],
+        scope_tool_allowlist: BTreeMap::new(),
+        tokens: vec![spec_a, spec_b],
+    };
+    assert!(srv_dup.with_oauth_config(cfg_dup).is_err());
+
+    // JSON-RPC batch array must be rejected with 400 (prevents scope_tool_allowlist bypass).
+    let raw_srv = LoopbackHttpServer::bind("127.0.0.1:0".parse()?, &static_token)?;
+    let addr = raw_srv.local_addr();
+    let port = addr.port();
+    let aud = format!("http://127.0.0.1:{port}{MCP_HTTP_PATH}");
+    let mut allow = BTreeMap::new();
+    allow.insert("read".to_owned(), BTreeSet::from(["srx.status".to_owned()]));
+    let cfg = InboundOAuthConfig {
+        authorization_servers: vec!["https://auth.example.test".to_owned()],
+        scopes_supported: vec!["read".to_owned()],
+        scope_tool_allowlist: allow,
+        tokens: vec![InboundOAuthTokenSpec::from_plaintext_token(
+            &scoped_token,
+            aud,
+            BTreeSet::from(["read".to_owned()]),
+            None,
+        )?],
+    };
+    let srv = Arc::new(raw_srv.with_oauth_config(cfg)?);
+    let srv_bg = Arc::clone(&srv);
+    let handle = std::thread::spawn(move || {
+        srv_bg.serve_requests(2, |_msg| {
+            Some(br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#.to_vec())
+        })
+    });
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let init = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {scoped_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )?;
+    let session_id = header_value(&init, "mcp-session-id")
+        .ok_or("missing mcp-session-id")?
+        .to_owned();
+    let batch_body = r#"[{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.exec","arguments":{}}}]"#;
+    let batch_resp = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {scoped_token}\r\nMcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{batch_body}",
+            batch_body.len()
+        ),
+    )?;
+    assert!(
+        batch_resp.starts_with("HTTP/1.1 400 "),
+        "expected 400 for batch array, got: {batch_resp}"
+    );
+    handle.join().map_err(|_| "server thread panicked")??;
+    Ok(())
+}
+
+#[test]
+fn reverse_rpc_gate_validates_jsonrpc_params_and_sanitizes_method_errors() {
+    let policy = McpReverseRpcPolicy {
+        allow_roots_list: true,
+        allow_elicitation: true,
+        allow_sampling: true,
+        human_approved: true,
+        ..McpReverseRpcPolicy::default()
+    };
+    assert!(gate_inbound_reverse_rpc(br#"{"method":"roots/list","params":{}}"#, &policy).is_err());
+    assert!(
+        gate_inbound_reverse_rpc(
+            br#"{"jsonrpc":"1.0","method":"roots/list","params":{}}"#,
+            &policy
+        )
+        .is_err()
+    );
+    assert!(
+        gate_inbound_reverse_rpc(
+            br#"{"jsonrpc":"2.0","method":"roots/list","params":"scalar"}"#,
+            &policy
+        )
+        .is_err()
+    );
+    let ctrl_err = match gate_inbound_reverse_rpc(
+        br#"{"jsonrpc":"2.0","method":"bad\u001b\u202e","params":{}}"#,
+        &policy,
+    ) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected control/bidi method to fail"),
+    };
+    assert!(!ctrl_err.contains('\x1b'));
+    assert!(!ctrl_err.contains('\u{202E}'));
+}

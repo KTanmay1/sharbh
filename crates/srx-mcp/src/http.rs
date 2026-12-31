@@ -23,6 +23,13 @@ pub const MCP_HTTP_PATH: &str = "/mcp";
 pub const OAUTH_PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-resource";
 
 const MIN_TOKEN_BYTES: usize = 32;
+const MAX_TOKEN_BYTES: usize = 4_096;
+const MAX_OAUTH_ISSUERS: usize = 16;
+const MAX_OAUTH_SCOPES: usize = 64;
+const MAX_OAUTH_TOOLS_PER_SCOPE: usize = 256;
+const MAX_OAUTH_TOKENS: usize = 256;
+const MAX_OAUTH_IDENTIFIER_BYTES: usize = 128;
+const MAX_OAUTH_URL_BYTES: usize = 512;
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const MAX_CONNECTIONS: usize = 16;
@@ -224,17 +231,28 @@ impl InboundOAuthTokenSpec {
         expires_at_secs: Option<u64>,
     ) -> Result<Self, McpError> {
         if plaintext_token.len() < MIN_TOKEN_BYTES
+            || plaintext_token.len() > MAX_TOKEN_BYTES
             || !plaintext_token.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err(McpError::PolicyDenied {
                 reason: format!(
-                    "OAuth bearer token needs {MIN_TOKEN_BYTES} or more printable bytes"
+                    "OAuth bearer token needs {MIN_TOKEN_BYTES}..={MAX_TOKEN_BYTES} printable bytes"
                 ),
             });
         }
+        let audience = audience.into();
+        validate_oauth_audience(&audience)?;
+        if scopes.len() > MAX_OAUTH_SCOPES {
+            return Err(McpError::PolicyDenied {
+                reason: format!("OAuth token exceeds {MAX_OAUTH_SCOPES} scopes"),
+            });
+        }
+        for scope in &scopes {
+            validate_oauth_identifier("OAuth scope", scope)?;
+        }
         Ok(Self {
             token_sha256: Sha256::digest(plaintext_token.as_bytes()).into(),
-            audience: audience.into(),
+            audience,
             scopes,
             expires_at_secs,
         })
@@ -257,35 +275,169 @@ struct InboundOAuthState {
     tokens: Vec<InboundOAuthTokenSpec>,
 }
 
-fn validate_oauth_issuer_url(raw: &str) -> Result<(), McpError> {
+fn sanitize_for_error(raw: &str) -> String {
+    const MAX_CHARS: usize = 128;
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || srx_proto::is_invisible_or_control(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn parse_strict_port(port_s: &str) -> Option<u16> {
+    if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port_s.parse::<u16>().ok()?;
+    (port != 0).then_some(port)
+}
+
+fn is_valid_https_host(host: &str) -> bool {
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn validate_oauth_url_common<'a>(
+    raw: &'a str,
+    label: &str,
+) -> Result<(&'a str, &'a str), McpError> {
     if raw.is_empty()
-        || raw.len() > 512
+        || raw.len() > MAX_OAUTH_URL_BYTES
         || raw.contains('?')
         || raw.contains('#')
         || raw.contains("..")
+        || raw.contains('@')
+        || raw.contains('\\')
         || raw
             .chars()
             .any(|c| c.is_whitespace() || srx_proto::is_invisible_or_control(c))
     {
         return Err(McpError::PolicyDenied {
-            reason: format!("invalid OAuth authorization_server URL '{raw}'"),
+            reason: format!("invalid {label} URL '{}'", sanitize_for_error(raw)),
         });
     }
-    let is_https = raw.starts_with("https://");
-    let is_loopback_http = raw.starts_with("http://127.0.0.1:")
-        || raw.starts_with("http://127.0.0.1/")
-        || raw == "http://127.0.0.1"
-        || raw.starts_with("http://localhost:")
-        || raw.starts_with("http://localhost/")
-        || raw == "http://localhost"
-        || raw.starts_with("http://[::1]:")
-        || raw.starts_with("http://[::1]/")
-        || raw == "http://[::1]";
-    if !is_https && !is_loopback_http {
+    let (scheme, rest) = if let Some(rest) = raw.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = raw.strip_prefix("http://") {
+        ("http", rest)
+    } else {
         return Err(McpError::PolicyDenied {
             reason: format!(
-                "OAuth authorization_server '{raw}' must use https:// or loopback http://"
+                "{label} URL '{}' must use https:// or loopback http://",
+                sanitize_for_error(raw)
             ),
+        });
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(McpError::PolicyDenied {
+            reason: format!("{label} URL '{}' is missing host", sanitize_for_error(raw)),
+        });
+    }
+    let (host, port_opt) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_bracket.split_once(']') else {
+            return Err(McpError::PolicyDenied {
+                reason: format!(
+                    "invalid IPv6 host in {label} URL '{}'",
+                    sanitize_for_error(raw)
+                ),
+            });
+        };
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(McpError::PolicyDenied {
+                reason: format!(
+                    "invalid IPv6 literal in {label} URL '{}'",
+                    sanitize_for_error(raw)
+                ),
+            });
+        }
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(parse_strict_port(p).ok_or_else(|| McpError::PolicyDenied {
+                reason: format!("invalid port in {label} URL '{}'", sanitize_for_error(raw)),
+            })?)
+        } else {
+            return Err(McpError::PolicyDenied {
+                reason: format!(
+                    "invalid authority in {label} URL '{}'",
+                    sanitize_for_error(raw)
+                ),
+            });
+        };
+        let _ = port;
+        (authority.split_at(ipv6.len() + 2).0, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        let port = parse_strict_port(p).ok_or_else(|| McpError::PolicyDenied {
+            reason: format!("invalid port in {label} URL '{}'", sanitize_for_error(raw)),
+        })?;
+        (h, Some(port))
+    } else {
+        (authority, None)
+    };
+    let _ = port_opt;
+    let host_ok = host.starts_with('[') || is_valid_https_host(host);
+    if !host_ok {
+        return Err(McpError::PolicyDenied {
+            reason: format!("invalid host in {label} URL '{}'", sanitize_for_error(raw)),
+        });
+    }
+    Ok((scheme, host))
+}
+
+fn validate_oauth_issuer_url(raw: &str) -> Result<(), McpError> {
+    let (scheme, host) = validate_oauth_url_common(raw, "OAuth authorization_server")?;
+    if scheme == "http" {
+        let is_loopback = host.eq_ignore_ascii_case("127.0.0.1")
+            || host.eq_ignore_ascii_case("localhost")
+            || host == "[::1]";
+        if !is_loopback {
+            return Err(McpError::PolicyDenied {
+                reason: format!(
+                    "OAuth authorization_server '{}' must use https:// or loopback http://",
+                    sanitize_for_error(raw)
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_oauth_audience(raw: &str) -> Result<(), McpError> {
+    let _ = validate_oauth_url_common(raw, "OAuth audience")?;
+    Ok(())
+}
+
+fn validate_oauth_identifier(label: &str, raw: &str) -> Result<(), McpError> {
+    if raw.is_empty()
+        || raw.len() > MAX_OAUTH_IDENTIFIER_BYTES
+        || !raw.bytes().all(|b| b.is_ascii_graphic())
+        || raw.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return Err(McpError::PolicyDenied {
+            reason: format!("invalid {label} '{}'", sanitize_for_error(raw)),
         });
     }
     Ok(())
@@ -317,10 +469,13 @@ impl LoopbackHttpServer {
             });
         }
         if bearer_token.len() < MIN_TOKEN_BYTES
+            || bearer_token.len() > MAX_TOKEN_BYTES
             || !bearer_token.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err(McpError::PolicyDenied {
-                reason: format!("bearer token needs {MIN_TOKEN_BYTES} or more printable bytes"),
+                reason: format!(
+                    "bearer token needs {MIN_TOKEN_BYTES}..={MAX_TOKEN_BYTES} printable bytes"
+                ),
             });
         }
         let listener = TcpListener::bind(addr).map_err(|e| io_failed("bind", &e))?;
@@ -339,13 +494,71 @@ impl LoopbackHttpServer {
     /// Enables RFC 9728 Protected Resource Metadata discovery, RFC 8707 audience checks, and
     /// closed scope-to-tool allowlisting on `tools/call` (`ADR-0046`).
     pub fn with_oauth_config(mut self, cfg: InboundOAuthConfig) -> Result<Self, McpError> {
-        if cfg.authorization_servers.is_empty() {
+        if cfg.authorization_servers.is_empty()
+            || cfg.authorization_servers.len() > MAX_OAUTH_ISSUERS
+        {
             return Err(McpError::PolicyDenied {
-                reason: "OAuth config requires at least one authorization_server".to_owned(),
+                reason: format!(
+                    "OAuth config requires 1..={MAX_OAUTH_ISSUERS} authorization_servers"
+                ),
+            });
+        }
+        if cfg.scopes_supported.len() > MAX_OAUTH_SCOPES {
+            return Err(McpError::PolicyDenied {
+                reason: format!("OAuth config exceeds {MAX_OAUTH_SCOPES} supported scopes"),
+            });
+        }
+        if cfg.scope_tool_allowlist.len() > MAX_OAUTH_SCOPES {
+            return Err(McpError::PolicyDenied {
+                reason: format!("OAuth scope_tool_allowlist exceeds {MAX_OAUTH_SCOPES} entries"),
+            });
+        }
+        if cfg.tokens.len() > MAX_OAUTH_TOKENS {
+            return Err(McpError::PolicyDenied {
+                reason: format!("OAuth config exceeds {MAX_OAUTH_TOKENS} configured tokens"),
             });
         }
         for issuer in &cfg.authorization_servers {
             validate_oauth_issuer_url(issuer)?;
+        }
+        for scope in &cfg.scopes_supported {
+            validate_oauth_identifier("OAuth scope", scope)?;
+        }
+        for (scope, tools) in &cfg.scope_tool_allowlist {
+            validate_oauth_identifier("OAuth scope", scope)?;
+            if tools.len() > MAX_OAUTH_TOOLS_PER_SCOPE {
+                return Err(McpError::PolicyDenied {
+                    reason: format!(
+                        "OAuth scope '{}' exceeds {MAX_OAUTH_TOOLS_PER_SCOPE} allowed tools",
+                        sanitize_for_error(scope)
+                    ),
+                });
+            }
+            for tool in tools {
+                validate_oauth_identifier("OAuth tool name", tool)?;
+            }
+        }
+        let mut seen_digests = BTreeSet::new();
+        for tok in &cfg.tokens {
+            if tok.token_sha256 == [0u8; 32] {
+                return Err(McpError::PolicyDenied {
+                    reason: "OAuth token digest must not be all-zero".to_owned(),
+                });
+            }
+            if !seen_digests.insert(tok.token_sha256) {
+                return Err(McpError::PolicyDenied {
+                    reason: "duplicate OAuth token digest in config".to_owned(),
+                });
+            }
+            validate_oauth_audience(&tok.audience)?;
+            if tok.scopes.len() > MAX_OAUTH_SCOPES {
+                return Err(McpError::PolicyDenied {
+                    reason: format!("OAuth token exceeds {MAX_OAUTH_SCOPES} scopes"),
+                });
+            }
+            for scope in &tok.scopes {
+                validate_oauth_identifier("OAuth scope", scope)?;
+            }
         }
         let port = self.addr.port();
         let resource = format!("http://127.0.0.1:{port}{MCP_HTTP_PATH}");
@@ -594,6 +807,11 @@ impl LoopbackHttpServer {
             .headers
             .get("authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
+            .filter(|t| {
+                !t.is_empty()
+                    && t.len() <= MAX_TOKEN_BYTES
+                    && t.bytes().all(|b| b.is_ascii_graphic())
+            })
             .map(|t| <[u8; 32]>::from(Sha256::digest(t.as_bytes())))
         else {
             return Err(self.unauthorized_reply());
@@ -664,6 +882,9 @@ impl LoopbackHttpServer {
         let Ok(message) = serde_json::from_slice::<Value>(body) else {
             return parse_error();
         };
+        if !message.is_object() {
+            return parse_error();
+        }
         let initialize = message.get("method").and_then(Value::as_str) == Some("initialize");
         if !initialize {
             match session {

@@ -488,6 +488,23 @@ pub fn prepare_proxy_oauth_refresh(
     })
 }
 
+fn sanitize_method_for_error(raw: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || srx_proto::is_invisible_or_control(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Enforces framing bounds, reverse-RPC policy, scrubbing, and `UntrustedExternal` taint (`ADR-0046`).
 pub fn gate_inbound_reverse_rpc(
     raw_frame: &[u8],
@@ -515,17 +532,34 @@ pub fn gate_inbound_reverse_rpc(
             reason: "reverse-RPC frame must be a JSON object".to_owned(),
         });
     };
+    if obj.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
+        return Err(McpError::FrameInvalid {
+            reason: "reverse-RPC frame must declare jsonrpc version '2.0'".to_owned(),
+        });
+    }
     let Some(method_name) = obj.get("method").and_then(serde_json::Value::as_str) else {
         return Err(McpError::FrameInvalid {
             reason: "reverse-RPC frame missing string method".to_owned(),
         });
     };
+    if method_name.is_empty()
+        || method_name.len() > 128
+        || method_name.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return Err(McpError::FrameInvalid {
+            reason: format!(
+                "reverse-RPC frame has invalid method '{}'",
+                sanitize_method_for_error(method_name)
+            ),
+        });
+    }
     let Some(rev_method) = crate::wire::McpServerReverseMethod::from_method_name(method_name)
     else {
         return Err(McpError::PolicyDenied {
             reason: format!(
-                "reverse-RPC denied ({}): unsupported method '{method_name}'",
-                crate::wire::JSONRPC_ERR_REVERSE_RPC_DENIED
+                "reverse-RPC denied ({}): unsupported method '{}'",
+                crate::wire::JSONRPC_ERR_REVERSE_RPC_DENIED,
+                sanitize_method_for_error(method_name)
             ),
         });
     };
@@ -537,10 +571,15 @@ pub fn gate_inbound_reverse_rpc(
             ),
         }
     })?;
-    let mut params = obj
-        .get("params")
-        .cloned()
-        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    let mut params = match obj.get("params") {
+        None | Some(serde_json::Value::Null) => serde_json::Value::Object(serde_json::Map::new()),
+        Some(v) if v.is_object() || v.is_array() => v.clone(),
+        Some(_) => {
+            return Err(McpError::FrameInvalid {
+                reason: "reverse-RPC params must be an object or array".to_owned(),
+            });
+        }
+    };
     let _ = crate::stdio::scrub_inbound_json_value(&mut params);
     Ok(TaintedReverseRpcFrame {
         method: rev_method,
