@@ -2163,7 +2163,13 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
             })
     };
 
-    let block_count = find_arch_u32("block_count");
+    let raw_block_count = find_arch_u32("block_count");
+    let block_count = if arch == "nanbeige" {
+        let loops = find_arch_u32("num_loops").unwrap_or(1).max(1);
+        raw_block_count.map(|b| b.saturating_mul(loops))
+    } else {
+        raw_block_count
+    };
     let embedding_length = find_arch_u32("embedding_length");
     let head_count = find_arch_u32("attention.head_count");
     let head_count_kv = find_arch_u32("attention.head_count_kv");
@@ -2651,6 +2657,7 @@ fn is_interesting_arch_suffix(key: &str) -> bool {
         || key.ends_with(".context_length")
         || key.ends_with(".expert_count")
         || key.ends_with(".expert_used_count")
+        || key.ends_with(".num_loops")
 }
 
 fn read_exact_err<R: Read>(r: &mut R, buf: &mut [u8], label: &str) -> Result<(), LlmError> {
@@ -3994,6 +4001,37 @@ mod tests {
             super::effective_kv_layer_tokens_for_range(&aion_summary, 0, 4, 16_384),
             3 * swa_cap_1024 + 16_384
         );
+
+        let nb_1_path = tmp_path("nanbeige-1loop");
+        let nb_3_path = tmp_path("nanbeige-3loop");
+        for (p, loops) in [(&nb_1_path, 1u32), (&nb_3_path, 3u32)] {
+            write_synthetic_gguf(
+                p,
+                3,
+                0,
+                &[
+                    ("general.architecture", KvVal::Str("nanbeige")),
+                    ("nanbeige.block_count", KvVal::U32(4)),
+                    ("nanbeige.num_loops", KvVal::U32(loops)),
+                    ("nanbeige.embedding_length", KvVal::U32(1_024)),
+                    ("nanbeige.attention.head_count", KvVal::U32(8)),
+                    ("nanbeige.attention.head_count_kv", KvVal::U32(2)),
+                ],
+            );
+        }
+        let nb_1 =
+            parse_gguf_header(&nb_1_path).unwrap_or_else(|e| panic!("parse nb1 header: {e}"));
+        let nb_3 =
+            parse_gguf_header(&nb_3_path).unwrap_or_else(|e| panic!("parse nb3 header: {e}"));
+        let _ = std::fs::remove_file(&nb_1_path);
+        let _ = std::fs::remove_file(&nb_3_path);
+        assert_eq!(nb_1.block_count, Some(4));
+        assert_eq!(nb_3.block_count, Some(12));
+        let fit_nb_1 =
+            predict_fit_from_summary_with_kv_quant(&nb_1, 16_384, 3_600, KvQuantMode::F16);
+        let fit_nb_3 =
+            predict_fit_from_summary_with_kv_quant(&nb_3, 16_384, 3_600, KvQuantMode::F16);
+        assert_eq!(fit_nb_3.kv_cache_mib, fit_nb_1.kv_cache_mib * 3);
     }
 
     #[test]

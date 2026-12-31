@@ -169,12 +169,15 @@ fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
         "aion" => Some("aion"),
         "flint" => Some("flint"),
         "maion-coder" => Some("maion-coder"),
+        "granite_swa" => Some("granite_swa"),
+        "bienenelfe1" => Some("bienenelfe1"),
+        "nanbeige" => Some("nanbeige"),
         _ => None,
     }
 }
 
 impl ArchSpec {
-    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`).
+    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`).
     pub fn from_gguf(arch: &str, ct: &gguf_file::Content) -> candle_core::Result<Self> {
         let Some(prefix) = arch_meta_prefix(arch) else {
             candle_core::bail!("native gqa unsupported architecture: {arch}");
@@ -205,6 +208,7 @@ impl ArchSpec {
                 | "cohere2moe"
                 | "flint"
                 | "maion-coder"
+                | "bienenelfe1"
         ) && raw_expert_count <= 1
         {
             candle_core::bail!("{arch} requires expert_count > 1, got {raw_expert_count}");
@@ -219,10 +223,10 @@ impl ArchSpec {
                     "invalid expert_used_count={used} for expert_count={raw_expert_count}"
                 );
             }
-            let norm = if arch == "flint" {
-                meta_bool(ct, "flint.expert_weights_norm").ok_or_else(|| {
-                    candle_core::Error::Msg("flint requires flint.expert_weights_norm".to_owned())
-                })?
+            let norm = if matches!(arch, "flint" | "bienenelfe1") {
+                let key = format!("{prefix}.expert_weights_norm");
+                meta_bool(ct, &key)
+                    .ok_or_else(|| candle_core::Error::Msg(format!("{arch} requires {key}")))?
             } else {
                 meta_bool(ct, &format!("{prefix}.norm_topk_prob"))
                     .or_else(|| meta_bool(ct, &format!("{prefix}.expert_weights_norm")))
@@ -234,6 +238,7 @@ impl ArchSpec {
                             | "qwen3"
                             | "qwen3moe"
                             | "granitemoe"
+                            | "granite_swa"
                             | "phimoe"
                             | "minicpm"
                             | "ernie4_5-moe"
@@ -251,10 +256,29 @@ impl ArchSpec {
             (0, 0, false)
         };
 
-        let block_count = meta_u32_req(ct, &format!("{prefix}.block_count"))? as usize;
-        if block_count == 0 || block_count > MAX_GQA_LAYERS {
-            candle_core::bail!("invalid block_count={block_count} (1..={MAX_GQA_LAYERS})");
+        let raw_block_count = meta_u32_req(ct, &format!("{prefix}.block_count"))? as usize;
+        if raw_block_count == 0 || raw_block_count > MAX_GQA_LAYERS {
+            candle_core::bail!("invalid block_count={raw_block_count} (1..={MAX_GQA_LAYERS})");
         }
+        let block_count = if arch == "nanbeige" {
+            let num_loops = meta_u32(ct, "nanbeige.num_loops").unwrap_or(1) as usize;
+            if num_loops == 0 {
+                candle_core::bail!("invalid nanbeige.num_loops=0");
+            }
+            let total = raw_block_count.checked_mul(num_loops).ok_or_else(|| {
+                candle_core::Error::Msg(format!(
+                    "nanbeige logical block_count overflow ({raw_block_count} * {num_loops})"
+                ))
+            })?;
+            if total > MAX_GQA_LAYERS {
+                candle_core::bail!(
+                    "invalid block_count={total} (1..={MAX_GQA_LAYERS}) from {raw_block_count} * {num_loops}"
+                );
+            }
+            total
+        } else {
+            raw_block_count
+        };
         let embedding_length = meta_u32_req(ct, &format!("{prefix}.embedding_length"))? as usize;
         if embedding_length == 0 || embedding_length > MAX_GQA_EMBEDDING_LENGTH {
             candle_core::bail!(
@@ -318,6 +342,8 @@ impl ArchSpec {
                 | "cohere2moe"
                 | "flint"
                 | "maion-coder"
+                | "granite_swa"
+                | "bienenelfe1"
         ) && rope_dim != head_dim
         {
             candle_core::bail!(
@@ -366,7 +392,16 @@ impl ArchSpec {
                     | "dbrx"
                     | "falcon"
             );
-            let eps = if matches!(arch, "exaone" | "qwen") {
+            let eps = if arch == "granite_swa" {
+                meta_f32(ct, "granite_swa.attention.layer_norm_rms_epsilon")
+                    .map(f64::from)
+                    .ok_or_else(|| {
+                        candle_core::Error::Msg(
+                            "granite_swa requires granite_swa.attention.layer_norm_rms_epsilon"
+                                .to_owned(),
+                        )
+                    })?
+            } else if matches!(arch, "exaone" | "qwen") {
                 meta_f32(ct, &format!("{prefix}.attention.layer_norm_rms_epsilon"))
                     .or_else(|| meta_f32(ct, &format!("{prefix}.attention.layer_norm_epsilon")))
                     .map(f64::from)
@@ -432,7 +467,10 @@ impl ArchSpec {
                 Some(v) if v > 0 => Some(v as usize),
                 _ => candle_core::bail!("cohere2moe requires attention.sliding_window > 0"),
             }
-        } else if matches!(arch, "aion" | "flint" | "maion-coder") {
+        } else if matches!(
+            arch,
+            "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1"
+        ) {
             match meta_u32(ct, &format!("{prefix}.attention.sliding_window")) {
                 Some(v) if v > 0 && (arch != "aion" || v <= i32::MAX as u32) => Some(v as usize),
                 _ => candle_core::bail!("{arch} requires attention.sliding_window > 0"),
@@ -441,12 +479,47 @@ impl ArchSpec {
             meta_u32(ct, &format!("{prefix}.attention.sliding_window"))
                 .and_then(|v| (v > 0).then_some(v as usize))
         };
-        if matches!(arch, "aion" | "flint" | "maion-coder") {
+        if matches!(
+            arch,
+            "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1"
+        ) {
             let _ = meta_bool_array_req(
                 ct,
                 &format!("{prefix}.attention.sliding_window_pattern"),
                 block_count,
             )?;
+        }
+        if arch == "granite_swa" {
+            if ct
+                .metadata
+                .contains_key("granite_swa.attention.rope_pattern")
+            {
+                let _ = meta_bool_array_req(ct, "granite_swa.attention.rope_pattern", block_count)?;
+            }
+            if let Some(gguf_file::Value::Array(ds)) =
+                ct.metadata.get("granite_swa.deepstack_mapping")
+                && ds.iter().any(|v| match v {
+                    gguf_file::Value::I8(n) => *n >= 0,
+                    gguf_file::Value::I16(n) => *n >= 0,
+                    gguf_file::Value::I32(n) => *n >= 0,
+                    gguf_file::Value::I64(n) => *n >= 0,
+                    gguf_file::Value::U8(_)
+                    | gguf_file::Value::U16(_)
+                    | gguf_file::Value::U32(_)
+                    | gguf_file::Value::U64(_) => true,
+                    _ => false,
+                })
+            {
+                candle_core::bail!("granite_swa multimodal deepstack_mapping unsupported");
+            }
+        }
+        if arch == "bienenelfe1" {
+            if meta_u32(ct, "bienenelfe1.expert_shared_count") != Some(1) {
+                candle_core::bail!("bienenelfe1 requires expert_shared_count == 1");
+            }
+            if meta_u32(ct, "bienenelfe1.expert_shared_feed_forward_length").unwrap_or(0) == 0 {
+                candle_core::bail!("bienenelfe1 requires expert_shared_feed_forward_length > 0");
+            }
         }
         if arch == "flint" {
             let _ = meta_bool_array_req(ct, "flint.attention.rope_pattern", block_count)?;
@@ -561,10 +634,11 @@ impl ArchSpec {
                 | "aion"
                 | "flint"
                 | "maion-coder"
+                | "bienenelfe1"
         );
         let expert_gating_func = match meta_u32(ct, &format!("{prefix}.expert_gating_func")) {
             None | Some(0) => match arch {
-                "exaone-moe" | "bailingmoe2" | "flint" => {
+                "exaone-moe" | "bailingmoe2" | "flint" | "bienenelfe1" => {
                     candle_core::bail!("{arch} requires expert_gating_func (1..=3)")
                 }
                 "glm4moe" | "llama4" | "minimax-m2" | "afmoe" | "cohere2moe" => {
@@ -669,7 +743,7 @@ impl ArchSpec {
                 candle_core::bail!("invalid embedding_scale={es}");
             }
             es
-        } else if matches!(arch, "granite" | "granitemoe") {
+        } else if matches!(arch, "granite" | "granitemoe" | "granite_swa") {
             let es = meta_f32(ct, &format!("{prefix}.embedding_scale")).unwrap_or(1.0);
             if !es.is_finite() || es <= 0.0 {
                 candle_core::bail!("invalid embedding_scale={es}");
@@ -695,6 +769,7 @@ impl ArchSpec {
             arch,
             "granite"
                 | "granitemoe"
+                | "granite_swa"
                 | "smollm3"
                 | "mistral3"
                 | "seed_oss"
@@ -703,6 +778,7 @@ impl ArchSpec {
                 | "minicpm"
                 | "deepseek"
                 | "apertus"
+                | "nanbeige"
         ) {
             match meta_f32(ct, &format!("{prefix}.attention.scale")) {
                 Some(s) => {
@@ -784,7 +860,7 @@ impl ArchSpec {
                 candle_core::bail!("invalid residual_scale={rs}");
             }
             rs
-        } else if matches!(arch, "granite" | "granitemoe") {
+        } else if matches!(arch, "granite" | "granitemoe" | "granite_swa") {
             let rs = meta_f32(ct, &format!("{prefix}.residual_scale")).unwrap_or(1.0);
             if !rs.is_finite() || rs <= 0.0 {
                 candle_core::bail!("invalid residual_scale={rs}");
@@ -803,6 +879,14 @@ impl ArchSpec {
         } else if arch == "cohere2moe" {
             let ls = meta_f32(ct, "cohere2moe.logit_scale").ok_or_else(|| {
                 candle_core::Error::Msg("cohere2moe requires cohere2moe.logit_scale".to_owned())
+            })?;
+            if !ls.is_finite() || ls <= 0.0 {
+                candle_core::bail!("invalid logit_scale={ls}");
+            }
+            ls
+        } else if arch == "granite_swa" {
+            let ls = meta_f32(ct, "granite_swa.logit_scale").ok_or_else(|| {
+                candle_core::Error::Msg("granite_swa requires granite_swa.logit_scale".to_owned())
             })?;
             if !ls.is_finite() || ls <= 0.0 {
                 candle_core::bail!("invalid logit_scale={ls}");
@@ -1213,18 +1297,23 @@ struct MoeFfn {
     exp_probs_b: Option<Vec<f32>>,
     weights_scale: f32,
     shared_expert_avg_scale: f32,
+    bias_before_gating: bool,
     shared_expert: Option<SharedExpertFfn>,
     latent_down: Option<QMatMul>,
     latent_up: Option<QMatMul>,
 }
 
 impl MoeFfn {
-    fn select_topk(&self, row: &[f32]) -> candle_core::Result<Vec<(usize, f32)>> {
-        let mut indexed: Vec<(usize, f32, f32)> = Vec::with_capacity(row.len());
-        for (idx, &prob) in row.iter().enumerate() {
+    fn select_topk(
+        &self,
+        scores_row: &[f32],
+        probs_row: &[f32],
+    ) -> candle_core::Result<Vec<(usize, f32)>> {
+        let mut indexed: Vec<(usize, f32, f32)> = Vec::with_capacity(probs_row.len());
+        for (idx, &prob) in probs_row.iter().enumerate() {
             let score = match self.exp_probs_b.as_ref() {
-                Some(b) => prob + b[idx],
-                None => prob,
+                Some(b) => scores_row[idx] + b[idx],
+                None => scores_row[idx],
             };
             if !prob.is_finite() || !score.is_finite() {
                 candle_core::bail!("non-finite MoE router probability at expert {idx}");
@@ -1328,6 +1417,11 @@ impl MoeFfn {
                 "MoE router logits shape mismatch: expected ({seq_len}, {n_expert}), got ({logit_rows}, {logit_cols})"
             );
         }
+        let raw_logits_vec = if self.bias_before_gating {
+            Some(logits.to_vec2::<f32>()?)
+        } else {
+            None
+        };
         let probs = match self.gating_func {
             MoeGatingFunc::Softmax => candle_nn::ops::softmax_last_dim(&logits)?,
             MoeGatingFunc::Sigmoid => candle_nn::ops::sigmoid(&logits)?,
@@ -1340,7 +1434,10 @@ impl MoeFfn {
         };
 
         let mut out_2d = if seq_len == 1 {
-            let selected = self.select_topk(&probs_vec[0])?;
+            let scores_row = raw_logits_vec
+                .as_ref()
+                .map_or(probs_vec[0].as_slice(), |r| r[0].as_slice());
+            let selected = self.select_topk(scores_row, &probs_vec[0])?;
             let mut acc: Option<Tensor> = None;
             for (expert_idx, weight) in selected {
                 let scaled = (self.run_expert(expert_idx, &expert_in_2d)? * f64::from(weight))?;
@@ -1354,7 +1451,10 @@ impl MoeFfn {
             let mut groups: std::collections::BTreeMap<usize, Vec<(usize, f32)>> =
                 std::collections::BTreeMap::new();
             for (tok_pos, row) in probs_vec.iter().enumerate() {
-                for (expert_idx, weight) in self.select_topk(row)? {
+                let scores_row = raw_logits_vec
+                    .as_ref()
+                    .map_or(row.as_slice(), |r| r[tok_pos].as_slice());
+                for (expert_idx, weight) in self.select_topk(scores_row, row)? {
                     groups
                         .entry(expert_idx)
                         .or_default()
@@ -1626,6 +1726,7 @@ struct GqaLayer {
     post_attn_norm: Option<NormLayer>,
     ffn_norm: Option<NormLayer>,
     post_ffn_norm: Option<NormLayer>,
+    loop_norm: Option<NormLayer>,
     sliding_window: Option<usize>,
     use_local_rope: bool,
     skip_rope: bool,
@@ -1633,7 +1734,7 @@ struct GqaLayer {
     ffn: LayerFfn,
 }
 
-/// First-party pure-Rust quantized GQA decoder shared across Llama, Mistral, Qwen2, Qwen3, Phi3, Gemma3, Granite, GraniteMoE, OLMo 2, OLMoE, SmolLM3, Mistral3, GLM-4, GLM-4-MoE, StarCoder2, EXAONE 4, gpt-oss, Seed-OSS, Command-R, Cohere2, PhiMoE, Arcee, Llama 4, Nemotron, InternLM2, MiniCPM, DeepSeek, Gemma, Phi-2, StableLM, Qwen, PLaMo, XVERSE, Mellum, MainCoder, CodeShell, JAIS-2, GPT-NeoX, OLMo, DBRX, Falcon, Apertus, PLaMo-3, Arctic, ChatGLM, AFMoE, SmallThinker, Cohere2MoE, Aion, Flint, and Maion-Coder (65 architectures total).
+/// First-party pure-Rust quantized GQA decoder shared across Llama, Mistral, Qwen2, Qwen3, Phi3, Gemma3, Granite, GraniteMoE, OLMo 2, OLMoE, SmolLM3, Mistral3, GLM-4, GLM-4-MoE, StarCoder2, EXAONE 4, gpt-oss, Seed-OSS, Command-R, Cohere2, PhiMoE, Arcee, Llama 4, Nemotron, InternLM2, MiniCPM, DeepSeek, Gemma, Phi-2, StableLM, Qwen, PLaMo, XVERSE, Mellum, MainCoder, CodeShell, JAIS-2, GPT-NeoX, OLMo, DBRX, Falcon, Apertus, PLaMo-3, Arctic, ChatGLM, AFMoE, SmallThinker, Cohere2MoE, Aion, Flint, Maion-Coder, Granite-SWA, Bienenelfe-1, and Nanbeige (68 architectures total).
 #[derive(Debug)]
 pub struct GqaModel {
     spec: ArchSpec,
@@ -1682,6 +1783,8 @@ impl GqaModel {
 
         let lm_head = if !use_output_as_emb && ct.tensor_infos.contains_key("output.weight") {
             QMatMul::from_qtensor(ct.tensor(reader, "output.weight", device)?)?
+        } else if spec.arch == "bienenelfe1" {
+            candle_core::bail!("bienenelfe1 requires output.weight");
         } else {
             QMatMul::from_arc(Arc::clone(&emb_arc))?
         };
@@ -2356,6 +2459,8 @@ impl GqaStage {
             };
             let head = if has_explicit_output && !use_output_as_emb {
                 QMatMul::from_qtensor(ct.tensor(reader, "output.weight", device)?)?
+            } else if spec.arch == "bienenelfe1" {
+                candle_core::bail!("bienenelfe1 requires output.weight");
             } else {
                 let emb = emb_arc.as_ref().ok_or_else(|| {
                     candle_core::Error::Msg("missing tied token_embd.weight".to_owned())
@@ -3252,7 +3357,10 @@ fn load_gqa_layers<R: Read + Seek>(
     };
     let cohere2moe_shared_required = spec.arch == "cohere2moe"
         && meta_u32(ct, "cohere2moe.expert_shared_count").unwrap_or(0) > 0;
-    let swa_layer_mask = if matches!(spec.arch.as_str(), "aion" | "flint" | "maion-coder") {
+    let swa_layer_mask = if matches!(
+        spec.arch.as_str(),
+        "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1"
+    ) {
         Some(meta_bool_array_req(
             ct,
             &format!("{arch_prefix}.attention.sliding_window_pattern"),
@@ -3267,6 +3375,32 @@ fn load_gqa_layers<R: Read + Seek>(
             "flint.attention.rope_pattern",
             spec.block_count,
         )?)
+    } else if spec.arch == "granite_swa"
+        && ct
+            .metadata
+            .contains_key("granite_swa.attention.rope_pattern")
+    {
+        Some(meta_bool_array_req(
+            ct,
+            "granite_swa.attention.rope_pattern",
+            spec.block_count,
+        )?)
+    } else {
+        None
+    };
+    let granite_swa_shexp_inter = if spec.arch == "granite_swa" {
+        meta_u32(ct, "granite_swa.expert_shared_feed_forward_length").unwrap_or(0) as usize
+    } else {
+        0
+    };
+    let nanbeige_loop_cfg = if spec.arch == "nanbeige" {
+        let n_phys = meta_u32_req(ct, "nanbeige.block_count")? as usize;
+        let n_loops = meta_u32(ct, "nanbeige.num_loops").unwrap_or(1) as usize;
+        let skip_norm = meta_bool(ct, "nanbeige.skip_loop_final_norm").unwrap_or(false);
+        if n_phys == 0 || n_loops == 0 {
+            candle_core::bail!("invalid nanbeige loop config n_phys={n_phys} n_loops={n_loops}");
+        }
+        Some((n_phys, n_loops, skip_norm))
     } else {
         None
     };
@@ -3283,7 +3417,8 @@ fn load_gqa_layers<R: Read + Seek>(
         spec.arch == "flint" && meta_u32_req(ct, "flint.expert_shared_count")? > 0;
     let mut layers = Vec::with_capacity(end_layer.saturating_sub(start_layer));
     for layer_idx in start_layer..end_layer {
-        let pfx = format!("blk.{layer_idx}");
+        let phys_idx = nanbeige_loop_cfg.map_or(layer_idx, |(n_phys, _, _)| layer_idx % n_phys);
+        let pfx = format!("blk.{phys_idx}");
         if spec.arch == "mistral3"
             && ct
                 .tensor_infos
@@ -3350,7 +3485,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 );
             }
             Some(s.reshape((1, spec.head_count, 1, 1))?.contiguous()?)
-        } else if matches!(spec.arch.as_str(), "gpt-oss" | "flint") {
+        } else if matches!(spec.arch.as_str(), "gpt-oss" | "flint" | "granite_swa") {
             candle_core::bail!("{} requires {sinks_name}", spec.arch);
         } else {
             None
@@ -3513,6 +3648,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "aion"
                     | "flint"
                     | "maion-coder"
+                    | "bienenelfe1"
             ) && (qn.is_none() || kn.is_none())
             {
                 candle_core::bail!("{} requires {q_norm_name} and {k_norm_name}", spec.arch);
@@ -3762,6 +3898,8 @@ fn load_gqa_layers<R: Read + Seek>(
                         | "smallthinker"
                         | "cohere2moe"
                         | "flint"
+                        | "granite_swa"
+                        | "bienenelfe1"
                 ) || ct
                     .tensor_infos
                     .contains_key(&format!("{pfx}.ffn_gate_inp.weight")))
@@ -3807,7 +3945,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     candle_core::bail!("{exp_probs_b_name} contains non-finite value");
                 }
                 Some(vals)
-            } else if matches!(spec.arch.as_str(), "minimax-m2" | "afmoe") {
+            } else if matches!(spec.arch.as_str(), "minimax-m2" | "afmoe" | "bienenelfe1") {
                 candle_core::bail!(
                     "{} MoE layer {layer_idx} requires {exp_probs_b_name}",
                     spec.arch
@@ -3815,56 +3953,74 @@ fn load_gqa_layers<R: Read + Seek>(
             } else {
                 None
             };
-            let (experts_gate, experts_up, experts_down) = if ct
-                .tensor_infos
-                .contains_key(&format!("{pfx}.ffn_gate_exps.weight"))
-            {
-                (
-                    load_stacked_expert_qmatmuls(
+            let fused_exps_name = format!("{pfx}.ffn_gate_up_exps.weight");
+            let (experts_gate, experts_up, experts_down) =
+                if ct.tensor_infos.contains_key(&fused_exps_name) {
+                    let (g, u) = load_stacked_fused_gate_up_expert_qmatmuls(
                         ct,
                         reader,
-                        &format!("{pfx}.ffn_gate_exps.weight"),
+                        &fused_exps_name,
                         spec.expert_count,
                         device,
-                    )?,
-                    load_stacked_expert_qmatmuls(
-                        ct,
-                        reader,
-                        &format!("{pfx}.ffn_up_exps.weight"),
-                        spec.expert_count,
-                        device,
-                    )?,
-                    load_stacked_expert_qmatmuls(
+                    )?;
+                    let d = load_stacked_expert_qmatmuls(
                         ct,
                         reader,
                         &format!("{pfx}.ffn_down_exps.weight"),
                         spec.expert_count,
                         device,
-                    )?,
-                )
-            } else {
-                let mut g = Vec::with_capacity(spec.expert_count);
-                let mut u = Vec::with_capacity(spec.expert_count);
-                let mut d = Vec::with_capacity(spec.expert_count);
-                for exp in 0..spec.expert_count {
-                    g.push(QMatMul::from_qtensor(ct.tensor(
-                        reader,
-                        &format!("{pfx}.ffn_gate.{exp}.weight"),
-                        device,
-                    )?)?);
-                    u.push(QMatMul::from_qtensor(ct.tensor(
-                        reader,
-                        &format!("{pfx}.ffn_up.{exp}.weight"),
-                        device,
-                    )?)?);
-                    d.push(QMatMul::from_qtensor(ct.tensor(
-                        reader,
-                        &format!("{pfx}.ffn_down.{exp}.weight"),
-                        device,
-                    )?)?);
-                }
-                (g, u, d)
-            };
+                    )?;
+                    (g, u, d)
+                } else if ct
+                    .tensor_infos
+                    .contains_key(&format!("{pfx}.ffn_gate_exps.weight"))
+                {
+                    (
+                        load_stacked_expert_qmatmuls(
+                            ct,
+                            reader,
+                            &format!("{pfx}.ffn_gate_exps.weight"),
+                            spec.expert_count,
+                            device,
+                        )?,
+                        load_stacked_expert_qmatmuls(
+                            ct,
+                            reader,
+                            &format!("{pfx}.ffn_up_exps.weight"),
+                            spec.expert_count,
+                            device,
+                        )?,
+                        load_stacked_expert_qmatmuls(
+                            ct,
+                            reader,
+                            &format!("{pfx}.ffn_down_exps.weight"),
+                            spec.expert_count,
+                            device,
+                        )?,
+                    )
+                } else {
+                    let mut g = Vec::with_capacity(spec.expert_count);
+                    let mut u = Vec::with_capacity(spec.expert_count);
+                    let mut d = Vec::with_capacity(spec.expert_count);
+                    for exp in 0..spec.expert_count {
+                        g.push(QMatMul::from_qtensor(ct.tensor(
+                            reader,
+                            &format!("{pfx}.ffn_gate.{exp}.weight"),
+                            device,
+                        )?)?);
+                        u.push(QMatMul::from_qtensor(ct.tensor(
+                            reader,
+                            &format!("{pfx}.ffn_up.{exp}.weight"),
+                            device,
+                        )?)?);
+                        d.push(QMatMul::from_qtensor(ct.tensor(
+                            reader,
+                            &format!("{pfx}.ffn_down.{exp}.weight"),
+                            device,
+                        )?)?);
+                    }
+                    (g, u, d)
+                };
             let shared_expert = if ct
                 .tensor_infos
                 .contains_key(&format!("{pfx}.ffn_gate_shexp.weight"))
@@ -3899,9 +4055,65 @@ fn load_gqa_layers<R: Read + Seek>(
                     },
                     gate_inp,
                 })
+            } else if spec.arch == "granite_swa"
+                && ct
+                    .tensor_infos
+                    .contains_key(&format!("{pfx}.ffn_up_shexp.weight"))
+            {
+                let sh_up_name = format!("{pfx}.ffn_up_shexp.weight");
+                let up_info = ct.tensor_infos.get(&sh_up_name).ok_or_else(|| {
+                    candle_core::Error::Msg(format!("missing fused {sh_up_name}"))
+                })?;
+                let dims = up_info.shape.dims();
+                if dims.len() != 2
+                    || dims[0] == 0
+                    || !dims[0].is_multiple_of(2)
+                    || dims[1] != spec.embedding_length
+                {
+                    candle_core::bail!(
+                        "fused {sh_up_name} shape mismatch: expected [2*inter, {}], got {dims:?}",
+                        spec.embedding_length
+                    );
+                }
+                let inter = dims[0] / 2;
+                if granite_swa_shexp_inter > 0 && inter != granite_swa_shexp_inter {
+                    candle_core::bail!(
+                        "fused {sh_up_name} inter mismatch: expected {granite_swa_shexp_inter}, got {inter}"
+                    );
+                }
+                let sh_gate_up = GateUpProj::Fused {
+                    gate_up: QMatMul::from_qtensor(ct.tensor(reader, &sh_up_name, device)?)?,
+                    inter,
+                    gate_b: None,
+                    up_b: None,
+                };
+                let sh_down = QMatMul::from_qtensor(ct.tensor(
+                    reader,
+                    &format!("{pfx}.ffn_down_shexp.weight"),
+                    device,
+                )?)?;
+                Some(SharedExpertFfn {
+                    ffn: DenseFfn {
+                        gate_up: sh_gate_up,
+                        down: sh_down,
+                        down_b: None,
+                        activation: FfnActivation::Silu,
+                    },
+                    gate_inp: None,
+                })
+            } else if spec.arch == "granite_swa" && granite_swa_shexp_inter > 0 {
+                candle_core::bail!(
+                    "granite_swa MoE layer {layer_idx} requires {pfx}.ffn_up_shexp.weight"
+                );
             } else if matches!(
                 spec.arch.as_str(),
-                "deepseek" | "exaone-moe" | "dots1" | "bailingmoe" | "bailingmoe2" | "hunyuan-moe"
+                "deepseek"
+                    | "exaone-moe"
+                    | "dots1"
+                    | "bailingmoe"
+                    | "bailingmoe2"
+                    | "hunyuan-moe"
+                    | "bienenelfe1"
             ) || afmoe_shared_required
                 || cohere2moe_shared_required
                 || flint_shared_required
@@ -3913,15 +4125,16 @@ fn load_gqa_layers<R: Read + Seek>(
             } else {
                 None
             };
-            let expert_inter =
-                if let Some(info) = ct.tensor_infos.get(&format!("{pfx}.ffn_gate_exps.weight")) {
-                    info.shape.dims().get(1).copied().unwrap_or(0)
-                } else {
-                    ct.tensor_infos
-                        .get(&format!("{pfx}.ffn_gate.0.weight"))
-                        .and_then(|info| info.shape.dims().first().copied())
-                        .unwrap_or(0)
-                };
+            let expert_inter = if let Some(info) = ct.tensor_infos.get(&fused_exps_name) {
+                info.shape.dims().get(1).copied().unwrap_or(0) / 2
+            } else if let Some(info) = ct.tensor_infos.get(&format!("{pfx}.ffn_gate_exps.weight")) {
+                info.shape.dims().get(1).copied().unwrap_or(0)
+            } else {
+                ct.tensor_infos
+                    .get(&format!("{pfx}.ffn_gate.0.weight"))
+                    .and_then(|info| info.shape.dims().first().copied())
+                    .unwrap_or(0)
+            };
             let experts_gate_b = load_opt_stacked_expert_biases(
                 ct,
                 reader,
@@ -4026,6 +4239,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 exp_probs_b,
                 weights_scale: spec.expert_weights_scale,
                 shared_expert_avg_scale,
+                bias_before_gating: spec.arch == "bienenelfe1",
                 shared_expert,
                 latent_down,
                 latent_up,
@@ -4241,7 +4455,7 @@ fn load_gqa_layers<R: Read + Seek>(
 
         let (post_attn_norm, post_ffn_norm) = if matches!(
             spec.arch.as_str(),
-            "olmo2" | "glm4" | "exaone4" | "afmoe" | "maion-coder"
+            "olmo2" | "glm4" | "exaone4" | "afmoe" | "maion-coder" | "bienenelfe1"
         ) {
             (
                 Some(NormLayer::Rms(RmsNorm::from_qtensor(
@@ -4304,6 +4518,8 @@ fn load_gqa_layers<R: Read + Seek>(
                 | "cohere2moe"
                 | "aion"
                 | "flint"
+                | "granite_swa"
+                | "nanbeige"
         ) {
             // These arches reuse post_attention_norm as pre-FFN norm or are pure pre-norm.
             (None, None)
@@ -4347,7 +4563,7 @@ fn load_gqa_layers<R: Read + Seek>(
         let use_local_rope = spec.rope_freq_base_local.is_some() && is_sliding;
         let skip_rope = if let Some(ref mask) = rope_layer_mask {
             !mask[layer_idx]
-        } else if spec.arch == "maion-coder" {
+        } else if matches!(spec.arch.as_str(), "maion-coder" | "bienenelfe1") {
             !is_sliding
         } else if spec.arch == "cohere2moe" {
             !is_sliding && layer_idx >= spec.leading_dense_block_count
@@ -4357,6 +4573,21 @@ fn load_gqa_layers<R: Read + Seek>(
         } else {
             spec.no_rope_layer_step
                 .is_some_and(|step| (layer_idx + 1).is_multiple_of(step))
+        };
+
+        let loop_norm = match nanbeige_loop_cfg {
+            Some((n_phys, n_loops, skip_norm))
+                if n_loops > 1
+                    && !skip_norm
+                    && (layer_idx + 1).is_multiple_of(n_phys)
+                    && (layer_idx + 1) < spec.block_count =>
+            {
+                Some(NormLayer::Rms(RmsNorm::from_qtensor(
+                    ct.tensor(reader, "output_norm.weight", device)?,
+                    spec.rms_norm_eps,
+                )?))
+            }
+            _ => None,
         };
 
         layers.push(GqaLayer {
@@ -4371,6 +4602,7 @@ fn load_gqa_layers<R: Read + Seek>(
             post_attn_norm,
             ffn_norm,
             post_ffn_norm,
+            loop_norm,
             sliding_window,
             use_local_rope,
             skip_rope,
@@ -4864,6 +5096,9 @@ fn run_gqa_layers(
                 mlp_out = (mlp_out * f64::from(spec.residual_scale))?;
             }
             h = (mlp_out + &ffn_inp)?;
+        }
+        if let Some(ref lnorm) = layer.loop_norm {
+            h = lnorm.forward(&h)?;
         }
     }
 
@@ -5611,6 +5846,89 @@ fn load_stacked_expert_qmatmuls<R: Read + Seek>(
         experts.push(QMatMul::from_qtensor(qt)?);
     }
     Ok(experts)
+}
+
+fn load_stacked_fused_gate_up_expert_qmatmuls<R: Read + Seek>(
+    ct: &gguf_file::Content,
+    reader: &mut R,
+    name: &str,
+    expected_experts: usize,
+    device: &Device,
+) -> candle_core::Result<(Vec<QMatMul>, Vec<QMatMul>)> {
+    let info = ct
+        .tensor_infos
+        .get(name)
+        .ok_or_else(|| candle_core::Error::Msg(format!("missing stacked MoE tensor {name}")))?;
+    let dims = info.shape.dims();
+    if dims.len() != 3
+        || dims[0] != expected_experts
+        || dims[1] == 0
+        || !dims[1].is_multiple_of(2)
+        || dims[2] == 0
+    {
+        candle_core::bail!(
+            "invalid fused stacked MoE tensor {name} shape {dims:?} (expected [{expected_experts}, even>0, >0])"
+        );
+    }
+    let inter = dims[1] / 2;
+    let block_size = info.ggml_dtype.block_size();
+    if block_size == 0 || !dims[2].is_multiple_of(block_size) {
+        candle_core::bail!(
+            "MoE tensor {name} inner dim {} not divisible by block size {block_size}",
+            dims[2]
+        );
+    }
+    let half_elems = inter
+        .checked_mul(dims[2])
+        .ok_or_else(|| candle_core::Error::Msg(format!("MoE tensor {name} shape overflow")))?;
+    if !half_elems.is_multiple_of(block_size) {
+        candle_core::bail!(
+            "MoE tensor {name} half elements {half_elems} not divisible by block size {block_size}"
+        );
+    }
+    let half_bytes = (half_elems / block_size)
+        .checked_mul(info.ggml_dtype.type_size())
+        .ok_or_else(|| candle_core::Error::Msg(format!("MoE tensor {name} byte size overflow")))?;
+    let expert_bytes = half_bytes
+        .checked_mul(2)
+        .ok_or_else(|| candle_core::Error::Msg(format!("MoE tensor {name} byte size overflow")))?;
+    let total_bytes = expert_bytes
+        .checked_mul(expected_experts)
+        .ok_or_else(|| candle_core::Error::Msg(format!("MoE tensor {name} total size overflow")))?;
+    let tensor_start = ct
+        .tensor_data_offset
+        .checked_add(info.offset)
+        .ok_or_else(|| candle_core::Error::Msg(format!("MoE tensor {name} offset overflow")))?;
+    let file_size = reader.seek(std::io::SeekFrom::End(0))?;
+    if (total_bytes as u64) > file_size.saturating_sub(tensor_start) {
+        candle_core::bail!(
+            "MoE tensor {name} needs {total_bytes} bytes at offset {tensor_start}, only {} remaining",
+            file_size.saturating_sub(tensor_start)
+        );
+    }
+
+    reader.seek(std::io::SeekFrom::Start(tensor_start))?;
+    let mut buf = vec![0u8; expert_bytes];
+    let mut gates = Vec::with_capacity(expected_experts);
+    let mut ups = Vec::with_capacity(expected_experts);
+    for _ in 0..expected_experts {
+        reader.read_exact(&mut buf)?;
+        let qg = candle_core::quantized::ggml_file::qtensor_from_ggml(
+            info.ggml_dtype,
+            &buf[..half_bytes],
+            vec![inter, dims[2]],
+            device,
+        )?;
+        let qu = candle_core::quantized::ggml_file::qtensor_from_ggml(
+            info.ggml_dtype,
+            &buf[half_bytes..],
+            vec![inter, dims[2]],
+            device,
+        )?;
+        gates.push(QMatMul::from_qtensor(qg)?);
+        ups.push(QMatMul::from_qtensor(qu)?);
+    }
+    Ok((gates, ups))
 }
 
 fn meta_f32(ct: &gguf_file::Content, key: &str) -> Option<f32> {

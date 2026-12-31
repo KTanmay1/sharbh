@@ -116,6 +116,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "aion"
             | "flint"
             | "maion-coder"
+            | "granite_swa"
+            | "bienenelfe1"
+            | "nanbeige"
     )
 }
 
@@ -1676,6 +1679,9 @@ fn load_weights_on_device(
         "aion" => Some("aion"),
         "flint" => Some("flint"),
         "maion-coder" => Some("maion-coder"),
+        "granite_swa" => Some("granite_swa"),
+        "bienenelfe1" => Some("bienenelfe1"),
+        "nanbeige" => Some("nanbeige"),
         _ => None,
     };
     let n_expert = prefix
@@ -1747,6 +1753,9 @@ fn load_weights_on_device(
                     | "aion"
                     | "flint"
                     | "maion-coder"
+                    | "granite_swa"
+                    | "bienenelfe1"
+                    | "nanbeige"
             )
             || n_expert > 1)
     {
