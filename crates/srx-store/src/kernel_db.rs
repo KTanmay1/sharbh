@@ -2108,6 +2108,44 @@ impl KernelStore {
         Ok(updated > 0)
     }
 
+    /// Persists a live cloud transport fault (`cooldown`, `auth_expired`, or `quarantined`)
+    /// on one `llm_accounts` row and saturates `consecutive_faults` at `255`.
+    pub fn record_llm_account_fault(
+        &self,
+        account_id: [u8; 16],
+        status: &str,
+        reason_code: &str,
+        cooldown_until_ns: Option<i64>,
+        now_ns: i64,
+    ) -> Result<bool, KernelError> {
+        if !matches!(status, "cooldown" | "auth_expired" | "quarantined") {
+            return Err(KernelError::Storage(format!(
+                "invalid fault status '{status}'"
+            )));
+        }
+        validate_clean_field("reason_code", reason_code, 64)?;
+        let conn = self.lock()?;
+        let updated = conn
+            .execute(
+                "UPDATE llm_accounts
+                 SET status = ?1,
+                     reason_code = ?2,
+                     consecutive_faults = MIN(consecutive_faults + 1, 255),
+                     cooldown_until_ns = ?3,
+                     updated_ns = ?4
+                 WHERE account_id = ?5",
+                params![
+                    status,
+                    reason_code,
+                    cooldown_until_ns,
+                    now_ns,
+                    account_id.as_slice()
+                ],
+            )
+            .map_err(|e| KernelError::Storage(format!("record_llm_account_fault: {e}")))?;
+        Ok(updated > 0)
+    }
+
     /// Atomically advances `llm_accounts.token_epoch` when it matches `expected_epoch`.
     pub fn cas_advance_llm_token_epoch(
         &self,

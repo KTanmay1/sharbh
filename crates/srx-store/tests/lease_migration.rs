@@ -198,6 +198,32 @@ fn v1_to_v2_single_heavy_gpu_index() {
     assert_eq!(r2.consecutive_faults, 0);
     assert_eq!(r2.reason_code, None);
 
+    // Live transport fault persistence updates status, reason_code, faults, and cooldown.
+    assert!(
+        store
+            .record_llm_account_fault(acct, "bogus", "bad", None, 315)
+            .is_err()
+    );
+    assert_eq!(
+        store.record_llm_account_fault([0x99u8; 16], "cooldown", "429_rate_limit", Some(900), 315),
+        Ok(false)
+    );
+    assert_eq!(
+        store.record_llm_account_fault(acct, "cooldown", "429_rate_limit", Some(900), 315),
+        Ok(true)
+    );
+    let rows_fault = store
+        .list_llm_pool_hydration()
+        .unwrap_or_else(|e| panic!("hydrate after fault: {e}"));
+    let rf = rows_fault
+        .iter()
+        .find(|row| row.account_id == acct)
+        .unwrap_or_else(|| panic!("expected acct row after fault"));
+    assert_eq!(rf.status, "cooldown");
+    assert_eq!(rf.reason_code.as_deref(), Some("429_rate_limit"));
+    assert_eq!(rf.consecutive_faults, 1);
+    assert_eq!(rf.cooldown_until_ns, Some(900));
+
     // Stamping pool_epoch prevents stale quota upserts from clobbering draining or trust_ring.
     assert_eq!(
         store.set_llm_account_trust_ring(acct, "org_zdr", 316),

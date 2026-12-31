@@ -763,6 +763,7 @@ enum CredentialSource {
 
 struct VaultCredential {
     source: CredentialSource,
+    account_id: Option<[u8; 16]>,
     upstream_host: &'static str,
     upstream_base: &'static str,
     protocol: &'static str,
@@ -810,6 +811,7 @@ fn credential_from_secret(env_key: &str, secret: String) -> Option<VaultCredenti
             slot,
             secret: zeroize::Zeroizing::new(secret),
         },
+        account_id: None,
         upstream_host: host,
         upstream_base: base,
         protocol,
@@ -910,10 +912,94 @@ fn keychain_credential_from_ref(env_key: &str, auth_kind: &str) -> Option<VaultC
     let canonical_uri = format!("keychain://{service}/{account}");
     Some(VaultCredential {
         source: CredentialSource::KeychainRef(canonical_uri),
+        account_id: None,
         upstream_host: host,
         upstream_base: base,
         protocol,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CloudFaultOutcome {
+    status: &'static str,
+    reason_code: &'static str,
+    cooldown_ms: Option<u64>,
+}
+
+/// Classifies only trusted fixed `LlmError` transport prefixes into durable pool faults.
+fn classify_cuj1_cloud_fault(reason: &str) -> Option<CloudFaultOutcome> {
+    let detail = transport_detail(reason)?;
+    if let Some(rest) = detail.strip_prefix("rate limited with retry delay ") {
+        let parsed = rest
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u64>()
+            .ok()
+            .filter(|&ms| ms > 0);
+        let delay_ms = parsed.unwrap_or(60_000).clamp(5_000, 86_400_000);
+        return Some(CloudFaultOutcome {
+            status: "cooldown",
+            reason_code: "429_rate_limit",
+            cooldown_ms: Some(delay_ms),
+        });
+    }
+    if let Some(status) = status_after(detail, "permission denied with HTTP ") {
+        return match status {
+            401 => Some(CloudFaultOutcome {
+                status: "auth_expired",
+                reason_code: "401_unauthorized",
+                cooldown_ms: None,
+            }),
+            403 => Some(CloudFaultOutcome {
+                status: "quarantined",
+                reason_code: "403_forbidden",
+                cooldown_ms: None,
+            }),
+            _ => None,
+        };
+    }
+    if detail == "billing cap reached" {
+        return Some(CloudFaultOutcome {
+            status: "quarantined",
+            reason_code: "402_billing_cap",
+            cooldown_ms: None,
+        });
+    }
+    None
+}
+
+fn record_cuj1_cloud_fault(runtime: &DaemonRuntime, account_id: [u8; 16], halt_reason: &str) -> bool {
+    let Some(fault) = classify_cuj1_cloud_fault(halt_reason) else {
+        return false;
+    };
+    let now_ns = SystemClock.now_ns();
+    let cooldown_until_ns = fault.cooldown_ms.map(|ms| {
+        now_ns.saturating_add(
+            i64::try_from(ms)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000_000),
+        )
+    });
+    let Ok(db) = runtime.kernel_db.lock() else {
+        return false;
+    };
+    match db.record_llm_account_fault(
+        account_id,
+        fault.status,
+        fault.reason_code,
+        cooldown_until_ns,
+        now_ns,
+    ) {
+        Ok(true) => {
+            let rev = runtime.quota_revision.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = db.stamp_llm_account_pool_epoch(account_id, rev, now_ns);
+            drop(db);
+            runtime.publish_quota_revision(rev);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn read_keyring_credential_for_turn(
@@ -949,8 +1035,9 @@ fn read_keyring_credential_for_turn(
                 )
         })
         && let Some(env_key) = provider_env_for_name(&pinned.provider)
-        && let Some(cred) = keychain_credential_from_ref(env_key, &pinned.auth_kind)
+        && let Some(mut cred) = keychain_credential_from_ref(env_key, &pinned.auth_kind)
     {
+        cred.account_id = Some(pinned.account_id);
         return Some(cred);
     }
 
@@ -980,15 +1067,18 @@ fn read_keyring_credential_for_turn(
         if let Some(picked) =
             DaemonRuntime::select_active_pool_account(&preferred, &hydrated.quotas, now_ns)
             && let Some(env_key) = provider_env_for_name(&picked.provider)
-            && let Some(cred) = keychain_credential_from_ref(env_key, &picked.auth_kind)
+            && let Some(mut cred) = keychain_credential_from_ref(env_key, &picked.auth_kind)
         {
+            cred.account_id = Some(picked.account_id);
             return Some(cred);
         }
     }
 
     let picked = DaemonRuntime::select_active_pool_account(&healthy, &hydrated.quotas, now_ns)?;
     let env_key = provider_env_for_name(&picked.provider)?;
-    keychain_credential_from_ref(env_key, &picked.auth_kind)
+    let mut cred = keychain_credential_from_ref(env_key, &picked.auth_kind)?;
+    cred.account_id = Some(picked.account_id);
+    Some(cred)
 }
 
 fn read_cloud_credential_for_turn(
@@ -1725,6 +1815,7 @@ impl DaemonRuntime {
             || airgap
             || user_config_egress_is_airgap(None);
         let mut cloud_proxy = None;
+        let mut cloud_account_id: Option<[u8; 16]> = None;
         let (host, port, protocol) = if let Some(endpoint) =
             llm_endpoint(&self.config.state_dir, offline_mode)
         {
@@ -1734,6 +1825,7 @@ impl DaemonRuntime {
                 match spawn_cloud_proxy(&self.config.state_dir, &cred) {
                     Ok(guard) => {
                         let endpoint = ("127.0.0.1".to_owned(), guard.port, guard.protocol.clone());
+                        cloud_account_id = cred.account_id;
                         cloud_proxy = Some(guard);
                         endpoint
                     }
@@ -2021,11 +2113,15 @@ impl DaemonRuntime {
         // A model-call failure during the goal loop ends the run as a halt with a
         // transport reason. The note is a short, safe message; it never carries
         // the raw detail, which can hold a server body, an address, or a key.
-        let model_note = if parsed.halted {
-            halt_reason_from_events(&parsed.events).and_then(|reason| model_failure_note(&reason))
+        let halt_reason = if parsed.halted {
+            halt_reason_from_events(&parsed.events)
         } else {
             None
         };
+        if let (Some(aid), Some(reason)) = (cloud_account_id, halt_reason.as_deref()) {
+            let _ = record_cuj1_cloud_fault(self, aid, reason);
+        }
+        let model_note = halt_reason.as_deref().and_then(model_failure_note);
         // When the user named a model the server does not have, the generic 404
         // note is not enough. Name the requested model and, when the engine lists
         // them, the installed models. The engine list is untrusted, so `modellist`
@@ -5168,6 +5264,186 @@ mod tests {
             .unwrap_or_else(|| panic!("expected elapsed cooldown openai to recover"));
         assert_eq!(recovered.protocol, "openai");
         assert_eq!(recovered.slot(), "keychain://sharbh/oai-work");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn classify_cuj1_cloud_fault_maps_pool_faults_and_ignores_transient_or_spoofed_errors() {
+        let cd = super::classify_cuj1_cloud_fault(
+            "TransportError { detail: \"rate limited with retry delay 15000 ms\" }",
+        )
+        .unwrap_or_else(|| panic!("expected 429 fault"));
+        assert_eq!(cd.status, "cooldown");
+        assert_eq!(cd.reason_code, "429_rate_limit");
+        assert_eq!(cd.cooldown_ms, Some(15_000));
+
+        // Zero or tiny delay clamps to 5s minimum (or 60s default for 0).
+        let cd_zero = super::classify_cuj1_cloud_fault(
+            "TransportError { detail: \"rate limited with retry delay 0 ms\" }",
+        )
+        .unwrap_or_else(|| panic!("expected 429 zero delay fault"));
+        assert_eq!(cd_zero.cooldown_ms, Some(60_000));
+
+        let cd_tiny = super::classify_cuj1_cloud_fault(
+            "TransportError { detail: \"rate limited with retry delay 500 ms\" }",
+        )
+        .unwrap_or_else(|| panic!("expected 429 tiny delay fault"));
+        assert_eq!(cd_tiny.cooldown_ms, Some(5_000));
+
+        let unauth = super::classify_cuj1_cloud_fault(
+            "TransportError { detail: \"permission denied with HTTP 401\" }",
+        )
+        .unwrap_or_else(|| panic!("expected 401 fault"));
+        assert_eq!(unauth.status, "auth_expired");
+        assert_eq!(unauth.reason_code, "401_unauthorized");
+        assert_eq!(unauth.cooldown_ms, None);
+
+        let forbid = super::classify_cuj1_cloud_fault(
+            "TransportError { detail: \"permission denied with HTTP 403\" }",
+        )
+        .unwrap_or_else(|| panic!("expected 403 fault"));
+        assert_eq!(forbid.status, "quarantined");
+        assert_eq!(forbid.reason_code, "403_forbidden");
+
+        let bill = super::classify_cuj1_cloud_fault(
+            "TransportError { detail: \"billing cap reached\" }",
+        )
+        .unwrap_or_else(|| panic!("expected billing fault"));
+        assert_eq!(bill.status, "quarantined");
+        assert_eq!(bill.reason_code, "402_billing_cap");
+
+        // Transient 5xx, timeouts, non-transport halts, and hostile spoofed bodies do not fault the account.
+        for ignored in [
+            "TransportError { detail: \"transport failed: unexpected HTTP status 503\" }",
+            "TransportError { detail: \"transport failed: connect timed out\" }",
+            "TransportError { detail: \"permission denied with HTTP 404\" }",
+            "TransportError { detail: \"transport failed: permission denied with HTTP 403\" }",
+            "RoundCapExceeded",
+        ] {
+            assert_eq!(super::classify_cuj1_cloud_fault(ignored), None, "{ignored}");
+        }
+    }
+
+    #[test]
+    fn record_cuj1_cloud_fault_persists_429_401_403_billing_and_rotates_to_backup_account() {
+        let base = std::env::temp_dir().join(format!("srxd-fault-rot-{}", uuid::Uuid::now_v7()));
+        let ws = base.join("ws");
+        let st = base.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(st, ws))
+            .unwrap_or_else(|e| panic!("open runtime: {e}"));
+        let now_ns = srx_sys::OsClock::now_ns(&srx_sys::SystemClock);
+
+        let primary_id = srx_proto::canonical_account_id("openai", "primary");
+        let backup_id = srx_proto::canonical_account_id("openai", "backup");
+        let backup_fp = srx_proto::account_fingerprint(backup_id);
+
+        {
+            let db = rt
+                .kernel_db
+                .lock()
+                .unwrap_or_else(|e| panic!("lock kernel_db: {e}"));
+            db.sync_llm_account(
+                primary_id,
+                "openai",
+                "primary",
+                "keychain:sharbh/openai-primary",
+                "healthy",
+                None,
+                0,
+                0,
+                None,
+                1,
+                now_ns,
+            )
+            .unwrap_or_else(|e| panic!("sync primary: {e}"));
+            db.sync_llm_account(
+                backup_id,
+                "openai",
+                "backup",
+                "keychain:sharbh/openai-backup",
+                "healthy",
+                None,
+                0,
+                0,
+                None,
+                1,
+                now_ns.saturating_sub(1_000_000),
+            )
+            .unwrap_or_else(|e| panic!("sync backup: {e}"));
+        }
+
+        let rev_before = rt
+            .quota_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert!(super::record_cuj1_cloud_fault(
+            &rt,
+            primary_id,
+            "TransportError { detail: \"rate limited with retry delay 15000 ms\" }",
+        ));
+        assert!(
+            rt.quota_revision
+                .load(std::sync::atomic::Ordering::Acquire)
+                > rev_before
+        );
+        let qsum = rt
+            .handle_quota_summary()
+            .unwrap_or_else(|e| panic!("quota summary: {e}"));
+        assert_eq!(qsum.active_account_fp.as_deref(), Some(backup_fp.as_str()));
+        let next_cred = super::read_cloud_credential_for_turn(&rt, "sess-rot", "gpt-5", true)
+            .unwrap_or_else(|| panic!("expected rotation to backup"));
+        assert_eq!(next_cred.slot(), "keychain://sharbh/openai-backup");
+        assert_eq!(next_cred.account_id, Some(backup_id));
+
+        assert!(super::record_cuj1_cloud_fault(
+            &rt,
+            backup_id,
+            "TransportError { detail: \"permission denied with HTTP 401\" }",
+        ));
+        let pstat = rt
+            .handle_pool_status()
+            .unwrap_or_else(|e| panic!("pool status: {e}"));
+        let backup_row = pstat
+            .accounts
+            .iter()
+            .find(|a| a.account_fp == backup_fp)
+            .unwrap_or_else(|| panic!("missing backup row"));
+        assert_eq!(backup_row.status, "auth_expired");
+        assert_eq!(backup_row.reason_code.as_deref(), Some("401_unauthorized"));
+
+        assert!(super::record_cuj1_cloud_fault(
+            &rt,
+            primary_id,
+            "TransportError { detail: \"permission denied with HTTP 403\" }",
+        ));
+        let pstat2 = rt
+            .handle_pool_status()
+            .unwrap_or_else(|e| panic!("pool status 2: {e}"));
+        let primary_fp = srx_proto::account_fingerprint(primary_id);
+        let primary_row = pstat2
+            .accounts
+            .iter()
+            .find(|a| a.account_fp == primary_fp)
+            .unwrap_or_else(|| panic!("missing primary row"));
+        assert_eq!(primary_row.status, "quarantined");
+        assert_eq!(primary_row.reason_code.as_deref(), Some("403_forbidden"));
+
+        assert!(super::record_cuj1_cloud_fault(
+            &rt,
+            backup_id,
+            "TransportError { detail: \"billing cap reached\" }",
+        ));
+        let pstat3 = rt
+            .handle_pool_status()
+            .unwrap_or_else(|e| panic!("pool status 3: {e}"));
+        let backup_row2 = pstat3
+            .accounts
+            .iter()
+            .find(|a| a.account_fp == backup_fp)
+            .unwrap_or_else(|| panic!("missing backup row 2"));
+        assert_eq!(backup_row2.status, "quarantined");
+        assert_eq!(backup_row2.reason_code.as_deref(), Some("402_billing_cap"));
 
         let _ = fs::remove_dir_all(&base);
     }
