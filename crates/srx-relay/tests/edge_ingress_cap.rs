@@ -254,3 +254,82 @@ async fn live_gateway_routes_edge_webhook_cap_and_signs_arrival() -> TestResult 
     let _ = srv.await;
     Ok(())
 }
+
+#[test]
+fn edge_ingress_rejects_dup_tokens_weak_keys_symlink_dir_and_deep_json() -> TestResult {
+    // Duplicate cap_token_sha256 across distinct endpoints must fail closed.
+    let shared_sha = sha256_hex(b"shared_cap_token");
+    let dup_tok = EdgeIngressTable::from_entries(vec![
+        EdgeIngressEndpointEntry {
+            endpoint_id: [10u8; 16],
+            provider: "github".to_owned(),
+            route_slug: "r1".to_owned(),
+            cap_token_sha256_hex: shared_sha.clone(),
+            enabled: true,
+            max_body_bytes: 4096,
+        },
+        EdgeIngressEndpointEntry {
+            endpoint_id: [11u8; 16],
+            provider: "stripe".to_owned(),
+            route_slug: "r2".to_owned(),
+            cap_token_sha256_hex: shared_sha,
+            enabled: true,
+            max_body_bytes: 4096,
+        },
+    ]);
+    assert!(dup_tok.is_err());
+
+    // Unsupported provider with ANSI/BiDi must sanitize error output.
+    let prov_err = match EdgeIngressTable::from_entries(vec![EdgeIngressEndpointEntry {
+        endpoint_id: [12u8; 16],
+        provider: "bad\x1b[31m\u{202E}".to_owned(),
+        route_slug: "r3".to_owned(),
+        cap_token_sha256_hex: sha256_hex(b"tok3"),
+        enabled: true,
+        max_body_bytes: 4096,
+    }]) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err("expected unsupported provider error".into()),
+    };
+    assert!(!prov_err.contains('\x1b'));
+    assert!(!prov_err.contains('\u{202E}'));
+
+    // Reject zero endpoint_id, negative arrival_secs, zero pubkey, and weak small-order Ed25519 key.
+    let sk = SigningKey::from_bytes(&[0x55; 32]);
+    let pk = sk.verifying_key().to_bytes();
+    let body = br#"{"ok":true}"#;
+    assert!(
+        sign_relay_arrival_attestation(&sk, [0u8; 16], "github", "repo-pr", 1_760_000_000, body)
+            .is_err()
+    );
+    assert!(sign_relay_arrival_attestation(&sk, [1u8; 16], "github", "repo-pr", -1, body).is_err());
+    let att =
+        sign_relay_arrival_attestation(&sk, [1u8; 16], "github", "repo-pr", 1_760_000_000, body)?;
+    assert!(verify_relay_arrival_attestation(&[0u8; 32], &att, body).is_err());
+    let mut weak_pk = [0u8; 32];
+    weak_pk[0] = 1; // Edwards25519 identity point (small-order weak key).
+    assert!(verify_relay_arrival_attestation(&weak_pk, &att, body).is_err());
+    let mut bad_att = att.clone();
+    bad_att.arrival_secs = -5;
+    assert!(verify_relay_arrival_attestation(&pk, &bad_att, body).is_err());
+
+    // Reject deeply nested JSON and symlink state_dir.
+    let tmp = TempDir::new("deep")?;
+    let cfg_path = tmp.0.join(EDGE_INGRESS_CONFIG_FILENAME);
+    let deep = format!("{{\"a\":{}1{}}}", "[".repeat(20), "]".repeat(20));
+    std::fs::write(&cfg_path, deep)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    assert!(EdgeIngressTable::load_from_state_dir(&tmp.0).is_err());
+
+    #[cfg(unix)]
+    {
+        let link = tmp.0.join("sym-dir");
+        std::os::unix::fs::symlink(&tmp.0, &link)?;
+        assert!(EdgeIngressTable::load_from_state_dir(&link).is_err());
+    }
+    Ok(())
+}

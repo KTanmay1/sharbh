@@ -12,6 +12,59 @@ use std::io::Read;
 use std::path::Path;
 use subtle::ConstantTimeEq;
 
+const MAX_EDGE_INGRESS_JSON_DEPTH: usize = 16;
+
+fn sanitize_err_token(raw: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || srx_proto::is_invisible_or_control(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn precheck_json_depth(bytes: &[u8], max_depth: usize) -> Result<(), RelayError> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth = depth.saturating_add(1);
+                if depth > max_depth {
+                    return Err(RelayError::ConfigInvalid {
+                        detail: format!("edge-ingress.json exceeds max depth {max_depth}"),
+                    });
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Config filename loaded by `srx-relay` under its state directory.
 pub const EDGE_INGRESS_CONFIG_FILENAME: &str = "edge-ingress.json";
 
@@ -109,7 +162,10 @@ impl EdgeIngressTable {
             }
             if !ALLOWED_PROVIDERS.contains(&entry.provider.as_str()) {
                 return Err(RelayError::ConfigInvalid {
-                    detail: format!("unsupported provider '{}'", entry.provider),
+                    detail: format!(
+                        "unsupported provider '{}'",
+                        sanitize_err_token(&entry.provider)
+                    ),
                 });
             }
             if !is_valid_slug(&entry.route_slug, 64) {
@@ -125,13 +181,15 @@ impl EdgeIngressTable {
             let cap_sha = decode_hex_32(&entry.cap_token_sha256_hex)?;
             if entries
                 .iter()
-                .any(|(prev, _): &(EdgeIngressEndpointEntry, [u8; 32])| {
+                .any(|(prev, prev_sha): &(EdgeIngressEndpointEntry, [u8; 32])| {
                     prev.endpoint_id == entry.endpoint_id
                         || (prev.provider == entry.provider && prev.route_slug == entry.route_slug)
+                        || bool::from(prev_sha.ct_eq(&cap_sha))
                 })
             {
                 return Err(RelayError::ConfigInvalid {
-                    detail: "duplicate endpoint_id or (provider, route_slug)".to_owned(),
+                    detail: "duplicate endpoint_id, (provider, route_slug), or cap_token_sha256"
+                        .to_owned(),
                 });
             }
             entries.push((entry, cap_sha));
@@ -141,8 +199,15 @@ impl EdgeIngressTable {
 
     /// Loads `edge-ingress.json` with `O_NOFOLLOW`, owner-only `0600` mode check, and size cap.
     pub fn load_from_state_dir(state_dir: &Path) -> Result<Self, RelayError> {
+        let dir_meta = std::fs::symlink_metadata(state_dir)
+            .map_err(|e| RelayError::Io(format!("stat {}: {e}", state_dir.display())))?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(RelayError::ConfigInvalid {
+                detail: "edge-ingress state_dir must be a real non-symlink directory".to_owned(),
+            });
+        }
         let path = state_dir.join(EDGE_INGRESS_CONFIG_FILENAME);
-        let mut file = srx_sys::open_regular_read_nofollow(&path)
+        let file = srx_sys::open_regular_read_nofollow(&path)
             .map_err(|e| RelayError::Io(format!("open {}: {e}", path.display())))?;
         let meta = file
             .metadata()
@@ -168,8 +233,15 @@ impl EdgeIngressTable {
             });
         }
         let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        file.read_to_end(&mut buf)
+        file.take((MAX_EDGE_INGRESS_CONFIG_BYTES as u64).saturating_add(1))
+            .read_to_end(&mut buf)
             .map_err(|e| RelayError::Io(format!("read {}: {e}", path.display())))?;
+        if buf.len() > MAX_EDGE_INGRESS_CONFIG_BYTES {
+            return Err(RelayError::ConfigInvalid {
+                detail: "edge-ingress.json exceeds size cap".to_owned(),
+            });
+        }
+        precheck_json_depth(&buf, MAX_EDGE_INGRESS_JSON_DEPTH)?;
         let parsed: EdgeIngressConfigFile =
             serde_json::from_slice(&buf).map_err(|e| RelayError::ConfigInvalid {
                 detail: format!("parse edge-ingress.json: {e}"),
@@ -269,9 +341,15 @@ pub fn sign_relay_arrival_attestation(
     arrival_secs: i64,
     body_bytes: &[u8],
 ) -> Result<RelayArrivalAttestation, RelayError> {
-    if !ALLOWED_PROVIDERS.contains(&provider) || !is_valid_slug(route_slug, 64) {
+    if endpoint_id == [0u8; 16]
+        || arrival_secs < 0
+        || !ALLOWED_PROVIDERS.contains(&provider)
+        || !is_valid_slug(route_slug, 64)
+    {
         return Err(RelayError::ConfigInvalid {
-            detail: "invalid provider or route_slug for arrival attestation".to_owned(),
+            detail:
+                "invalid endpoint_id, arrival_secs, provider, or route_slug for arrival attestation"
+                    .to_owned(),
         });
     }
     let body_hash_raw = digest(&SHA256, body_bytes);
@@ -301,6 +379,14 @@ pub fn verify_relay_arrival_attestation(
     att: &RelayArrivalAttestation,
     body_bytes: &[u8],
 ) -> Result<(), RelayError> {
+    if bool::from(pubkey.ct_eq(&[0u8; 32]))
+        || att.endpoint_id == [0u8; 16]
+        || att.arrival_secs < 0
+        || !ALLOWED_PROVIDERS.contains(&att.provider.as_str())
+        || !is_valid_slug(&att.route_slug, 64)
+    {
+        return Err(RelayError::ChallengeFailed);
+    }
     let body_hash_raw = digest(&SHA256, body_bytes);
     if !bool::from(body_hash_raw.as_ref().ct_eq(&att.body_sha256)) {
         return Err(RelayError::ChallengeFailed);
@@ -312,6 +398,9 @@ pub fn verify_relay_arrival_attestation(
         .map_err(|_| RelayError::ChallengeFailed)?;
     let sig = Signature::from_bytes(&sig_arr);
     let vk = VerifyingKey::from_bytes(pubkey).map_err(|_| RelayError::ChallengeFailed)?;
+    if vk.is_weak() {
+        return Err(RelayError::ChallengeFailed);
+    }
     let msg = canonical_arrival_bytes(
         &att.endpoint_id,
         &att.provider,
