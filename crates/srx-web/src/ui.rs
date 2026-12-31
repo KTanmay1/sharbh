@@ -7628,6 +7628,32 @@ pub fn render_error_page(egress: EgressTier, code: &str, message: &str) -> Strin
     page_shell(code, egress, &body)
 }
 
+/// Renders a page that gives a typed chat message back when it was not sent or got no
+/// answer. The text appears only in this response. It is not stored, logged, or put in a URL.
+pub fn render_chat_draft_page(
+    egress: EgressTier,
+    title: &str,
+    reason: &str,
+    draft: &str,
+) -> String {
+    let ic_warn = render_icon_use("warning", OpticalSize::Size20, "srx-icon-warn");
+    let body = format!(
+        concat!(
+            r#"<div class="alert alert-warn"><h1>{ic_warn} {title}</h1>"#,
+            r#"<p>{reason}</p>"#,
+            r#"<label class="field-lbl" for="srx-draft">Your message</label>"#,
+            r#"<textarea id="srx-draft" rows="8" readonly aria-label="Your message">{draft}</textarea>"#,
+            r#"<div class="btn-row"><a class="btn" href="/">Go to the start page</a></div></div>"#,
+            "\n"
+        ),
+        ic_warn = ic_warn,
+        title = html_escape(title),
+        reason = html_escape(reason),
+        draft = html_escape(draft)
+    );
+    page_shell(title, egress, &body)
+}
+
 fn sanitize_dom_slug(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -11465,6 +11491,20 @@ mod issue_1291_ui_tests {
         assert!(err.contains("Denied &lt;b&gt;now&lt;/b&gt;"));
         assert!(!err.contains("<script"));
         assert!(!err.contains("style="));
+
+        // An expired-session chat page keeps the typed draft, escaped, with a login link.
+        let draft = render_chat_draft_page(
+            EgressTier::AirgapLocal,
+            "Session expired",
+            "Sign in again.",
+            "keep <b>me</b> & this",
+        );
+        assert!(draft.contains("Session expired"));
+        assert!(draft.contains("keep &lt;b&gt;me&lt;/b&gt; &amp; this"));
+        assert!(!draft.contains("keep <b>me</b>"));
+        assert!(draft.contains("Go to the start page"));
+        assert!(draft.contains("<textarea"));
+        assert!(!draft.contains("<script"));
     }
 
     #[test]

@@ -157,6 +157,16 @@ mod unix_e2e_web_daemon_tests {
         html[start..end].to_owned()
     }
 
+    fn extract_attr(html: &str, name: &str) -> String {
+        let marker = format!("name=\"{name}\" value=\"");
+        let start = html
+            .find(&marker)
+            .map(|i| i + marker.len())
+            .unwrap_or_else(|| panic!("missing {name} in HTML"));
+        let end = html[start..].find('"').map(|i| start + i).unwrap_or(start);
+        html[start..end].to_owned()
+    }
+
     #[test]
     fn live_srxd_plan_crud_mcp_stdio_and_tv_kiosk_guards() {
         let srxd_bin = find_srxd();
@@ -6654,6 +6664,334 @@ done\n",
         assert!(preview.body.contains("auto_run_denied=true"));
 
         drop(_srxd);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_dir_all(&work_dir);
+    }
+
+    // Finding 3: a block edit that loses a conflict must keep the losing text, not discard it.
+    #[test]
+    fn live_outliner_block_edit_conflict_keeps_losing_edit() {
+        let srxd_bin = find_srxd();
+        let state_dir = temp_dir("state-f3");
+        let work_dir = temp_dir("work-f3");
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work_dir)
+            .status()
+            .unwrap_or_else(|e| panic!("git init: {e}"));
+        assert!(status.success());
+        for (k, v) in [("user.name", "T"), ("user.email", "t@e.x")] {
+            let _ = Command::new("git")
+                .args(["config", k, v])
+                .current_dir(&work_dir)
+                .status();
+        }
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &state_dir.to_string_lossy(),
+                    "--workspace",
+                    &work_dir.to_string_lossy(),
+                ])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock_path = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock_path.exists(), "srxd client.sock did not appear");
+        let server = Arc::new(
+            WebServer::bind(WebSecurityConfig {
+                bind: "127.0.0.1:0".to_owned(),
+                root_dir: None,
+                workspace_dir: Some(work_dir.clone()),
+                state_dir: Some(state_dir.clone()),
+                relay_urls: Vec::new(),
+                egress: EgressTier::AirgapLocal,
+                allow_remote: false,
+                surface_config_path: None,
+            })
+            .unwrap_or_else(|e| panic!("bind web server: {e}")),
+        );
+        let addr = server.local_addr();
+        let form_hdr: [(&str, &str); 1] = [("Content-Type", "application/x-www-form-urlencoded")];
+
+        let h = spawn_one_shot(Arc::clone(&server));
+        let op_page = send_http(addr, "POST", "/pair/local", &[], "");
+        let _ = h.join();
+        assert_eq!(op_page.status, 200);
+        let tok = extract_form_token(&op_page.body);
+
+        // Create a page with one editable block.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let create = send_http(
+            addr,
+            "POST",
+            "/outliner/page/create",
+            &form_hdr,
+            &format!("session_token={tok}&title=ConflictDemo"),
+        );
+        let _ = h.join();
+        assert_eq!(create.status, 200, "create: {}", create.body);
+        let rel = extract_attr(&create.body, "rel_path");
+        let d1 = extract_attr(&create.body, "expected_blake3");
+        let idx = extract_attr(&create.body, "block_idx");
+
+        // Tab A edits block 0 and wins.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let a = send_http(
+            addr,
+            "POST",
+            "/outliner/block/edit",
+            &form_hdr,
+            &format!(
+                "session_token={tok}&rel_path={rel}&expected_blake3={d1}&block_idx={idx}&body=AAA-tab-A-wins"
+            ),
+        );
+        let _ = h.join();
+        assert_eq!(a.status, 200, "tab A: {}", a.body);
+
+        // Tab B edits the same block with the now-stale digest; it must not lose the text.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let b = send_http(
+            addr,
+            "POST",
+            "/outliner/block/edit",
+            &form_hdr,
+            &format!(
+                "session_token={tok}&rel_path={rel}&expected_blake3={d1}&block_idx={idx}&body=BBB-TAB-B-UNIQUE-DRAFT"
+            ),
+        );
+        let _ = h.join();
+        assert_eq!(b.status, 409, "stale digest must conflict: {}", b.body);
+        assert!(
+            b.body.contains("BBB-TAB-B-UNIQUE-DRAFT"),
+            "the losing edit must be kept, not discarded"
+        );
+        assert!(!b.body.to_ascii_lowercase().contains("<script"));
+
+        drop(_srxd);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_dir_all(&work_dir);
+    }
+
+    // TASK 3: when `srxd` is down, the daemon-connect chokepoint must render a plain
+    // "srxd is not available" page with a next step that works literally, and keep the
+    // socket path and the system error out of the page (they go to the server log).
+    #[test]
+    fn srxd_down_shows_plain_unavailable_page_without_socket_path() {
+        let state_dir = temp_dir("srxd-down-state");
+        let work_dir = temp_dir("srxd-down-work");
+        // No `srxd` runs; `state_dir` holds no `client.sock`, so every connect fails.
+        let server = Arc::new(
+            WebServer::bind(WebSecurityConfig {
+                bind: "127.0.0.1:0".to_owned(),
+                root_dir: None,
+                workspace_dir: Some(work_dir.clone()),
+                state_dir: Some(state_dir.clone()),
+                relay_urls: Vec::new(),
+                egress: EgressTier::AirgapLocal,
+                allow_remote: false,
+                surface_config_path: None,
+            })
+            .unwrap_or_else(|e| panic!("bind web server: {e}")),
+        );
+        let addr = server.local_addr();
+
+        let h = spawn_one_shot(Arc::clone(&server));
+        let op_page = send_http(addr, "POST", "/pair/local", &[], "");
+        let _ = h.join();
+        assert_eq!(op_page.status, 200, "{}", op_page.body);
+        let token = extract_form_token(&op_page.body);
+
+        // The outliner "srs" view reads daemon data and renders the connect error as a page.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let page = send_http(
+            addr,
+            "POST",
+            "/outliner/open",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &format!("session_token={token}&view=srs"),
+        );
+        let _ = h.join();
+
+        assert_eq!(
+            page.status, 503,
+            "expected 503 service-unavailable page, got: {}",
+            page.body
+        );
+        assert!(
+            page.body.contains("srxd is not available"),
+            "page must name the problem in plain words: {}",
+            page.body
+        );
+        assert!(
+            page.body.contains("srx daemon start"),
+            "page must give the literal next step: {}",
+            page.body
+        );
+        assert!(
+            !page.body.contains("client.sock"),
+            "page must not leak the socket file name: {}",
+            page.body
+        );
+        let state_name = state_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        assert!(
+            !page.body.contains(&state_name),
+            "page must not leak the daemon state path: {}",
+            page.body
+        );
+        assert!(
+            !page.body.to_ascii_lowercase().contains("errno"),
+            "page must not leak a system errno: {}",
+            page.body
+        );
+        // The old code mapped this to a 400 "Bad request:" page that embedded the socket
+        // path; the assertions above fail on that code.
+
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_dir_all(&work_dir);
+    }
+
+    // A chat prompt submitted while `srxd` is unreachable must keep the person's typed
+    // text, not discard it to a transient daemon outage.
+    #[test]
+    fn chat_prompt_while_daemon_down_keeps_typed_text() {
+        let state_dir = temp_dir("pd");
+        let work_dir = temp_dir("prompt-down-work");
+        // No `srxd` runs; `state_dir` holds no `client.sock`, so the daemon send fails.
+        let server = Arc::new(
+            WebServer::bind(WebSecurityConfig {
+                bind: "127.0.0.1:0".to_owned(),
+                root_dir: None,
+                workspace_dir: Some(work_dir.clone()),
+                state_dir: Some(state_dir.clone()),
+                relay_urls: Vec::new(),
+                egress: EgressTier::AirgapLocal,
+                allow_remote: false,
+                surface_config_path: None,
+            })
+            .unwrap_or_else(|e| panic!("bind web server: {e}")),
+        );
+        let addr = server.local_addr();
+
+        let h = spawn_one_shot(Arc::clone(&server));
+        let op = send_http(addr, "POST", "/pair/local", &[], "");
+        let _ = h.join();
+        assert_eq!(op.status, 200, "{}", op.body);
+        let token = extract_form_token(&op.body);
+
+        // The person types a message and sends it while the daemon is down.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let resp = send_http(
+            addr,
+            "POST",
+            "/workspace/daemon/chat/prompt",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &format!(
+                "session_token={token}&session_id=01a2ccda-0000-7000-8000-000000000001&prompt=KEEPTHISDRAFT12345%20%3Cb%3E&model_id=fake"
+            ),
+        );
+        let _ = h.join();
+
+        assert_eq!(
+            resp.status, 503,
+            "expected 503 recovery page, got: {}",
+            resp.body
+        );
+        assert!(
+            resp.body.contains("KEEPTHISDRAFT12345"),
+            "the typed text must be kept: {}",
+            resp.body
+        );
+        // The draft is HTML-escaped, not injected as live markup.
+        assert!(
+            resp.body.contains("&lt;b&gt;"),
+            "draft must be escaped: {}",
+            resp.body
+        );
+        // The socket path and the raw error stay out of the page.
+        assert!(
+            !resp.body.contains("client.sock"),
+            "must not leak the socket path"
+        );
+        assert!(resp.body.contains("Message not sent"), "{}", resp.body);
+        assert!(resp.body.contains("srx daemon start"), "{}", resp.body);
+
+        // A real `srxd` that dies during the turn: the message was accepted, so the page must
+        // not say that it was not sent. The model port accepts and never answers.
+        let model = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap_or_else(|e| panic!("bind model port: {e}"));
+        let model_port = model.local_addr().map(|a| a.port()).unwrap_or_default();
+        let mut srxd = ChildGuard(
+            Command::new(find_srxd())
+                .args([
+                    "--state-dir",
+                    &state_dir.to_string_lossy(),
+                    "--workspace",
+                    &work_dir.to_string_lossy(),
+                ])
+                .env("SRX_LLM_HOST", "127.0.0.1")
+                .env("SRX_LLM_PORT", model_port.to_string())
+                .env("SRX_LLM_PROTOCOL", "openai")
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock_path = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock_path.exists(), "srxd client.sock did not appear");
+        let h = spawn_one_shot(Arc::clone(&server));
+        let created = send_http(
+            addr,
+            "POST",
+            "/api/v1/daemon/chat/sessions",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &format!("Bearer {token}")),
+            ],
+            "{}",
+        );
+        let _ = h.join();
+        let sid = serde_json::from_str::<serde_json::Value>(&created.body).unwrap_or_default()
+            ["session_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(!sid.is_empty(), "create: {}", created.body);
+        let killer = thread::spawn(move || {
+            let accepted = model.accept();
+            let _ = srxd.0.kill();
+            drop(accepted);
+        });
+        let h = spawn_one_shot(Arc::clone(&server));
+        let resp = send_http(
+            addr,
+            "POST",
+            "/workspace/daemon/chat/prompt",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &format!(
+                "session_token={token}&session_id={sid}&prompt=KEEPTHISDRAFT12345&model_id=fake"
+            ),
+        );
+        let _ = h.join();
+        let _ = killer.join();
+        assert!(resp.body.contains("KEEPTHISDRAFT12345"), "{}", resp.body);
+        assert!(
+            resp.body.contains("Look at the chat before you send"),
+            "{}",
+            resp.body
+        );
+        assert!(!resp.body.contains("Message not sent"), "{}", resp.body);
+
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_dir_all(&work_dir);
     }
