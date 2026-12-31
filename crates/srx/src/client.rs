@@ -48,6 +48,27 @@ fn proto_error_message(err: ProtoError) -> String {
     parse_proto_error(err).message
 }
 
+/// Converts a transport error to display text for a chat prompt send.
+///
+/// For `CMD_CHAT_PROMPT`, it replaces the raw inline frame-cap error with a
+/// clear, actionable message. The local daemon never receives an oversized
+/// prompt, so this is a pre-turn failure. It reports like the headless prompt
+/// size validator. The byte counts come from the codec, not from a guess.
+#[cfg(unix)]
+fn frame_error_message(kind: u16, err: ProtoError) -> String {
+    if kind == srx_proto::CMD_CHAT_PROMPT
+        && let ProtoError::InlineCapExceeded { len, cap } = err
+    {
+        return format!(
+            "prompt too large for the local daemon. The encoded request is {len} bytes. \
+             The local IPC frame limit is {cap} bytes (64 KiB). JSON escaping of quotes, \
+             newlines, and Unicode makes the encoded request larger than the text. \
+             Shorten the prompt, or split the work into smaller prompts."
+        );
+    }
+    proto_error_message(err)
+}
+
 use srx_proto::is_invisible_format;
 
 fn is_system_root_symlink(path: &Path) -> bool {
@@ -381,7 +402,7 @@ pub fn rpc_call_with_ext<Req: Serialize, Resp: DeserializeOwned>(
     let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let resp_bytes = client
         .call_raw_with_ext(kind, body, ext_bytes)
-        .map_err(proto_error_message)?;
+        .map_err(|e| frame_error_message(kind, e))?;
     serde_json::from_slice(&resp_bytes).map_err(|e| format!("invalid srxd response JSON: {e}"))
 }
 
@@ -717,5 +738,40 @@ mod tests {
         );
         let safe = build_srxd_spawn_args(state, ws, true);
         assert_eq!(safe.last().and_then(|s| s.to_str()), Some("--safe-mode"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_chat_prompt_frame_error_is_clear() {
+        let err = ProtoError::InlineCapExceeded {
+            len: 70_151,
+            cap: 65_536,
+        };
+        let msg = frame_error_message(srx_proto::CMD_CHAT_PROMPT, err);
+        assert!(msg.contains("70151"), "size missing: {msg}");
+        assert!(msg.contains("65536"), "limit missing: {msg}");
+        assert!(
+            msg.to_lowercase().contains("too large"),
+            "cause missing: {msg}"
+        );
+        assert!(
+            msg.to_lowercase().contains("shorten") || msg.to_lowercase().contains("split"),
+            "advice missing: {msg}"
+        );
+        assert!(!msg.contains("SHM_REF"), "raw wire term leaked: {msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_non_chat_frame_error_is_unchanged() {
+        let err = ProtoError::InlineCapExceeded {
+            len: 70_151,
+            cap: 65_536,
+        };
+        let msg = frame_error_message(srx_proto::CMD_PING, err);
+        assert!(
+            msg.contains("SHM_REF"),
+            "non-chat error must keep raw text: {msg}"
+        );
     }
 }
