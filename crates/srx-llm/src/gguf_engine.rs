@@ -1986,9 +1986,7 @@ fn pick_argmax_masked(logits: &[f32], allow: impl Fn(u32) -> bool) -> Option<u32
 ///
 /// Field declaration order guarantees `model` drops and frees weight buffers before `lease`
 /// releases the broker slot.
-pub struct LeasedGgufModel<
-    B: crate::WeightLeaseBroker + ?Sized = dyn crate::WeightLeaseBroker,
-> {
+pub struct LeasedGgufModel<B: crate::WeightLeaseBroker + ?Sized = dyn crate::WeightLeaseBroker> {
     model: LoadedGgufModel,
     lease: crate::ResourceLease<B>,
 }

@@ -47,18 +47,17 @@ pub fn render_twin_status_page(model: &TwinStatusPageModel) -> String {
         );
         for item in &model.items {
             let id_hex = hex_16_lower(&item.twin_id);
-            let action_html = if !model.read_only
-                && item.state == srx_proto::TwinLifecycleState::Active
-            {
-                format!(
-                    "<form method=\"post\" action=\"/twin/{id_hex}/stop\">\
+            let action_html =
+                if !model.read_only && item.state == srx_proto::TwinLifecycleState::Active {
+                    format!(
+                        "<form method=\"post\" action=\"/twin/{id_hex}/stop\">\
                      <input type=\"hidden\" name=\"csrf_token\" value=\"{}\">\
                      <button type=\"submit\">Stop</button></form>",
-                    escape_review_html(&model.csrf_token)
-                )
-            } else {
-                "-".to_owned()
-            };
+                        escape_review_html(&model.csrf_token)
+                    )
+                } else {
+                    "-".to_owned()
+                };
             let _ = write!(
                 body,
                 "<tr><td>{id_hex}</td><td>{}</td><td>{}</td><td>{} MiB</td><td>{} ms</td><td>{action_html}</td></tr>",

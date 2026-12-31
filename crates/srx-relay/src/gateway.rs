@@ -6734,7 +6734,11 @@ fn validate_gateway_pool_action_body(body: &[u8]) -> Result<(), &'static str> {
             if action != "switch" {
                 return Err("scope requires switch action");
             }
-            if req.session_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            if req
+                .session_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            {
                 return Err("session_id is required for scoped switch");
             }
         }

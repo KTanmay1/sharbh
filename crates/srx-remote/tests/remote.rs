@@ -360,8 +360,8 @@ fn ff_118_and_ff_122_pkce_broker_and_federated_dispatch() -> Result<(), Box<dyn 
 }
 
 #[test]
-fn cli_wsl_check_and_layout_check_enforce_ff110_and_ff113()
--> Result<(), Box<dyn std::error::Error>> {
+fn cli_wsl_check_and_layout_check_enforce_ff110_and_ff113() -> Result<(), Box<dyn std::error::Error>>
+{
     use std::process::Command;
 
     let bin = env!("CARGO_BIN_EXE_srx-remote");
@@ -554,8 +554,8 @@ fn cli_wsl_check_and_layout_check_enforce_ff110_and_ff113()
 }
 
 #[test]
-fn cli_ssh_check_and_oauth_check_enforce_ff111_and_ff118()
--> Result<(), Box<dyn std::error::Error>> {
+fn cli_ssh_check_and_oauth_check_enforce_ff111_and_ff118() -> Result<(), Box<dyn std::error::Error>>
+{
     use std::process::Command;
 
     let bin = env!("CARGO_BIN_EXE_srx-remote");

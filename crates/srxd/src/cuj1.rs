@@ -969,7 +969,11 @@ fn classify_cuj1_cloud_fault(reason: &str) -> Option<CloudFaultOutcome> {
     None
 }
 
-fn record_cuj1_cloud_fault(runtime: &DaemonRuntime, account_id: [u8; 16], halt_reason: &str) -> bool {
+fn record_cuj1_cloud_fault(
+    runtime: &DaemonRuntime,
+    account_id: [u8; 16],
+    halt_reason: &str,
+) -> bool {
     let Some(fault) = classify_cuj1_cloud_fault(halt_reason) else {
         return false;
     };
@@ -5310,10 +5314,9 @@ mod tests {
         assert_eq!(forbid.status, "quarantined");
         assert_eq!(forbid.reason_code, "403_forbidden");
 
-        let bill = super::classify_cuj1_cloud_fault(
-            "TransportError { detail: \"billing cap reached\" }",
-        )
-        .unwrap_or_else(|| panic!("expected billing fault"));
+        let bill =
+            super::classify_cuj1_cloud_fault("TransportError { detail: \"billing cap reached\" }")
+                .unwrap_or_else(|| panic!("expected billing fault"));
         assert_eq!(bill.status, "quarantined");
         assert_eq!(bill.reason_code, "402_billing_cap");
 
@@ -5378,19 +5381,13 @@ mod tests {
             .unwrap_or_else(|e| panic!("sync backup: {e}"));
         }
 
-        let rev_before = rt
-            .quota_revision
-            .load(std::sync::atomic::Ordering::Acquire);
+        let rev_before = rt.quota_revision.load(std::sync::atomic::Ordering::Acquire);
         assert!(super::record_cuj1_cloud_fault(
             &rt,
             primary_id,
             "TransportError { detail: \"rate limited with retry delay 15000 ms\" }",
         ));
-        assert!(
-            rt.quota_revision
-                .load(std::sync::atomic::Ordering::Acquire)
-                > rev_before
-        );
+        assert!(rt.quota_revision.load(std::sync::atomic::Ordering::Acquire) > rev_before);
         let qsum = rt
             .handle_quota_summary()
             .unwrap_or_else(|e| panic!("quota summary: {e}"));

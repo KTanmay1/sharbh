@@ -4,9 +4,7 @@
 //! Golden parity and manifest-digest checks for `srx-xtask` (`Checkpoint 0C`).
 
 use srx_xtask::sha256::sha256_hex;
-use srx_xtask::tdd::{
-    is_trust_sensitive_path, verify_binary_digest_against_bootstrap_manifest,
-};
+use srx_xtask::tdd::{is_trust_sensitive_path, verify_binary_digest_against_bootstrap_manifest};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};

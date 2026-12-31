@@ -139,9 +139,8 @@ pub fn probe_loopback_http10_ready(port: u16, ready_path: &str) -> Result<(), Da
         .map_err(|e| DaemonError::Store(format!("READY_PROBE_FAILED: connect failed: {e}")))?;
     let _ = stream.set_read_timeout(Some(ENV_READY_PROBE_TIMEOUT));
     let _ = stream.set_write_timeout(Some(ENV_READY_PROBE_TIMEOUT));
-    let req = format!(
-        "GET {ready_path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let req =
+        format!("GET {ready_path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(req.as_bytes())
         .map_err(|e| DaemonError::Store(format!("READY_PROBE_FAILED: write failed: {e}")))?;
@@ -726,11 +725,9 @@ impl DaemonRuntime {
                     )
                     .map_err(|e| DaemonError::Policy(e.to_string()))?;
                 if matches!(decision.verdict, PolicyVerdict::Forbid { .. }) {
-                    return Err(DaemonError::Policy(
-                        decision
-                            .deny_reason
-                            .unwrap_or_else(|| "StartTaskEnvironment denied by policy".to_owned()),
-                    ));
+                    return Err(DaemonError::Policy(decision.deny_reason.unwrap_or_else(
+                        || "StartTaskEnvironment denied by policy".to_owned(),
+                    )));
                 }
                 let wt_key = format!("env:{workspace_id}:{env_name}");
                 let pid = std::process::id();

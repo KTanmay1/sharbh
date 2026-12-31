@@ -2326,11 +2326,11 @@ where
                     None => srx_proto::ThreadQueueMode::Queue,
                 };
                 validate_text("prompt", &parsed.prompt, MAX_APP_CONTROL_VALUE_BYTES)?;
-                to_value(
-                    &self
-                        .backend
-                        .push_thread_queue(&parsed.thread_id, mode, &parsed.prompt)?,
-                )
+                to_value(&self.backend.push_thread_queue(
+                    &parsed.thread_id,
+                    mode,
+                    &parsed.prompt,
+                )?)
             }
             "srx.thread.queue_list" => {
                 let parsed: ListThreadQueueArgs = parse_args(args)?;

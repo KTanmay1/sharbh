@@ -1716,7 +1716,14 @@ fn srx_voice_self_test_dictate_phonemize_and_live_srxd_check_roundtrip()
     assert_eq!(dj["vad_state"].as_str(), Some("mic"));
 
     for bad_args in [
-        vec!["voice", "dictate", "--text", "deploy prod", "--risk", "external-mutation"],
+        vec![
+            "voice",
+            "dictate",
+            "--text",
+            "deploy prod",
+            "--risk",
+            "external-mutation",
+        ],
         vec![
             "voice",
             "dictate",

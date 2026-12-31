@@ -52,7 +52,8 @@ fn base_req(
 }
 
 #[test]
-fn havo_invariants_enforce_nonhuman_readonly_admin_and_plan_explore() -> Result<(), Box<dyn std::error::Error>> {
+fn havo_invariants_enforce_nonhuman_readonly_admin_and_plan_explore()
+-> Result<(), Box<dyn std::error::Error>> {
     let engine = CedarPolicyEngine::new([0u8; 32])?;
     let now = 1_700_000_000_000_000_000;
 
@@ -72,7 +73,10 @@ fn havo_invariants_enforce_nonhuman_readonly_admin_and_plan_explore() -> Result<
             false,
         );
         let d = engine.evaluate_with_havo_attrs(&req, &HavoPolicyContext::default(), now)?;
-        assert!(matches!(d.verdict, PolicyVerdict::Forbid { .. }), "{ptype} {action}: {d:?}");
+        assert!(
+            matches!(d.verdict, PolicyVerdict::Forbid { .. }),
+            "{ptype} {action}: {d:?}"
+        );
     }
     let unverified_peer = base_req(
         "Peer",
@@ -83,7 +87,8 @@ fn havo_invariants_enforce_nonhuman_readonly_admin_and_plan_explore() -> Result<
         "Operator",
         false,
     );
-    let d = engine.evaluate_with_havo_attrs(&unverified_peer, &HavoPolicyContext::default(), now)?;
+    let d =
+        engine.evaluate_with_havo_attrs(&unverified_peer, &HavoPolicyContext::default(), now)?;
     assert!(
         matches!(d.verdict, PolicyVerdict::Forbid { .. })
             && d.determining_policy_ids.iter().any(|id| id == "inv-havo-1"),
@@ -127,7 +132,10 @@ fn havo_invariants_enforce_nonhuman_readonly_admin_and_plan_explore() -> Result<
     )?;
     assert!(
         matches!(denied.verdict, PolicyVerdict::Forbid { .. })
-            && denied.determining_policy_ids.iter().any(|id| id == "inv-havo-3"),
+            && denied
+                .determining_policy_ids
+                .iter()
+                .any(|id| id == "inv-havo-3"),
         "expected inv-havo-3 in {denied:?}"
     );
 
@@ -154,7 +162,9 @@ fn havo_invariants_enforce_nonhuman_readonly_admin_and_plan_explore() -> Result<
     let d = engine.evaluate_with_havo_attrs(&plan_agent, &HavoPolicyContext::default(), now)?;
     assert!(
         matches!(d.verdict, PolicyVerdict::Forbid { .. })
-            && d.determining_policy_ids.iter().any(|id| id == "inv-9-plan-explore-readonly"),
+            && d.determining_policy_ids
+                .iter()
+                .any(|id| id == "inv-9-plan-explore-readonly"),
         "expected inv-9-plan-explore-readonly in {d:?}"
     );
     Ok(())

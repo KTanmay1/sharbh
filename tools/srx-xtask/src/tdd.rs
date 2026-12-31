@@ -124,10 +124,7 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.is_empty() {
         return Ok(Vec::new());
     }
@@ -219,7 +216,9 @@ pub fn verify_binary_digest_against_bootstrap_manifest(
         .ok_or_else(|| format!("bootstrap manifest missing sha256_hex for '{binary_name}'"))?
         .to_ascii_lowercase();
     if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("invalid sha256_hex in manifest for '{binary_name}'"));
+        return Err(format!(
+            "invalid sha256_hex in manifest for '{binary_name}'"
+        ));
     }
     let actual_hex = crate::sha256::sha256_file(binary_path)
         .map_err(|e| format!("failed to hash '{}': {e}", binary_path.display()))?

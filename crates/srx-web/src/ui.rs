@@ -10311,23 +10311,25 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
         assert!(!rec_html.contains("Cooldown:"));
 
         let mut scoped_daemon = recovered_daemon;
-        scoped_daemon.chat_sessions.push(srx_proto::ChatSessionRecord {
-            session_id: "sess-web-1".to_owned(),
-            parent_session_id: None,
-            repo_id: "repo-1".to_owned(),
-            title: "Main".to_owned(),
-            agent_mode: "Build".to_owned(),
-            autonomy_mode: "supervised".to_owned(),
-            sandbox_tier: "standard".to_owned(),
-            egress_tier: "AirgapLocal".to_owned(),
-            tainted: false,
-            archived: false,
-            created_ns: now_ns,
-            updated_ns: now_ns,
-            worktree_id: None,
-            terminal_session_id: None,
-            browser_profile_id: None,
-        });
+        scoped_daemon
+            .chat_sessions
+            .push(srx_proto::ChatSessionRecord {
+                session_id: "sess-web-1".to_owned(),
+                parent_session_id: None,
+                repo_id: "repo-1".to_owned(),
+                title: "Main".to_owned(),
+                agent_mode: "Build".to_owned(),
+                autonomy_mode: "supervised".to_owned(),
+                sandbox_tier: "standard".to_owned(),
+                egress_tier: "AirgapLocal".to_owned(),
+                tainted: false,
+                archived: false,
+                created_ns: now_ns,
+                updated_ns: now_ns,
+                worktree_id: None,
+                terminal_session_id: None,
+                browser_profile_id: None,
+            });
         let scoped_html = render_quota_pool_card(&scoped_daemon, "tok123", "", true);
         assert!(scoped_html.contains("name=\"session_id\" value=\"sess-web-1\""));
         assert!(scoped_html.contains("name=\"scope\""));

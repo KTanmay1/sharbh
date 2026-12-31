@@ -641,7 +641,9 @@ fn read_optional_bootstrap_receipt_trailer(repo: &Path) -> Result<Option<String>
     if let Ok(raw) = env::var("SRX_BOOTSTRAP_RECEIPT_BLAKE3")
         && !raw.trim().is_empty()
     {
-        return Ok(Some(crate::bootstrap::format_bootstrap_receipt_trailer(&raw)?));
+        return Ok(Some(crate::bootstrap::format_bootstrap_receipt_trailer(
+            &raw,
+        )?));
     }
     if let Ok(common) = common_git_dir(repo) {
         let p = common.join("srx-flow").join("bootstrap-receipt.blake3");
@@ -649,7 +651,9 @@ fn read_optional_bootstrap_receipt_trailer(repo: &Path) -> Result<Option<String>
             let bytes = crate::bootstrap::open_and_verify_file_nofollow(&p, false, 256, None)?;
             let raw = std::str::from_utf8(&bytes)
                 .map_err(|_| "bootstrap-receipt.blake3 is not valid UTF-8".to_owned())?;
-            return Ok(Some(crate::bootstrap::format_bootstrap_receipt_trailer(raw)?));
+            return Ok(Some(crate::bootstrap::format_bootstrap_receipt_trailer(
+                raw,
+            )?));
         }
     }
     Ok(None)
@@ -725,7 +729,12 @@ fn eval_subset(
     }
 
     let changed_paths: Vec<String> = git_output(stage, &["diff", "--name-only", base_oid, "HEAD"])
-        .map(|s| s.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect())
+        .map(|s| {
+            s.lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
     let protected_hits = validate_candidate_eval_policy(&changed_paths, self_host, verify_cmd)
         .map_err(|_| FailureAttribution::CodeDefect)?;
@@ -823,7 +832,10 @@ fn eval_subset(
             c
         };
         let mut extra_env = base_extra.clone();
-        extra_env.push(("CARGO_TARGET_DIR", tools_target.to_string_lossy().into_owned()));
+        extra_env.push((
+            "CARGO_TARGET_DIR",
+            tools_target.to_string_lossy().into_owned(),
+        ));
         crate::bootstrap::apply_scrubbed_env(&mut sync_cmd, n1_home.as_deref(), &extra_env)
             .map_err(|_| FailureAttribution::ToolchainFault)?;
         sync_cmd.current_dir(stage);
@@ -1345,22 +1357,19 @@ pub fn promote_execute(
     let bootstrap_trailer = read_optional_bootstrap_receipt_trailer(repo)?;
 
     let mut commit_cmd = Command::new("git");
-    commit_cmd
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "commit-tree",
-            &data.tree,
-            "-p",
-            &base_oid,
-            "-S",
-            "-m",
-            subject,
-            "-m",
-            &sob_trailer,
-            "-m",
-            &att_trailer,
-        ]);
+    commit_cmd.arg("-C").arg(repo).args([
+        "commit-tree",
+        &data.tree,
+        "-p",
+        &base_oid,
+        "-S",
+        "-m",
+        subject,
+        "-m",
+        &sob_trailer,
+        "-m",
+        &att_trailer,
+    ]);
     if let Some(ref bt) = bootstrap_trailer {
         commit_cmd.args(["-m", bt]);
     }

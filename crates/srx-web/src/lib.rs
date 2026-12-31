@@ -53,8 +53,6 @@ pub use contract::{
     ContractDetailPageModel, ContractListPageModel, render_contract_detail_page,
     render_contract_list_page,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use twin::{TwinStatusPageModel, render_twin_status_page};
 pub use csp::{
     DOCUMENT_CSP, EDITOR_DOCUMENT_CSP, FORBIDDEN_WASM_RUNTIME_TOKENS, MAX_RELAY_URL_BYTES,
     STATIC_NO_JS_CSP, build_worker_csp, validate_bundle_hygiene, validate_relay_url,
@@ -72,7 +70,6 @@ pub use daemon::{
     kill_daemon_subagent, list_daemon_customizations, list_daemon_gates, list_daemon_graph_pages,
     list_daemon_marketplace_shards, list_daemon_pairs, list_daemon_plugin_slots,
     list_daemon_plugins, list_daemon_schedules, list_daemon_subagents, message_daemon_subagent,
-    twin_teardown,
     parse_frontier_hex_16, parse_frontier_hex_32, patch_daemon_outliner_file,
     query_daemon_blob_surface, query_daemon_graph_backlinks, query_daemon_graph_neighbors,
     query_daemon_graph_status, query_daemon_mcp_grants, query_daemon_mcp_status,
@@ -85,10 +82,12 @@ pub use daemon::{
     space_daemon_dag_append, space_daemon_dag_sync, space_daemon_list, space_daemon_member_remove,
     space_daemon_role_grant, space_daemon_rotate_epoch, spawn_daemon_session,
     spawn_daemon_subagent, start_daemon_loop, stop_daemon_blob_transfer, toggle_daemon_schedule,
-    update_daemon_run, update_daemon_settings, update_daemon_worktree_card, viewport_daemon_close,
-    viewport_daemon_frame_pull, viewport_daemon_input_send, viewport_daemon_open,
-    viewport_daemon_resume, viewport_daemon_takeover, write_daemon_session,
+    twin_teardown, update_daemon_run, update_daemon_settings, update_daemon_worktree_card,
+    viewport_daemon_close, viewport_daemon_frame_pull, viewport_daemon_input_send,
+    viewport_daemon_open, viewport_daemon_resume, viewport_daemon_takeover, write_daemon_session,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use twin::{TwinStatusPageModel, render_twin_status_page};
 
 pub use error::WebError;
 pub use highlight::highlight_line;

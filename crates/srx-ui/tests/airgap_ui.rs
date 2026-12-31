@@ -334,7 +334,8 @@ fn ui_daemon_bridge_proximity_lifecycle_and_airgap_override() -> Result<(), Stri
                 continue;
             }
             let mut sh_bytes = Vec::with_capacity(36);
-            sh_bytes.extend_from_slice(&[srx_proto::PROTO_MAJOR as u8, srx_proto::PROTO_MINOR as u8]);
+            sh_bytes
+                .extend_from_slice(&[srx_proto::PROTO_MAJOR as u8, srx_proto::PROTO_MINOR as u8]);
             sh_bytes.extend_from_slice(&[3u8; 32]);
             sh_bytes.extend_from_slice(&[0u8, 0u8]);
             let sh = RpcEnvelope {

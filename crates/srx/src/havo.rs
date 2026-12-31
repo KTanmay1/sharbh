@@ -193,10 +193,7 @@ pub fn cmd_taste(action: TasteAction, global_json: bool, safe_mode: bool) -> Res
                 &[EXT_CAP_HAVO_V1],
             )
             .map_err(|e| e.to_string())?;
-            let human = format!(
-                "Reset taste priors. New reset epoch: {}.",
-                resp.reset_epoch
-            );
+            let human = format!("Reset taste priors. New reset epoch: {}.", resp.reset_epoch);
             let val = serde_json::to_value(&resp).map_err(|e| e.to_string())?;
             print_or_json(&val, use_json, &human)
         }

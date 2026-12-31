@@ -1803,8 +1803,9 @@ fn build_machine_wsl_check_args(
         return Err("invalid --sha256: expected 64 ASCII hex characters".to_owned());
     }
     let has_vsock = cid.is_some() || port.is_some();
-    let mode_count =
-        usize::from(has_vsock) + usize::from(tcp_loopback.is_some()) + usize::from(tcp_any.is_some());
+    let mode_count = usize::from(has_vsock)
+        + usize::from(tcp_loopback.is_some())
+        + usize::from(tcp_any.is_some());
     if mode_count != 1 {
         return Err(
             "choose exactly one transport binding: --cid/--port, --tcp-loopback, or --tcp-any"
@@ -4521,12 +4522,13 @@ mod tests {
             .is_err()
         );
 
-        let ok_lay = super::build_machine_layout_check_args(
-            std::path::Path::new("/tmp/layout.json"),
-            true,
-        )
-        .unwrap_or_else(|e| panic!("valid layout-check args failed: {e}"));
-        assert_eq!(ok_lay, vec!["layout-check", "--file", "/tmp/layout.json", "--json"]);
+        let ok_lay =
+            super::build_machine_layout_check_args(std::path::Path::new("/tmp/layout.json"), true)
+                .unwrap_or_else(|e| panic!("valid layout-check args failed: {e}"));
+        assert_eq!(
+            ok_lay,
+            vec!["layout-check", "--file", "/tmp/layout.json", "--json"]
+        );
         assert!(
             super::build_machine_layout_check_args(std::path::Path::new("../layout.json"), false)
                 .is_err()
@@ -4638,7 +4640,13 @@ mod tests {
             .unwrap_or_else(|e| panic!("valid phonemize args failed: {e}"));
         assert_eq!(
             ph,
-            vec!["phonemize", "--text", "sharbh build", "--barge-in", "--json"]
+            vec![
+                "phonemize",
+                "--text",
+                "sharbh build",
+                "--barge-in",
+                "--json"
+            ]
         );
         assert!(super::build_voice_phonemize_args("   ", false, false).is_err());
     }

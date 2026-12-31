@@ -97,15 +97,9 @@ fn run_dictate(
         .map_err(|e| e.to_string())?;
     let model_id = OnnxModelKind::ParakeetTdt06bInt8.model_id();
     let draft = VoiceTranscriptDraft::from_transcript(reranked, confidence_bps, model_id);
-    let verdict = evaluate_voice_action_barrier(
-        &draft,
-        risk,
-        None,
-        ContentDigest([1u8; 32]),
-        1,
-        speaker_id,
-    )
-    .map_err(|e| e.to_string())?;
+    let verdict =
+        evaluate_voice_action_barrier(&draft, risk, None, ContentDigest([1u8; 32]), 1, speaker_id)
+            .map_err(|e| e.to_string())?;
     let verdict_label = match verdict {
         VoiceActionVerdict::StageDraftOnly => "stage_draft_only",
         VoiceActionVerdict::ApprovedWithReceipt { .. } => "approved_with_receipt",
@@ -369,7 +363,9 @@ fn parse_dictate_args(args: &[&str]) -> Result<CliAction, String> {
             }
             "--term" => {
                 if terms.len() >= MAX_CLI_VOCAB_ENTRIES {
-                    return Err(format!("too many --term entries (max {MAX_CLI_VOCAB_ENTRIES})"));
+                    return Err(format!(
+                        "too many --term entries (max {MAX_CLI_VOCAB_ENTRIES})"
+                    ));
                 }
                 let raw = next_flag(args, &mut i, "--term")?;
                 terms.push(validate_clean_text(raw, "--term")?);
@@ -413,10 +409,7 @@ fn parse_dictate_args(args: &[&str]) -> Result<CliAction, String> {
                     "external-mutation" => ActionRisk::ExternalMutation,
                     "destructive" => ActionRisk::DestructiveOrPrivilege,
                     _ => {
-                        return Err(format!(
-                            "invalid --risk '{}'",
-                            sanitize_err_args(&[raw])
-                        ));
+                        return Err(format!("invalid --risk '{}'", sanitize_err_args(&[raw])));
                     }
                 };
                 risk = Some(parsed);
@@ -431,10 +424,7 @@ fn parse_dictate_args(args: &[&str]) -> Result<CliAction, String> {
                     "lan" => EgressTier::LanVpnMesh,
                     "internet" => EgressTier::InternetRelay,
                     _ => {
-                        return Err(format!(
-                            "invalid --egress '{}'",
-                            sanitize_err_args(&[raw])
-                        ));
+                        return Err(format!("invalid --egress '{}'", sanitize_err_args(&[raw])));
                     }
                 };
                 egress = Some(parsed);

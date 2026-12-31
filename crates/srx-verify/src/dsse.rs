@@ -1255,7 +1255,11 @@ fn is_valid_git_oid_hex(hex: &str) -> bool {
     (hex.len() == 40 || hex.len() == 64) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn validate_clean_bootstrap_text(raw: &str, label: &str, max_bytes: usize) -> Result<(), SupplyChainError> {
+fn validate_clean_bootstrap_text(
+    raw: &str,
+    label: &str,
+    max_bytes: usize,
+) -> Result<(), SupplyChainError> {
     if raw.trim().is_empty() || raw.len() > max_bytes {
         return Err(SupplyChainError::SignatureInvalid(format!(
             "bootstrap {label} must be 1..={max_bytes} non-empty bytes"
@@ -1656,8 +1660,8 @@ fn verify_bootstrap_manifest_json_with_policy_inner(
         last_seen_trust_root_version,
         now_ns,
     )?;
-    let stmt: BootstrapManifestInTotoStatement = serde_json::from_slice(&payload_bytes)
-        .map_err(|e| {
+    let stmt: BootstrapManifestInTotoStatement =
+        serde_json::from_slice(&payload_bytes).map_err(|e| {
             SupplyChainError::SignatureInvalid(format!("invalid bootstrap manifest statement: {e}"))
         })?;
     if stmt.statement_type != IN_TOTO_STATEMENT_V1 {
@@ -1935,9 +1939,10 @@ fn verify_bootstrap_eval_bundle_json_inner(
         last_seen_trust_root_version,
         now_ns,
     )?;
-    let stmt: BootstrapEvalInTotoStatement = serde_json::from_slice(&payload_bytes).map_err(|e| {
-        SupplyChainError::SignatureInvalid(format!("invalid bootstrap eval statement: {e}"))
-    })?;
+    let stmt: BootstrapEvalInTotoStatement =
+        serde_json::from_slice(&payload_bytes).map_err(|e| {
+            SupplyChainError::SignatureInvalid(format!("invalid bootstrap eval statement: {e}"))
+        })?;
     if stmt.statement_type != IN_TOTO_STATEMENT_V1 {
         return Err(SupplyChainError::SignatureInvalid(format!(
             "unexpected in-toto _type {}",
@@ -1992,9 +1997,9 @@ fn verify_bootstrap_eval_bundle_json_inner(
 
     let subj_ok = stmt.subject.iter().any(|s| {
         s.name == "bootstrap-manifest.dsse.json"
-            && s.digest
-                .get("sha256")
-                .is_some_and(|h| ct_eq_bytes(h.to_ascii_lowercase().as_bytes(), exp_manifest.as_bytes()))
+            && s.digest.get("sha256").is_some_and(|h| {
+                ct_eq_bytes(h.to_ascii_lowercase().as_bytes(), exp_manifest.as_bytes())
+            })
     });
     if !subj_ok {
         return Err(SupplyChainError::SignatureInvalid(

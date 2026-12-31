@@ -7,10 +7,10 @@
 mod unix_review_web_e2e {
     use srx_proto::{
         CounterexampleCard, EXT_CAP_HAVO_V1, EgressTier, EvidenceRef, EvidenceRefKind,
-        EvidenceRefStatus, FutureCostBadgesV1, GraphCompleteness, HavoSummaryReq,
-        LocalRpcClient, ObligationKind, ProofObligation, ReviewQueueStatusResp, ReviewReceiptCard,
-        ReviewTier, Reversibility, SocketPlane, TasteEventKind, TasteEventRecordReq,
-        TastePriorV1, WalkthroughPayload, rpc_kind,
+        EvidenceRefStatus, FutureCostBadgesV1, GraphCompleteness, HavoSummaryReq, LocalRpcClient,
+        ObligationKind, ProofObligation, Reversibility, ReviewQueueStatusResp, ReviewReceiptCard,
+        ReviewTier, SocketPlane, TasteEventKind, TasteEventRecordReq, TastePriorV1,
+        WalkthroughPayload, rpc_kind,
     };
     use srx_web::{
         DOCUMENT_CSP, ReviewDetailPageModel, ReviewQueueListItem, ReviewQueuePageModel,
@@ -268,7 +268,9 @@ mod unix_review_web_e2e {
         assert!(detail_html.contains("Step 2 of 3: second step"));
         assert!(detail_html.contains("?step=0"));
         assert!(detail_html.contains("?step=2"));
-        assert!(detail_html.contains("<li>Reverse fan-out: 9 <span>Partial code index</span></li>"));
+        assert!(
+            detail_html.contains("<li>Reverse fan-out: 9 <span>Partial code index</span></li>")
+        );
         assert!(detail_html.contains("<li>30-day churn: 4</li>"));
         assert!(detail_html.contains("action=\"/review/taste/pin\""));
         assert!(detail_html.contains("action=\"/review/taste/forget\""));
@@ -588,9 +590,13 @@ mod unix_review_web_e2e {
             fs::canonicalize(&work.0).unwrap_or_else(|e| panic!("canonicalize work: {e}"));
         let repo_root_hash = *blake3::hash(canonical_work.to_string_lossy().as_bytes()).as_bytes();
         let repo_hash_hex = hex_lower(&repo_root_hash);
-        let mut client =
-            LocalRpcClient::connect_with_ext_caps(&sock, SocketPlane::Client, 0, &[EXT_CAP_HAVO_V1])
-                .unwrap_or_else(|e| panic!("connect havo: {e}"));
+        let mut client = LocalRpcClient::connect_with_ext_caps(
+            &sock,
+            SocketPlane::Client,
+            0,
+            &[EXT_CAP_HAVO_V1],
+        )
+        .unwrap_or_else(|e| panic!("connect havo: {e}"));
         assert!(client.has_ext_cap(EXT_CAP_HAVO_V1));
         let rec_req = TasteEventRecordReq {
             repo_root_hash,
@@ -649,7 +655,11 @@ mod unix_review_web_e2e {
         );
         assert!(!detail.body.to_ascii_lowercase().contains("<script"));
         assert!(!detail.body.to_ascii_lowercase().contains("style="));
-        assert!(detail.body.contains("<li>Reverse fan-out: 8 <span>Partial code index</span></li>"));
+        assert!(
+            detail
+                .body
+                .contains("<li>Reverse fan-out: 8 <span>Partial code index</span></li>")
+        );
         assert!(detail.body.contains("<li>30-day churn: 7</li>"));
         assert!(detail.body.contains("action=\"/review/taste/pin\""));
         assert!(detail.body.contains("action=\"/review/taste/forget\""));
@@ -742,7 +752,11 @@ mod unix_review_web_e2e {
             "",
         );
         assert_eq!(detail2.status, 200);
-        assert!(detail2.body.contains("Pinned taste prior as a repository rule."));
+        assert!(
+            detail2
+                .body
+                .contains("Pinned taste prior as a repository rule.")
+        );
         let csrf_forget = extract_form_value(&detail2.body, "csrf_token");
         let forget_epoch = extract_form_value(&detail2.body, "expected_reset_epoch");
         let forget_body = format!(
@@ -759,7 +773,11 @@ mod unix_review_web_e2e {
             ],
             &forget_body,
         );
-        assert_eq!(forget_resp.status, 303, "forget failed: {}", forget_resp.body);
+        assert_eq!(
+            forget_resp.status, 303,
+            "forget failed: {}",
+            forget_resp.body
+        );
         assert_eq!(
             header_value(&forget_resp.head, "location"),
             Some(format!("/review/{review_hex}?notice=taste_forgotten").as_str())
@@ -792,7 +810,11 @@ mod unix_review_web_e2e {
             ],
             &decide_body,
         );
-        assert_eq!(decide_resp.status, 303, "decide failed: {}", decide_resp.body);
+        assert_eq!(
+            decide_resp.status, 303,
+            "decide failed: {}",
+            decide_resp.body
+        );
 
         let summary = srx_web::daemon::havo_summary_get(
             &state.0,

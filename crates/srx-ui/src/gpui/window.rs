@@ -174,7 +174,9 @@ pub fn run_native_window_with_fonts(
     font_profile: Option<String>,
 ) -> Result<(), String> {
     let user_cfg = srx_kit::read_user_global_surface_config();
-    let backdrop_mode = user_cfg.backdrop_mode.unwrap_or(srx_kit::BackdropMode::Auto);
+    let backdrop_mode = user_cfg
+        .backdrop_mode
+        .unwrap_or(srx_kit::BackdropMode::Auto);
     let requested_profile = match user_cfg.profile {
         Some(srx_kit::SurfaceProfilePref::Fixed(p)) => Some(p),
         Some(srx_kit::SurfaceProfilePref::Auto) | None => None,

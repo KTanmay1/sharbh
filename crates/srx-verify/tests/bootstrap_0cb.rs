@@ -171,8 +171,13 @@ fn hub_dsse_quorum_m2_and_rejections() -> Result<(), Box<dyn std::error::Error>>
         .to_owned();
     let mut payload_bytes = orig_payload.into_bytes();
     let idx = payload_bytes.len() / 2;
-    payload_bytes[idx] = if payload_bytes[idx] == b'A' { b'B' } else { b'A' };
-    tampered_val["envelope"]["payload"] = serde_json::Value::String(String::from_utf8(payload_bytes)?);
+    payload_bytes[idx] = if payload_bytes[idx] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
+    tampered_val["envelope"]["payload"] =
+        serde_json::Value::String(String::from_utf8(payload_bytes)?);
     let tampered = serde_json::to_string(&tampered_val)?;
     assert!(
         verify_bootstrap_manifest_json_with_policy(
@@ -394,7 +399,11 @@ fn cli_kernel_db_emits_audit_and_blocks_when_frozen() -> Result<(), Box<dyn std:
     assert_eq!(events.len(), 2);
     let actions: Vec<String> = events
         .iter()
-        .filter_map(|r| BootstrapExtV1::extract_from_ext_jcs(&r.payload_jcs).ok().flatten())
+        .filter_map(|r| {
+            BootstrapExtV1::extract_from_ext_jcs(&r.payload_jcs)
+                .ok()
+                .flatten()
+        })
         .map(|ext| {
             assert_eq!(ext.manifest_sha256.as_deref(), Some(expected_sha.as_str()));
             assert_eq!(ext.quorum_verified, 2);

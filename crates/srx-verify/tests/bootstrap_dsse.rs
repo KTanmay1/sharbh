@@ -58,7 +58,11 @@ fn make_trust_root(
     }
 }
 
-fn sample_manifest(generation: u64, trust_root_version: u64, nonce: &str) -> BootstrapManifestPredicate {
+fn sample_manifest(
+    generation: u64,
+    trust_root_version: u64,
+    nonce: &str,
+) -> BootstrapManifestPredicate {
     BootstrapManifestPredicate {
         generation,
         source_commit_oid: "aa".repeat(20),
@@ -117,16 +121,18 @@ fn manifest_and_eval_round_trip_solo_and_quorum_two() {
     assert_eq!(verified.generation, 3);
 
     // Replay nonce fails closed.
-    assert!(verify_bootstrap_manifest_json(
-        man_json.as_bytes(),
-        &tr_solo,
-        &bins,
-        3,
-        1,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(
+            man_json.as_bytes(),
+            &tr_solo,
+            &bins,
+            3,
+            1,
+            &mut nonces,
+            NOW_NS,
+        )
+        .is_err()
+    );
 
     // Quorum-2 manifest + eval bundle.
     let tr_q2 = make_trust_root(2, 2, &[("k1", &sk1), ("k2", &sk2)], &[]);
@@ -137,16 +143,18 @@ fn manifest_and_eval_round_trip_solo_and_quorum_two() {
     )
     .unwrap_or_else(|e| panic!("export q2 manifest: {e}"));
     let mut q2_nonces = NonceReplayStore::new(16);
-    assert!(verify_bootstrap_manifest_json(
-        q2_man.as_bytes(),
-        &tr_q2,
-        &bins,
-        4,
-        2,
-        &mut q2_nonces,
-        NOW_NS,
-    )
-    .is_ok());
+    assert!(
+        verify_bootstrap_manifest_json(
+            q2_man.as_bytes(),
+            &tr_q2,
+            &bins,
+            4,
+            2,
+            &mut q2_nonces,
+            NOW_NS,
+        )
+        .is_ok()
+    );
 
     let man_sha = "ff".repeat(32);
     let eval_json = export_bootstrap_eval_bundle_json(
@@ -166,16 +174,18 @@ fn manifest_and_eval_round_trip_solo_and_quorum_two() {
     )
     .unwrap_or_else(|e| panic!("verify eval: {e}"));
     assert!(ev.walkthrough_required);
-    assert!(verify_bootstrap_eval_bundle_json(
-        eval_json.as_bytes(),
-        &tr_q2,
-        &man_sha,
-        4,
-        2,
-        &mut q2_nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_eval_bundle_json(
+            eval_json.as_bytes(),
+            &tr_q2,
+            &man_sha,
+            4,
+            2,
+            &mut q2_nonces,
+            NOW_NS,
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -185,12 +195,9 @@ fn rejects_revoked_rollback_attacker_trust_root_and_mismatched_binaries() {
     let tr = make_trust_root(2, 1, &[("k1", &sk1)], &[]);
     let bins = sample_bins();
 
-    let man_json = export_bootstrap_manifest_json(
-        &sample_manifest(5, 2, "man-sec-1"),
-        &tr,
-        &[("k1", &sk1)],
-    )
-    .unwrap_or_else(|e| panic!("export: {e}"));
+    let man_json =
+        export_bootstrap_manifest_json(&sample_manifest(5, 2, "man-sec-1"), &tr, &[("k1", &sk1)])
+            .unwrap_or_else(|e| panic!("export: {e}"));
     let mut nonces = NonceReplayStore::new(16);
 
     // Revoked signer rejected.
@@ -209,79 +216,75 @@ fn rejects_revoked_rollback_attacker_trust_root_and_mismatched_binaries() {
     ));
 
     // min_generation rollback rejected.
-    assert!(verify_bootstrap_manifest_json(
-        man_json.as_bytes(),
-        &tr,
-        &bins,
-        6,
-        2,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(man_json.as_bytes(), &tr, &bins, 6, 2, &mut nonces, NOW_NS,)
+            .is_err()
+    );
 
     // last_seen_trust_root_version rollback rejected.
-    assert!(verify_bootstrap_manifest_json(
-        man_json.as_bytes(),
-        &tr,
-        &bins,
-        5,
-        3,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(man_json.as_bytes(), &tr, &bins, 5, 3, &mut nonces, NOW_NS,)
+            .is_err()
+    );
 
     // Digest mismatch, size mismatch, missing, and unknown binary rejected.
     let mut bad_digest = bins.clone();
     bad_digest[0].sha256_hex = "00".repeat(32);
-    assert!(verify_bootstrap_manifest_json(
-        man_json.as_bytes(),
-        &tr,
-        &bad_digest,
-        5,
-        2,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(
+            man_json.as_bytes(),
+            &tr,
+            &bad_digest,
+            5,
+            2,
+            &mut nonces,
+            NOW_NS,
+        )
+        .is_err()
+    );
 
     let mut bad_size = bins.clone();
     bad_size[0].size_bytes = 9999;
-    assert!(verify_bootstrap_manifest_json(
-        man_json.as_bytes(),
-        &tr,
-        &bad_size,
-        5,
-        2,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(
+            man_json.as_bytes(),
+            &tr,
+            &bad_size,
+            5,
+            2,
+            &mut nonces,
+            NOW_NS,
+        )
+        .is_err()
+    );
 
-    assert!(verify_bootstrap_manifest_json(
-        man_json.as_bytes(),
-        &tr,
-        &bins[..2],
-        5,
-        2,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(
+            man_json.as_bytes(),
+            &tr,
+            &bins[..2],
+            5,
+            2,
+            &mut nonces,
+            NOW_NS,
+        )
+        .is_err()
+    );
 
     let mut bad_name = bins.clone();
     bad_name[0].name = "evil-bin".to_owned();
-    assert!(verify_bootstrap_manifest_json(
-        man_json.as_bytes(),
-        &tr,
-        &bad_name,
-        5,
-        2,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(
+            man_json.as_bytes(),
+            &tr,
+            &bad_name,
+            5,
+            2,
+            &mut nonces,
+            NOW_NS,
+        )
+        .is_err()
+    );
 
     // Attacker swaps embedded trust_root with their own self-signed key.
     let tr_attacker = make_trust_root(2, 1, &[("k1", &sk_attacker)], &[]);
@@ -291,16 +294,10 @@ fn rejects_revoked_rollback_attacker_trust_root_and_mismatched_binaries() {
         &[("k1", &sk_attacker)],
     )
     .unwrap_or_else(|e| panic!("forged export: {e}"));
-    assert!(verify_bootstrap_manifest_json(
-        forged.as_bytes(),
-        &tr,
-        &bins,
-        5,
-        2,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(forged.as_bytes(), &tr, &bins, 5, 2, &mut nonces, NOW_NS,)
+            .is_err()
+    );
 }
 
 #[test]
@@ -320,34 +317,26 @@ fn rejects_sshsig_secrets_and_bidi_characters() {
     assert!(export_bootstrap_manifest_json(&bidi_man, &tr, &[("k1", &sk)]).is_err());
 
     // SSHSIG key id and signature rejected.
-    assert!(export_bootstrap_manifest_json(
-        &sample_manifest(1, 1, "man-ssh-1"),
-        &make_trust_root(1, 1, &[("ssh-k1", &sk)], &[]),
-        &[("ssh-k1", &sk)],
-    )
-    .is_err());
+    assert!(
+        export_bootstrap_manifest_json(
+            &sample_manifest(1, 1, "man-ssh-1"),
+            &make_trust_root(1, 1, &[("ssh-k1", &sk)], &[]),
+            &[("ssh-k1", &sk)],
+        )
+        .is_err()
+    );
 
-    let valid_json = export_bootstrap_manifest_json(
-        &sample_manifest(1, 1, "man-ssh-2"),
-        &tr,
-        &[("k1", &sk)],
-    )
-    .unwrap_or_else(|e| panic!("export: {e}"));
+    let valid_json =
+        export_bootstrap_manifest_json(&sample_manifest(1, 1, "man-ssh-2"), &tr, &[("k1", &sk)])
+            .unwrap_or_else(|e| panic!("export: {e}"));
     let mut bundle: OfflineProofBundle =
         serde_json::from_str(&valid_json).unwrap_or_else(|e| panic!("parse bundle: {e}"));
     bundle.envelope.signatures[0].sig = "-----BEGIN SSH SIGNATURE-----\nabc".to_owned();
     let tampered = serde_json::to_vec(&bundle).unwrap_or_else(|e| panic!("ser: {e}"));
     let mut nonces = NonceReplayStore::new(16);
-    assert!(verify_bootstrap_manifest_json(
-        &tampered,
-        &tr,
-        &bins,
-        1,
-        1,
-        &mut nonces,
-        NOW_NS,
-    )
-    .is_err());
+    assert!(
+        verify_bootstrap_manifest_json(&tampered, &tr, &bins, 1, 1, &mut nonces, NOW_NS,).is_err()
+    );
 
     let _unused: BTreeSet<String> = BTreeSet::new();
 }

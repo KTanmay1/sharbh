@@ -38,7 +38,7 @@ pub use scrub::{
     MAX_SPAN_VAL_BYTES, scrub_span_event, scrub_span_event_with_havo, scrub_text_value,
     validate_active_span_buckets,
 };
-pub use twin::{MAX_TWIN_SKELETON_BYTES, ScrubbedOtlpSkeleton, ingest_otlp_error_skeleton};
 pub use srx_proto::{
     ActiveSpanBuckets, AdeSpanEvent, DistillationRecord, ScrubStatus, SourceModelMeta, SpanBucket,
 };
+pub use twin::{MAX_TWIN_SKELETON_BYTES, ScrubbedOtlpSkeleton, ingest_otlp_error_skeleton};

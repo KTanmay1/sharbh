@@ -213,11 +213,16 @@ fn env_scrub_eval_policy_and_receipt_trailer_work() {
     assert!(scrubbed_child_env(None, &[("DYLD_INSERT_LIBRARIES", "x".to_owned())]).is_err());
     assert!(scrubbed_child_env(None, &[("SSH_AUTH_SOCK", "/tmp/ssh".to_owned())]).is_err());
     assert!(scrubbed_child_env(None, &[("GIT_CONFIG_COUNT", "1".to_owned())]).is_err());
-    assert!(scrubbed_child_env(None, &[("GIT_CONFIG_KEY_0", "core.hooksPath".to_owned())]).is_err());
+    assert!(
+        scrubbed_child_env(None, &[("GIT_CONFIG_KEY_0", "core.hooksPath".to_owned())]).is_err()
+    );
     assert!(
         scrubbed_child_env(
             None,
-            &[("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "x".to_owned())]
+            &[(
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+                "x".to_owned()
+            )]
         )
         .is_err()
     );
@@ -231,14 +236,24 @@ fn env_scrub_eval_policy_and_receipt_trailer_work() {
         ],
     )
     .unwrap_or_else(|e| panic!("scrubbed ok: {e}"));
-    assert!(ok.iter().any(|(k, v)| k == "CARGO_TARGET_DIR" && v == "/tmp/t"));
-    assert!(ok.iter().any(|(k, v)| k == "HOME" && v == "/tmp/sandbox-home"));
+    assert!(
+        ok.iter()
+            .any(|(k, v)| k == "CARGO_TARGET_DIR" && v == "/tmp/t")
+    );
+    assert!(
+        ok.iter()
+            .any(|(k, v)| k == "HOME" && v == "/tmp/sandbox-home")
+    );
     assert!(ok.iter().any(|(k, v)| k == "CARGO_INCREMENTAL" && v == "0"));
 
     // Policy denies --verify-cmd under SRX_SELF_HOST=1 or protected path changes.
     assert!(
-        validate_candidate_eval_policy(&["crates/srx-kit/src/lib.rs".to_owned()], true, Some("true"))
-            .is_err()
+        validate_candidate_eval_policy(
+            &["crates/srx-kit/src/lib.rs".to_owned()],
+            true,
+            Some("true")
+        )
+        .is_err()
     );
     assert!(
         validate_candidate_eval_policy(
@@ -249,8 +264,12 @@ fn env_scrub_eval_policy_and_receipt_trailer_work() {
         .is_err()
     );
     assert!(
-        validate_candidate_eval_policy(&["crates/srx-kit/src/lib.rs".to_owned()], false, Some("true"))
-            .is_ok()
+        validate_candidate_eval_policy(
+            &["crates/srx-kit/src/lib.rs".to_owned()],
+            false,
+            Some("true")
+        )
+        .is_ok()
     );
 
     let dig = "AA".repeat(32);

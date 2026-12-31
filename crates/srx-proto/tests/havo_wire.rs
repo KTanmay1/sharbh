@@ -6,19 +6,18 @@ use srx_proto::{
     HavoSummaryReq, HavoSummaryResp, HavoSurface, MAX_HAVO_SUMMARY_ROWS, MAX_TASTE_KEY_BYTES,
     MAX_TASTE_LIST, MAX_TASTE_PRIORS_PER_REPO, MAX_TASTE_VALUE_BYTES, ObligationKind, OverrideKind,
     ProofObligation, Reversibility, ReviewProofGetResp, ReviewProofGetV2Resp, ReviewReceiptCard,
-    ReviewTier, TasteEventKind, TasteEventRecordReq, TasteEventRecordResp, TasteMutateAction,
-    TastePriorListReq, TastePriorListResp, TastePriorMutateReq, TastePriorMutateResp, TastePriorV1,
-    TaskKind, rpc_kind,
+    ReviewTier, TaskKind, TasteEventKind, TasteEventRecordReq, TasteEventRecordResp,
+    TasteMutateAction, TastePriorListReq, TastePriorListResp, TastePriorMutateReq,
+    TastePriorMutateResp, TastePriorV1, rpc_kind,
 };
 
 fn roundtrip<T>(value: &T)
 where
     T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + core::fmt::Debug,
 {
-    let bytes = postcard::to_allocvec(value)
-        .unwrap_or_else(|e| panic!("postcard encode: {e}"));
-    let decoded: T = postcard::from_bytes(&bytes)
-        .unwrap_or_else(|e| panic!("postcard decode: {e}"));
+    let bytes = postcard::to_allocvec(value).unwrap_or_else(|e| panic!("postcard encode: {e}"));
+    let decoded: T =
+        postcard::from_bytes(&bytes).unwrap_or_else(|e| panic!("postcard decode: {e}"));
     assert_eq!(&decoded, value);
 }
 

@@ -2858,11 +2858,8 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 r.account_id,
                 (fp.clone(), r.provider.clone(), safe_label.clone()),
             );
-            let cd_expired = srx_proto::is_pool_account_cooldown_expired(
-                &r.status,
-                r.cooldown_until_ns,
-                now_ns,
-            );
+            let cd_expired =
+                srx_proto::is_pool_account_cooldown_expired(&r.status, r.cooldown_until_ns, now_ns);
             let (status, reason_code, cooldown_until_ns) = if cd_expired {
                 ("healthy".to_owned(), None, None)
             } else {
@@ -3210,9 +3207,9 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             });
         }
         if is_scoped_override {
-            let sid = validated_session_id
-                .as_deref()
-                .ok_or_else(|| DaemonError::BadRequest("session_id required for scoped switch".to_owned()))?;
+            let sid = validated_session_id.as_deref().ok_or_else(|| {
+                DaemonError::BadRequest("session_id required for scoped switch".to_owned())
+            })?;
             let one_shot = validated_scope.as_deref() == Some("next_turn");
             drop(db);
             self.set_session_account_override(
@@ -5217,7 +5214,10 @@ mod tests {
             session_id: None,
         })?;
         let before = rt.handle_quota_summary()?;
-        assert_eq!(before.active_account_fp.as_deref(), Some(openai_fp.as_str()));
+        assert_eq!(
+            before.active_account_fp.as_deref(),
+            Some(openai_fp.as_str())
+        );
 
         // Validation errors.
         for bad_req in [
@@ -5328,9 +5328,7 @@ mod tests {
             scope: Some("pin_thread".to_owned()),
             session_id: Some("sess-logout".to_owned()),
         })?;
-        let pre_login_rev = rt
-            .quota_revision
-            .load(std::sync::atomic::Ordering::Acquire);
+        let pre_login_rev = rt.quota_revision.load(std::sync::atomic::Ordering::Acquire);
         let _ = rt.handle_auth_provider(&AuthProviderReq {
             action: "logout".to_owned(),
             provider_id: Some("anthropic".to_owned()),
@@ -5338,11 +5336,7 @@ mod tests {
             keyring_ref: None,
         })?;
         assert_eq!(rt.peek_session_account_override("sess-logout"), None);
-        assert!(
-            rt.quota_revision
-                .load(std::sync::atomic::Ordering::Acquire)
-                > pre_login_rev
-        );
+        assert!(rt.quota_revision.load(std::sync::atomic::Ordering::Acquire) > pre_login_rev);
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())

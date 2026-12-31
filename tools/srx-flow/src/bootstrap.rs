@@ -418,8 +418,7 @@ pub fn parse_bootstrap_state_toml(raw: &str) -> Result<BootstrapState, String> {
         min_generation: min_generation.ok_or_else(|| "missing min_generation".to_owned())?,
         active_manifest_sha256: active_manifest_sha256
             .ok_or_else(|| "missing active_manifest_sha256".to_owned())?,
-        srx_xtask_sha256: srx_xtask_sha256
-            .ok_or_else(|| "missing srx_xtask_sha256".to_owned())?,
+        srx_xtask_sha256: srx_xtask_sha256.ok_or_else(|| "missing srx_xtask_sha256".to_owned())?,
         srx_verify_sha256: srx_verify_sha256
             .ok_or_else(|| "missing srx_verify_sha256".to_owned())?,
         srx_flow_sha256: srx_flow_sha256.ok_or_else(|| "missing srx_flow_sha256".to_owned())?,
@@ -506,7 +505,10 @@ pub fn resolve_bootstrap_home(repo: &Path, explicit: Option<&Path>) -> Result<Pa
             .components()
             .any(|c| matches!(c, Component::ParentDir))
     {
-        return Err("SRX_BOOTSTRAP_HOME is empty, contains control/BiDi chars, or traverses '..'".to_owned());
+        return Err(
+            "SRX_BOOTSTRAP_HOME is empty, contains control/BiDi chars, or traverses '..'"
+                .to_owned(),
+        );
     }
     let check_path = canonicalize_best_effort(&raw_home);
     let canon_repo = canonicalize_best_effort(repo);
@@ -515,9 +517,7 @@ pub fn resolve_bootstrap_home(repo: &Path, explicit: Option<&Path>) -> Result<Pa
         || check_path == canon_repo
         || check_path.starts_with(&canon_repo)
     {
-        return Err(
-            "SRX_BOOTSTRAP_HOME must not reside inside the repository checkout".to_owned(),
-        );
+        return Err("SRX_BOOTSTRAP_HOME must not reside inside the repository checkout".to_owned());
     }
     let check_lower = check_path.to_string_lossy().to_ascii_lowercase();
     if check_lower.contains("/.git/")
@@ -567,17 +567,15 @@ pub fn check_freeze(bootstrap_home: &Path) -> Result<(), String> {
     }
     let state_path = bootstrap_home.join("bootstrap-state.toml");
     if fs::symlink_metadata(&state_path).is_ok() {
-        let raw_bytes = open_and_verify_file_nofollow(
-            &state_path,
-            false,
-            MAX_BOOTSTRAP_STATE_BYTES,
-            None,
-        )?;
+        let raw_bytes =
+            open_and_verify_file_nofollow(&state_path, false, MAX_BOOTSTRAP_STATE_BYTES, None)?;
         let raw = std::str::from_utf8(&raw_bytes)
             .map_err(|_| "bootstrap-state.toml is not valid UTF-8".to_owned())?;
         let state = parse_bootstrap_state_toml(raw)?;
         if state.frozen {
-            return Err("self-host bootstrap is FROZEN (frozen = true in bootstrap-state.toml)".to_owned());
+            return Err(
+                "self-host bootstrap is FROZEN (frozen = true in bootstrap-state.toml)".to_owned(),
+            );
         }
     }
     Ok(())
@@ -591,8 +589,8 @@ pub fn open_and_verify_file_nofollow(
     max_bytes: u64,
     expected_sha256: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(
             "'{}' must be a regular non-symlink file",
@@ -665,10 +663,7 @@ pub fn open_and_verify_file_nofollow(
         }
         let act = crate::report::sha256_hex(&buf)?.to_ascii_lowercase();
         if !ct_eq_bytes(act.as_bytes(), exp_lower.as_bytes()) {
-            return Err(format!(
-                "SHA-256 digest mismatch for '{}'",
-                path.display()
-            ));
+            return Err(format!("SHA-256 digest mismatch for '{}'", path.display()));
         }
     }
     Ok(buf)
@@ -837,7 +832,10 @@ fn write_file_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
-        return Err(format!("refused to write through symlink '{}'", path.display()));
+        return Err(format!(
+            "refused to write through symlink '{}'",
+            path.display()
+        ));
     }
     fs::write(path, bytes).map_err(|e| format!("write '{}' failed: {e}", path.display()))?;
     #[cfg(unix)]
@@ -884,11 +882,14 @@ pub fn cmd_bootstrap_status(repo: &Path, explicit_home: Option<&Path>) -> Result
 }
 
 /// Writes `$SRX_BOOTSTRAP_HOME/FREEZE` (`0600`) and sets `frozen = true` if state exists.
-pub fn cmd_bootstrap_freeze(repo: &Path, explicit_home: Option<&Path>, reason: &str) -> Result<PathBuf, String> {
+pub fn cmd_bootstrap_freeze(
+    repo: &Path,
+    explicit_home: Option<&Path>,
+    reason: &str,
+) -> Result<PathBuf, String> {
     let home = resolve_bootstrap_home(repo, explicit_home)?;
     if !home.exists() {
-        fs::create_dir_all(&home)
-            .map_err(|e| format!("create '{}': {e}", home.display()))?;
+        fs::create_dir_all(&home).map_err(|e| format!("create '{}': {e}", home.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -908,7 +909,11 @@ pub fn cmd_bootstrap_freeze(repo: &Path, explicit_home: Option<&Path>, reason: &
             .map_err(|_| "bootstrap-state.toml is not valid UTF-8".to_owned())?;
         let mut state = parse_bootstrap_state_toml(raw)?;
         state.frozen = true;
-        write_file_mode(&state_path, render_bootstrap_state_toml(&state).as_bytes(), 0o600)?;
+        write_file_mode(
+            &state_path,
+            render_bootstrap_state_toml(&state).as_bytes(),
+            0o600,
+        )?;
     }
     Ok(freeze_path)
 }
@@ -1042,12 +1047,8 @@ pub fn cmd_bootstrap_recover_n2(
     let mut srx_verify_sha256 = String::new();
     let mut srx_flow_sha256 = String::new();
     for name in BOOTSTRAP_BINARIES {
-        let bin_bytes = open_and_verify_file_nofollow(
-            &n1.join(name),
-            true,
-            MAX_BOOTSTRAP_BINARY_BYTES,
-            None,
-        )?;
+        let bin_bytes =
+            open_and_verify_file_nofollow(&n1.join(name), true, MAX_BOOTSTRAP_BINARY_BYTES, None)?;
         let sha = crate::report::sha256_hex(&bin_bytes)?;
         match *name {
             "srx-xtask" => srx_xtask_sha256 = sha,

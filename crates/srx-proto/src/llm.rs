@@ -1405,7 +1405,10 @@ mod pool_exhaustion_tests {
 
         // Elapsed cooldown recovers to "healthy" and clears exhaustion; None/future stays "cooldown".
         let elapsed_cd = mk_acct("fp1", "openai", "cooldown", false, Some(now_ns));
-        assert_eq!(effective_pool_account_status(&elapsed_cd, now_ns), "healthy");
+        assert_eq!(
+            effective_pool_account_status(&elapsed_cd, now_ns),
+            "healthy"
+        );
         assert_eq!(
             format_pool_exhaustion_summary(
                 &PoolStatusResp {
@@ -1418,7 +1421,10 @@ mod pool_exhaustion_tests {
             None
         );
         assert_eq!(
-            effective_pool_account_status(&mk_acct("fp1", "openai", "cooldown", false, None), now_ns),
+            effective_pool_account_status(
+                &mk_acct("fp1", "openai", "cooldown", false, None),
+                now_ns
+            ),
             "cooldown"
         );
         assert_eq!(

@@ -6286,7 +6286,10 @@ pub fn dispatch_submitted_line(
                             Err(e) => app.push_chat_line(&format!("[accounts] {e}")),
                         }
                     } else if parts.len() >= 3 {
-                        match parse_tui_pool_action_args(&parts, app.active_chat_session_id.as_deref()) {
+                        match parse_tui_pool_action_args(
+                            &parts,
+                            app.active_chat_session_id.as_deref(),
+                        ) {
                             Ok(req) => match b.pool_action(&req) {
                                 Ok(r) => {
                                     app.push_chat_line(&format!(
@@ -11266,8 +11269,13 @@ mod sublime_runtime_tests {
         assert_eq!(next_req.scope.as_deref(), Some("next_turn"));
         assert_eq!(next_req.session_id.as_deref(), Some("sess-explicit"));
 
-        assert!(parse_tui_pool_action_args(&["switch", "openai", "fp1", "pin_thread"], None).is_err());
-        assert!(parse_tui_pool_action_args(&["switch", "openai", "fp1", "bogus"], Some("sess-a")).is_err());
+        assert!(
+            parse_tui_pool_action_args(&["switch", "openai", "fp1", "pin_thread"], None).is_err()
+        );
+        assert!(
+            parse_tui_pool_action_args(&["switch", "openai", "fp1", "bogus"], Some("sess-a"))
+                .is_err()
+        );
 
         let now_ns = 1_000_000_000i64;
         let healthy = srx_proto::PoolStatusResp {

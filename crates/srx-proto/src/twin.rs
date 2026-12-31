@@ -201,9 +201,7 @@ impl TwinReplayStepReq {
     /// Validates twin handle, bounded command/args, and timeout.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if self.twin_id == [0u8; 16] {
-            return Err(ProtoError::Codec(
-                "twin_id must be non-zero".to_string(),
-            ));
+            return Err(ProtoError::Codec("twin_id must be non-zero".to_string()));
         }
         validate_twin_text(&self.command, MAX_TWIN_FIELD_BYTES, "command")?;
         if self.args.len() > MAX_TWIN_STEP_ARGS {
@@ -293,9 +291,7 @@ impl TwinTeardownReq {
     /// Validates non-zero twin handle and clean bounded reason text.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if self.twin_id == [0u8; 16] {
-            return Err(ProtoError::Codec(
-                "twin_id must be non-zero".to_string(),
-            ));
+            return Err(ProtoError::Codec("twin_id must be non-zero".to_string()));
         }
         validate_twin_text(&self.reason, MAX_TWIN_FIELD_BYTES, "reason")?;
         Ok(())

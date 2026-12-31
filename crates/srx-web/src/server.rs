@@ -32090,7 +32090,11 @@ fn validate_web_pool_action_request(req: &srx_proto::PoolActionReq) -> Result<()
             if action != "switch" {
                 return Err("scope requires switch action.");
             }
-            if req.session_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            if req
+                .session_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            {
                 return Err("session_id is required for scoped switch.");
             }
         }

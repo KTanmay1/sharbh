@@ -126,7 +126,8 @@ fn twin_forbids_non_airgap_and_silent_downgrade() -> Result<(), Box<dyn std::err
 }
 
 #[test]
-fn twin_forbids_worker_readonly_and_single_vm_violation() -> Result<(), Box<dyn std::error::Error>> {
+fn twin_forbids_worker_readonly_and_single_vm_violation() -> Result<(), Box<dyn std::error::Error>>
+{
     let engine = CedarPolicyEngine::new([0u8; 32])?;
 
     let req_worker = base_req(

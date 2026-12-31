@@ -559,11 +559,7 @@ impl ZedDeltaWorkbench {
     }
 
     /// Sets the active editor `tab_size` within `1..=16` (blocked in TV kiosk mode).
-    pub fn set_tab_size(
-        &mut self,
-        tab_size: usize,
-        kiosk_tv: bool,
-    ) -> Result<usize, SurfaceError> {
+    pub fn set_tab_size(&mut self, tab_size: usize, kiosk_tv: bool) -> Result<usize, SurfaceError> {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }

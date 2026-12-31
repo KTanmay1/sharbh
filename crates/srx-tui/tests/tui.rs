@@ -790,7 +790,10 @@ fn tui_daemon_bridge_propose_taint_gate_apply_and_map_over_uds() {
                 // Canonical postcard bytes for ServerHello { negotiated: 1.0, daemon_nonce: [9; 32],
                 // requires_reconnect_mac: false, session_caps: 0 } (keeps srx-tui free of postcard dep).
                 let mut sh_bytes = Vec::with_capacity(36);
-                sh_bytes.extend_from_slice(&[srx_proto::PROTO_MAJOR as u8, srx_proto::PROTO_MINOR as u8]);
+                sh_bytes.extend_from_slice(&[
+                    srx_proto::PROTO_MAJOR as u8,
+                    srx_proto::PROTO_MINOR as u8,
+                ]);
                 sh_bytes.extend_from_slice(&[9u8; 32]);
                 sh_bytes.extend_from_slice(&[0u8, 0u8]);
                 let sh_env = RpcEnvelope {
@@ -1161,7 +1164,10 @@ fn daemon_bridge_syncs_runs_updates_cards_and_loads_worktree_diff() {
                     return;
                 }
                 let mut sh_bytes = Vec::with_capacity(36);
-                sh_bytes.extend_from_slice(&[srx_proto::PROTO_MAJOR as u8, srx_proto::PROTO_MINOR as u8]);
+                sh_bytes.extend_from_slice(&[
+                    srx_proto::PROTO_MAJOR as u8,
+                    srx_proto::PROTO_MINOR as u8,
+                ]);
                 sh_bytes.extend_from_slice(&[7u8; 32]);
                 sh_bytes.extend_from_slice(&[0u8, 0u8]);
                 let sh_env = RpcEnvelope {
@@ -1370,7 +1376,10 @@ fn daemon_bridge_plan_list_mutate_roadmap_and_slash_commands() {
                     return;
                 }
                 let mut sh_bytes = Vec::with_capacity(36);
-                sh_bytes.extend_from_slice(&[srx_proto::PROTO_MAJOR as u8, srx_proto::PROTO_MINOR as u8]);
+                sh_bytes.extend_from_slice(&[
+                    srx_proto::PROTO_MAJOR as u8,
+                    srx_proto::PROTO_MINOR as u8,
+                ]);
                 sh_bytes.extend_from_slice(&[9u8; 32]);
                 sh_bytes.extend_from_slice(&[0u8, 0u8]);
                 let sh_env = RpcEnvelope {

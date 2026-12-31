@@ -44,7 +44,9 @@ impl FocusTimer {
                 return;
             }
             let delta_ms = now_ns.saturating_sub(prev).cast_unsigned() / 1_000_000;
-            self.active_ms = self.active_ms.saturating_add(delta_ms.min(self.idle_cutoff_ms));
+            self.active_ms = self
+                .active_ms
+                .saturating_add(delta_ms.min(self.idle_cutoff_ms));
         }
         self.last_input_ns = Some(now_ns);
     }

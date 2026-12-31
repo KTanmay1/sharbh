@@ -311,8 +311,7 @@ fn wakeup_crud_breaker_pause_human_reset_and_draft_cron_explain() {
 #[test]
 fn loopback_ready_probe_accepts_200_and_rejects_redirect_and_500() {
     for (status, expected_ok) in [("200 OK", true), ("302 Found", false), ("500 Err", false)] {
-        let listener =
-            TcpListener::bind(("127.0.0.1", 0)).unwrap_or_else(|e| panic!("bind: {e}"));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap_or_else(|e| panic!("bind: {e}"));
         let port = listener
             .local_addr()
             .unwrap_or_else(|e| panic!("addr: {e}"))

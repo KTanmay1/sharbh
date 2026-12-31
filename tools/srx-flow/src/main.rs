@@ -966,10 +966,9 @@ fn dispatch_disk(args: &[String]) -> Result<ExitCode, String> {
 }
 
 fn dispatch_bootstrap(args: &[String]) -> Result<ExitCode, String> {
-    let sub = args
-        .first()
-        .map(String::as_str)
-        .ok_or_else(|| "bootstrap requires a subcommand: status|verify|promote-slot|recover-n2|freeze".to_owned())?;
+    let sub = args.first().map(String::as_str).ok_or_else(|| {
+        "bootstrap requires a subcommand: status|verify|promote-slot|recover-n2|freeze".to_owned()
+    })?;
     let mut repo = default_repo()?;
     let mut home: Option<PathBuf> = None;
     let mut trust_root: Option<PathBuf> = None;
@@ -1058,7 +1057,8 @@ fn dispatch_bootstrap(args: &[String]) -> Result<ExitCode, String> {
         }
         "promote-slot" => {
             let src = source_dir.ok_or_else(|| "promote-slot requires --source-dir".to_owned())?;
-            let gen_num = generation.ok_or_else(|| "promote-slot requires --generation".to_owned())?;
+            let gen_num =
+                generation.ok_or_else(|| "promote-slot requires --generation".to_owned())?;
             let state = srx_flow::bootstrap::cmd_bootstrap_promote_slot(
                 &repo,
                 home.as_deref(),
@@ -1066,7 +1066,10 @@ fn dispatch_bootstrap(args: &[String]) -> Result<ExitCode, String> {
                 gen_num,
                 trust_root_version,
             )?;
-            println!("OK: promoted N-1 bootstrap slot to gen={}", state.min_generation);
+            println!(
+                "OK: promoted N-1 bootstrap slot to gen={}",
+                state.min_generation
+            );
             Ok(ExitCode::SUCCESS)
         }
         "recover-n2" => {
@@ -1077,7 +1080,10 @@ fn dispatch_bootstrap(args: &[String]) -> Result<ExitCode, String> {
                 &why,
                 confirm_override,
             )?;
-            println!("OK: recovered n-minus-2 into n-minus-1 (gen={})", state.min_generation);
+            println!(
+                "OK: recovered n-minus-2 into n-minus-1 (gen={})",
+                state.min_generation
+            );
             Ok(ExitCode::SUCCESS)
         }
         other => Err(format!("unknown bootstrap subcommand: {other}")),

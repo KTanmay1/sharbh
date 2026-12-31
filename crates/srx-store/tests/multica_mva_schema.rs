@@ -6,9 +6,9 @@
 use rusqlite::{Connection, params};
 use srx_kernel::{
     AuditCategory, AuditOutboxEntry, BreakerConfig, CONTEXT_RECEIPT_EXT_JCS_KEY,
-    CONTEXT_RECEIPT_EXT_SCHEMA_VER, ContextReceiptExtV1, FINOPS_EXT_JCS_KEY,
-    FINOPS_EXT_SCHEMA_VER, FinOpsBucket, FinOpsExtV1, KernelError, OutboxSeq,
-    PortLeaseRegistry as _, SilentCheckPredicate,
+    CONTEXT_RECEIPT_EXT_SCHEMA_VER, ContextReceiptExtV1, FINOPS_EXT_JCS_KEY, FINOPS_EXT_SCHEMA_VER,
+    FinOpsBucket, FinOpsExtV1, KernelError, OutboxSeq, PortLeaseRegistry as _,
+    SilentCheckPredicate,
 };
 use srx_store::{
     AuditStore, KERNEL_V19_USER_VERSION, KERNEL_V20_TABLE_COUNT, KERNEL_V20_USER_VERSION,
@@ -79,7 +79,9 @@ fn wakeup_rules_fk_cascade_caps_and_hourly_window_survive_delete_upsert() {
     let store = KernelStore::open(&db_path).unwrap_or_else(|e| panic!("open store: {e}"));
     let ver = store.user_version().unwrap_or_else(|e| panic!("ver: {e}"));
     assert!(ver >= KERNEL_V20_USER_VERSION);
-    let tbls = store.table_count().unwrap_or_else(|e| panic!("tables: {e}"));
+    let tbls = store
+        .table_count()
+        .unwrap_or_else(|e| panic!("tables: {e}"));
     assert!(tbls >= KERNEL_V20_TABLE_COUNT);
     assert_eq!(KERNEL_V19_USER_VERSION, 19);
 
@@ -264,8 +266,8 @@ fn step_fence_port_blocks_draft_cron_reload_gen_and_context_receipt_audit() {
     );
 
     // Port block lease skips already-bound loopback port and reaps expired leases.
-    let held = TcpListener::bind(("127.0.0.1", 20_000))
-        .unwrap_or_else(|e| panic!("bind 20000: {e}"));
+    let held =
+        TcpListener::bind(("127.0.0.1", 20_000)).unwrap_or_else(|e| panic!("bind 20000: {e}"));
     let leases = store
         .allocate_block("wt-a", "api", 2, std::process::id(), 10, 1_000_000_000)
         .unwrap_or_else(|e| panic!("allocate_block: {e}"));
@@ -326,7 +328,8 @@ fn step_fence_port_blocks_draft_cron_reload_gen_and_context_receipt_audit() {
     let audit_path = dir.join("srx-audit.db");
     let audit = AuditStore::open(&audit_path, BreakerConfig::default())
         .unwrap_or_else(|e| panic!("open audit: {e}"));
-    let audit_conn = Connection::open(&audit_path).unwrap_or_else(|e| panic!("open raw audit: {e}"));
+    let audit_conn =
+        Connection::open(&audit_path).unwrap_or_else(|e| panic!("open raw audit: {e}"));
     let audit_ver: u32 = audit_conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap_or_else(|e| panic!("read audit user_version: {e}"));

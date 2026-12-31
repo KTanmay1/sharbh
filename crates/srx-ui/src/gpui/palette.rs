@@ -5707,13 +5707,12 @@ pub fn render_quota_popover(
                 } else {
                     ("drain", "Drain", "drain")
                 };
-                let reset_label = if !matches!(eff_status, "active" | "healthy")
-                    || acct.consecutive_faults > 0
-                {
-                    "Test & Restore"
-                } else {
-                    "Reset"
-                };
+                let reset_label =
+                    if !matches!(eff_status, "active" | "healthy") || acct.consecutive_faults > 0 {
+                        "Test & Restore"
+                    } else {
+                        "Reset"
+                    };
                 let switch_label = view.quota_override_scope.short_label();
                 let mut btns = div().flex().flex_row().gap_1();
                 for (act_id, label, action) in [

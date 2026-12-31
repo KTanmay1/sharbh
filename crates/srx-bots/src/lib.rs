@@ -403,9 +403,8 @@ fn create_pre_version_backup(
     let tmp_file = srx_sys::open_new_private_file(&bak_path, "bots-pre-migration-backup")
         .map_err(|e| BotError::Io(format!("create {}: {e}", bak_path.display())))?;
     drop(tmp_file);
-    let mut dst = Connection::open(&bak_path).map_err(|e| {
-        BotError::Storage(format!("open backup {}: {e}", bak_path.display()))
-    })?;
+    let mut dst = Connection::open(&bak_path)
+        .map_err(|e| BotError::Storage(format!("open backup {}: {e}", bak_path.display())))?;
     {
         let backup = rusqlite::backup::Backup::new(conn, &mut dst)
             .map_err(|e| BotError::Storage(format!("init backup {suffix}: {e}")))?;

@@ -1468,10 +1468,7 @@ mod tests {
             st.run_zed_command("whitespaces", false)?
                 .contains("whitespaces=Trailing")
         );
-        assert_eq!(
-            st.run_zed_command("tab-size 2", false)?,
-            "[zed] tab_size=2"
-        );
+        assert_eq!(st.run_zed_command("tab-size 2", false)?, "[zed] tab_size=2");
         assert_eq!(st.settings.tab_size, 2);
 
         let status = st.run_zed_command("status", true)?;
@@ -1479,7 +1476,10 @@ mod tests {
         assert!(status.contains("autosave=OnFocusChange"));
 
         for bad in ["tab-size 0", "tab-size 17", "tab-size abc"] {
-            assert!(st.run_zed_command(bad, false).is_err(), "expected err: {bad}");
+            assert!(
+                st.run_zed_command(bad, false).is_err(),
+                "expected err: {bad}"
+            );
         }
         for cmd in [
             "wrap",
@@ -1488,7 +1488,10 @@ mod tests {
             "whitespaces",
             "tab-size 4",
         ] {
-            assert!(st.run_zed_command(cmd, true).is_err(), "expected kiosk err: {cmd}");
+            assert!(
+                st.run_zed_command(cmd, true).is_err(),
+                "expected kiosk err: {cmd}"
+            );
         }
         Ok(())
     }
@@ -1497,7 +1500,10 @@ mod tests {
     fn tui_zed_phase43_remaining_editor_settings() -> Result<(), String> {
         let mut st = TuiZedDeltaState::default();
 
-        assert!(st.run_zed_command("cursor", false)?.contains("cursor=Block"));
+        assert!(
+            st.run_zed_command("cursor", false)?
+                .contains("cursor=Block")
+        );
         assert!(
             st.run_zed_command("line-height", false)?
                 .contains("line_height=Standard")

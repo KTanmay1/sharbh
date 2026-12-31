@@ -661,7 +661,11 @@ fn cmd_wsl_check(args: &[String]) -> Result<ExitCode, String> {
             )?,
             "--binary" => {
                 let raw = next_flag(args, &mut i, "--binary")?;
-                set_once(&mut binary, parse_clean_path_flag(raw, "--binary")?, "--binary")?;
+                set_once(
+                    &mut binary,
+                    parse_clean_path_flag(raw, "--binary")?,
+                    "--binary",
+                )?;
             }
             "--sha256" => {
                 let raw = next_flag(args, &mut i, "--sha256")?;
@@ -705,8 +709,9 @@ fn cmd_wsl_check(args: &[String]) -> Result<ExitCode, String> {
     let expected_sha = sha256.ok_or_else(|| "missing required --sha256 <hex64>".to_owned())?;
 
     let has_vsock = cid.is_some() || port.is_some();
-    let mode_count =
-        usize::from(has_vsock) + usize::from(tcp_loopback.is_some()) + usize::from(tcp_any.is_some());
+    let mode_count = usize::from(has_vsock)
+        + usize::from(tcp_loopback.is_some())
+        + usize::from(tcp_any.is_some());
     if mode_count > 1 {
         return Err(
             "conflicting transport flags: choose one of --cid/--port, --tcp-loopback, or --tcp-any"
@@ -803,7 +808,11 @@ fn cmd_layout_check(args: &[String]) -> Result<ExitCode, String> {
         match args[i].as_str() {
             "--file" => {
                 let raw = next_flag(args, &mut i, "--file")?;
-                set_once(&mut file_path, parse_clean_path_flag(raw, "--file")?, "--file")?;
+                set_once(
+                    &mut file_path,
+                    parse_clean_path_flag(raw, "--file")?,
+                    "--file",
+                )?;
             }
             "--json" => as_json = true,
             other => return Err(format!("unknown layout-check option: {other}")),
@@ -881,11 +890,19 @@ fn cmd_ssh_check(args: &[String]) -> Result<ExitCode, String> {
         match args[i].as_str() {
             "--binary" => {
                 let raw = next_flag(args, &mut i, "--binary")?;
-                set_once(&mut binary, parse_clean_path_flag(raw, "--binary")?, "--binary")?;
+                set_once(
+                    &mut binary,
+                    parse_clean_path_flag(raw, "--binary")?,
+                    "--binary",
+                )?;
             }
             "--plan" => {
                 let raw = next_flag(args, &mut i, "--plan")?;
-                set_once(&mut plan_path, parse_clean_path_flag(raw, "--plan")?, "--plan")?;
+                set_once(
+                    &mut plan_path,
+                    parse_clean_path_flag(raw, "--plan")?,
+                    "--plan",
+                )?;
             }
             "--verifying-key" => {
                 let raw = next_flag(args, &mut i, "--verifying-key")?;
@@ -925,9 +942,8 @@ fn cmd_ssh_check(args: &[String]) -> Result<ExitCode, String> {
         "staged remote binary",
     )
     .map_err(|e| e.to_string())?;
-    let plan_bytes =
-        srx_sys::read_regular_file_capped(&plan_file, 64 * 1024, "remote server plan")
-            .map_err(|e| e.to_string())?;
+    let plan_bytes = srx_sys::read_regular_file_capped(&plan_file, 64 * 1024, "remote server plan")
+        .map_err(|e| e.to_string())?;
     let plan: RemoteServerPlan =
         serde_json::from_slice(&plan_bytes).map_err(|e| format!("invalid plan JSON: {e}"))?;
 

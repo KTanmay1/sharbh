@@ -1145,7 +1145,12 @@ fn thread_handoff_and_checkpoint_tools_enforce_policy_scrubbing_and_shared_check
         &build,
     )?;
     assert_eq!(pushed["mode"].as_str(), Some("steer"));
-    assert!(!pushed["prompt"].as_str().unwrap_or_default().contains("sk-proj-"));
+    assert!(
+        !pushed["prompt"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("sk-proj-")
+    );
     assert!(matches!(
         server.call_tool(
             "srx.thread.queue_push",

@@ -8,7 +8,8 @@ use srx_proto::{
 };
 
 #[test]
-fn twin_opcodes_and_ext_cap_respect_mandrh_range_and_free_capflags() -> Result<(), Box<dyn std::error::Error>> {
+fn twin_opcodes_and_ext_cap_respect_mandrh_range_and_free_capflags()
+-> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(EXT_CAP_TWIN_V1, "twin_v1");
     let ops = [
         rpc_kind::CMD_MN_TWIN_SPAWN,
@@ -21,7 +22,10 @@ fn twin_opcodes_and_ext_cap_respect_mandrh_range_and_free_capflags() -> Result<(
         assert!((rpc_kind::MANDRH_RANGE_START..=rpc_kind::MANDRH_RANGE_END).contains(&op));
     }
     // 0x0D9D..=0x0D9F must remain free.
-    assert_eq!(rpc_kind::MANDRH_RANGE_END - rpc_kind::CMD_MN_TWIN_TEARDOWN, 3);
+    assert_eq!(
+        rpc_kind::MANDRH_RANGE_END - rpc_kind::CMD_MN_TWIN_TEARDOWN,
+        3
+    );
     // CapFlags bits 52..=63 must remain free (no primary CapFlags allocated).
     let upper_free_mask = !((1u64 << 52) - 1);
     assert_eq!(CapFlags::all().bits() & upper_free_mask, 0);
@@ -170,7 +174,16 @@ fn twin_validation_fails_closed_on_unknown_fields_bidi_and_limits() {
     };
     assert!(over_skel.validate().is_err());
 
-    assert_eq!(TwinDiffVerdict::TwinInfraDiverged.dev_label(), "infra diverged");
-    assert_eq!(TwinDiffVerdict::ProofDecayed.dev_label(), "assumption changed");
-    assert_eq!(TwinLifecycleState::InfraDiverged.dev_label(), "infra diverged");
+    assert_eq!(
+        TwinDiffVerdict::TwinInfraDiverged.dev_label(),
+        "infra diverged"
+    );
+    assert_eq!(
+        TwinDiffVerdict::ProofDecayed.dev_label(),
+        "assumption changed"
+    );
+    assert_eq!(
+        TwinLifecycleState::InfraDiverged.dev_label(),
+        "infra diverged"
+    );
 }

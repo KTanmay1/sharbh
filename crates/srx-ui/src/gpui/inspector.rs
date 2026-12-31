@@ -2846,27 +2846,20 @@ fn render_agents_body(
                         )
                     }),
             )
-            .children(
-                view.zed_agent
-                    .transcript()
-                    .iter()
-                    .rev()
-                    .take(3)
-                    .map(|msg| {
-                        let suffix = if msg.mentions.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" +{} @", msg.mentions.len())
-                        };
-                        let line = format!("[{}] {}{}", msg.role, msg.text, suffix);
-                        div()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child(line)
-                    }),
-            )
+            .children(view.zed_agent.transcript().iter().rev().take(3).map(|msg| {
+                let suffix = if msg.mentions.is_empty() {
+                    String::new()
+                } else {
+                    format!(" +{} @", msg.mentions.len())
+                };
+                let line = format!("[{}] {}{}", msg.role, msg.text, suffix);
+                div()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(line)
+            }))
             .when(!kiosk, |el| {
                 if let Some(draft) = view.zed_inline.draft() {
                     let label = format!("Inline (gen {}): {}", draft.generation, draft.prompt);
@@ -2948,28 +2941,22 @@ fn render_agents_body(
                     )
                 } else {
                     el.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .id("insp-zed-inline-start")
-                                    .px_1()
-                                    .rounded(px(chip_r))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_color(rgba8(chrome.accent_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this.execute_palette_action(
-                                            "editor: inline assistant start",
-                                        );
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child("Inline"),
-                            ),
+                        div().flex().flex_row().items_center().gap_1().child(
+                            div()
+                                .id("insp-zed-inline-start")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this
+                                        .execute_palette_action("editor: inline assistant start");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Inline"),
+                        ),
                     )
                 }
             })
@@ -4420,10 +4407,8 @@ fn render_agents_body(
                         let cid = c.id;
                         let jump_path = c.file_path.clone();
                         let jump_line = c.line_1based.saturating_sub(1);
-                        let label = format!(
-                            "[resolved] {}:{} {}",
-                            c.file_path, c.line_1based, c.body
-                        );
+                        let label =
+                            format!("[resolved] {}:{} {}", c.file_path, c.line_1based, c.body);
                         div()
                             .flex()
                             .flex_row()
@@ -4490,10 +4475,8 @@ fn render_agents_body(
                         let op_id = op.op_id;
                         let jump_path = op.file_path.clone();
                         let jump_line = op.line_start.saturating_sub(1);
-                        let label = format!(
-                            "#{op_id} {}:{} {}",
-                            op.file_path, op.line_start, op.summary
-                        );
+                        let label =
+                            format!("#{op_id} {}:{} {}", op.file_path, op.line_start, op.summary);
                         div()
                             .flex()
                             .flex_row()

@@ -2024,10 +2024,10 @@ fn srx_wasm_cli_invoke_hub_plugin_tool_host_fails_closed_and_blocks_cross_world_
             chunk_size: 65_536,
             chunk_sha256s: vec![wasm_hex.clone()],
             mirrors: vec![srx_proto::MirrorLocator {
-            url: "https://hub.sharbh.dev/plugins/test-plugin.wasm".to_owned(),
-            commit_oid: None,
-            provider: "r2".to_owned(),
-        }],
+                url: "https://hub.sharbh.dev/plugins/test-plugin.wasm".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
             canonical_chat_template: None,
             is_blind_holdout: false,
             wasi_capability_proof: Some(srx_proto::WasiCapabilityProof {

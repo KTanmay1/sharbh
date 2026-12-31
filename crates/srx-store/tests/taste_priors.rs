@@ -45,7 +45,14 @@ fn taste_priors_transitions_dedup_undo_forget_and_reset_epoch() -> TestResult {
 
     // Accept #1 and #2 -> below silent-default threshold (3).
     let r1 = store.record_taste_event_tx(
-        &ev(repo, 1, "fmt:comma", " always  on ", TasteEventKind::Accept, 0),
+        &ev(
+            repo,
+            1,
+            "fmt:comma",
+            " always  on ",
+            TasteEventKind::Accept,
+            0,
+        ),
         Reversibility::Reversible,
         t0,
     )?;
@@ -80,7 +87,14 @@ fn taste_priors_transitions_dedup_undo_forget_and_reset_epoch() -> TestResult {
 
     // UndoToast decrements accept_count and increments reject_count.
     let undo = store.record_taste_event_tx(
-        &ev(repo, 4, "fmt:comma", "always on", TasteEventKind::UndoToast, 0),
+        &ev(
+            repo,
+            4,
+            "fmt:comma",
+            "always on",
+            TasteEventKind::UndoToast,
+            0,
+        ),
         Reversibility::Reversible,
         t0 + 4,
     )?;
@@ -174,7 +188,8 @@ fn taste_priors_transitions_dedup_undo_forget_and_reset_epoch() -> TestResult {
 }
 
 #[test]
-fn taste_rejects_secrets_html_comments_bidi_and_havo_summary_excludes_web_and_escapes() -> TestResult {
+fn taste_rejects_secrets_html_comments_bidi_and_havo_summary_excludes_web_and_escapes() -> TestResult
+{
     let store = KernelStore::open_in_memory()?;
     let repo = [0x22; 32];
     let t0 = 1_700_000_000_000_000_000;

@@ -94,7 +94,10 @@ pub const KERNEL_TABLE_PARTITIONS: &[(&str, TableRewindClass)] = &[
     ("rolling_clean_window", TableRewindClass::Rewindable),
     ("rule_rejection_counts", TableRewindClass::Rewindable),
     ("run_mailbox", TableRewindClass::Rewindable),
-    ("scheduled_grant_daily_spend", TableRewindClass::NonRewindable),
+    (
+        "scheduled_grant_daily_spend",
+        TableRewindClass::NonRewindable,
+    ),
     ("scheduled_grants", TableRewindClass::NonRewindable),
     ("schema_meta", TableRewindClass::NonRewindable),
     ("semantic_conflict_snapshots", TableRewindClass::Rewindable),

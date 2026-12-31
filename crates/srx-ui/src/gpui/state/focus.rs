@@ -1524,32 +1524,35 @@ impl SharbhDesktopView {
     /// Switches the active account using the currently selected [`QuotaOverrideScope`].
     pub fn run_scoped_quota_switch(&mut self, provider: &str, account_fp: &str) {
         let active_sid = self.oc.active_session_id.clone();
-        let (scope_wire, session_id_arg, ok_msg) = match (
-            self.quota_override_scope,
-            active_sid.as_deref(),
-        ) {
-            (QuotaOverrideScope::PinThread, Some(sid)) => (
-                "pin_thread",
-                Some(sid),
-                format!("Pinned {account_fp} for this thread."),
-            ),
-            (QuotaOverrideScope::NextTurn, Some(sid)) => (
-                "next_turn",
-                Some(sid),
-                format!("Queued {account_fp} for next turn."),
-            ),
-            (QuotaOverrideScope::PinThread | QuotaOverrideScope::NextTurn, None) => (
-                "default",
-                None,
-                format!("No active thread; set {account_fp} as default."),
-            ),
-            (QuotaOverrideScope::SetDefault, _) => (
-                "default",
-                None,
-                format!("Set {account_fp} as default."),
-            ),
-        };
-        self.dispatch_quota_pool_action("switch", provider, account_fp, None, Some(scope_wire), session_id_arg);
+        let (scope_wire, session_id_arg, ok_msg) =
+            match (self.quota_override_scope, active_sid.as_deref()) {
+                (QuotaOverrideScope::PinThread, Some(sid)) => (
+                    "pin_thread",
+                    Some(sid),
+                    format!("Pinned {account_fp} for this thread."),
+                ),
+                (QuotaOverrideScope::NextTurn, Some(sid)) => (
+                    "next_turn",
+                    Some(sid),
+                    format!("Queued {account_fp} for next turn."),
+                ),
+                (QuotaOverrideScope::PinThread | QuotaOverrideScope::NextTurn, None) => (
+                    "default",
+                    None,
+                    format!("No active thread; set {account_fp} as default."),
+                ),
+                (QuotaOverrideScope::SetDefault, _) => {
+                    ("default", None, format!("Set {account_fp} as default."))
+                }
+            };
+        self.dispatch_quota_pool_action(
+            "switch",
+            provider,
+            account_fp,
+            None,
+            Some(scope_wire),
+            session_id_arg,
+        );
         if self.shell.is_kiosk_tv() || self.status_message.starts_with("Pool action failed") {
             return;
         }
@@ -1666,7 +1669,14 @@ impl SharbhDesktopView {
 
     /// Updates an account's Trust Ring via `srxd` (`CMD_POOL_ACTION set_ring`, blocked in TV kiosk).
     pub fn run_quota_pool_set_ring(&mut self, provider: &str, account_fp: &str, trust_ring: &str) {
-        self.dispatch_quota_pool_action("set_ring", provider, account_fp, Some(trust_ring), None, None);
+        self.dispatch_quota_pool_action(
+            "set_ring",
+            provider,
+            account_fp,
+            Some(trust_ring),
+            None,
+            None,
+        );
     }
 
     /// Applies a `PoolActionResp` to `status_message`, returning `true` when accepted.
