@@ -23,14 +23,70 @@ use thiserror::Error;
 
 /// Exact count of declarative external `Interop` entries in `FF-037`.
 pub const MANAGED_CLI_CATALOG_COUNT: usize = 31;
-/// Minimum witness-anchored release age required before installation (`72 hours`, `FF-170`).
-pub const WITNESS_MIN_RELEASE_AGE_HOURS: u64 = 72;
-/// Minimum witness-anchored release age in seconds (`72 * 3600`).
-pub const WITNESS_MIN_RELEASE_AGE_SECS: u64 = WITNESS_MIN_RELEASE_AGE_HOURS * 3_600;
+/// Minimum witness-anchored release age required before installation (`7 days = 168 h`, single clock with `DEFAULT_MIN_RELEASE_AGE_SECS`).
+pub const WITNESS_MIN_RELEASE_AGE_HOURS: u64 = 168;
+/// Minimum witness-anchored release age in seconds (`7 * 86_400`).
+pub const WITNESS_MIN_RELEASE_AGE_SECS: u64 = crate::providers::DEFAULT_MIN_RELEASE_AGE_SECS;
+/// Maximum file count allowed inside one bundled managed CLI directory (`ADR-0046`).
+pub const MAX_CLI_BUNDLE_FILES: usize = 16_384;
+/// Maximum unpacked byte size allowed inside one bundled managed CLI directory (`512 MiB`).
+pub const MAX_CLI_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
 /// Canonical DSSE payload type for signed managed CLI release metadata.
 pub const MANAGED_CLI_DSSE_PAYLOAD_TYPE: &str = "application/vnd.srx.cli-catalog.v1+json";
+/// Canonical DSSE payload type for dual-track CVE expedited `0 h` advisories (`ADR-0046`).
+pub const MANAGED_CLI_CVE_DSSE_PAYLOAD_TYPE: &str = "application/vnd.srx.cli-cve-advisory.v1+json";
 /// Maximum decoded size of a signed managed CLI release payload (`16 KiB`).
 pub const MAX_MANAGED_CLI_DSSE_PAYLOAD_BYTES: usize = 16 * 1024;
+
+/// Expedited `0 h` CVE advisory signed under the `>= 2-of-3` Release Root delegation (`ADR-0046`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedCliCveAdvisory {
+    pub schema_ver: u16,
+    pub tool_id: String,
+    pub patched_version: String,
+    pub cve_ids: Vec<String>,
+    pub min_release_age_secs: u64,
+}
+
+/// Computes a deterministic BLAKE3 Merkle root over sorted `(rel_path, bytes)` entries
+/// using `srx_kernel::plugin::manifest` domain prefixes with CLI-specific size caps.
+pub fn compute_cli_bundle_merkle(entries: &[(&str, &[u8])]) -> Result<String, CliCatalogError> {
+    if entries.len() > MAX_CLI_BUNDLE_FILES {
+        return Err(CliCatalogError::InvalidInput(format!(
+            "CLI bundle exceeds MAX_CLI_BUNDLE_FILES ({MAX_CLI_BUNDLE_FILES})"
+        )));
+    }
+    let mut total_bytes = 0u64;
+    let mut leaves: Vec<(&str, [u8; 32])> = Vec::with_capacity(entries.len());
+    for &(rel_path, bytes) in entries {
+        if rel_path.is_empty() || rel_path.contains("..") || rel_path.starts_with('/') {
+            return Err(CliCatalogError::InvalidInput(
+                "CLI bundle contains unsafe relative path".to_owned(),
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+        if total_bytes > MAX_CLI_BUNDLE_BYTES {
+            return Err(CliCatalogError::InvalidInput(format!(
+                "CLI bundle exceeds MAX_CLI_BUNDLE_BYTES ({MAX_CLI_BUNDLE_BYTES})"
+            )));
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(srx_kernel::plugin::manifest::MERKLE_FILE_DOMAIN);
+        h.update(rel_path.as_bytes());
+        h.update(&[0u8]);
+        h.update(bytes);
+        leaves.push((rel_path, *h.finalize().as_bytes()));
+    }
+    leaves.sort_by_key(|(p, _)| *p);
+    let mut root = blake3::Hasher::new();
+    root.update(srx_kernel::plugin::manifest::MERKLE_ROOT_DOMAIN);
+    for (p, digest) in leaves {
+        root.update(p.as_bytes());
+        root.update(&digest);
+    }
+    Ok(hex_lower(root.finalize().as_bytes()))
+}
 
 /// Supported package installation backends (all invoked without shell interpolation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

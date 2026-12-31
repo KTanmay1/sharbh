@@ -9,8 +9,8 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use subtle::ConstantTimeEq;
 
-/// Current schema version for `bin-locks.toml`.
-pub const BIN_LOCKS_SCHEMA_VERSION: u32 = 1;
+/// Current schema version for `bin-locks.toml` (v2 adds optional `bundle_merkle_blake3`).
+pub const BIN_LOCKS_SCHEMA_VERSION: u32 = 2;
 /// Canonical filename stored under `$XDG_STATE_HOME/srx/`.
 pub const BIN_LOCKS_FILENAME: &str = "bin-locks.toml";
 /// Maximum accepted size for `bin-locks.toml` (`1 MiB`).
@@ -58,6 +58,8 @@ pub struct BinLockEntry {
     pub pinned_at_secs: u64,
     pub read_only: bool,
     pub auto_pinned: bool,
+    /// Optional BLAKE3 Merkle root for directory-bundled CLIs (`bin-locks.toml` v2, `ADR-0046`).
+    pub bundle_merkle_blake3: Option<String>,
 }
 
 /// Outcome returned by [`BinLockStore::resolve_or_verify`].
@@ -233,6 +235,7 @@ impl BinLockStore {
             pinned_at_secs: now_secs,
             read_only,
             auto_pinned: false,
+            bundle_merkle_blake3: None,
         };
         self.entries.insert(entry.tool_id.clone(), entry.clone());
         Ok(entry)
@@ -281,6 +284,7 @@ impl BinLockStore {
             pinned_at_secs: now_secs,
             read_only: policy.read_only,
             auto_pinned: true,
+            bundle_merkle_blake3: None,
         };
         self.entries.insert(entry.tool_id.clone(), entry.clone());
         Ok(PinVerifyOutcome::AutoPinned(entry))
@@ -316,6 +320,10 @@ impl BinLockStore {
             out.push_str(&format!("pinned_at_secs = {}\n", entry.pinned_at_secs));
             out.push_str(&format!("read_only = {}\n", entry.read_only));
             out.push_str(&format!("auto_pinned = {}\n", entry.auto_pinned));
+            if let Some(ref merkle) = entry.bundle_merkle_blake3 {
+                let _ = decode_sha256_lower(merkle)?;
+                out.push_str(&format!("bundle_merkle_blake3 = \"{merkle}\"\n"));
+            }
         }
         Ok(out)
     }
@@ -378,7 +386,7 @@ impl BinLockStore {
         let ver = schema_version.ok_or_else(|| {
             SandboxError::PolicyDenied("bin-locks.toml missing schema_version".to_owned())
         })?;
-        if ver != BIN_LOCKS_SCHEMA_VERSION {
+        if ver != 1 && ver != BIN_LOCKS_SCHEMA_VERSION {
             return Err(SandboxError::PolicyDenied(format!(
                 "unsupported bin-locks schema_version {ver}"
             )));
@@ -518,6 +526,7 @@ struct PartialEntry {
     pinned_at_secs: Option<u64>,
     read_only: Option<bool>,
     auto_pinned: Option<bool>,
+    bundle_merkle_blake3: Option<String>,
 }
 
 impl PartialEntry {
@@ -566,6 +575,14 @@ impl PartialEntry {
                 }
                 self.auto_pinned = Some(parse_toml_bool(val, line_no)?);
             }
+            "bundle_merkle_blake3" => {
+                if self.bundle_merkle_blake3.is_some() {
+                    return Err(dup_key_err(line_no, key));
+                }
+                let s = unescape_toml_string(val, line_no)?;
+                let _ = decode_sha256_lower(&s)?;
+                self.bundle_merkle_blake3 = Some(s);
+            }
             _ => {
                 return Err(SandboxError::PolicyDenied(format!(
                     "bin-locks.toml line {line_no}: unknown [[bin]] key '{key}'"
@@ -604,6 +621,7 @@ impl PartialEntry {
             pinned_at_secs,
             read_only,
             auto_pinned,
+            bundle_merkle_blake3: self.bundle_merkle_blake3,
         })
     }
 }
@@ -951,13 +969,28 @@ mod tests {
                 pinned_at_secs: 42,
                 read_only: true,
                 auto_pinned: true,
+                bundle_merkle_blake3: Some("c".repeat(64)),
             },
         );
         let encoded = store.to_toml().map_err(|e| e.to_string())?;
         let decoded = BinLockStore::parse_toml(&encoded).map_err(|e| e.to_string())?;
         assert_eq!(decoded, store);
 
-        assert!(BinLockStore::parse_toml("schema_version = 2\n").is_err());
+        // v1 files remain readable with bundle_merkle_blake3 = None.
+        let v1 = format!(
+            "schema_version = 1\n\n[[bin]]\ntool_id = \"lsp:v1\"\ncanonical_path = \"/usr/local/bin/v1\"\nsha256 = \"{}\"\npinned_at_secs = 1\nread_only = true\nauto_pinned = false\n",
+            "d".repeat(64)
+        );
+        let v1_store = BinLockStore::parse_toml(&v1).map_err(|e| e.to_string())?;
+        assert_eq!(
+            v1_store
+                .entries()
+                .get("lsp:v1")
+                .and_then(|e| e.bundle_merkle_blake3.as_deref()),
+            None
+        );
+
+        assert!(BinLockStore::parse_toml("schema_version = 3\n").is_err());
         assert!(BinLockStore::parse_toml("unknown = 1\n").is_err());
         let dup = format!(
             "{encoded}\n[[bin]]\ntool_id = \"lsp:alpha\"\ncanonical_path = \"/usr/bin/a\"\nsha256 = \"{}\"\npinned_at_secs = 1\nread_only = true\nauto_pinned = false\n",

@@ -29,10 +29,118 @@ pub const OAUTH_TOKEN_ENDPOINT_ALLOWLIST: &[&str] = &[
     "https://github.com/login/oauth/access_token",
 ];
 
-/// Total deadline, below the credential pool refresh timeout of ten seconds.
-const GRANT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Lock wait deadline, split from [`HTTP_GRANT_TIMEOUT`] (`ADR-0046`).
+pub const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Total HTTP grant deadline, below the credential pool refresh timeout of ten seconds.
+pub const HTTP_GRANT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Domain-separation prefix for operator-signed `<state_dir>/oauth-issuers.json` (`ADR-0046`).
+pub const OAUTH_ISSUERS_DOMAIN: &[u8] = b"srx.oauth_issuers.v1\0";
+/// Maximum byte size accepted for `<state_dir>/oauth-issuers.json`.
+pub const MAX_OAUTH_ISSUERS_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 const LOCK_POLL: Duration = Duration::from_millis(50);
+
+/// Lifecycle state persisted inside a v2 `RefreshRecord` (`ADR-0046`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RefreshState {
+    #[default]
+    Active,
+    ReauthRequired,
+}
+
+/// One issuer/token-endpoint pair inside operator-signed `<state_dir>/oauth-issuers.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedOAuthIssuerEntry {
+    pub issuer_url: String,
+    pub token_url: String,
+}
+
+/// Operator-signed `<state_dir>/oauth-issuers.json` allowlist (zero `toml` crate added).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedOAuthIssuersFile {
+    pub schema_ver: u16,
+    pub issuers: Vec<SignedOAuthIssuerEntry>,
+    pub signature_hex: String,
+}
+
+/// Computes canonical domain-separated bytes for [`SignedOAuthIssuersFile`].
+pub fn canonical_oauth_issuers_bytes(
+    schema_ver: u16,
+    issuers: &[SignedOAuthIssuerEntry],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + issuers.len() * 128);
+    out.extend_from_slice(OAUTH_ISSUERS_DOMAIN);
+    out.extend_from_slice(&schema_ver.to_le_bytes());
+    out.extend_from_slice(&(u16::try_from(issuers.len()).unwrap_or(u16::MAX)).to_le_bytes());
+    for entry in issuers {
+        out.extend_from_slice(&(entry.issuer_url.len() as u16).to_le_bytes());
+        out.extend_from_slice(entry.issuer_url.as_bytes());
+        out.extend_from_slice(&(entry.token_url.len() as u16).to_le_bytes());
+        out.extend_from_slice(entry.token_url.as_bytes());
+    }
+    out
+}
+
+/// Verifies and loads operator-signed `<state_dir>/oauth-issuers.json` without symlinks.
+pub fn load_signed_oauth_issuers(
+    path: &Path,
+    expected_pubkey: &[u8; 32],
+) -> Result<Vec<SignedOAuthIssuerEntry>, OAuthRefreshError> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    use subtle::ConstantTimeEq;
+
+    if bool::from(expected_pubkey.ct_eq(&[0u8; 32])) {
+        return Err(Failed("oauth-issuers operator key must not be all-zero"));
+    }
+    let vk = VerifyingKey::from_bytes(expected_pubkey)
+        .map_err(|_| Failed("oauth-issuers operator key is invalid"))?;
+    if vk.is_weak() {
+        return Err(Failed("oauth-issuers operator key is weak"));
+    }
+    let mut raw = Vec::new();
+    let file = srx_sys::open_regular_read_nofollow(path)
+        .map_err(|_| Failed("cannot open oauth-issuers.json safely"))?;
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, (MAX_OAUTH_ISSUERS_BYTES + 1) as u64),
+        &mut raw,
+    )
+    .map_err(|_| Failed("cannot read oauth-issuers.json"))?;
+    if raw.len() > MAX_OAUTH_ISSUERS_BYTES {
+        return Err(Failed("oauth-issuers.json exceeds size cap"));
+    }
+    let _ = srx_policy::parse_json_no_duplicate_keys(&raw, 8)
+        .map_err(|_| Failed("oauth-issuers.json contains duplicate or invalid JSON"))?;
+    let parsed: SignedOAuthIssuersFile =
+        serde_json::from_slice(&raw).map_err(|_| Failed("oauth-issuers.json schema invalid"))?;
+    if parsed.schema_ver != 1 || parsed.issuers.len() > 64 {
+        return Err(Failed("oauth-issuers.json version or count invalid"));
+    }
+    let sig_bytes = decode_hex_64(&parsed.signature_hex)
+        .ok_or(Failed("oauth-issuers.json signature_hex invalid"))?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    let msg = canonical_oauth_issuers_bytes(parsed.schema_ver, &parsed.issuers);
+    vk.verify_strict(&msg, &sig)
+        .map_err(|_| Failed("oauth-issuers.json Ed25519 signature invalid"))?;
+    for entry in &parsed.issuers {
+        let _ = parse_endpoint(&entry.token_url)?;
+    }
+    Ok(parsed.issuers)
+}
+
+fn decode_hex_64(raw: &str) -> Option<[u8; 64]> {
+    if raw.len() != 128 {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    for (idx, chunk) in raw.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = (chunk[0] as char).to_digit(16)?;
+        let lo = (chunk[1] as char).to_digit(16)?;
+        out[idx] = ((hi << 4) | lo) as u8;
+    }
+    Some(out)
+}
 
 /// Refresh instruction read from stdin. It contains no secret.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,13 +152,19 @@ pub struct OAuthRefreshRequest {
     pub egress_tier: EgressTier,
     #[serde(default)]
     pub allow_lan_rfc1918: bool,
+    /// Optional RFC 8707 canonical `resource` URI sent on refresh.
+    #[serde(default)]
+    pub resource_uri: Option<String>,
+    /// Optional canonical `0700` lock directory (defaults to `~/.srx/locks`).
+    #[serde(default)]
+    pub lock_dir: Option<String>,
 }
 
 fn airgap() -> EgressTier {
     EgressTier::AirgapLocal
 }
 
-/// Keychain record stored at [`OAuthRefreshRequest::refresh_ref`].
+/// Keychain record stored at [`OAuthRefreshRequest::refresh_ref`] (v1 fields + v2 defaults).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RefreshRecord {
@@ -58,6 +172,14 @@ struct RefreshRecord {
     client_id: String,
     access_ref: String,
     refresh_token: String,
+    #[serde(default)]
+    resource_uri: Option<String>,
+    #[serde(default)]
+    expires_at_ns: Option<i64>,
+    #[serde(default)]
+    canonical_scopes: Vec<String>,
+    #[serde(default)]
+    state: RefreshState,
 }
 
 impl Drop for RefreshRecord {
@@ -88,6 +210,9 @@ pub enum OAuthRefreshError {
     /// The authorization server refused the grant. The account needs a new login.
     #[error("authorization server rejected the refresh grant with HTTP {status}")]
     Rejected { status: u16 },
+    /// Timed out waiting for the per-record refresh lock (`EX_TEMPFAIL` `75`).
+    #[error("another refresh of this record held the lock past timeout")]
+    LockTimeout,
     /// Policy, network, or storage fault.
     #[error("oauth refresh failed: {0}")]
     Failed(&'static str),
@@ -232,13 +357,14 @@ async fn lock_record(
             return Err(Failed("cannot create the refresh lock"));
         }
     }
-    let deadline = Instant::now() + GRANT_TIMEOUT;
+    let deadline = Instant::now() + LOCK_WAIT_TIMEOUT;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 tokio::time::sleep(LOCK_POLL).await;
             }
+            Err(TryLockError::WouldBlock) => return Err(OAuthRefreshError::LockTimeout),
             Err(_) => return Err(Failed("another refresh of this record holds the lock")),
         }
     }
@@ -307,29 +433,50 @@ pub async fn refresh_oauth_tokens(
         return Err(Failed("refresh record is incomplete"));
     }
 
-    let mut tokens = tokio::time::timeout(
-        GRANT_TIMEOUT,
+    if record.state == RefreshState::ReauthRequired {
+        return Err(OAuthRefreshError::Rejected { status: 401 });
+    }
+    let grant_result = tokio::time::timeout(
+        HTTP_GRANT_TIMEOUT,
         post_grant(request, &endpoint, &record, tls_config, tls_override_addr),
     )
     .await
-    .map_err(|_| Failed("token endpoint timed out"))??;
+    .map_err(|_| Failed("token endpoint timed out"))?;
+    let mut tokens = match grant_result {
+        Ok(tok) => tok,
+        Err(OAuthRefreshError::Rejected { status }) => {
+            record.state = RefreshState::ReauthRequired;
+            if let Ok(updated) = serde_json::to_string(&record) {
+                let updated = Zeroizing::new(updated);
+                let _ = store.write_secret(&refresh_ref, &updated);
+            }
+            return Err(OAuthRefreshError::Rejected { status });
+        }
+        Err(err) => return Err(err),
+    };
     let access_token = Zeroizing::new(std::mem::take(&mut tokens.access_token));
     let rotated_refresh = tokens.refresh_token.take().map(Zeroizing::new);
 
     // Persist the rotated refresh token before any other check: the old one may be revoked.
+    record.state = RefreshState::Active;
+    if let Some(ref res_uri) = request.resource_uri {
+        record.resource_uri = Some(res_uri.clone());
+    }
+    record.canonical_scopes.sort();
+    record.canonical_scopes.dedup();
     if let Some(next) = rotated_refresh.filter(|t| !t.is_empty()) {
         if next.bytes().any(|b| !b.is_ascii_graphic()) {
             return Err(Failed("token response has no usable refresh token"));
         }
         zeroize::Zeroize::zeroize(&mut record.refresh_token);
         record.refresh_token = (*next).clone();
-        let updated = Zeroizing::new(
-            serde_json::to_string(&record).map_err(|_| Failed("record encoding failed"))?,
-        );
-        store
-            .write_secret(&refresh_ref, &updated)
-            .map_err(|_| Failed("cannot store the rotated refresh token"))?;
     }
+    let updated = Zeroizing::new(
+        serde_json::to_string(&record).map_err(|_| Failed("record encoding failed"))?,
+    );
+    store
+        .write_secret(&refresh_ref, &updated)
+        .map_err(|_| Failed("cannot store the rotated refresh token"))?;
     if access_token.is_empty() || access_token.bytes().any(|b| !b.is_ascii_graphic()) {
         return Err(Failed("token response has no usable access token"));
     }

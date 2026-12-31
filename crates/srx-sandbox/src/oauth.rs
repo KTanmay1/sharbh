@@ -464,6 +464,9 @@ pub fn parse_and_validate_rfc9728_metadata(
     let expected_origin = normalize_origin(expected_resource_origin)?;
     let expected_is_loopback = is_loopback_http_url(&expected_origin);
     precheck_oauth_json_depth(raw_json, MAX_RFC9728_JSON_DEPTH)?;
+    let _ = srx_policy::parse_json_no_duplicate_keys(raw_json, MAX_RFC9728_JSON_DEPTH).map_err(
+        |e| SandboxError::PolicyDenied(format!("RFC 9728 duplicate/invalid JSON rejected: {e}")),
+    )?;
     let meta: ProtectedResourceMetadata = serde_json::from_str(text)
         .map_err(|e| SandboxError::PolicyDenied(format!("invalid RFC 9728 JSON: {e}")))?;
     if meta.authorization_servers.len() > MAX_RFC9728_AUTH_SERVERS

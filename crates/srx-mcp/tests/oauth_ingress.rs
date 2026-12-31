@@ -102,6 +102,7 @@ fn inbound_http_serves_rfc9728_checks_origin_audience_and_tool_scope() -> TestRe
                 Some(now_secs.saturating_sub(1)),
             )?,
         ],
+        cap_pubkey: None,
     };
     let server = Arc::new(raw_server.with_oauth_config(cfg)?);
     let srv_bg = Arc::clone(&server);
@@ -137,7 +138,7 @@ fn inbound_http_serves_rfc9728_checks_origin_audience_and_tool_scope() -> TestRe
     assert!(unauth.starts_with("HTTP/1.1 401 "));
     assert_eq!(
         header_value(&unauth, "www-authenticate"),
-        Some(format!(r#"Bearer resource_metadata="{expected_meta_url}""#).as_str())
+        Some(format!(r#"Bearer error="invalid_token", resource_metadata="{expected_meta_url}""#).as_str())
     );
 
     // 4. Wrong RFC 8707 audience returns 401.
@@ -185,7 +186,7 @@ fn inbound_http_serves_rfc9728_checks_origin_audience_and_tool_scope() -> TestRe
     let ok_json: serde_json::Value = serde_json::from_str(body_of(&ok_resp))?;
     assert_eq!(ok_json["result"]["ok"], true);
 
-    // 8. Out-of-scope tool is denied with -32001.
+    // 8. Out-of-scope tool is denied with HTTP 403 insufficient_scope and JSON-RPC -32001.
     let bad_call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srx.exec","arguments":{}}}"#;
     let bad_resp = send_http(
         addr,
@@ -194,7 +195,16 @@ fn inbound_http_serves_rfc9728_checks_origin_audience_and_tool_scope() -> TestRe
             bad_call.len()
         ),
     )?;
-    assert!(bad_resp.starts_with("HTTP/1.1 200 "));
+    assert!(bad_resp.starts_with("HTTP/1.1 403 "));
+    assert_eq!(
+        header_value(&bad_resp, "www-authenticate"),
+        Some(
+            format!(
+                r#"Bearer error="insufficient_scope", resource_metadata="{expected_meta_url}""#
+            )
+            .as_str()
+        )
+    );
     let bad_json: serde_json::Value = serde_json::from_str(body_of(&bad_resp))?;
     assert_eq!(bad_json["error"]["code"], -32001);
 
@@ -333,6 +343,7 @@ fn oauth_config_rejects_malformed_issuers_zero_or_duplicate_tokens_and_batch_byp
             scopes_supported: vec!["read".to_owned()],
             scope_tool_allowlist: BTreeMap::new(),
             tokens: Vec::new(),
+            cap_pubkey: None,
         };
         let err = match srv.with_oauth_config(cfg) {
             Err(e) => e.to_string(),
@@ -355,6 +366,7 @@ fn oauth_config_rejects_malformed_issuers_zero_or_duplicate_tokens_and_batch_byp
             scopes: BTreeSet::from(["read".to_owned()]),
             expires_at_secs: None,
         }],
+        cap_pubkey: None,
     };
     assert!(srv_zero.with_oauth_config(cfg_zero).is_err());
 
@@ -379,6 +391,7 @@ fn oauth_config_rejects_malformed_issuers_zero_or_duplicate_tokens_and_batch_byp
         scopes_supported: vec!["read".to_owned()],
         scope_tool_allowlist: BTreeMap::new(),
         tokens: vec![spec_a, spec_b],
+        cap_pubkey: None,
     };
     assert!(srv_dup.with_oauth_config(cfg_dup).is_err());
 
@@ -399,6 +412,7 @@ fn oauth_config_rejects_malformed_issuers_zero_or_duplicate_tokens_and_batch_byp
             BTreeSet::from(["read".to_owned()]),
             None,
         )?],
+        cap_pubkey: None,
     };
     let srv = Arc::new(raw_srv.with_oauth_config(cfg)?);
     let srv_bg = Arc::clone(&srv);

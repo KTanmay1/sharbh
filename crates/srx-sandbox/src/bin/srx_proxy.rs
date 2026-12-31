@@ -122,6 +122,7 @@ fn print_help() {
     println!("  srx-proxy --oci-pull-json <path> [--pqc-strict-tls]");
     println!("  srx-proxy --kdf-helper");
     println!("  srx-proxy --oauth-refresh-stdin");
+    println!("  srx-proxy --hmac-verify-stdin");
     println!("  srx-proxy --keychain-set <keychain://service/account>");
     println!("  srx-proxy --keychain-delete <keychain://service/account>");
     println!("  srx-proxy --version");
@@ -133,6 +134,7 @@ enum ProxyMode {
     Version,
     KdfHelper,
     OAuthRefresh,
+    HmacVerify,
     KeychainSet {
         uri: String,
     },
@@ -162,6 +164,12 @@ fn parse_proxy_args(args: &[String]) -> Result<ProxyMode, String> {
             return Err("--oauth-refresh-stdin must be invoked alone".to_owned());
         }
         return Ok(ProxyMode::OAuthRefresh);
+    }
+    if args.iter().any(|a| a == "--hmac-verify-stdin") {
+        if args.len() != 1 {
+            return Err("--hmac-verify-stdin must be invoked alone".to_owned());
+        }
+        return Ok(ProxyMode::HmacVerify);
     }
     let mut help = false;
     let mut version = false;
@@ -846,6 +854,7 @@ fn main() -> ExitCode {
         }
         ProxyMode::KdfHelper => return run_kdf_helper(),
         ProxyMode::OAuthRefresh => return run_oauth_refresh(),
+        ProxyMode::HmacVerify => return run_hmac_verify(),
         ProxyMode::KeychainSet { uri } => {
             let store = OsKeychainStore::new();
             match run_keychain_set_with_store(&uri, std::io::stdin().lock(), &store) {
@@ -1281,13 +1290,19 @@ fn run_oauth_refresh() -> ExitCode {
         eprintln!("ERROR: runtime init failed.");
         return ExitCode::FAILURE;
     };
-    let Some(home) = std::env::home_dir() else {
-        eprintln!("ERROR: no home directory for the refresh lock.");
-        return ExitCode::FAILURE;
+    let lock_dir = match request.lock_dir {
+        Some(ref custom) => std::path::PathBuf::from(custom),
+        None => {
+            let Some(home) = std::env::home_dir() else {
+                eprintln!("ERROR: no home directory for the refresh lock.");
+                return ExitCode::FAILURE;
+            };
+            home.join(".srx").join("locks")
+        }
     };
     let store = OsKeychainStore::new();
     match runtime.block_on(refresh_oauth_tokens_exclusive(
-        &home.join(".srx").join("locks"),
+        &lock_dir,
         &request,
         OAUTH_TOKEN_ENDPOINT_ALLOWLIST,
         &store,
@@ -1299,8 +1314,109 @@ fn run_oauth_refresh() -> ExitCode {
             eprintln!("ERROR: {err}.");
             match err {
                 OAuthRefreshError::Rejected { .. } => ExitCode::from(2),
+                OAuthRefreshError::LockTimeout => ExitCode::from(75),
                 _ => ExitCode::FAILURE,
             }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HmacVerifyReq {
+    key_ref: String,
+    timestamp: i64,
+    nonce: String,
+    body_b64: String,
+    signature_hex: String,
+}
+
+/// Pure RFC 2104 HMAC-SHA256 using `sha2::Sha256` (zero secret bytes logged or returned).
+fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        let digest = Sha256::digest(key);
+        k[..32].copy_from_slice(&digest);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(msg);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+fn verify_hmac_with_store<S: KeychainStore>(raw_req: &[u8], store: &S) -> Result<bool, String> {
+    use subtle::ConstantTimeEq;
+    let req: HmacVerifyReq =
+        serde_json::from_slice(raw_req).map_err(|_| "invalid HMAC verify request".to_owned())?;
+    let kref = KeychainRef::parse(&req.key_ref).map_err(|_| "invalid key_ref".to_owned())?;
+    let secret = store
+        .read_secret(&kref)
+        .map_err(|_| "secret lookup failed".to_owned())?;
+    let body = srx_sandbox::proxy_server::decode_base64url_strict(&req.body_b64)
+        .map_err(|_| "invalid body_b64".to_owned())?;
+    if req.signature_hex.len() != 64 {
+        return Ok(false);
+    }
+    let mut sig = [0u8; 32];
+    for (i, chunk) in req
+        .signature_hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let (Some(hi), Some(lo)) = (
+            (chunk[0] as char).to_digit(16),
+            (chunk[1] as char).to_digit(16),
+        ) else {
+            return Ok(false);
+        };
+        sig[i] = ((hi << 4) | lo) as u8;
+    }
+    let mut msg = Vec::with_capacity(64 + req.nonce.len() + body.len());
+    msg.extend_from_slice(req.timestamp.to_string().as_bytes());
+    msg.push(b'.');
+    msg.extend_from_slice(req.nonce.as_bytes());
+    msg.push(b'.');
+    msg.extend_from_slice(&body);
+    let expected = hmac_sha256_bytes(secret.as_str().as_bytes(), &msg);
+    Ok(bool::from(expected.ct_eq(&sig)))
+}
+
+fn run_hmac_verify() -> ExitCode {
+    let mut raw = Zeroizing::new(Vec::new());
+    if std::io::stdin()
+        .take((MAX_BROKER_STDIN_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .is_err()
+        || raw.len() > MAX_BROKER_STDIN_BYTES
+    {
+        println!(r#"{{"valid":false}}"#);
+        return ExitCode::FAILURE;
+    }
+    let store = OsKeychainStore::new();
+    match verify_hmac_with_store(&raw, &store) {
+        Ok(valid) => {
+            println!(r#"{{"valid":{valid}}}"#);
+            ExitCode::SUCCESS
+        }
+        Err(_) => {
+            println!(r#"{{"valid":false}}"#);
+            ExitCode::FAILURE
         }
     }
 }

@@ -37,8 +37,8 @@ const MAX_MANIFEST_FEATURE_BYTES: usize = 128;
 const MAX_BYPASS_REASON_BYTES: usize = 512;
 
 const LFS_POINTER_PREFIX: &str = "version https://git-lfs.github.com/spec/v1";
-const MERKLE_FILE_DOMAIN: &[u8] = b"srx.plugin.merkle.file.v1\0";
-const MERKLE_ROOT_DOMAIN: &[u8] = b"srx.plugin.merkle.root.v1\0";
+pub const MERKLE_FILE_DOMAIN: &[u8] = b"srx.plugin.merkle.file.v1\0";
+pub const MERKLE_ROOT_DOMAIN: &[u8] = b"srx.plugin.merkle.root.v1\0";
 
 /// Authoritative `plugin.toml` manifest (`schema_version = 1`, zero YAML dependencies).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

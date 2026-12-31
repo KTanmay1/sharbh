@@ -124,6 +124,8 @@ fn request() -> OAuthRefreshRequest {
         refresh_ref: REFRESH_REF.to_owned(),
         egress_tier: EgressTier::InternetRelay,
         allow_lan_rfc1918: false,
+        resource_uri: None,
+        lock_dir: None,
     }
 }
 

@@ -21,6 +21,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const MCP_HTTP_PATH: &str = "/mcp";
 /// Request path of RFC 9728 Protected Resource Metadata discovery (`ADR-0046`).
 pub const OAUTH_PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-resource";
+/// Domain-separation prefix for opt-in offline Ed25519 MCP capability tokens (`ADR-0046`).
+pub const MCP_CAP_TOKEN_DOMAIN: &[u8] = b"srx.mcp.cap.v1\0";
+/// Maximum concurrent unauthenticated metadata discovery connections (`ADR-0046`).
+pub const MAX_METADATA_CONNECTIONS: usize = 4;
 
 const MIN_TOKEN_BYTES: usize = 32;
 const MAX_TOKEN_BYTES: usize = 4_096;
@@ -266,6 +270,152 @@ pub struct InboundOAuthConfig {
     pub scopes_supported: Vec<String>,
     pub scope_tool_allowlist: BTreeMap<String, BTreeSet<String>>,
     pub tokens: Vec<InboundOAuthTokenSpec>,
+    /// Optional operator Ed25519 public key enabling offline `srx.mcp.cap.v1\0` capability tokens.
+    pub cap_pubkey: Option<[u8; 32]>,
+}
+
+/// Verified claims extracted from an offline Ed25519 MCP capability token (`srx.mcp.cap.v1\0`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedMcpCapToken {
+    pub audience: String,
+    pub scopes: BTreeSet<String>,
+    pub expires_ns: i64,
+    pub jti: [u8; 16],
+}
+
+/// Verifies an offline Ed25519 MCP capability token `base64url_nopad(payload || sig_64)`.
+pub fn verify_offline_mcp_cap_token(
+    token: &str,
+    expected_pubkey: &[u8; 32],
+    now_ns: i64,
+) -> Result<VerifiedMcpCapToken, McpError> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    if ct_eq_bytes(expected_pubkey, &[0u8; 32]) {
+        return Err(McpError::PolicyDenied {
+            reason: "MCP cap token pubkey must not be all-zero".to_owned(),
+        });
+    }
+    let vk = VerifyingKey::from_bytes(expected_pubkey).map_err(|_| McpError::PolicyDenied {
+        reason: "invalid MCP cap token Ed25519 pubkey".to_owned(),
+    })?;
+    if vk.is_weak() {
+        return Err(McpError::PolicyDenied {
+            reason: "weak small-order MCP cap token pubkey rejected".to_owned(),
+        });
+    }
+    let raw = srx_sandbox::proxy_server::decode_base64url_strict(token).map_err(|_| {
+        McpError::PolicyDenied {
+            reason: "invalid base64url MCP capability token".to_owned(),
+        }
+    })?;
+    if raw.len() < MCP_CAP_TOKEN_DOMAIN.len() + 2 + 2 + 8 + 16 + 64 {
+        return Err(McpError::PolicyDenied {
+            reason: "MCP capability token truncated".to_owned(),
+        });
+    }
+    let (payload, sig_slice) = raw.split_at(raw.len() - 64);
+    let sig_arr: [u8; 64] = sig_slice.try_into().map_err(|_| McpError::PolicyDenied {
+        reason: "MCP capability token signature length invalid".to_owned(),
+    })?;
+    vk.verify_strict(payload, &Signature::from_bytes(&sig_arr))
+        .map_err(|_| McpError::PolicyDenied {
+            reason: "MCP capability token signature invalid".to_owned(),
+        })?;
+    if !payload.starts_with(MCP_CAP_TOKEN_DOMAIN) {
+        return Err(McpError::PolicyDenied {
+            reason: "MCP capability token domain mismatch".to_owned(),
+        });
+    }
+    let mut pos = MCP_CAP_TOKEN_DOMAIN.len();
+    let aud_len = usize::from(u16::from_le_bytes(
+        payload[pos..pos + 2]
+            .try_into()
+            .map_err(|_| McpError::PolicyDenied {
+                reason: "cap token aud_len truncated".to_owned(),
+            })?,
+    ));
+    pos += 2;
+    if pos + aud_len + 2 > payload.len() {
+        return Err(McpError::PolicyDenied {
+            reason: "cap token audience truncated".to_owned(),
+        });
+    }
+    let audience = std::str::from_utf8(&payload[pos..pos + aud_len])
+        .map_err(|_| McpError::PolicyDenied {
+            reason: "cap token audience is not UTF-8".to_owned(),
+        })?
+        .to_owned();
+    pos += aud_len;
+    let scope_count = usize::from(u16::from_le_bytes(
+        payload[pos..pos + 2]
+            .try_into()
+            .map_err(|_| McpError::PolicyDenied {
+                reason: "cap token scope_count truncated".to_owned(),
+            })?,
+    ));
+    pos += 2;
+    if scope_count > 64 {
+        return Err(McpError::PolicyDenied {
+            reason: "cap token scope_count exceeds 64".to_owned(),
+        });
+    }
+    let mut scopes = BTreeSet::new();
+    for _ in 0..scope_count {
+        if pos + 2 > payload.len() {
+            return Err(McpError::PolicyDenied {
+                reason: "cap token scope length truncated".to_owned(),
+            });
+        }
+        let s_len = usize::from(u16::from_le_bytes(
+            payload[pos..pos + 2]
+                .try_into()
+                .map_err(|_| McpError::PolicyDenied {
+                    reason: "cap token scope_len invalid".to_owned(),
+                })?,
+        ));
+        pos += 2;
+        if pos + s_len > payload.len() {
+            return Err(McpError::PolicyDenied {
+                reason: "cap token scope bytes truncated".to_owned(),
+            });
+        }
+        let scope = std::str::from_utf8(&payload[pos..pos + s_len])
+            .map_err(|_| McpError::PolicyDenied {
+                reason: "cap token scope is not UTF-8".to_owned(),
+            })?
+            .to_owned();
+        scopes.insert(scope);
+        pos += s_len;
+    }
+    if pos + 24 != payload.len() {
+        return Err(McpError::PolicyDenied {
+            reason: "cap token trailing bytes or missing exp/jti".to_owned(),
+        });
+    }
+    let expires_ns = i64::from_le_bytes(
+        payload[pos..pos + 8]
+            .try_into()
+            .map_err(|_| McpError::PolicyDenied {
+                reason: "cap token expires_ns truncated".to_owned(),
+            })?,
+    );
+    pos += 8;
+    let jti: [u8; 16] = payload[pos..pos + 16]
+        .try_into()
+        .map_err(|_| McpError::PolicyDenied {
+            reason: "cap token jti truncated".to_owned(),
+        })?;
+    if now_ns >= expires_ns {
+        return Err(McpError::PolicyDenied {
+            reason: "MCP capability token expired".to_owned(),
+        });
+    }
+    Ok(VerifiedMcpCapToken {
+        audience,
+        scopes,
+        expires_ns,
+        jti,
+    })
 }
 
 struct InboundOAuthState {
@@ -273,6 +423,8 @@ struct InboundOAuthState {
     metadata_url: String,
     scope_tool_allowlist: BTreeMap<String, BTreeSet<String>>,
     tokens: Vec<InboundOAuthTokenSpec>,
+    cap_pubkey: Option<[u8; 32]>,
+    active_metadata_conns: AtomicUsize,
 }
 
 fn sanitize_for_error(raw: &str) -> String {
@@ -588,6 +740,8 @@ impl LoopbackHttpServer {
             metadata_url,
             scope_tool_allowlist: cfg.scope_tool_allowlist,
             tokens: cfg.tokens,
+            cap_pubkey: cfg.cap_pubkey,
+            active_metadata_conns: AtomicUsize::new(0),
         });
         Ok(self)
     }
@@ -716,7 +870,14 @@ impl LoopbackHttpServer {
             && head.target == OAUTH_PROTECTED_RESOURCE_PATH
             && let Some(ref oauth) = self.oauth
         {
-            return Reply::json(200, oauth.metadata_json.clone());
+            if oauth.active_metadata_conns.fetch_add(1, Ordering::SeqCst) >= MAX_METADATA_CONNECTIONS
+            {
+                oauth.active_metadata_conns.fetch_sub(1, Ordering::SeqCst);
+                return Reply::status(503);
+            }
+            let reply = Reply::json(200, oauth.metadata_json.clone());
+            oauth.active_metadata_conns.fetch_sub(1, Ordering::SeqCst);
+            return reply;
         }
         let allowed_tools = match self.check_auth(&head) {
             Ok(tools) => tools,
@@ -794,16 +955,32 @@ impl LoopbackHttpServer {
         if let Some(ref oauth) = self.oauth {
             Reply::status(401).with_header(
                 "WWW-Authenticate",
-                format!(r#"Bearer resource_metadata="{}""#, oauth.metadata_url),
+                format!(
+                    r#"Bearer error="invalid_token", resource_metadata="{}""#,
+                    oauth.metadata_url
+                ),
             )
         } else {
             Reply::status(401).with_header("WWW-Authenticate", "Bearer")
         }
     }
 
+    fn insufficient_scope_reply_json(&self, body: Vec<u8>) -> Reply {
+        if let Some(ref oauth) = self.oauth {
+            Reply::json(403, body).with_header(
+                "WWW-Authenticate",
+                format!(
+                    r#"Bearer error="insufficient_scope", resource_metadata="{}""#,
+                    oauth.metadata_url
+                ),
+            )
+        } else {
+            Reply::json(403, body)
+        }
+    }
+
     fn check_auth(&self, head: &RequestHead) -> Result<Option<BTreeSet<String>>, Reply> {
-        // Compare digests so that the comparison time does not depend on the token.
-        let Some(digest) = head
+        let Some(raw_token) = head
             .headers
             .get("authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
@@ -812,10 +989,11 @@ impl LoopbackHttpServer {
                     && t.len() <= MAX_TOKEN_BYTES
                     && t.bytes().all(|b| b.is_ascii_graphic())
             })
-            .map(|t| <[u8; 32]>::from(Sha256::digest(t.as_bytes())))
         else {
             return Err(self.unauthorized_reply());
         };
+        // Compare digests so that the comparison time does not depend on the token.
+        let digest: [u8; 32] = Sha256::digest(raw_token.as_bytes()).into();
         if let Some(ref oauth) = self.oauth {
             let port = self.addr.port();
             let valid_auds = [
@@ -847,6 +1025,25 @@ impl LoopbackHttpServer {
                     }
                 }
                 return Ok(Some(allowed_tools));
+            }
+            if let Some(ref cap_pk) = oauth.cap_pubkey {
+                let now_ns = i64::try_from(now_secs.saturating_mul(1_000_000_000))
+                    .unwrap_or(i64::MAX);
+                if let Ok(cap) = verify_offline_mcp_cap_token(raw_token, cap_pk, now_ns) {
+                    if !valid_auds
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&cap.audience))
+                    {
+                        return Err(self.unauthorized_reply());
+                    }
+                    let mut allowed_tools = BTreeSet::new();
+                    for scope in &cap.scopes {
+                        if let Some(tools) = oauth.scope_tool_allowlist.get(scope) {
+                            allowed_tools.extend(tools.iter().cloned());
+                        }
+                    }
+                    return Ok(Some(allowed_tools));
+                }
             }
             if !ct_eq_bytes(&digest, &self.token_sha256) {
                 return Err(self.unauthorized_reply());
@@ -911,7 +1108,7 @@ impl LoopbackHttpServer {
                     }
                 });
                 let bytes = serde_json::to_vec(&err_body).unwrap_or_default();
-                return Reply::json(200, bytes);
+                return self.insufficient_scope_reply_json(bytes);
             }
         }
         // Handlers read one message per line, so remove the client's formatting.

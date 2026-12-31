@@ -41,8 +41,20 @@ pub struct InboundMcpServer<B> {
 }
 
 impl<B: AppControlBackend> InboundMcpServer<B> {
-    /// Registers the app-control tools in a router-backed gate.
+    /// Registers the app-control tools in a router-backed gate using the baseline policy snapshot.
     pub fn new(backend: B, config: ServedToolGateConfig) -> Result<Self, McpError> {
+        let policy = CedarPolicyEngine::new([0u8; 32]).map_err(|e| McpError::PolicyDenied {
+            reason: format!("failed to load baseline policy: {e}"),
+        })?;
+        Self::with_policy(backend, config, policy)
+    }
+
+    /// Registers the app-control tools with a live caller-supplied [`CedarPolicyEngine`] snapshot.
+    pub fn with_policy(
+        backend: B,
+        config: ServedToolGateConfig,
+        policy: CedarPolicyEngine,
+    ) -> Result<Self, McpError> {
         let context = AppControlCallContext {
             session_id: config.session_id,
             autonomy_mode: AutonomyMode::SupervisedWave,
@@ -60,9 +72,6 @@ impl<B: AppControlBackend> InboundMcpServer<B> {
             surface_kind: SurfaceKind::Cli,
             now_ns: 0,
         };
-        let policy = CedarPolicyEngine::new([0u8; 32]).map_err(|e| McpError::PolicyDenied {
-            reason: format!("failed to load baseline policy: {e}"),
-        })?;
         let tools = AppControlServer::new(policy, backend);
         let served = tools
             .list_tools()

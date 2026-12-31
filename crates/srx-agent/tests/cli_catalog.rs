@@ -193,7 +193,7 @@ fn install_gate_enforces_opt_in_airgap_crl_witness_precedence_and_dsse() -> Test
     )?;
     assert_eq!(plan.program, "npm");
     assert!(plan.args.iter().any(|a| a == "--ignore-scripts"));
-    assert_eq!(plan.age_hours, 72);
+    assert_eq!(plan.age_hours, 168);
     Ok(())
 }
 
