@@ -1679,6 +1679,35 @@ impl TuiEditorState {
         Ok(changed)
     }
 
+    /// Extends each selection head to end of document (`to_end`) or start of document.
+    pub fn select_to_doc_boundary(&mut self, to_end: bool) -> Result<bool, TuiError> {
+        let changed = self
+            .session
+            .cursors
+            .select_to_doc_boundary(&self.session.buffer, to_end)
+            .map_err(|e| TuiError::EditorError {
+                detail: e.to_string(),
+            })?;
+        self.status_message = if to_end {
+            "Selected to end of file.".to_owned()
+        } else {
+            "Selected to beginning of file.".to_owned()
+        };
+        Ok(changed)
+    }
+
+    /// Collapses each selection to its ordered end (`to_end`) or ordered start,
+    /// retaining all distinct cursors.
+    pub fn collapse_selections_to_edge(&mut self, to_end: bool) -> bool {
+        let changed = self.session.cursors.collapse_selections_to_edge(to_end);
+        self.status_message = if to_end {
+            "Collapsed selections to end.".to_owned()
+        } else {
+            "Collapsed selections to start.".to_owned()
+        };
+        changed
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, TuiError> {
         if self.is_large_file_mode() {
@@ -3523,6 +3552,48 @@ impl TuiEditorState {
             "editor.duplicate_selections" => {
                 let _ = self.duplicate_selections()?;
             }
+            "editor.sort_lines_by_word_count_desc" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByWordCountDesc)?;
+            }
+            "editor.split_lines_on_semicolon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnSemicolon)?;
+            }
+            "editor.join_lines_semicolon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesSemicolon)?;
+            }
+            "editor.toggle_blockquote" => {
+                self.sort_lines(srx_editor::LinePermuteOp::ToggleBlockquote)?;
+            }
+            "editor.xml_escape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::XmlEscape)?;
+            }
+            "editor.xml_unescape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::XmlUnescape)?;
+            }
+            "editor.strip_digits" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripDigits)?;
+            }
+            "editor.keep_digits_only" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepDigitsOnly)?;
+            }
+            "editor.reverse_words" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::ReverseWords)?;
+            }
+            "editor.strip_markdown" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripMarkdown)?;
+            }
+            "editor.select_to_bof" => {
+                let _ = self.select_to_doc_boundary(false)?;
+            }
+            "editor.select_to_eof" => {
+                let _ = self.select_to_doc_boundary(true)?;
+            }
+            "editor.collapse_selections_to_start" => {
+                let _ = self.collapse_selections_to_edge(false);
+            }
+            "editor.collapse_selections_to_end" => {
+                let _ = self.collapse_selections_to_edge(true);
+            }
             "file.copy_filename" => {
                 let name = self
                     .rel_path
@@ -5172,6 +5243,119 @@ ensure_newline_at_eof_on_save = true
             Some("editor.sql_unescape".to_owned())
         );
         assert_eq!(km.text(), "O'Reilly");
+        Ok(())
+    }
+
+    #[test]
+    fn tui_editor_sublime_wave6d_word_desc_semicolon_blockquote_xml_digits_md_and_doc_edge_cursors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut wd = TuiEditorState::open_text("wd.txt", "a\none two three\nx y\np q\n");
+        wd.sort_lines(srx_editor::LinePermuteOp::SortByWordCountDesc)?;
+        assert_eq!(wd.text(), "one two three\nx y\np q\na\n");
+
+        let mut sc = TuiEditorState::open_text("sc.txt", "a; b; ; c\n");
+        sc.sort_lines(srx_editor::LinePermuteOp::SplitOnSemicolon)?;
+        assert_eq!(sc.text(), "a\nb\nc\n");
+        sc.sort_lines(srx_editor::LinePermuteOp::JoinLinesSemicolon)?;
+        assert_eq!(sc.text(), "a; b; c\n");
+
+        let mut bq = TuiEditorState::open_text("bq.txt", "  alpha\n\n  beta\n");
+        bq.sort_lines(srx_editor::LinePermuteOp::ToggleBlockquote)?;
+        assert_eq!(bq.text(), "  > alpha\n\n  > beta\n");
+        bq.sort_lines(srx_editor::LinePermuteOp::ToggleBlockquote)?;
+        assert_eq!(bq.text(), "  alpha\n\n  beta\n");
+
+        let mut dg = TuiEditorState::open_text("dg.txt", "ab12cd34");
+        assert!(dg.transform_text_codec(srx_editor::TextCodecOp::StripDigits)?);
+        assert_eq!(dg.text(), "abcd");
+
+        let mut kd = TuiEditorState::open_text("kd.txt", "ab12cd34");
+        assert!(kd.transform_text_codec(srx_editor::TextCodecOp::KeepDigitsOnly)?);
+        assert_eq!(kd.text(), "1234");
+
+        let mut rw = TuiEditorState::open_text("rw.txt", "one two three\nfour five");
+        assert!(rw.transform_text_codec(srx_editor::TextCodecOp::ReverseWords)?);
+        assert_eq!(rw.text(), "three two one\nfive four");
+
+        let mut md = TuiEditorState::open_text(
+            "md.txt",
+            "## **Bold** *it* `code` [link](https://example.com) snake_case",
+        );
+        assert!(md.transform_text_codec(srx_editor::TextCodecOp::StripMarkdown)?);
+        assert_eq!(md.text(), "Bold it code link snake_case");
+
+        let mut km = TuiEditorState::open_text("km.txt", "<x>&'\"");
+        km.import_sublime_keymap(
+            r#"[
+                { "keys": ["super+alt+e"], "command": "xml_escape" },
+                { "keys": ["super+alt+u"], "command": "xml_unescape" },
+                { "keys": ["super+alt+b"], "command": "select_to_bof" },
+                { "keys": ["super+alt+f"], "command": "select_to_eof" },
+                { "keys": ["super+alt+["], "command": "collapse_selections_to_start" },
+                { "keys": ["super+alt+]"], "command": "collapse_selections_to_end" }
+            ]"#,
+        )?;
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+e")?,
+            Some("editor.xml_escape".to_owned())
+        );
+        assert_eq!(km.text(), "&lt;x&gt;&amp;&apos;&quot;");
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+u")?,
+            Some("editor.xml_unescape".to_owned())
+        );
+        assert_eq!(km.text(), "<x>&'\"");
+
+        km.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(2),
+            head: srx_editor::CharOffset(4),
+            preferred_col: None,
+        }];
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+b")?,
+            Some("editor.select_to_bof".to_owned())
+        );
+        assert_eq!(
+            km.session.cursors.selections[0].head,
+            srx_editor::CharOffset(0)
+        );
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+f")?,
+            Some("editor.select_to_eof".to_owned())
+        );
+        assert_eq!(
+            km.session.cursors.selections[0].head,
+            srx_editor::CharOffset(6)
+        );
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+[")?,
+            Some("editor.collapse_selections_to_start".to_owned())
+        );
+        assert_eq!(
+            km.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(2), srx_editor::CharOffset(2))
+        );
+        assert!(km.select_to_doc_boundary(true)?);
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+]")?,
+            Some("editor.collapse_selections_to_end".to_owned())
+        );
+        assert_eq!(
+            km.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(6), srx_editor::CharOffset(6))
+        );
+
+        let mut ro = TuiEditorState::open_text("ro.txt", "ab12");
+        ro.session.large_file_readonly = true;
+        assert!(ro.is_large_file_mode());
+        assert!(ro.select_to_doc_boundary(true).is_ok());
+        assert!(ro.collapse_selections_to_edge(false));
+        assert!(
+            ro.sort_lines(srx_editor::LinePermuteOp::ToggleBlockquote)
+                .is_err()
+        );
         Ok(())
     }
 }

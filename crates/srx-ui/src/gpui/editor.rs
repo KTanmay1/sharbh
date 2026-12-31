@@ -746,6 +746,16 @@ impl SharbhDesktopView {
             srx_editor::LinePermuteOp::SortByWordCount => "Sorted lines by word count.".to_owned(),
             srx_editor::LinePermuteOp::KeepUniqueOnly => "Kept unique lines only.".to_owned(),
             srx_editor::LinePermuteOp::JoinLinesTab => "Joined lines with tab.".to_owned(),
+            srx_editor::LinePermuteOp::SortByWordCountDesc => {
+                "Sorted lines by word count descending.".to_owned()
+            }
+            srx_editor::LinePermuteOp::SplitOnSemicolon => "Split lines on semicolon.".to_owned(),
+            srx_editor::LinePermuteOp::JoinLinesSemicolon => {
+                "Joined lines with semicolon.".to_owned()
+            }
+            srx_editor::LinePermuteOp::ToggleBlockquote => {
+                "Toggled markdown blockquote.".to_owned()
+            }
         };
         Ok(())
     }
@@ -1919,6 +1929,62 @@ impl SharbhDesktopView {
             }
             "editor.duplicate_selections" => {
                 let _ = self.duplicate_selections()?;
+                Ok(true)
+            }
+            "editor.sort_lines_by_word_count_desc" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByWordCountDesc)?;
+                Ok(true)
+            }
+            "editor.split_lines_on_semicolon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnSemicolon)?;
+                Ok(true)
+            }
+            "editor.join_lines_semicolon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesSemicolon)?;
+                Ok(true)
+            }
+            "editor.toggle_blockquote" => {
+                self.sort_lines(srx_editor::LinePermuteOp::ToggleBlockquote)?;
+                Ok(true)
+            }
+            "editor.xml_escape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::XmlEscape)?;
+                Ok(true)
+            }
+            "editor.xml_unescape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::XmlUnescape)?;
+                Ok(true)
+            }
+            "editor.strip_digits" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripDigits)?;
+                Ok(true)
+            }
+            "editor.keep_digits_only" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepDigitsOnly)?;
+                Ok(true)
+            }
+            "editor.reverse_words" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::ReverseWords)?;
+                Ok(true)
+            }
+            "editor.strip_markdown" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripMarkdown)?;
+                Ok(true)
+            }
+            "editor.select_to_bof" => {
+                let _ = self.select_to_doc_boundary(false)?;
+                Ok(true)
+            }
+            "editor.select_to_eof" => {
+                let _ = self.select_to_doc_boundary(true)?;
+                Ok(true)
+            }
+            "editor.collapse_selections_to_start" => {
+                let _ = self.collapse_selections_to_edge(false)?;
+                Ok(true)
+            }
+            "editor.collapse_selections_to_end" => {
+                let _ = self.collapse_selections_to_edge(true)?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -4722,6 +4788,12 @@ impl SharbhDesktopView {
                 srx_editor::TextCodecOp::SqlEscape => "SQL-escaped single-quoted literal.",
                 srx_editor::TextCodecOp::SqlUnescape => "SQL-unescaped single-quoted literal.",
                 srx_editor::TextCodecOp::StripPunctuation => "Stripped ASCII punctuation.",
+                srx_editor::TextCodecOp::XmlEscape => "Escaped XML entities.",
+                srx_editor::TextCodecOp::XmlUnescape => "Unescaped XML entities.",
+                srx_editor::TextCodecOp::StripDigits => "Stripped ASCII digits.",
+                srx_editor::TextCodecOp::KeepDigitsOnly => "Kept ASCII digits only.",
+                srx_editor::TextCodecOp::ReverseWords => "Reversed word order on each line.",
+                srx_editor::TextCodecOp::StripMarkdown => "Stripped Markdown formatting.",
             }
             .to_owned()
         } else {
@@ -5231,6 +5303,39 @@ impl SharbhDesktopView {
             "Selected to line end.".to_owned()
         } else {
             "Selected to line start.".to_owned()
+        };
+        Ok(changed)
+    }
+
+    /// Extends each selection head to end of document (`to_end`) or start of document.
+    pub fn select_to_doc_boundary(&mut self, to_end: bool) -> Result<bool, SurfaceError> {
+        let changed = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            doc.select_to_doc_boundary(to_end)?
+        } else {
+            false
+        };
+        self.workspace.sync_active_doc_into_map();
+        self.status_message = if to_end {
+            "Selected to end of file.".to_owned()
+        } else {
+            "Selected to beginning of file.".to_owned()
+        };
+        Ok(changed)
+    }
+
+    /// Collapses each selection to its ordered end (`to_end`) or ordered start,
+    /// retaining all distinct cursors.
+    pub fn collapse_selections_to_edge(&mut self, to_end: bool) -> Result<bool, SurfaceError> {
+        let changed = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            doc.collapse_selections_to_edge(to_end)
+        } else {
+            false
+        };
+        self.workspace.sync_active_doc_into_map();
+        self.status_message = if to_end {
+            "Collapsed selections to end.".to_owned()
+        } else {
+            "Collapsed selections to start.".to_owned()
         };
         Ok(changed)
     }

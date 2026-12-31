@@ -493,6 +493,36 @@ impl SharbhDesktopView {
             ("Editor: Select to Line End", "Sublime", "chevron-right"),
             ("Editor: Duplicate Selections", "Sublime", "plus"),
             (
+                "Editor: Sort Lines by Word Count Descending",
+                "Sublime",
+                "list",
+            ),
+            ("Editor: Split Lines on Semicolon", "Sublime", "code"),
+            ("Editor: Join Lines with Semicolon", "Sublime", "code"),
+            ("Editor: Toggle Markdown Blockquote", "Sublime", "code"),
+            ("Editor: XML Escape", "Sublime", "code"),
+            ("Editor: XML Unescape", "Sublime", "code"),
+            ("Editor: Strip Digits", "Sublime", "trash"),
+            ("Editor: Keep Digits Only", "Sublime", "code"),
+            ("Editor: Reverse Words", "Sublime", "refresh"),
+            ("Editor: Strip Markdown Formatting", "Sublime", "trash"),
+            (
+                "Editor: Select to Beginning of File",
+                "Sublime",
+                "chevron-left",
+            ),
+            ("Editor: Select to End of File", "Sublime", "chevron-right"),
+            (
+                "Editor: Collapse Selections to Start",
+                "Sublime",
+                "chevron-left",
+            ),
+            (
+                "Editor: Collapse Selections to End",
+                "Sublime",
+                "chevron-right",
+            ),
+            (
                 "Editor: Convert Indentation to Spaces",
                 "Sublime",
                 "chevron-right",
@@ -867,8 +897,7 @@ impl SharbhDesktopView {
                 self.status_message = "Incident replay queued (offline airgap-only).".to_owned();
             }
             "Twin: Spawn Live Incident Twin" => {
-                self.status_message =
-                    "Live incident twin spawn queued (AirgapLocal).".to_owned();
+                self.status_message = "Live incident twin spawn queued (AirgapLocal).".to_owned();
             }
             "Twin: Diff Snapshots" => {
                 self.status_message = "Live incident twin snapshot diff requested.".to_owned();
@@ -2070,6 +2099,63 @@ impl SharbhDesktopView {
             }
             "Editor: Duplicate Selections" => {
                 let res = self.execute_palette_action("editor: duplicate selections");
+                self.apply_action_status(res);
+            }
+            "Editor: Sort Lines by Word Count Descending" => {
+                let res =
+                    self.execute_palette_action("editor: sort lines by word count descending");
+                self.apply_action_status(res);
+            }
+            "Editor: Split Lines on Semicolon" => {
+                let res = self.execute_palette_action("editor: split lines on semicolon");
+                self.apply_action_status(res);
+            }
+            "Editor: Join Lines with Semicolon" => {
+                let res = self.execute_palette_action("editor: join lines with semicolon");
+                self.apply_action_status(res);
+            }
+            "Editor: Toggle Markdown Blockquote" => {
+                let res = self.execute_palette_action("editor: toggle markdown blockquote");
+                self.apply_action_status(res);
+            }
+            "Editor: XML Escape" => {
+                let res = self.execute_palette_action("editor: xml escape");
+                self.apply_action_status(res);
+            }
+            "Editor: XML Unescape" => {
+                let res = self.execute_palette_action("editor: xml unescape");
+                self.apply_action_status(res);
+            }
+            "Editor: Strip Digits" => {
+                let res = self.execute_palette_action("editor: strip digits");
+                self.apply_action_status(res);
+            }
+            "Editor: Keep Digits Only" => {
+                let res = self.execute_palette_action("editor: keep digits only");
+                self.apply_action_status(res);
+            }
+            "Editor: Reverse Words" => {
+                let res = self.execute_palette_action("editor: reverse words");
+                self.apply_action_status(res);
+            }
+            "Editor: Strip Markdown Formatting" => {
+                let res = self.execute_palette_action("editor: strip markdown formatting");
+                self.apply_action_status(res);
+            }
+            "Editor: Select to Beginning of File" => {
+                let res = self.execute_palette_action("editor: select to beginning of file");
+                self.apply_action_status(res);
+            }
+            "Editor: Select to End of File" => {
+                let res = self.execute_palette_action("editor: select to end of file");
+                self.apply_action_status(res);
+            }
+            "Editor: Collapse Selections to Start" => {
+                let res = self.execute_palette_action("editor: collapse selections to start");
+                self.apply_action_status(res);
+            }
+            "Editor: Collapse Selections to End" => {
+                let res = self.execute_palette_action("editor: collapse selections to end");
                 self.apply_action_status(res);
             }
             "Editor: Delete Unbookmarked Lines" => {
@@ -3910,6 +3996,48 @@ impl SharbhDesktopView {
             }
             "editor: duplicate selections" => {
                 let _ = self.duplicate_selections()?;
+            }
+            "editor: sort lines by word count descending" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByWordCountDesc)?;
+            }
+            "editor: split lines on semicolon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnSemicolon)?;
+            }
+            "editor: join lines with semicolon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesSemicolon)?;
+            }
+            "editor: toggle markdown blockquote" => {
+                self.sort_lines(srx_editor::LinePermuteOp::ToggleBlockquote)?;
+            }
+            "editor: xml escape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::XmlEscape)?;
+            }
+            "editor: xml unescape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::XmlUnescape)?;
+            }
+            "editor: strip digits" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripDigits)?;
+            }
+            "editor: keep digits only" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepDigitsOnly)?;
+            }
+            "editor: reverse words" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::ReverseWords)?;
+            }
+            "editor: strip markdown formatting" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripMarkdown)?;
+            }
+            "editor: select to beginning of file" => {
+                let _ = self.select_to_doc_boundary(false)?;
+            }
+            "editor: select to end of file" => {
+                let _ = self.select_to_doc_boundary(true)?;
+            }
+            "editor: collapse selections to start" => {
+                let _ = self.collapse_selections_to_edge(false)?;
+            }
+            "editor: collapse selections to end" => {
+                let _ = self.collapse_selections_to_edge(true)?;
             }
             "editor: unwrap delimiters" => {
                 let _ = self.unwrap_delimiters()?;
@@ -9453,14 +9581,8 @@ impl SharbhDesktopView {
             .unwrap_or("Refactor active line");
         let prompt = crate::zed_runtime::sanitize_runtime_output(raw_prompt, 256);
         let proposed = propose_inline_assistant_transform(&selected, &prompt, 1);
-        self.zed_inline.start(
-            prompt.clone(),
-            rev,
-            start_byte,
-            end_byte,
-            proposed,
-            kiosk,
-        )?;
+        self.zed_inline
+            .start(prompt.clone(), rev, start_byte, end_byte, proposed, kiosk)?;
         self.mark_region_dirty(PartRegion::MainStage);
         self.status_message = format!("Inline Assistant ready (gen 1): {prompt}");
         Ok(())

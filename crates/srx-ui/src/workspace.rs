@@ -2783,6 +2783,32 @@ impl EditorDocument {
         Ok(changed)
     }
 
+    /// Extends each selection head to end of document (`to_end`) or start of document (`0`).
+    pub fn select_to_doc_boundary(&mut self, to_end: bool) -> Result<bool, SurfaceError> {
+        self.sync_single_caret_if_line_col_moved();
+        self.push_soft_undo();
+        let changed = self
+            .cursors
+            .select_to_doc_boundary(&self.buffer, to_end)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        if changed {
+            self.sync_cursor_line_col_from_state();
+        }
+        Ok(changed)
+    }
+
+    /// Collapses each selection to its ordered end (`to_end`) or ordered start,
+    /// retaining all distinct cursors.
+    pub fn collapse_selections_to_edge(&mut self, to_end: bool) -> bool {
+        self.sync_single_caret_if_line_col_moved();
+        self.push_soft_undo();
+        let changed = self.cursors.collapse_selections_to_edge(to_end);
+        if changed {
+            self.sync_cursor_line_col_from_state();
+        }
+        changed
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self, kiosk_tv: bool) -> Result<usize, SurfaceError> {
         if kiosk_tv {

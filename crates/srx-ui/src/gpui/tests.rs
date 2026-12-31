@@ -5371,14 +5371,16 @@ fn quota_rotation_divider_exhaustion_summary_and_override_scope() {
 
     // Rejected PoolActionResp (ok: false) reports failure instead of claiming success.
     let mut err_view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
-    assert!(!err_view.apply_pool_action_resp(&srx_proto::PoolActionResp {
-        ok: false,
-        action: "advance_epoch".to_owned(),
-        account_fp: "fp1111111111".to_owned(),
-        token_epoch: 2,
-        quota_revision: 5,
-        detail: "token_epoch conflict".to_owned(),
-    }));
+    assert!(
+        !err_view.apply_pool_action_resp(&srx_proto::PoolActionResp {
+            ok: false,
+            action: "advance_epoch".to_owned(),
+            account_fp: "fp1111111111".to_owned(),
+            token_epoch: 2,
+            quota_revision: 5,
+            detail: "token_epoch conflict".to_owned(),
+        })
+    );
     assert_eq!(
         err_view.status_message,
         "Pool action failed: token_epoch conflict"
@@ -15768,7 +15770,10 @@ fn zed_phase39_agent_profile_mentions_transcript_and_inline_prompt_lifecycle()
     view.open_workspace_file("src/lib.rs")?;
 
     // Profile switching stays synced across zed_agent and oc and enforces tool boundaries.
-    assert!(view.execute_palette_action("agent: set profile:ask").is_ok());
+    assert!(
+        view.execute_palette_action("agent: set profile:ask")
+            .is_ok()
+    );
     assert_eq!(view.zed_agent.profile, AgentProfileKind::Ask);
     assert_eq!(view.oc.agent_profile, AgentProfileKind::Ask);
     assert!(matches!(
@@ -15965,12 +15970,18 @@ fn zed_phase40_delta_ops_timeline_and_resolved_comment_reopen_lifecycle()
 
     // Record 2 causal ops and verify newest-first timeline + non-destructive rewind.
     let author = UiDeltaAuthor::Human("alice".to_owned());
-    let op1 = view
-        .zed_delta
-        .record_edit_op(author.clone(), "src/main.rs", 1, 2, 1, "first edit", false)?;
-    let op2 = view
-        .zed_delta
-        .record_edit_op(author, "src/main.rs", 3, 5, 2, "second edit", false)?;
+    let op1 = view.zed_delta.record_edit_op(
+        author.clone(),
+        "src/main.rs",
+        1,
+        2,
+        1,
+        "first edit",
+        false,
+    )?;
+    let op2 =
+        view.zed_delta
+            .record_edit_op(author, "src/main.rs", 3, 5, 2, "second edit", false)?;
     let recent: Vec<u64> = view
         .zed_delta
         .recent_ops_for_active_thread(4)
@@ -16003,16 +16014,28 @@ fn zed_phase40_delta_ops_timeline_and_resolved_comment_reopen_lifecycle()
         .zed_delta
         .add_comment("src/main.rs", 2, "alice", "check bounds", false)?;
     assert_eq!(view.zed_delta.open_comments_for_active_thread().len(), 1);
-    assert_eq!(view.zed_delta.resolved_comments_for_active_thread().len(), 0);
-    assert!(view.execute_palette_action("delta: resolve comment").is_ok());
+    assert_eq!(
+        view.zed_delta.resolved_comments_for_active_thread().len(),
+        0
+    );
+    assert!(
+        view.execute_palette_action("delta: resolve comment")
+            .is_ok()
+    );
     assert_eq!(view.zed_delta.open_comments_for_active_thread().len(), 0);
-    assert_eq!(view.zed_delta.resolved_comments_for_active_thread().len(), 1);
+    assert_eq!(
+        view.zed_delta.resolved_comments_for_active_thread().len(),
+        1
+    );
     assert!(
         view.execute_palette_action("delta: reopen latest comment")
             .is_ok()
     );
     assert_eq!(view.zed_delta.open_comments_for_active_thread().len(), 1);
-    assert_eq!(view.zed_delta.resolved_comments_for_active_thread().len(), 0);
+    assert_eq!(
+        view.zed_delta.resolved_comments_for_active_thread().len(),
+        0
+    );
 
     // TV kiosk refuses mutating reopen action.
     let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
@@ -16257,8 +16280,14 @@ fn zed_phase43_remaining_editor_settings_and_targeted_local_history()
         })
         .unwrap_or_default();
     assert_eq!(restored, "fn main() { println!(\"v1\"); }\n");
-    assert!(view.execute_palette_action("history: restore:999999").is_err());
-    assert!(view.execute_palette_action("history: restore:nope").is_err());
+    assert!(
+        view.execute_palette_action("history: restore:999999")
+            .is_err()
+    );
+    assert!(
+        view.execute_palette_action("history: restore:nope")
+            .is_err()
+    );
 
     // TV kiosk denies all 9 new mutating Slice 43A actions.
     let mut kiosk = SharbhDesktopView::with_workspace(
@@ -16286,6 +16315,201 @@ fn zed_phase43_remaining_editor_settings_and_targeted_local_history()
             "expected kiosk refusal for {cmd}"
         );
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn gpui_sublime_wave6d_word_desc_semicolon_blockquote_xml_digits_md_and_doc_edge_cursors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-wave6d-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("src/wd.txt"), "a\none two three\nx y\np q\n")?;
+    std::fs::write(dir.join("src/sc.txt"), "a; b; ; c\n")?;
+    std::fs::write(dir.join("src/bq.txt"), "  alpha\n\n  beta\n")?;
+    std::fs::write(dir.join("src/xml.txt"), "<a b=\"1\" c='2'>&</a>")?;
+    std::fs::write(dir.join("src/dg.txt"), "ab12cd34")?;
+    std::fs::write(dir.join("src/kd.txt"), "ab12cd34")?;
+    std::fs::write(dir.join("src/rw.txt"), "one two three\nfour five")?;
+    std::fs::write(
+        dir.join("src/md.txt"),
+        "## **Bold** *it* `code` [link](https://example.com) snake_case",
+    )?;
+    std::fs::write(dir.join("src/doc.txt"), "hello world")?;
+
+    let active_text = |v: &SharbhDesktopView| -> String {
+        v.workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| {
+                d.buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .ok()
+            })
+            .unwrap_or_default()
+    };
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    view.open_workspace_file("src/wd.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.sort_lines_by_word_count_desc")?);
+    assert_eq!(active_text(&view), "one two three\nx y\np q\na\n");
+
+    view.open_workspace_file("src/sc.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.split_lines_on_semicolon")?);
+    assert_eq!(active_text(&view), "a\nb\nc\n");
+    assert!(
+        view.execute_palette_action("editor: join lines with semicolon")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "a; b; c\n");
+
+    view.open_workspace_file("src/bq.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.toggle_blockquote")?);
+    assert_eq!(active_text(&view), "  > alpha\n\n  > beta\n");
+    assert!(
+        view.execute_palette_action("editor: toggle markdown blockquote")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "  alpha\n\n  beta\n");
+
+    view.open_workspace_file("src/xml.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.xml_escape")?);
+    assert_eq!(
+        active_text(&view),
+        "&lt;a b=&quot;1&quot; c=&apos;2&apos;&gt;&amp;&lt;/a&gt;"
+    );
+    assert!(view.select_all_in_active_doc());
+    assert!(view.execute_palette_action("editor: xml unescape").is_ok());
+    assert_eq!(active_text(&view), "<a b=\"1\" c='2'>&</a>");
+
+    view.open_workspace_file("src/dg.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.strip_digits")?);
+    assert_eq!(active_text(&view), "abcd");
+
+    view.open_workspace_file("src/kd.txt")?;
+    assert!(
+        view.execute_palette_action("editor: keep digits only")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "1234");
+
+    view.open_workspace_file("src/rw.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.reverse_words")?);
+    assert_eq!(active_text(&view), "three two one\nfive four");
+
+    view.open_workspace_file("src/md.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.strip_markdown")?);
+    assert_eq!(active_text(&view), "Bold it code link snake_case");
+
+    view.open_workspace_file("src/doc.txt")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(3),
+            head: srx_editor::CharOffset(6),
+            preferred_col: None,
+        }];
+    }
+    assert!(view.dispatch_sublime_command_id("editor.select_to_bof")?);
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| (d.cursors.selections[0].anchor, d.cursors.selections[0].head)),
+        Some((srx_editor::CharOffset(3), srx_editor::CharOffset(0)))
+    );
+    assert!(view.dispatch_sublime_command_id("editor.select_to_eof")?);
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| (d.cursors.selections[0].anchor, d.cursors.selections[0].head)),
+        Some((srx_editor::CharOffset(3), srx_editor::CharOffset(11)))
+    );
+
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursors.selections = vec![
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(4),
+                head: srx_editor::CharOffset(1),
+                preferred_col: None,
+            },
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(6),
+                head: srx_editor::CharOffset(10),
+                preferred_col: None,
+            },
+        ];
+    }
+    assert!(view.dispatch_sublime_command_id("editor.collapse_selections_to_start")?);
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| (
+            d.cursors.selections.len(),
+            d.cursors.selections[0].ordered(),
+            d.cursors.selections[1].ordered()
+        )),
+        Some((
+            2,
+            (srx_editor::CharOffset(1), srx_editor::CharOffset(1)),
+            (srx_editor::CharOffset(6), srx_editor::CharOffset(6))
+        ))
+    );
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursors.selections = vec![
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(4),
+                head: srx_editor::CharOffset(1),
+                preferred_col: None,
+            },
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(6),
+                head: srx_editor::CharOffset(10),
+                preferred_col: None,
+            },
+        ];
+    }
+    assert!(
+        view.execute_palette_action("editor: collapse selections to end")
+            .is_ok()
+    );
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| (
+            d.cursors.selections[0].ordered(),
+            d.cursors.selections[1].ordered()
+        )),
+        Some((
+            (srx_editor::CharOffset(4), srx_editor::CharOffset(4)),
+            (srx_editor::CharOffset(10), srx_editor::CharOffset(10))
+        ))
+    );
+
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/doc.txt")?;
+    assert!(kiosk.select_to_doc_boundary(true).is_ok());
+    assert!(kiosk.collapse_selections_to_edge(false).is_ok());
+    assert_eq!(
+        kiosk.execute_palette_action("editor: strip digits"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.dispatch_sublime_command_id("editor.toggle_blockquote"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

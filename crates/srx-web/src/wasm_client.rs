@@ -1457,6 +1457,20 @@ impl WebEditorIsland {
             .map_err(|e| WebError::BadRequest(e.to_string()))
     }
 
+    /// Extends each selection head to end of document (`to_end`) or start of document.
+    pub fn select_to_doc_boundary(&mut self, to_end: bool) -> Result<bool, WebError> {
+        self.session
+            .cursors
+            .select_to_doc_boundary(&self.session.buffer, to_end)
+            .map_err(|e| WebError::BadRequest(e.to_string()))
+    }
+
+    /// Collapses each selection to its ordered end (`to_end`) or ordered start,
+    /// retaining all distinct cursors.
+    pub fn collapse_selections_to_edge(&mut self, to_end: bool) -> bool {
+        self.session.cursors.collapse_selections_to_edge(to_end)
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, WebError> {
         let (edits, after) = self
@@ -3191,6 +3205,85 @@ mod issue_1291_tests {
         assert!(ln.select_to_line_boundary(true)?);
         assert_eq!(ln.duplicate_selections()?, 1);
         assert_eq!(ln.text(), "  hi  hi  ");
+        Ok(())
+    }
+
+    #[test]
+    fn wave6d_web_editor_island_word_desc_semicolon_blockquote_xml_digits_md_and_doc_edge_cursors()
+    -> Result<(), WebError> {
+        let mut wd = WebEditorIsland::open_text("wd.txt", "a\none two three\nx y\np q\n");
+        wd.sort_lines(LinePermuteOp::SortByWordCountDesc)?;
+        assert_eq!(wd.text(), "one two three\nx y\np q\na\n");
+
+        let mut sc = WebEditorIsland::open_text("sc.txt", "a; b; ; c\n");
+        sc.sort_lines(LinePermuteOp::SplitOnSemicolon)?;
+        assert_eq!(sc.text(), "a\nb\nc\n");
+        sc.sort_lines(LinePermuteOp::JoinLinesSemicolon)?;
+        assert_eq!(sc.text(), "a; b; c\n");
+
+        let mut bq = WebEditorIsland::open_text("bq.txt", "  alpha\n\n  beta\n");
+        bq.sort_lines(LinePermuteOp::ToggleBlockquote)?;
+        assert_eq!(bq.text(), "  > alpha\n\n  > beta\n");
+        bq.sort_lines(LinePermuteOp::ToggleBlockquote)?;
+        assert_eq!(bq.text(), "  alpha\n\n  beta\n");
+
+        let mut x = WebEditorIsland::open_text("x.txt", "<a b=\"1\" c='2'>&</a>");
+        x.select_all();
+        assert!(x.transform_text_codec(TextCodecOp::XmlEscape)?);
+        assert_eq!(
+            x.text(),
+            "&lt;a b=&quot;1&quot; c=&apos;2&apos;&gt;&amp;&lt;/a&gt;"
+        );
+        x.select_all();
+        assert!(x.transform_text_codec(TextCodecOp::XmlUnescape)?);
+        assert_eq!(x.text(), "<a b=\"1\" c='2'>&</a>");
+
+        let mut dg = WebEditorIsland::open_text("dg.txt", "ab12cd34");
+        assert!(dg.transform_text_codec(TextCodecOp::StripDigits)?);
+        assert_eq!(dg.text(), "abcd");
+
+        let mut kd = WebEditorIsland::open_text("kd.txt", "ab12cd34");
+        assert!(kd.transform_text_codec(TextCodecOp::KeepDigitsOnly)?);
+        assert_eq!(kd.text(), "1234");
+
+        let mut rw = WebEditorIsland::open_text("rw.txt", "one two three\nfour five");
+        assert!(rw.transform_text_codec(TextCodecOp::ReverseWords)?);
+        assert_eq!(rw.text(), "three two one\nfive four");
+
+        let mut md = WebEditorIsland::open_text(
+            "md.txt",
+            "## **Bold** *it* `code` [link](https://example.com) snake_case",
+        );
+        assert!(md.transform_text_codec(TextCodecOp::StripMarkdown)?);
+        assert_eq!(md.text(), "Bold it code link snake_case");
+
+        let mut cur = WebEditorIsland::open_text("cur.txt", "hello world");
+        cur.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(3),
+            head: srx_editor::CharOffset(6),
+            preferred_col: None,
+        }];
+        assert!(cur.select_to_doc_boundary(false)?);
+        assert_eq!(
+            cur.session.cursors.selections[0].head,
+            srx_editor::CharOffset(0)
+        );
+        assert!(cur.select_to_doc_boundary(true)?);
+        assert_eq!(
+            cur.session.cursors.selections[0].head,
+            srx_editor::CharOffset(11)
+        );
+        assert!(cur.collapse_selections_to_edge(false));
+        assert_eq!(
+            cur.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(3), srx_editor::CharOffset(3))
+        );
+        assert!(cur.select_to_doc_boundary(true)?);
+        assert!(cur.collapse_selections_to_edge(true));
+        assert_eq!(
+            cur.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(11), srx_editor::CharOffset(11))
+        );
         Ok(())
     }
 }
