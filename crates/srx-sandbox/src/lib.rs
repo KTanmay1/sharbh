@@ -51,8 +51,9 @@ pub use byok_guard::{
 pub use hub_download::{
     BEP52_BLOCK_BYTES, HubDownloadPolicy, HubDownloadResult, HubDownloadTarget, HubFetchResult,
     HubFetchTarget, MAX_MIRROR_CHUNK_BYTES, MAX_MIRROR_REDIRECTS, MAX_MIRROR_RESPONSE_HEADER_BYTES,
-    WebSeedBep52Target, compute_bep52_merkle_root_from_pieces, compute_bep52_piece_hash,
-    download_hub_artifact, download_hub_artifact_blocking, download_verified_webseed,
+    WebSeedBep52Target, bep52_piece_leaves, bep52_piece_pad, compute_bep52_merkle_root_from_pieces,
+    compute_bep52_piece_hash, download_hub_artifact, download_hub_artifact_blocking,
+    download_verified_webseed,
     download_verified_weight,
 };
 
