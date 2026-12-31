@@ -318,7 +318,7 @@ fn write_atomic_with_mode(
         let _ = srx_sys::ensure_private_dir(parent, label)
             .map_err(|e| DaemonError::Io(format!("create {label} dir: {e}")))?;
     } else {
-        fs::create_dir_all(parent)
+        let _ = srx_sys::ensure_clean_dir(parent, label)
             .map_err(|e| DaemonError::Io(format!("create {label} dir: {e}")))?;
     }
 
@@ -344,44 +344,34 @@ fn write_atomic_with_mode(
         uuid::Uuid::now_v7().simple()
     );
     let tmp_path = parent.join(tmp_name);
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW).mode(0o600);
-    }
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = opts.open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+    let target_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        match (mode_override, existing_perms.as_ref()) {
+            (Some(mode), _) => mode,
+            (None, Some(existing)) => existing.mode() & 0o777,
+            (None, None) => 0o600,
+        }
+    };
+    #[cfg(not(unix))]
+    let target_mode = {
+        let _ = (mode_override, existing_perms);
+        0o600
+    };
+    let write_res = (|| -> Result<(), String> {
+        let mut file = srx_sys::open_new_file_nofollow(&tmp_path, target_mode, label)
+            .map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
         Ok(())
     })();
     if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, label);
         return Err(DaemonError::Io(format!("write {label}: {err}")));
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = match (mode_override, existing_perms) {
-            (Some(mode), _) => fs::Permissions::from_mode(mode),
-            (None, Some(existing)) => existing,
-            (None, None) => fs::Permissions::from_mode(0o600),
-        };
-        if let Err(err) = fs::set_permissions(&tmp_path, perms) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(DaemonError::Io(format!("chmod {label}: {err}")));
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (mode_override, existing_perms);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
+    if let Err(err) = srx_sys::rename_nofollow(&tmp_path, path, label) {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, label);
         return Err(DaemonError::Io(format!("commit {label}: {err}")));
     }
     Ok(())

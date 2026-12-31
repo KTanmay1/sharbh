@@ -19,7 +19,7 @@ use srx_proto::{
 use srx_store::{IncidentReproducerInsert, IncidentReproducerRow};
 use srx_sys::{OsClock, SystemClock};
 use std::fs;
-use std::io::{ErrorKind, Read as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -44,16 +44,9 @@ enum CasBlobCheck {
 }
 
 fn check_repro_cas_blob(path: &Path, expected_digest: &[u8; 32]) -> CasBlobCheck {
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK);
-    }
-    let file = match opts.open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return CasBlobCheck::Missing,
+    let file = match srx_sys::open_regular_read_nofollow_if_exists(path) {
+        Ok(Some(f)) => f,
+        Ok(None) => return CasBlobCheck::Missing,
         Err(_) => return CasBlobCheck::Corrupt,
     };
     let Ok(meta) = file.metadata() else {

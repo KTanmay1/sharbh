@@ -17,7 +17,6 @@ use srx_proto::{
     TrustRank,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Component, Path};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -57,9 +56,6 @@ const FORBIDDEN_MCP_ENV_KEYS: &[&str] = &[
     "NODE_OPTIONS",
     "RUSTC_WRAPPER",
 ];
-
-#[cfg(unix)]
-use srx_sys::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
 
 /// Owner-only JSON entry read from `<state_dir>/mcp-servers.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -410,15 +406,7 @@ fn load_mcp_entries(state_dir: &std::path::Path) -> Result<Vec<McpServerConfigEn
             )));
         }
     };
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
-    }
-    let mut file = opts
-        .open(&path)
+    let mut file = srx_sys::open_regular_read_nofollow(&path)
         .map_err(|e| DaemonError::Io(format!("open {MCP_CONFIG_FILENAME}: {e}")))?;
     let meta = file
         .metadata()

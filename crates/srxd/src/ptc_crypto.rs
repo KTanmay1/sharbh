@@ -275,7 +275,8 @@ fn load_existing_seal_key(key_path: &Path) -> Result<Zeroizing<[u8; 32]>, Daemon
 
 fn load_or_create_seal_key(state_dir: &Path) -> Result<Zeroizing<[u8; 32]>, DaemonError> {
     reject_dir_symlink(state_dir)?;
-    std::fs::create_dir_all(state_dir).map_err(|e| DaemonError::Io(e.to_string()))?;
+    let _ = srx_sys::ensure_clean_dir(state_dir, "ptc state dir")
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
     let key_path = state_dir.join(PTC_SEAL_KEY_FILENAME);
     match std::fs::symlink_metadata(&key_path) {
         Ok(_) => load_existing_seal_key(&key_path),

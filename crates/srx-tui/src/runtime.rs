@@ -103,14 +103,19 @@ fn persist_tui_editor_hot_exit(
     }
     if seen_at_start.is_some() && read_tui_editor_journal(hot_exit_dir).as_deref() == seen_at_start
     {
-        let _ = std::fs::remove_dir_all(hot_exit_dir);
+        let _ = srx_sys::remove_dir_all_nofollow(hot_exit_dir, "tui hot exit");
     }
     false
 }
 
 /// Reads the raw hot-exit journal, to see later whether another app replaced it.
 fn read_tui_editor_journal(hot_exit_dir: &Path) -> Option<Vec<u8>> {
-    std::fs::read(hot_exit_dir.join("manifest.bin")).ok()
+    srx_sys::read_regular_file_capped(
+        &hot_exit_dir.join("manifest.bin"),
+        16 * 1024 * 1024,
+        "tui hot exit journal",
+    )
+    .ok()
 }
 
 fn start_live_chat(

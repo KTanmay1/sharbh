@@ -10210,6 +10210,7 @@ dependencies = [
  "srx-proto",
  "srx-sandbox",
  "srx-store",
+ "srx-sys",
  "subtle",
  "thiserror 2.0.21",
  "uuid",

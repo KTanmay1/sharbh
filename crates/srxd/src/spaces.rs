@@ -99,25 +99,8 @@ fn validate_space_slug(space_id: &str) -> Result<String, DaemonError> {
 }
 
 fn ensure_real_dir_0700(path: &Path, label: &str) -> Result<(), DaemonError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(DaemonError::BadRequest(format!(
-                    "{label} must be a real non-symlink directory"
-                )));
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(path)
-                .map_err(|err| DaemonError::Io(format!("create {label}: {err}")))?;
-        }
-        Err(e) => return Err(DaemonError::Io(format!("stat {label}: {e}"))),
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-    }
+    let _ = srx_sys::ensure_private_dir(path, label)
+        .map_err(|e| DaemonError::BadRequest(format!("{label}: {e}")))?;
     Ok(())
 }
 

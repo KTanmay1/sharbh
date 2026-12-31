@@ -98,17 +98,22 @@ fn run_self_test(as_json: bool) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("srx-dbg-selftest-{}-{stamp}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = srx_sys::remove_dir_all_nofollow(&dir, "debug selftest dir");
     let recovery_res = (|| -> Result<(), String> {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir self-test dir: {e}"))?;
-        let clean = dir.join("clean.rs");
+        let confined = srx_sys::ensure_private_dir(&dir, "debug selftest dir")
+            .map_err(|e| format!("mkdir self-test dir: {e}"))?;
         let dirty = dir.join("dirty.rs");
         let manifest_path = dir.join("recovery.json");
         let clean_body = format!("fn ok() {{}}\n{SOURCE_MARKER_PREFIX}01aa x\n");
         let dirty_orig = format!("fn ed() {{}}\n{SOURCE_MARKER_PREFIX}01bb y\n");
         let dirty_now = format!("fn ed() {{ let z = 1; }}\n{SOURCE_MARKER_PREFIX}01bb y\n");
-        std::fs::write(&clean, clean_body.as_bytes()).map_err(|e| e.to_string())?;
-        std::fs::write(&dirty, dirty_now.as_bytes()).map_err(|e| e.to_string())?;
+        use srx_sys::OsFs as _;
+        srx_sys::NativeFs
+            .write_atomic_under(&confined, "clean.rs", clean_body.as_bytes())
+            .map_err(|e| e.to_string())?;
+        srx_sys::NativeFs
+            .write_atomic_under(&confined, "dirty.rs", dirty_now.as_bytes())
+            .map_err(|e| e.to_string())?;
         let mut manifest = CrashRecoveryManifest::new("self-test");
         manifest.targets = vec![
             TrackedTargetProcess {
@@ -166,13 +171,15 @@ fn run_self_test(as_json: bool) -> Result<(), String> {
         {
             return Err("crash recovery self-test invariants failed".to_owned());
         }
-        let dirty_after = std::fs::read_to_string(&dirty).map_err(|e| e.to_string())?;
+        let dirty_bytes = srx_sys::read_regular_file_capped(&dirty, 64 * 1024, "dirty probe")
+            .map_err(|e| e.to_string())?;
+        let dirty_after = String::from_utf8(dirty_bytes).map_err(|e| e.to_string())?;
         if dirty_after != dirty_now {
             return Err("DirtyConflict file was modified during recovery".to_owned());
         }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = srx_sys::remove_dir_all_nofollow(&dir, "debug selftest dir");
     recovery_res?;
     if as_json {
         println!(

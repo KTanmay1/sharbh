@@ -85,7 +85,7 @@ impl Drop for SecondaryWorktreeGuard {
     fn drop(&mut self) {
         let wt_str = self.worktree_path.to_string_lossy().into_owned();
         let _ = git_output(&self.repo_root, &["worktree", "remove", "--force", &wt_str]);
-        let _ = fs::remove_dir_all(&self.worktree_path);
+        let _ = srx_sys::remove_dir_all_nofollow(&self.worktree_path, "secondary worktree");
     }
 }
 
@@ -1576,7 +1576,7 @@ fn link_hash(abs: &Path) -> Option<[u8; 32]> {
 /// never loads whole into memory.
 fn file_hash(abs: &Path) -> Option<[u8; 32]> {
     use std::io::Read;
-    let mut reader = BufReader::new(fs::File::open(abs).ok()?);
+    let mut reader = BufReader::new(srx_sys::open_regular_read_nofollow(abs).ok()?);
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 65_536];
     loop {

@@ -1037,9 +1037,15 @@ impl DaemonRuntime {
 
     fn latch_chat_session_web_taint(&self, sid: [u8; 16]) -> Result<(), DaemonError> {
         let marker = self.web_taint_marker(sid);
-        if let Some(parent) = marker.parent() {
-            fs::create_dir_all(parent).map_err(|e| DaemonError::Io(e.to_string()))?;
-            fs::write(&marker, b"1").map_err(|e| DaemonError::Io(e.to_string()))?;
+        if let Some(parent) = marker.parent()
+            && let Some(name) = marker.file_name().and_then(|n| n.to_str())
+        {
+            let confined = srx_sys::ensure_private_dir(parent, "web-taint dir")
+                .map_err(|e| DaemonError::Io(e.to_string()))?;
+            use srx_sys::OsFs as _;
+            srx_sys::NativeFs
+                .write_atomic_under(&confined, name, b"1")
+                .map_err(|e| DaemonError::Io(e.to_string()))?;
         }
         Ok(())
     }

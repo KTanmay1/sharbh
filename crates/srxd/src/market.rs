@@ -13,7 +13,7 @@ use srx_proto::{
     HubDisplayShardDigest, HubListingStatus, HubTrustTier, MarketCatalogRowDto, MarketSearchReq,
     MarketSearchResp, MarketShardInfoDto, MarketShardListResp, TufClientState, TufRootMetadata,
 };
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -163,15 +163,7 @@ fn read_confined_regular_bounded(
             "marketplace {label} exceeds {max_bytes} bytes"
         )));
     }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc_o_nofollow() | libc_o_nonblock());
-    }
-    let file = opts
-        .open(path)
+    let file = srx_sys::open_regular_read_nofollow(path)
         .map_err(|e| DaemonError::Policy(format!("open marketplace {label} failed: {e}")))?;
     let opened_meta = file
         .metadata()
@@ -191,76 +183,6 @@ fn read_confined_regular_bounded(
         )));
     }
     Ok(out)
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const fn libc_o_nofollow() -> i32 {
-    0x0100
-}
-
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const fn libc_o_nofollow() -> i32 {
-    0o100000
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-const fn libc_o_nofollow() -> i32 {
-    0o400000
-}
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    ))
-))]
-const fn libc_o_nofollow() -> i32 {
-    0
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const fn libc_o_nonblock() -> i32 {
-    0x0004
-}
-
-#[cfg(target_os = "linux")]
-const fn libc_o_nonblock() -> i32 {
-    0o4000
-}
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    ))
-))]
-const fn libc_o_nonblock() -> i32 {
-    0
 }
 
 fn server_now_utc_secs() -> i64 {

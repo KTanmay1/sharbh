@@ -553,11 +553,12 @@ impl OrchestrationStore {
                 )
                 .map_err(|e| DaemonError::Io(format!("cow_seed failed: {e}")))?;
             if !target_path.exists() {
-                std::fs::create_dir_all(&target_path)
+                let _ = srx_sys::ensure_clean_dir(&target_path, "worktree target")
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
             }
         } else {
-            std::fs::create_dir_all(&target_path).map_err(|e| DaemonError::Io(e.to_string()))?;
+            let _ = srx_sys::ensure_clean_dir(&target_path, "worktree target")
+                .map_err(|e| DaemonError::Io(e.to_string()))?;
         }
 
         let now_ns = SystemClock.now_ns();

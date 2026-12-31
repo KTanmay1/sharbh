@@ -936,10 +936,7 @@ pub fn import_advisory_db_atomic(
     let cas_tmp = cas_dir.join(format!(".tmp-{nonce}"));
 
     let stream_res = (|| -> Result<String, DaemonError> {
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&cas_tmp)
+        let mut out = srx_sys::open_new_file_nofollow(&cas_tmp, 0o600, "advisory cas temp")
             .map_err(|e| DaemonError::Io(e.to_string()))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];
@@ -964,6 +961,8 @@ pub fn import_advisory_db_atomic(
                 .map_err(|e| DaemonError::Io(e.to_string()))?;
         }
         out.sync_all().map_err(|e| DaemonError::Io(e.to_string()))?;
+        srx_sys::harden_file_mode_0400(&out, "advisory cas temp")
+            .map_err(|e| DaemonError::Io(e.to_string()))?;
         let raw = hasher.finalize();
         let mut hex = String::with_capacity(64);
         for b in raw {
@@ -975,28 +974,17 @@ pub fn import_advisory_db_atomic(
     let digest = match stream_res {
         Ok(d) => d,
         Err(e) => {
-            let _ = std::fs::remove_file(&cas_tmp);
+            let _ = srx_sys::remove_regular_file_nofollow(&cas_tmp, "advisory cas temp");
             return Err(e);
         }
     };
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cas_tmp, std::fs::Permissions::from_mode(0o400)).map_err(
-            |e| {
-                let _ = std::fs::remove_file(&cas_tmp);
-                DaemonError::Io(e.to_string())
-            },
-        )?;
-    }
-
     let cas_path = cas_dir.join(format!("{digest}.db"));
     if cas_path.exists() {
-        let _ = std::fs::remove_file(&cas_tmp);
+        let _ = srx_sys::remove_regular_file_nofollow(&cas_tmp, "advisory cas temp");
     } else {
-        std::fs::rename(&cas_tmp, &cas_path).map_err(|e| {
-            let _ = std::fs::remove_file(&cas_tmp);
+        srx_sys::rename_nofollow(&cas_tmp, &cas_path, "advisory cas").map_err(|e| {
+            let _ = srx_sys::remove_regular_file_nofollow(&cas_tmp, "advisory cas temp");
             DaemonError::Io(e.to_string())
         })?;
     }
@@ -13430,24 +13418,16 @@ fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
         .ok_or_else(|| DaemonError::Io("destination missing parent directory".to_owned()))?;
     reject_symlink_path(parent)?;
     let tmp = parent.join(format!(".tmp-{}", uuid::Uuid::now_v7()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
-    }
-    let mut file = opts
-        .open(&tmp)
+    let mut file = srx_sys::open_new_private_file(&tmp, "daemon temp file")
         .map_err(|e| DaemonError::Io(format!("create temp {}: {e}", tmp.display())))?;
     if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
-        let _ = std::fs::remove_file(&tmp);
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp, "daemon temp file");
         return Err(DaemonError::Io(err.to_string()));
     }
     drop(file);
-    if let Err(err) = std::fs::rename(&tmp, dest) {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(err) = srx_sys::rename_nofollow(&tmp, dest, "daemon temp file") {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp, "daemon temp file");
         return Err(DaemonError::Io(err.to_string()));
     }
     Ok(())
@@ -13979,7 +13959,13 @@ pub(crate) fn run_worker_json_progress(
                 match cancel_sent_at {
                     None if silent_ms >= silence_ms => {
                         // No progress for the whole budget: ask the worker to stop.
-                        let _ = std::fs::write(cancel_path, b"1");
+                        if let Some(parent) = cancel_path.parent()
+                            && let Some(name) = cancel_path.file_name().and_then(|n| n.to_str())
+                            && let Ok(confined) = srx_sys::ConfinedDir::open(parent)
+                        {
+                            use srx_sys::OsFs as _;
+                            let _ = srx_sys::NativeFs.write_atomic_under(&confined, name, b"1");
+                        }
                         stalled.store(true, Ordering::Relaxed);
                         cancel_sent_at = Some(Instant::now());
                     }
