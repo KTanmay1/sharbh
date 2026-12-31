@@ -1864,6 +1864,32 @@ fn dispatch(
         }
         ("POST", "/repro/shadow") => handle_repro_shadow_post(req, cfg, auth, now_ns),
         ("GET", "/twin") => handle_twin_status_get(req, cfg, auth, now_ns),
+        ("GET", "/speculate") => handle_speculate_get(req, cfg, auth, now_ns),
+        ("POST", "/speculate/freeze") => handle_speculate_freeze_post(req, cfg, auth, now_ns),
+        ("POST", path)
+            if path
+                .strip_prefix("/speculate/")
+                .and_then(|s| s.strip_suffix("/open"))
+                .is_some_and(|s| !s.is_empty() && !s.contains('/')) =>
+        {
+            let id_seg = path
+                .strip_prefix("/speculate/")
+                .and_then(|s| s.strip_suffix("/open"))
+                .unwrap_or("");
+            handle_speculate_open_post(id_seg, req, cfg, auth, now_ns)
+        }
+        ("POST", path)
+            if path
+                .strip_prefix("/speculate/")
+                .and_then(|s| s.strip_suffix("/discard"))
+                .is_some_and(|s| !s.is_empty() && !s.contains('/')) =>
+        {
+            let id_seg = path
+                .strip_prefix("/speculate/")
+                .and_then(|s| s.strip_suffix("/discard"))
+                .unwrap_or("");
+            handle_speculate_discard_post(id_seg, req, cfg, auth, now_ns)
+        }
         ("POST", path)
             if path
                 .strip_prefix("/twin/")
@@ -29312,6 +29338,234 @@ fn handle_twin_stop_post(
         "stop_failed"
     };
     HttpResponse::see_other(format!("/twin?notice={notice}"))
+}
+
+fn allowlisted_speculate_notice(raw: Option<&str>) -> Option<String> {
+    match raw {
+        Some("opened") => Some("Speculative draft opened.".to_owned()),
+        Some("open_failed") => Some("Failed to open speculative draft.".to_owned()),
+        Some("discarded") => Some("Speculative draft discarded.".to_owned()),
+        Some("discard_failed") => Some("Failed to discard speculative draft.".to_owned()),
+        Some("frozen") => Some("Speculative drafts frozen.".to_owned()),
+        Some("unfrozen") => Some("Speculative drafts unfrozen.".to_owned()),
+        Some("freeze_failed") => Some("Failed to update speculative freeze state.".to_owned()),
+        _ => None,
+    }
+}
+
+fn parse_oid_hex(raw: &str) -> Result<Vec<u8>, WebError> {
+    let trimmed = raw.trim();
+    if (trimmed.len() != 40 && trimmed.len() != 64)
+        || !trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(WebError::BadRequest("Invalid HEAD OID hex.".to_owned()));
+    }
+    let mut out = Vec::with_capacity(trimmed.len() / 2);
+    for idx in (0..trimmed.len()).step_by(2) {
+        let b = u8::from_str_radix(&trimmed[idx..idx + 2], 16)
+            .map_err(|_| WebError::BadRequest("Invalid HEAD OID hex.".to_owned()))?;
+        out.push(b);
+    }
+    Ok(out)
+}
+
+fn handle_speculate_get(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let csrf_token = match auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.mint_review_csrf_token(&token, now_ns))
+    {
+        Ok(tok) => tok,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let (items, frozen, evictions, power_skips) = match cfg.state_dir.as_deref() {
+        Some(state_dir) => {
+            let list_req = srx_proto::SpeculateDraftListReqV1 {
+                workspace_id: None,
+                current_head_oid: None,
+                limit: 32,
+            };
+            match crate::daemon::speculate_draft_list(state_dir, &list_req) {
+                Ok(resp) => (
+                    resp.drafts,
+                    resp.frozen,
+                    resp.speculative_evictions_total,
+                    resp.ac_power_skips_total,
+                ),
+                Err(_) => (Vec::new(), false, 0, 0),
+            }
+        }
+        None => (Vec::new(), false, 0, 0),
+    };
+    let html = crate::speculate::render_speculate_page(&crate::speculate::SpeculatePageModel {
+        items,
+        frozen,
+        speculative_evictions_total: evictions,
+        ac_power_skips_total: power_skips,
+        csrf_token,
+        notice: allowlisted_speculate_notice(req.query.get("notice").map(String::as_str)),
+        read_only: session.role != "Operator",
+    });
+    let mut headers = document_headers();
+    if used_bearer && let Ok(set_cookie) = crate::security::build_session_set_cookie_header(&token)
+    {
+        headers.push(("Set-Cookie", set_cookie));
+    }
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/html; charset=utf-8",
+        headers,
+        body: html.into_bytes(),
+    }
+}
+
+fn handle_speculate_open_post(
+    id_seg: &str,
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let draft_id = match parse_frontier_hex_16(id_seg) {
+        Ok(id) => id,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let head_oid = match parse_oid_hex(form.get("head_oid").map(String::as_str).unwrap_or("")) {
+        Ok(oid) => oid,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let payload = srx_proto::SpeculateDraftOpenReqV1 {
+        draft_id,
+        current_head_oid: head_oid,
+    };
+    let notice = if crate::daemon::speculate_draft_open(state_dir, &payload).is_ok() {
+        "opened"
+    } else {
+        "open_failed"
+    };
+    HttpResponse::see_other(format!("/speculate?notice={notice}"))
+}
+
+fn handle_speculate_discard_post(
+    id_seg: &str,
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let draft_id = match parse_frontier_hex_16(id_seg) {
+        Ok(id) => id,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let payload = srx_proto::SpeculateDraftDiscardReqV1 {
+        draft_id,
+        reason: Some("web operator discard".to_owned()),
+    };
+    let notice = if crate::daemon::speculate_draft_discard(state_dir, &payload).is_ok() {
+        "discarded"
+    } else {
+        "discard_failed"
+    };
+    HttpResponse::see_other(format!("/speculate?notice={notice}"))
+}
+
+fn handle_speculate_freeze_post(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let freeze = form.get("freeze").map(String::as_str) != Some("false");
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let payload = srx_proto::SpeculateFreezeReqV1 {
+        freeze,
+        reason: Some("web operator freeze toggle".to_owned()),
+    };
+    let notice = match crate::daemon::speculate_freeze(state_dir, &payload) {
+        Ok(_) if freeze => "frozen",
+        Ok(_) => "unfrozen",
+        Err(_) => "freeze_failed",
+    };
+    HttpResponse::see_other(format!("/speculate?notice={notice}"))
 }
 
 fn handle_repro_list_get(

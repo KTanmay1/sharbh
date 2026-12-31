@@ -7688,6 +7688,110 @@ pub fn twin_teardown(
     }
 }
 
+/// Calls `CMD_SPECULATE_DRAFT_LIST` (`0x0BE0`) on `srxd` after negotiating `EXT_CAP_SPECULATE_V1`.
+pub fn speculate_draft_list(
+    state_dir: &Path,
+    req: &srx_proto::SpeculateDraftListReqV1,
+) -> Result<srx_proto::SpeculateDraftListRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("speculate list encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_SPECULATE_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_SPECULATE_DRAFT_LIST,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_SPECULATE_DRAFT_OPEN` (`0x0BE1`) on `srxd` after negotiating `EXT_CAP_SPECULATE_V1`.
+pub fn speculate_draft_open(
+    state_dir: &Path,
+    req: &srx_proto::SpeculateDraftOpenReqV1,
+) -> Result<srx_proto::SpeculateDraftOpenRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("speculate open encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_SPECULATE_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_SPECULATE_DRAFT_OPEN,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_SPECULATE_DRAFT_DISCARD` (`0x0BE2`) on `srxd` after negotiating `EXT_CAP_SPECULATE_V1`.
+pub fn speculate_draft_discard(
+    state_dir: &Path,
+    req: &srx_proto::SpeculateDraftDiscardReqV1,
+) -> Result<srx_proto::SpeculateDraftDiscardRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("speculate discard encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_SPECULATE_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_SPECULATE_DRAFT_DISCARD,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_SPECULATE_FREEZE` (`0x0BE3`) on `srxd` after negotiating `EXT_CAP_SPECULATE_V1`.
+pub fn speculate_freeze(
+    state_dir: &Path,
+    req: &srx_proto::SpeculateFreezeReqV1,
+) -> Result<srx_proto::SpeculateFreezeRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("speculate freeze encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_SPECULATE_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_SPECULATE_FREEZE,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
 /// Calls a HAVO JSON RPC on `srxd` Client plane after negotiating `EXT_CAP_HAVO_V1`.
 fn call_daemon_havo_json<Req, Resp>(state_dir: &Path, cmd: u16, req: &Req) -> Result<Resp, WebError>
 where

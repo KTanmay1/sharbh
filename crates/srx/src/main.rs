@@ -49,6 +49,7 @@ mod roam_cli;
 mod scan;
 mod ship;
 mod spaces;
+mod speculate;
 mod t3_cli;
 mod update;
 mod workers;
@@ -729,6 +730,11 @@ enum AgentCommands {
     Taste {
         #[command(subcommand)]
         action: havo::TasteAction,
+    },
+    /// Inspect, open, discard, or freeze speculative drafts (`0x0BE0..=0x0BE3`).
+    Speculate {
+        #[command(subcommand)]
+        action: speculate::SpeculateAction,
     },
     /// Fork an active or completed session into the same folder or an isolated worktree.
     Fork {
@@ -2998,6 +3004,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             AgentCommands::Taste { action } => {
                 let use_json = cli.output_format.eq_ignore_ascii_case("json");
                 havo::cmd_taste(action, use_json, cli.safe_mode)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::Speculate { action } => {
+                let use_json = cli.output_format.eq_ignore_ascii_case("json");
+                speculate::cmd_speculate(action, use_json, cli.safe_mode)?;
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Fork {

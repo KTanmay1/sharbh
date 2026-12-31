@@ -49,6 +49,13 @@ pub enum DiagAction {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Show live daemon diagnostic counters including speculative draft metrics.
+    Top {
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Strict-allowlist diagnostic payload safe for operator review before air-gap transfer.
@@ -678,6 +685,48 @@ pub fn collect_incident_bundle(
 /// Executes `srx diag bundle`.
 pub fn cmd_diag(action: DiagAction) -> Result<(), String> {
     match action {
+        DiagAction::Top { state_dir, json } => {
+            #[cfg(unix)]
+            let (frozen, evictions, power_skips) = {
+                let sd = validate_state_dir(state_dir)?;
+                let req = srx_proto::SpeculateDraftListReqV1 {
+                    workspace_id: None,
+                    current_head_oid: None,
+                    limit: 1,
+                };
+                match crate::client::rpc_call_structured_with_ext_caps::<
+                    _,
+                    srx_proto::SpeculateDraftListRespV1,
+                >(
+                    &sd,
+                    srx_proto::SocketPlane::Client,
+                    srx_proto::rpc_kind::CMD_SPECULATE_DRAFT_LIST,
+                    &req,
+                    &[srx_proto::EXT_CAP_SPECULATE_V1],
+                ) {
+                    Ok(resp) => (
+                        resp.frozen,
+                        resp.speculative_evictions_total,
+                        resp.ac_power_skips_total,
+                    ),
+                    Err(_) => (false, 0, 0),
+                }
+            };
+            #[cfg(not(unix))]
+            let (frozen, evictions, power_skips) = {
+                let _ = state_dir;
+                (false, 0u64, 0u64)
+            };
+            let payload = serde_json::json!({
+                "speculate_frozen": frozen,
+                "speculative_evictions_total": evictions,
+                "ac_power_skips_total": power_skips,
+            });
+            let human = format!(
+                "speculate_frozen={frozen} speculative_evictions_total={evictions} ac_power_skips_total={power_skips}"
+            );
+            crate::print_or_json(&payload, json, &human)
+        }
         DiagAction::Incident {
             review_id,
             state_dir,
