@@ -1253,7 +1253,13 @@ mod unix {
                 | srx_proto::CapFlags::TEAM_SPACES_V1.bits(),
             ext_caps,
         )
-        .map_err(|e| WebError::BadRequest(format!("srxd unavailable: {e}")))
+        .map_err(|e| {
+            // Keep the socket path and the system error in the server log, not in the page.
+            eprintln!("srx-web: srxd is not available at {}: {e}", sock.display());
+            WebError::ServiceUnavailable(
+                "srxd is not available. If it does not run, start it on this machine with: srx daemon start".to_owned(),
+            )
+        })
     }
 
     pub(super) fn call_json<T: DeserializeOwned>(

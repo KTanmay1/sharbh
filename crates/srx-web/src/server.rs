@@ -69,9 +69,9 @@ use crate::security::{
 };
 use crate::ui::{
     DeltaWebSummary, PolicyProbeInput, TvWallboardView, WorkspaceView, build_app_css,
-    build_icons_sprite_svg, build_theme_css, parse_theme_css_route, render_delta_thread_page,
-    render_error_page, render_marketplace_page_for_tap, render_pairing_page,
-    render_plugin_catalog_html, render_protocol_events_card_html,
+    build_icons_sprite_svg, build_theme_css, parse_theme_css_route, render_chat_draft_page,
+    render_delta_thread_page, render_error_page, render_marketplace_page_for_tap,
+    render_pairing_page, render_plugin_catalog_html, render_protocol_events_card_html,
     render_sandboxed_plugin_iframe_html, render_slug_page, render_tv_wallboard,
     render_workspace_page_for_view,
 };
@@ -4773,6 +4773,13 @@ fn dispatch(
                     .favorites
                     .iter()
                     .any(|f| f.eq_ignore_ascii_case(&slug_from_rel_path(safe_path)));
+                // Keep the losing edit so a conflict does not discard it. The page shows the
+                // other tab's saved version; the unsaved line returns only to this same
+                // browser, escaped by the renderer, and is not stored or logged. The block
+                // index may have shifted, so the operator re-applies the text by hand.
+                let notice = format!(
+                    "This note changed on disk after you opened it, so your edit was not saved. Your unsaved text is kept here so you do not lose it: {new_body}. Open the note again and re-apply it. A save from the other tab replaced this block."
+                );
                 return HttpResponse::html(
                     409,
                     crate::outliner::render_journal_page_full(
@@ -4780,7 +4787,7 @@ fn dispatch(
                         &current,
                         None,
                         Some(token),
-                        Some("CAS conflict: note changed on disk."),
+                        Some(&notice),
                         true,
                         &templates,
                         is_fav,
@@ -24411,6 +24418,26 @@ fn dispatch(
                 .ok()
                 .and_then(|mut a| a.get_session(token, now_ns))
             else {
+                // Keep a typed chat prompt when the session has expired, so the operator
+                // does not lose the draft. The text returns only to this same browser; it is
+                // not stored, logged, or placed in a URL.
+                if matches!(
+                    req.path.as_str(),
+                    "/workspace/daemon/chat/prompt" | "/workspace/daemon/chat/btw"
+                ) {
+                    let draft = form.get("prompt").map(String::as_str).unwrap_or("");
+                    if !draft.is_empty() {
+                        return HttpResponse::html(
+                            401,
+                            render_chat_draft_page(
+                                cfg.egress,
+                                "Session expired",
+                                "Your session expired, so the message was not sent. Sign in again, then copy your message into the chat box.",
+                                draft,
+                            ),
+                        );
+                    }
+                }
                 return HttpResponse::html(
                     401,
                     render_error_page(cfg.egress, "SRX-WEB-E03", "Invalid or revoked session."),
@@ -24543,9 +24570,44 @@ fn dispatch(
                                         )
                                     },
                                 ),
-                                Err(e) => ("alert-bad", e.to_string()),
+                                // Give the typed text back on every failure. Only an unreachable
+                                // `srxd` proves that the turn did not start.
+                                Err(e @ WebError::ServiceUnavailable(_)) => {
+                                    return HttpResponse::html(
+                                        e.http_status(),
+                                        render_chat_draft_page(
+                                            cfg.egress,
+                                            "Message not sent",
+                                            &format!("{e} Then send the message again."),
+                                            &prompt_req.prompt,
+                                        ),
+                                    );
+                                }
+                                Err(e) => {
+                                    return HttpResponse::html(
+                                        e.http_status(),
+                                        render_chat_draft_page(
+                                            cfg.egress,
+                                            "No answer for this message",
+                                            &format!(
+                                                "{e} The turn can still be active. Look at the chat before you send the message again."
+                                            ),
+                                            &prompt_req.prompt,
+                                        ),
+                                    );
+                                }
                             },
-                            Err(msg) => ("alert-bad", msg.to_owned()),
+                            Err(msg) => {
+                                return HttpResponse::html(
+                                    400,
+                                    render_chat_draft_page(
+                                        cfg.egress,
+                                        "Message not sent",
+                                        msg,
+                                        &prompt_req.prompt,
+                                    ),
+                                );
+                            }
                         }
                     }
                     "/workspace/daemon/chat/revert" => {
@@ -29315,6 +29377,49 @@ impl WebServer {
 #[cfg(test)]
 mod editor_web_tests {
     use super::*;
+
+    #[test]
+    fn expired_session_keeps_typed_chat_prompt_but_still_needs_login() {
+        let cfg = WebSecurityConfig::default();
+        let auth = Mutex::new(WebAuthState::new());
+        let peer: SocketAddr = "127.0.0.1:12345"
+            .parse()
+            .unwrap_or_else(|e| panic!("parse addr: {e}"));
+        let mut headers = BTreeMap::new();
+        headers.insert("host".to_owned(), "127.0.0.1:8080".to_owned());
+        headers.insert("origin".to_owned(), "http://127.0.0.1:8080".to_owned());
+        headers.insert(
+            "content-type".to_owned(),
+            "application/x-www-form-urlencoded".to_owned(),
+        );
+        let req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/workspace/daemon/chat/prompt".to_owned(),
+            query: BTreeMap::new(),
+            headers,
+            // prompt = "KEEP<b>me</b>" (url-encoded) from a browser with an expired cookie.
+            body: b"session_token=expired-bogus&session_id=s1&agent_mode=Build&prompt=KEEP%3Cb%3Eme%3C%2Fb%3E".to_vec(),
+        };
+        let resp = dispatch(&req, peer, &cfg, &auth, &[], &[]);
+        // Login is still required (no weaker auth), but the draft is not lost.
+        assert_eq!(
+            resp.status, 401,
+            "an expired session must still require login"
+        );
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(
+            body.contains("Session expired"),
+            "shows an expired-session page"
+        );
+        assert!(
+            body.contains("KEEP&lt;b&gt;me&lt;/b&gt;"),
+            "keeps the typed draft, escaped"
+        );
+        assert!(
+            !body.contains("KEEP<b>me</b>"),
+            "draft is escaped, never raw"
+        );
+    }
 
     #[test]
     fn inject_protocol_events_noop_when_empty_and_escapes_when_present() {

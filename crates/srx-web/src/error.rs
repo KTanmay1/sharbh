@@ -47,6 +47,10 @@ pub enum WebError {
     /// Underlying I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// The local `srxd` daemon is not reachable on `client.sock` (HTTP 503). The message is
+    /// plain, operator-facing text; the socket path and system error stay in the server log.
+    #[error("{0}")]
+    ServiceUnavailable(String),
 }
 
 impl WebError {
@@ -67,6 +71,7 @@ impl WebError {
             Self::TooManyRequests(_) => "SRX-WEB-RATE-LIMITED",
             Self::Policy(_) => "SRX-WEB-POLICY",
             Self::Io(_) => "SRX-WEB-IO",
+            Self::ServiceUnavailable(_) => "SRX-WEB-UNAVAILABLE",
         }
     }
 
@@ -83,6 +88,37 @@ impl WebError {
             Self::UnprocessableEntity(_) => 422,
             Self::TooManyRequests(_) => 429,
             Self::Policy(_) | Self::Io(_) => 500,
+            Self::ServiceUnavailable(_) => 503,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WebError;
+
+    #[test]
+    fn service_unavailable_is_plain_503_without_socket_path() {
+        // The daemon-connect chokepoint maps every connect failure to this plain variant.
+        let err = WebError::ServiceUnavailable(
+            "srxd is not available. If it does not run, start it on this machine with: srx daemon start".to_owned(),
+        );
+        assert_eq!(err.code(), "SRX-WEB-UNAVAILABLE");
+        assert_eq!(err.http_status(), 503);
+        let shown = err.to_string();
+        // The page text names the next step and never the socket path or a system errno.
+        assert!(
+            shown.contains("srx daemon start"),
+            "message must name the next step"
+        );
+        assert!(
+            !shown.contains("client.sock"),
+            "socket path must stay in the log"
+        );
+        assert!(!shown.contains(".srx"), "state path must stay in the log");
+        assert!(
+            !shown.to_lowercase().contains("errno"),
+            "system error must stay in the log"
+        );
     }
 }
