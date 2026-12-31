@@ -253,8 +253,13 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
     }
 }
 
-/// Maximum UTF-8 bytes accepted in the interactive composer buffer (`4 KiB`).
-pub const MAX_COMPOSER_BUF_BYTES: usize = 4_096;
+/// Maximum UTF-8 bytes accepted in the interactive composer buffer. Mirrors the
+/// daemon inline prompt ceiling (`CHAT_INLINE_PROMPT_MAX_BYTES`, `48 KiB`), which the
+/// proto sizes to keep `CMD_CHAT_PROMPT` under `SocketPlane::Client`'s `64 KiB` frame cap.
+pub const MAX_COMPOSER_BUF_BYTES: usize = srx_proto::CHAT_INLINE_PROMPT_MAX_BYTES;
+/// Headroom under `INLINE_PAYLOAD_CAP` reserved for the `ChatPromptReq` JSON envelope
+/// (session id, mode, model, field names) when checking an outgoing prompt.
+const COMPOSER_SEND_RESERVE_BYTES: usize = 2 * 1024;
 const MAX_REPORT_TITLE_BYTES: usize = 256;
 const MAX_REPORT_BODY_BYTES: usize = 8_192;
 const MAX_SEARCH_DISPLAY_HITS: usize = 15;
@@ -1373,6 +1378,8 @@ pub fn handle_key_event(
         {
             if app.composer.buffer.len() < MAX_COMPOSER_BUF_BYTES {
                 app.composer.insert_typed_char('\n');
+            } else {
+                notify_composer_limit(app);
             }
         }
         (KeyCode::Enter, mods)
@@ -1382,6 +1389,8 @@ pub fn handle_key_event(
         {
             if app.composer.buffer.len() < MAX_COMPOSER_BUF_BYTES {
                 app.composer.insert_typed_char('\n');
+            } else {
+                notify_composer_limit(app);
             }
         }
         (KeyCode::Tab, KeyModifiers::NONE) => {
@@ -1497,11 +1506,13 @@ pub fn handle_key_event(
         (KeyCode::Char(c), mods)
             if !mods.contains(KeyModifiers::CONTROL)
                 && !c.is_control()
-                && !crate::app::is_bidi_control(c)
-                && app.composer.buffer.len().saturating_add(c.len_utf8())
-                    <= MAX_COMPOSER_BUF_BYTES =>
+                && !crate::app::is_bidi_control(c) =>
         {
-            app.composer.insert_typed_char(c);
+            if app.composer.buffer.len().saturating_add(c.len_utf8()) <= MAX_COMPOSER_BUF_BYTES {
+                app.composer.insert_typed_char(c);
+            } else {
+                notify_composer_limit(app);
+            }
         }
         _ => {}
     }
@@ -1598,12 +1609,25 @@ pub fn read_masked_secret_line(prompt: &str) -> Result<String, String> {
     }
 }
 
+/// Warns once that the composer is full, so a held key or repeated paste does not spam chat.
+fn notify_composer_limit(app: &mut TuiApp) {
+    if !app.composer.limit_notified {
+        app.composer.limit_notified = true;
+        app.push_chat_line(&format!(
+            "[composer] limit reached: {} KiB. Send or delete text before adding more.",
+            MAX_COMPOSER_BUF_BYTES / 1024
+        ));
+    }
+}
+
 /// Inserts a bracketed paste into the focused surface, the way a typed character goes.
 ///
 /// Before bracketed paste was enabled this never ran, so a paste arrived as
 /// keystrokes routed by `handle_key_event`. The routing here matches that
 /// order: the picker query, then the outliner, then the editor, then the chat
 /// composer. A paste never submits; the composer keeps the text for the user.
+/// A paste that would overflow the composer is refused whole with a notice, so
+/// a large paste is never cut without notice.
 pub fn handle_paste_event(app: &mut TuiApp, raw: &str) {
     if app.has_open_approval() || app.report_modal.is_some() {
         return;
@@ -1633,8 +1657,17 @@ pub fn handle_paste_event(app: &mut TuiApp, raw: &str) {
     } else if composer_free && app.active_pane == crate::app::TuiPane::Editor {
         let _ = app.editor.paste_at_cursors(&clean);
     } else {
-        app.composer
-            .insert_pasted_text(&clean, MAX_COMPOSER_BUF_BYTES);
+        let paste_len = clean.len();
+        if !app
+            .composer
+            .insert_pasted_text(&clean, MAX_COMPOSER_BUF_BYTES)
+        {
+            let free = MAX_COMPOSER_BUF_BYTES.saturating_sub(app.composer.buffer.len());
+            app.push_chat_line(&format!(
+                "[composer] paste of {paste_len} bytes does not fit the {} KiB limit ({free} bytes free); nothing inserted.",
+                MAX_COMPOSER_BUF_BYTES / 1024
+            ));
+        }
     }
 }
 
@@ -2101,6 +2134,23 @@ pub fn dispatch_submitted_line(
     }
     app.dismiss_canvas_turn0_hint();
     if !trimmed.starts_with('/') {
+        // The prompt is JSON-escaped into a client frame capped at `INLINE_PAYLOAD_CAP`
+        // (64 KiB). Escaping can roughly double a prompt full of quotes or newlines, so a
+        // 48 KiB message can still overflow the frame. Refuse an oversize prompt, keep it
+        // in the composer, and tell the user, rather than losing it to a failed send.
+        let escaped_len = serde_json::to_string(trimmed)
+            .map(|s| s.len())
+            .unwrap_or_else(|_| trimmed.len());
+        let send_budget = srx_proto::INLINE_PAYLOAD_CAP.saturating_sub(COMPOSER_SEND_RESERVE_BYTES);
+        if escaped_len > send_budget {
+            app.composer.buffer = text.to_owned();
+            app.push_chat_line(&format!(
+                "[composer] message is {} bytes ({escaped_len} after escaping), over the {} KiB send limit; kept in the composer. Shorten it or send less.",
+                trimmed.len(),
+                srx_proto::INLINE_PAYLOAD_CAP / 1024
+            ));
+            return TuiLoopAction::Continue;
+        }
         app.push_chat_line(&format!("> {trimmed}"));
         app.chat_scroll_to_bottom();
         if let Some(b) = bridge {
@@ -2116,7 +2166,12 @@ pub fn dispatch_submitted_line(
                     repo_id.as_deref(),
                 ) {
                     Ok(resp) => app.push_chat_line(&resp.assistant_text),
-                    Err(err) => app.push_chat_line(&format!("[chat error] {err}")),
+                    Err(err) => {
+                        app.composer.buffer = text.to_owned();
+                        app.push_chat_line(&format!(
+                            "[chat error] {err} (message kept in the composer)"
+                        ));
+                    }
                 }
             } else {
                 start_live_chat(app, b, workspace_root, trimmed);
@@ -10317,6 +10372,128 @@ mod sublime_runtime_tests {
         assert_eq!(app.thread_provider_filter, "codex");
         let _ = dispatch_submitted_line(&mut app, "/thread filter all", &ctx, None, None);
         assert_eq!(app.thread_provider_filter, "all");
+    }
+
+    #[test]
+    fn composer_cap_matches_inline_prompt_ceiling() {
+        // The composer accepts up to the daemon inline prompt ceiling, not a 4 KiB stub.
+        assert_eq!(
+            MAX_COMPOSER_BUF_BYTES,
+            srx_proto::CHAT_INLINE_PROMPT_MAX_BYTES
+        );
+        assert_eq!(MAX_COMPOSER_BUF_BYTES, 48 * 1024);
+    }
+
+    #[test]
+    fn composer_refuses_overflowing_paste_and_keeps_text() {
+        let mut c = crate::app::ComposerState::default();
+        c.buffer.push_str("hello");
+        // A paste that would overflow is refused whole; the current text stays.
+        assert!(!c.insert_pasted_text("world!!", 8));
+        assert_eq!(c.buffer, "hello");
+        // A paste that fits is accepted whole.
+        assert!(c.insert_pasted_text("xyz", 8));
+        assert_eq!(c.buffer, "helloxyz");
+    }
+
+    #[test]
+    fn paste_above_the_old_4k_cap_now_fits_whole() {
+        let mut app = TuiApp::new();
+        let text = "b".repeat(4097);
+        handle_paste_event(&mut app, &text);
+        // The old 4 KiB cap cut this to 4096; the new cap keeps all 4097 bytes.
+        assert_eq!(app.composer.buffer.len(), 4097);
+    }
+
+    #[test]
+    fn oversize_paste_warns_and_keeps_composer_unchanged() {
+        let mut app = TuiApp::new();
+        let big = "a".repeat(MAX_COMPOSER_BUF_BYTES + 1);
+        handle_paste_event(&mut app, &big);
+        assert!(app.composer.buffer.is_empty());
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("[composer] paste of"))
+        );
+    }
+
+    #[test]
+    fn typing_at_the_cap_warns_once_and_rearms_after_backspace() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        app.composer.buffer = "x".repeat(MAX_COMPOSER_BUF_BYTES);
+        let warns = |a: &TuiApp| {
+            a.chat_lines
+                .iter()
+                .filter(|l| l.contains("[composer] limit reached"))
+                .count()
+        };
+        let _ = handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.composer.buffer.len(), MAX_COMPOSER_BUF_BYTES);
+        assert_eq!(warns(&app), 1);
+        // A second over-cap key does not spam a second warning.
+        let _ = handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(warns(&app), 1);
+        // Backspace makes room and re-arms the warning.
+        let _ = handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        app.composer.buffer = "x".repeat(MAX_COMPOSER_BUF_BYTES);
+        let _ = handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(warns(&app), 2);
+    }
+
+    #[test]
+    fn message_over_the_escaped_send_budget_is_kept_not_sent() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        // Quotes double under JSON escaping, so 48 KiB of quotes exceeds the 64 KiB frame.
+        let quotes = "\"".repeat(MAX_COMPOSER_BUF_BYTES);
+        let _ = dispatch_submitted_line(&mut app, &quotes, &ctx, None, None);
+        assert_eq!(app.composer.buffer, quotes);
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("over the 64 KiB send limit"))
+        );
+        assert!(!app.chat_lines.iter().any(|l| l.starts_with("> \"")));
+    }
+
+    #[test]
+    fn normal_max_size_message_passes_the_send_budget() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        let text = "a".repeat(MAX_COMPOSER_BUF_BYTES);
+        let _ = dispatch_submitted_line(&mut app, &text, &ctx, None, None);
+        assert!(
+            !app.chat_lines
+                .iter()
+                .any(|l| l.contains("over the 64 KiB send limit"))
+        );
+        assert!(app.chat_lines.iter().any(|l| l.starts_with("> a")));
     }
 
     #[test]

@@ -481,6 +481,8 @@ pub struct ComposerState {
     pub slash_popup_open: bool,
     /// When true, composer is in Vim Normal mode and suppresses `/` slash popup.
     pub vim_normal_mode: bool,
+    /// True after a notice told the user the composer is full, so a held key does not spam it.
+    pub limit_notified: bool,
 }
 
 impl ComposerState {
@@ -506,21 +508,25 @@ impl ComposerState {
         }
     }
 
-    /// Inserts pasted text without ever opening the `/` slash popup.
-    pub fn insert_pasted_text(&mut self, text: &str, max_bytes: usize) {
+    /// Inserts pasted text without ever opening the `/` slash popup. Returns `false`
+    /// and leaves the buffer unchanged when the whole paste would exceed `max_bytes`,
+    /// so the caller can warn instead of silently cutting the paste.
+    #[must_use]
+    pub fn insert_pasted_text(&mut self, text: &str, max_bytes: usize) -> bool {
         self.pending_esc = false;
         self.slash_popup_open = false;
-        for c in text.chars() {
-            if self.buffer.len().saturating_add(c.len_utf8()) > max_bytes {
-                break;
-            }
-            self.buffer.push(c);
+        if self.buffer.len().saturating_add(text.len()) > max_bytes {
+            return false;
         }
+        self.buffer.push_str(text);
+        self.limit_notified = false;
+        true
     }
 
     /// Removes one trailing character and closes the slash popup if buffer empties or leaves `/`.
     pub fn backspace(&mut self) {
         self.pending_esc = false;
+        self.limit_notified = false;
         self.buffer.pop();
         if self.buffer.is_empty() || !self.buffer.starts_with('/') {
             self.slash_popup_open = false;
@@ -536,6 +542,7 @@ impl ComposerState {
             return None;
         }
         self.buffer.clear();
+        self.limit_notified = false;
         let action = SubmitAction::Queue(text);
         self.last_action = Some(action.clone());
         Some(action)
@@ -550,6 +557,7 @@ impl ComposerState {
             return None;
         }
         self.buffer.clear();
+        self.limit_notified = false;
         let action = SubmitAction::Steer(text);
         self.last_action = Some(action.clone());
         Some(action)
