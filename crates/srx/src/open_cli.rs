@@ -1483,13 +1483,16 @@ mod tests {
             "/tmp/repo/.GIT/config",
             "/tmp/repo/.SSH/id_rsa",
             r"repo\.git\hooks\pre-commit",
-            r"C:\repo\.git\COMMIT_EDITMSG",
+            r"C:\repo\.git\config",
         ] {
             assert!(
                 is_protected_local_open_path(Path::new(protected)),
                 "must protect `{protected}`"
             );
         }
+        assert!(!is_protected_local_open_path(Path::new(
+            r"C:\repo\.git\COMMIT_EDITMSG"
+        )));
         assert!(OpenTarget::parse("c:").is_err());
         assert_eq!(
             rel_for_policy(Path::new(r"C:\repo\.git\COMMIT_EDITMSG")),
