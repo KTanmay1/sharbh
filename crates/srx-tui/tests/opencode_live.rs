@@ -394,11 +394,9 @@ mod unix_tui_opencode_tests {
             Some(&work_dir),
             Some(&bridge),
         );
-        assert!(
-            app.chat_lines
-                .iter()
-                .any(|l| l.contains("credentials must use keychain:// references only"))
-        );
+        assert!(app.chat_lines.iter().any(|l| {
+            l.contains("credentials must use keychain://<service>/<account> references only")
+        }));
         let _ = dispatch_submitted_line(
             &mut app,
             "/review ../etc/passwd bad",
@@ -456,6 +454,9 @@ mod unix_tui_opencode_tests {
             .unwrap_or_default();
         assert!(!forked_id.is_empty());
         let fork_prefix = &forked_id[..forked_id.len().min(8)];
+        // /resume replaces the chat with the resumed session's history, so keep the earlier
+        // command output for the assertions below.
+        let pre_resume_log = app.chat_lines.join("\n");
         let _ = dispatch_submitted_line(
             &mut app,
             &format!("/resume {fork_prefix}"),
@@ -510,35 +511,41 @@ mod unix_tui_opencode_tests {
             "expected reopen confirmation: {w8_log}"
         );
         assert!(
-            w8_log.contains("[auth] Refused: credentials must use keychain:// references only."),
-            "{w8_log}"
+            pre_resume_log.contains("[auth] Refused: credentials must use keychain://<service>/<account> references only."),
+            "{pre_resume_log}"
         );
         assert!(
-            w8_log.contains("[auth] status=stored_ref refs=1"),
-            "{w8_log}"
-        );
-        assert!(w8_log.contains("[auth] status=switched refs=1"), "{w8_log}");
-        assert!(w8_log.contains("[auth] status=removed refs=0"), "{w8_log}");
-        assert!(
-            w8_log.contains("[machines] add 'devbox' ok (1 configured)."),
-            "{w8_log}"
+            pre_resume_log.contains("[auth] status=stored_ref refs=1"),
+            "{pre_resume_log}"
         );
         assert!(
-            w8_log.contains("[machines] remove 'devbox' ok (0 configured)."),
-            "{w8_log}"
+            pre_resume_log.contains("[auth] status=switched refs=1"),
+            "{pre_resume_log}"
         );
         assert!(
-            w8_log.contains(&format!("[sessions] 2 matching session(s) for '{sid}':")),
-            "{w8_log}"
+            pre_resume_log.contains("[auth] status=removed refs=0"),
+            "{pre_resume_log}"
+        );
+        assert!(
+            pre_resume_log.contains("[machines] add 'devbox' ok (1 configured)."),
+            "{pre_resume_log}"
+        );
+        assert!(
+            pre_resume_log.contains("[machines] remove 'devbox' ok (0 configured)."),
+            "{pre_resume_log}"
+        );
+        assert!(
+            pre_resume_log.contains(&format!("[sessions] 2 matching session(s) for '{sid}':")),
+            "{pre_resume_log}"
         );
         let sid_prefix = &sid[..sid.len().min(8)];
         assert!(
-            w8_log.contains(&format!("forked_from={sid_prefix}")),
-            "expected forked_from={sid_prefix} in /sessions output: {w8_log}"
+            pre_resume_log.contains(&format!("forked_from={sid_prefix}")),
+            "expected forked_from={sid_prefix} in /sessions output: {pre_resume_log}"
         );
         assert!(
-            w8_log.contains("[find] ") && w8_log.contains("matching node(s) in "),
-            "expected /find header in output: {w8_log}"
+            pre_resume_log.contains("[find] ") && pre_resume_log.contains("matching node(s) in "),
+            "expected /find header in output: {pre_resume_log}"
         );
 
         let _ = dispatch_submitted_line(
@@ -570,6 +577,7 @@ mod unix_tui_opencode_tests {
             Some(&work_dir),
             Some(&bridge),
         );
+        let pre_title_resume_log = app.chat_lines.join("\n");
         app.active_chat_session_id = None;
         let _ = dispatch_submitted_line(
             &mut app,
@@ -581,16 +589,16 @@ mod unix_tui_opencode_tests {
         assert_eq!(app.active_chat_session_id.as_deref(), Some(sid.as_str()));
         let w12_log = app.chat_lines.join("\n");
         assert!(
-            w12_log.contains("[archived]"),
-            "expected [archived] tag in /sessions --archived: {w12_log}"
+            pre_title_resume_log.contains("[archived]"),
+            "expected [archived] tag in /sessions --archived: {pre_title_resume_log}"
         );
         assert!(
-            w12_log.contains(&format!("[unarchive] restored {sid}")),
-            "expected /unarchive confirmation: {w12_log}"
+            pre_title_resume_log.contains(&format!("[unarchive] restored {sid}")),
+            "expected /unarchive confirmation: {pre_title_resume_log}"
         );
         assert!(
-            w12_log.contains(&format!("[rename] {sid} -> Wave12 TUI Title")),
-            "expected /rename confirmation: {w12_log}"
+            pre_title_resume_log.contains(&format!("[rename] {sid} -> Wave12 TUI Title")),
+            "expected /rename confirmation: {pre_title_resume_log}"
         );
         assert!(
             w12_log.contains("\"Wave12 TUI Title\""),
@@ -631,34 +639,48 @@ mod unix_tui_opencode_tests {
         assert_eq!(persisted.default_prompt_delivery, "queue");
         assert_eq!(persisted.thinking_level, "high");
         assert_eq!(persisted.diff_mode, "split");
-        let w6_log = app.chat_lines.join("\n");
         assert!(
-            w6_log.contains(&format!("[fork] forked {sid} -> ")),
-            "{w6_log}"
+            pre_resume_log.contains(&format!("[fork] forked {sid} -> ")),
+            "{pre_resume_log}"
         );
-        assert!(w6_log.contains("[stats] sessions="), "{w6_log}");
         assert!(
-            w6_log.contains("[diff-comments] 1 diff comment(s):"),
-            "{w6_log}"
+            pre_resume_log.contains("[stats] sessions="),
+            "{pre_resume_log}"
         );
-        assert!(w6_log.contains("[new] created "), "{w6_log}");
-        assert!(w6_log.contains("[agent] mode=Explore session="), "{w6_log}");
-        assert!(w6_log.contains("-> repo-alt (moved=true)"), "{w6_log}");
         assert!(
-            w6_log.contains("[import] Refused: path must be a regular non-symlink file."),
-            "{w6_log}"
+            diff_comments_log.contains("[diff-comments] 1 diff comment(s):"),
+            "{diff_comments_log}"
         );
-        assert!(w6_log.contains("[import] imported "), "{w6_log}");
-        assert!(w6_log.contains("tainted="), "{w6_log}");
         assert!(
-            w6_log.contains(&format!(
+            pre_resume_log.contains("[new] created "),
+            "{pre_resume_log}"
+        );
+        assert!(
+            pre_resume_log.contains("[agent] mode=Explore session="),
+            "{pre_resume_log}"
+        );
+        assert!(
+            pre_resume_log.contains("-> repo-alt (moved=true)"),
+            "{pre_resume_log}"
+        );
+        assert!(
+            pre_resume_log.contains("[import] Refused: path must be a regular non-symlink file."),
+            "{pre_resume_log}"
+        );
+        assert!(
+            pre_resume_log.contains("[import] imported "),
+            "{pre_resume_log}"
+        );
+        assert!(pre_resume_log.contains("tainted="), "{pre_resume_log}");
+        assert!(
+            pre_resume_log.contains(&format!(
                 "[cancel-inbox] session={sid} inbox_id={cancel_id} cancelled="
             )),
-            "{w6_log}"
+            "{pre_resume_log}"
         );
         assert!(
-            w6_log.contains(&format!("[delete] archived {sid}")),
-            "{w6_log}"
+            pre_title_resume_log.contains(&format!("[delete] archived {sid}")),
+            "{pre_title_resume_log}"
         );
 
         // Wave 9: /diff-comments add|list with path guard, secret scrubbing, and resolve/reopen.
