@@ -1119,8 +1119,8 @@ CI enforces every row below before merging changes to `srx-policy`, `srx-sandbox
 
 ### Edge Ingress OAuth Custody and Managed CLI Catalog ([ADR-0046](../adr/0046-ingress.md))
 
-* **OAuth 2.1 custody boundary:** Keep all TLS, `PKCE S256` refresh, `RFC 9700` rotation, and remote JWKS fetches inside `srx-proxy` (`srx-sandbox`). Serve `RFC 9728` metadata (`<= 64 KiB`) and check `RFC 8707` audience on loopback `/mcp`. Keep `srx-mcp` at `default = []`.
-* **Managed CLI catalog (`FF-037`):** Keep `ManagedCliCatalog` opt-in (`enabled_by_opt_in = false`) across `31` external BYO-subscription `Interop` targets. Enforce the `72 h` witness age-gate (`FF-170`), `DSSE`/`TUF` signatures, `crlState == Good`, `--ignore-scripts`, `AirgapLocal` download blocks, and `bin-locks.toml` SHA-256 pinning. Run each spawned binary inside `Tier2OsSandbox`.
+* **OAuth 2.1 custody boundary:** Keep all TLS, `PKCE S256` refresh, `RFC 9700` rotation, and remote JWKS fetches inside `srx-proxy` (`srx-sandbox`). Load allowed issuers from Ed25519-signed `<state_dir>/oauth-issuers.json` (`O_NOFOLLOW`, duplicate-key JSON reject). Enforce split refresh timeouts (`5 s` lock wait exiting `EX_TEMPFAIL 75`, `8 s` HTTP grant). Serve `RFC 9728` metadata (`<= 64 KiB`), check `RFC 8707` audience, and accept opt-in offline `srx.mcp.cap.v1\0` capability tokens on loopback `/mcp`. Expose `srx-proxy --hmac-verify-stdin` for constant-time HMAC-SHA256 checks that return boolean JSON only. Keep `srx-mcp` at `default = []` with zero TLS in normal dependencies.
+* **Managed CLI catalog (`FF-037`):** Keep `ManagedCliCatalog` opt-in (`enabled_by_opt_in = false`) across `31` external BYO-subscription `Interop` targets. Enforce the single `7 d` (`168 h`) witness age-gate (`WITNESS_MIN_RELEASE_AGE_SECS = 604800`), `DSSE`/`TUF` signatures, `PluginCrlState::Fresh`, `--ignore-scripts`, `AirgapLocal` download blocks, and `bin-locks.toml` v2 (`BIN_LOCKS_SCHEMA_VERSION = 2`) SHA-256 and optional `bundle_merkle_blake3` directory-tree pinning. Run each spawned binary inside `Tier2OsSandbox`.
 
 ---
 

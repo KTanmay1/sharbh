@@ -170,10 +170,10 @@ flowchart LR
 Because `.srx-update-state.toml` lives outside `srx-kernel.db`, release `TUF` epoch state never rewinds on any DB rollback. When `active_schema_version > previous_schema_version`:
 
 1. **Acquire locks and stop daemons:** Stop `srxd` and acquire both `.srx-update.lock` and `DbCustodyLock`. Confirm zero live `srxd` processes hold the database.
-2. **Checkpoint and snapshot security rows:** Checkpoint WAL and read all rows from `plugin_revocations`, `plugin_taps`, `consumed_receipts`, `org_policy_state`, and `paired_devices` where `revoked != 0` into a bounded buffer (`<= 16 MiB`; fail closed if exceeded).
+2. **Checkpoint and snapshot security rows:** Checkpoint WAL and read all rows from `plugin_revocations`, `plugin_taps`, `consumed_receipts`, `org_policy_state`, `paired_devices` where `revoked != 0`, `scheduled_grants`, and `scheduled_grant_daily_spend` (`ADR-0046`, `KERNEL_V23`) into a bounded buffer (`<= 16 MiB`; fail closed if exceeded).
 3. **Write recovery journal before swap:** Write and `fsync` `<state_dir>/security-rollback-journal.bin` (`0600` / user DACL, `pending_reapply = true`). Make `srx-store` refuse to open `srx-kernel.db` while this journal exists until replay finishes.
 4. **Verify and swap backup:** Open `.pre-v<V_new>.bak` with `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NOFOLLOW`, verify mode `0600`, `PRAGMA quick_check`, and `user_version == V_old`. Remove `-wal`, `-shm`, and `-journal` sidecars. Move `srx-kernel.db` to `.rolled-back-v<V_new>-<ts>` (`0600`) and rename the backup into place.
-5. **Replay rows with lattice joins:** Open the restored DB and run `BEGIN IMMEDIATE`. Re-apply `plugin_revocations` (union of `BundleDigest` tombstones, `expires_ns` kept `NULL` for `BundleDigest`, max `epoch`), `plugin_taps` (max `root_version`, `snapshot_version`, `timestamp_version`, `crl_epoch`, `last_verified_ns`), `consumed_receipts` (union), `org_policy_state` (max monotonicity), and `paired_devices.revoked = 1`. Run `COMMIT`, delete the journal, and run [plugins.md](./plugins.md) §4 plugin demotion.
+5. **Replay rows with lattice joins:** Open the restored DB and run `BEGIN IMMEDIATE`. Re-apply `plugin_revocations` (union of `BundleDigest` tombstones, `expires_ns` kept `NULL` for `BundleDigest`, max `epoch`), `plugin_taps` (max `root_version`, `snapshot_version`, `timestamp_version`, `crl_epoch`, `last_verified_ns`), `consumed_receipts` (union), `org_policy_state` (max monotonicity), and `paired_devices.revoked = 1`. Re-apply `scheduled_grants` (max `runs_used`, max `spent_micro_usd`, max `revocation_epoch`, union of non-null `revoked_ns` tombstones with earliest `revoked_ns`). Re-apply `scheduled_grant_daily_spend` (max `spent_micro_usd` per `(grant_id, day_utc)` and clear stale `reserved_micro_usd`). Run `COMMIT`, delete the journal, and run [plugins.md](./plugins.md) §4 plugin demotion.
 6. **Same-schema or expired-backup cases:** If `active_schema_version == previous_schema_version`, skip DB swap. If `.pre-v<V_new>.bak` is missing (exempt the active `N-1` backup from `24 h` GC in normal operation), fail closed and print manual recovery instructions.
 7. **Leave `srx-audit.db` untouched:** Never swap or truncate `srx-audit.db`.
 
@@ -238,7 +238,7 @@ Because `.srx-update-state.toml` lives outside `srx-kernel.db`, release `TUF` ep
 | **Repudiation** | Upgrade or rollback lacks audit record. | Append `FULL-sync Receipt` (`CheckpointEvent` or `OperatorOverride`) to frozen `srx-audit.db` (pending sidecar if busy). |
 | **Information Disclosure** | Proxy credentials or private mirror URLs leaked in logs. | Route fetch via `hub_download.rs`, redact headers, and strip ANSI/BiDi before terminal output. |
 | **Denial of Service** | Crash loop or gzip bomb during unpack. | Transient `3`-crash/`60 s` `Boot Watchdog`, `MAX_ARCHIVE_BYTES = 256 MiB`, `MAX_EXTRACTED_TOTAL_BYTES = 512 MiB`. |
-| **Elevation of Privilege** | Rollback re-enables revoked plugins or violates `OrgMdm` floor. | Sidecar `.srx-update-state.toml`, journaled replay of all 5 non-rewindable SQLite tables, `OrgMdm` `UpdateRelease` gate. |
+| **Elevation of Privilege** | Rollback re-enables revoked plugins or violates `OrgMdm` floor. | Sidecar `.srx-update-state.toml`, journaled replay of all 7 non-rewindable SQLite tables, `OrgMdm` `UpdateRelease` gate. |
 
 ### 3. Competitive Positioning and TCO
 
@@ -264,7 +264,7 @@ Because `.srx-update-state.toml` lives outside `srx-kernel.db`, release `TUF` ep
 
 ### 6. Go-to-Market (GTM) Strategy
 
-* **`v0.2.0`:** Ship `ReleaseTrustBundle` (`2-of-3`), sidecar `.srx-update-state.toml`, `N-1` rollback slot, transient `Boot Watchdog`, 5-table DB rollback journal, `hub_download.rs` fetch, and mandatory CI native signatures.
+* **`v0.2.0`:** Ship `ReleaseTrustBundle` (`2-of-3`), sidecar `.srx-update-state.toml`, `N-1` rollback slot, transient `Boot Watchdog`, 7-table DB rollback journal, `hub_download.rs` fetch, and mandatory CI native signatures.
 * **`v0.2.x`:** Replace `tar`/`unzip` subprocesses with vetted pure-Rust archive crates. Publish offline `OfflineSigstoreBundle` docs on `sharbh.dev`.
 * **`v0.3.0`:** Integrate `ocpatch-v1` delta updates with a pure-Rust `zstd` `DeltaDecompressor` and optional `OrgMdm` staged fleet rollouts.
 
@@ -305,7 +305,7 @@ All changes stay inside the frozen `44` active Track A crates and `17` excluded 
 8. **`Modify` [crates/srxd/src/main.rs](../crates/srxd/src/main.rs)** —
    * Accept optional `--install-prefix` (else infer from `current_exe()`).
    * On normal daemon startup only (exclude `--once-ready-print`, `--version`, `--help`), acquire `srxd.trial.lock` and increment `boot_attempts` when `phase == Trial`.
-   * If `boot_attempts >= 3` inside `60 s`, trigger `rollback_standalone_slot` plus 5-table DB journal replay (halt if crossing a `min_allowed_semver` bump), write `CheckpointEvent` receipt (or `pending_audit_receipt` if busy), and exit for `N-1` restart.
+   * If `boot_attempts >= 3` inside `60 s`, trigger `rollback_standalone_slot` plus 7-table DB journal replay (halt if crossing a `min_allowed_semver` bump), write `CheckpointEvent` receipt (or `pending_audit_receipt` if busy), and exit for `N-1` restart.
    * Inside `serve_daemon`, after `10 s` uptime plus `CMD_PING` and SQLite read/write check, commit `phase = Committed`, `boot_healthy = true`, `boot_attempts = 0`, and advance `min_allowed_semver`. Flush any `pending_audit_receipt`.
 9. **`Create` `crates/srx/tests/update_rollback.rs` (new Tier 1 test)** — Test:
    * `ReleaseTrustBundle` accept/reject, `root_chain` `v1 -> v2 -> v3`, and cross-envelope mismatch rejection.
@@ -313,7 +313,7 @@ All changes stay inside the frozen `44` active Track A crates and `17` excluded 
    * `N-1` slot retention, guarded promotion, and `srx update rollback`.
    * Transient watchdog rollback after three crashes in `60 s` (and zero increment from `--once-ready-print` or CLI flags).
    * `0600` mode on `.srx-update-state.toml` and `security-rollback-journal.bin`.
-   * Survival of all 5 non-rewindable SQLite tables across a simulated DB backup restore.
+   * Survival of all 7 non-rewindable SQLite tables across a simulated DB backup restore.
 
 ### Wave C (`v0.2.0` Release Signing Binary + `v0.2.x` Pure-Rust Extraction + `v0.3.0` Deltas)
 

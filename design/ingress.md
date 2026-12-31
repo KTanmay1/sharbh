@@ -557,6 +557,12 @@ All four implementation phases landed on `main` inside the frozen `44`-crate Tra
 * **Storage and webhooks (`4217d83e0`):** Added `KERNEL_V22` (`95` tables, `scheduled_grants`) and `srx-bots.db` v3 (`bot_edge_endpoints`, `bot_grant_consumption`, `Ed25519` webhook verifier).
 * **MCP OAuth and catalog (`ff32a6452`):** Added `RFC 9728` and `RFC 8707` custody in `srx-mcp`, plus the 31-entry disabled `FF-037` `ManagedCliCatalog` in `srx-agent`.
 * **Daemon and CLI (`474935811`):** Wired `0x0148..=0x014F` in `srxd` and added `srx grant`, `srx edge`, and `srx cli-catalog` CLI commands.
+* **Converged hardening wave (`a61094a0f`, `9b1d38d7e`, `23d655536`, `805a2d552`):**
+  * Aligned [ADR-0046](../adr/0046-ingress.md), `specs/proto.md`, and `specs/kernel.md` to `KERNEL_V23`, `srx-bots.db` v4, and opcodes `0x0148..=0x0151`.
+  * Added `KERNEL_V23` (`96` tables, `scheduled_grant_daily_spend`, monotonic trigger, `spend_reservations` table-swap) plus `reserve_scheduled_grant`, `settle_scheduled_grant`, and `revoke_all_workspace_grants`.
+  * Upgraded `srx-bots.db` to v4 (`bot_trigger_rules`, additive `bot_edge_endpoints` columns, pre-version backup, `Ed25519` anti-downgrade, and `MAX(hop_count)` loop guard).
+  * Hardened `oauth-issuers.json` signatures, split refresh timeouts (`5 s` lock wait `EX_TEMPFAIL 75`, `8 s` HTTP grant), `srx-proxy --hmac-verify-stdin`, offline `srx.mcp.cap.v1\0` tokens, single `7 d` (`168 h`) witness age-gate, and `bin-locks.toml` v2 `bundle_merkle_blake3` pinning.
+  * Moved `0x0148..=0x0151` to `Lane::Serial` in `srxd`, added zero-SQLite `edge-ingress.json` capability URLs and `b"srx.relay.arrival.v1\0"` attestations in `srx-relay`, added `revoke-all`, `verify`, and `install` CLI subcommands, and landed Tier 1 external tests (`oauth_edge`, `edge_ingress_cap`, `oauth_ingress`, `ingress_rpc`, `kernel_v23`).
 
 Named IANA timezone activation stays gated on the `v0.2.0` `jiff` binary-size audit.
 
