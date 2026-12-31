@@ -718,6 +718,40 @@ pub fn detect_host_probes_fast() -> RawHostProbes {
     }
 }
 
+/// Returns `true` only when host power state admits `RFC-H1B` speculative drafts.
+///
+/// Admits `(RawPowerState::Ac, RawProbeStatus::Live)` by default. Headless mains-only servers
+/// that report `(RawPowerState::Unknown, RawProbeStatus::Unsupported)` require explicit
+/// `allow_headless_mains = true`. `Battery`, `LowPower`, and `Degraded` always fail closed.
+pub const fn is_speculation_power_admitted(
+    state: RawPowerState,
+    status: RawProbeStatus,
+    allow_headless_mains: bool,
+) -> bool {
+    match (state, status) {
+        (RawPowerState::Ac, RawProbeStatus::Live) => true,
+        (RawPowerState::Unknown, RawProbeStatus::Unsupported) => allow_headless_mains,
+        _ => false,
+    }
+}
+
+/// Thin trait wrapping existing `srx-sys::hardware` power probes (`RFC-H1B`, `#![forbid(unsafe_code)]`).
+pub trait PowerSourceProbe: Send + Sync {
+    /// Returns `(power_state, probe_status)` from the underlying host probe.
+    fn probe_power(&self) -> (RawPowerState, RawProbeStatus);
+}
+
+/// Default OS power probe backed by [`detect_host_probes`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NativePowerSourceProbe;
+
+impl PowerSourceProbe for NativePowerSourceProbe {
+    fn probe_power(&self) -> (RawPowerState, RawProbeStatus) {
+        let probes = detect_host_probes();
+        (probes.power_state, probes.power_status)
+    }
+}
+
 pub fn detect_host_probes() -> RawHostProbes {
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
@@ -1652,5 +1686,44 @@ Pages purgeable:                                 240.
             parse_windows_reg_vram_bytes(bad_bin_hex, "HardwareInformation.MemorySize"),
             None
         );
+    }
+
+    #[test]
+    fn speculation_power_gate_fails_closed_on_battery_low_power_unknown_and_unsupported() {
+        assert!(is_speculation_power_admitted(
+            RawPowerState::Ac,
+            RawProbeStatus::Live,
+            false
+        ));
+        assert!(!is_speculation_power_admitted(
+            RawPowerState::Ac,
+            RawProbeStatus::Degraded,
+            true
+        ));
+        assert!(!is_speculation_power_admitted(
+            RawPowerState::Battery,
+            RawProbeStatus::Live,
+            true
+        ));
+        assert!(!is_speculation_power_admitted(
+            RawPowerState::LowPower,
+            RawProbeStatus::Live,
+            true
+        ));
+        assert!(!is_speculation_power_admitted(
+            RawPowerState::Unknown,
+            RawProbeStatus::Live,
+            true
+        ));
+        assert!(!is_speculation_power_admitted(
+            RawPowerState::Unknown,
+            RawProbeStatus::Unsupported,
+            false
+        ));
+        assert!(is_speculation_power_admitted(
+            RawPowerState::Unknown,
+            RawProbeStatus::Unsupported,
+            true
+        ));
     }
 }

@@ -2981,6 +2981,12 @@ impl AuditLedger for AuditStore {
             {
                 merged = grant_ext.merge_into_ext_jcs(&merged)?;
             }
+            if map.contains_key(srx_kernel::SPECULATE_EXT_KEY)
+                && let Some(spec_ext) =
+                    srx_kernel::SpeculateExtV1::extract_from_ext_jcs(&entry.payload_jcs)?
+            {
+                merged = spec_ext.merge_into_ext_jcs(&merged)?;
+            }
         }
         self.append_event_with_ext(entry, &merged)
     }

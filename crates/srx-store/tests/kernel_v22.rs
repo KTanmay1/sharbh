@@ -18,7 +18,7 @@ use srx_store::{
     KERNEL_V6_DDL, KERNEL_V7_DDL, KERNEL_V8_DDL, KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL,
     KERNEL_V12_DDL, KERNEL_V13_DDL, KERNEL_V14_DDL, KERNEL_V15_DDL, KERNEL_V16_DDL, KERNEL_V17_DDL,
     KERNEL_V18_DDL, KERNEL_V19_DDL, KERNEL_V20_DDL, KERNEL_V21_DDL, KERNEL_V21_USER_VERSION,
-    KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION, KernelStore, migration_backup_path_for,
+    KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KernelStore, migration_backup_path_for,
     partitions::{TableRewindClass, table_rewind_class},
 };
 use std::fs;
@@ -78,7 +78,7 @@ fn sample_signed_grant(
 
 #[test]
 fn migrates_v21_to_v22_with_backup_and_non_rewindable_crud() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V23_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V24_USER_VERSION);
     assert_eq!(
         table_rewind_class("scheduled_grants"),
         Some(TableRewindClass::NonRewindable)
@@ -101,10 +101,10 @@ fn migrates_v21_to_v22_with_backup_and_non_rewindable_crud() -> TestResult {
 
     let now_ns = 1_700_000_000_000_000_000i64;
     let store = KernelStore::open_at(&db_path, now_ns)?;
-    assert_eq!(store.user_version()?, KERNEL_V23_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V23_TABLE_COUNT);
+    assert_eq!(store.user_version()?, KERNEL_V24_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V24_TABLE_COUNT);
 
-    let bak = migration_backup_path_for(&db_path, KERNEL_V23_USER_VERSION);
+    let bak = migration_backup_path_for(&db_path, KERNEL_V24_USER_VERSION);
     assert!(bak.is_file(), "missing v22 backup: {}", bak.display());
     let bak_conn = Connection::open_with_flags(&bak, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let bak_ver: u32 = bak_conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

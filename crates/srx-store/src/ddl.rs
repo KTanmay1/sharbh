@@ -449,8 +449,11 @@ pub const KERNEL_V22_USER_VERSION: u32 = 22;
 /// `srx-kernel.db` schema version for converged scheduled grant ledger (`ADR-0046`, `design/ingress.md`).
 pub const KERNEL_V23_USER_VERSION: u32 = 23;
 
-/// Active `srx-kernel.db` schema version (`user_version = 23`).
-pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V23_USER_VERSION;
+/// `srx-kernel.db` schema version for speculative pre-build drafts (`RFC-H1B`, `design/speculate.md`).
+pub const KERNEL_V24_USER_VERSION: u32 = 24;
+
+/// Active `srx-kernel.db` schema version (`user_version = 24`).
+pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V24_USER_VERSION;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 2` (`46 + 6`).
 pub const KERNEL_V2_TABLE_COUNT: usize = 52;
@@ -517,6 +520,9 @@ pub const KERNEL_V22_TABLE_COUNT: usize = 95;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 23` (`95 + 1`).
 pub const KERNEL_V23_TABLE_COUNT: usize = 96;
+
+/// Expected total user table count in `srx-kernel.db` at `user_version = 24` (`96 + 1`).
+pub const KERNEL_V24_TABLE_COUNT: usize = 97;
 
 /// `v1 -> v2` `ALTER TABLE` statements and additive `v0.2.0` `STRICT` tables.
 pub const KERNEL_V2_DDL: &str = r#"
@@ -1528,6 +1534,30 @@ BEGIN
     SELECT RAISE(ABORT, 'scheduled_grants revocation_epoch cannot decrease')
     WHERE NEW.revocation_epoch < OLD.revocation_epoch;
 END;
+"#;
+
+/// Additive `v23 -> v24` DDL (`RFC-H1B`, `design/speculate.md`): speculative pre-build drafts.
+/// Intentionally omits `IF NOT EXISTS` so a corrupt pre-existing table fails the migration
+/// transaction and restores the `VACUUM INTO` backup intact.
+pub const KERNEL_V24_DDL: &str = r#"
+CREATE TABLE speculative_prebuilds (
+    draft_id BLOB PRIMARY KEY CHECK (length(draft_id) = 16),
+    workspace_id BLOB NOT NULL CHECK (length(workspace_id) = 16),
+    plan_item_id TEXT NOT NULL CHECK (length(plan_item_id) BETWEEN 1 AND 128),
+    plan_digest_blake3 BLOB NOT NULL CHECK (length(plan_digest_blake3) = 32),
+    base_head_oid BLOB NOT NULL CHECK (length(base_head_oid) IN (20, 32)),
+    worktree_lease_id BLOB NULL CHECK (worktree_lease_id IS NULL OR length(worktree_lease_id) = 16),
+    ghost_commit_oid BLOB NULL CHECK (ghost_commit_oid IS NULL OR length(ghost_commit_oid) IN (20, 32)),
+    state TEXT NOT NULL CHECK (state IN ('Queued','Building','Ready','Opened','Evicted','Failed')),
+    evidence_cas_blake3 BLOB NULL CHECK (evidence_cas_blake3 IS NULL OR length(evidence_cas_blake3) = 32),
+    cloud_spend_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK (cloud_spend_micro_usd >= 0),
+    created_ns INTEGER NOT NULL,
+    expires_ns INTEGER NOT NULL CHECK (expires_ns > created_ns),
+    evicted_reason TEXT NULL CHECK (evicted_reason IS NULL OR length(evicted_reason) <= 256)
+) STRICT;
+
+CREATE INDEX idx_speculative_prebuilds_workspace_state
+    ON speculative_prebuilds (workspace_id, state, created_ns);
 "#;
 
 /// Opens connection pragmas mandated by `specs/kernel.md` Section 3.1.

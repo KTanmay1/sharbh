@@ -476,6 +476,21 @@ impl Default for TwinPolicyContext {
     }
 }
 
+/// Sidecar speculative draft and pre-build attributes (`RFC-H1B`, `design/speculate.md`).
+///
+/// Defaults fail closed (`opt_in = false`, `power_admitted = false`, `plan_digest_signed = false`,
+/// zero cloud spend cap).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeculatePolicyContext {
+    pub opt_in: bool,
+    pub power_admitted: bool,
+    pub scope_frozen: bool,
+    pub plan_digest_signed: bool,
+    pub projected_cloud_spend_micro_usd: i64,
+    pub cap_cloud_spend_micro_usd: i64,
+}
+
 impl Default for ReproPolicyContext {
     fn default() -> Self {
         Self {
@@ -1584,6 +1599,7 @@ impl CedarPolicyEngine {
         update_release: Option<&UpdateReleasePolicyContext>,
         task_env: &TaskEnvPolicyContext,
         scheduled_grant: &ScheduledGrantPolicyContext,
+        speculate: &SpeculatePolicyContext,
     ) -> Result<Context, PolicyError> {
         let active_slug =
             validate_bot_profile_slug_attr(bot_profile.active_profile_slug.as_deref())?;
@@ -1920,6 +1936,30 @@ impl CedarPolicyEngine {
                 "twinMemoryMib".to_owned(),
                 RestrictedExpression::new_long(twin.memory_mib),
             ),
+            (
+                "speculateOptIn".to_owned(),
+                RestrictedExpression::new_bool(speculate.opt_in),
+            ),
+            (
+                "speculatePowerAdmitted".to_owned(),
+                RestrictedExpression::new_bool(speculate.power_admitted),
+            ),
+            (
+                "speculateScopeFrozen".to_owned(),
+                RestrictedExpression::new_bool(speculate.scope_frozen),
+            ),
+            (
+                "speculatePlanDigestSigned".to_owned(),
+                RestrictedExpression::new_bool(speculate.plan_digest_signed),
+            ),
+            (
+                "speculateProjectedCloudSpendMicroUsd".to_owned(),
+                RestrictedExpression::new_long(speculate.projected_cloud_spend_micro_usd),
+            ),
+            (
+                "speculateCapCloudSpendMicroUsd".to_owned(),
+                RestrictedExpression::new_long(speculate.cap_cloud_spend_micro_usd),
+            ),
         ]);
 
         Context::from_pairs(ctx_map).map_err(|e| PolicyError::EntityParse(e.to_string()))
@@ -1955,6 +1995,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -1986,6 +2027,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2017,6 +2059,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2051,6 +2094,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2082,6 +2126,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2113,6 +2158,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2144,6 +2190,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2175,6 +2222,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2206,6 +2254,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2237,6 +2286,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2268,6 +2318,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2299,6 +2350,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2330,6 +2382,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2361,6 +2414,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2392,6 +2446,7 @@ impl CedarPolicyEngine {
             Some(update_release),
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2423,6 +2478,7 @@ impl CedarPolicyEngine {
             None,
             task_env,
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2454,6 +2510,7 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             scheduled_grant,
+            &SpeculatePolicyContext::default(),
             now_ns,
         )
     }
@@ -2485,6 +2542,39 @@ impl CedarPolicyEngine {
             None,
             &TaskEnvPolicyContext::default(),
             &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
+            now_ns,
+        )
+    }
+
+    /// Evaluates a policy request with sidecar speculative pre-build attributes (`RFC-H1B`).
+    pub fn evaluate_with_speculate_attrs(
+        &self,
+        request: &PolicyRequest,
+        speculate: &SpeculatePolicyContext,
+        now_ns: i64,
+    ) -> Result<PolicyDecision, PolicyError> {
+        self.evaluate_internal(
+            request,
+            None,
+            PluginCrlState::UnboundLocal,
+            false,
+            AirgapEvalAttrs::default(),
+            &MeshPolicyContext::default(),
+            None,
+            &BotProfilePolicyContext::default(),
+            &SpacePolicyContext::default(),
+            &BrowserTakeoverPolicyContext::default(),
+            &ReviewPolicyContext::default(),
+            &ContractPolicyContext::default(),
+            &ReproPolicyContext::default(),
+            &HavoPolicyContext::default(),
+            &TwinPolicyContext::default(),
+            None,
+            None,
+            &TaskEnvPolicyContext::default(),
+            &ScheduledGrantPolicyContext::default(),
+            speculate,
             now_ns,
         )
     }
@@ -2511,6 +2601,7 @@ impl CedarPolicyEngine {
         update_release: Option<&UpdateReleasePolicyContext>,
         task_env: &TaskEnvPolicyContext,
         scheduled_grant: &ScheduledGrantPolicyContext,
+        speculate: &SpeculatePolicyContext,
         now_ns: i64,
     ) -> Result<PolicyDecision, PolicyError> {
         validate_mesh_context(mesh)?;
@@ -2559,6 +2650,7 @@ impl CedarPolicyEngine {
             update_release,
             task_env,
             scheduled_grant,
+            speculate,
         )?;
 
         let cedar_req = Request::new(p_uid, a_uid, r_uid, context, Some(&self.schema))

@@ -290,6 +290,9 @@ pub const EXT_CAP_EDGE_INGRESS_V1: &str = "edge_ingress_v1";
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for stateful runtime twins (`RFC-C2`).
 pub const EXT_CAP_TWIN_V1: &str = "twin_v1";
 
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for speculative drafts (`RFC-H1B`).
+pub const EXT_CAP_SPECULATE_V1: &str = "speculate_v1";
+
 /// Maximum number of capability tokens inside one `EXT_TAG_CAP_EXT_V2` payload.
 pub const CAP_EXT_V2_MAX_TOKENS: usize = 64;
 
@@ -717,8 +720,12 @@ pub mod rpc_kind {
     pub const CMD_MESH_LIST_PEERS: u16 = 0x0B0D;
     pub const CMD_MESH_UPDATE_PEER_TRUST: u16 = 0x0B0E;
     pub const CMD_MESH_HEARTBEAT: u16 = 0x0B0F;
-    // 0x0BE0..=0x0BFF reserved for srx-dream.
+    // 0x0BE0..=0x0BFF reserved for srx-dream and RFC-H1B speculative drafts (`EXT_CAP_SPECULATE_V1`).
     pub const DREAM_START: u16 = 0x0BE0;
+    pub const CMD_SPECULATE_DRAFT_LIST: u16 = 0x0BE0;
+    pub const CMD_SPECULATE_DRAFT_OPEN: u16 = 0x0BE1;
+    pub const CMD_SPECULATE_DRAFT_DISCARD: u16 = 0x0BE2;
+    pub const CMD_SPECULATE_FREEZE: u16 = 0x0BE3;
     pub const DESIGN_RANGE_START: u16 = 0x0C00;
     pub const PAIR_START: u16 = 0x0D01;
     pub const APPROVAL_START: u16 = 0x0D10;

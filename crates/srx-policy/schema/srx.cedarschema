@@ -79,6 +79,12 @@ namespace Srx {
         twinIsWorkerPlane: Bool,
         twinIsReadonlyPeer: Bool,
         twinMemoryMib: Long,
+        speculateOptIn: Bool,
+        speculatePowerAdmitted: Bool,
+        speculateScopeFrozen: Bool,
+        speculatePlanDigestSigned: Bool,
+        speculateProjectedCloudSpendMicroUsd: Long,
+        speculateCapCloudSpendMicroUsd: Long,
     };
 
     entity User;
@@ -263,6 +269,12 @@ namespace Srx {
     };
 
     action SpawnRuntimeTwin, StepRuntimeTwin, DiffRuntimeTwin, TeardownRuntimeTwin appliesTo {
+        principal: [User, Agent, Worker, Plugin, Peer],
+        resource: [Repo, File],
+        context: SecurityContext
+    };
+
+    action SpeculatePlanItem, SpeculateDraftOpen, SpeculateDraftDiscard, SpeculateFreeze appliesTo {
         principal: [User, Agent, Worker, Plugin, Peer],
         resource: [Repo, File],
         context: SecurityContext

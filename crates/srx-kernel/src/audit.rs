@@ -1152,6 +1152,141 @@ impl BootstrapExtV1 {
     }
 }
 
+/// JSON namespace key for versioned speculative draft audit metadata (`RFC-H1B`).
+pub const SPECULATE_EXT_KEY: &str = "srx_speculate_v1";
+/// Supported schema version for [`SpeculateExtV1`].
+pub const SPECULATE_EXT_SCHEMA_VER: u32 = 1;
+/// Monotonic `org_policy_state` scope governing speculative pre-builds (`RFC-H1B`).
+pub const SPECULATE_ORG_SCOPE: &str = "speculate:drafts";
+/// Maximum serialized byte size of the `"srx_speculate_v1"` entry (`2 KiB`).
+pub const MAX_SPECULATE_EXT_JCS_BYTES: usize = 2048;
+
+/// Versioned `RFC-H1B` speculative draft audit metadata stored under `ext_jcs["srx_speculate_v1"]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeculateExtV1 {
+    pub schema_ver: u32,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_digest_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_spend_micro_usd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl SpeculateExtV1 {
+    /// Validates schema version, action enum, lowercase hex digests, secret hygiene, and `2 KiB` cap.
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.schema_ver != SPECULATE_EXT_SCHEMA_VER {
+            return Err(KernelError::Storage(format!(
+                "srx_speculate_v1 schema_ver must equal {SPECULATE_EXT_SCHEMA_VER}"
+            )));
+        }
+        if !matches!(
+            self.action.as_str(),
+            "draft_queued"
+                | "draft_building"
+                | "draft_ready"
+                | "draft_open"
+                | "draft_discard"
+                | "draft_evicted"
+                | "draft_failed"
+                | "power_skip"
+                | "freeze_scope"
+                | "freeze_clear"
+        ) {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_speculate_v1 action '{}'",
+                self.action
+            )));
+        }
+        if let Some(hex) = self.draft_id_hex.as_deref()
+            && !is_lower_hex_exact(hex, 32)
+        {
+            return Err(KernelError::Storage(
+                "srx_speculate_v1 draft_id_hex must be 32 lowercase hex chars".to_owned(),
+            ));
+        }
+        if let Some(hex) = self.workspace_id_hex.as_deref()
+            && !is_lower_hex_exact(hex, 32)
+        {
+            return Err(KernelError::Storage(
+                "srx_speculate_v1 workspace_id_hex must be 32 lowercase hex chars".to_owned(),
+            ));
+        }
+        if let Some(hex) = self.plan_digest_blake3.as_deref()
+            && !is_lower_hex_exact(hex, 64)
+        {
+            return Err(KernelError::Storage(
+                "srx_speculate_v1 plan_digest_blake3 must be 64 lowercase hex chars".to_owned(),
+            ));
+        }
+        if let Some(st) = self.state.as_deref()
+            && !matches!(
+                st,
+                "Queued" | "Building" | "Ready" | "Opened" | "Evicted" | "Failed"
+            )
+        {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_speculate_v1 state '{st}'"
+            )));
+        }
+        validate_bootstrap_opt_text(self.freeze_scope.as_deref(), 128, "freeze_scope")?;
+        validate_bootstrap_opt_text(self.reason.as_deref(), 256, "reason")?;
+        let encoded = crate::to_jcs(
+            &serde_json::to_value(self)
+                .map_err(|e| KernelError::Storage(format!("serialize srx_speculate_v1: {e}")))?,
+        )?;
+        if encoded.len() > MAX_SPECULATE_EXT_JCS_BYTES {
+            return Err(KernelError::Storage(format!(
+                "srx_speculate_v1 exceeds {MAX_SPECULATE_EXT_JCS_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merges `"srx_speculate_v1"` into an existing `ext_jcs` object, rejecting collisions.
+    pub fn merge_into_ext_jcs(&self, existing_ext_jcs: &str) -> Result<String, KernelError> {
+        self.validate()?;
+        let val = serde_json::to_value(self)
+            .map_err(|e| KernelError::Storage(format!("serialize srx_speculate_v1: {e}")))?;
+        merge_namespaced_ext_jcs(
+            existing_ext_jcs,
+            SPECULATE_EXT_KEY,
+            val,
+            MAX_SPECULATE_EXT_JCS_BYTES,
+        )
+    }
+
+    /// Extracts and validates `"srx_speculate_v1"` if present in an `ext_jcs` JSON object.
+    pub fn extract_from_ext_jcs(ext_jcs: &str) -> Result<Option<Self>, KernelError> {
+        let Some(raw) = extract_namespaced_ext_jcs(ext_jcs, SPECULATE_EXT_KEY)? else {
+            return Ok(None);
+        };
+        let ext: Self = serde_json::from_value(raw)
+            .map_err(|e| KernelError::Storage(format!("invalid srx_speculate_v1: {e}")))?;
+        ext.validate()?;
+        Ok(Some(ext))
+    }
+
+    /// Extracts `"srx_speculate_v1"` from an `audit_outbox.payload_jcs` JSON object.
+    pub fn extract_from_payload_jcs(payload_jcs: &str) -> Result<Option<String>, KernelError> {
+        let Some(ext) = Self::extract_from_ext_jcs(payload_jcs)? else {
+            return Ok(None);
+        };
+        Ok(Some(ext.merge_into_ext_jcs("{}")?))
+    }
+}
+
 /// JSON namespace key for versioned scheduled grant metadata inside `ext_jcs` (`ADR-0046`).
 pub const SCHEDULED_GRANT_EXT_JCS_KEY: &str = "srx_scheduled_grant_v1";
 /// Supported schema version for [`ScheduledGrantReceiptExtV1`].
@@ -2043,6 +2178,48 @@ mod assurance_tests {
         let mut bad_oid = ext.clone();
         bad_oid.candidate_oid = Some("1234".to_owned());
         assert!(bad_oid.validate().is_err());
+
+        let mut bad_secret = ext;
+        bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());
+        assert!(bad_secret.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn speculate_ext_roundtrip_and_rejects_bad_fields() -> Result<(), KernelError> {
+        let ext = SpeculateExtV1 {
+            schema_ver: SPECULATE_EXT_SCHEMA_VER,
+            action: "draft_ready".to_owned(),
+            draft_id_hex: Some("11".repeat(16)),
+            workspace_id_hex: Some("22".repeat(16)),
+            plan_digest_blake3: Some("33".repeat(32)),
+            state: Some("Ready".to_owned()),
+            cloud_spend_micro_usd: Some(0),
+            freeze_scope: Some(SPECULATE_ORG_SCOPE.to_owned()),
+            reason: Some("Draft passed local checks".to_owned()),
+        };
+        let merged = ext.merge_into_ext_jcs("{}")?;
+        assert_eq!(
+            SpeculateExtV1::extract_from_ext_jcs(&merged)?,
+            Some(ext.clone())
+        );
+        assert_eq!(
+            SpeculateExtV1::extract_from_payload_jcs(&merged)?,
+            Some(merged.clone())
+        );
+        assert!(ext.merge_into_ext_jcs(&merged).is_err());
+
+        let mut bad_action = ext.clone();
+        bad_action.action = "bypass".to_owned();
+        assert!(bad_action.validate().is_err());
+
+        let mut bad_state = ext.clone();
+        bad_state.state = Some("Unknown".to_owned());
+        assert!(bad_state.validate().is_err());
+
+        let mut bad_hex = ext.clone();
+        bad_hex.plan_digest_blake3 = Some("FF".repeat(32));
+        assert!(bad_hex.validate().is_err());
 
         let mut bad_secret = ext;
         bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());

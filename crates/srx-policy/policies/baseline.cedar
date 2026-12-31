@@ -1196,6 +1196,64 @@ forbid (
     context.twinMemoryMib > 1536
 };
 
+// RFC-H1B Invariant 1: Require explicit opt-in, AC power admission, and unfrozen scope.
+@id("inv-speculate-1-require-optin-power-unfrozen")
+forbid (
+    principal,
+    action == Srx::Action::"SpeculatePlanItem",
+    resource
+) when {
+    !context.speculateOptIn ||
+    !context.speculatePowerAdmitted ||
+    context.speculateScopeFrozen
+};
+
+// RFC-H1B Invariant 2: Require a signed plan digest and AirgapLocal before speculative pre-builds run.
+@id("inv-speculate-2-require-signed-plan-digest")
+forbid (
+    principal,
+    action == Srx::Action::"SpeculatePlanItem",
+    resource
+) when {
+    !context.speculatePlanDigestSigned ||
+    context.axes.egressTier != "AirgapLocal"
+};
+
+// RFC-H1B Invariant 3: Enforce non-negative projected cloud spend within explicit cap (default 0).
+@id("inv-speculate-3-zero-cloud-spend-default")
+forbid (
+    principal,
+    action == Srx::Action::"SpeculatePlanItem",
+    resource
+) when {
+    context.speculateProjectedCloudSpendMicroUsd < 0 ||
+    context.speculateCapCloudSpendMicroUsd < 0 ||
+    context.speculateProjectedCloudSpendMicroUsd > context.speculateCapCloudSpendMicroUsd
+};
+
+// RFC-H1B Invariant 4: Restrict draft open, discard, and freeze mutations to human operators.
+@id("inv-speculate-4-human-only-open-discard-freeze")
+forbid (
+    principal,
+    action in [
+        Srx::Action::"SpeculateDraftOpen",
+        Srx::Action::"SpeculateDraftDiscard",
+        Srx::Action::"SpeculateFreeze"
+    ],
+    resource
+) when {
+    principal is Srx::Agent ||
+    principal is Srx::Worker ||
+    principal is Srx::Plugin ||
+    (principal is Srx::Peer && (
+        principal.surfaceKind == "TvKiosk" ||
+        principal.role == "KioskViewer" ||
+        principal.role == "Observer" ||
+        !principal.verified ||
+        principal.revoked
+    ))
+};
+
 // Baseline permit allowing safe operations unless a forbid invariant fires.
 @id("base-permit-safe-defaults")
 permit (

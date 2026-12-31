@@ -9,7 +9,7 @@ use srx_store::{
     KERNEL_SCHEMA_VERSION, KERNEL_V1_DDL, KERNEL_V2_DDL, KERNEL_V2_SINGLE_HEAVY_GPU_INDEX_DDL,
     KERNEL_V3_DDL, KERNEL_V4_DDL, KERNEL_V5_DDL, KERNEL_V6_DDL, KERNEL_V7_DDL, KERNEL_V8_DDL,
     KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL, KERNEL_V12_DDL, KERNEL_V13_DDL,
-    KERNEL_V13_USER_VERSION, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION, KernelStore,
+    KERNEL_V13_USER_VERSION, KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KernelStore,
     migration_backup_path_for,
 };
 use std::fs;
@@ -41,10 +41,10 @@ fn sample_outbox(
 
 #[test]
 fn fresh_v14_init_and_v13_migration_create_backup_and_80_tables() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V23_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V24_USER_VERSION);
     let mem = KernelStore::open_in_memory()?;
-    assert_eq!(mem.user_version()?, KERNEL_V23_USER_VERSION);
-    assert_eq!(mem.table_count()?, KERNEL_V23_TABLE_COUNT);
+    assert_eq!(mem.user_version()?, KERNEL_V24_USER_VERSION);
+    assert_eq!(mem.table_count()?, KERNEL_V24_TABLE_COUNT);
 
     let dir = std::env::temp_dir().join(format!("srx-store-v14-mig-{}", Uuid::now_v7()));
     fs::create_dir_all(&dir)?;
@@ -57,10 +57,10 @@ fn fresh_v14_init_and_v13_migration_create_backup_and_80_tables() -> TestResult 
     }
 
     let store = KernelStore::open_at(&db_path, 9_000_000_000)?;
-    assert_eq!(store.user_version()?, KERNEL_V23_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V23_TABLE_COUNT);
+    assert_eq!(store.user_version()?, KERNEL_V24_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V24_TABLE_COUNT);
 
-    let bak = migration_backup_path_for(&db_path, KERNEL_V23_USER_VERSION);
+    let bak = migration_backup_path_for(&db_path, KERNEL_V24_USER_VERSION);
     assert!(bak.is_file(), "missing v14 backup: {}", bak.display());
     let bak_conn = Connection::open_with_flags(&bak, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let bak_ver: u32 = bak_conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

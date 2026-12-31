@@ -15,7 +15,8 @@ use crate::ddl::{
     KERNEL_V19_USER_VERSION, KERNEL_V20_DDL, KERNEL_V20_USER_VERSION, KERNEL_V21_DDL,
     KERNEL_V21_TABLE_COUNT, KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_TABLE_COUNT,
     KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
-    apply_pragmas, is_invisible_format, open_db_nofollow, open_db_read_only_nofollow,
+    KERNEL_V24_DDL, KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, apply_pragmas,
+    is_invisible_format, open_db_nofollow, open_db_read_only_nofollow,
     prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -2002,6 +2003,11 @@ impl KernelStore {
             {
                 return restore_backup(conn, backup_path_created, e);
             }
+            if current_ver < KERNEL_V24_USER_VERSION
+                && let Err(e) = apply_v24_migration(&conn, backup_path_created.as_deref(), now_ns)
+            {
+                return restore_backup(conn, backup_path_created, e);
+            }
         }
         // Idempotent additive column upgrade for pre-existing `diff_annotations` tables.
         let _ = conn.execute(
@@ -3599,7 +3605,7 @@ impl KernelStore {
         Ok(next_gen)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, KernelError> {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, KernelError> {
         self.conn
             .lock()
             .map_err(|_| KernelError::Storage("kernel db mutex poisoned".into()))
@@ -4813,7 +4819,7 @@ fn parse_checkpoint_phase(s: &str) -> Result<CheckpointPhase, KernelError> {
     }
 }
 
-fn audit_category_name(cat: srx_kernel::AuditCategory) -> &'static str {
+pub(crate) fn audit_category_name(cat: srx_kernel::AuditCategory) -> &'static str {
     use srx_kernel::AuditCategory;
     match cat {
         AuditCategory::TaskLifecycle => "TaskLifecycle",
@@ -16543,6 +16549,69 @@ fn apply_v23_migration(
         .map_err(|e| KernelError::Storage(format!("kernel v22->v23 fk on failed: {e}")));
     tx_res?;
     fk_res
+}
+
+/// Runs the `v23 -> v24` additive migration (`speculative_prebuilds`, `RFC-H1B`).
+fn apply_v24_migration(
+    conn: &Connection,
+    backup_path: Option<&Path>,
+    now_ns: i64,
+) -> Result<(), KernelError> {
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| KernelError::Storage(format!("kernel v23->v24 begin failed: {e}")))?;
+    let inner = (|| -> Result<(), KernelError> {
+        let live_ver: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|e| KernelError::Storage(format!("read user_version failed: {e}")))?;
+        if live_ver > KERNEL_SCHEMA_VERSION {
+            return Err(KernelError::Storage(format!(
+                "unsupported future user_version {live_ver} (max {KERNEL_SCHEMA_VERSION})"
+            )));
+        }
+        if live_ver == KERNEL_V23_USER_VERSION {
+            conn.execute_batch(KERNEL_V24_DDL)
+                .map_err(|e| KernelError::Storage(format!("kernel v23->v24 ddl failed: {e}")))?;
+            conn.execute_batch(&format!("PRAGMA user_version = {KERNEL_V24_USER_VERSION};"))
+                .map_err(|e| {
+                    KernelError::Storage(format!("kernel v23->v24 set user_version: {e}"))
+                })?;
+            let live_tables: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| KernelError::Storage(format!("kernel v23->v24 table count: {e}")))?;
+            if usize::try_from(live_tables).ok() != Some(KERNEL_V24_TABLE_COUNT) {
+                return Err(KernelError::Storage(format!(
+                    "kernel v23->v24 expected {KERNEL_V24_TABLE_COUNT} tables, found {live_tables}"
+                )));
+            }
+            if let Some(bpath) = backup_path {
+                let bstr = bpath.to_string_lossy().into_owned();
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)",
+                    params![MIGRATION_BACKUP_PATH_KEY, bstr],
+                )
+                .map_err(|e| KernelError::Storage(format!("store migration backup path: {e}")))?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)",
+                    params![MIGRATION_COMPLETED_NS_KEY, now_ns.to_string()],
+                )
+                .map_err(|e| KernelError::Storage(format!("store migration completed_ns: {e}")))?;
+            }
+        }
+        Ok(())
+    })();
+    match inner {
+        Ok(()) => conn
+            .execute_batch("COMMIT;")
+            .map_err(|e| KernelError::Storage(format!("kernel v23->v24 commit failed: {e}"))),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(e)
+        }
+    }
 }
 
 /// Persisted `scheduled_grants` row (`KERNEL_V22_DDL`, `ADR-0046`).
