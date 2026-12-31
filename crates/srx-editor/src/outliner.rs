@@ -4886,6 +4886,44 @@ pub fn expand_outliner_macro(
     Some(out)
 }
 
+/// Validates and normalizes a vault-local raster asset path (`assets/<name>.(png|jpg|jpeg|webp)`).
+pub fn normalize_vault_asset_rel_path(raw: &str) -> Option<String> {
+    if raw.chars().any(srx_proto::is_invisible_or_control) {
+        return None;
+    }
+    let mut s = raw.trim();
+    if let Some(stripped) = s.strip_prefix("file:") {
+        s = stripped;
+    }
+    if let Some(stripped) = s.strip_prefix("./") {
+        s = stripped;
+    } else if let Some(stripped) = s.strip_prefix("../") {
+        s = stripped;
+    }
+    let rest = s.strip_prefix("assets/")?;
+    if rest.is_empty()
+        || rest.len() > 120
+        || rest.starts_with('.')
+        || rest.contains('/')
+        || rest.contains('\\')
+        || rest.contains("..")
+        || !rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    let lower = rest.to_ascii_lowercase();
+    if !(lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp"))
+    {
+        return None;
+    }
+    Some(format!("assets/{rest}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6463,42 +6501,4 @@ mod tests {
         assert_eq!(desc.rows[0].slug, "beta");
         assert_eq!(desc.rows[2].slug, "alpha");
     }
-}
-
-/// Validates and normalizes a vault-local raster asset path (`assets/<name>.(png|jpg|jpeg|webp)`).
-pub fn normalize_vault_asset_rel_path(raw: &str) -> Option<String> {
-    if raw.chars().any(srx_proto::is_invisible_or_control) {
-        return None;
-    }
-    let mut s = raw.trim();
-    if let Some(stripped) = s.strip_prefix("file:") {
-        s = stripped;
-    }
-    if let Some(stripped) = s.strip_prefix("./") {
-        s = stripped;
-    } else if let Some(stripped) = s.strip_prefix("../") {
-        s = stripped;
-    }
-    let rest = s.strip_prefix("assets/")?;
-    if rest.is_empty()
-        || rest.len() > 120
-        || rest.starts_with('.')
-        || rest.contains('/')
-        || rest.contains('\\')
-        || rest.contains("..")
-        || !rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-    {
-        return None;
-    }
-    let lower = rest.to_ascii_lowercase();
-    if !(lower.ends_with(".png")
-        || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-        || lower.ends_with(".webp"))
-    {
-        return None;
-    }
-    Some(format!("assets/{rest}"))
 }

@@ -1,5 +1,11 @@
 //! Plugin lifecycle FSM, crash quarantine, subset renewal, mirror rewrite, and runtime flags (`ADR-0015`).
 
+pub mod frontmatter;
+pub mod manifest;
+
+pub use frontmatter::*;
+pub use manifest::*;
+
 use crate::KernelError;
 use serde::{Deserialize, Serialize};
 use srx_proto::{ActionRisk, PluginLifecycleState};
@@ -618,9 +624,3 @@ mod tests {
         assert!(stored.len() <= MAX_PLUGIN_FAULT_REASON_BYTES);
     }
 }
-
-pub mod frontmatter;
-pub mod manifest;
-
-pub use frontmatter::*;
-pub use manifest::*;

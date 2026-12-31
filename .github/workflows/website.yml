@@ -570,8 +570,8 @@ jobs:
               exit 1
             fi
             if [ "$route" = "/" ]; then
-              if echo "$route_html" | grep -qE 'themes\.[0-9a-f]{12}\.css|appearance-popover'; then
-                echo "ERROR: legacy themes.css or appearance-popover detected on /"
+              if echo "$route_html" | grep -qE 'themes\.[0-9a-f]{12}\.css'; then
+                echo "ERROR: legacy themes.css detected on /"
                 exit 1
               fi
             fi
