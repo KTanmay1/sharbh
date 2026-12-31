@@ -2398,7 +2398,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
         let pubkey_bytes = hex_decode(&req.pubkey_hex)?;
         let sig_bytes = hex_decode(&req.signature_hex)?;
 
-        // Check device registration, revocation, and approval nonce freshness.
+        // Check device registration and revocation before verifying signature.
         let device = {
             let db = self
                 .kernel_db
@@ -2413,14 +2413,6 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             if dev.revoked {
                 return Err(DaemonError::BadRequest(
                     "paired device is revoked".to_owned(),
-                ));
-            }
-            let fresh = db
-                .consume_approval_nonce(nonce_hash, aid, did, now_ns)
-                .map_err(|e| DaemonError::Store(e.to_string()))?;
-            if !fresh {
-                return Err(DaemonError::BadRequest(
-                    "replayed approval nonce".to_owned(),
                 ));
             }
             dev
@@ -2480,6 +2472,22 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 )));
             }
         };
+
+        // Consume nonce only AFTER verifying signature so unauthenticated callers cannot burn it.
+        {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            let fresh = db
+                .consume_approval_nonce(nonce_hash, aid, did, now_ns)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+            if !fresh {
+                return Err(DaemonError::BadRequest(
+                    "replayed approval nonce".to_owned(),
+                ));
+            }
+        }
 
         let approval = self.orch.approval_decide(&ApprovalDecideReq {
             approval_id: req.approval_id.clone(),
@@ -2723,27 +2731,36 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                     .ok_or_else(|| {
                         DaemonError::BadRequest("keyring_ref required (no raw keys)".to_owned())
                     })?;
-                let valid_keyring_ref = ALLOWED_KEYRING_PREFIXES
+                let trimmed_ref = keyring_ref.trim();
+                let matched_suffix = ALLOWED_KEYRING_PREFIXES
                     .iter()
-                    .find_map(|pfx| keyring_ref.trim().strip_prefix(pfx))
-                    .is_some_and(|suffix| {
-                        !suffix.is_empty() && !suffix.chars().any(char::is_whitespace)
-                    });
-                if !valid_keyring_ref {
+                    .find_map(|pfx| trimmed_ref.strip_prefix(pfx));
+                let Some(suffix) = matched_suffix else {
+                    return Err(DaemonError::BadRequest(
+                        "keyring_ref must use an OS backend prefix (keychain:, secret-service:, dpapi:, op:, aws:, vault:, env:)".to_owned(),
+                    ));
+                };
+                if suffix.is_empty() || suffix.chars().any(char::is_whitespace) {
                     return Err(DaemonError::BadRequest(
                         "keyring_ref must use an OS backend prefix (keychain:, secret-service:, dpapi:, op:, aws:, vault:, env:)".to_owned(),
                     ));
                 }
+                let secret_matcher = LinearSecretMatcher::default();
+                if matches!(
+                    secret_matcher.scan(trimmed_ref.as_bytes()),
+                    srx_policy::ScrubStatus::SecretFound { .. }
+                ) || matches!(
+                    secret_matcher.scan(suffix.as_bytes()),
+                    srx_policy::ScrubStatus::SecretFound { .. }
+                ) {
+                    return Err(DaemonError::BadRequest(
+                        "keyring_ref must not contain raw secret material".to_owned(),
+                    ));
+                }
                 let aid = srx_proto::canonical_account_id(provider.trim(), label.trim());
                 let safe_label = srx_proto::scrub_handle_label(label.trim(), aid);
-                db.upsert_llm_account_ref(
-                    aid,
-                    provider.trim(),
-                    &safe_label,
-                    keyring_ref.trim(),
-                    now_ns,
-                )
-                .map_err(|e| DaemonError::Store(e.to_string()))?;
+                db.upsert_llm_account_ref(aid, provider.trim(), &safe_label, trimmed_ref, now_ns)
+                    .map_err(|e| DaemonError::Store(e.to_string()))?;
                 mutated_aid = Some(aid);
                 "stored_ref"
             }
@@ -6152,6 +6169,115 @@ mod tests {
             supported_tiers: vec![srx_proto::BackendTrustTier::NativeLocal; 17],
         });
         assert!(matches!(err_tiers, Err(DaemonError::BadRequest(_))));
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn issue384_invalid_sig_does_not_burn_nonce_and_keyring_rejects_raw_secrets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-oc-384-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws)?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+
+        // 1. Seed a real Ed25519 paired device key.
+        let sk = SigningKey::from_bytes(&[0x33; 32]);
+        let pk_bytes = sk.verifying_key().to_bytes();
+        let pk_hex = hex_encode(&pk_bytes);
+        let device_uuid = uuid::Uuid::now_v7();
+        {
+            let db = rt
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.upsert_paired_device_key(
+                *device_uuid.as_bytes(),
+                pk_bytes,
+                None,
+                1,
+                1,
+                SystemClock.now_ns(),
+            )?;
+        }
+
+        let appr = rt.orch.approval_create(None, "Check", "read")?;
+        let nonce = "nonce-384-fresh".to_owned();
+
+        // Invalid signature fails and MUST NOT burn the nonce.
+        let bad_sig_err = rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+            approval_id: appr.id.clone(),
+            allow: true,
+            actor: "ios".to_owned(),
+            device_id: device_uuid.to_string(),
+            nonce: nonce.clone(),
+            key_alg: "ed25519".to_owned(),
+            pubkey_hex: pk_hex.clone(),
+            signature_hex: "00".repeat(64),
+            biometric_verified: false,
+        });
+        assert!(bad_sig_err.is_err());
+
+        // Subsequent valid signature using the SAME nonce MUST succeed.
+        let msg = canonical_approval_bytes(&appr.id, true, &device_uuid.to_string(), &nonce);
+        let valid_sig = sk.sign(&msg).to_bytes();
+        let ok = rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+            approval_id: appr.id.clone(),
+            allow: true,
+            actor: "ios".to_owned(),
+            device_id: device_uuid.to_string(),
+            nonce: nonce.clone(),
+            key_alg: "ed25519".to_owned(),
+            pubkey_hex: pk_hex.clone(),
+            signature_hex: hex_encode(&valid_sig),
+            biometric_verified: false,
+        })?;
+        assert_eq!(ok.approval.status, "approved");
+
+        // Replaying the consumed nonce MUST fail with "replayed approval nonce".
+        let replay_err = rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+            approval_id: appr.id,
+            allow: true,
+            actor: "ios".to_owned(),
+            device_id: device_uuid.to_string(),
+            nonce,
+            key_alg: "ed25519".to_owned(),
+            pubkey_hex: pk_hex,
+            signature_hex: hex_encode(&valid_sig),
+            biometric_verified: false,
+        });
+        match replay_err {
+            Err(DaemonError::BadRequest(msg)) => {
+                assert!(msg.contains("replayed approval nonce"), "got: {msg}");
+            }
+            other => panic!("expected replayed approval nonce error, got {other:?}"),
+        }
+
+        // 2. handle_auth_provider rejects raw secret material after an allowed prefix.
+        let raw_secret = format!("keychain:ghp_{}", "a".repeat(36));
+        let secret_err = rt.handle_auth_provider(&AuthProviderReq {
+            action: "add".to_owned(),
+            provider_id: Some("github".to_owned()),
+            account_label: Some("work".to_owned()),
+            keyring_ref: Some(raw_secret),
+        });
+        match secret_err {
+            Err(DaemonError::BadRequest(msg)) => {
+                assert!(msg.contains("raw secret"), "got: {msg}");
+            }
+            other => panic!("expected raw secret rejection, got {other:?}"),
+        }
+
+        // Clean keyring reference is accepted.
+        let clean = rt.handle_auth_provider(&AuthProviderReq {
+            action: "add".to_owned(),
+            provider_id: Some("openai".to_owned()),
+            account_label: Some("default".to_owned()),
+            keyring_ref: Some("keychain:sharbh/openai-default".to_owned()),
+        })?;
+        assert_eq!(clean.status, "stored_ref");
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())

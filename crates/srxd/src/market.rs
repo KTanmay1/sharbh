@@ -40,9 +40,62 @@ fn has_control_or_bidi(raw: &str) -> bool {
 }
 
 fn sanitize_text(raw: &str) -> String {
-    raw.chars()
-        .filter(|&c| !srx_proto::is_invisible_or_control(c))
-        .collect()
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if c == '\x07' || (prev_esc && c == '\\') {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                _ => {
+                    let _ = chars.next();
+                }
+            }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{009D}' | '\u{0090}' | '\u{009F}' | '\u{009E}' | '\u{0098}'
+        ) {
+            let mut prev_esc = false;
+            for c in chars.by_ref() {
+                if c == '\u{009C}' || c == '\x07' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\x1b';
+            }
+            continue;
+        }
+        if srx_proto::is_invisible_or_control(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn is_valid_tap_id(raw: &str) -> bool {
@@ -172,6 +225,20 @@ fn read_confined_regular_bounded(
         return Err(DaemonError::Policy(format!(
             "marketplace {label} must be a regular non-symlink file"
         )));
+    }
+    if opened_meta.len() > max_bytes as u64 {
+        return Err(DaemonError::BadRequest(format!(
+            "marketplace {label} exceeds {max_bytes} bytes"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(DaemonError::Policy(format!(
+                "marketplace {label} changed between stat and open"
+            )));
+        }
     }
     let mut out = Vec::new();
     file.take((max_bytes as u64).saturating_add(1))
@@ -519,5 +586,37 @@ mod tests {
             sanitize_text("ok\u{3164}\u{FFA0}\u{E0061}\u{202E}txt"),
             "oktxt"
         );
+        assert_eq!(sanitize_text("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(sanitize_text("\x1b]0;title\x07ok"), "ok");
+        assert_eq!(sanitize_text("\u{009B}31mhi"), "hi");
+    }
+
+    #[test]
+    fn read_confined_regular_bounded_enforces_cap_and_rejects_non_regular() {
+        let dir = std::env::temp_dir().join(format!("srxd-market-546-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let ok_file = dir.join("ok.json");
+        std::fs::write(&ok_file, b"{}").unwrap_or_else(|e| panic!("write ok: {e}"));
+        let bytes = super::read_confined_regular_bounded(&ok_file, 16, "test")
+            .unwrap_or_else(|e| panic!("read ok: {e}"));
+        assert_eq!(bytes, b"{}");
+
+        let big_file = dir.join("big.json");
+        std::fs::write(&big_file, vec![b'a'; 32]).unwrap_or_else(|e| panic!("write big: {e}"));
+        assert!(super::read_confined_regular_bounded(&big_file, 16, "test").is_err());
+
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap_or_else(|e| panic!("mkdir sub: {e}"));
+        assert!(super::read_confined_regular_bounded(&sub, 16, "test").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&ok_file, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(super::read_confined_regular_bounded(&link, 16, "test").is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
