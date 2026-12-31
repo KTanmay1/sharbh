@@ -236,14 +236,17 @@ pub fn parse_ttl_secs(raw: &str) -> Result<u64, String> {
 }
 
 fn is_windows_reserved_stem(id: &str) -> bool {
-    let stem = id.split('.').next().unwrap_or(id);
+    let stem = id.split('.').next().unwrap_or(id).trim_end_matches(' ');
     let lower = stem.to_ascii_lowercase();
     matches!(
         lower.as_str(),
         "con"
+            | "conin$"
+            | "conout$"
             | "prn"
             | "aux"
             | "nul"
+            | "com0"
             | "com1"
             | "com2"
             | "com3"
@@ -253,6 +256,7 @@ fn is_windows_reserved_stem(id: &str) -> bool {
             | "com7"
             | "com8"
             | "com9"
+            | "lpt0"
             | "lpt1"
             | "lpt2"
             | "lpt3"
@@ -305,11 +309,17 @@ fn is_local_unix_socket(path: &Path) -> bool {
 
 fn resolve_checked_state_dir(override_dir: Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(dir) = &override_dir {
-        if dir.as_os_str().is_empty()
-            || dir
-                .to_string_lossy()
-                .chars()
-                .any(crate::audit::is_unsafe_path_char)
+        let raw = dir.to_string_lossy();
+        if raw.trim().is_empty()
+            || raw.starts_with('-')
+            || raw.chars().any(crate::audit::is_unsafe_path_char)
+            || dir.components().any(|c| match c {
+                std::path::Component::ParentDir => true,
+                std::path::Component::Normal(seg) => {
+                    seg.to_str().is_some_and(is_windows_reserved_stem)
+                }
+                _ => false,
+            })
         {
             return Err("invalid --state-dir path".to_owned());
         }
@@ -1820,5 +1830,21 @@ mod daemon_rpc_tests {
         }
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn hardens_reserved_stems_and_state_dir_traversal() {
+        for bad_id in ["CONIN$", "CONOUT$", "com0", "lpt0", "con .chg"] {
+            assert!(
+                validate_change_id(bad_id).is_err(),
+                "expected validate_change_id rejection for {bad_id:?}"
+            );
+        }
+        for bad_dir in ["   ", "-bad", "../escape", "CONIN$/state", "NUL"] {
+            assert!(
+                resolve_checked_state_dir(Some(PathBuf::from(bad_dir))).is_err(),
+                "expected resolve_checked_state_dir rejection for {bad_dir:?}"
+            );
+        }
     }
 }
