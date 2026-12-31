@@ -223,22 +223,36 @@ fn write_cuj1_history_file(
     Ok(Some(path))
 }
 
-fn emit_cuj1_text_delta(runtime: &DaemonRuntime, session_id: &str, turn_id: &str, text: &str) {
-    if text.is_empty() {
-        return;
-    }
+fn emit_cuj1_chat_kind(
+    runtime: &DaemonRuntime,
+    session_id: &str,
+    turn_id: &str,
+    kind: srx_proto::ChatStreamEventKind,
+) {
     let ev = srx_proto::ChatStreamEvent {
         seq: 0,
         session_id: session_id.to_owned(),
         turn_id: turn_id.to_owned(),
         trust_tier: srx_proto::BackendTrustTier::NativeLocal,
-        kind: srx_proto::ChatStreamEventKind::TextDelta {
-            text: text.to_owned(),
-        },
+        kind,
     };
     if let Ok(json) = serde_json::to_string(&ev) {
         let _ = runtime.publish_daemon_event("chat", json);
     }
+}
+
+fn emit_cuj1_text_delta(runtime: &DaemonRuntime, session_id: &str, turn_id: &str, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    emit_cuj1_chat_kind(
+        runtime,
+        session_id,
+        turn_id,
+        srx_proto::ChatStreamEventKind::TextDelta {
+            text: text.to_owned(),
+        },
+    );
 }
 
 fn emit_cuj1_approval_required(
@@ -248,18 +262,203 @@ fn emit_cuj1_approval_required(
     approval_id: &str,
     summary: &str,
 ) {
-    let ev = srx_proto::ChatStreamEvent {
-        seq: 0,
-        session_id: session_id.to_owned(),
-        turn_id: turn_id.to_owned(),
-        trust_tier: srx_proto::BackendTrustTier::NativeLocal,
-        kind: srx_proto::ChatStreamEventKind::ApprovalRequired {
+    emit_cuj1_chat_kind(
+        runtime,
+        session_id,
+        turn_id,
+        srx_proto::ChatStreamEventKind::ApprovalRequired {
             approval_id: approval_id.to_owned(),
             summary: summary.to_owned(),
         },
+    );
+}
+
+const MAX_CUJ1_TOOL_ID_CHARS: usize = 64;
+const MAX_CUJ1_TOOL_NAME_CHARS: usize = 64;
+const MAX_CUJ1_TOOL_PREVIEW_CHARS: usize = 240;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind")]
+enum Cuj1ToolEventWire {
+    #[serde(rename = "tool_start")]
+    Start {
+        #[serde(default)]
+        #[allow(dead_code)]
+        turn: u32,
+        call_id: String,
+        name: String,
+        #[serde(default)]
+        args_preview: String,
+    },
+    #[serde(rename = "tool_done")]
+    Done {
+        #[serde(default)]
+        #[allow(dead_code)]
+        turn: u32,
+        call_id: String,
+        #[allow(dead_code)]
+        name: String,
+        ok: bool,
+        #[serde(default)]
+        summary: String,
+    },
+    #[serde(rename = "tool_denied")]
+    Denied {
+        #[serde(default)]
+        #[allow(dead_code)]
+        turn: u32,
+        call_id: String,
+        #[allow(dead_code)]
+        name: String,
+        #[serde(default)]
+        reason: String,
+    },
+}
+
+fn sanitize_cuj1_event_text(raw: &str, max_chars: usize) -> String {
+    let (redacted, _) = srx_policy::LinearSecretMatcher::new().redact(raw);
+    let mut cleaned = String::with_capacity(redacted.len());
+    let mut prev_space = false;
+    for c in redacted.chars() {
+        if srx_proto::is_invisible_format(c) {
+            continue;
+        }
+        if matches!(c, '\r' | '\n' | '\t' | ' ') {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        cleaned.push(c);
+        prev_space = false;
+    }
+    let trimmed = cleaned.trim_end();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars <= 3 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let mut out: String = trimmed.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+fn publish_tool_events(
+    runtime: &DaemonRuntime,
+    session_id: &str,
+    turn_id: &str,
+    events_path: &Path,
+    shown: &mut usize,
+) {
+    let Some(text) = srx_sys::read_regular_file_capped(events_path, 4 * 1024 * 1024, "cuj1-events")
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+    else {
+        return;
     };
-    if let Ok(json) = serde_json::to_string(&ev) {
-        let _ = runtime.publish_daemon_event("chat", json);
+    if text.len() <= *shown || !text.is_char_boundary(*shown) {
+        return;
+    }
+    let Some(rel_end) = text[*shown..].rfind('\n') else {
+        return;
+    };
+    let end = *shown + rel_end + 1;
+    let slice = &text[*shown..end];
+    *shown = end;
+    for line in slice.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<Cuj1ToolEventWire>(trimmed) else {
+            continue;
+        };
+        match ev {
+            Cuj1ToolEventWire::Start {
+                call_id,
+                name,
+                args_preview,
+                ..
+            } => {
+                let call_id = sanitize_cuj1_event_text(&call_id, MAX_CUJ1_TOOL_ID_CHARS);
+                let name = sanitize_cuj1_event_text(&name, MAX_CUJ1_TOOL_NAME_CHARS);
+                let args_preview =
+                    sanitize_cuj1_event_text(&args_preview, MAX_CUJ1_TOOL_PREVIEW_CHARS);
+                emit_cuj1_chat_kind(
+                    runtime,
+                    session_id,
+                    turn_id,
+                    srx_proto::ChatStreamEventKind::ToolCallStart {
+                        call_id,
+                        name,
+                        args_preview,
+                    },
+                );
+            }
+            Cuj1ToolEventWire::Done {
+                call_id,
+                ok,
+                summary,
+                ..
+            } => {
+                let call_id = sanitize_cuj1_event_text(&call_id, MAX_CUJ1_TOOL_ID_CHARS);
+                let summary = sanitize_cuj1_event_text(&summary, MAX_CUJ1_TOOL_PREVIEW_CHARS);
+                if !summary.is_empty() {
+                    let total_bytes = summary.len() as u64;
+                    emit_cuj1_chat_kind(
+                        runtime,
+                        session_id,
+                        turn_id,
+                        srx_proto::ChatStreamEventKind::ToolCallOutput {
+                            call_id: call_id.clone(),
+                            inline_output: Some(summary),
+                            cas_digest: None,
+                            total_bytes,
+                        },
+                    );
+                }
+                emit_cuj1_chat_kind(
+                    runtime,
+                    session_id,
+                    turn_id,
+                    srx_proto::ChatStreamEventKind::ToolCallDone { call_id, ok },
+                );
+            }
+            Cuj1ToolEventWire::Denied {
+                call_id, reason, ..
+            } => {
+                let call_id = sanitize_cuj1_event_text(&call_id, MAX_CUJ1_TOOL_ID_CHARS);
+                let reason = sanitize_cuj1_event_text(&reason, MAX_CUJ1_TOOL_PREVIEW_CHARS);
+                let body = if reason.is_empty() {
+                    "denied by policy".to_owned()
+                } else {
+                    format!("denied: {reason}")
+                };
+                let total_bytes = body.len() as u64;
+                emit_cuj1_chat_kind(
+                    runtime,
+                    session_id,
+                    turn_id,
+                    srx_proto::ChatStreamEventKind::ToolCallOutput {
+                        call_id: call_id.clone(),
+                        inline_output: Some(body),
+                        cas_digest: None,
+                        total_bytes,
+                    },
+                );
+                emit_cuj1_chat_kind(
+                    runtime,
+                    session_id,
+                    turn_id,
+                    srx_proto::ChatStreamEventKind::ToolCallDone { call_id, ok: false },
+                );
+            }
+        }
     }
 }
 
@@ -1792,6 +1991,8 @@ impl DaemonRuntime {
             srx_sys::remove_regular_file_nofollow(&dir.join("skip-verify"), "cuj1 control flag");
         let _ = srx_sys::remove_regular_file_nofollow(&dir.join("stream.txt"), "cuj1 control flag");
         let _ =
+            srx_sys::remove_regular_file_nofollow(&dir.join("events.jsonl"), "cuj1 control flag");
+        let _ =
             srx_sys::remove_regular_file_nofollow(&dir.join("model-error"), "cuj1 control flag");
         write_flag(&dir.join("bucket"), "active")?;
         if let Err(reason) = self.cuj1_check_budget(session_id) {
@@ -1978,6 +2179,7 @@ impl DaemonRuntime {
         let steer_path = dir.join("steer.txt");
         let cancel_path = dir.join("cancel");
         let stream_path = dir.join("stream.txt");
+        let events_path = dir.join("events.jsonl");
         let mut approval_bridge = Cuj1ApprovalBridge::new(dir.join("approvals"));
         approval_bridge.prepare_dir()?;
         let history_file = write_cuj1_history_file(&dir, history)?;
@@ -2004,6 +2206,8 @@ impl DaemonRuntime {
             cancel_path.to_string_lossy().into_owned(),
             "--stream-file".to_owned(),
             stream_path.to_string_lossy().into_owned(),
+            "--events-file".to_owned(),
+            events_path.to_string_lossy().into_owned(),
             "--approval-dir".to_owned(),
             approval_bridge.dir().to_string_lossy().into_owned(),
         ];
@@ -2046,17 +2250,21 @@ impl DaemonRuntime {
         let last_progress_ms = AtomicU64::new(0);
         let stalled = AtomicBool::new(false);
         let mut shown = 0usize;
+        let mut events_shown = 0usize;
         let mut first_token_ms: Option<u64> = None;
         let run_result = std::thread::scope(|scope| {
             let tail_done = &done;
             let tail_stream_path = &stream_path;
+            let tail_events_path = &events_path;
             let tail_shown = &mut shown;
+            let tail_events_shown = &mut events_shown;
             let tail_first = &mut first_token_ms;
             let tail_approval = &mut approval_bridge;
             let tail_progress = &last_progress_ms;
             let tailer = scope.spawn(move || {
                 while !tail_done.load(Ordering::Relaxed) {
                     let before = *tail_shown;
+                    let events_before = *tail_events_shown;
                     publish_stream_deltas(
                         self,
                         session_id,
@@ -2066,8 +2274,18 @@ impl DaemonRuntime {
                         started_at,
                         tail_first,
                     );
+                    publish_tool_events(
+                        self,
+                        session_id,
+                        turn_id,
+                        tail_events_path,
+                        tail_events_shown,
+                    );
                     tail_approval.poll(self, session_id, turn_id);
-                    if *tail_shown > before || tail_approval.in_flight.is_some() {
+                    if *tail_shown > before
+                        || *tail_events_shown > events_before
+                        || tail_approval.in_flight.is_some()
+                    {
                         tail_progress
                             .store(started_at.elapsed().as_millis() as u64, Ordering::Relaxed);
                     }
@@ -2100,6 +2318,7 @@ impl DaemonRuntime {
             started_at,
             &mut first_token_ms,
         );
+        publish_tool_events(self, session_id, turn_id, &events_path, &mut events_shown);
         let stdout = match run_result {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -4164,6 +4383,71 @@ mod tests {
             }
         }
         assert_eq!(texts, vec!["Hel".to_owned(), "lo world".to_owned()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cuj1_publish_tool_events_emits_start_output_done_and_handles_partial_lines() {
+        let dir = std::env::temp_dir().join(format!("srxd-cuj1-tools-{}", uuid::Uuid::now_v7()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).ok();
+        let rt =
+            crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(dir.clone(), dir.clone()))
+                .unwrap_or_else(|e| panic!("runtime: {e}"));
+        let events_path = dir.join("events.jsonl");
+        let mut shown = 0usize;
+
+        let line1 = "{\"kind\":\"tool_start\",\"turn\":1,\"call_id\":\"c1\",\"name\":\"read\",\"args_preview\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}\n";
+        let partial = "{\"kind\":\"tool_done\",\"turn\":1,\"call_id\":\"c1\"";
+        fs::write(&events_path, format!("{line1}{partial}")).ok();
+        super::publish_tool_events(&rt, "sess-1", "turn-2", &events_path, &mut shown);
+        assert_eq!(shown, line1.len());
+
+        let secret = format!("sk-ant-{}", "z".repeat(28));
+        let line2 = format!("{partial},\"name\":\"read\",\"ok\":true,\"summary\":\"ok read\"}}\n");
+        let line3 = format!(
+            "{{\"kind\":\"tool_denied\",\"turn\":1,\"call_id\":\"c2\",\"name\":\"exec\",\"reason\":\"bad\\u202E {secret}\"}}\n"
+        );
+        fs::write(&events_path, format!("{line1}{line2}{line3}")).ok();
+        super::publish_tool_events(&rt, "sess-1", "turn-2", &events_path, &mut shown);
+        assert_eq!(shown, line1.len() + line2.len() + line3.len());
+
+        let (backlog, _rx, _resync) = rt.subscribe_daemon_events(0, &["chat".to_owned()]);
+        let mut kinds = Vec::new();
+        for frame in backlog {
+            if let Ok(ev) = serde_json::from_str::<srx_proto::ChatStreamEvent>(&frame.payload_json)
+            {
+                assert_eq!(ev.session_id, "sess-1");
+                assert_eq!(ev.turn_id, "turn-2");
+                match ev.kind {
+                    srx_proto::ChatStreamEventKind::ToolCallStart {
+                        call_id,
+                        name,
+                        args_preview,
+                    } => kinds.push(format!("start:{call_id}:{name}:{args_preview}")),
+                    srx_proto::ChatStreamEventKind::ToolCallOutput {
+                        call_id,
+                        inline_output,
+                        ..
+                    } => {
+                        let body = inline_output.unwrap_or_default();
+                        assert!(!body.contains(&secret));
+                        assert!(!body.contains('\u{202E}'));
+                        kinds.push(format!("out:{call_id}:{body}"));
+                    }
+                    srx_proto::ChatStreamEventKind::ToolCallDone { call_id, ok } => {
+                        kinds.push(format!("done:{call_id}:{ok}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(kinds.len(), 5);
+        assert_eq!(kinds[0], "start:c1:read:{\"path\":\"a.rs\"}");
+        assert_eq!(kinds[1], "out:c1:ok read");
+        assert_eq!(kinds[2], "done:c1:true");
+        assert!(kinds[3].starts_with("out:c2:denied: bad "));
+        assert_eq!(kinds[4], "done:c2:false");
         let _ = fs::remove_dir_all(&dir);
     }
 
