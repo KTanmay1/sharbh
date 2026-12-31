@@ -1088,6 +1088,27 @@ swept:
     admitted: 12
     rejected: 486
     notes: Batch 51 targeted peer-reviewed T1 counterpoint DOI sweep across all 12 domains.
+  - from: 2018-01-01
+    to: 2026-12-31
+    run: 2026-12-31
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 397
+    admitted: 12
+    rejected: 385
+    notes: Batch 52 targeted peer-reviewed T1 adopt DOI sweep across all 12 domains.
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -26399,6 +26420,555 @@ papers:
         sharbh_implication: Display editable transcript previews inside srx-voice before command dispatch because noisy audio degrades ASR accuracy.
         target_artifact: specs/surfaces.md
     limitations: Tests measure conversational robot corpora rather than developer code dictation with technical identifiers.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.18653/2026.findings-emnlp.1937
+    pinned_id: 10.18653/2026.findings-emnlp.1937
+    channel: doi
+    title: "SWE-World: Building Software Engineering Agents in Docker-Free Environments"
+    authors:
+      - Shuang Sun
+      - Huatong Song
+      - Lisheng Huang
+      - Jinhao Jiang
+      - Ran Le
+      - Zhihao Lv
+      - Zongchao Chen
+      - Yiwen Hu
+      - Wenyang Luo
+      - Xin Zhao
+      - Hongteng Xu
+      - Ji-Rong Wen
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.1937
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.1937
+    code_url: null
+    domain: agents
+    subdomain: surrogate-agent-environment
+    sharbh_components:
+      - srx-agent
+      - srx-sandbox
+    target_artifacts:
+      - specs/agent.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This EMNLP 2026 Findings paper introduces SWE-World, a learned surrogate environment that trains and scores software agents without Docker."
+    claims:
+      - id: C1
+        claim: Learned execution surrogates predict step feedback and test outcomes without slow container rebuilds for every agent rollout.
+        evidence: "EMNLP 2026 Findings evaluates SWE-World on SWE-bench Verified and improves Qwen2.5-Coder-32B-Instruct through Docker-free SFT, RL, and test-time scale."
+        sharbh_implication: Adopt surrogate trajectory pre-filters inside srx-agent to prune weak plans before final execution inside real srx-sandbox environments.
+        target_artifact: specs/agent.md
+    limitations: Surrogate predictions approximate test results and cannot replace final deterministic builds before code merge.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3832783.3837482
+    pinned_id: 10.1145/3832783.3837482
+    channel: doi
+    title: A Selective Undo/Redo Algorithm for Dependency-Constrained Operation Histories Based on Change Propagation
+    authors:
+      - Xiaoxiong Fan
+      - Hou Tam
+      - Hanxi Zhu
+      - Song-Hai Zhang
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3837482
+    pdf_url: null
+    doi: 10.1145/3832783.3837482
+    code_url: null
+    domain: crdt
+    subdomain: selective-undo-change-propagation
+    sharbh_components:
+      - srx-collab
+      - srx-editor
+    target_artifacts:
+      - specs/collab.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ASE 2026 paper introduces a selective undo and redo algorithm based on change propagation for dependency-constrained operation histories.
+    claims:
+      - id: C1
+        claim: Change propagation computes selective inverse operations across dependent collaborative edits without quadratic history replay overhead.
+        evidence: ASE 2026 formalizes dependency-constrained selective undo and redo and reduces inverse computation cost versus prior history-length algorithms.
+        sharbh_implication: Adopt dependency-aware selective undo rules inside srx-collab so users revert single agent edits without rollback of unrelated peer work.
+        target_artifact: specs/collab.md
+    limitations: The algorithm models operation dependency graphs and requires integration with loro document snapshots.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3789240.3829159
+    pinned_id: 10.1145/3789240.3829159
+    channel: doi
+    title: "DualPath: Accelerating Agentic LLM Inference by Harvesting Disaggregated KV-Cache Storage I/O"
+    authors:
+      - Yongtong Wu
+      - Shaoyuan Chen
+      - Rilin Huang
+      - Yixuan Tan
+      - Yinmin Zhong
+      - Mingxing Zhang
+      - Xin Jin
+      - Panpan Huang
+    published: 2026-08-17
+    venue: Proceedings of the ACM SIGCOMM 2026 Conference
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3789240.3829159
+    pdf_url: null
+    doi: 10.1145/3789240.3829159
+    code_url: null
+    domain: decoding
+    subdomain: disaggregated-kv-storage-io
+    sharbh_components:
+      - srx-llm
+      - srx-mesh
+    target_artifacts:
+      - specs/agent.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This SIGCOMM 2026 paper introduces DualPath, which loads disaggregated KV caches through idle decode NICs to remove storage bottlenecks."
+    claims:
+      - id: C1
+        claim: Dual-path KV cache transfers balance storage bandwidth across prefill and decode nodes without interference on latency-critical compute links.
+        evidence: SIGCOMM 2026 reports up to 1.87x offline throughput and 1.96x average online throughput gains across agentic multi-turn workloads.
+        sharbh_implication: Adopt balanced KV-cache transfer queues and global placement hints in srx-llm when multi-node pool workers share prefix caches.
+        target_artifact: specs/agent.md
+    limitations: Evaluation focuses on multi-node RDMA clusters rather than single-host Apple Silicon unified memory daemons.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3798249
+    pinned_id: 10.1145/3798249
+    channel: doi
+    title: "EditFlow: Benchmarking and Optimizing Code Edit Recommendation Systems via Reconstruction of Developer Flows"
+    authors:
+      - Chenyan Liu
+      - Yun Lin
+      - Jiaxin Chang
+      - Jiawei Liu
+      - Binhang Qi
+      - Bo Jiang
+      - Zhiyong Huang
+      - Jin Song Dong
+    published: 2026-04-10
+    venue: Proceedings of the ACM on Programming Languages
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3798249
+    pdf_url: null
+    doi: 10.1145/3798249
+    code_url: null
+    domain: editor
+    subdomain: edit-flow-recommendation
+    sharbh_components:
+      - srx-editor
+      - srx-agent
+    target_artifacts:
+      - specs/surfaces.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This PACMPL 2026 paper introduces EditFlow, a benchmark and optimization framework that reconstructs sequential developer edit flows."
+    claims:
+      - id: C1
+        claim: Flow-aware edit suggestions trained on reconstructed edit sequences reduce workflow disruption compared with static commit-snapshot training.
+        evidence: "PACMPL 2026 pairs automated prompt search, digital-twin edit replay, and cross-architecture optimization to score live edit-flow continuity."
+        sharbh_implication: Adopt replayable edit-order traces inside srx-editor evaluations so next-edit predictions match live developer cursor flow.
+        target_artifact: specs/surfaces.md
+    limitations: Reconstructed flows approximate historical edit order when raw IDE keystroke logs are absent.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.3390/info17121296
+    pinned_id: 10.3390/info17121296
+    channel: doi
+    title: Generics-Aware Fuzz Target Generation for Rust Libraries via Structured API Analysis
+    authors:
+      - Yiming Chen
+      - Kaiwen Zhang
+      - Guanjun Liu
+      - Xiaofeng Li
+      - Xiaogang Dong
+    published: 2026-12-15
+    venue: Information
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.3390/info17121296
+    pdf_url: null
+    doi: 10.3390/info17121296
+    code_url: null
+    domain: fuzzing
+    subdomain: rust-generics-fuzz-generation
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This Information 2026 paper introduces a generics-aware fuzz target generator for Rust libraries built from structured API metadata.
+    claims:
+      - id: C1
+        claim: "Recursive generics-aware API dependency graphs let automated fuzz generators satisfy Rust trait bounds, lifetimes, and ownership moves."
+        evidence: "The tool extracts rustdoc-style API graphs, plans valid call sequences, and refines targets with compiler-error feedback for cargo-fuzz."
+        sharbh_implication: Adopt rustdoc-JSON dependency graph planners inside srx-verify to auto-generate compilable fuzz targets for internal Rust crates.
+        target_artifact: specs/verify.md
+    limitations: Generated harnesses target library public APIs and still require human review for security oracles.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.18653/v1/2026.acl-long.1096
+    pinned_id: 10.18653/v1/2026.acl-long.1096
+    channel: doi
+    title: "Mnemis: Dual-Route Retrieval on Hierarchical Graphs for Long-Term LLM Memory"
+    authors:
+      - Zihao Tang
+      - Xin Yu
+      - Ziyu Xiao
+      - Zengxuan Wen
+      - Zelin Li
+      - Jiaxi Zhou
+      - Hualei Wang
+      - Haohua Wang
+      - Haizhen Huang
+      - Weiwei Deng
+      - Feng Sun
+      - Qi Zhang
+    published: 2026-01-01
+    venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.acl-long.1096
+    pdf_url: null
+    doi: 10.18653/v1/2026.acl-long.1096
+    code_url: null
+    domain: memory
+    subdomain: dual-route-hierarchical-memory
+    sharbh_components:
+      - srx-memory
+      - srx-kernel
+    target_artifacts:
+      - specs/kernel.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACL 2026 paper introduces Mnemis, a dual-route memory framework that pairs base graph search with hierarchical global selection."
+    claims:
+      - id: C1
+        claim: Dual-route retrieval over base and hierarchical graphs improves complex multi-hop recall over flat similarity search alone.
+        evidence: ACL 2026 combines cue-driven BM25 and vector retrieval with top-down hierarchical traversal and leads LoCoMo and LongMemEval benchmarks.
+        sharbh_implication: Adopt a fast BM25/vector route beside hierarchical index traversal inside srx-memory for long-horizon workspace recall.
+        target_artifact: specs/kernel.md
+    limitations: Hierarchical graph construction adds write-time compute cost on active repositories.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3801920.3861029
+    pinned_id: 10.1145/3801920.3861029
+    channel: doi
+    title: Substrate-Portable Execution for Production LLM Workflows
+    authors:
+      - Tarun Gopinath
+      - Atul Kulkarni
+      - Vijay Rajakumar
+      - Shrikar Katti
+      - Parthasarathy Govindarajen
+    published: 2026-12-14
+    venue: Proceedings of the 27th International Middleware Conference Industry Track
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3801920.3861029
+    pdf_url: null
+    doi: 10.1145/3801920.3861029
+    code_url: null
+    domain: orchestration
+    subdomain: substrate-portable-dataflow
+    sharbh_components:
+      - srx-flow
+      - srx-kernel
+    target_artifacts:
+      - specs/kernel.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Middleware 2026 paper presents a substrate-portable dataflow graph runtime that compiles one LLM workflow to streaming, async, or batch engines."
+    claims:
+      - id: C1
+        claim: "Typed dataflow graphs with suspendable inference nodes run identical workflows across online, durable async, and bulk batch substrates."
+        evidence: "Middleware 2026 maps one graph to local streaming, AWS SWF, and Apache Flink with unchanged output quality and batch cost discounts."
+        sharbh_implication: "Adopt typed suspendable inference nodes inside srx-flow so one workflow runs live, durably offline, or in local batch mode."
+        target_artifact: specs/kernel.md
+    limitations: Strict latency SLAs and time-dependent tool calls remain bound to specific target substrates.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3828523.3857015
+    pinned_id: 10.1145/3828523.3857015
+    channel: doi
+    title: "DeltaBox: Millisecond-Scale Sandbox Checkpoint and Rollback for Stateful AI Agents"
+    authors:
+      - Yunpeng Dong
+      - Jingkai He
+      - Shiqi Liu
+      - Yuze Hou
+      - Dong Du
+      - Zhonghu Xu
+      - Si Yu
+      - Baochuan Yang
+      - Yubin Xia
+      - Haibo Chen
+    published: 2026-11-15
+    venue: Proceedings of the 2026 ACM SIGOPS Annual Technical Conference
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3828523.3857015
+    pdf_url: null
+    doi: 10.1145/3828523.3857015
+    code_url: null
+    domain: security
+    subdomain: incremental-sandbox-rollback
+    sharbh_components:
+      - srx-sandbox
+      - srx-vcs
+    target_artifacts:
+      - specs/sandbox.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACM SIGOPS ATC 2026 paper introduces DeltaBox, an OS sandbox with millisecond-scale incremental filesystem and process checkpoint rollback."
+    claims:
+      - id: C1
+        claim: Layered copy-on-write filesystem snapshots and fork-based incremental process dumps cut stateful sandbox rollback cost to milliseconds.
+        evidence: "DeltaBox averages 14 ms checkpoints and 5 ms rollbacks versus 49 ms and 152 ms baselines, cutting MCTS overhead to 3-6%."
+        sharbh_implication: Adopt layered copy-on-write snapshot stacks inside srx-sandbox so speculative agent branches roll back in single-digit milliseconds.
+        target_artifact: specs/sandbox.md
+    limitations: Template-process fork restore targets Linux OS primitives and needs separate backends on macOS and Windows.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3832094
+    pinned_id: 10.1145/3832094
+    channel: doi
+    title: "BashCoder-R1: Towards Robust and Explainable Bash Script Generation with Robustness-Aware Group Relative Policy Optimization"
+    authors:
+      - Lei Yu
+      - Peng Wang
+      - Jia Xu
+      - Jingyuan Zhang
+      - Xin Wang
+      - Jiajia Ma
+      - Li Yang
+      - Changzhi Deng
+      - Zenghua Wang
+      - Fengjun Zhang
+    published: 2026-10-01
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832094
+    pdf_url: null
+    doi: 10.1145/3832094
+    code_url: null
+    domain: terminal
+    subdomain: robust-bash-synthesis
+    sharbh_components:
+      - srx-pty
+      - srx-agent
+    target_artifacts:
+      - specs/pty.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This PACMSE 2026 paper introduces BashCoder-R1, which trains shell models for robust and explainable Bash script synthesis."
+    claims:
+      - id: C1
+        claim: "Continual pre-train, risk-averse fine-tune, and robustness-aware RL stages reduce fragile edge-case failures in generated shell scripts."
+        evidence: "PACMSE 2026 combines Bash-specific pre-train corpora, long Chain-of-Thought SFT, and R-GRPO rewards that penalize unsafe fragile constructs."
+        sharbh_implication: Adopt robustness rubrics and shell-safety reward checks inside srx-pty command previews before script dispatch.
+        target_artifact: specs/pty.md
+    limitations: Model alignment targets Bash idioms and does not directly cover POSIX sh or PowerShell syntax differences.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3789240.3829143
+    pinned_id: 10.1145/3789240.3829143
+    channel: doi
+    title: "Forewarned is Forearmed: A Responsive Congestion Control with Non-intrusive Uplink Dynamics Capture"
+    authors:
+      - Mu Wang
+      - Yiying Lin
+      - Shenghui Wei
+      - Enhuan Dong
+      - Kang Chen
+      - Tong Li
+      - Yinchao Zhang
+      - Renjie Xie
+      - Su Yao
+      - Ke Xu
+      - Changqiao Xu
+    published: 2026-08-17
+    venue: Proceedings of the ACM SIGCOMM 2026 Conference
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3789240.3829143
+    pdf_url: null
+    doi: 10.1145/3789240.3829143
+    code_url: null
+    domain: transport
+    subdomain: uplink-driver-congestion-control
+    sharbh_components:
+      - srx-relay
+      - srx-proto
+    target_artifacts:
+      - specs/proto.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This SIGCOMM 2026 paper introduces Aether, a sender-only uplink congestion controller that tracks driver buffer dynamics as early signals."
+    claims:
+      - id: C1
+        claim: Local sender driver-buffer queues signal uplink congestion faster than receiver ACK loops with zero receiver or hardware changes.
+        evidence: "SIGCOMM 2026 pairs a driver-layer monitor, bottleneck detector, and rate controller to adapt rapidly on variable cellular uplinks."
+        sharbh_implication: Adopt local socket-buffer queue-depth telemetry inside srx-relay uplink pacing without custom peer protocol extensions.
+        target_artifact: specs/proto.md
+    limitations: Design focuses on cellular uplink asymmetry rather than wired datacenter congestion.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3832783.3834603
+    pinned_id: 10.1145/3832783.3834603
+    channel: doi
+    title: "VerusSeek: Retrieval-Augmented LLM-Based Proof Synthesis for Rust Programs"
+    authors:
+      - Yuchen Zhang
+      - Cheng Wen
+      - Jialun Cao
+      - Dugang Liu
+      - Zhiwu Xu
+      - Yuwei Liu
+      - Shengchao Qin
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3834603
+    pdf_url: null
+    doi: 10.1145/3832783.3834603
+    code_url: null
+    domain: verification
+    subdomain: verus-proof-construct-retrieval
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ASE 2026 paper introduces VerusSeek, a retrieval-augmented proof synthesis tool for Rust programs verified with Verus."
+    claims:
+      - id: C1
+        claim: "Type-aware retrieval of verified contracts, assertions, and loop invariants lifts automated Rust Verus proof success over whole-file RAG."
+        evidence: ASE 2026 evaluates VerusSeek on 150 VerusBench tasks with bounded hierarchical context and error-driven verifier repair loops.
+        sharbh_implication: Adopt semantic proof-construct index lookup inside srx-verify so Rust proof agents reuse verified lemmas and invariants cleanly.
+        target_artifact: specs/verify.md
+    limitations: Proof synthesis depends on an external Verus verifier and existing verified Rust construct corpora.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-31
+  - canonical_id: doi:10.1145/3767308.3835771
+    pinned_id: 10.1145/3767308.3835771
+    channel: doi
+    title: Audio-Only Turn-Taking with Language Model Semantics
+    authors:
+      - Rita Frieske
+      - Yifan Shen
+      - Bertram E. Shi
+    published: 2026-11-10
+    venue: Proceedings of the 34th ACM International Conference on Multimedia
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3767308.3835771
+    pdf_url: null
+    doi: 10.1145/3767308.3835771
+    code_url: null
+    domain: voice
+    subdomain: semantic-audio-turn-taking
+    sharbh_components:
+      - srx-voice
+      - srx-surfaces
+    target_artifacts:
+      - specs/surfaces.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ACM MM 2026 paper introduces audio-only turn-taking models infused with language-model semantics for low-latency spoken dialogue.
+    claims:
+      - id: C1
+        claim: Semantic audio-only turn detectors distinguish mid-sentence pauses from real turn ends without full ASR-to-LLM pipeline delay.
+        evidence: ACM MM 2026 injects LLM semantic cues directly into streaming audio representations to avoid premature interruptions and dead air.
+        sharbh_implication: Adopt semantic pause-versus-end detection inside srx-voice so developers pause mid-command without premature submission.
+        target_artifact: specs/surfaces.md
+    limitations: Acoustic-semantic turn detectors require extra on-device compute compared with energy-only VAD timers.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2026-12-31

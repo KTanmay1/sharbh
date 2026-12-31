@@ -1484,3 +1484,5 @@ pub trait ComputerControl: Send + Sync {
 | [`10.1145/3708821.3733881`](https://doi.org/10.1145/3708821.3733881) | `threat` | [voice](../research/voice.md) | ClearMask highlights voice deepfake threats to speaker match; require token confirmation beyond voice biometrics in `srx-voice`. |
 | [`10.1145/3832783.3834386`](https://doi.org/10.1145/3832783.3834386) | `counterpoint` | [editor](../research/editor.md) | 187 fragmented markers split perceived vs objective gains; track verified merge time in `srx-editor`. |
 | [`10.3390/app162211262`](https://doi.org/10.3390/app162211262) | `counterpoint` | [voice](../research/voice.md) | Noisy distant audio swings ASR error rates widely; show editable transcript previews in `srx-voice`. |
+| [`10.1145/3798249`](https://doi.org/10.1145/3798249) | `adopt` | [editor](../research/editor.md) | EditFlow scores suggestions on reconstructed edit flows; replay cursor traces in `srx-editor` evaluations. |
+| [`10.1145/3767308.3835771`](https://doi.org/10.1145/3767308.3835771) | `adopt` | [voice](../research/voice.md) | Audio-only semantic turn detectors distinguish pauses from turn ends; avoid premature dispatch in `srx-voice`. |

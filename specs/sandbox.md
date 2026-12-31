@@ -1167,3 +1167,4 @@ CI enforces every row below before merging changes to `srx-policy`, `srx-sandbox
 | [`10.1145/3714465`](https://doi.org/10.1145/3714465) | `baseline` | [security](../research/security.md) | ACM TOSEM Wasm runtime survey maps internal tests and WASI gaps; baseline `srx-wasm` coverage. |
 | [`10.1145/3696443.3708920`](https://doi.org/10.1145/3696443.3708920) | `threat` | [security](../research/security.md) | Cage warns Wasm walls miss unsafe intra-module corruption; prefer memory-safe Rust guests inside `srx-wasm`. |
 | [`10.1145/3832176`](https://doi.org/10.1145/3832176) | `counterpoint` | [security](../research/security.md) | Missed `wasm-opt` optimizations bloat binaries and overhead; benchmark Wasm guests inside `srx-sandbox`. |
+| [`10.1145/3828523.3857015`](https://doi.org/10.1145/3828523.3857015) | `adopt` | [security](../research/security.md) | DeltaBox averages 14 ms checkpoints and 5 ms rollbacks; layer CoW snapshots inside `srx-sandbox`. |
