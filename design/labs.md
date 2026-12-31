@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2026-12-28
 * **Version:** `0.0.1`
-* **Status:** Implemented (All Stages Complete; 931 Verified SharbhLabs Snapshots Across All 16 Tracks; 313 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
+* **Status:** Implemented (All Stages Complete; 931 Verified SharbhLabs Snapshots Across All 16 Tracks; 315 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Sovereignty Defense](./sovereignty.md) | [P-01 Clean-Room](../principles/cleanroom.md) | [ADR-0019](../adr/0019-licensing.md) | [ADR-0023](../adr/0023-benchmarks.md) | [ADR-0033](../adr/0033-mandrh.md) | [Dossier Catalog](../dossiers/README.md) | [Workspace Rules](../AGENTS.md)
 
@@ -400,6 +400,11 @@ Execution runs in two stages: Stage `1` locks down `SharbhLabs`, builds `SharbhL
   * Resumed Wave 1 `Interop` bundle archival (`--offset 292 --limit 163 --min-free-gib 20`) and archived `4` snapshots: `artemis`, `authelia`, `axolotl`, and `baku` (`219.6 MB` total).
   * The run halted cleanly before `bazel` when free disk reached `18 GiB` (`"ok":true,"halted_low_disk":true,"halted_at":"bazel","failed":[]`).
   * Local storage holds `313` `.bundle` files and `313` `.bundle.sha256` sidecars (`45G` total, `14G` free afterward); `159` Wave 1 `Interop` entries remain from offset `296`.
+* **Second resumed Wave 1 `Interop` bundle archival (Partial; halted by disk exhaustion):**
+  * Resumed Wave 1 `Interop` bundle archival (`--offset 296 --limit 159 --min-free-gib 20`) and archived `2` snapshots: `bazel` (`1,029,908,582` bytes) and `bevy-brp` (`186,143,357` bytes).
+  * `bifrost` failed with `No space left on device` during its bare clone; `labs-sync` removed all temp files.
+  * The run halted cleanly before `biome` when free disk reached `1 GiB` (`"ok":false,"halted_low_disk":true,"halted_at":"biome"`).
+  * Local storage holds `315` `.bundle` files and `315` `.bundle.sha256` sidecars (`46G` total, `5.1G` free afterward); `157` Wave 1 `Interop` entries remain from offset `298` (`bifrost`).
 
 ---
 
