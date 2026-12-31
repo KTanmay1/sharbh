@@ -27,6 +27,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_OUTLINER_FILE_BYTES: usize = 600 * 1024;
 
+/// Byte cap for whole-journal reads in `srx journal`.
+///
+/// The daily journal is a plain dated file. The daemon writes it with a 2 MiB
+/// patch limit, so the command-line read must accept the same size. This cap
+/// matches `srxd` and does not use the smaller flat-parser cap, because the
+/// journal commands read raw bytes and do not parse blocks.
+const MAX_JOURNAL_FILE_BYTES: usize = 2 * 1024 * 1024;
+
 /// Subcommands for `srx journal`.
 #[derive(Debug, Subcommand)]
 pub enum JournalAction {
@@ -1352,7 +1360,7 @@ pub fn cmd_journal(action: JournalAction, global_json: bool) -> Result<ExitCode,
             let target = root.join(&rel);
             let content = match std::fs::symlink_metadata(&target) {
                 Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
-                    let bytes = read_regular_capped(&target, MAX_OUTLINER_FILE_BYTES, &rel)?;
+                    let bytes = read_regular_capped(&target, MAX_JOURNAL_FILE_BYTES, &rel)?;
                     Some(String::from_utf8_lossy(&bytes).into_owned())
                 }
                 Ok(_) => return Err(format!("journal path is not a regular file: {rel}")),
@@ -1390,36 +1398,54 @@ pub fn cmd_journal(action: JournalAction, global_json: bool) -> Result<ExitCode,
             let root = resolve_vault_root(vault)?;
             let rel = journal_rel_path_for_vault(Some(&root), date.as_deref())?;
             let target = root.join(&rel);
-            let current_bytes = match std::fs::symlink_metadata(&target) {
-                Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
-                    read_regular_capped(&target, MAX_OUTLINER_FILE_BYTES, &rel)?
-                }
-                Ok(_) => return Err(format!("journal path is not a regular file: {rel}")),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                Err(e) => return Err(format!("stat {rel}: {e}")),
-            };
-            let expected_blake3 = *blake3::hash(&current_bytes).as_bytes();
-            let end_byte = current_bytes.len() as u64;
-            let prefix = if current_bytes.is_empty() || current_bytes.ends_with(b"\n") {
-                ""
-            } else {
-                "\n"
-            };
-            let replacement = format!("{prefix}- {text}\n");
             let dir = state_dir.unwrap_or_else(default_state_dir);
-            let req = OutlinerPatchFileReq {
-                vault_root: root.to_string_lossy().into_owned(),
-                rel_path: rel.clone(),
-                expected_blake3,
-                edits: vec![OutlinerPatchOp {
-                    start_byte: end_byte,
-                    end_byte,
-                    replacement,
-                }],
-            };
-            let resp: OutlinerPatchFileResp =
-                rpc_call_structured(&dir, SocketPlane::Client, CMD_OUTLINER_PATCH_FILE, &req)
-                    .map_err(|e| e.to_string())?;
+            // A concurrent append, or an edit by another window, changes the file
+            // between the read and the hash-guarded write, so the daemon reports a
+            // conflict. The append always goes at the end of the file, so a bounded
+            // re-read and retry adds the line after the other change.
+            const MAX_APPEND_ATTEMPTS: u32 = 10;
+            let mut last_resp: Option<OutlinerPatchFileResp> = None;
+            for attempt in 0..MAX_APPEND_ATTEMPTS {
+                let current_bytes = match std::fs::symlink_metadata(&target) {
+                    Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
+                        read_regular_capped(&target, MAX_JOURNAL_FILE_BYTES, &rel)?
+                    }
+                    Ok(_) => return Err(format!("journal path is not a regular file: {rel}")),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => return Err(format!("stat {rel}: {e}")),
+                };
+                let expected_blake3 = *blake3::hash(&current_bytes).as_bytes();
+                let end_byte = current_bytes.len() as u64;
+                let prefix = if current_bytes.is_empty() || current_bytes.ends_with(b"\n") {
+                    ""
+                } else {
+                    "\n"
+                };
+                let replacement = format!("{prefix}- {text}\n");
+                let req = OutlinerPatchFileReq {
+                    vault_root: root.to_string_lossy().into_owned(),
+                    rel_path: rel.clone(),
+                    expected_blake3,
+                    edits: vec![OutlinerPatchOp {
+                        start_byte: end_byte,
+                        end_byte,
+                        replacement,
+                    }],
+                };
+                let attempt_resp: OutlinerPatchFileResp =
+                    rpc_call_structured(&dir, SocketPlane::Client, CMD_OUTLINER_PATCH_FILE, &req)
+                        .map_err(|e| e.to_string())?;
+                let retry = attempt_resp.conflict && attempt + 1 < MAX_APPEND_ATTEMPTS;
+                last_resp = Some(attempt_resp);
+                if !retry {
+                    break;
+                }
+                // The process id gives each command a different wait, so that commands
+                // that started together do not collide again.
+                let wait_ms = u64::from(attempt + 1) * 5 + u64::from(std::process::id() % 23);
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            }
+            let resp = last_resp.ok_or_else(|| "journal append made no attempt".to_owned())?;
             let human = if resp.conflict {
                 format!("journal append conflict on {rel}: reload and retry")
             } else if let Some(diag) = resp.diagnostic.as_deref() {
@@ -3793,6 +3819,38 @@ fn compute_cli_toggle_task_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_open_reads_large_journal_above_flat_parser_cap() {
+        // A journal larger than the flat-parser cap, but within the daemon 2 MiB
+        // limit, must still open from the command line. The daemon writes the
+        // journal with the 2 MiB patch limit, so the command-line read must
+        // accept the same size.
+        let dir = std::env::temp_dir().join(format!("srx-journal-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("journals"))
+            .unwrap_or_else(|e| panic!("mkdir journals: {e}"));
+        let rel = journal_rel_path_for_vault(Some(&dir), None)
+            .unwrap_or_else(|e| panic!("journal rel path: {e}"));
+        let mut body = String::new();
+        while body.len() <= MAX_OUTLINER_FILE_BYTES + 4096 {
+            body.push_str("- old journal entry padding padding padding padding\n");
+        }
+        assert!(body.len() > MAX_OUTLINER_FILE_BYTES);
+        assert!(body.len() < MAX_JOURNAL_FILE_BYTES);
+        std::fs::write(dir.join(&rel), &body).unwrap_or_else(|e| panic!("write journal: {e}"));
+        let action = JournalAction::Open {
+            vault: Some(dir.clone()),
+            date: None,
+            state_dir: None,
+            json: true,
+        };
+        // The unmarked vault needs no daemon, so this reads the file directly.
+        // The old 600 KiB cap made this read fail; the journal cap now accepts it.
+        let _exit = cmd_journal(action, true)
+            .unwrap_or_else(|e| panic!("journal open failed on large journal: {e}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn utc_date_conversion_and_journal_rel_path_format() {
