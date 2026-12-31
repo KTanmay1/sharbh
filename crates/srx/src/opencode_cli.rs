@@ -356,6 +356,108 @@ pub(crate) fn unshown_suffix<'a>(streamed: &str, full: &'a str) -> &'a str {
     &full[overlap..]
 }
 
+/// Dispatches a chat prompt turn and polls until it ends, handling interrupt
+/// signals in one place for `srx chat` and headless `srx -p`. `emit` flushes any
+/// new preview text each poll. On the first signal it asks `srxd` to stop the
+/// turn and keeps polling for the closing note; on the second it quits with
+/// `128 + signal`. `catch_sigterm` adds `SIGTERM` for the one-shot path. Returns
+/// the response and, after a graceful first-signal stop, the signal number.
+pub(crate) fn run_turn_with_interrupt(
+    dir: &Path,
+    sid: &str,
+    req: ChatPromptReq,
+    catch_sigterm: bool,
+    mut emit: impl FnMut(),
+) -> Result<(ChatPromptResp, Option<i32>), String> {
+    let (tx, rx) = mpsc::channel();
+    let dir_thread = dir.to_path_buf();
+    std::thread::spawn(move || {
+        let result: Result<ChatPromptResp, String> =
+            client::rpc_call(&dir_thread, SocketPlane::Client, CMD_CHAT_PROMPT, &req);
+        let _ = tx.send(result);
+    });
+    // Arm a counting handler. The first press asks the daemon to interrupt the
+    // turn and keeps the client open to show the result; a second press quits.
+    srx_sandbox_sys::arm_interrupt_counter(catch_sigterm);
+    // Send the interrupt from its own thread, so a second press quits at once even
+    // when the daemon is slow or frozen. Resend it until the turn ends, so an
+    // interrupt that lands before the turn reaches the daemon is not lost; the
+    // daemon clears a stale cancel flag only at the next turn start.
+    let turn_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut interrupt_thread: Option<std::thread::JoinHandle<()>> = None;
+    let mut graceful_signal: Option<i32> = None;
+    let resp = loop {
+        emit();
+        let presses = srx_sandbox_sys::interrupt_hits();
+        if presses > 0 && interrupt_thread.is_none() {
+            eprintln!("\nStopping the turn. Press Ctrl-C again to quit now.");
+            graceful_signal = Some(srx_sandbox_sys::last_interrupt_signal());
+            let dir_i = dir.to_path_buf();
+            let sid_i = sid.to_owned();
+            let done_i = turn_done.clone();
+            let stopped_i = stop_accepted.clone();
+            interrupt_thread = Some(std::thread::spawn(move || {
+                while !done_i.load(std::sync::atomic::Ordering::Relaxed) {
+                    let sent: Result<serde_json::Value, String> = client::rpc_call(
+                        &dir_i,
+                        SocketPlane::Client,
+                        CMD_CHAT_INTERRUPT,
+                        &ChatSessionIdReq {
+                            session_id: sid_i.clone(),
+                        },
+                    );
+                    if sent.is_ok() {
+                        stopped_i.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    for _ in 0..3 {
+                        if done_i.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }));
+        }
+        if presses > 1 {
+            // Two fast presses can arrive together: give the interrupt a short time
+            // to reach the daemon, and state only what the daemon accepted.
+            let signal = srx_sandbox_sys::last_interrupt_signal();
+            let deadline = std::time::Instant::now() + Duration::from_millis(500);
+            while !stop_accepted.load(std::sync::atomic::Ordering::Relaxed)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if stop_accepted.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("\nQuit. srxd stops the turn.");
+            } else {
+                eprintln!("\nQuit. srxd did not answer, so the turn can continue.");
+            }
+            std::process::exit(128 + signal);
+        }
+        match rx.try_recv() {
+            Ok(result) => {
+                emit();
+                break result?;
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("chat prompt worker disconnected".to_owned());
+            }
+        }
+    };
+    // The turn ended. Stop the resend thread and restore the default disposition.
+    turn_done.store(true, std::sync::atomic::Ordering::Relaxed);
+    srx_sandbox_sys::restore_default_interrupt(catch_sigterm);
+    if let Some(handle) = interrupt_thread.take() {
+        let _ = handle.join();
+    }
+    Ok((resp, graceful_signal))
+}
+
 /// Dispatches `srx chat` / `srx -p` live turn execution against `srxd`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_chat_prompt(
@@ -425,27 +527,11 @@ pub fn run_chat_prompt(
         attachments: Vec::new(),
         btw,
     };
-    let (tx, rx) = mpsc::channel();
-    let dir_thread = dir.clone();
-    std::thread::spawn(move || {
-        let result: Result<ChatPromptResp, String> =
-            client::rpc_call(&dir_thread, SocketPlane::Client, CMD_CHAT_PROMPT, &req);
-        let _ = tx.send(result);
-    });
     let stream_path = dir.join("cuj1").join(&sid).join("stream.txt");
     let mut shown = 0usize;
-    // Ctrl-C now stops the turn, not the client. Arm a counting SIGINT handler.
-    // The first press asks the daemon to interrupt the turn and keeps the client
-    // open to show the result; a second press quits the client at once.
-    srx_sandbox_sys::arm_sigint_counter();
-    // Send the interrupt from its own thread, so a second press quits at once even
-    // when the daemon is slow or frozen. Resend it until the turn ends, so an
-    // interrupt that lands before the turn reaches the daemon is not lost; the
-    // daemon clears a stale cancel flag only at the next turn start.
-    let turn_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut interrupt_thread: Option<std::thread::JoinHandle<()>> = None;
-    let resp = loop {
+    // `srx chat` watches Ctrl-C (SIGINT) only; the shared loop asks the daemon to
+    // stop the turn on the first press and quits on the second.
+    let (resp, _interrupt) = run_turn_with_interrupt(&dir, &sid, req, false, || {
         if !json
             && let Some(text) =
                 srx_sys::read_regular_file_capped(&stream_path, 4 * 1024 * 1024, "cuj1-stream")
@@ -457,67 +543,7 @@ pub fn run_chat_prompt(
             let _ = std::io::stdout().flush();
             shown = text.len();
         }
-        let presses = srx_sandbox_sys::sigint_hits();
-        if presses > 0 && interrupt_thread.is_none() {
-            eprintln!("\nStopping the turn. Press Ctrl-C again to quit now.");
-            let dir_i = dir.clone();
-            let sid_i = sid.clone();
-            let done_i = turn_done.clone();
-            let stopped_i = stop_accepted.clone();
-            interrupt_thread = Some(std::thread::spawn(move || {
-                while !done_i.load(std::sync::atomic::Ordering::Relaxed) {
-                    let sent: Result<serde_json::Value, String> = client::rpc_call(
-                        &dir_i,
-                        SocketPlane::Client,
-                        CMD_CHAT_INTERRUPT,
-                        &ChatSessionIdReq {
-                            session_id: sid_i.clone(),
-                        },
-                    );
-                    if sent.is_ok() {
-                        stopped_i.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    for _ in 0..3 {
-                        if done_i.load(std::sync::atomic::Ordering::Relaxed) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-            }));
-        }
-        if presses > 1 {
-            // Two fast presses can arrive together: give the interrupt a short time
-            // to reach the daemon, and state only what the daemon accepted.
-            let deadline = std::time::Instant::now() + Duration::from_millis(500);
-            while !stop_accepted.load(std::sync::atomic::Ordering::Relaxed)
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if stop_accepted.load(std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("\nQuit. srxd stops the turn.");
-            } else {
-                eprintln!("\nQuit. srxd did not answer, so the turn can continue.");
-            }
-            std::process::exit(130);
-        }
-        match rx.try_recv() {
-            Ok(result) => break result?,
-            Err(mpsc::TryRecvError::Empty) => {
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("chat prompt worker disconnected".to_owned());
-            }
-        }
-    };
-    // The turn ended. Stop the resend thread and let Ctrl-C end the client again.
-    turn_done.store(true, std::sync::atomic::Ordering::Relaxed);
-    srx_sandbox_sys::restore_default_sigint();
-    if let Some(handle) = interrupt_thread.take() {
-        let _ = handle.join();
-    }
+    })?;
     if json {
         println!(
             "{}",

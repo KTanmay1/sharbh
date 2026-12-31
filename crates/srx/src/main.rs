@@ -2276,62 +2276,44 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 attachments: Vec::new(),
                 btw: trimmed.starts_with("/btw"),
             };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let dir_thread = state_dir.clone();
-            std::thread::spawn(move || {
-                let result: Result<srx_proto::ChatPromptResp, String> = client::rpc_call(
-                    &dir_thread,
-                    srx_proto::SocketPlane::Client,
-                    srx_proto::CMD_CHAT_PROMPT,
-                    &req,
-                );
-                let _ = tx.send(result);
-            });
             let stream_path = state_dir.join("cuj1").join(&sid).join("stream.txt");
             let mut shown = 0usize;
-            let emit_delta = |shown: &mut usize, fmt: &str, sid: &str| {
-                if fmt == "json" {
-                    return;
-                }
-                if let Some(text) =
-                    srx_sys::read_regular_file_capped(&stream_path, 4 * 1024 * 1024, "cuj1-stream")
-                        .ok()
-                        .and_then(|b| String::from_utf8(b).ok())
-                    && text.len() > *shown
-                    && text.is_char_boundary(*shown)
-                {
-                    let delta = &text[*shown..];
-                    *shown = text.len();
-                    if fmt == "stream-json" {
-                        println!(
-                            "{}",
-                            serde_json::json!({
-                                "event": "text_delta",
-                                "session_id": sid,
-                                "text": delta
-                            })
-                        );
-                    } else {
-                        print!("{delta}");
+            // Headless `srx -p` watches Ctrl-C (SIGINT) and SIGTERM, so a signal or
+            // a `timeout`-killed one-shot stops the turn in srxd instead of leaving
+            // it to run on. The interrupt notes go to stderr, so stdout stays clean
+            // for the json and stream-json formats.
+            let (resp, interrupt_signal) =
+                opencode_cli::run_turn_with_interrupt(&state_dir, &sid, req, true, || {
+                    if fmt == "json" {
+                        return;
                     }
-                    let _ = std::io::Write::flush(&mut std::io::stdout());
-                }
-            };
-            let resp = loop {
-                emit_delta(&mut shown, fmt, &sid);
-                match rx.try_recv() {
-                    Ok(result) => {
-                        emit_delta(&mut shown, fmt, &sid);
-                        break result?;
+                    if let Some(text) = srx_sys::read_regular_file_capped(
+                        &stream_path,
+                        4 * 1024 * 1024,
+                        "cuj1-stream",
+                    )
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                        && text.len() > shown
+                        && text.is_char_boundary(shown)
+                    {
+                        let delta = &text[shown..];
+                        shown = text.len();
+                        if fmt == "stream-json" {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "event": "text_delta",
+                                    "session_id": sid.as_str(),
+                                    "text": delta
+                                })
+                            );
+                        } else {
+                            print!("{delta}");
+                        }
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
                     }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        std::thread::sleep(std::time::Duration::from_millis(40));
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        return Err("chat prompt worker disconnected".to_owned());
-                    }
-                }
-            };
+                })?;
             let assistant_text = resp.assistant_text;
             // A model-call failure sets a dedicated flag in the session dir. It
             // drives the status field and a non-zero exit, while the action
@@ -2342,7 +2324,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .join(&sid)
                 .join("model-error")
                 .is_file();
-            let status = if model_failed { "failed" } else { "completed" };
+            // An interrupt leaves the `cancel` flag for this turn (srxd clears it
+            // only at the next turn start), so it reports that the turn stopped;
+            // the assistant text already carries the note.
+            let interrupted = state_dir.join("cuj1").join(&sid).join("cancel").is_file();
+            let status = if model_failed {
+                "failed"
+            } else if interrupted {
+                "interrupted"
+            } else {
+                "completed"
+            };
             match fmt {
                 "json" => {
                     println!(
@@ -2407,6 +2399,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     }
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
+            }
+            // A signal stopped the one-shot: exit 128 + signal (130 for SIGINT,
+            // 143 for SIGTERM), the shell convention that also drives
+            // BROKEN_PIPE_EXIT. The status field above says whether srxd stopped
+            // the turn; an edit that already landed before the stop still shows.
+            if let Some(signal) = interrupt_signal {
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                return Ok(ExitCode::from((128 + signal) as u8));
             }
             // Exit 1 (within the documented 0..5 range) when the model call
             // failed, so a script sees the turn did not succeed. A quick-check
