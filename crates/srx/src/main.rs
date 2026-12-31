@@ -25,6 +25,7 @@ mod hub;
 mod icons;
 mod id;
 mod ide_cli;
+mod ingress;
 mod init;
 mod mcp;
 mod mesh;
@@ -301,6 +302,22 @@ enum CoreCommands {
     Autopilot {
         #[command(subcommand)]
         action: Box<AutopilotAction>,
+    },
+    /// Manage signed scheduled grants (`ADR-0046`).
+    Grant {
+        #[command(subcommand)]
+        action: Box<ingress::GrantAction>,
+    },
+    /// Manage edge webhook endpoints in `srx-bots.db` v3 (`ADR-0046`).
+    Edge {
+        #[command(subcommand)]
+        action: Box<ingress::EdgeAction>,
+    },
+    /// Inspect the `31`-entry `FF-037` managed CLI catalog (`ADR-0046`).
+    #[command(name = "cli-catalog")]
+    CliCatalog {
+        #[command(subcommand)]
+        action: Box<ingress::CliCatalogAction>,
     },
     /// Inspect task DAG Step Fence status (`ADR-0044`).
     Dag {
@@ -2653,6 +2670,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             CoreCommands::Autopilot { action } => {
                 cmd_autopilot(*action)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            CoreCommands::Grant { action } => {
+                ingress::cmd_grant(*action)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            CoreCommands::Edge { action } => {
+                ingress::cmd_edge(*action)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            CoreCommands::CliCatalog { action } => {
+                ingress::cmd_cli_catalog(*action)?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Dag { action } => {
@@ -7703,7 +7732,9 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             session,
             state_dir,
             json,
-        } => dispatch_pool_action_scoped(state_dir, "switch", provider, account, None, scope, session, json),
+        } => dispatch_pool_action_scoped(
+            state_dir, "switch", provider, account, None, scope, session, json,
+        ),
         LlmPoolAction::Reset {
             provider,
             account,
@@ -7738,7 +7769,9 @@ fn dispatch_pool_action(
     trust_ring: Option<String>,
     json: bool,
 ) -> ExitCode {
-    dispatch_pool_action_scoped(state_dir, action, provider, account_fp, trust_ring, None, None, json)
+    dispatch_pool_action_scoped(
+        state_dir, action, provider, account_fp, trust_ring, None, None, json,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

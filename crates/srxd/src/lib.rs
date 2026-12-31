@@ -19,6 +19,7 @@ pub mod handshake;
 pub mod havo;
 pub mod identity;
 mod index_worker;
+pub mod ingress;
 pub mod mandrh_rpc;
 pub mod mandrh_viewport;
 pub mod market;
@@ -2541,6 +2542,7 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_REPRO_V1,
         srx_proto::EXT_CAP_HAVO_V1,
         srx_proto::EXT_CAP_TWIN_V1,
+        srx_proto::EXT_CAP_EDGE_INGRESS_V1,
     ];
 
     /// Capability bits currently implemented by `srxd`.
@@ -5595,6 +5597,46 @@ impl DaemonRuntime {
             rpc_kind::CMD_HAVO_ESCAPE_RECORD => {
                 let req: srx_proto::HavoEscapeRecordReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_havo_escape_record(plane, &req)?)
+            }
+            rpc_kind::CMD_GRANT_MINT => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::GrantMintReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_grant_mint(plane, &req)?)
+            }
+            rpc_kind::CMD_GRANT_LIST => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::GrantListReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_grant_list(&req)?)
+            }
+            rpc_kind::CMD_GRANT_REVOKE => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::GrantRevokeReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_grant_revoke(plane, &req)?)
+            }
+            rpc_kind::CMD_GRANT_EXPLAIN => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::GrantExplainReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_grant_explain(&req)?)
+            }
+            rpc_kind::CMD_EDGE_ENDPOINT_UPSERT => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EdgeEndpointUpsertReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_edge_endpoint_upsert(&req)?)
+            }
+            rpc_kind::CMD_EDGE_ENDPOINT_LIST => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EdgeEndpointListReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_edge_endpoint_list(&req)?)
+            }
+            rpc_kind::CMD_EDGE_ENDPOINT_DELETE => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EdgeEndpointDeleteReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_edge_endpoint_delete(&req)?)
+            }
+            rpc_kind::CMD_CLI_CATALOG_STATUS => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::CliCatalogStatusReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_cli_catalog_status(&req)?)
             }
             rpc_kind::CMD_RECEIPT_FETCH => {
                 if plane == SocketPlane::Worker {

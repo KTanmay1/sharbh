@@ -111,6 +111,8 @@ impl EdgeIngressErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrantMintReq {
+    #[serde(default)]
+    pub grant_id: Option<[u8; 16]>,
     pub automation_id: [u8; 16],
     pub workspace_id: [u8; 16],
     pub dep_class: ScheduledGrantDepClass,
@@ -339,6 +341,7 @@ mod tests {
         assert!(serde_json::from_str::<EdgeEndpointUpsertReq>(&bad_json).is_err());
 
         let grant_req = GrantMintReq {
+            grant_id: Some([0x11; 16]),
             automation_id: [0x22; 16],
             workspace_id: [0x33; 16],
             dep_class: ScheduledGrantDepClass::RepoScoped,

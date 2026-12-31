@@ -12,6 +12,101 @@ use subtle::ConstantTimeEq;
 /// Domain-separation prefix for Ed25519 `ScheduledGrantV1` signatures.
 pub const SCHEDULED_GRANT_DOMAIN: &[u8] = b"srx.scheduled_grant.v1\0";
 
+/// Domain-separation prefix for deterministic `ScheduledGrantV1` identifier derivation.
+pub const SCHEDULED_GRANT_ID_DOMAIN: &[u8] = b"srx.scheduled_grant_id.v1\0";
+
+/// Exact count of declarative external `Interop` entries in `FF-037`.
+pub const MANAGED_CLI_CATALOG_COUNT: usize = 31;
+
+/// Pure static descriptor for one `FF-037` managed CLI entry (zero upward deps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManagedCliDescriptor {
+    pub slug: &'static str,
+    pub display_name: &'static str,
+    pub interop_kind: &'static str,
+    pub binary_name: &'static str,
+}
+
+const fn cli_desc(
+    slug: &'static str,
+    display_name: &'static str,
+    interop_kind: &'static str,
+    binary_name: &'static str,
+) -> ManagedCliDescriptor {
+    ManagedCliDescriptor {
+        slug,
+        display_name,
+        interop_kind,
+        binary_name,
+    }
+}
+
+static MANAGED_CLI_DESCRIPTORS: [ManagedCliDescriptor; MANAGED_CLI_CATALOG_COUNT] = [
+    cli_desc("claude-code", "Claude Code", "acp", "claude"),
+    cli_desc("codex-cli", "Codex CLI", "acp", "codex"),
+    cli_desc("gemini-cli", "Gemini CLI", "acp", "gemini"),
+    cli_desc("opencode", "OpenCode", "acp", "opencode"),
+    cli_desc("aider", "Aider", "cli", "aider"),
+    cli_desc("goose", "Goose", "acp", "goose"),
+    cli_desc("amp-cli", "Amp CLI", "acp", "amp"),
+    cli_desc("qwen-code", "Qwen Code", "acp", "qwen"),
+    cli_desc("cline-cli", "Cline CLI", "cli", "cline"),
+    cli_desc("roo-cli", "Roo CLI", "cli", "roo"),
+    cli_desc("copilot-cli", "GitHub Copilot CLI", "acp", "copilot"),
+    cli_desc("amazon-q", "Amazon Q Developer CLI", "cli", "q"),
+    cli_desc("kiro-cli", "Kiro CLI", "acp", "kiro"),
+    cli_desc("cursor-agent", "Cursor Agent CLI", "acp", "cursor-agent"),
+    cli_desc("augments-cli", "Augment CLI", "cli", "auggie"),
+    cli_desc("factory-droid", "Factory Droid", "acp", "droid"),
+    cli_desc("crush-cli", "Crush CLI", "cli", "crush"),
+    cli_desc("plandex", "Plandex", "cli", "plandex"),
+    cli_desc("swe-agent", "SWE-agent", "cli", "sweagent"),
+    cli_desc("openhands", "OpenHands CLI", "cli", "openhands"),
+    cli_desc("mentat", "Mentat", "cli", "mentat"),
+    cli_desc("gpt-engineer", "GPT Engineer", "cli", "gpte"),
+    cli_desc("devin-cli", "Devin CLI", "acp", "devin"),
+    cli_desc("jules-cli", "Jules CLI", "cli", "jules"),
+    cli_desc("warp-oz", "Warp Agent CLI", "cli", "oz"),
+    cli_desc("zed-acp", "Zed ACP Bridge", "acp", "zed-acp"),
+    cli_desc("goose-mcp", "Goose MCP Helper", "cli", "goose-mcp"),
+    cli_desc("continue-cli", "Continue CLI", "acp", "cn"),
+    cli_desc("cody-cli", "Cody CLI", "cli", "cody"),
+    cli_desc("tabby-cli", "Tabby CLI", "cli", "tabby"),
+    cli_desc("kilo-cli", "Kilo Code CLI", "cli", "kilo"),
+];
+
+/// Returns the static `31` declarative `FF-037` CLI descriptors for `L0` status RPCs.
+#[must_use]
+pub fn builtin_managed_cli_descriptors() -> &'static [ManagedCliDescriptor] {
+    &MANAGED_CLI_DESCRIPTORS
+}
+
+/// Derives a deterministic 16-byte `grant_id` from immutable grant inputs via BLAKE3.
+#[must_use]
+pub fn derive_scheduled_grant_id(
+    automation_id: &[u8; 16],
+    workspace_id: &[u8; 16],
+    prompt_blake3: &[u8; 32],
+    allowed_tools_blake3: &[u8; 32],
+    not_before_ns: i64,
+    expires_ns: i64,
+    issuer_pubkey: &[u8; 32],
+) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SCHEDULED_GRANT_ID_DOMAIN);
+    hasher.update(automation_id);
+    hasher.update(workspace_id);
+    hasher.update(prompt_blake3);
+    hasher.update(allowed_tools_blake3);
+    hasher.update(&not_before_ns.to_le_bytes());
+    hasher.update(&expires_ns.to_le_bytes());
+    hasher.update(issuer_pubkey);
+    let hash = hasher.finalize();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&hash.as_bytes()[..16]);
+    id
+}
+
 /// Maximum TTL for a `RepoScoped` scheduled grant (`7 days`).
 pub const MAX_GRANT_TTL_REPO_SCOPED_NS: i64 = 7 * 24 * 3_600 * 1_000_000_000;
 

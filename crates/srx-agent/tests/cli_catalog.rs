@@ -75,16 +75,22 @@ fn signed_candidate(
 #[test]
 fn catalog_ships_31_unique_opt_in_disabled_entries() {
     let cat = builtin_managed_cli_catalog();
+    let descs = srx_kernel::builtin_managed_cli_descriptors();
     assert_eq!(cat.len(), MANAGED_CLI_CATALOG_COUNT);
+    assert_eq!(cat.len(), descs.len());
     assert_eq!(cat.len(), 31);
     let mut slugs = BTreeSet::new();
-    for entry in cat {
+    for (entry, desc) in cat.iter().zip(descs.iter()) {
         assert!(
             !entry.enabled_by_opt_in,
             "entry {} must default opt-in false",
             entry.slug
         );
         assert!(slugs.insert(entry.slug), "duplicate slug {}", entry.slug);
+        assert_eq!(entry.slug, desc.slug);
+        assert_eq!(entry.display_name, desc.display_name);
+        assert_eq!(entry.interop_kind, desc.interop_kind);
+        assert_eq!(entry.binary_name, desc.binary_name);
     }
 }
 
