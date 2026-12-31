@@ -17232,8 +17232,10 @@ fn orca_gpui_worktree_and_run_helpers_enforce_kiosk_and_fail_fast_validation() {
         Err(SurfaceError::Platform(msg)) if msg.contains("commit message cannot be empty")
     ));
 
-    let mut live = DesktopLiveState::default();
-    live.egress_tier = Some(srx_proto::EgressTier::LanVpnMesh);
+    let live = DesktopLiveState {
+        egress_tier: Some(srx_proto::EgressTier::LanVpnMesh),
+        ..DesktopLiveState::default()
+    };
     desk.shell.set_live_state_for_test(live);
     for bad_remote in ["", "   ", "--delete", "origin bad", "origin\nline"] {
         assert!(matches!(
