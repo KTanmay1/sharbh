@@ -682,3 +682,101 @@ fn ocpatch_bundle_patches_multiple_binaries_and_rejects_hazards() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+fn encode_zstd_raw_frame(payload: &[u8]) -> Vec<u8> {
+    // Window_Descriptor 0x38 => windowLog 17 => 128 KiB window (RFC 8878).
+    let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38];
+    if payload.is_empty() {
+        out.extend_from_slice(&[0x01, 0x00, 0x00]);
+        return out;
+    }
+    let chunks: Vec<&[u8]> = payload.chunks(128 * 1024).collect();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let last = u32::from(idx + 1 == chunks.len());
+        let hdr = last | ((chunk.len() as u32) << 3);
+        out.extend_from_slice(&hdr.to_le_bytes()[..3]);
+        out.extend_from_slice(chunk);
+    }
+    out
+}
+
+fn encode_zstd_rle_bomb(byte: u8, total_len: usize) -> Vec<u8> {
+    // Window_Descriptor 0x38 => windowLog 17 => 128 KiB window (RFC 8878).
+    let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38];
+    let mut remaining = total_len;
+    while remaining > 0 {
+        let block = remaining.min(128 * 1024);
+        remaining -= block;
+        let last = u32::from(remaining == 0);
+        let hdr = last | (1 << 1) | ((block as u32) << 3);
+        out.extend_from_slice(&hdr.to_le_bytes()[..3]);
+        out.push(byte);
+    }
+    out
+}
+
+#[test]
+fn zstd_delta_decompressor_applies_signed_zstd_patch_and_rejects_bombs() {
+    use srx_sandbox::{DeltaDecompressor, ZstdDeltaDecompressor};
+
+    let base = b"Sharbh zstd base payload v1".to_vec();
+    let target = b"Sharbh zstd target payload v2!".to_vec();
+    let raw_patch = encode_ocpatch_v1(&[DeltaOp::Insert(target.clone())])
+        .unwrap_or_else(|e| panic!("encode: {e}"));
+    let zstd_patch = encode_zstd_raw_frame(&raw_patch);
+
+    let sk = SigningKey::from_bytes(&[0x77u8; 32]);
+    let policy = UpdaterPolicy::from_verified_tuf_keys(
+        true,
+        "http://127.0.0.1:1",
+        &[sk.verifying_key().to_bytes()],
+    )
+    .unwrap_or_else(|e| panic!("policy: {e}"));
+    let mut manifest = OcpatchManifest {
+        version: "0.3.0".to_owned(),
+        base_sha256: sha256_bytes(&base),
+        target_sha256: sha256_bytes(&target),
+        patch_sha256: sha256_bytes(&zstd_patch),
+        target_len: target.len() as u64,
+        compression: OcpatchCompression::Zstd,
+        ed25519_sig: [0u8; 64],
+    };
+    sign_ocpatch_manifest(&mut manifest, &sk);
+
+    // Valid Zstd patch roundtrip succeeds.
+    let out = srx_sandbox::apply_ocpatch_v1_with_mode(
+        &policy,
+        &manifest,
+        srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+        &base,
+        &zstd_patch,
+        &ZstdDeltaDecompressor,
+    )
+    .unwrap_or_else(|e| panic!("zstd apply failed: {e}"));
+    assert_eq!(out, target);
+
+    // Bad magic, trailing bytes, corrupt frame, and RLE bomb fail closed.
+    assert!(matches!(
+        ZstdDeltaDecompressor.decompress(OcpatchCompression::Zstd, b"not-zstd", 4096),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+    let mut with_trailing = zstd_patch.clone();
+    with_trailing.push(0x00);
+    assert!(matches!(
+        ZstdDeltaDecompressor.decompress(OcpatchCompression::Zstd, &with_trailing, 4096),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+    assert!(matches!(
+        ZstdDeltaDecompressor.decompress(
+            OcpatchCompression::Zstd,
+            &[0x28, 0xB5, 0x2F, 0xFD, 0xFF, 0xFF],
+            4096
+        ),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+    let bomb = encode_zstd_rle_bomb(0x41, 256 * 1024);
+    assert!(matches!(
+        ZstdDeltaDecompressor.decompress(OcpatchCompression::Zstd, &bomb, 1024),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+}

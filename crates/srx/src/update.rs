@@ -28,7 +28,7 @@ use srx_sandbox::{
     HubDownloadPolicy, HubFetchTarget, PinnedAllowRule, download_hub_artifact_blocking,
 };
 use srx_sandbox::{
-    IdentityDecompressor, OcpatchBundleManifest, OcpatchFetchMode, UpdaterPolicy,
+    OcpatchBundleManifest, OcpatchFetchMode, UpdaterPolicy, ZstdDeltaDecompressor,
     apply_ocpatch_bundle_v1,
 };
 use srx_store::{
@@ -1976,7 +1976,7 @@ fn apply_standalone_stage(
                     prefix,
                     patch_dir,
                     &staging,
-                    &IdentityDecompressor,
+                    &ZstdDeltaDecompressor,
                 )
                 .map_err(|e| format!("ocpatch-v1 delta apply failed: {e}"))?;
             }

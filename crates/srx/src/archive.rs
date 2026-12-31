@@ -527,13 +527,24 @@ fn read_bounded_tar_payload<R: Read>(
 
 fn extract_tar_gz(archive: &Path, dst_dir: &Path) -> Result<(), String> {
     let (file, archive_len) = open_archive_regular_nofollow(archive)?;
+    let decoder = GzDecoder::new(BufReader::new(file));
+    extract_tar_stream(decoder, archive_len, dst_dir)
+}
+
+fn extract_tar_zst(archive: &Path, dst_dir: &Path) -> Result<(), String> {
+    let (file, archive_len) = open_archive_regular_nofollow(archive)?;
+    let decoder = ruzstd::decoding::StreamingDecoder::new(BufReader::new(file))
+        .map_err(|e| format!("invalid zstd tar archive: {e}"))?;
+    extract_tar_stream(decoder, archive_len, dst_dir)
+}
+
+fn extract_tar_stream<R: Read>(decoder: R, archive_len: u64, dst_dir: &Path) -> Result<(), String> {
     let max_decompressed = archive_len
         .saturating_mul(MAX_ARCHIVE_DECOMPRESS_RATIO)
         .clamp(
             MIN_RATIO_BUDGET_BYTES,
             MAX_EXTRACTED_TOTAL_BYTES.saturating_add(TAR_HEADER_OVERHEAD_BYTES),
         );
-    let decoder = GzDecoder::new(BufReader::new(file));
     let mut reader = BoundedReader::new(decoder, max_decompressed);
 
     let mut registry = ArchivePathRegistry::default();
@@ -781,13 +792,10 @@ pub fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
     }
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         extract_tar_gz(archive, dst_dir)
+    } else if name.ends_with(".tar.zst") {
+        extract_tar_zst(archive, dst_dir)
     } else if name.ends_with(".zip") {
         extract_zip(archive, dst_dir)
-    } else if name.ends_with(".tar.zst") {
-        Err(
-            ".tar.zst archives are unsupported without a pure-Rust zstd decoder; use .tar.gz, .tgz, or .zip"
-                .to_owned(),
-        )
     } else {
         Err(format!(
             "unsupported archive format '{}'",
@@ -1052,10 +1060,118 @@ mod tests {
         );
         assert!(extract_archive(&trav_zip, &dst).is_err());
 
-        let zst = root.join("release.tar.zst");
-        fs::write(&zst, b"fake-zst").unwrap_or_else(|e| panic!("write zst: {e}"));
-        let zst_err = extract_archive(&zst, &dst).expect_err("zst should fail closed");
-        assert!(zst_err.contains("pure-Rust zstd decoder"));
+        let zst_bad = root.join("bad.tar.zst");
+        fs::write(&zst_bad, b"fake-zst").unwrap_or_else(|e| panic!("write zst: {e}"));
+        assert!(extract_archive(&zst_bad, &dst).is_err());
+
+        let zst_sym = root.join("sym.tar.zst");
+        let mut sym_tar = Vec::new();
+        push_tar_entry(&mut sym_tar, "bin/evil", 0o777, b'2', b"");
+        sym_tar.resize(sym_tar.len() + TAR_BLOCK_BYTES * 2, 0);
+        fs::write(&zst_sym, encode_zstd_raw_frame(&sym_tar))
+            .unwrap_or_else(|e| panic!("write sym zst: {e}"));
+        assert!(extract_archive(&zst_sym, &dst).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn encode_zstd_raw_frame(payload: &[u8]) -> Vec<u8> {
+        // Window_Descriptor 0x38 => windowLog 17 => 128 KiB window (RFC 8878).
+        let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38];
+        if payload.is_empty() {
+            out.extend_from_slice(&[0x01, 0x00, 0x00]);
+            return out;
+        }
+        let max_block = 128 * 1024;
+        let chunks: Vec<&[u8]> = payload.chunks(max_block).collect();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let last = u32::from(idx + 1 == chunks.len());
+            let hdr = last | ((chunk.len() as u32) << 3);
+            out.extend_from_slice(&hdr.to_le_bytes()[..3]);
+            out.extend_from_slice(chunk);
+        }
+        out
+    }
+
+    #[test]
+    fn extract_tar_zst_preserves_sanitized_modes_and_rejects_bombs() {
+        let root = tmp_dir("zst-valid");
+        let dst = root.join("stage");
+        fs::create_dir_all(&dst).unwrap_or_else(|e| panic!("mkdir stage: {e}"));
+
+        let mut tar = Vec::new();
+        push_tar_entry(&mut tar, "./bin/", 0o755, b'5', b"");
+        push_tar_entry(
+            &mut tar,
+            "./bin/srx",
+            0o4755,
+            b'0',
+            b"#!/bin/sh\necho zst\n",
+        );
+        let pax_body = b" path=libexec/sharbh/data.txt\n";
+        let pax_rec = [format!("{}", pax_body.len() + 2).as_bytes(), pax_body].concat();
+        push_tar_entry(&mut tar, "PaxHeaders.0/x", 0o644, b'x', &pax_rec);
+        push_tar_entry(&mut tar, "trunc", 0o644, b'0', b"zst pax");
+        tar.resize(tar.len() + TAR_BLOCK_BYTES * 2, 0);
+
+        let valid = root.join("release.tar.zst");
+        fs::write(&valid, encode_zstd_raw_frame(&tar))
+            .unwrap_or_else(|e| panic!("write valid zst: {e}"));
+        extract_archive(&valid, &dst).unwrap_or_else(|e| panic!("extract tar.zst: {e}"));
+        assert_eq!(
+            fs::read_to_string(dst.join("libexec/sharbh/data.txt"))
+                .unwrap_or_else(|e| panic!("read zst pax: {e}")),
+            "zst pax"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(dst.join("bin/srx"))
+                .unwrap_or_else(|e| panic!("stat zst bin: {e}"))
+                .permissions()
+                .mode()
+                & 0o7777;
+            assert_eq!(mode, 0o755);
+        }
+
+        let bomb = root.join("bomb.tar.zst");
+        let mut bomb_hdr = Vec::new();
+        let bomb_size = 2 * 1024 * 1024usize;
+        // Build a valid tar header claiming 2 MiB payload, followed by RLE-compressed 'A' bytes.
+        let mut hdr = [0u8; TAR_BLOCK_BYTES];
+        hdr[..7].copy_from_slice(b"bin/big");
+        hdr[100..108].copy_from_slice(b"0000644\0");
+        hdr[108..116].copy_from_slice(b"0000000\0");
+        hdr[116..124].copy_from_slice(b"0000000\0");
+        hdr[124..136].copy_from_slice(format!("{bomb_size:011o}\0").as_bytes());
+        hdr[136..148].copy_from_slice(b"00000000000\0");
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        bomb_hdr.extend_from_slice(&hdr);
+        let mut bomb_zst = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38];
+        let hdr_blk = (bomb_hdr.len() as u32) << 3;
+        bomb_zst.extend_from_slice(&hdr_blk.to_le_bytes()[..3]);
+        bomb_zst.extend_from_slice(&bomb_hdr);
+        let mut remaining = bomb_size + TAR_BLOCK_BYTES * 2;
+        while remaining > 0 {
+            let block = remaining.min(128 * 1024);
+            remaining -= block;
+            let last = u32::from(remaining == 0);
+            let blk = last | (1 << 1) | ((block as u32) << 3);
+            bomb_zst.extend_from_slice(&blk.to_le_bytes()[..3]);
+            bomb_zst.push(b'A');
+        }
+        fs::write(&bomb, bomb_zst).unwrap_or_else(|e| panic!("write bomb zst: {e}"));
+        let bomb_err = extract_archive(&bomb, &dst).expect_err("rle bomb must be rejected");
+        assert!(
+            bomb_err.contains("ratio or size limit")
+                || bomb_err.contains("MAX_EXTRACTED_TOTAL_BYTES"),
+            "unexpected bomb error: {bomb_err}"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

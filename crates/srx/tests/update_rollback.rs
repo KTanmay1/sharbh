@@ -1316,36 +1316,62 @@ fn offline_delta_update_applies_ocpatch_bundle_and_rolls_back() {
         false,
     );
 
-    // Build signed ocpatch-bundle.json signed by the verified TUF targets key.
+    // Build signed ocpatch-bundle.json (Identity for bin/srx, Zstd for libexec/sharbh/srxd).
+    let encode_zstd_raw = |payload: &[u8]| {
+        // Window_Descriptor 0x38 => windowLog 17 => 128 KiB window (RFC 8878).
+        let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38];
+        let hdr = 1u32 | ((payload.len() as u32) << 3);
+        out.extend_from_slice(&hdr.to_le_bytes()[..3]);
+        out.extend_from_slice(payload);
+        out
+    };
     let srx_v2 = format!("#!/bin/sh\necho 'srx {new_ver}'\n").into_bytes();
     let srxd_v2 = format!("#!/bin/sh\necho 'srxd {new_ver}'\n").into_bytes();
-    let mk_delta = |rel: &str, patch_name: &str, base: &[u8], tgt: &[u8]| {
-        let patch = encode_ocpatch_v1(&[DeltaOp::Insert(tgt.to_vec())])
-            .unwrap_or_else(|e| panic!("encode delta: {e}"));
-        fs::write(rel_dir.join(patch_name), &patch).unwrap_or_else(|e| panic!("write patch: {e}"));
-        let mut manifest = OcpatchManifest {
-            version: new_ver.to_owned(),
-            base_sha256: sha256_bytes(base),
-            target_sha256: sha256_bytes(tgt),
-            patch_sha256: sha256_bytes(&patch),
-            target_len: tgt.len() as u64,
-            compression: OcpatchCompression::Identity,
-            ed25519_sig: [0u8; 64],
+    let mk_delta =
+        |rel: &str, patch_name: &str, base: &[u8], tgt: &[u8], compression: OcpatchCompression| {
+            let raw_patch = encode_ocpatch_v1(&[DeltaOp::Insert(tgt.to_vec())])
+                .unwrap_or_else(|e| panic!("encode delta: {e}"));
+            let patch = match compression {
+                OcpatchCompression::Identity => raw_patch,
+                OcpatchCompression::Zstd => encode_zstd_raw(&raw_patch),
+            };
+            fs::write(rel_dir.join(patch_name), &patch)
+                .unwrap_or_else(|e| panic!("write patch: {e}"));
+            let mut manifest = OcpatchManifest {
+                version: new_ver.to_owned(),
+                base_sha256: sha256_bytes(base),
+                target_sha256: sha256_bytes(tgt),
+                patch_sha256: sha256_bytes(&patch),
+                target_len: tgt.len() as u64,
+                compression,
+                ed25519_sig: [0u8; 64],
+            };
+            sign_ocpatch_manifest(&mut manifest, &keys.tg);
+            OcpatchBinaryEntry {
+                rel_path: rel.to_owned(),
+                patch_filename: patch_name.to_owned(),
+                manifest,
+            }
         };
-        sign_ocpatch_manifest(&mut manifest, &keys.tg);
-        OcpatchBinaryEntry {
-            rel_path: rel.to_owned(),
-            patch_filename: patch_name.to_owned(),
-            manifest,
-        }
-    };
     let delta_bundle = OcpatchBundleManifest {
         schema_version: OCPATCH_BUNDLE_SCHEMA_VERSION,
         version: new_ver.to_owned(),
         target: current_target_triple().to_owned(),
         entries: vec![
-            mk_delta("bin/srx", "srx.ocpatch", &srx_v1, &srx_v2),
-            mk_delta("libexec/sharbh/srxd", "srxd.ocpatch", &srxd_v1, &srxd_v2),
+            mk_delta(
+                "bin/srx",
+                "srx.ocpatch",
+                &srx_v1,
+                &srx_v2,
+                OcpatchCompression::Identity,
+            ),
+            mk_delta(
+                "libexec/sharbh/srxd",
+                "srxd.ocpatch",
+                &srxd_v1,
+                &srxd_v2,
+                OcpatchCompression::Zstd,
+            ),
         ],
     };
     fs::write(

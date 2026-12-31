@@ -265,6 +265,56 @@ impl DeltaDecompressor for IdentityDecompressor {
     }
 }
 
+/// Pure-Rust `Identity` and RFC 8878 `Zstd` decompressor backed by `ruzstd`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ZstdDeltaDecompressor;
+
+impl DeltaDecompressor for ZstdDeltaDecompressor {
+    fn decompress(
+        &self,
+        compression: OcpatchCompression,
+        raw: &[u8],
+        max_out: usize,
+    ) -> Result<Vec<u8>, OcpatchError> {
+        match compression {
+            OcpatchCompression::Identity => {
+                IdentityDecompressor.decompress(compression, raw, max_out)
+            }
+            OcpatchCompression::Zstd => {
+                if raw.len() < ZSTD_FRAME_MAGIC.len() || raw[..4] != ZSTD_FRAME_MAGIC {
+                    return Err(OcpatchError::InvalidPatch {
+                        detail: "missing RFC 8878 zstd frame magic".to_owned(),
+                    });
+                }
+                let mut decoder = ruzstd::decoding::StreamingDecoder::new(io::Cursor::new(raw))
+                    .map_err(|e| OcpatchError::InvalidPatch {
+                        detail: format!("invalid zstd frame header: {e}"),
+                    })?;
+                let cap = (max_out as u64).saturating_add(1);
+                let mut out = Vec::with_capacity(raw.len().min(max_out).min(1024 * 1024));
+                (&mut decoder)
+                    .take(cap)
+                    .read_to_end(&mut out)
+                    .map_err(|e| OcpatchError::InvalidPatch {
+                        detail: format!("zstd decompression failed: {e}"),
+                    })?;
+                if out.len() > max_out {
+                    return Err(OcpatchError::InvalidPatch {
+                        detail: format!("decompressed zstd patch exceeds cap {max_out}"),
+                    });
+                }
+                let cursor = decoder.into_inner();
+                if cursor.position() < raw.len() as u64 {
+                    return Err(OcpatchError::InvalidPatch {
+                        detail: "trailing bytes after zstd frame".to_owned(),
+                    });
+                }
+                Ok(out)
+            }
+        }
+    }
+}
+
 /// Returns the canonical domain-separated bytes signed by the release Ed25519 key.
 pub fn ocpatch_manifest_signing_bytes(manifest: &OcpatchManifest) -> Vec<u8> {
     let mut out = Vec::with_capacity(OCPATCH_SIGNING_DOMAIN.len() + 128);

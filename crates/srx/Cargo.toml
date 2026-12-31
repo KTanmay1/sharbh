@@ -48,6 +48,7 @@ getrandom.workspace = true
 toml.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]

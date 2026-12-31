@@ -107,8 +107,8 @@ pub use updater::{
     MAX_OCPATCH_BUNDLE_ENTRIES, MAX_OCPATCH_OPS, MAX_OCPATCH_TARGET_BYTES, MAX_PINNED_UPDATER_KEYS,
     OCPATCH_BUNDLE_SCHEMA_VERSION, OCPATCH_SIGNING_DOMAIN, OCPATCH_V1_MAGIC, OcpatchBinaryEntry,
     OcpatchBundleManifest, OcpatchCompression, OcpatchError, OcpatchFetchMode, OcpatchManifest,
-    UpdaterPolicy, ZSTD_FRAME_MAGIC, apply_ocpatch_bundle_v1, apply_ocpatch_v1,
-    apply_ocpatch_v1_with_mode, encode_ocpatch_v1, ocpatch_manifest_signing_bytes, sha256_bytes,
-    sign_ocpatch_manifest, validate_ocpatch_bundle, verify_ocpatch_manifest,
-    verify_ocpatch_manifest_with_mode,
+    UpdaterPolicy, ZSTD_FRAME_MAGIC, ZstdDeltaDecompressor, apply_ocpatch_bundle_v1,
+    apply_ocpatch_v1, apply_ocpatch_v1_with_mode, encode_ocpatch_v1,
+    ocpatch_manifest_signing_bytes, sha256_bytes, sign_ocpatch_manifest, validate_ocpatch_bundle,
+    verify_ocpatch_manifest, verify_ocpatch_manifest_with_mode,
 };
