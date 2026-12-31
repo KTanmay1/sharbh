@@ -624,6 +624,7 @@ pub struct BuiltinWorkspaceTools {
     checkpoint_count: usize,
     stale_retries_by_file: BTreeMap<String, u8>,
     last_mutation_digests: Option<(String, BlobDigest, BlobDigest)>,
+    read_digests_by_file: BTreeMap<String, BlobDigest>,
     command_runner: Option<Arc<dyn CommandRunner>>,
     run_cancel: CancelToken,
     sandbox_tier: SandboxTier,
@@ -656,6 +657,7 @@ impl BuiltinWorkspaceTools {
             checkpoint_count: 0,
             stale_retries_by_file: BTreeMap::new(),
             last_mutation_digests: None,
+            read_digests_by_file: BTreeMap::new(),
             command_runner: None,
             run_cancel: CancelToken::new(),
             sandbox_tier: SandboxTier::Tier2OsSandbox,
@@ -1175,7 +1177,22 @@ impl BuiltinWorkspaceTools {
         (true, payload.to_string())
     }
 
-    fn tool_read_file(&self, args: &serde_json::Value) -> (bool, String) {
+    /// Records the digest of a file's current on-disk bytes (bounded by the read
+    /// cap) so a later write_file can tell whether the file changed since the
+    /// model last saw it. A file larger than the read cap is not tracked.
+    fn record_observed_digest(&mut self, rel_norm: &str, path: &Path) {
+        match read_regular_file_bounded(path, MAX_READ_BYTES, rel_norm) {
+            Ok(bytes) => {
+                self.read_digests_by_file
+                    .insert(rel_norm.to_owned(), sha256_blob(&bytes));
+            }
+            Err(_) => {
+                self.read_digests_by_file.remove(rel_norm);
+            }
+        }
+    }
+
+    fn tool_read_file(&mut self, args: &serde_json::Value) -> (bool, String) {
         let Some(rel) = args.get("path").and_then(serde_json::Value::as_str) else {
             return (false, "missing required string argument 'path'".to_owned());
         };
@@ -1228,6 +1245,9 @@ impl BuiltinWorkspaceTools {
         } else {
             None
         };
+        if let Ok((abs, rel_norm)) = self.confine_path_with_rel(rel, false, false) {
+            self.record_observed_digest(&rel_norm, &abs);
+        }
         (true, Self::with_note(note, redacted))
     }
 
@@ -1423,6 +1443,7 @@ impl BuiltinWorkspaceTools {
         }
         self.checkpoint_count = self.checkpoint_count.saturating_add(1);
         self.stale_retries_by_file.remove(&rel_norm);
+        self.record_observed_digest(&rel_norm, &path);
         self.last_mutation_digests = Some((
             rel_norm,
             sha256_blob(raw.as_bytes()),
@@ -1467,6 +1488,41 @@ impl BuiltinWorkspaceTools {
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) => return (false, format!("cannot inspect {rel}: {e}")),
         };
+        // Refuse to overwrite a file that changed since the model last read it in
+        // this turn. The compare uses the bytes recorded on read_file and after
+        // the model's own edits. On a mismatch the tool asks the model to read
+        // again, so it reloads and repeats instead of discarding the newer bytes.
+        // A file the model never read this turn is still written, as before. A
+        // backstop allows the write after two refusals so the model cannot get
+        // stuck. A small window between this compare and the disk write below
+        // is not re-checked. A file over the read cap is not tracked.
+        let changed_since_read = match pre_image.as_deref() {
+            Some(cur) => {
+                cur.len() <= MAX_READ_BYTES
+                    && self
+                        .read_digests_by_file
+                        .get(&rel_norm)
+                        .is_some_and(|seen| &sha256_blob(cur) != seen)
+            }
+            None => false,
+        };
+        if changed_since_read {
+            let retries = self
+                .stale_retries_by_file
+                .get(&rel_norm)
+                .copied()
+                .unwrap_or(0);
+            if retries < 2 {
+                self.stale_retries_by_file
+                    .insert(rel_norm.clone(), retries.saturating_add(1));
+                return (
+                    false,
+                    format!(
+                        "the file {rel} changed since you read it; read it again before writing"
+                    ),
+                );
+            }
+        }
         if let Err(e) = self.checkpoints.record_edit(
             &self.cas,
             turn,
@@ -1495,6 +1551,7 @@ impl BuiltinWorkspaceTools {
             self.checkpoint_count = self.checkpoint_count.saturating_add(1);
         }
         self.stale_retries_by_file.remove(&rel_norm);
+        self.record_observed_digest(&rel_norm, &path);
         self.last_mutation_digests = Some((
             rel_norm,
             sha256_blob(pre_image.as_deref().unwrap_or_default()),
@@ -1597,6 +1654,7 @@ impl BuiltinWorkspaceTools {
         }
         self.checkpoint_count = self.checkpoint_count.saturating_add(1);
         self.stale_retries_by_file.remove(&rel_norm);
+        self.record_observed_digest(&rel_norm, &path);
         self.last_mutation_digests = Some((
             rel_norm,
             sha256_blob(raw.as_bytes()),
@@ -5405,7 +5463,7 @@ mod batch_ag_tests {
         }
         assert!(body.len() > 256 * 1024, "fixture must exceed 256 KiB");
         std::fs::write(root.join("deep.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
-        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
         let (ok, out) = tools.tool_read_file(
             &serde_json::json!({ "path": "deep.txt", "start_line": 11000, "end_line": 11000 }),
         );
@@ -5422,7 +5480,7 @@ mod batch_ag_tests {
         let root = temp_dir("read-past-small");
         std::fs::write(root.join("small.txt"), "one\ntwo\nthree\n")
             .unwrap_or_else(|e| panic!("write: {e}"));
-        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
         let (ok, out) =
             tools.tool_read_file(&serde_json::json!({ "path": "small.txt", "start_line": 99 }));
         assert!(ok, "read failed: {out}");
@@ -5442,7 +5500,7 @@ mod batch_ag_tests {
         }
         assert!(body.len() > 1024 * 1024, "fixture must exceed 1 MiB");
         std::fs::write(root.join("huge.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
-        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
         let (ok, out) =
             tools.tool_read_file(&serde_json::json!({ "path": "huge.txt", "start_line": 48000 }));
         assert!(ok, "read failed: {out}");
@@ -5458,7 +5516,7 @@ mod batch_ag_tests {
         let root = temp_dir("read-long-line");
         let line = "x".repeat(1024 * 1024 + 4096);
         std::fs::write(root.join("min.js"), &line).unwrap_or_else(|e| panic!("write: {e}"));
-        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
         let (ok, out) = tools.tool_read_file(&serde_json::json!({ "path": "min.js" }));
         assert!(ok, "read failed: {out}");
         assert!(out.contains("is cut"), "missing lone-cut-line note");
@@ -5754,6 +5812,100 @@ mod batch_ag_tests {
             on_disk, b"a\r\nB\nc\r\n",
             "apply_patch changed untouched endings"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_file_refuses_overwrite_of_a_file_changed_after_the_model_read_it() {
+        let root = temp_dir("write-stale-refuse");
+        std::fs::write(root.join("notes.txt"), b"version one\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, _out) = tools.tool_read_file(&serde_json::json!({ "path": "notes.txt" }));
+        assert!(ok, "read must succeed");
+        // A second writer (for example a formatter) changes the file on disk.
+        std::fs::write(root.join("notes.txt"), b"edited by someone else\n")
+            .unwrap_or_else(|e| panic!("rewrite: {e}"));
+        let (ok, msg) = tools.tool_write_file(
+            4,
+            &serde_json::json!({ "path": "notes.txt", "content": "model full rewrite\n" }),
+        );
+        assert!(
+            !ok,
+            "a changed file must not be silently overwritten: {msg}"
+        );
+        assert!(
+            msg.contains("changed since you read it"),
+            "unexpected message: {msg}"
+        );
+        let on_disk = std::fs::read(root.join("notes.txt")).unwrap_or_default();
+        assert_eq!(
+            on_disk, b"edited by someone else\n",
+            "the newer bytes must survive the refusal"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_file_succeeds_after_the_model_reads_the_changed_file_again() {
+        let root = temp_dir("write-stale-reread");
+        std::fs::write(root.join("notes.txt"), b"version one\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let _ = tools.tool_read_file(&serde_json::json!({ "path": "notes.txt" }));
+        std::fs::write(root.join("notes.txt"), b"version two\n")
+            .unwrap_or_else(|e| panic!("rewrite: {e}"));
+        let (refused, _m) = tools.tool_write_file(
+            5,
+            &serde_json::json!({ "path": "notes.txt", "content": "model rewrite\n" }),
+        );
+        assert!(!refused, "first write must be refused");
+        // The model reads again, then writes. The write now proceeds.
+        let _ = tools.tool_read_file(&serde_json::json!({ "path": "notes.txt" }));
+        let (ok, msg) = tools.tool_write_file(
+            5,
+            &serde_json::json!({ "path": "notes.txt", "content": "model rewrite\n" }),
+        );
+        assert!(ok, "write after re-read must succeed: {msg}");
+        let on_disk = std::fs::read(root.join("notes.txt")).unwrap_or_default();
+        assert_eq!(on_disk, b"model rewrite\n", "re-read write did not land");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_file_backstop_allows_the_write_after_two_refusals() {
+        let root = temp_dir("write-stale-backstop");
+        std::fs::write(root.join("notes.txt"), b"version one\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let _ = tools.tool_read_file(&serde_json::json!({ "path": "notes.txt" }));
+        std::fs::write(root.join("notes.txt"), b"version two\n")
+            .unwrap_or_else(|e| panic!("rewrite: {e}"));
+        let args = serde_json::json!({ "path": "notes.txt", "content": "model rewrite\n" });
+        let (r1, _) = tools.tool_write_file(6, &args);
+        let (r2, _) = tools.tool_write_file(6, &args);
+        assert!(!r1 && !r2, "the first two writes must be refused");
+        let (ok, msg) = tools.tool_write_file(6, &args);
+        assert!(ok, "the backstop must allow the third write: {msg}");
+        let on_disk = std::fs::read(root.join("notes.txt")).unwrap_or_default();
+        assert_eq!(on_disk, b"model rewrite\n", "backstop write did not land");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_file_overwrites_a_file_the_model_never_read() {
+        let root = temp_dir("write-never-read");
+        std::fs::write(root.join("notes.txt"), b"old content\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        // No read_file first. Today a full rewrite is still allowed (open point).
+        let (ok, msg) = tools.tool_write_file(
+            7,
+            &serde_json::json!({ "path": "notes.txt", "content": "new content\n" }),
+        );
+        assert!(ok, "a never-read file is written as before: {msg}");
+        let on_disk = std::fs::read(root.join("notes.txt")).unwrap_or_default();
+        assert_eq!(on_disk, b"new content\n", "never-read write did not land");
         let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
