@@ -267,6 +267,65 @@ pub fn host_snapshot_from_sys(
     }
 }
 
+/// Merges `srx-sys` [`srx_sys::RawHostProbes`] into an existing [`HostCapabilitySnapshot`]
+/// without clobbering live GPUI-populated display, color-space, MDM, thermal, or low-power fields.
+pub fn merge_host_probes_into_snapshot(
+    snapshot: &mut HostCapabilitySnapshot,
+    probes: &srx_sys::RawHostProbes,
+    theme_id: ThemeId,
+) {
+    let fresh = host_snapshot_from_sys(
+        probes,
+        theme_id,
+        snapshot.backdrop_mode,
+        snapshot.display_refresh_mhz,
+    );
+    snapshot.high_contrast = theme_id.is_high_contrast();
+    snapshot.true_black_oled = theme_id == ThemeId::ShunyaDark;
+
+    if fresh.health.gpu == ProbeHealth::Live || snapshot.health.gpu != ProbeHealth::Live {
+        snapshot.gpu_kind = fresh.gpu_kind;
+        snapshot.health.gpu = fresh.health.gpu;
+    }
+    if fresh.health.memory == ProbeHealth::Live || snapshot.health.memory != ProbeHealth::Live {
+        snapshot.total_ram_bytes = fresh.total_ram_bytes;
+        snapshot.available_ram_bytes = fresh.available_ram_bytes;
+        snapshot.vram_budget_bytes = fresh.vram_budget_bytes;
+        snapshot.vram_usage_bytes = fresh.vram_usage_bytes;
+        snapshot.psi_some_avg10_bps = fresh.psi_some_avg10_bps;
+        snapshot.health.memory = fresh.health.memory;
+    }
+    if fresh.health.remote == ProbeHealth::Live || snapshot.health.remote != ProbeHealth::Live {
+        snapshot.remote_session = fresh.remote_session;
+        snapshot.health.remote = fresh.health.remote;
+    }
+    if fresh.health.thermal == ProbeHealth::Live || snapshot.health.thermal != ProbeHealth::Live {
+        snapshot.thermal_state = fresh.thermal_state;
+        snapshot.health.thermal = fresh.health.thermal;
+    }
+    if fresh.health.accessibility == ProbeHealth::Live
+        || snapshot.health.accessibility != ProbeHealth::Live
+    {
+        snapshot.os_reduced_motion = fresh.os_reduced_motion;
+        snapshot.os_reduced_transparency = fresh.os_reduced_transparency;
+        snapshot.health.accessibility = fresh.health.accessibility;
+    }
+    if fresh.power_source == PowerSource::LowPower
+        || (snapshot.power_source != PowerSource::LowPower
+            && (fresh.health.power == ProbeHealth::Live
+                || snapshot.health.power != ProbeHealth::Live))
+    {
+        snapshot.power_source = fresh.power_source;
+        snapshot.health.power = fresh.health.power;
+    }
+    snapshot.supports_verified_backdrop_blur =
+        matches!(
+            snapshot.gpu_kind,
+            GpuAdapterKind::Discrete | GpuAdapterKind::Integrated | GpuAdapterKind::Unified
+        ) && matches!(snapshot.remote_session, RemoteKind::Local)
+            && !snapshot.os_reduced_transparency;
+}
+
 /// Pure-Rust deterministic headless backend requiring zero GPU drivers or windowing libraries.
 #[derive(Debug, Clone)]
 pub struct HeadlessDesktopBackend {

@@ -566,6 +566,47 @@ impl ProbeHealthMap {
     }
 }
 
+/// Encodes [`ProbeHealth::Live`] flags as a compact bitmask for `.srxcap` diagnostics.
+///
+/// Bit layout: `0 = display`, `1 = gpu`, `2 = memory`, `3 = power`, `4 = thermal`,
+/// `5 = remote`, `6 = accessibility`.
+#[must_use]
+pub const fn probe_health_mask(health: &ProbeHealthMap) -> u8 {
+    let mut mask = 0u8;
+    if matches!(health.display, ProbeHealth::Live) {
+        mask |= 1 << 0;
+    }
+    if matches!(health.gpu, ProbeHealth::Live) {
+        mask |= 1 << 1;
+    }
+    if matches!(health.memory, ProbeHealth::Live) {
+        mask |= 1 << 2;
+    }
+    if matches!(health.power, ProbeHealth::Live) {
+        mask |= 1 << 3;
+    }
+    if matches!(health.thermal, ProbeHealth::Live) {
+        mask |= 1 << 4;
+    }
+    if matches!(health.remote, ProbeHealth::Live) {
+        mask |= 1 << 5;
+    }
+    if matches!(health.accessibility, ProbeHealth::Live) {
+        mask |= 1 << 6;
+    }
+    mask
+}
+
+/// Deduplicated active-clamp snapshot exported as `[morph_clamp]` in `.srxcap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MorphClampDiagnostic {
+    pub active_profile: FidelityProfile,
+    pub requested_ceiling: Option<FidelityProfile>,
+    pub clamp_reason: Option<ClampReason>,
+    pub probe_health_mask: u8,
+    pub timestamp_ms: u64,
+}
+
 /// Generic pressure event consumed by [`MorphPolicyEngine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalPressureEvent {
@@ -1175,6 +1216,31 @@ impl MorphPolicyEngine {
         pressure: &[ExternalPressureEvent],
         now_ms: u64,
     ) -> EffectIntent {
+        self.evaluate_inner(snapshot, slider, pressure, now_ms, false)
+    }
+
+    /// Applies an explicit user slider selection immediately while enforcing every safety ceiling.
+    ///
+    /// Bypasses active-frame step-up hysteresis (`STABILITY_STEP_UP_MS`), rate limiting, and
+    /// backoff latching so manual tier picks respond under `Dormant0Hz`.
+    pub fn apply_manual_slider_step(
+        &mut self,
+        snapshot: &HostCapabilitySnapshot,
+        slider: &MorphSliderState,
+        pressure: &[ExternalPressureEvent],
+        now_ms: u64,
+    ) -> EffectIntent {
+        self.evaluate_inner(snapshot, slider, pressure, now_ms, true)
+    }
+
+    fn evaluate_inner(
+        &mut self,
+        snapshot: &HostCapabilitySnapshot,
+        slider: &MorphSliderState,
+        pressure: &[ExternalPressureEvent],
+        now_ms: u64,
+        manual_step: bool,
+    ) -> EffectIntent {
         let latest_pressure = pressure.iter().max_by_key(|p| p.seq).copied();
         let avail_bytes = latest_pressure
             .map(|p| p.available_bytes)
@@ -1309,7 +1375,11 @@ impl MorphPolicyEngine {
         let mut next_reason = reason;
         let mut transition_cooldown_ms = 0;
 
-        if (ceiling as u8) < (prev as u8) {
+        if manual_step {
+            next = ceiling;
+            self.stable_started_ms = None;
+            self.miss_started_ms = None;
+        } else if (ceiling as u8) < (prev as u8) {
             let rate_ok = immediate
                 || self
                     .last_transition_ms
@@ -4242,5 +4312,106 @@ mod morph_hardening_tests {
         assert_eq!(intent.profile, FidelityProfile::Flat);
         assert!(SurfaceProfilePref::parse_loose("full\u{2060}").is_none());
         assert!(SurfaceProfilePref::parse_loose("full\u{2028}").is_none());
+    }
+
+    #[test]
+    fn manual_slider_step_bypasses_hysteresis_and_enforces_safety_caps() {
+        let mut engine = MorphPolicyEngine::new(TierRange::new(
+            FidelityProfile::Flat,
+            FidelityProfile::Optical,
+        ));
+        let healthy = HostCapabilitySnapshot {
+            display_refresh_mhz: 120_000,
+            gpu_kind: GpuAdapterKind::Discrete,
+            supports_verified_backdrop_blur: true,
+            total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+            available_ram_bytes: Some(24 * 1024 * 1024 * 1024),
+            vram_budget_bytes: Some(12 * 1024 * 1024 * 1024),
+            vram_usage_bytes: Some(1024 * 1024 * 1024),
+            power_source: PowerSource::Ac,
+            thermal_state: ThermalLevel::Nominal,
+            remote_session: RemoteKind::Local,
+            backdrop_mode: BackdropMode::Auto,
+            health: ProbeHealthMap::all_live(),
+            ..HostCapabilitySnapshot::default()
+        };
+        let pick_layered = MorphSliderState {
+            auto: false,
+            level_pct: FidelityProfile::Layered.default_level_pct(),
+            preferred_profile: Some(FidelityProfile::Layered),
+            ..MorphSliderState::default()
+        };
+        // Normal evaluate stays at the engine's Balanced initial tier (no step-up yet).
+        assert_eq!(
+            engine
+                .evaluate(&healthy, &pick_layered, &[], 10_000)
+                .profile,
+            FidelityProfile::Balanced
+        );
+        // Manual step jumps directly to Layered at now_ms = 10_000 (bypasses 5s hysteresis).
+        let raised = engine.apply_manual_slider_step(&healthy, &pick_layered, &[], 10_000);
+        assert_eq!(raised.profile, FidelityProfile::Layered);
+        assert!(raised.blur_enabled);
+        assert_eq!(engine.transition_count(), 1);
+
+        // Manual demotion to Flat is also immediate.
+        let pick_flat = MorphSliderState {
+            auto: false,
+            level_pct: FidelityProfile::Flat.default_level_pct(),
+            preferred_profile: Some(FidelityProfile::Flat),
+            ..MorphSliderState::default()
+        };
+        let lowered = engine.apply_manual_slider_step(&healthy, &pick_flat, &[], 10_050);
+        assert_eq!(lowered.profile, FidelityProfile::Flat);
+        assert!(!lowered.blur_enabled);
+
+        // Safety ceilings (BatterySaver, HighContrast, OrgMdmCap) still clamp manual picks.
+        let pick_optical = MorphSliderState {
+            auto: false,
+            level_pct: FidelityProfile::Optical.default_level_pct(),
+            preferred_profile: Some(FidelityProfile::Optical),
+            ..MorphSliderState::default()
+        };
+        let mut battery = healthy.clone();
+        battery.power_source = PowerSource::Battery;
+        assert_eq!(
+            engine
+                .apply_manual_slider_step(&battery, &pick_optical, &[], 10_100)
+                .profile,
+            FidelityProfile::Balanced
+        );
+        assert_eq!(engine.last_clamp_reason(), Some(ClampReason::BatterySaver));
+
+        let mut hc = healthy.clone();
+        hc.high_contrast = true;
+        assert_eq!(
+            engine
+                .apply_manual_slider_step(&hc, &pick_optical, &[], 10_150)
+                .profile,
+            FidelityProfile::Flat
+        );
+        assert_eq!(engine.last_clamp_reason(), Some(ClampReason::HighContrast));
+
+        let mut mdm = healthy;
+        mdm.org_mdm_max_fidelity = Some(FidelityProfile::Balanced);
+        assert_eq!(
+            engine
+                .apply_manual_slider_step(&mdm, &pick_optical, &[], 10_200)
+                .profile,
+            FidelityProfile::Balanced
+        );
+        assert_eq!(engine.last_clamp_reason(), Some(ClampReason::OrgMdmCap));
+    }
+
+    #[test]
+    fn probe_health_mask_sets_expected_bits() {
+        assert_eq!(probe_health_mask(&ProbeHealthMap::all_live()), 0b0111_1111);
+        let h = ProbeHealthMap {
+            display: ProbeHealth::Live,
+            thermal: ProbeHealth::Live,
+            accessibility: ProbeHealth::Live,
+            ..ProbeHealthMap::default()
+        };
+        assert_eq!(probe_health_mask(&h), (1 << 0) | (1 << 4) | (1 << 6));
     }
 }

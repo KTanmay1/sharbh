@@ -521,6 +521,7 @@ pub struct SrxCapRing {
     last_non_pinned_sec: Option<u64>,
     morph_startup_verdict: Option<crate::morph::MorphTransitionRecord>,
     morph_transitions: VecDeque<crate::morph::MorphTransitionRecord>,
+    morph_clamp_diagnostic: Option<crate::morph::MorphClampDiagnostic>,
     density_startup_verdict: Option<crate::density::DensityTransitionRecord>,
     density_transitions: VecDeque<crate::density::DensityTransitionRecord>,
     shell_boot_telemetry: Option<ShellBootTelemetry>,
@@ -545,6 +546,7 @@ impl SrxCapRing {
             last_non_pinned_sec: None,
             morph_startup_verdict: None,
             morph_transitions: VecDeque::new(),
+            morph_clamp_diagnostic: None,
             density_startup_verdict: None,
             density_transitions: VecDeque::new(),
             shell_boot_telemetry: None,
@@ -576,6 +578,31 @@ impl SrxCapRing {
     /// Returns the bounded ring of recent adaptive-fidelity transitions (up to 10).
     pub fn morph_transitions(&self) -> &VecDeque<crate::morph::MorphTransitionRecord> {
         &self.morph_transitions
+    }
+
+    /// Updates the active `[morph_clamp]` diagnostic when its policy state changes.
+    ///
+    /// Deduplicates on `(active_profile, requested_ceiling, clamp_reason, probe_health_mask)`.
+    /// Returns `true` if a new diagnostic was stored.
+    pub fn update_morph_clamp_diagnostic(
+        &mut self,
+        diag: crate::morph::MorphClampDiagnostic,
+    ) -> bool {
+        if let Some(prev) = self.morph_clamp_diagnostic
+            && prev.active_profile == diag.active_profile
+            && prev.requested_ceiling == diag.requested_ceiling
+            && prev.clamp_reason == diag.clamp_reason
+            && prev.probe_health_mask == diag.probe_health_mask
+        {
+            return false;
+        }
+        self.morph_clamp_diagnostic = Some(diag);
+        true
+    }
+
+    /// Returns the latest deduplicated active-clamp diagnostic, if recorded.
+    pub const fn morph_clamp_diagnostic(&self) -> Option<&crate::morph::MorphClampDiagnostic> {
+        self.morph_clamp_diagnostic.as_ref()
     }
 
     /// Pins the startup UI density resolution record (never evicted).
@@ -702,6 +729,21 @@ impl SrxCapRing {
         }
         for m in &self.morph_transitions {
             self.push_checked_line(&mut out, Self::format_morph_line("morph_transition", m))?;
+        }
+        if let Some(c) = &self.morph_clamp_diagnostic {
+            self.push_checked_line(
+                &mut out,
+                format!(
+                    "[morph_clamp] active={} requested={} reason={} probe_mask=0x{:02x} ts_ms={}",
+                    c.active_profile.as_str(),
+                    c.requested_ceiling
+                        .map_or("auto", crate::morph::FidelityProfile::as_str),
+                    c.clamp_reason
+                        .map_or("none", crate::morph::ClampReason::as_str),
+                    c.probe_health_mask,
+                    c.timestamp_ms
+                ),
+            )?;
         }
         if let Some(d) = &self.density_startup_verdict {
             self.push_checked_line(&mut out, Self::format_density_line("density_startup", d))?;
@@ -1410,5 +1452,48 @@ mod ui_slot_tests {
         let chip = tv.read_only_tv_chip.unwrap_or_default();
         assert!(!chip.contains('\x1b'));
         assert!(!chip.contains('\u{E0001}'));
+    }
+
+    #[test]
+    fn morph_clamp_diagnostic_deduplicates_and_exports() {
+        use crate::morph::{ClampReason, FidelityProfile, MorphClampDiagnostic};
+        let mut ring = SrxCapRing::new(4096);
+        let first = MorphClampDiagnostic {
+            active_profile: FidelityProfile::Balanced,
+            requested_ceiling: Some(FidelityProfile::Layered),
+            clamp_reason: Some(ClampReason::BatterySaver),
+            probe_health_mask: 0x7f,
+            timestamp_ms: 100,
+        };
+        assert!(ring.update_morph_clamp_diagnostic(first));
+        let mut dup = first;
+        dup.timestamp_ms = 250;
+        assert!(!ring.update_morph_clamp_diagnostic(dup));
+        assert_eq!(
+            ring.morph_clamp_diagnostic().map(|d| d.timestamp_ms),
+            Some(100)
+        );
+
+        let lines = ring
+            .export_lines()
+            .unwrap_or_else(|e| panic!("export_lines failed: {e}"));
+        assert!(lines.iter().any(|l| {
+            l == "[morph_clamp] active=balanced requested=layered reason=battery_saver probe_mask=0x7f ts_ms=100"
+        }));
+
+        let changed = MorphClampDiagnostic {
+            active_profile: FidelityProfile::Flat,
+            requested_ceiling: None,
+            clamp_reason: Some(ClampReason::HighContrast),
+            probe_health_mask: 0x5f,
+            timestamp_ms: 300,
+        };
+        assert!(ring.update_morph_clamp_diagnostic(changed));
+        let lines = ring
+            .export_lines()
+            .unwrap_or_else(|e| panic!("export_lines failed: {e}"));
+        assert!(lines.iter().any(|l| {
+            l == "[morph_clamp] active=flat requested=auto reason=high_contrast probe_mask=0x5f ts_ms=300"
+        }));
     }
 }

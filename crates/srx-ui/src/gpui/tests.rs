@@ -2760,11 +2760,27 @@ fn rscode_settings_scope_keybindings_locale_and_vscode_import() {
 
 #[test]
 fn native_window_background_latches_opaque_above_144hz_and_for_hc_or_kiosk() {
+    #[cfg(target_os = "windows")]
+    let vibrancy = WindowBackgroundAppearance::MicaBackdrop;
+    #[cfg(not(target_os = "windows"))]
+    let vibrancy = WindowBackgroundAppearance::Blurred;
+
     assert_eq!(
         resolve_native_window_background(
             srx_kit::BackdropMode::Auto,
             144_000,
             None,
+            false,
+            ThemeId::SharbhDark,
+            true,
+        ),
+        vibrancy
+    );
+    assert_eq!(
+        resolve_native_window_background(
+            srx_kit::BackdropMode::Auto,
+            144_000,
+            Some(srx_proto::FidelityProfile::Flat),
             false,
             ThemeId::SharbhDark,
             true,
@@ -2780,13 +2796,13 @@ fn native_window_background_latches_opaque_above_144hz_and_for_hc_or_kiosk() {
             ThemeId::SharbhDark,
             true,
         ),
-        WindowBackgroundAppearance::Blurred
+        vibrancy
     );
     assert_eq!(
         resolve_native_window_background(
             srx_kit::BackdropMode::Auto,
             240_000,
-            Some(srx_proto::FidelityProfile::Layered),
+            None,
             false,
             ThemeId::SharbhDark,
             true,
@@ -3158,6 +3174,11 @@ fn minimal_boot_defaults_f2_flat_and_collapsed_drawers() {
         view.shell.morph_slider.active_profile,
         view.shell.active_effect_intent().profile
     );
+    #[cfg(target_os = "windows")]
+    let vibrancy = WindowBackgroundAppearance::MicaBackdrop;
+    #[cfg(not(target_os = "windows"))]
+    let vibrancy = WindowBackgroundAppearance::Blurred;
+
     assert_eq!(
         resolve_native_window_background(
             srx_kit::BackdropMode::Auto,
@@ -3166,6 +3187,17 @@ fn minimal_boot_defaults_f2_flat_and_collapsed_drawers() {
             false,
             ThemeId::SharbhDark,
             true,
+        ),
+        vibrancy
+    );
+    assert_eq!(
+        resolve_native_window_background(
+            srx_kit::BackdropMode::Auto,
+            120_000,
+            None,
+            false,
+            ThemeId::SharbhDark,
+            false,
         ),
         WindowBackgroundAppearance::Opaque
     );

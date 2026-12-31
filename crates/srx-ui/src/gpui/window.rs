@@ -44,7 +44,7 @@ pub fn resolve_native_window_background(
     if kiosk_tv || theme_id.is_high_contrast() || theme_id == ThemeId::ShunyaDark {
         return WindowBackgroundAppearance::Opaque;
     }
-    let profile = requested_profile.unwrap_or(srx_proto::FidelityProfile::Flat);
+    let profile = requested_profile.unwrap_or(srx_proto::FidelityProfile::Layered);
     if srx_kit::resolve_backdrop_vibrancy(
         backdrop_mode,
         refresh_mhz,
@@ -173,15 +173,22 @@ pub fn run_native_window_with_fonts(
     cvd_safe: bool,
     font_profile: Option<String>,
 ) -> Result<(), String> {
-    run_native_window_with_morph(
+    let user_cfg = srx_kit::read_user_global_surface_config();
+    let backdrop_mode = user_cfg.backdrop_mode.unwrap_or(srx_kit::BackdropMode::Auto);
+    let requested_profile = match user_cfg.profile {
+        Some(srx_kit::SurfaceProfilePref::Fixed(p)) => Some(p),
+        Some(srx_kit::SurfaceProfilePref::Auto) | None => None,
+    };
+    run_native_window_with_morph_level(
         state_dir,
         workspace_root,
         kiosk_tv,
         theme_id,
         cvd_safe,
         font_profile,
-        srx_kit::BackdropMode::Auto,
-        None,
+        backdrop_mode,
+        requested_profile,
+        user_cfg.level_pct,
     )
 }
 

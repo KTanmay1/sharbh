@@ -164,10 +164,15 @@ impl DesktopShell {
         let mut morph_engine = MorphPolicyEngine::new(tier_range);
         let startup_profile = morph_engine.active_profile();
         let startup_hz = (host_snapshot.display_refresh_mhz / 1_000).max(1);
+        let mut morph_slider = MorphSliderState::default();
+        let last_effect_intent = morph_engine.evaluate(&host_snapshot, &morph_slider, &[], 0);
+        morph_slider.active_profile = last_effect_intent.profile;
+        morph_slider.clamped_ceiling = morph_engine.last_clamped_ceiling();
+        morph_slider.clamp_reason = morph_engine.last_clamp_reason();
         telemetry.record_morph_startup(MorphTransitionRecord {
             from: startup_profile,
-            to: startup_profile,
-            reason: None,
+            to: last_effect_intent.profile,
+            reason: morph_engine.last_clamp_reason(),
             cooldown_ms: 0,
             reported_display_hz: startup_hz,
             active_pacing_hz: if kiosk_tv { 2 } else { startup_hz },
@@ -175,9 +180,13 @@ impl DesktopShell {
             frames_missed_deadline: 0,
             timestamp_ms: 0,
         });
-        let mut morph_slider = MorphSliderState::default();
-        let last_effect_intent = morph_engine.evaluate(&host_snapshot, &morph_slider, &[], 0);
-        morph_slider.active_profile = last_effect_intent.profile;
+        telemetry.update_morph_clamp_diagnostic(srx_kit::MorphClampDiagnostic {
+            active_profile: last_effect_intent.profile,
+            requested_ceiling: morph_slider.user_ceiling(),
+            clamp_reason: morph_engine.last_clamp_reason(),
+            probe_health_mask: srx_kit::probe_health_mask(&host_snapshot.health),
+            timestamp_ms: 0,
+        });
         let layout = LayoutTree::new(1440);
         let parts = PartViewHost::for_layout(&layout, kiosk_tv);
         let focus_ring = FocusRegionRing::from_host(&parts);
@@ -896,6 +905,10 @@ impl DesktopShell {
 
     /// Evaluates adaptive fidelity policy and drains new transitions into `SrxCapRing`.
     pub fn evaluate_morph(&mut self, now_ms: u64) -> EffectIntent {
+        self.evaluate_morph_inner(now_ms, false)
+    }
+
+    fn evaluate_morph_inner(&mut self, now_ms: u64, manual_step: bool) -> EffectIntent {
         let pressure_event = self
             .last_ui_pressure
             .as_ref()
@@ -908,12 +921,21 @@ impl DesktopShell {
                 vram_usage_bytes: p.vram_usage_bytes,
             });
         let pressure_slice = pressure_event.as_slice();
-        let mut intent = self.morph_engine.evaluate(
-            &self.host_snapshot,
-            &self.morph_slider,
-            pressure_slice,
-            now_ms,
-        );
+        let mut intent = if manual_step {
+            self.morph_engine.apply_manual_slider_step(
+                &self.host_snapshot,
+                &self.morph_slider,
+                pressure_slice,
+                now_ms,
+            )
+        } else {
+            self.morph_engine.evaluate(
+                &self.host_snapshot,
+                &self.morph_slider,
+                pressure_slice,
+                now_ms,
+            )
+        };
         intent.shader_pass = srx_kit::evaluate_phase_b_shader_pass(
             &intent,
             self.phase_b_optical_enabled,
@@ -927,6 +949,14 @@ impl DesktopShell {
         for rec in self.morph_engine.drain_transitions() {
             self.telemetry.record_morph_transition(rec);
         }
+        self.telemetry
+            .update_morph_clamp_diagnostic(srx_kit::MorphClampDiagnostic {
+                active_profile: intent.profile,
+                requested_ceiling: self.morph_slider.user_ceiling(),
+                clamp_reason: self.morph_engine.last_clamp_reason(),
+                probe_health_mask: srx_kit::probe_health_mask(&self.host_snapshot.health),
+                timestamp_ms: now_ms,
+            });
         intent
     }
 
@@ -1036,31 +1066,11 @@ impl DesktopShell {
         if self.kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }
-        // When explicitly opting into Auto/Balanced/Full at startup (t = 0) from the
-        // minimal F2 Flat default, re-seed MorphPolicyEngine so CLI overrides take effect
-        // immediately while preserving conservative Balanced startup clamping.
-        if now_ms == 0
-            && (auto
-                || matches!(
-                    preferred_profile,
-                    Some(
-                        FidelityProfile::Balanced
-                            | FidelityProfile::Layered
-                            | FidelityProfile::Optical
-                    )
-                ))
-            && self.morph_engine.active_profile() == FidelityProfile::Flat
-        {
-            self.morph_engine = MorphPolicyEngine::new(TierRange::new(
-                FidelityProfile::Flat,
-                FidelityProfile::Optical,
-            ));
-        }
         self.morph_slider.auto = auto;
         self.morph_slider.level_pct = level_pct.min(100);
         self.morph_slider.preferred_profile = if auto { None } else { preferred_profile };
         self.morph_engine.reset_backoff();
-        let intent = self.evaluate_morph(now_ms);
+        let intent = self.evaluate_morph_inner(now_ms, true);
         let mode_label = if auto { "auto" } else { "manual" };
         let msg = format!("Morph: {} ({mode_label})", intent.profile.as_str());
         self.announce_live_region(LiveRegionPoliteness::Polite, &msg);
@@ -1252,11 +1262,10 @@ impl DesktopShell {
     /// Runs full OS hardware/power/thermal probes off the frame-0 path and re-evaluates morph policy.
     pub fn refresh_host_probes(&mut self, now_ms: u64) -> EffectIntent {
         let probes = srx_sys::detect_host_probes();
-        self.host_snapshot = host_snapshot_from_sys(
+        crate::backend::merge_host_probes_into_snapshot(
+            &mut self.host_snapshot,
             &probes,
             self.theme_id,
-            self.host_snapshot.backdrop_mode,
-            self.host_snapshot.display_refresh_mhz,
         );
         self.evaluate_morph(now_ms)
     }
@@ -3533,6 +3542,104 @@ mod sublime_shell_tests {
         assert!(draft.rendered_body.contains("<HOME>"));
         assert_eq!(draft.crate_scope.as_deref(), Some("<REPO>"));
         assert_eq!(draft.labels, vec!["<HOME>".to_owned()]);
+    }
+
+    #[test]
+    fn merge_host_probes_preserves_live_gpui_fields_and_startup_records_clamp() {
+        let mut snap = srx_kit::HostCapabilitySnapshot {
+            display_refresh_mhz: 120_000,
+            display_color_space: srx_kit::DisplayColorSpace::DisplayP3,
+            max_refresh_hz: Some(120),
+            org_mdm_max_fidelity: Some(FidelityProfile::Layered),
+            power_source: PowerSource::LowPower,
+            thermal_state: ThermalLevel::Serious,
+            health: srx_kit::ProbeHealthMap {
+                display: ProbeHealth::Live,
+                power: ProbeHealth::Live,
+                thermal: ProbeHealth::Live,
+                ..srx_kit::ProbeHealthMap::default()
+            },
+            ..srx_kit::HostCapabilitySnapshot::default()
+        };
+        let probes = srx_sys::RawHostProbes {
+            total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+            available_ram_bytes: Some(24 * 1024 * 1024 * 1024),
+            psi_some_avg10_bps: 0,
+            cpu_cores: 8,
+            memory_status: srx_sys::RawProbeStatus::Live,
+            power_state: srx_sys::RawPowerState::Ac,
+            power_status: srx_sys::RawProbeStatus::Live,
+            thermal_state: srx_sys::RawThermalState::Unknown,
+            thermal_status: srx_sys::RawProbeStatus::Unsupported,
+            remote_state: srx_sys::RawRemoteState::Local,
+            remote_status: srx_sys::RawProbeStatus::Live,
+            os_reduced_motion: false,
+            os_reduced_transparency: false,
+            accessibility_status: srx_sys::RawProbeStatus::Unsupported,
+            gpu_kind: srx_sys::RawGpuKind::Hardware,
+            gpu_status: srx_sys::RawProbeStatus::Live,
+            vram_budget_bytes: None,
+            vram_usage_bytes: None,
+            term_dumb: false,
+            no_color: false,
+            has_display: true,
+        };
+        crate::backend::merge_host_probes_into_snapshot(&mut snap, &probes, ThemeId::SharbhDark);
+        assert_eq!(snap.display_refresh_mhz, 120_000);
+        assert_eq!(snap.health.display, ProbeHealth::Live);
+        assert_eq!(
+            snap.display_color_space,
+            srx_kit::DisplayColorSpace::DisplayP3
+        );
+        assert_eq!(snap.max_refresh_hz, Some(120));
+        assert_eq!(snap.org_mdm_max_fidelity, Some(FidelityProfile::Layered));
+        assert_eq!(snap.thermal_state, ThermalLevel::Serious);
+        assert_eq!(snap.health.thermal, ProbeHealth::Live);
+        assert_eq!(snap.power_source, PowerSource::LowPower);
+        assert!(snap.supports_verified_backdrop_blur);
+
+        let shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::HcDark,
+        );
+        let Some(verdict) = shell.telemetry.morph_startup_verdict() else {
+            panic!("startup verdict recorded");
+        };
+        assert_eq!(verdict.reason, Some(srx_kit::ClampReason::HighContrast));
+        assert!(shell.telemetry.morph_clamp_diagnostic().is_some());
+
+        // Capable host snapshot responds immediately to manual slider step at now_ms = 12_000.
+        let mut live_shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::SharbhDark,
+        );
+        live_shell.host_snapshot = srx_kit::HostCapabilitySnapshot {
+            display_refresh_mhz: 120_000,
+            gpu_kind: srx_kit::GpuAdapterKind::Discrete,
+            supports_verified_backdrop_blur: true,
+            total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+            available_ram_bytes: Some(24 * 1024 * 1024 * 1024),
+            vram_budget_bytes: Some(12 * 1024 * 1024 * 1024),
+            vram_usage_bytes: Some(1024 * 1024 * 1024),
+            power_source: PowerSource::Ac,
+            thermal_state: ThermalLevel::Nominal,
+            remote_session: srx_kit::RemoteKind::Local,
+            backdrop_mode: BackdropMode::Auto,
+            health: srx_kit::ProbeHealthMap::all_live(),
+            ..srx_kit::HostCapabilitySnapshot::default()
+        };
+        let intent = live_shell
+            .set_morph_slider(
+                false,
+                FidelityProfile::Layered.default_level_pct(),
+                Some(FidelityProfile::Layered),
+                12_000,
+            )
+            .unwrap_or_else(|e| panic!("set_morph_slider succeeds: {e}"));
+        assert_eq!(intent.profile, FidelityProfile::Layered);
+        assert!(intent.blur_enabled);
     }
 }
 

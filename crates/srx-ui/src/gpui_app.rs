@@ -879,6 +879,9 @@ impl Render for SharbhDesktopView {
         let chrome = self.shell.active_palette();
         let chrome = chrome.chrome();
         let sash_line = crate::gpui::tokens::chrome_border_ref(theme_id, chrome);
+        let blur_active = self.shell.active_effect_intent().blur_enabled
+            && !theme_id.is_high_contrast()
+            && !theme_id.true_black_canvas();
         let center = crate::gpui::stage::render_center_stage(self, chrome, sash_line, cx);
 
         let mut root = div()
@@ -888,7 +891,7 @@ impl Render for SharbhDesktopView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgba8_to_gpui(chrome.bg_canvas))
+            .when(!blur_active, |el| el.bg(rgba8_to_gpui(chrome.bg_canvas)))
             .text_color(rgba8_to_gpui(chrome.fg_primary))
             .when(
                 self.shell.font_profile().effective != DesktopFontProfile::SystemNative,
@@ -1064,6 +1067,7 @@ impl Render for SharbhDesktopView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
+            .bg(rgba8_to_gpui(chrome.bg_canvas))
             .child(center);
         let _ = self.drain_chat_stream_into_timeline();
         let show_left_rail = if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
