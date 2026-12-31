@@ -6536,3 +6536,100 @@ fn orca_migration_page_builds_cleanly_for_website() {
     );
     let _ = fs::remove_dir_all(&out);
 }
+
+#[test]
+fn flagship_and_arcade_pages_render_grounded_briefs_and_lift_route() {
+    use srx_site::verify::verify_site_all;
+
+    let root = repo_root();
+    let web_out = temp_dir("narratives-web");
+    build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo: root.clone(),
+        out: web_out.clone(),
+        origin: "https://sharbh.dev".to_owned(),
+        base_path: "/".to_owned(),
+        mode: BuildMode::Slim,
+        release_manifest: None,
+        bench_receipt: None,
+        cagebench_receipt: None,
+        attack_proof: None,
+        arcade_dir: None,
+        island_dir: None,
+        flagship_dir: None,
+        pitch_media_dir: None,
+        fonts_dir: None,
+    })
+    .unwrap_or_else(|e| panic!("website narrative build failed: {e}"));
+
+    for slug in ["metro", "vault", "missile", "heli", "lift", "cedar"] {
+        let html = fs::read_to_string(web_out.join(format!("learn/play/{slug}/index.html")))
+            .unwrap_or_else(|e| panic!("read {slug}: {e}"));
+        assert!(
+            html.contains("<aside class=\"card game-brief\""),
+            "{slug} missing game brief aside"
+        );
+        assert!(html.contains("Interactive Concept Trainer"));
+        assert!(html.contains("/docs/specs/"));
+        assert!(html.contains("/docs/adr/"));
+        assert!(html.contains("/docs/principles/"));
+        assert!(html.contains("/docs/research/"));
+        assert!(html.contains("https://doi.org/"));
+    }
+
+    assert!(
+        verify_site_all(
+            &root,
+            &web_out,
+            SiteTarget::Website,
+            BuildMode::Slim,
+            "",
+            false,
+            false,
+            false,
+            false,
+        )
+        .is_ok()
+    );
+
+    let gh_out = temp_dir("narratives-gh");
+    build_site(&BuildOptions {
+        target: SiteTarget::GhPages,
+        repo: root.clone(),
+        out: gh_out.clone(),
+        origin: "https://tantrh.github.io".to_owned(),
+        base_path: "/sharbh".to_owned(),
+        mode: BuildMode::Slim,
+        release_manifest: None,
+        bench_receipt: None,
+        cagebench_receipt: None,
+        attack_proof: None,
+        arcade_dir: None,
+        island_dir: None,
+        flagship_dir: None,
+        pitch_media_dir: None,
+        fonts_dir: None,
+    })
+    .unwrap_or_else(|e| panic!("gh-pages narrative build failed: {e}"));
+    let gh_cedar = fs::read_to_string(gh_out.join("games/cedar/index.html"))
+        .unwrap_or_else(|e| panic!("read gh cedar: {e}"));
+    assert!(gh_cedar.contains("<aside class=\"card game-brief\""));
+    assert!(!gh_cedar.contains("/learn/studio/"));
+    assert!(
+        verify_site_all(
+            &root,
+            &gh_out,
+            SiteTarget::GhPages,
+            BuildMode::Slim,
+            "/sharbh",
+            false,
+            false,
+            false,
+            false,
+        )
+        .is_ok()
+    );
+
+    let _ = fs::remove_dir_all(&web_out);
+    let _ = fs::remove_dir_all(&gh_out);
+}

@@ -16,6 +16,7 @@ pub mod installers;
 #[path = "../../../crates/srx-icons/src/ir.rs"]
 pub(crate) mod ir;
 pub mod learn;
+pub mod learn_narratives;
 pub mod manifest;
 pub mod markdown;
 pub mod nx;
@@ -522,6 +523,7 @@ pub fn build_site_with_replay(
         opts.attack_proof.as_deref(),
     )?;
     validate_tracks_and_scenarios(&opts.repo, &data.scenarios)?;
+    crate::learn_narratives::validate_flagship_narratives(&opts.repo)?;
 
     if opts.out.exists() {
         fs::remove_dir_all(&opts.out)?;

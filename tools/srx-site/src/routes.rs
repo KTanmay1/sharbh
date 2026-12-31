@@ -2136,7 +2136,11 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         ),
         (
             "/learn/play/heli/",
-            "Cyber Heli — 3D Containment Lab (WebGL2 PBR)",
+            "Cyber Heli — Quarantine Rescue Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/lift/",
+            "Cyber Lift — Compartment Floor Lift Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4531,6 +4535,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Heli (Flagship Choplifter)",
         "Tier-2 WebGL2 PBR 3D side-view rescue helicopter with bunker cracking, hostage airlift, AA tanks, drones, and Cedar Flare.",
         &render_flagship_page("heli", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/lift/",
+        "Cyber Lift (Flagship Elevator Action)",
+        "Tier-2 WebGL2 PBR 3D elevator shaft infiltrator modeling process-compartment floor isolation and Cedar Vault extraction.",
+        &render_flagship_page("lift", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);
