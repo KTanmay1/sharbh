@@ -192,11 +192,11 @@ fn validate_delta_preview_url(raw: &str) -> Result<String, String> {
     } else {
         return Err("preview URL blocked: scheme must be http:// or https://".to_owned());
     };
-    let path = after_scheme.find('/').map_or("", |idx| &after_scheme[idx..]);
+    let path = after_scheme
+        .find('/')
+        .map_or("", |idx| &after_scheme[idx..]);
     if path.split('/').any(|seg| seg == "..")
-        || path
-            .split('/')
-            .any(|seg| seg.replace("%2e", ".") == "..")
+        || path.split('/').any(|seg| seg.replace("%2e", ".") == "..")
         || ["%2f", "%5c"].iter().any(|tok| lower.contains(tok))
     {
         return Err("preview URL blocked: path traversal denied".to_owned());
@@ -1649,7 +1649,10 @@ mod tests {
         );
         assert_eq!(st.settings.buffer_font_size, 16);
         for bad in ["font-size", "font-size 7", "font-size 37", "font-size abc"] {
-            assert!(st.run_zed_command(bad, false).is_err(), "expected err: {bad}");
+            assert!(
+                st.run_zed_command(bad, false).is_err(),
+                "expected err: {bad}"
+            );
         }
         assert!(st.run_zed_command("font-size 16", true).is_err());
 
