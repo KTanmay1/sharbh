@@ -108,9 +108,11 @@ These measured values update pending Phase 0A items from live CI runs and local 
 | `cargo xtask tdd clippy-ratchet --offline` (`32c911e79`) | Warn | `66` excess call sites across `7` crates (`srx` `+20`, `srxd` `+20`, `srx-sys` `+14`, `srx-sandbox` `+7`, `srx-store` `+2`, `srx-llm` `+2`, `srx-tui` `+1`) |
 | `cargo-mutants` `60`-shard run (`52960389627`, `78656ed41`) | Partial | `59/60` passed (`srx-sandbox` `15–54 min`, `srx-proto` `16–59 min` with `7/16` at `60 min`, `srx-policy` `24–57 min`, `srxd` `31–48 min`) |
 | `nightly-mutants.yml` shard and timeout update (`60 -> 64` shards, `90 min`) | Applied | Expanded `srx-proto` from `16` to `20` shards and raised `timeout-minutes` from `60` to `90` |
+| `cargo xtask validate --k-inv-15` (`4ed0debbe`) | Pass | `0` errors across all `44` workspace crates after upstream removed `srx-kernel` and `srx-store` from `srx-llm` |
+| Waves A–C `srx-sys` burn-down (`e71a1c83e`, `f93ddf669`, `5988b08c1`) | Pass | `44/44` crates clean under `clippy-ratchet` (`live=607`, `baseline=695`, `headroom=88`, `scan-allow` = `0`, `arch check --strict` = `0`) |
+| `cargo-mutants` `64`-shard run (`53018571791`, `570e5b4a2`) | Active | `38/64` succeeded, `7` active, `19` queued, `0` failures, `0` cancellations at `2026-12-31T21:40Z` |
 
 Workflow `nightly-mutants.yml` passed `48/48` shards in run `52386113669` with `0` timeouts and `0` baseline failures.
-Linux `gpui-headless` Step `34` stayed skipped in `ci.yml` runs `52413227986` and `52444863535` because upstream Step `5` formatting failed.
-Gate `CLIPPY_RATCHET_MODE` stays `warn` until the `7`-crate upstream drift on `32c911e79` clears.
-Check `K-INV-15` fails until `srx-llm` removes `srx-kernel` (`cedar-policy`) and `srx-store` (`rusqlite`).
-Gate `MUTATION_GATE_MODE` stays `warn` until one `64`-shard `nightly-mutants.yml` validation run passes `64/64`.
+Check `K-INV-15` passes with `0` errors across all `44` workspace crates.
+Gate `CLIPPY_RATCHET_MODE` stays `warn` until the user approves cutover to `enforce` (`44/44` crates clean, `headroom=88`).
+Gate `MUTATION_GATE_MODE` stays `warn` until `nightly-mutants.yml` run `53018571791` passes `64/64`.
