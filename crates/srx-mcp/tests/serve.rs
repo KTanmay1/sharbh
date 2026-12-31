@@ -727,3 +727,54 @@ fn binary_listen_rejects_symlink_and_hardlink_token_files() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn inbound_with_receipt_key_rejects_zero_and_with_policy_shares_cedar() {
+    let cfg_zero = config(EgressTier::LanVpnMesh, &["srx.session.list"], false);
+    assert!(matches!(
+        InboundMcpServer::with_receipt_key(InMemoryAppControlBackend::new(), cfg_zero, [0u8; 32]),
+        Err(McpError::PolicyDenied { .. })
+    ));
+
+    let pubkey = [0x42u8; 32];
+    let ok_srv = InboundMcpServer::with_receipt_key(
+        InMemoryAppControlBackend::new(),
+        config(EgressTier::LanVpnMesh, &["srx.session.list"], false),
+        pubkey,
+    )
+    .unwrap_or_else(|e| panic!("with_receipt_key: {e}"));
+    let call_ok = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "srx.session.list", "arguments": {} }
+    })
+    .to_string();
+    let resp_ok: Value = serde_json::from_slice(
+        &ok_srv
+            .handle_message(call_ok.as_bytes())
+            .unwrap_or_else(|| panic!("expected reply")),
+    )
+    .unwrap_or_else(|e| panic!("parse json: {e}"));
+    assert!(
+        resp_ok.get("error").is_none(),
+        "unexpected error: {resp_ok}"
+    );
+
+    // AirgapLocal via shared CedarPolicyEngine forbids tools/call across both gate and app-control.
+    let engine =
+        srx_policy::CedarPolicyEngine::new(pubkey).unwrap_or_else(|e| panic!("cedar engine: {e}"));
+    let airgap_srv = InboundMcpServer::with_policy(
+        InMemoryAppControlBackend::new(),
+        config(EgressTier::AirgapLocal, &["srx.session.list"], false),
+        engine,
+    )
+    .unwrap_or_else(|e| panic!("with_policy: {e}"));
+    let resp_denied: Value = serde_json::from_slice(
+        &airgap_srv
+            .handle_message(call_ok.as_bytes())
+            .unwrap_or_else(|| panic!("expected reply")),
+    )
+    .unwrap_or_else(|e| panic!("parse json: {e}"));
+    assert_eq!(resp_denied["error"]["code"], POLICY_DENIED);
+}

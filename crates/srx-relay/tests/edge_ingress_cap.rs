@@ -153,3 +153,104 @@ fn relay_arrival_attestation_verifies_exact_body_and_rejects_tampering() -> Test
     assert!(verify_relay_arrival_attestation(&pk, &bad_ts, body).is_err());
     Ok(())
 }
+
+fn decode_hex_32(raw: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    if raw.len() != 64 {
+        return Err("expected 64 hex chars".into());
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in raw.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = (pair[0] as char).to_digit(16).ok_or("bad hex")?;
+        let lo = (pair[1] as char).to_digit(16).ok_or("bad hex")?;
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    Ok(out)
+}
+
+async fn send_post(
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: &[u8],
+) -> Result<String, Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        addr.port(),
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_gateway_routes_edge_webhook_cap_and_signs_arrival() -> TestResult {
+    let tmp = TempDir::new("gateway")?;
+    let cap_token = "cap_gateway_secret_abcdef0123456789";
+    let cfg_path = tmp.0.join(EDGE_INGRESS_CONFIG_FILENAME);
+    let json = serde_json::json!({
+        "schema_ver": 1,
+        "endpoints": [
+            {
+                "endpoint_id": vec![0xAAu8; 16],
+                "provider": "github",
+                "route_slug": "repo-pr",
+                "cap_token_sha256_hex": sha256_hex(cap_token.as_bytes()),
+                "enabled": true,
+                "max_body_bytes": 1024
+            }
+        ]
+    });
+    std::fs::write(&cfg_path, serde_json::to_vec(&json)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+    let sd_srv = std::sync::Arc::clone(&shutdown);
+    let mut cfg = srx_relay::GatewayConfig::loopback(tmp.0.clone());
+    cfg.listen_addr = addr.to_string();
+    let srv = tokio::spawn(async move { srx_relay::serve_gateway(cfg, listener, sd_srv).await });
+
+    let ok_body = br#"{"event":"push"}"#;
+    let ok_path = format!("/webhooks/github/repo-pr/{cap_token}");
+    let ok_resp = send_post(addr, &ok_path, ok_body).await?;
+    assert!(
+        ok_resp.starts_with("HTTP/1.1 202"),
+        "expected 202, got: {ok_resp}"
+    );
+    let body_text = ok_resp.split_once("\r\n\r\n").ok_or("missing HTTP body")?.1;
+    let parsed: serde_json::Value = serde_json::from_str(body_text)?;
+    assert_eq!(parsed["accepted"], true);
+    let pk_hex = parsed["relay_pubkey_hex"]
+        .as_str()
+        .ok_or("missing relay_pubkey_hex")?;
+    let pk = decode_hex_32(pk_hex)?;
+    let att: srx_relay::RelayArrivalAttestation =
+        serde_json::from_value(parsed["attestation"].clone())?;
+    verify_relay_arrival_attestation(&pk, &att, ok_body)?;
+
+    let bad_resp = send_post(addr, "/webhooks/github/repo-pr/bad_cap", ok_body).await?;
+    assert!(
+        bad_resp.starts_with("HTTP/1.1 401"),
+        "expected 401, got: {bad_resp}"
+    );
+
+    let big_body = vec![b'x'; 2048];
+    let big_resp = send_post(addr, &ok_path, &big_body).await?;
+    assert!(
+        big_resp.starts_with("HTTP/1.1 413"),
+        "expected 413, got: {big_resp}"
+    );
+
+    shutdown.notify_waiters();
+    let _ = srv.await;
+    Ok(())
+}

@@ -92,7 +92,7 @@ fn main() -> ExitCode {
                  \x20 srx-mcp probe\n\
                  \x20 srx-mcp call\n\
                  \x20 srx-mcp app-control [--mode plan|explore|build] [--egress airgap|lan|internet] [--human-approved] [--state-dir <path>] [--repo-root <path>]\n\
-                 \x20 srx-mcp listen --state-dir <path> [--repo-root <path>] [--egress airgap|lan|internet] [--allow-tool <name>]... [--allow-mutations] [--http <loopback:port> --token-file <path>]\n\
+                 \x20 srx-mcp listen --state-dir <path> [--repo-root <path>] [--egress airgap|lan|internet] [--allow-tool <name>]... [--allow-mutations] [--receipt-pubkey-hex <64-hex>] [--http <loopback:port> --token-file <path>]\n\
                  \x20 srx-mcp remote --help\n\
                  \x20 srx-mcp mcp-check [--json]\n\
                  Reads bounded JSON/NDJSON from stdin and writes JSON/NDJSON to stdout."

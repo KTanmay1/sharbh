@@ -47,7 +47,32 @@ impl ServedToolGate {
     ///
     /// Returns [`McpError::ToolNotFound`] when a grant names an unknown tool.
     pub fn new(tools: &[ServedToolDef], config: ServedToolGateConfig) -> Result<Self, McpError> {
-        let mut router = McpRouter::with_default_policy([0u8; 32])?;
+        Self::with_receipt_key(tools, config, [0u8; 32])
+    }
+
+    /// Registers `tools` in a new router backed by a baseline policy with `receipt_verifying_key`.
+    pub fn with_receipt_key(
+        tools: &[ServedToolDef],
+        config: ServedToolGateConfig,
+        receipt_verifying_key: [u8; 32],
+    ) -> Result<Self, McpError> {
+        let engine = srx_policy::CedarPolicyEngine::new(receipt_verifying_key).map_err(|e| {
+            McpError::PolicyDenied {
+                reason: format!("failed to load baseline policy: {e}"),
+            }
+        })?;
+        Self::with_policy(tools, config, Box::new(engine))
+    }
+
+    /// Registers `tools` in a new router backed by a caller-supplied [`srx_policy::PolicyEngine`].
+    ///
+    /// Returns [`McpError::ToolNotFound`] when a grant names an unknown tool.
+    pub fn with_policy(
+        tools: &[ServedToolDef],
+        config: ServedToolGateConfig,
+        policy: Box<dyn srx_policy::PolicyEngine>,
+    ) -> Result<Self, McpError> {
+        let mut router = McpRouter::new(policy);
         router.register_server(McpServerSpec {
             server_id: APP_CONTROL_SERVER_ID.to_owned(),
             binary_path: IN_PROCESS_LAUNCHER.to_owned(),

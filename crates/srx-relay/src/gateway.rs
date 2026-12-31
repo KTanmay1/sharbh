@@ -737,6 +737,8 @@ struct GatewayRuntimeState {
     svg_semaphore: Arc<Semaphore>,
     p256_state: Mutex<P256ReplayState>,
     pins: PinStore,
+    edge_ingress: Option<Arc<crate::EdgeIngressTable>>,
+    arrival_signing_key: Arc<ed25519_dalek::SigningKey>,
 }
 
 struct SseSubscriptionGuard {
@@ -773,6 +775,24 @@ pub async fn serve_gateway(
     // Refuse to serve when the pin state cannot be trusted.
     let pins = PinStore::new(&config.state_dir, MAX_P256_DEVICES);
     pins.verify_readable()?;
+    let edge_cfg_path = config.state_dir.join(crate::EDGE_INGRESS_CONFIG_FILENAME);
+    let edge_ingress = match std::fs::symlink_metadata(&edge_cfg_path) {
+        Ok(_) => Some(Arc::new(crate::EdgeIngressTable::load_from_state_dir(
+            &config.state_dir,
+        )?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(RelayError::Io(format!(
+                "stat {}: {e}",
+                edge_cfg_path.display()
+            )));
+        }
+    };
+    let mut arrival_seed = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut arrival_seed)
+        .map_err(|_| RelayError::Io("generate relay arrival signing key failed".to_owned()))?;
+    let arrival_signing_key = Arc::new(ed25519_dalek::SigningKey::from_bytes(&arrival_seed));
+    arrival_seed.fill(0);
     let broker = DaemonEventBroker::spawn(config.state_dir.clone(), Arc::clone(&shutdown));
     let _stop_reader = StopReaderOnDrop(Arc::clone(&broker));
     let mailbox_backend =
@@ -789,6 +809,8 @@ pub async fn serve_gateway(
         svg_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_SVG_VALIDATIONS)),
         p256_state: Mutex::new(P256ReplayState::default()),
         pins,
+        edge_ingress,
+        arrival_signing_key,
     });
     let _producer = spawn_shared_sse_producer(Arc::clone(&runtime), Arc::clone(&shutdown));
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNS));
@@ -1084,6 +1106,50 @@ async fn handle_client(
             }
         });
         return write_json(&mut stream, 200, "OK", &body, origin.as_deref()).await;
+    }
+
+    // Zero-SQLite edge webhook capability-URL ingress (`ADR-0046`): authorize before slot allocation.
+    if req.method == "POST" && req.path.starts_with("/webhooks/") {
+        let Some(table) = runtime.edge_ingress.as_deref() else {
+            let err = serde_json::json!({ "error": "unauthorized" });
+            return write_json(&mut stream, 401, "Unauthorized", &err, origin.as_deref()).await;
+        };
+        let Some(entry) = crate::parse_and_authorize_webhook_path(&req.path, table) else {
+            let err = serde_json::json!({ "error": "unauthorized" });
+            return write_json(&mut stream, 401, "Unauthorized", &err, origin.as_deref()).await;
+        };
+        if req.body.len() > entry.max_body_bytes as usize {
+            let err =
+                serde_json::json!({ "error": "webhook body exceeds endpoint max_body_bytes" });
+            return write_json(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                &err,
+                origin.as_deref(),
+            )
+            .await;
+        }
+        let arrival_secs = gateway_now_ns() / 1_000_000_000;
+        let attestation = crate::sign_relay_arrival_attestation(
+            &runtime.arrival_signing_key,
+            entry.endpoint_id,
+            &entry.provider,
+            &entry.route_slug,
+            arrival_secs,
+            &req.body,
+        )?;
+        let relay_pubkey_hex =
+            encode_hex_lower(&runtime.arrival_signing_key.verifying_key().to_bytes());
+        let body = serde_json::json!({
+            "accepted": true,
+            "endpoint_id_hex": encode_hex_lower(&entry.endpoint_id),
+            "provider": entry.provider,
+            "route_slug": entry.route_slug,
+            "relay_pubkey_hex": relay_pubkey_hex,
+            "attestation": attestation,
+        });
+        return write_json(&mut stream, 202, "Accepted", &body, origin.as_deref()).await;
     }
 
     // Fail-closed Bearer or `?token=` authentication for all other routes.

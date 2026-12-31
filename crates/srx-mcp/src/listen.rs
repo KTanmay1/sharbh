@@ -20,7 +20,42 @@ struct ListenOpts {
     egress: EgressTier,
     allow_tools: Vec<String>,
     allow_mutations: bool,
+    receipt_pubkey_hex: Option<String>,
     http: Option<(SocketAddr, PathBuf)>,
+}
+
+fn parse_pubkey_hex_32(raw: &str) -> Result<[u8; 32], String> {
+    if raw.len() != 64 {
+        return Err("--receipt-pubkey-hex must be 64 hexadecimal characters".to_owned());
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in raw.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| "--receipt-pubkey-hex contains a non-hex character".to_owned())?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "--receipt-pubkey-hex contains a non-hex character".to_owned())?;
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    if out == [0u8; 32] {
+        return Err("--receipt-pubkey-hex must not be all-zero".to_owned());
+    }
+    Ok(out)
+}
+
+fn resolve_receipt_pubkey(raw: Option<&str>) -> Result<[u8; 32], String> {
+    if let Some(hex) = raw {
+        return parse_pubkey_hex_32(hex);
+    }
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| format!("generate ephemeral receipt key: {e}"))?;
+    let key = ed25519_dalek::SigningKey::from_bytes(&seed)
+        .verifying_key()
+        .to_bytes();
+    seed.fill(0);
+    std::hint::black_box(&seed);
+    Ok(key)
 }
 
 fn parse_listen_flags(flags: &[String]) -> Result<ListenOpts, String> {
@@ -29,6 +64,7 @@ fn parse_listen_flags(flags: &[String]) -> Result<ListenOpts, String> {
     let mut egress = None;
     let mut http = None;
     let mut token_file = None;
+    let mut receipt_pubkey_hex = None;
     let mut allow_tools = Vec::new();
     let mut allow_mutations = false;
     let mut flags = flags.iter();
@@ -46,6 +82,7 @@ fn parse_listen_flags(flags: &[String]) -> Result<ListenOpts, String> {
             "--egress" => &mut egress,
             "--http" => &mut http,
             "--token-file" => &mut token_file,
+            "--receipt-pubkey-hex" => &mut receipt_pubkey_hex,
             "--allow-tool" => {
                 allow_tools.push(value.clone());
                 continue;
@@ -86,6 +123,7 @@ fn parse_listen_flags(flags: &[String]) -> Result<ListenOpts, String> {
         egress,
         allow_tools,
         allow_mutations,
+        receipt_pubkey_hex,
         http,
     })
 }
@@ -167,14 +205,18 @@ pub(crate) fn run_listen(flags: &[String]) -> Result<(), String> {
     let opts = parse_listen_flags(flags)?;
     let backend =
         DaemonAppControlBackend::new(opts.state_dir, opts.repo_root).map_err(|e| e.to_string())?;
-    let server = InboundMcpServer::new(
+    let receipt_key = resolve_receipt_pubkey(opts.receipt_pubkey_hex.as_deref())?;
+    let mut session_bytes = [0u8; 16];
+    getrandom::fill(&mut session_bytes).map_err(|e| format!("generate session id: {e}"))?;
+    let server = InboundMcpServer::with_receipt_key(
         backend,
         ServedToolGateConfig {
-            session_id: SessionId([1u8; 16]),
+            session_id: SessionId(session_bytes),
             egress_tier: opts.egress,
             allowed_tools: opts.allow_tools,
             allow_mutations: opts.allow_mutations,
         },
+        receipt_key,
     )
     .map_err(|e| e.to_string())?;
 

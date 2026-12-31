@@ -14,9 +14,10 @@ use crate::wire::{
 };
 use serde_json::{Value, json};
 use srx_kernel::mcp_wire::scrub_mcp_text;
-use srx_policy::CedarPolicyEngine;
+use srx_policy::{CedarPolicyEngine, PolicyDecision, PolicyEngine, PolicyError, PolicyRequest};
 use srx_proto::{AgentMode, AutonomyMode, SandboxTier, SurfaceKind, TrustRank};
 use std::io::Write;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PARSE_ERROR: i32 = -32700;
@@ -33,10 +34,27 @@ const MAX_LOG_REASON_CHARS: usize = 256;
 
 type RpcError = (i32, String);
 
+#[derive(Clone)]
+struct SharedCedarPolicy(Arc<CedarPolicyEngine>);
+
+impl PolicyEngine for SharedCedarPolicy {
+    fn evaluate(
+        &self,
+        request: &PolicyRequest,
+        now_ns: i64,
+    ) -> Result<PolicyDecision, PolicyError> {
+        self.0.evaluate(request, now_ns)
+    }
+
+    fn reload_bundle(&self, bundle_digest: [u8; 32]) -> Result<(), PolicyError> {
+        self.0.reload_bundle(bundle_digest)
+    }
+}
+
 /// MCP server that offers the first-party app-control tools to one external client session.
 pub struct InboundMcpServer<B> {
     gate: ServedToolGate,
-    tools: AppControlServer<CedarPolicyEngine, B>,
+    tools: AppControlServer<SharedCedarPolicy, B>,
     context: AppControlCallContext,
 }
 
@@ -49,12 +67,32 @@ impl<B: AppControlBackend> InboundMcpServer<B> {
         Self::with_policy(backend, config, policy)
     }
 
-    /// Registers the app-control tools with a live caller-supplied [`CedarPolicyEngine`] snapshot.
+    /// Registers the app-control tools using a non-zero Ed25519 receipt verifying key.
+    pub fn with_receipt_key(
+        backend: B,
+        config: ServedToolGateConfig,
+        receipt_verifying_key: [u8; 32],
+    ) -> Result<Self, McpError> {
+        if receipt_verifying_key == [0u8; 32] {
+            return Err(McpError::PolicyDenied {
+                reason: "receipt verifying key must not be all-zero".to_owned(),
+            });
+        }
+        let policy =
+            CedarPolicyEngine::new(receipt_verifying_key).map_err(|e| McpError::PolicyDenied {
+                reason: format!("failed to load baseline policy: {e}"),
+            })?;
+        Self::with_policy(backend, config, policy)
+    }
+
+    /// Registers the app-control tools with a live caller-supplied [`CedarPolicyEngine`] snapshot
+    /// shared across both [`ServedToolGate`] and [`AppControlServer`].
     pub fn with_policy(
         backend: B,
         config: ServedToolGateConfig,
         policy: CedarPolicyEngine,
     ) -> Result<Self, McpError> {
+        let shared = SharedCedarPolicy(Arc::new(policy));
         let context = AppControlCallContext {
             session_id: config.session_id,
             autonomy_mode: AutonomyMode::SupervisedWave,
@@ -72,7 +110,7 @@ impl<B: AppControlBackend> InboundMcpServer<B> {
             surface_kind: SurfaceKind::Cli,
             now_ns: 0,
         };
-        let tools = AppControlServer::new(policy, backend);
+        let tools = AppControlServer::new(shared.clone(), backend);
         let served = tools
             .list_tools()
             .into_iter()
@@ -91,7 +129,7 @@ impl<B: AppControlBackend> InboundMcpServer<B> {
             })
             .collect::<Result<Vec<_>, McpError>>()?;
         Ok(Self {
-            gate: ServedToolGate::new(&served, config)?,
+            gate: ServedToolGate::with_policy(&served, config, Box::new(shared))?,
             tools,
             context,
         })
