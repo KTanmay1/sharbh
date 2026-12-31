@@ -514,8 +514,13 @@ mod unix_web_live_delta_tests {
         assert!(!html_text.contains("<script"));
         assert!(html_text.contains("exp-web"));
         assert!(html_text.contains("Web E2E causal edit"));
-        assert!(html_text.contains("Open web note"));
-        assert!(!html_text.contains("Resolved web note"));
+        // Resolved comments render in their own section, never among the open ones.
+        let (open_part, resolved_part) = html_text
+            .split_once("<h2>Resolved Review Comments</h2>")
+            .ok_or("missing resolved comments section")?;
+        assert!(open_part.contains("Open web note"));
+        assert!(!open_part.contains("Resolved web note"));
+        assert!(resolved_part.contains("Resolved web note"));
 
         let _ = handle.join();
         let _ = fs::remove_dir_all(&state_dir);
