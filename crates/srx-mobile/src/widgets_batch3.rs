@@ -7,6 +7,49 @@ use srx_kit::{
     NumericStepperModel, ShortcutHelpSheetModel,
 };
 
+const MAX_CHIPS: usize = 64;
+const MAX_MENU_ITEMS: usize = 64;
+const MAX_LOG_ROWS: usize = 256;
+const MAX_SHORTCUT_ROWS: usize = 64;
+
+fn sanitize_mobile_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 const fn log_level_name(level: LogLevel) -> &'static str {
     match level {
         LogLevel::Trace => "trace",
@@ -41,9 +84,9 @@ impl MobileNumericStepperView {
     ) -> Self {
         let (min, max) = model.bounds_range();
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
-            display: model.format_display(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
+            display: sanitize_mobile_text(&model.format_display()),
             value: model.value(),
             min,
             max,
@@ -91,11 +134,12 @@ impl MobileChipGroupView {
         let chips = model
             .chips()
             .iter()
+            .take(MAX_CHIPS)
             .enumerate()
             .map(|(idx, chip)| MobileChipItemView {
                 id: chip.id,
-                label: chip.label.clone(),
-                marker: chip.format_marker(),
+                label: sanitize_mobile_text(&chip.label),
+                marker: sanitize_mobile_text(&chip.format_marker()),
                 selected: chip.selected,
                 removable: chip.removable,
                 disabled: chip.disabled,
@@ -104,8 +148,8 @@ impl MobileChipGroupView {
             })
             .collect();
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             multi_select: model.is_multi_select(),
             chips,
             read_only: form.is_read_only(),
@@ -147,7 +191,7 @@ impl MobileContextMenuView {
         let visible = model.is_open() && !safety_sealed;
         if !visible {
             return Self {
-                id: id.into(),
+                id: sanitize_mobile_text(&id.into()),
                 label: String::new(),
                 visible: false,
                 items: Vec::new(),
@@ -159,20 +203,21 @@ impl MobileContextMenuView {
         let items = model
             .items()
             .iter()
+            .take(MAX_MENU_ITEMS)
             .enumerate()
             .map(|(idx, item)| MobileMenuItemView {
                 id: item.id,
                 is_separator: item.kind == MenuItemKind::Separator,
-                label: item.label.clone(),
-                shortcut: item.shortcut.clone(),
+                label: sanitize_mobile_text(&item.label),
+                shortcut: item.shortcut.as_deref().map(sanitize_mobile_text),
                 disabled: item.disabled,
                 active: active == Some(idx),
                 min_target_pt,
             })
             .collect();
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             visible: true,
             items,
             read_only: form.is_read_only(),
@@ -211,19 +256,19 @@ impl MobileLogStreamView {
         form: MobileSurfaceForm,
     ) -> Self {
         let entries = model
-            .visible_entries(max_rows)
+            .visible_entries(max_rows.min(MAX_LOG_ROWS))
             .into_iter()
             .map(|entry| MobileLogEntryView {
                 id: entry.id,
                 level: log_level_name(entry.level).to_owned(),
                 marker: entry.level.marker().to_owned(),
-                source: entry.source.clone(),
-                message: entry.message.clone(),
+                source: sanitize_mobile_text(&entry.source),
+                message: sanitize_mobile_text(&entry.message),
             })
             .collect();
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             min_level: log_level_name(model.min_level()).to_owned(),
             follow_tail: model.follow_tail(),
             entries,
@@ -264,7 +309,7 @@ impl MobileShortcutHelpView {
         let visible = model.is_open() && !safety_sealed;
         if !visible {
             return Self {
-                id: id.into(),
+                id: sanitize_mobile_text(&id.into()),
                 title: String::new(),
                 visible: false,
                 entries: Vec::new(),
@@ -274,20 +319,20 @@ impl MobileShortcutHelpView {
         let entries = model
             .filtered_indices()
             .into_iter()
-            .take(max_rows)
+            .take(max_rows.min(MAX_SHORTCUT_ROWS))
             .filter_map(|idx| {
                 let entry = model.entries().get(idx)?;
                 Some(MobileShortcutEntryView {
                     id: entry.id,
-                    category: entry.category.clone(),
-                    chord: entry.chord.clone(),
-                    description: entry.description.clone(),
+                    category: sanitize_mobile_text(&entry.category),
+                    chord: sanitize_mobile_text(&entry.chord),
+                    description: sanitize_mobile_text(&entry.description),
                 })
             })
             .collect();
         Self {
-            id: id.into(),
-            title: model.title().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            title: sanitize_mobile_text(model.title()),
             visible: true,
             entries,
             read_only: form.is_read_only(),
@@ -358,6 +403,70 @@ mod tests {
                 Ok(json) => assert!(!json.is_empty()),
                 Err(e) => panic!("serialize failed: {e}"),
             }
+        }
+    }
+
+    #[test]
+    fn batch3_mobile_presenters_strip_ansi_bidi_and_cap_rows() {
+        let phone = MobileSurfaceForm::Phone;
+        let hostile = "ok\x1b[31m\x1b]0;spoof\x07\u{202E}\u{0600}clean";
+
+        let stepper = NumericStepperModel::new(1, hostile, 0, 100, 1, 10).with_unit(hostile);
+        let stepper_view = MobileNumericStepperView::from_model(hostile, &stepper, phone);
+        assert_eq!(stepper_view.id, "okclean");
+        assert_eq!(stepper_view.label, "okclean");
+        assert!(!stepper_view.display.contains('\x1b'));
+        assert!(!stepper_view.display.chars().any(srx_kit::is_unsafe_ui_char));
+
+        let chips = ChipGroupModel::new(2, hostile, vec![ChipItem::new(1, hostile)], false);
+        let chips_view = MobileChipGroupView::from_model(hostile, &chips, phone);
+        assert_eq!(chips_view.id, "okclean");
+        assert_eq!(chips_view.label, "okclean");
+        assert_eq!(chips_view.chips[0].label, "okclean");
+
+        let menu = ContextMenuModel::new(
+            3,
+            hostile,
+            vec![MenuItem::action(1, hostile).with_shortcut(hostile)],
+            0,
+            0,
+            true,
+        );
+        assert!(!MobileContextMenuView::from_model(hostile, &menu, true, phone).visible);
+        let menu_view = MobileContextMenuView::from_model(hostile, &menu, false, phone);
+        assert_eq!(menu_view.id, "okclean");
+        assert_eq!(menu_view.label, "okclean");
+        assert_eq!(menu_view.items[0].label, "okclean");
+        assert_eq!(menu_view.items[0].shortcut.as_deref(), Some("okclean"));
+
+        let mut logs = LogStreamViewerModel::new(4, hostile);
+        for i in 0..400_u64 {
+            logs.push_entry(LogEntry::new(i, i, LogLevel::Info, hostile, hostile));
+        }
+        let log_view = MobileLogStreamView::from_model(hostile, &logs, 500, phone);
+        assert_eq!(log_view.id, "okclean");
+        assert_eq!(log_view.label, "okclean");
+        assert_eq!(log_view.entries.len(), MAX_LOG_ROWS);
+        for entry in &log_view.entries {
+            assert_eq!(entry.source, "okclean");
+            assert_eq!(entry.message, "okclean");
+        }
+
+        let entries: Vec<ShortcutEntry> = (0..100_u64)
+            .map(|i| ShortcutEntry::new(i, hostile, hostile, format!("{hostile}-{i}")))
+            .collect();
+        let sheet = ShortcutHelpSheetModel::new(5, hostile, entries, true);
+        assert!(!MobileShortcutHelpView::from_model(hostile, &sheet, true, 500, phone).visible);
+        let sheet_view = MobileShortcutHelpView::from_model(hostile, &sheet, false, 500, phone);
+        assert_eq!(sheet_view.id, "okclean");
+        assert_eq!(sheet_view.title, "okclean");
+        assert_eq!(sheet_view.entries.len(), MAX_SHORTCUT_ROWS);
+        for entry in &sheet_view.entries {
+            assert_eq!(entry.category, "okclean");
+            assert_eq!(entry.chord, "okclean");
+            assert!(!entry.description.contains('\x1b'));
+            assert!(!entry.description.contains("spoof"));
+            assert!(!entry.description.chars().any(srx_kit::is_unsafe_ui_char));
         }
     }
 }

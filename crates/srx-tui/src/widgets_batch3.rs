@@ -8,6 +8,49 @@ use srx_kit::{
     NumericStepperModel, ShortcutHelpSheetModel,
 };
 
+const MAX_CHIPS: usize = 64;
+const MAX_MENU_ITEMS: usize = 64;
+const MAX_LOG_ROWS: usize = 256;
+const MAX_SHORTCUT_ROWS: usize = 64;
+
+fn sanitize_tui_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Renders a [`NumericStepperModel`] as one non-color-safe ASCII line.
 #[must_use]
 pub fn render_numeric_stepper_line(
@@ -22,17 +65,26 @@ pub fn render_numeric_stepper_line(
         theme.fg
     };
     Line::from(vec![
-        Span::styled(format!("{}: ", model.label()), theme.muted),
-        Span::styled(format!("[-] {} [+]", model.format_display()), style),
+        Span::styled(
+            format!("{}: ", sanitize_tui_text(model.label())),
+            theme.muted,
+        ),
+        Span::styled(
+            format!("[-] {} [+]", sanitize_tui_text(&model.format_display())),
+            style,
+        ),
     ])
 }
 
 /// Renders a [`ChipGroupModel`] with ASCII markers (`[*]` / `[ ]` / `[-]`).
 #[must_use]
 pub fn render_chip_group_line(model: &ChipGroupModel, theme: &TuiWidgetTheme) -> Line<'static> {
-    let mut spans = vec![Span::styled(format!("{}: ", model.label()), theme.muted)];
+    let mut spans = vec![Span::styled(
+        format!("{}: ", sanitize_tui_text(model.label())),
+        theme.muted,
+    )];
     let active = model.active_index();
-    for (idx, chip) in model.chips().iter().enumerate() {
+    for (idx, chip) in model.chips().iter().take(MAX_CHIPS).enumerate() {
         let style = if chip.disabled {
             theme.muted
         } else if chip.selected || active == Some(idx) {
@@ -43,7 +95,10 @@ pub fn render_chip_group_line(model: &ChipGroupModel, theme: &TuiWidgetTheme) ->
         if idx > 0 {
             spans.push(Span::raw(" "));
         }
-        spans.push(Span::styled(chip.format_marker(), style));
+        spans.push(Span::styled(
+            sanitize_tui_text(&chip.format_marker()),
+            style,
+        ));
     }
     Line::from(spans)
 }
@@ -59,11 +114,11 @@ pub fn render_context_menu_lines(
         return Vec::new();
     }
     let mut lines = vec![Line::from(Span::styled(
-        model.label().to_owned(),
+        sanitize_tui_text(model.label()),
         theme.accent.add_modifier(Modifier::BOLD),
     ))];
     let active = model.active_index();
-    for (idx, item) in model.items().iter().enumerate() {
+    for (idx, item) in model.items().iter().take(MAX_MENU_ITEMS).enumerate() {
         match item.kind {
             MenuItemKind::Separator => {
                 lines.push(Line::from(Span::styled("---", theme.muted)));
@@ -87,10 +142,10 @@ pub fn render_context_menu_lines(
                 let shortcut = item
                     .shortcut
                     .as_deref()
-                    .map(|s| format!(" ({s})"))
+                    .map(|s| format!(" ({})", sanitize_tui_text(s)))
                     .unwrap_or_default();
                 lines.push(Line::from(Span::styled(
-                    format!("{marker}{}{shortcut}", item.label),
+                    format!("{marker}{}{shortcut}", sanitize_tui_text(&item.label)),
                     style,
                 )));
             }
@@ -110,12 +165,12 @@ pub fn render_log_stream_lines(
     let mut lines = vec![Line::from(Span::styled(
         format!(
             "{} [min:{}]{follow}",
-            model.label(),
+            sanitize_tui_text(model.label()),
             model.min_level().marker()
         ),
         theme.accent.add_modifier(Modifier::BOLD),
     ))];
-    for entry in model.visible_entries(max_rows) {
+    for entry in model.visible_entries(max_rows.min(MAX_LOG_ROWS)) {
         let style = match entry.level {
             LogLevel::Error => theme.fail,
             LogLevel::Warn => theme.warn,
@@ -126,8 +181,8 @@ pub fn render_log_stream_lines(
             format!(
                 "{} [{}] {}",
                 entry.level.marker(),
-                entry.source,
-                entry.message
+                sanitize_tui_text(&entry.source),
+                sanitize_tui_text(&entry.message)
             ),
             style,
         )));
@@ -147,17 +202,23 @@ pub fn render_shortcut_help_lines(
         return Vec::new();
     }
     let mut lines = vec![Line::from(Span::styled(
-        model.title().to_owned(),
+        sanitize_tui_text(model.title()),
         theme.accent.add_modifier(Modifier::BOLD),
     ))];
-    for idx in model.filtered_indices().into_iter().take(max_rows) {
+    for idx in model
+        .filtered_indices()
+        .into_iter()
+        .take(max_rows.min(MAX_SHORTCUT_ROWS))
+    {
         let Some(entry) = model.entries().get(idx) else {
             continue;
         };
         lines.push(Line::from(Span::styled(
             format!(
                 "[{}] {} - {}",
-                entry.category, entry.chord, entry.description
+                sanitize_tui_text(&entry.category),
+                sanitize_tui_text(&entry.chord),
+                sanitize_tui_text(&entry.description)
             ),
             theme.fg,
         )));
@@ -255,5 +316,69 @@ mod tests {
             .join("\n");
         assert!(!sheet_text.contains("Move focus"));
         assert!(sheet_text.contains("[Edit] Ctrl+S - Save buffer"));
+    }
+
+    #[test]
+    fn batch3_tui_presenters_strip_ansi_bidi_and_cap_rows() {
+        let theme = nocolor_theme();
+        let hostile = "ok\x1b[31m\x1b]0;spoof\x07\u{202E}\u{0600}clean";
+
+        let stepper = NumericStepperModel::new(1, hostile, 0, 100, 1, 10).with_unit(hostile);
+        let stepper_s = render_numeric_stepper_line(&stepper, &theme).to_string();
+        assert!(!stepper_s.contains('\x1b'));
+        assert!(!stepper_s.contains("spoof"));
+        assert!(!stepper_s.chars().any(srx_kit::is_unsafe_ui_char));
+        assert!(stepper_s.contains("okclean"));
+
+        let chips = ChipGroupModel::new(2, hostile, vec![ChipItem::new(1, hostile)], false);
+        let chips_s = render_chip_group_line(&chips, &theme).to_string();
+        assert!(!chips_s.contains('\x1b'));
+        assert!(!chips_s.contains("spoof"));
+        assert!(!chips_s.chars().any(srx_kit::is_unsafe_ui_char));
+        assert!(chips_s.contains("okclean"));
+
+        let menu = ContextMenuModel::new(
+            3,
+            hostile,
+            vec![MenuItem::action(1, hostile).with_shortcut(hostile)],
+            0,
+            0,
+            true,
+        );
+        assert!(render_context_menu_lines(&menu, true, &theme).is_empty());
+        for line in render_context_menu_lines(&menu, false, &theme) {
+            let s = line.to_string();
+            assert!(!s.contains('\x1b'));
+            assert!(!s.contains("spoof"));
+            assert!(!s.chars().any(srx_kit::is_unsafe_ui_char));
+            assert!(s.contains("okclean"));
+        }
+
+        let mut logs = LogStreamViewerModel::new(4, hostile);
+        for i in 0..400_u64 {
+            logs.push_entry(LogEntry::new(i, i, LogLevel::Info, hostile, hostile));
+        }
+        let log_lines = render_log_stream_lines(&logs, 500, &theme);
+        assert_eq!(log_lines.len(), MAX_LOG_ROWS + 1);
+        for line in log_lines {
+            let s = line.to_string();
+            assert!(!s.contains('\x1b'));
+            assert!(!s.contains("spoof"));
+            assert!(!s.chars().any(srx_kit::is_unsafe_ui_char));
+        }
+
+        let entries: Vec<ShortcutEntry> = (0..100_u64)
+            .map(|i| ShortcutEntry::new(i, hostile, hostile, format!("{hostile}-{i}")))
+            .collect();
+        let sheet = ShortcutHelpSheetModel::new(5, hostile, entries, true);
+        assert!(render_shortcut_help_lines(&sheet, true, 500, &theme).is_empty());
+        let sheet_lines = render_shortcut_help_lines(&sheet, false, 500, &theme);
+        assert_eq!(sheet_lines.len(), MAX_SHORTCUT_ROWS + 1);
+        for line in sheet_lines {
+            let s = line.to_string();
+            assert!(!s.contains('\x1b'));
+            assert!(!s.contains("spoof"));
+            assert!(!s.chars().any(srx_kit::is_unsafe_ui_char));
+        }
     }
 }
