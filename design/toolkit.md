@@ -402,6 +402,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `78815350f` | Used `u16` span bounds in `NormalizedTileGrid` and added zero-width BiDi/tag parity tests in `srx-kit` (`c88ef1a7`/`34f06ecf`). |
 | `Tantrh/sharbh` | `e03028acf` | Hardened Batch 6 presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items. |
 | `Tantrh/sharbh` | `00acd64cc` | Hardened Batch 5 presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items. |
+| `Tantrh/sharbh` | `ece51728d` | Hardened Batch 4 presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items. |
 
 ---
 
