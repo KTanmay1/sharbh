@@ -78,3 +78,5 @@ kata: 38-rover-jump-clear|developer|beginner|rustc_test|main.rs|checks_rover_alt
 hint: 38-rover-jump-clear|Return true early for crater_width <= 0 or rover_y > 0, then compute end with saturating_add and compare rover_x.
 kata: 39-cabin-board-cap|developer|beginner|rustc_test|main.rs|clamps_hostage_boarding_to_cabin_capacity|Clamp Hostage Boarding to Cabin Capacity|Return (boarded, remaining_waiting) capped at free cabin slots using saturating arithmetic; board 0 when onboard >= capacity.
 hint: 39-cabin-board-cap|Return (0, waiting) early if onboard >= capacity, then take free = capacity.saturating_sub(onboard) and boarded = waiting.min(free).
+kata: 40-shaft-floor-snap|developer|beginner|rustc_test|main.rs|snaps_elevator_car_to_nearest_valid_floor|Snap Elevator Car to Nearest Floor|Return 0 if floor_height <= 0, max_floor <= 0, or y_tenths <= 0; else round half-up using saturating_add and clamp to max_floor.
+hint: 40-shaft-floor-snap|Guard non-positive inputs first, then compute (y_tenths.saturating_add(floor_height / 2) / floor_height).min(max_floor).

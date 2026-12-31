@@ -103,6 +103,8 @@ const WEBSITE_REDIRECTS: &str = "/audit/* /tools/:splat 301\n\
 /learn/play/rover/* /learn/ 302\n\
 /learn/play/heli /learn/ 302\n\
 /learn/play/heli/* /learn/ 302\n\
+/learn/play/lift /learn/ 302\n\
+/learn/play/lift/* /learn/ 302\n\
 /docs/features/matrix/ /matrix/ 301\n\
 /docs/features/matrix /matrix/ 301\n\
 /docs/guides/roadmap/ /roadmap/ 301\n\
@@ -774,6 +776,7 @@ fn page_shell_with_meta(
         "/learn/play/lode/" => Some(37u32),
         "/learn/play/rover/" => Some(38u32),
         "/learn/play/heli/" => Some(39u32),
+        "/learn/play/lift/" => Some(40u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website

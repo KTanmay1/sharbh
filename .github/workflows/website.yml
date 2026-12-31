@@ -305,6 +305,7 @@ jobs:
           test -f dist/website/learn/play/cedar/index.html
           test ! -e dist/website/learn/play/metro/index.html
           test ! -e dist/website/learn/play/heli/index.html
+          test ! -e dist/website/learn/play/lift/index.html
           grep -q "^/learn/play/metro/\* /learn/ 302$" dist/website/_redirects
 
       - name: Upload built website artifact
@@ -412,7 +413,7 @@ jobs:
             done
             test "$code" -eq 200
           done
-          for rpath in "/games/" "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/" "/learn/play/drift/" "/learn/play/vanguard/" "/learn/play/green/" "/learn/play/billiards/" "/learn/play/bowling/" "/learn/play/hockey/" "/learn/play/stack/" "/learn/play/maze/" "/learn/play/cycle/" "/learn/play/roll/" "/learn/play/cross/" "/learn/play/tank/" "/learn/play/hop/" "/learn/play/invade/" "/learn/play/bomber/" "/learn/play/meteor/" "/learn/play/missile/" "/learn/play/lander/" "/learn/play/viper/" "/learn/play/vortex/" "/learn/play/dig/" "/learn/play/defend/" "/learn/play/joust/" "/learn/play/climb/" "/learn/play/blitz/" "/learn/play/slice/" "/learn/play/burst/" "/learn/play/dash/" "/learn/play/slide/" "/learn/play/vial/" "/learn/play/raid/" "/learn/play/lode/" "/learn/play/rover/" "/learn/play/heli/"; do
+          for rpath in "/games/" "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/" "/learn/play/drift/" "/learn/play/vanguard/" "/learn/play/green/" "/learn/play/billiards/" "/learn/play/bowling/" "/learn/play/hockey/" "/learn/play/stack/" "/learn/play/maze/" "/learn/play/cycle/" "/learn/play/roll/" "/learn/play/cross/" "/learn/play/tank/" "/learn/play/hop/" "/learn/play/invade/" "/learn/play/bomber/" "/learn/play/meteor/" "/learn/play/missile/" "/learn/play/lander/" "/learn/play/viper/" "/learn/play/vortex/" "/learn/play/dig/" "/learn/play/defend/" "/learn/play/joust/" "/learn/play/climb/" "/learn/play/blitz/" "/learn/play/slice/" "/learn/play/burst/" "/learn/play/dash/" "/learn/play/slide/" "/learn/play/vial/" "/learn/play/raid/" "/learn/play/lode/" "/learn/play/rover/" "/learn/play/heli/" "/learn/play/lift/"; do
             rhdrs=$(curl -sSI "${base}${rpath}")
             echo "$rhdrs" | head -n 1 | grep -q "302"
             echo "$rhdrs" | grep -iq "^location: .*/learn/$"
@@ -455,7 +456,7 @@ jobs:
             isl_hdrs=$(curl -sSI "${base}/assets/islands/${isl}")
             echo "$isl_hdrs" | grep -qi "immutable"
           done
-          for fpath in "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/" "/learn/play/drift/" "/learn/play/vanguard/" "/learn/play/green/" "/learn/play/billiards/" "/learn/play/bowling/" "/learn/play/hockey/" "/learn/play/stack/" "/learn/play/maze/" "/learn/play/cycle/" "/learn/play/roll/" "/learn/play/cross/" "/learn/play/tank/" "/learn/play/hop/" "/learn/play/invade/" "/learn/play/bomber/" "/learn/play/meteor/" "/learn/play/missile/" "/learn/play/lander/" "/learn/play/viper/" "/learn/play/vortex/" "/learn/play/dig/" "/learn/play/defend/" "/learn/play/joust/" "/learn/play/climb/" "/learn/play/blitz/" "/learn/play/slice/" "/learn/play/burst/" "/learn/play/dash/" "/learn/play/slide/" "/learn/play/vial/" "/learn/play/raid/" "/learn/play/lode/" "/learn/play/rover/" "/learn/play/heli/"; do
+          for fpath in "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/" "/learn/play/drift/" "/learn/play/vanguard/" "/learn/play/green/" "/learn/play/billiards/" "/learn/play/bowling/" "/learn/play/hockey/" "/learn/play/stack/" "/learn/play/maze/" "/learn/play/cycle/" "/learn/play/roll/" "/learn/play/cross/" "/learn/play/tank/" "/learn/play/hop/" "/learn/play/invade/" "/learn/play/bomber/" "/learn/play/meteor/" "/learn/play/missile/" "/learn/play/lander/" "/learn/play/viper/" "/learn/play/vortex/" "/learn/play/dig/" "/learn/play/defend/" "/learn/play/joust/" "/learn/play/climb/" "/learn/play/blitz/" "/learn/play/slice/" "/learn/play/burst/" "/learn/play/dash/" "/learn/play/slide/" "/learn/play/vial/" "/learn/play/raid/" "/learn/play/lode/" "/learn/play/rover/" "/learn/play/heli/" "/learn/play/lift/"; do
             fs_hdrs=$(curl -sSI "${base}${fpath}")
             echo "$fs_hdrs" | grep -qi "script-src 'self' 'wasm-unsafe-eval'"
             echo "$fs_hdrs" | grep -qi "worker-src 'none'"

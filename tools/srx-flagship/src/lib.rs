@@ -1800,4 +1800,43 @@ mod tests {
         assert!(!frame.instances.is_empty());
         assert!(emit_boot_js().contains("gid===39"));
     }
+
+    #[test]
+    fn cyber_lift_initializes_rides_fires_mutates_and_renders() {
+        use crate::core::lift::LiftGame;
+        use crate::core::protocol::{GAME_ID_LIFT, IN_BOARD, IN_ROLL, IN_SWAP};
+        let mut eng = match FlagshipEngine::new(SharbhWorld, GAME_ID_LIFT, 20_816, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("lift init failed"),
+        };
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert!(eng.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = LiftGame::new(SharbhWorld, 20_816, 0, 0);
+        let mut aud = Vec::new();
+        assert!(g.intel_remaining() >= 4);
+        assert!(g.guard_count() >= 4);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_ROLL | IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.bolt_count() >= 1);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.mutator_active());
+        let mut frame = SceneFrame::default();
+        g.build_scene(&mut frame);
+        assert!(!frame.instances.is_empty());
+        assert!(emit_boot_js().contains("gid===40"));
+    }
 }

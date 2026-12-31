@@ -1601,6 +1601,29 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("rover", "Cyber Rover"),
             ],
         ),
+        "lift" => (
+            "Cyber Lift",
+            "3D multi-floor neon skyscraper spy heist with elevator shafts, red intel doors, guards, and Cedar Blackout.",
+            "Neon Elevator Action (3D)",
+            "Start Lift",
+            "A/D move, W/S ride lifts or duck, Space fires pulse, B triggers Cedar Blackout.",
+            "Intel",
+            "Floor",
+            [
+                ("metro", "Metro Rail"),
+                ("vault", "Obsidian Vault"),
+                ("breaker", "Vault Breaker"),
+                ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
+                ("drift", "Cyber Drift"),
+                ("vanguard", "Cyber Vanguard"),
+                ("green", "Cyber Green"),
+                ("billiards", "Cyber Cue"),
+                ("bowling", "Cyber Bowl"),
+                ("hockey", "Cyber Rink"),
+                ("heli", "Cyber Heli"),
+            ],
+        ),
         _ => (
             "Metro Rail",
             "Rain-soaked 3-lane Endless Runner with 12-bone exo-courier rig, Verlet scarf, hoverboard, and magnet.",
@@ -1697,6 +1720,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
             "39-cabin-board-cap",
             "Clamp Hostage Boarding to Cabin Capacity",
         ),
+        "lift" => ("40-shaft-floor-snap", "Snap Elevator Car to Nearest Floor"),
         _ => ("01-policy-tighten", "Enforce Tighten-Only Policy Merge"),
     };
     let uth_links = format!(
