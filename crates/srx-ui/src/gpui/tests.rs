@@ -16514,3 +16514,149 @@ fn gpui_sublime_wave6d_word_desc_semicolon_blockquote_xml_digits_md_and_doc_edge
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn zed_phase44_antigravity_preview_browser_media_pdf_and_delta_url()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::media::MediaStreamRegistry;
+    use crate::subsystems::PreviewSurfaceMode;
+
+    let mut view = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+
+    // Browser URL navigation accepts public HTTPS and `<branch>-<hash>.localhost` previews.
+    view.execute_palette_action("preview: open url:https://example.com")?;
+    assert_eq!(view.preview_mode, PreviewSurfaceMode::Browser);
+    assert!(
+        view.shell
+            .subsystems()
+            .simple_browser
+            .current_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://example.com"))
+    );
+    view.execute_palette_action("preview: open url:http://feat-a1b2c3.localhost:8080")?;
+    assert_eq!(view.preview_mode, PreviewSurfaceMode::Browser);
+    assert!(
+        view.shell
+            .subsystems()
+            .simple_browser
+            .current_url
+            .as_deref()
+            .is_some_and(|u| u.contains("feat-a1b2c3.localhost:8080"))
+    );
+
+    // Rejected browser URLs fail closed before mutating preview_mode.
+    view.execute_palette_action("preview: visual pdf")?;
+    assert_eq!(view.preview_mode, PreviewSurfaceMode::Pdf);
+    for bad in [
+        "preview: open url:",
+        "preview: open url:http://127.0.0.1:8080",
+        "preview: open url:javascript:alert(1)",
+        "preview: open url:file:///etc/passwd",
+        "preview: open url:http://169.254.169.254/latest/meta-data",
+    ] {
+        assert!(
+            view.execute_palette_action(bad).is_err(),
+            "expected err for {bad}"
+        );
+        assert_eq!(view.preview_mode, PreviewSurfaceMode::Pdf);
+    }
+
+    // Embedded Delta preview enforces `<branch>-<hash>.localhost` PreviewUrlGuard.
+    view.execute_palette_action("delta: preview url:http://feat-a1b2c3.localhost:3000")?;
+    assert!(view.zed_delta.embedded_preview_open);
+    assert!(
+        view.zed_delta
+            .embedded_preview_url
+            .as_deref()
+            .is_some_and(|u| u.contains("feat-a1b2c3.localhost:3000"))
+    );
+    for bad in [
+        "delta: preview url:",
+        "delta: preview url:http://127.0.0.1:3000",
+        "delta: preview url:https://example.com",
+        "delta: preview url:javascript:alert(1)",
+    ] {
+        assert!(
+            view.execute_palette_action(bad).is_err(),
+            "expected err for {bad}"
+        );
+    }
+
+    // Media carousel empty state + next/prev wraparound.
+    view.execute_palette_action("preview: media prev")?;
+    assert_eq!(view.status_message, "Media carousel empty.");
+    let mut registry = MediaStreamRegistry::new([0x33u8; 32]);
+    view.shell.subsystems_mut().media_carousel.add_item(
+        &mut registry,
+        "one.png",
+        "assets/one.png",
+        "image/png",
+        128,
+        9_999_999,
+    )?;
+    view.shell.subsystems_mut().media_carousel.add_item(
+        &mut registry,
+        "two.png",
+        "assets/two.png",
+        "image/png",
+        256,
+        9_999_999,
+    )?;
+    view.execute_palette_action("preview: media next")?;
+    assert_eq!(
+        view.shell
+            .subsystems()
+            .media_carousel
+            .active()
+            .map(|i| i.label.as_str()),
+        Some("two.png")
+    );
+    view.execute_palette_action("preview: media prev")?;
+    assert_eq!(
+        view.shell
+            .subsystems()
+            .media_carousel
+            .active()
+            .map(|i| i.label.as_str()),
+        Some("one.png")
+    );
+    view.execute_palette_action("preview: media prev")?;
+    assert_eq!(
+        view.shell
+            .subsystems()
+            .media_carousel
+            .active()
+            .map(|i| i.label.as_str()),
+        Some("two.png")
+    );
+
+    // Visual PDF goto page clamping + zoom reset.
+    view.shell.subsystems_mut().pdf_viewer.open("guide.pdf", 5);
+    view.execute_palette_action("preview: pdf goto:3")?;
+    assert_eq!(view.shell.subsystems().pdf_viewer.current_page, 3);
+    view.execute_palette_action("preview: pdf goto:99")?;
+    assert_eq!(view.shell.subsystems().pdf_viewer.current_page, 5);
+    assert!(view.execute_palette_action("preview: pdf goto:0").is_err());
+    assert!(view.execute_palette_action("preview: pdf goto:abc").is_err());
+    view.execute_palette_action("preview: pdf zoom in")?;
+    assert_eq!(view.shell.subsystems().pdf_viewer.zoom_pct, 125);
+    view.execute_palette_action("preview: pdf reset zoom")?;
+    assert_eq!(view.shell.subsystems().pdf_viewer.zoom_pct, 100);
+
+    // TV kiosk denies mutating preview controls.
+    let mut kiosk = SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
+    for cmd in [
+        "preview: media prev",
+        "preview: open url:https://example.com",
+        "delta: preview url:http://feat-a1b2c3.localhost:3000",
+    ] {
+        assert_eq!(
+            kiosk.execute_palette_action(cmd),
+            Err(SurfaceError::TvKioskReadOnly),
+            "expected kiosk refusal for {cmd}"
+        );
+    }
+
+    Ok(())
+}

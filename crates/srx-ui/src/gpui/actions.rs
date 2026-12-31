@@ -207,7 +207,9 @@ impl SharbhDesktopView {
             ("Preview: PDF Prev Page", "Preview", "chevron-left"),
             ("Preview: PDF Zoom In", "Preview", "plus"),
             ("Preview: PDF Zoom Out", "Preview", "minus"),
+            ("Preview: PDF Reset Zoom", "Preview", "rotate-ccw"),
             ("Preview: Next Media Item", "Preview", "chevron-right"),
+            ("Preview: Previous Media Item", "Preview", "chevron-left"),
             ("Preview: Toggle Markdown Sync", "Preview", "refresh"),
             ("Workspace: Toggle Trust", "Trust", "shield"),
             ("Profile: Cycle Active Profile", "Profile", "layers"),
@@ -1175,8 +1177,16 @@ impl SharbhDesktopView {
                 let res = self.execute_palette_action("preview: pdf zoom out");
                 self.apply_action_status(res);
             }
+            "Preview: PDF Reset Zoom" => {
+                let res = self.execute_palette_action("preview: pdf reset zoom");
+                self.apply_action_status(res);
+            }
             "Preview: Next Media Item" => {
                 let res = self.execute_palette_action("preview: media next");
+                self.apply_action_status(res);
+            }
+            "Preview: Previous Media Item" => {
+                let res = self.execute_palette_action("preview: media prev");
                 self.apply_action_status(res);
             }
             "Preview: Toggle Markdown Sync" => {
@@ -7165,6 +7175,10 @@ impl SharbhDesktopView {
                     .set_zoom(cur.saturating_sub(25));
                 self.status_message = format!("PDF zoom {next}%.");
             }
+            "preview: pdf reset zoom" => {
+                let next = self.shell.subsystems_mut().pdf_viewer.set_zoom(100);
+                self.status_message = format!("PDF zoom {next}%.");
+            }
             "preview: media next" => {
                 if kiosk {
                     return Err(SurfaceError::TvKioskReadOnly);
@@ -7176,6 +7190,21 @@ impl SharbhDesktopView {
                     .advance()
                     .map(|i| i.label.clone());
                 self.status_message = match next {
+                    Some(lbl) => format!("Media: {lbl}."),
+                    None => "Media carousel empty.".to_owned(),
+                };
+            }
+            "preview: media prev" => {
+                if kiosk {
+                    return Err(SurfaceError::TvKioskReadOnly);
+                }
+                let prev = self
+                    .shell
+                    .subsystems_mut()
+                    .media_carousel
+                    .retreat()
+                    .map(|i| i.label.clone());
+                self.status_message = match prev {
                     Some(lbl) => format!("Media: {lbl}."),
                     None => "Media carousel empty.".to_owned(),
                 };
@@ -7401,6 +7430,64 @@ impl SharbhDesktopView {
                         ))
                     })?;
                     self.restore_local_history_snapshot(snap_id)?;
+                } else if let Some(raw_url) = action_id.strip_prefix("preview: open url:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let trimmed = raw_url.trim();
+                    if trimmed.is_empty() {
+                        return Err(SurfaceError::Platform(
+                            "browser url cannot be empty".to_owned(),
+                        ));
+                    }
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::BrowserNavigate {
+                            url: trimmed.to_owned(),
+                        },
+                    )?;
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::PreviewSetMode(
+                            crate::subsystems::PreviewSurfaceMode::Browser,
+                        ),
+                    )?;
+                    self.preview_mode = crate::subsystems::PreviewSurfaceMode::Browser;
+                    let shown = self
+                        .shell
+                        .subsystems()
+                        .simple_browser
+                        .current_url
+                        .as_deref()
+                        .unwrap_or(trimmed);
+                    self.status_message = format!("Opened browser URL: {shown}");
+                } else if let Some(raw_page) = action_id.strip_prefix("preview: pdf goto:") {
+                    let page = raw_page.trim().parse::<u32>().map_err(|_| {
+                        SurfaceError::Platform(format!("invalid pdf page: {}", raw_page.trim()))
+                    })?;
+                    if page == 0 {
+                        return Err(SurfaceError::Platform(
+                            "pdf page must be at least 1".to_owned(),
+                        ));
+                    }
+                    let max = self.shell.subsystems().pdf_viewer.total_pages.max(1);
+                    let clamped = page.min(max);
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::PdfGotoPage { page: clamped },
+                    )?;
+                    self.status_message = format!("PDF page {clamped}/{max}.");
+                } else if let Some(raw_url) = action_id.strip_prefix("delta: preview url:") {
+                    let trimmed = raw_url.trim();
+                    if trimmed.is_empty() {
+                        return Err(SurfaceError::Platform(
+                            "delta preview url cannot be empty".to_owned(),
+                        ));
+                    }
+                    let _ = self.zed_delta.toggle_embedded_preview(Some(trimmed), kiosk)?;
+                    let shown = self
+                        .zed_delta
+                        .embedded_preview_url
+                        .as_deref()
+                        .unwrap_or(trimmed);
+                    self.status_message = format!("Opened embedded Delta preview: {shown}");
                 } else {
                     return Err(SurfaceError::Platform(format!(
                         "unknown palette action: {action_id}"

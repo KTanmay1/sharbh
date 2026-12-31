@@ -901,6 +901,19 @@ impl MediaCarouselState {
         self.items.get(self.cursor)
     }
 
+    /// Retreats to the previous media item with wraparound.
+    pub fn retreat(&mut self) -> Option<&MediaCarouselItem> {
+        if self.items.is_empty() {
+            return None;
+        }
+        self.cursor = if self.cursor == 0 {
+            self.items.len() - 1
+        } else {
+            self.cursor - 1
+        };
+        self.items.get(self.cursor)
+    }
+
     /// Returns the currently selected item.
     pub fn active(&self) -> Option<&MediaCarouselItem> {
         self.items.get(self.cursor)
