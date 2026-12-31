@@ -1056,7 +1056,8 @@ class GatewayAndThemeTest {
 
     @Test
     fun quickCommandPaletteFilterAndApplyPatchKioskGuard() {
-        assertEquals(6, dev.sharbh.app.net.QuickCommandPalette.filter("").size)
+        assertEquals(7, dev.sharbh.app.net.QuickCommandPalette.filter("").size)
+        assertEquals(listOf("roam"), dev.sharbh.app.net.QuickCommandPalette.filter("roam").map { it.id })
         assertEquals(listOf("quota"), dev.sharbh.app.net.QuickCommandPalette.filter("quota").map { it.id })
         assertEquals(listOf("diff"), dev.sharbh.app.net.QuickCommandPalette.filter("diff").map { it.id })
 
