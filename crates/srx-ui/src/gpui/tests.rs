@@ -11123,10 +11123,33 @@ fn zed_phase31_prediction_default_id_mode_toggle_and_agent_panel_policy() {
             .contains(&crate::zed_ai::ContextMention::File("main.rs".to_owned()))
     );
 
-    // Unscrubbed secret in transcript forbids tool calls.
+    // A note is redacted before it reaches the transcript, on both entry points.
     let secret = format!("ghp_{}{}", "1234567890abcdef", "1234567890abcdef1234");
-    view.editor_line_buf = secret;
+    view.editor_line_buf = secret.clone();
     assert!(view.execute_palette_action("agent: append note").is_ok());
+    assert!(
+        view.execute_palette_action(&format!("agent: note:{secret}"))
+            .is_ok()
+    );
+    let notes: Vec<&str> = view
+        .zed_agent
+        .transcript()
+        .iter()
+        .skip(1)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(notes, ["[REDACTED:SRX]", "[REDACTED:SRX]"]);
+    assert_eq!(
+        view.authorize_zed_agent_tool("edit_file", true).ok(),
+        Some(srx_policy::PolicyVerdict::Permit)
+    );
+
+    // Unscrubbed secret in transcript forbids tool calls.
+    assert!(
+        view.zed_agent
+            .push_message("user", secret, Vec::new(), false)
+            .is_ok()
+    );
     assert_eq!(
         view.authorize_zed_agent_tool("edit_file", true).ok(),
         Some(srx_policy::PolicyVerdict::Forbid {
