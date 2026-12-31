@@ -10733,6 +10733,7 @@ dependencies = [
  "srx-proto",
  "srx-pty",
  "srx-pty-sys",
+ "srx-sandbox-sys",
  "srx-sys",
  "thiserror 2.0.21",
 ]

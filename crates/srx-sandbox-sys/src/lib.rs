@@ -52,7 +52,8 @@ pub use sbpl::{
     generate_sbpl_profile_with_deny_reads,
 };
 pub use signal::{
-    arm_interrupt_counter, interrupt_hits, last_interrupt_signal, restore_default_interrupt,
+    arm_interrupt_counter, arm_terminal_restore, disarm_terminal_restore, interrupt_hits,
+    last_interrupt_signal, restore_default_interrupt,
 };
 pub use wfp::{
     AppContainerCapability, WfpAction, WfpAddrScope, WfpFilterRule, WfpLayer, WfpProtocol,
