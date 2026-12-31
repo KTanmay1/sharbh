@@ -234,6 +234,11 @@ fn validate_worker_ident(raw: &str, field: &str) -> Result<(), DaemonError> {
     Ok(())
 }
 
+/// Accepts the repository labels that session create stores, including workspace paths.
+fn is_storable_repo_id(raw: &str) -> bool {
+    raw.trim().chars().count() <= 256 && !raw.contains("..") && !has_unsafe_opencode_field_char(raw)
+}
+
 fn has_unsafe_opencode_field_char(s: &str) -> bool {
     s.chars().any(srx_proto::is_invisible_or_control)
 }
@@ -599,10 +604,7 @@ impl DaemonRuntime {
         let repo_id = match req.repo_id.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(raw) => {
                 let trimmed = raw.trim();
-                if trimmed.chars().count() > 256
-                    || raw.contains("..")
-                    || has_unsafe_opencode_field_char(raw)
-                {
+                if !is_storable_repo_id(raw) {
                     return Err(DaemonError::BadRequest("invalid repo_id".to_owned()));
                 }
                 trimmed.to_owned()
@@ -892,15 +894,7 @@ impl DaemonRuntime {
             ));
         }
         let repo = req.session.repo_id.trim();
-        if repo.is_empty()
-            || repo.chars().count() > 96
-            || repo.starts_with('-')
-            || repo.contains("..")
-            || repo.contains('/')
-            || repo.contains('\\')
-            || repo.chars().any(char::is_whitespace)
-            || has_unsafe_opencode_field_char(&req.session.repo_id)
-        {
+        if repo.is_empty() || repo.starts_with('-') || !is_storable_repo_id(&req.session.repo_id) {
             return Err(DaemonError::BadRequest(
                 "invalid snapshot repo_id".to_owned(),
             ));
@@ -5499,6 +5493,20 @@ mod tests {
         })?;
         let imported = rt.handle_chat_session_import(&exported)?;
         assert_eq!(imported.repo_id, "repo-core");
+
+        // Surfaces label sessions with the workspace path, so that must survive a round trip.
+        let path_repo = "/Users/dev/My Projects/sharbh";
+        let in_workspace = rt.handle_chat_session_create(&ChatSessionCreateReq {
+            repo_id: Some(path_repo.to_owned()),
+            title: Some("Workspace path".to_owned()),
+            agent_mode: Some("Build".to_owned()),
+            parent_session_id: None,
+        })?;
+        let path_export = rt.handle_chat_session_export(&ChatSessionIdReq {
+            session_id: in_workspace.session_id,
+        })?;
+        let path_import = rt.handle_chat_session_import(&path_export)?;
+        assert_eq!(path_import.repo_id, path_repo);
 
         let mut bad_hash = exported.clone();
         bad_hash.sha256_hex = "0".repeat(64);
