@@ -25,9 +25,51 @@ const MAX_ARCHIVE_DECOMPRESS_RATIO: u64 = 100;
 const MIN_RATIO_BUDGET_BYTES: u64 = 1024 * 1024;
 const MAX_PAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_LONGNAME_BYTES: usize = 4_096;
+const MAX_TAR_HEADER_BLOCKS: usize = MAX_ARCHIVE_ENTRIES * 3;
 const TAR_HEADER_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 const TAR_BLOCK_BYTES: usize = 512;
 const COPY_CHUNK_BYTES: usize = 32 * 1024;
+
+fn sanitize_archive_label(raw: &str) -> String {
+    const MAX_CHARS: usize = 128;
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || srx_proto::is_invisible_or_control(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn validate_staging_dst_dir(dst_dir: &Path) -> Result<(), String> {
+    if dst_dir.as_os_str().is_empty()
+        || dst_dir.to_string_lossy().chars().any(is_unsafe_path_char)
+        || dst_dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "unsafe staging directory '{}'",
+            sanitize_archive_label(&dst_dir.to_string_lossy())
+        ));
+    }
+    let meta = fs::symlink_metadata(dst_dir).map_err(|e| {
+        format!(
+            "cannot stat staging directory '{}': {e}",
+            sanitize_archive_label(&dst_dir.to_string_lossy())
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err("staging directory must be a real non-symlink directory".to_owned());
+    }
+    Ok(())
+}
 
 /// Streaming reader wrapper that fails closed once decompressed bytes exceed `limit`.
 struct BoundedReader<R> {
@@ -108,7 +150,10 @@ pub fn validate_archive_entry_path(raw: &str) -> Result<Option<String>, String> 
         || raw.contains(':')
         || raw.chars().any(is_unsafe_path_char)
     {
-        return Err(format!("unsafe archive entry path '{raw}'"));
+        return Err(format!(
+            "unsafe archive entry path '{}'",
+            sanitize_archive_label(raw)
+        ));
     }
     let mut parts = Vec::new();
     let trimmed = raw.trim_end_matches('/');
@@ -117,14 +162,18 @@ pub fn validate_archive_entry_path(raw: &str) -> Result<Option<String>, String> 
     }
     for seg in trimmed.split('/') {
         if seg.is_empty() {
-            return Err(format!("empty path segment in archive entry '{raw}'"));
+            return Err(format!(
+                "empty path segment in archive entry '{}'",
+                sanitize_archive_label(raw)
+            ));
         }
         if seg == "." {
             if parts.is_empty() {
                 continue;
             }
             return Err(format!(
-                "interior '.' segment rejected in archive entry '{raw}'"
+                "interior '.' segment rejected in archive entry '{}'",
+                sanitize_archive_label(raw)
             ));
         }
         if seg == ".."
@@ -133,7 +182,11 @@ pub fn validate_archive_entry_path(raw: &str) -> Result<Option<String>, String> 
             || seg.ends_with('.')
             || is_windows_reserved_name(seg)
         {
-            return Err(format!("unsafe segment '{seg}' in archive entry '{raw}'"));
+            return Err(format!(
+                "unsafe segment '{}' in archive entry '{}'",
+                sanitize_archive_label(seg),
+                sanitize_archive_label(raw)
+            ));
         }
         parts.push(seg);
     }
@@ -142,7 +195,8 @@ pub fn validate_archive_entry_path(raw: &str) -> Result<Option<String>, String> 
     }
     if parts.len() > MAX_STAGED_DEPTH {
         return Err(format!(
-            "archive entry '{raw}' exceeds MAX_STAGED_DEPTH ({MAX_STAGED_DEPTH})"
+            "archive entry '{}' exceeds MAX_STAGED_DEPTH ({MAX_STAGED_DEPTH})",
+            sanitize_archive_label(raw)
         ));
     }
     Ok(Some(parts.join("/")))
@@ -379,7 +433,18 @@ fn parse_tar_octal(slot: &[u8]) -> Result<u64, String> {
     if trimmed.is_empty() {
         return Ok(0);
     }
-    u64::from_str_radix(trimmed, 8).map_err(|_| format!("invalid tar octal field '{trimmed}'"))
+    if !trimmed.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return Err(format!(
+            "invalid tar octal field '{}'",
+            sanitize_archive_label(trimmed)
+        ));
+    }
+    u64::from_str_radix(trimmed, 8).map_err(|_| {
+        format!(
+            "invalid tar octal field '{}'",
+            sanitize_archive_label(trimmed)
+        )
+    })
 }
 
 fn parse_tar_size(slot: &[u8; 12]) -> Result<u64, String> {
@@ -456,6 +521,9 @@ fn parse_pax_payload(payload: &[u8], is_global: bool) -> Result<PaxOverrides, St
         };
         let len_str = std::str::from_utf8(&rest[..space_rel])
             .map_err(|_| "invalid PAX record length".to_owned())?;
+        if len_str.is_empty() || !len_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid PAX record length".to_owned());
+        }
         let rec_len = len_str
             .parse::<usize>()
             .map_err(|_| "invalid PAX record length".to_owned())?;
@@ -491,6 +559,9 @@ fn parse_pax_payload(payload: &[u8], is_global: bool) -> Result<PaxOverrides, St
             }
             let size_val = std::str::from_utf8(size_bytes)
                 .map_err(|_| "invalid PAX size= record".to_owned())?;
+            if size_val.is_empty() || !size_val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid PAX size= record".to_owned());
+            }
             let parsed = size_val
                 .parse::<u64>()
                 .map_err(|_| "invalid PAX size= record".to_owned())?;
@@ -539,6 +610,7 @@ fn extract_tar_zst(archive: &Path, dst_dir: &Path) -> Result<(), String> {
 }
 
 fn extract_tar_stream<R: Read>(decoder: R, archive_len: u64, dst_dir: &Path) -> Result<(), String> {
+    validate_staging_dst_dir(dst_dir)?;
     let max_decompressed = archive_len
         .saturating_mul(MAX_ARCHIVE_DECOMPRESS_RATIO)
         .clamp(
@@ -549,6 +621,7 @@ fn extract_tar_stream<R: Read>(decoder: R, archive_len: u64, dst_dir: &Path) -> 
 
     let mut registry = ArchivePathRegistry::default();
     let mut total_extracted = 0u64;
+    let mut header_blocks = 0usize;
     let mut hdr = [0u8; TAR_BLOCK_BYTES];
     let mut pending_pax: Option<PaxOverrides> = None;
     let mut pending_longname: Option<String> = None;
@@ -564,6 +637,12 @@ fn extract_tar_stream<R: Read>(decoder: R, archive_len: u64, dst_dir: &Path) -> 
         }
         if saw_zero_block {
             return Err("unexpected tar entry after zero end-of-archive block".to_owned());
+        }
+        header_blocks = header_blocks.saturating_add(1);
+        if header_blocks > MAX_TAR_HEADER_BLOCKS {
+            return Err(format!(
+                "tar archive exceeds MAX_TAR_HEADER_BLOCKS ({MAX_TAR_HEADER_BLOCKS})"
+            ));
         }
         verify_tar_checksum(&hdr)?;
 
@@ -587,6 +666,11 @@ fn extract_tar_stream<R: Read>(decoder: R, archive_len: u64, dst_dir: &Path) -> 
                 pending_pax = Some(parse_pax_payload(&payload, false)?);
             }
             b'g' => {
+                if pending_pax.is_some() || pending_longname.is_some() {
+                    return Err(
+                        "PAX global header must not interrupt pending extended header".to_owned(),
+                    );
+                }
                 let payload = read_bounded_tar_payload(
                     &mut reader,
                     header_size,
@@ -675,6 +759,7 @@ fn extract_tar_stream<R: Read>(decoder: R, archive_len: u64, dst_dir: &Path) -> 
 }
 
 fn extract_zip(archive: &Path, dst_dir: &Path) -> Result<(), String> {
+    validate_staging_dst_dir(dst_dir)?;
     let (file, archive_len) = open_archive_regular_nofollow(archive)?;
     let mut zip_archive = ZipArchive::new(file).map_err(|e| format!("invalid zip archive: {e}"))?;
     if zip_archive.len() > MAX_ARCHIVE_ENTRIES {
@@ -799,7 +884,7 @@ pub fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
     } else {
         Err(format!(
             "unsupported archive format '{}'",
-            archive.display()
+            sanitize_archive_label(&archive.to_string_lossy())
         ))
     }
 }
@@ -1202,6 +1287,52 @@ mod tests {
             )],
         );
         assert!(extract_archive(&bomb_zip, &dst).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_signed_octal_pax_header_flood_and_sanitizes_errors() {
+        let err = validate_archive_entry_path("bad\x1b[31m\u{202E}/bin")
+            .err()
+            .unwrap_or_default();
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+
+        let fmt_err = extract_archive(Path::new("bad\x1b[31m\u{202E}.rar"), Path::new("."))
+            .err()
+            .unwrap_or_default();
+        assert!(!fmt_err.contains('\x1b'));
+        assert!(!fmt_err.contains('\u{202E}'));
+
+        assert!(parse_tar_octal(b"+755\0").is_err());
+        assert!(parse_pax_payload(b"+12 path=a\n", false).is_err());
+        assert!(parse_pax_payload(b"11 size=+1\n", false).is_err());
+
+        let root = tmp_dir("header-flood");
+        let archive = root.join("flood.tar.gz");
+        let dst = root.join("stage");
+        fs::create_dir_all(&dst).unwrap_or_else(|e| panic!("mkdir stage: {e}"));
+        let mut tar = Vec::with_capacity((MAX_TAR_HEADER_BLOCKS + 2) * TAR_BLOCK_BYTES);
+        for _ in 0..=MAX_TAR_HEADER_BLOCKS {
+            push_tar_entry(&mut tar, ".", 0o755, b'5', b"");
+        }
+        write_tar_gz(&archive, &tar);
+        assert!(extract_archive(&archive, &dst).is_err());
+
+        #[cfg(unix)]
+        {
+            let real_dir = root.join("real");
+            let link_dir = root.join("link");
+            fs::create_dir_all(&real_dir).unwrap_or_else(|e| panic!("mkdir real: {e}"));
+            std::os::unix::fs::symlink(&real_dir, &link_dir)
+                .unwrap_or_else(|e| panic!("symlink dst: {e}"));
+            let ok_arc = root.join("ok.tar.gz");
+            let mut ok_tar = Vec::new();
+            push_tar_entry(&mut ok_tar, "bin/srx", 0o755, b'0', b"ok");
+            write_tar_gz(&ok_arc, &ok_tar);
+            assert!(extract_archive(&ok_arc, &link_dir).is_err());
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
