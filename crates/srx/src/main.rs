@@ -2732,10 +2732,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     *action,
                     &theme_ctx,
                     cli.output_format.eq_ignore_ascii_case("json"),
+                    cli.state_dir.clone(),
                 )?;
                 Ok(ExitCode::SUCCESS)
             }
-            CoreCommands::Plan { action } => cmd_plan(*action),
+            CoreCommands::Plan { action } => cmd_plan(*action, cli.state_dir.clone()),
             CoreCommands::ShellInit { shell } => {
                 print!("{}", shell_init_script(shell));
                 Ok(ExitCode::SUCCESS)
@@ -2759,11 +2760,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Wakeup { action } => {
-                cmd_wakeup(*action)?;
+                cmd_wakeup(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Autopilot { action } => {
-                cmd_autopilot(*action)?;
+                cmd_autopilot(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Grant { action } => {
@@ -2779,11 +2780,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Dag { action } => {
-                cmd_dag(*action)?;
+                cmd_dag(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Env { action } => {
-                cmd_env(*action)?;
+                cmd_env(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Run { action } => {
@@ -2964,7 +2965,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 "/map", state_dir, false, dry_run, json, epic, budget, max_rounds, false, None,
                 &topic,
             ),
-            PlatformCommands::Web { action } => cmd_web(*action).map(|()| ExitCode::SUCCESS),
+            PlatformCommands::Web { action } => {
+                cmd_web(*action, cli.state_dir.clone()).map(|()| ExitCode::SUCCESS)
+            }
             PlatformCommands::App {
                 workspace,
                 state_dir,
@@ -2973,7 +2976,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             } => {
                 cmd_app(workspace, state_dir, theme, web, cli.safe_mode).map(|()| ExitCode::SUCCESS)
             }
-            PlatformCommands::Model { action } => Ok(cmd_model(*action)),
+            PlatformCommands::Model { action } => Ok(cmd_model(*action, cli.state_dir.clone())),
             PlatformCommands::Hub { action } => Ok(hub::cmd_hub(*action)),
             PlatformCommands::Plugin { action } => {
                 Ok(plugin::cmd_plugin(*action, cli.safe_mode || cli.no_plugins))
@@ -2984,8 +2987,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             PlatformCommands::Proximity { cmd } => Ok(proximity::cmd_proximity(*cmd)),
             PlatformCommands::Mesh { cmd } => mesh::cmd_mesh(*cmd).map(|()| ExitCode::SUCCESS),
             PlatformCommands::Gateway { action } => Ok(gateway::cmd_gateway(*action)),
-            PlatformCommands::Route { action } => Ok(cmd_route(*action)),
-            PlatformCommands::Llm { action } => Ok(cmd_llm(*action)),
+            PlatformCommands::Route { action } => Ok(cmd_route(*action, cli.state_dir.clone())),
+            PlatformCommands::Llm { action } => Ok(cmd_llm(*action, cli.state_dir.clone())),
             PlatformCommands::Index { action } => workers::cmd_index(*action),
         },
         Commands::Ops(ops) => match ops {
@@ -3992,7 +3995,7 @@ fn cmd_app(
     }
 }
 
-fn cmd_web(action: WebAction) -> Result<(), String> {
+fn cmd_web(action: WebAction, global_state_dir: Option<PathBuf>) -> Result<(), String> {
     let bin = drill::resolve_sibling_bin("srx-web", None)?.ok_or_else(|| {
         drill::unavailable_helper_message(
             "srx-web",
@@ -4019,7 +4022,7 @@ fn cmd_web(action: WebAction) -> Result<(), String> {
             if let Some(p) = workspace {
                 cmd.arg("--workspace").arg(p);
             }
-            if let Some(p) = state_dir {
+            if let Some(p) = state_dir.or(global_state_dir.clone()) {
                 cmd.arg("--state-dir").arg(p);
             }
             for url in relay_urls {
@@ -5616,7 +5619,7 @@ fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result
             dry_run,
             json,
         } => {
-            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let ws = workspace
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             if dry_run {
@@ -5641,7 +5644,7 @@ fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result
             print_or_json(&out, json, &format!("srxd running at {}", sock.display()))
         }
         DaemonAction::Status { state_dir, json } => {
-            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let live: Result<serde_json::Value, String> =
                 client::rpc_call_empty(&dir, srx_proto::SocketPlane::Client, srx_proto::CMD_PING);
             match live {
@@ -5678,7 +5681,7 @@ fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result
             }
         }
         DaemonAction::Stop { state_dir, json } => {
-            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: serde_json::Value = client::rpc_call_empty(
                 &dir,
                 srx_proto::SocketPlane::Admin,
@@ -5697,7 +5700,7 @@ fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result
             deadline_ms,
             json,
         } => {
-            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::DrainReloadResp = client::rpc_call(
                 &dir,
                 srx_proto::SocketPlane::Admin,
@@ -5725,7 +5728,7 @@ fn print_typed_or_json<T: serde::Serialize>(val: &T, json: bool, text: &str) -> 
     print_or_json(&encoded, json, text)
 }
 
-fn cmd_wakeup(action: WakeupAction) -> Result<(), String> {
+fn cmd_wakeup(action: WakeupAction, global_state_dir: Option<PathBuf>) -> Result<(), String> {
     match action {
         WakeupAction::Upsert {
             state_dir,
@@ -5741,7 +5744,7 @@ fn cmd_wakeup(action: WakeupAction) -> Result<(), String> {
             human_confirmed_reset,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::WakeupRuleDto = client::rpc_call(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -5766,7 +5769,7 @@ fn cmd_wakeup(action: WakeupAction) -> Result<(), String> {
             workspace_id,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: Vec<srx_proto::WakeupRuleDto> = client::rpc_call(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -5780,7 +5783,7 @@ fn cmd_wakeup(action: WakeupAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::EmptyOk = client::rpc_call(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -5796,7 +5799,7 @@ fn cmd_wakeup(action: WakeupAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::WakeupExplainDto = client::rpc_call(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -5819,14 +5822,14 @@ fn cmd_wakeup(action: WakeupAction) -> Result<(), String> {
     }
 }
 
-fn cmd_autopilot(action: AutopilotAction) -> Result<(), String> {
+fn cmd_autopilot(action: AutopilotAction, global_state_dir: Option<PathBuf>) -> Result<(), String> {
     match action {
         AutopilotAction::Explain {
             automation_id,
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::AutopilotExplainDto = client::rpc_call(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -5845,14 +5848,14 @@ fn cmd_autopilot(action: AutopilotAction) -> Result<(), String> {
     }
 }
 
-fn cmd_dag(action: DagAction) -> Result<(), String> {
+fn cmd_dag(action: DagAction, global_state_dir: Option<PathBuf>) -> Result<(), String> {
     match action {
         DagAction::FenceStatus {
             task_id,
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let db_path = dir.join("srx-kernel.db");
             let task_uuid = uuid::Uuid::parse_str(task_id.trim())
                 .map_err(|_| format!("invalid task_id UUID '{task_id}'"))?;
@@ -5886,7 +5889,7 @@ fn cmd_dag(action: DagAction) -> Result<(), String> {
     }
 }
 
-fn cmd_env(action: EnvActionCli) -> Result<(), String> {
+fn cmd_env(action: EnvActionCli, global_state_dir: Option<PathBuf>) -> Result<(), String> {
     let (dir, req, json) = match action {
         EnvActionCli::Approve {
             env_name,
@@ -5895,7 +5898,7 @@ fn cmd_env(action: EnvActionCli) -> Result<(), String> {
             manifest_blake3_hex,
             json,
         } => (
-            state_dir.unwrap_or_else(default_state_dir),
+            resolve_state_dir(state_dir, global_state_dir.clone()),
             srx_proto::EnvControlReq {
                 action: srx_proto::EnvAction::Approve,
                 workspace_id,
@@ -5911,7 +5914,7 @@ fn cmd_env(action: EnvActionCli) -> Result<(), String> {
             manifest_blake3_hex,
             json,
         } => (
-            state_dir.unwrap_or_else(default_state_dir),
+            resolve_state_dir(state_dir, global_state_dir.clone()),
             srx_proto::EnvControlReq {
                 action: srx_proto::EnvAction::Start,
                 workspace_id,
@@ -5926,7 +5929,7 @@ fn cmd_env(action: EnvActionCli) -> Result<(), String> {
             workspace_id,
             json,
         } => (
-            state_dir.unwrap_or_else(default_state_dir),
+            resolve_state_dir(state_dir, global_state_dir.clone()),
             srx_proto::EnvControlReq {
                 action: srx_proto::EnvAction::Stop,
                 workspace_id,
@@ -5940,7 +5943,7 @@ fn cmd_env(action: EnvActionCli) -> Result<(), String> {
             workspace_id,
             json,
         } => (
-            state_dir.unwrap_or_else(default_state_dir),
+            resolve_state_dir(state_dir, global_state_dir.clone()),
             srx_proto::EnvControlReq {
                 action: srx_proto::EnvAction::List,
                 workspace_id,
@@ -6473,6 +6476,7 @@ fn cmd_policy(
     action: PolicyAction,
     theme_ctx: &CliThemeContext,
     global_json: bool,
+    global_state_dir: Option<PathBuf>,
 ) -> Result<(), String> {
     let engine = CedarPolicyEngine::new([0u8; 32]).map_err(|e| e.to_string())?;
     let icons = DefaultIconRegistry::new();
@@ -6660,7 +6664,12 @@ fn cmd_policy(
             sha256,
             state_dir,
             json,
-        } => cmd_policy_reload(&bundle, sha256, state_dir, json || global_json),
+        } => cmd_policy_reload(
+            &bundle,
+            sha256,
+            state_dir.or(global_state_dir.clone()),
+            json || global_json,
+        ),
         PolicyAction::Import {
             bundle,
             roots,
@@ -6687,7 +6696,7 @@ fn cmd_policy(
             org_mdm,
             org_mdm_sig,
             verifying_key_hex,
-            state_dir,
+            state_dir: state_dir.or(global_state_dir.clone()),
             json: json || global_json,
         }),
     }
@@ -7102,7 +7111,7 @@ impl Drop for PlanLockGuard<'_> {
     }
 }
 
-fn cmd_plan(action: PlanAction) -> Result<ExitCode, String> {
+fn cmd_plan(action: PlanAction, global_state_dir: Option<PathBuf>) -> Result<ExitCode, String> {
     let json = matches!(
         action,
         PlanAction::List { json: true, .. }
@@ -7115,7 +7124,7 @@ fn cmd_plan(action: PlanAction) -> Result<ExitCode, String> {
             | PlanAction::Check { json: true, .. }
             | PlanAction::Sync { json: true, .. }
     );
-    match cmd_plan_inner(action) {
+    match cmd_plan_inner(action, global_state_dir) {
         Ok(code) => Ok(code),
         Err(msg) if json => {
             let out = serde_json::json!({
@@ -7130,14 +7139,17 @@ fn cmd_plan(action: PlanAction) -> Result<ExitCode, String> {
     }
 }
 
-fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
+fn cmd_plan_inner(
+    action: PlanAction,
+    global_state_dir: Option<PathBuf>,
+) -> Result<ExitCode, String> {
     match action {
         PlanAction::List {
             repo,
             state_dir,
             json,
         } => {
-            if let Some(dir) = state_dir {
+            if let Some(dir) = state_dir.or(global_state_dir.clone()) {
                 let resp: srx_proto::PlanListResponse = client::rpc_call_empty_structured(
                     &dir,
                     srx_proto::SocketPlane::Client,
@@ -7198,7 +7210,7 @@ fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let op = srx_proto::PlanMutationOp::CreateTask {
                 key,
                 title: title.join(" "),
@@ -7236,7 +7248,7 @@ fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let op = srx_proto::PlanMutationOp::SetStatus {
                 key,
                 status,
@@ -7273,7 +7285,7 @@ fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
                         blocker_key,
                         expected_blake3_hex: expected_blake3,
                     },
-                    state_dir.unwrap_or_else(default_state_dir),
+                    resolve_state_dir(state_dir, global_state_dir.clone()),
                     json,
                     "added",
                 ),
@@ -7289,7 +7301,7 @@ fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
                         blocker_key,
                         expected_blake3_hex: expected_blake3,
                     },
-                    state_dir.unwrap_or_else(default_state_dir),
+                    resolve_state_dir(state_dir, global_state_dir.clone()),
                     json,
                     "removed",
                 ),
@@ -7320,7 +7332,7 @@ fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::PlanGetResponse = client::rpc_call_structured(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -7356,7 +7368,7 @@ fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let op = srx_proto::PlanMutationOp::UpdateTask {
                 key,
                 title,
@@ -7390,7 +7402,7 @@ fn cmd_plan_inner(action: PlanAction) -> Result<ExitCode, String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let op = srx_proto::PlanMutationOp::DeleteTask {
                 key,
                 expected_blake3_hex: expected_blake3,
@@ -7983,14 +7995,14 @@ fn cmd_doctor_verify_local(state_dir: Option<PathBuf>, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn cmd_model(action: ModelAction) -> ExitCode {
+fn cmd_model(action: ModelAction, global_state_dir: Option<PathBuf>) -> ExitCode {
     match action {
         ModelAction::Import {
             path,
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let req = srx_proto::ModelImportRequest {
                 source_path: path.display().to_string(),
                 move_from_staging: None,
@@ -8023,7 +8035,7 @@ fn cmd_model(action: ModelAction) -> ExitCode {
     }
 }
 
-fn cmd_route(action: RouteAction) -> ExitCode {
+fn cmd_route(action: RouteAction, global_state_dir: Option<PathBuf>) -> ExitCode {
     match action {
         RouteAction::Explain {
             intent,
@@ -8045,7 +8057,7 @@ fn cmd_route(action: RouteAction) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let req = srx_proto::RouteExplainRequest {
                 intent: intent_val,
                 egress_tier: egress_val,
@@ -8075,10 +8087,10 @@ fn cmd_route(action: RouteAction) -> ExitCode {
     }
 }
 
-fn cmd_llm(action: LlmAction) -> ExitCode {
+fn cmd_llm(action: LlmAction, global_state_dir: Option<PathBuf>) -> ExitCode {
     match action {
         LlmAction::Status { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::LlmStatusResponse = match client::rpc_call_empty_structured(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -8128,7 +8140,7 @@ fn cmd_llm(action: LlmAction) -> ExitCode {
             } else {
                 (srx_proto::LlmEngineMode::Interop, "rolled back to interop")
             };
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let req = srx_proto::RollbackRequest { target };
             let resp: serde_json::Value = match client::rpc_call_structured(
                 &dir,
@@ -8177,7 +8189,7 @@ fn cmd_llm(action: LlmAction) -> ExitCode {
                 },
                 None => None,
             };
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let req = srx_proto::ResetQuarantineRequest {
                 worker_id,
                 account_id,
@@ -8319,14 +8331,14 @@ fn cmd_llm(action: LlmAction) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        LlmAction::Pool { action } => cmd_llm_pool(action),
+        LlmAction::Pool { action } => cmd_llm_pool(action, global_state_dir),
     }
 }
 
-fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
+fn cmd_llm_pool(action: LlmPoolAction, global_state_dir: Option<PathBuf>) -> ExitCode {
     match action {
         LlmPoolAction::Status { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::PoolStatusResp = match client::rpc_call_empty_structured(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -8384,7 +8396,7 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             ExitCode::SUCCESS
         }
         LlmPoolAction::Explain { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir, global_state_dir.clone());
             let qsum: srx_proto::QuotaSummaryResp = match client::rpc_call_empty_structured(
                 &dir,
                 srx_proto::SocketPlane::Client,
@@ -8458,7 +8470,14 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             state_dir,
             json,
         } => dispatch_pool_action_scoped(
-            state_dir, "switch", provider, account, None, scope, session, json,
+            state_dir.or(global_state_dir.clone()),
+            "switch",
+            provider,
+            account,
+            None,
+            scope,
+            session,
+            json,
         ),
         LlmPoolAction::Unpin {
             provider,
@@ -8481,7 +8500,14 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             account,
             state_dir,
             json,
-        } => dispatch_pool_action(state_dir, "reset", provider, account, None, json),
+        } => dispatch_pool_action(
+            state_dir.or(global_state_dir.clone()),
+            "reset",
+            provider,
+            account,
+            None,
+            json,
+        ),
         LlmPoolAction::Drain {
             provider,
             account,
@@ -8490,7 +8516,14 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             json,
         } => {
             let act = if undrain { "undrain" } else { "drain" };
-            dispatch_pool_action(state_dir, act, provider, account, None, json)
+            dispatch_pool_action(
+                state_dir.or(global_state_dir.clone()),
+                act,
+                provider,
+                account,
+                None,
+                json,
+            )
         }
         LlmPoolAction::Ring {
             provider,
@@ -8498,7 +8531,14 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             ring,
             state_dir,
             json,
-        } => dispatch_pool_action(state_dir, "set_ring", provider, account, Some(ring), json),
+        } => dispatch_pool_action(
+            state_dir.or(global_state_dir.clone()),
+            "set_ring",
+            provider,
+            account,
+            Some(ring),
+            json,
+        ),
     }
 }
 
@@ -8760,7 +8800,7 @@ pub(crate) fn default_state_dir() -> PathBuf {
 /// Resolves the daemon state directory. The per-subcommand `--state-dir` flag
 /// wins first. The global `--state-dir` flag is the next fallback. The
 /// built-in default applies last.
-fn resolve_daemon_state_dir(sub: Option<PathBuf>, global: Option<PathBuf>) -> PathBuf {
+fn resolve_state_dir(sub: Option<PathBuf>, global: Option<PathBuf>) -> PathBuf {
     sub.or(global).unwrap_or_else(default_state_dir)
 }
 
@@ -9061,14 +9101,11 @@ mod tests {
         let global = PathBuf::from("/tmp/srx-global-sd");
         let sub = PathBuf::from("/tmp/srx-sub-sd");
         // The global `--state-dir` flag (before the subcommand) is honored.
-        assert_eq!(resolve_daemon_state_dir(None, Some(global.clone())), global);
+        assert_eq!(resolve_state_dir(None, Some(global.clone())), global);
         // The per-subcommand `--state-dir` flag wins over the global flag.
-        assert_eq!(
-            resolve_daemon_state_dir(Some(sub.clone()), Some(global)),
-            sub
-        );
+        assert_eq!(resolve_state_dir(Some(sub.clone()), Some(global)), sub);
         // With neither flag, the built-in default applies.
-        assert_eq!(resolve_daemon_state_dir(None, None), default_state_dir());
+        assert_eq!(resolve_state_dir(None, None), default_state_dir());
     }
 
     #[test]
