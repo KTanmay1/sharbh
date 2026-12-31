@@ -1,10 +1,12 @@
 //! Out-of-process `srx-index`, `srx-verify`, and `srx-relay` CLI subcommands over `srxd` RPC.
 
 use crate::client::rpc_call_empty;
+use crate::ship::{ShipRequest, ShipTools};
 use crate::{default_state_dir, print_or_json};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use srx_policy::ship::seal;
 use srx_proto::{
     CMD_INDEX_STATUS, CMD_RELAY_PROBE, CMD_RELAY_STATUS, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS,
     ContentDigest, Disposition, HOLD_EXIT_CODE, IndexStatusResp, Oid, RelayProbeResp,
@@ -122,9 +124,43 @@ pub struct VerifyGateArgs {
     /// Optional state directory whose `srx-kernel.db` pins emitted CAS evidence digests.
     #[arg(long)]
     pub state_dir: Option<PathBuf>,
+    #[command(flatten)]
+    pub ship: ShipArgs,
     #[arg(long)]
     pub json: bool,
 }
+
+/// Holdout flags of `srx verify gate`. With them the verdict needs a passing
+/// `srx-verify` receipt and a passing `srx-oracle` receipt. Without them the
+/// verdict stays below `Ship`.
+#[derive(Debug, Default, Args)]
+pub struct ShipArgs {
+    /// `srx-oracle` database with a registered suite budget.
+    #[arg(long, requires_all = ["oracle_suite", "oracle_task", "oracle_cmd"])]
+    pub oracle_db: Option<PathBuf>,
+    /// Holdout suite ID.
+    #[arg(long, requires = "oracle_db")]
+    pub oracle_suite: Option<String>,
+    /// Task ID that owns the probe budget.
+    #[arg(long, requires = "oracle_db")]
+    pub oracle_task: Option<String>,
+    /// Holdout program. `srx-oracle` runs it in the repo with a minimal `PATH`.
+    #[arg(long, requires = "oracle_db")]
+    pub oracle_cmd: Option<String>,
+    /// One argument of the holdout program. Repeat the flag for more arguments.
+    #[arg(
+        long = "oracle-arg",
+        requires = "oracle_db",
+        allow_hyphen_values = true
+    )]
+    pub oracle_args: Vec<String>,
+    /// Holdout time limit in milliseconds.
+    #[arg(long, requires = "oracle_db", default_value_t = DEFAULT_PROBE_TIMEOUT_MS,
+          value_parser = clap::value_parser!(u64).range(1..=300_000))]
+    pub oracle_timeout_ms: u64,
+}
+
+const DEFAULT_PROBE_TIMEOUT_MS: u64 = 30_000;
 
 /// Metadata for one BLAKE3-addressed evidence blob emitted by `srx verify gate --cas-dir`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +183,35 @@ pub struct GateControlResult {
     pub evidence_cas_blake3: Option<String>,
 }
 
+/// The candidate tree that the receipts cover, and the holdout that judged it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShipSubject {
+    pub tree_sha384: String,
+    pub suite_id: String,
+    pub task_id: String,
+    pub holdout_cmd: String,
+    /// BLAKE3 of the holdout arguments. Arguments can hold secrets.
+    pub holdout_args_blake3: String,
+}
+
+impl ShipSubject {
+    fn new(tree: &[u8], suite: &str, task: &str, cmd: &str, args: &[String]) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        for arg in args {
+            hasher.update(&(arg.len() as u64).to_le_bytes());
+            hasher.update(arg.as_bytes());
+        }
+        Self {
+            tree_sha384: tree.iter().map(|byte| format!("{byte:02x}")).collect(),
+            suite_id: suite.to_owned(),
+            task_id: task.to_owned(),
+            holdout_cmd: cmd.to_owned(),
+            holdout_args_blake3: hasher.finalize().to_hex().to_string(),
+        }
+    }
+}
+
 /// Structured output emitted by `srx verify gate --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,6 +222,9 @@ pub struct VerifyGateReport {
     pub exit_code: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence_cas_pins: Vec<CasEvidencePin>,
+    /// Present when the gate ran with holdout flags and could hash the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<ShipSubject>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -921,7 +989,7 @@ pub fn cmd_relay(action: RelayAction) -> Result<ExitCode, String> {
     }
 }
 
-fn sanitize_probe_line(raw: &[u8]) -> String {
+pub(crate) fn sanitize_probe_line(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     text.lines()
         .find(|line| !line.trim().is_empty())
@@ -2413,7 +2481,84 @@ fn check_gate_wasm(
     Ok(())
 }
 
+/// Adds the `srx-verify` and `srx-oracle` receipts and seals the disposition.
+fn check_gate_ship(
+    args: &VerifyGateArgs,
+    controls: &mut Vec<GateControlResult>,
+    disposition: &mut Disposition,
+    evidence_pins: &mut Vec<CasEvidencePin>,
+    emitted_digests: &mut Vec<ContentDigest>,
+) -> Result<Option<ShipSubject>, String> {
+    let Some(db) = args.ship.oracle_db.as_deref() else {
+        return Ok(None);
+    };
+    let (Some(suite), Some(task), Some(cmd)) = (
+        args.ship.oracle_suite.as_deref(),
+        args.ship.oracle_task.as_deref(),
+        args.ship.oracle_cmd.as_deref(),
+    ) else {
+        return Err("--oracle-db needs --oracle-suite, --oracle-task, and --oracle-cmd".to_owned());
+    };
+    // Keep the probe budget when an earlier control already refuses the tree.
+    if *disposition < Disposition::ShipEligible {
+        for control_id in ["SHIP-VERIFY", "SHIP-ORACLE"] {
+            controls.push(GateControlResult {
+                control_id: control_id.to_owned(),
+                outcome: "skipped".to_owned(),
+                detail: "not run: an earlier control failed".to_owned(),
+                evidence_cas_blake3: None,
+            });
+        }
+        return Ok(None);
+    }
+    let receipts = ShipTools::resolve().collect(&ShipRequest {
+        repo: &args.repo,
+        db,
+        suite,
+        task,
+        cmd,
+        args: &args.ship.oracle_args,
+        probe_timeout_ms: args.ship.oracle_timeout_ms,
+    });
+    *disposition = seal(
+        *disposition,
+        receipts.tree,
+        receipts.verify.receipt,
+        receipts.oracle.receipt,
+    );
+    // An all-zero digest means that the tree was never hashed.
+    let subject = (receipts.tree.0 != [0u8; 48])
+        .then(|| ShipSubject::new(&receipts.tree.0, suite, task, cmd, &args.ship.oracle_args));
+    for (control_id, kind, judged) in [
+        ("SHIP-VERIFY", "verify_receipt", receipts.verify),
+        ("SHIP-ORACLE", "oracle_receipt", receipts.oracle),
+    ] {
+        let mut evidence_cas_blake3 = None;
+        if let Some(cas_dir) = args.cas_dir.as_deref()
+            && !judged.output.is_empty()
+        {
+            let (digest, hex) = write_cas_evidence_blob(cas_dir, &judged.output)?;
+            evidence_pins.push(CasEvidencePin {
+                control_id: control_id.to_owned(),
+                kind: kind.to_owned(),
+                blake3_hex: hex.clone(),
+                bytes: judged.output.len() as u64,
+            });
+            emitted_digests.push(digest);
+            evidence_cas_blake3 = Some(hex);
+        }
+        controls.push(GateControlResult {
+            control_id: control_id.to_owned(),
+            outcome: judged.outcome().to_owned(),
+            detail: judged.detail,
+            evidence_cas_blake3,
+        });
+    }
+    Ok(subject)
+}
+
 /// Evaluates `SRX-ASSURE-05..08` in-process (`srx-vcs`/`srx-verify`) and via `srx-wasm`.
+/// With `--oracle-db` it also needs verify and oracle receipts ([`check_gate_ship`]).
 pub fn evaluate_verify_gate(
     args: &VerifyGateArgs,
     wasm_bin_override: Option<&Path>,
@@ -2521,6 +2666,14 @@ pub fn evaluate_verify_gate(
         &mut evidence_pins,
         &mut emitted_digests,
     )?;
+    // Last, because the seal reads the result of every other control.
+    let subject = check_gate_ship(
+        args,
+        &mut controls,
+        &mut disposition,
+        &mut evidence_pins,
+        &mut emitted_digests,
+    )?;
 
     if args.cas_dir.is_some()
         && let Some(state_dir) = args.state_dir.as_deref()
@@ -2553,6 +2706,7 @@ pub fn evaluate_verify_gate(
         controls,
         exit_code,
         evidence_cas_pins: evidence_pins,
+        subject,
     };
     if let (Some(out_path), Some(key_path)) =
         (args.bundle_out.as_deref(), args.signing_key.as_deref())
@@ -2632,6 +2786,7 @@ mod tests {
             key_id: "org-gate-1".to_owned(),
             cas_dir: None,
             state_dir: None,
+            ship: ShipArgs::default(),
             json: true,
         }
     }

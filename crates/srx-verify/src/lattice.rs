@@ -60,7 +60,8 @@ pub const fn is_transient_unknown(status: &VerificationStatus) -> bool {
 /// - [`AssuranceRank::ExperimentalPrototype`] entries are quarantined and ignored.
 /// - Any `Bucket::Deterministic` failure, inert detector, tree mutation, or `Block` forces `Block`.
 /// - `Bucket::NonDeterministic` reports alone never exceed [`Disposition::Hold`].
-/// - The result never exceeds [`release::disposition_ceiling`] (no `Ship` before `0F`).
+/// - The result never exceeds [`release::UNSEALED_CEILING`]. Verify evidence alone never
+///   gives `Ship`; `srx_policy::ship::seal` also needs an oracle receipt.
 pub fn compute_disposition(reports: &[VerifyReport]) -> Disposition {
     release::cap_disposition(lattice_disposition(reports))
 }

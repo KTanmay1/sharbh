@@ -18,6 +18,7 @@ pub mod report;
 pub mod roam;
 pub mod scrub;
 mod secrets;
+pub mod ship;
 pub mod sigstore;
 pub mod stream_scrub;
 

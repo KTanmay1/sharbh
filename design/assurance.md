@@ -299,6 +299,40 @@ This mirrors `FINOPS_EXT_JCS_KEY` (`FinOpsExtV1`) and stays below `srx-store::MA
   `srxd::drain_outbox` (`crates/srxd/src/lib.rs`) relays `audit_outbox` rows into `srx-audit.db` under the single-writer lock.
   `srx-verify` never opens `srx-audit.db` for write access.
 
+#### Ship Verdict Receipts
+
+`srx_policy::ship::seal` is the only function that can return `Ship`. It needs a `srx-verify` receipt and a `srx-oracle` receipt for one tree digest.
+
+| Receipts | Cause | Disposition |
+| :--- | :--- | :--- |
+| One `Fail`, or two tree digests | A tool rejects the tree, or the tree changes during a run. | `Block` |
+| One `Missing` | A tool is absent, slow, broken, or unreadable, or its scan is partial. | `Hold` |
+| Two `Pass` | Both tools accept the same tree digest. | `Ship`, at most the release ceiling. |
+
+`srx verify gate` collects the receipts when the operator passes these flags:
+
+* `--oracle-db`, `--oracle-suite`, `--oracle-task`, and `--oracle-cmd`. These four flags go together.
+* `--oracle-arg` for each holdout argument, and `--oracle-timeout-ms` (default `30000`, maximum `300000`).
+
+The gate obeys these rules:
+
+1. Find the two tools beside `srx` or in `SRX_LIBEXEC_DIR`. Do not search `PATH`.
+2. Hash the tree with `srx-oracle hash` before the runs and after each run.
+3. Run `srx-verify run --full` first. A pass without `"complete": true` is `Missing`.
+4. Spend a holdout probe only after a verify pass.
+5. Accept a holdout program only as a bare name or an absolute path outside the repository.
+6. Record the tree digest, suite, task, program, and argument digest in the report field `subject`.
+
+Without the flags, the gate cannot return `Ship`. It can return `ShipEligible` with exit `0`. A release job must read `disposition`, not only the exit code.
+
+`CHECKPOINT_0F_REACHED` stays `false`, so the release ceiling is `ShipEligible`.
+
+The gate has these limits:
+
+* The operator selects the holdout program. `srx-oracle.db` does not bind a program to a suite.
+* The tree hashes cannot detect a change that another process makes and reverts during one run.
+* `srx-oracle` does not provide `OracleIsolation::Strict` (see [pty.md](../specs/pty.md)).
+
 #### Gate CLI and Execution Seam
 
 Add `srx-vcs = { workspace = true }` to `crates/srx/Cargo.toml` (`srx-vcs` carries zero `K-INV-15` forbidden crates).

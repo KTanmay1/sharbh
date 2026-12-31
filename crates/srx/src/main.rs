@@ -47,6 +47,7 @@ mod repro;
 mod review;
 mod roam_cli;
 mod scan;
+mod ship;
 mod spaces;
 mod t3_cli;
 mod update;

@@ -50,6 +50,9 @@ uuid.workspace = true
 zeroize.workspace = true
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 srx-bots.workspace = true
 srx-wit.workspace = true

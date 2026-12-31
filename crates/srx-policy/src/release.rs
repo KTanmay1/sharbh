@@ -1,8 +1,9 @@
 //! Release-tier safety gate for checkpoint `0F` (`design/roadmap.md` Section 3.4).
 //!
 //! The gate is a compile-time constant. No config layer, flag, environment variable,
-//! override receipt, or request field changes it. Set [`CHECKPOINT_0F_REACHED`] only
-//! when `srx-verify` and `srx-oracle` gate the `Ship` verdict path.
+//! override receipt, or request field changes it. [`crate::ship::seal`] makes
+//! `srx-verify` and `srx-oracle` receipts gate `Ship`. Set
+//! [`CHECKPOINT_0F_REACHED`] only when all checkpoint `0F` gates pass.
 
 use srx_proto::{AutonomyMode, Disposition};
 
@@ -42,8 +43,13 @@ pub const fn disposition_ceiling() -> Disposition {
     }
 }
 
-/// Lowers `disposition` to [`disposition_ceiling`]. Never raises it.
+/// Strongest disposition that one evidence source can emit. Only
+/// [`crate::ship::seal`] goes higher, and it needs two receipts.
+pub const UNSEALED_CEILING: Disposition = Disposition::ShipEligible;
+
+/// Lowers `disposition` to [`UNSEALED_CEILING`]. Never raises it. The release tier
+/// does not change this cap.
 #[must_use]
 pub fn cap_disposition(disposition: Disposition) -> Disposition {
-    disposition.min(disposition_ceiling())
+    disposition.min(UNSEALED_CEILING)
 }

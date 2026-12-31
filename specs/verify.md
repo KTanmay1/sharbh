@@ -95,6 +95,10 @@ flowchart TD
 
 `Disposition` forms a closed lattice: `Block (0) < Hold (1) < ShipEligible (2) < Ship (3)`. Any aggregate combines multiple envelopes with `min()`.
 
+Verify evidence alone stops at `ShipEligible`. Only `srx_policy::ship::seal` returns `Ship`, and it also needs a `srx-oracle` receipt for the same tree. See [assurance.md](../design/assurance.md).
+
+`srx-verify run` reports `complete`. It is `true` only when the run scanned every file except Git metadata. The default run takes a small file set. `--full` takes files up to the custody limits.
+
 `VerifyReport` embeds the canonical `srx_proto::VerificationEnvelope` and records `FailureAttribution` separately from pass/fail counts. This design prevents conflation of broken tests, spec bugs, or sandbox faults with genuine task difficulty.
 
 ### 1.4 Defect Promotion, Honesty Register, and Liveness
