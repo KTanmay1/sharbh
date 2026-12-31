@@ -493,12 +493,16 @@ impl SharbhDesktopView {
                 let _ = self.chat_stream.push_event(ev, now_ms);
             }
             let batch = self.drain_chat_stream_into_timeline();
-            if batch.events.iter().any(|ev| {
-                matches!(
-                    ev.kind,
-                    srx_proto::ChatStreamEventKind::ApprovalRequired { .. }
-                )
-            }) {
+            // A SnapshotReset means the daemon's replay ring already rolled past our cursor on
+            // reconnect, so the in-view timeline is stale: reload the session from the daemon.
+            if batch.saw_snapshot_reset
+                || batch.events.iter().any(|ev| {
+                    matches!(
+                        ev.kind,
+                        srx_proto::ChatStreamEventKind::ApprovalRequired { .. }
+                    )
+                })
+            {
                 let _ = self.submit_daemon_action(DesktopLiveAction::Refresh, None, true);
             }
             count += batch.events.len().max(1);

@@ -1625,7 +1625,7 @@ impl SharbhDesktopView {
                             if !btw {
                                 view.chat_turn_streamed_delta = false;
                             }
-                            view.status_message = format!("Prompt failed: {e}");
+                            view.apply_prompt_send_error(btw, &e);
                         }
                     }
                 })
@@ -1672,6 +1672,27 @@ impl SharbhDesktopView {
         hit
     }
 
+    /// Reports a failed prompt send. A lost daemon connection reuses the subscriber's
+    /// `StreamReset` banner and recovery label, so one coherent message appears instead of a
+    /// second "Prompt failed" line; any other error keeps the plain text.
+    fn apply_prompt_send_error(&mut self, btw: bool, e: &srx_kit::SurfaceError) {
+        if !btw && crate::daemon::is_transport_disconnect(e) {
+            self.last_chat_error = Some(crate::gpui::composer::ChatTurnErrorBanner {
+                code: srx_proto::ChatErrorCode::StreamReset,
+                message: crate::daemon::CHAT_STREAM_RESET_MESSAGE.to_owned(),
+                turn_id: None,
+                allow_local_secret_override: false,
+            });
+            self.status_message = format!(
+                "{}: {}",
+                srx_proto::ChatErrorCode::StreamReset.recovery_label(),
+                crate::daemon::CHAT_STREAM_RESET_MESSAGE
+            );
+        } else {
+            self.status_message = format!("Prompt failed: {e}");
+        }
+    }
+
     pub(crate) fn oc_send_prompt(&mut self, prompt: String, btw: bool) {
         if !btw && !self.oc.can_mutate_active_session(None) {
             self.status_message =
@@ -1689,6 +1710,11 @@ impl SharbhDesktopView {
             let show_archived = self.oc.show_archived;
             if !btw {
                 self.chat_turn_streamed_delta = false;
+            }
+            // Wake a parked chat subscriber so it reconnects after a long outage (a no-op when it
+            // is already live).
+            if let Some(driver) = self.chat_backend_driver.as_ref() {
+                driver.notify_resubscribe();
             }
             let _ = self.dispatch_bg_chat_ipc(move || {
                 let client = DesktopDaemonClient::new(sd);
@@ -1741,7 +1767,7 @@ impl SharbhDesktopView {
                             if !btw {
                                 view.chat_turn_streamed_delta = false;
                             }
-                            view.status_message = format!("Prompt failed: {e}");
+                            view.apply_prompt_send_error(btw, &e);
                         }
                     }
                 })

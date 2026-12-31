@@ -3050,4 +3050,1264 @@ mod unix_desktop_tests {
         let _ = std::fs::remove_dir_all(&state_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
     }
+
+    // Connection-loss recovery for the live chat event subscriber (task/fix-chat-connection-loss).
+    #[cfg(unix)]
+    mod chat_loss_tests {
+        use super::*;
+        use srx_proto::{
+            BackendTrustTier, CMD_CHAT_PROMPT, CMD_EVENTS_SUBSCRIBE, ChatPromptReq,
+            ChatStreamEvent, ChatStreamEventKind, ClientHello, DaemonEventFrame,
+            EventsSubscribeReq, InboxDeliveryMode,
+        };
+        use srx_ui::{BackendDriver, DesktopDaemonClient, LiveDaemonBackendDriver};
+        use std::io::{Read, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        // How the probe connection answers CMD_PING for this reconnect.
+        #[derive(Clone, Copy, Default, PartialEq)]
+        enum PingMode {
+            #[default]
+            Answer, // reply with uptime_ms
+            Silent, // never reply (client probe times out -> None)
+            Late,   // reply after the client probe timeout (client already gave up -> None)
+            NoUptime, // reply without an uptime_ms field (-> None)
+        }
+
+        // One logical reconnect. The subscriber opens two connections per reconnect: a short probe
+        // (CMD_PING, answered per ping/uptime_ms) and the subscription (CMD_EVENTS_SUBSCRIBE, which
+        // streams events). Scripts are consumed in order by the subscription connections only.
+        #[derive(Clone, Default)]
+        struct ConnScript {
+            events: Vec<ChatStreamEvent>,
+            hang: bool,
+            prompt_close: bool,
+            // Uptime (milliseconds) the probe reports. Climbs across reconnects for one process; a
+            // drop marks a restart.
+            uptime_ms: u64,
+            ping: PingMode,
+        }
+
+        fn ev(turn: &str, kind: ChatStreamEventKind) -> ChatStreamEvent {
+            evs("s-live", turn, kind)
+        }
+
+        fn evs(session: &str, turn: &str, kind: ChatStreamEventKind) -> ChatStreamEvent {
+            ChatStreamEvent {
+                seq: 0,
+                session_id: session.to_owned(),
+                turn_id: turn.to_owned(),
+                trust_tier: BackendTrustTier::NativeLocal,
+                kind,
+            }
+        }
+
+        // Spawns a fake srxd over UDS. The subscriber opens two connections per reconnect: a probe
+        // (first command CMD_PING) and the subscription (first command CMD_EVENTS_SUBSCRIBE). The
+        // Nth subscription runs `scripts[N]`; its probe reports `scripts[N].uptime_ms`. Once every
+        // script is consumed, later connections drop before the handshake, modelling a stopped
+        // daemon so reconnect attempts fail and stay bounded.
+        fn spawn_fake_srxd(
+            dir: &std::path::Path,
+            scripts: Vec<ConnScript>,
+        ) -> (
+            Arc<AtomicBool>,
+            std::thread::JoinHandle<()>,
+            Arc<Mutex<Vec<u64>>>,
+        ) {
+            let sock_path = dir.join("client.sock");
+            let listener = UnixListener::bind(&sock_path).unwrap_or_else(|e| panic!("bind: {e}"));
+            let _ = listener.set_nonblocking(true);
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            // Records the `last_seq` of every CMD_EVENTS_SUBSCRIBE, in subscription order.
+            let subscribed_seqs = Arc::new(Mutex::new(Vec::<u64>::new()));
+            let subscribed_seqs_srv = Arc::clone(&subscribed_seqs);
+            let scripts = Arc::new(scripts);
+            // Index of the next subscription's script. Probes peek it; subscriptions consume it.
+            let sub_idx = Arc::new(AtomicUsize::new(0));
+            let handle = std::thread::spawn(move || {
+                let mut handles = Vec::new();
+                while !stop_srv.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                            // Every script consumed: model a stopped daemon by dropping the
+                            // connection before the handshake, so the client's connect fails.
+                            if sub_idx.load(Ordering::Acquire) >= scripts.len() {
+                                continue;
+                            }
+                            let stop_c = Arc::clone(&stop_srv);
+                            let seqs_c = Arc::clone(&subscribed_seqs_srv);
+                            let scripts_c = Arc::clone(&scripts);
+                            let sub_idx_c = Arc::clone(&sub_idx);
+                            handles.push(std::thread::spawn(move || {
+                                let mut recv_seq = StreamSeqTracker::new();
+                                let Ok((_h, env)) = read_wire_frame(&mut stream, true, &mut recv_seq)
+                                else {
+                                    return;
+                                };
+                                if env.kind != KIND_CLIENT_HELLO {
+                                    return;
+                                }
+                                if postcard::from_bytes::<ClientHello>(&env.body_bytes).is_err() {
+                                    return;
+                                }
+                                let sh = ServerHello {
+                                    negotiated: ProtoVersion::CURRENT,
+                                    daemon_nonce: [9u8; 32],
+                                    requires_reconnect_mac: false,
+                                    session_caps: 0,
+                                };
+                                let sh_env = RpcEnvelope {
+                                    proto_version: ProtoVersion::CURRENT,
+                                    kind: KIND_SERVER_HELLO,
+                                    body_bytes: postcard::to_allocvec(&sh).unwrap_or_default(),
+                                    ext_bytes: Vec::new(),
+                                };
+                                if write_wire_frame(
+                                    &mut stream,
+                                    SocketPlane::Client,
+                                    FrameFlags::empty(),
+                                    0,
+                                    &sh_env,
+                                    true,
+                                )
+                                .is_err()
+                                {
+                                    return;
+                                }
+                                if read_wire_frame(&mut stream, true, &mut recv_seq).is_err() {
+                                    return;
+                                }
+                                let mut send_seq = 1u64;
+                                loop {
+                                    if stop_c.load(Ordering::Acquire) {
+                                        return;
+                                    }
+                                    let req = match read_wire_frame(&mut stream, false, &mut recv_seq)
+                                    {
+                                        Ok((_hdr, r)) => r,
+                                        Err(e) => {
+                                            let m = e.to_string().to_ascii_lowercase();
+                                            if m.contains("timed out") || m.contains("would block") {
+                                                continue;
+                                            }
+                                            return;
+                                        }
+                                    };
+                                    match req.kind {
+                                        CMD_CHAT_PROMPT => {
+                                            let close = scripts_c
+                                                .get(sub_idx_c.load(Ordering::Acquire))
+                                                .is_some_and(|s| s.prompt_close);
+                                            if close {
+                                                return;
+                                            }
+                                        }
+                                        CMD_PING => {
+                                            // Probe connection: report the NEXT subscription's
+                                            // uptime (peek, do not consume a script).
+                                            let (mode, uptime) = scripts_c
+                                                .get(sub_idx_c.load(Ordering::Acquire))
+                                                .map_or((PingMode::Answer, 0u64), |s| {
+                                                    (s.ping, s.uptime_ms)
+                                                });
+                                            if mode == PingMode::Silent {
+                                                continue;
+                                            }
+                                            if mode == PingMode::Late {
+                                                // Reply after the client's probe timeout; it has
+                                                // already given up and treats the probe as None.
+                                                std::thread::sleep(Duration::from_millis(700));
+                                            }
+                                            let body = if mode == PingMode::NoUptime {
+                                                b"{}".to_vec()
+                                            } else {
+                                                format!("{{\"uptime_ms\":{uptime}}}").into_bytes()
+                                            };
+                                            let resp = RpcEnvelope {
+                                                proto_version: ProtoVersion::CURRENT,
+                                                kind: CMD_PING,
+                                                body_bytes: body,
+                                                ext_bytes: Vec::new(),
+                                            };
+                                            if write_wire_frame(
+                                                &mut stream,
+                                                SocketPlane::Client,
+                                                FrameFlags::empty(),
+                                                send_seq,
+                                                &resp,
+                                                false,
+                                            )
+                                            .is_err()
+                                            {
+                                                return;
+                                            }
+                                            send_seq += 1;
+                                        }
+                                        CMD_EVENTS_SUBSCRIBE => {
+                                            // Subscription connection: consume the next script.
+                                            let idx = sub_idx_c.fetch_add(1, Ordering::AcqRel);
+                                            let Some(script) = scripts_c.get(idx).cloned() else {
+                                                return;
+                                            };
+                                            if let Ok(sub) = serde_json::from_slice::<
+                                                EventsSubscribeReq,
+                                            >(
+                                                &req.body_bytes
+                                            ) {
+                                                seqs_c
+                                                    .lock()
+                                                    .unwrap_or_else(|p| p.into_inner())
+                                                    .push(sub.last_seq);
+                                            }
+                                            let ack = RpcEnvelope {
+                                                proto_version: ProtoVersion::CURRENT,
+                                                kind: CMD_EVENTS_SUBSCRIBE,
+                                                body_bytes:
+                                                    br#"{"subscribed":true,"resync_required":false}"#
+                                                        .to_vec(),
+                                                ext_bytes: Vec::new(),
+                                            };
+                                            if write_wire_frame(
+                                                &mut stream,
+                                                SocketPlane::Client,
+                                                FrameFlags::empty(),
+                                                send_seq,
+                                                &ack,
+                                                false,
+                                            )
+                                            .is_err()
+                                            {
+                                                return;
+                                            }
+                                            send_seq += 1;
+                                            for (ev_seq, e) in (1u64..).zip(script.events.iter()) {
+                                                let frame = DaemonEventFrame {
+                                                    seq: ev_seq,
+                                                    topic: "chat".to_owned(),
+                                                    payload_json: serde_json::to_string(e)
+                                                        .unwrap_or_default(),
+                                                };
+                                                let push = RpcEnvelope {
+                                                    proto_version: ProtoVersion::CURRENT,
+                                                    kind: CMD_EVENTS_SUBSCRIBE,
+                                                    body_bytes: serde_json::to_vec(&frame)
+                                                        .unwrap_or_default(),
+                                                    ext_bytes: Vec::new(),
+                                                };
+                                                if write_wire_frame(
+                                                    &mut stream,
+                                                    SocketPlane::Client,
+                                                    FrameFlags::empty(),
+                                                    send_seq,
+                                                    &push,
+                                                    false,
+                                                )
+                                                .is_err()
+                                                {
+                                                    return;
+                                                }
+                                                send_seq += 1;
+                                            }
+                                            if script.hang {
+                                                while !stop_c.load(Ordering::Acquire) {
+                                                    std::thread::sleep(Duration::from_millis(20));
+                                                }
+                                            } else {
+                                                // Stay up briefly so the client reads the scripted
+                                                // events cleanly before this connection closes.
+                                                std::thread::sleep(Duration::from_millis(200));
+                                            }
+                                            // Close the socket to model a srxd stop/restart.
+                                            return;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                for h in handles {
+                    let _ = h.join();
+                }
+            });
+            (stop, handle, subscribed_seqs)
+        }
+
+        fn subscribe(
+            dir: &std::path::Path,
+        ) -> (LiveDaemonBackendDriver, Arc<Mutex<Vec<ChatStreamEvent>>>) {
+            let driver = LiveDaemonBackendDriver::new(DesktopDaemonClient::new(dir.to_path_buf()));
+            let received = Arc::new(Mutex::new(Vec::<ChatStreamEvent>::new()));
+            let sink = Arc::clone(&received);
+            driver
+                .subscribe_events(
+                    0,
+                    Box::new(move |e| sink.lock().unwrap_or_else(|p| p.into_inner()).push(e)),
+                    None,
+                )
+                .unwrap_or_else(|e| panic!("subscribe_events: {e}"));
+            (driver, received)
+        }
+
+        fn wait_until<F: Fn(&[ChatStreamEvent]) -> bool>(
+            received: &Arc<Mutex<Vec<ChatStreamEvent>>>,
+            ms: u64,
+            pred: F,
+        ) -> Vec<ChatStreamEvent> {
+            let deadline = Instant::now() + Duration::from_millis(ms);
+            loop {
+                let snap = received.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if pred(&snap) || Instant::now() >= deadline {
+                    return snap;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn is_stream_reset(e: &ChatStreamEvent) -> bool {
+            matches!(
+                &e.kind,
+                ChatStreamEventKind::TurnFailed { code, .. }
+                    if *code == srx_proto::ChatErrorCode::StreamReset
+            )
+        }
+
+        // A mid-turn disconnect must synthesize one TurnFailed(StreamReset) for the live turn, so
+        // the existing recovery path can stop the spinning tool row and raise the banner.
+        #[test]
+        fn midturn_disconnect_emits_stream_reset() {
+            let dir = temp_dir("chat-loss-close");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![ConnScript {
+                    events: vec![
+                        ev(
+                            "t-1",
+                            ChatStreamEventKind::TextDelta {
+                                text: "Let me look.".into(),
+                            },
+                        ),
+                        ev(
+                            "t-1",
+                            ChatStreamEventKind::ToolCallStart {
+                                call_id: "c-1".into(),
+                                name: "read_file".into(),
+                                args_preview: String::new(),
+                            },
+                        ),
+                    ],
+                    ..Default::default()
+                }],
+            );
+            // The daemon stops (one script, then connections are refused): the quick reconnect
+            // attempts run out, so the live turn is terminated with a StreamReset.
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 10_000, |evs| evs.iter().any(is_stream_reset));
+            assert!(
+                got.iter()
+                    .any(|e| matches!(e.kind, ChatStreamEventKind::ToolCallStart { .. })),
+                "tool start should arrive first: {got:?}"
+            );
+            let Some(reset) = got.iter().find(|e| is_stream_reset(e)) else {
+                panic!("expected a synthetic TurnFailed(StreamReset): {got:?}");
+            };
+            assert_eq!(reset.turn_id, "t-1", "reset must target the live turn");
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // A normal end of turn must raise no false alarm when the socket later closes.
+        #[test]
+        fn no_stream_reset_after_turn_completed() {
+            let dir = temp_dir("chat-loss-complete");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![ConnScript {
+                    events: vec![
+                        ev(
+                            "t-1",
+                            ChatStreamEventKind::TextDelta {
+                                text: "done".into(),
+                            },
+                        ),
+                        ev(
+                            "t-1",
+                            ChatStreamEventKind::TurnCompleted {
+                                tokens_in: 1,
+                                tokens_out: 1,
+                                ttft_ms: 1,
+                            },
+                        ),
+                    ],
+                    ..Default::default()
+                }],
+            );
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 1_500, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e.kind, ChatStreamEventKind::TurnCompleted { .. }))
+            });
+            assert!(
+                got.iter()
+                    .any(|e| matches!(e.kind, ChatStreamEventKind::TurnCompleted { .. })),
+                "turn completed should arrive: {got:?}"
+            );
+            assert!(
+                !got.iter().any(is_stream_reset),
+                "a completed turn must not raise a StreamReset: {got:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // A socket that stays open but stops answering is the daemon's idle-timeout job, not a lost
+        // connection: the subscriber must not synthesize a terminal event for a live socket.
+        #[test]
+        fn no_stream_reset_while_socket_idle() {
+            let dir = temp_dir("chat-loss-idle");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![ConnScript {
+                    events: vec![ev(
+                        "t-1",
+                        ChatStreamEventKind::TextDelta {
+                            text: "working".into(),
+                        },
+                    )],
+                    hang: true,
+                    ..Default::default()
+                }],
+            );
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 1_200, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e.kind, ChatStreamEventKind::TextDelta { .. }))
+            });
+            assert!(
+                got.iter()
+                    .any(|e| matches!(e.kind, ChatStreamEventKind::TextDelta { .. })),
+                "a text delta should arrive: {got:?}"
+            );
+            assert!(
+                !got.iter().any(is_stream_reset),
+                "a live idle socket must not raise a StreamReset: {got:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // After the socket drops, the subscriber must reconnect and deliver new events without an
+        // app restart.
+        #[test]
+        fn resumes_events_after_reconnect() {
+            let dir = temp_dir("chat-loss-reconnect");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![
+                    ConnScript {
+                        events: vec![ev(
+                            "t-1",
+                            ChatStreamEventKind::TextDelta {
+                                text: "first".into(),
+                            },
+                        )],
+                        uptime_ms: 50_000,
+                        ..Default::default()
+                    },
+                    ConnScript {
+                        events: vec![ev(
+                            "t-2",
+                            ChatStreamEventKind::TextDelta {
+                                text: "after restart".into(),
+                            },
+                        )],
+                        hang: true,
+                        uptime_ms: 50_300,
+                        ..Default::default()
+                    },
+                ],
+            );
+            // Same daemon (uptime kept climbing), connection broke then came back quickly: the
+            // subscriber resumes and delivers new events with no false StreamReset.
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 6_000, |evs| {
+                evs.iter().any(|e| {
+                    matches!(&e.kind, ChatStreamEventKind::TextDelta { text } if text == "after restart")
+                })
+            });
+            assert!(
+                got.iter().any(|e| matches!(
+                    &e.kind,
+                    ChatStreamEventKind::TextDelta { text } if text == "after restart"
+                )),
+                "the subscriber must receive events after reconnect: {got:?}"
+            );
+            assert!(
+                !got.iter().any(is_stream_reset),
+                "a recovered transient blip must not raise a StreamReset: {got:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // Measures the blocking prompt RPC when srxd drops the connection without replying.
+        #[test]
+        fn blocking_prompt_errors_on_disconnect() {
+            let dir = temp_dir("chat-loss-prompt");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![ConnScript {
+                    prompt_close: true,
+                    ..Default::default()
+                }],
+            );
+            let driver = LiveDaemonBackendDriver::new(DesktopDaemonClient::new(dir.clone()));
+            let done = Arc::new(AtomicBool::new(false));
+            let done_c = Arc::clone(&done);
+            let res = Arc::new(Mutex::new(None::<bool>));
+            let res_c = Arc::clone(&res);
+            let worker = std::thread::spawn(move || {
+                let r = driver.start_turn(&ChatPromptReq {
+                    session_id: "s-live".to_owned(),
+                    prompt: "hi".to_owned(),
+                    delivery: InboxDeliveryMode::Steer,
+                    agent_mode: "Agent".to_owned(),
+                    model_id: None,
+                    attachments: Vec::new(),
+                    btw: false,
+                });
+                *res_c.lock().unwrap_or_else(|p| p.into_inner()) = Some(r.is_err());
+                done_c.store(true, Ordering::Release);
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let returned = done.load(Ordering::Acquire);
+            assert!(
+                returned,
+                "blocking prompt RPC must not hang on a dropped connection"
+            );
+            assert_eq!(
+                *res.lock().unwrap_or_else(|p| p.into_inner()),
+                Some(true),
+                "blocking prompt RPC must return Err on a dropped connection"
+            );
+            let _ = worker.join();
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        fn reset_turns(evs: &[ChatStreamEvent]) -> Vec<String> {
+            evs.iter()
+                .filter(|e| is_stream_reset(e))
+                .map(|e| e.turn_id.clone())
+                .collect()
+        }
+
+        fn recorded_subscribe_seqs(seqs: &Arc<Mutex<Vec<u64>>>, want: usize) -> Vec<u64> {
+            let deadline = Instant::now() + Duration::from_millis(1_000);
+            loop {
+                let v = seqs.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if v.len() >= want || Instant::now() >= deadline {
+                    return v;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        // Same daemon (uptime kept climbing): the reconnect resumes from the highest seen seq, so
+        // the server replays only unseen events (no loss, nothing twice).
+        #[test]
+        fn same_process_reconnect_resumes_from_highest_seq() {
+            let dir = temp_dir("chat-loss-same-process");
+            let (stop, h, seqs) = spawn_fake_srxd(
+                &dir,
+                vec![
+                    ConnScript {
+                        events: vec![
+                            ev("t-1", ChatStreamEventKind::TextDelta { text: "a".into() }),
+                            ev("t-1", ChatStreamEventKind::TextDelta { text: "b".into() }),
+                            ev("t-1", ChatStreamEventKind::TextDelta { text: "c".into() }),
+                        ],
+                        uptime_ms: 50_000,
+                        ..Default::default()
+                    },
+                    ConnScript {
+                        events: vec![ev(
+                            "t-2",
+                            ChatStreamEventKind::TextDelta {
+                                text: "resumed".into(),
+                            },
+                        )],
+                        hang: true,
+                        uptime_ms: 50_300,
+                        ..Default::default()
+                    },
+                ],
+            );
+            let (driver, received) = subscribe(&dir);
+            wait_until(&received, 6_000, |evs| {
+                evs.iter().any(|e| {
+                    matches!(&e.kind, ChatStreamEventKind::TextDelta { text } if text == "resumed")
+                })
+            });
+            let recorded = recorded_subscribe_seqs(&seqs, 2);
+            assert_eq!(
+                recorded.first().copied(),
+                Some(0),
+                "first subscribe at 0: {recorded:?}"
+            );
+            assert_eq!(
+                recorded.get(1).copied(),
+                Some(3),
+                "same-daemon reconnect resumes from the highest seq: {recorded:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // Restart (uptime reset near 0): the subscriber resubscribes from 0 so the new process's
+        // events (numbered from 1) arrive, and it terminates the old live turn.
+        #[test]
+        fn restart_reconnect_resets_to_zero_and_delivers() {
+            let dir = temp_dir("chat-loss-restart");
+            let (stop, h, seqs) = spawn_fake_srxd(
+                &dir,
+                vec![
+                    ConnScript {
+                        events: vec![
+                            ev("t-1", ChatStreamEventKind::TextDelta { text: "a".into() }),
+                            ev("t-1", ChatStreamEventKind::TextDelta { text: "b".into() }),
+                            ev("t-1", ChatStreamEventKind::TextDelta { text: "c".into() }),
+                        ],
+                        uptime_ms: 60_000,
+                        ..Default::default()
+                    },
+                    ConnScript {
+                        events: vec![ev(
+                            "t-2",
+                            ChatStreamEventKind::TextDelta {
+                                text: "after restart".into(),
+                            },
+                        )],
+                        hang: true,
+                        uptime_ms: 5,
+                        ..Default::default()
+                    },
+                ],
+            );
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 6_000, |evs| {
+                evs.iter().any(|e| {
+                    matches!(&e.kind, ChatStreamEventKind::TextDelta { text } if text == "after restart")
+                })
+            });
+            assert!(
+                got.iter().any(|e| matches!(
+                    &e.kind,
+                    ChatStreamEventKind::TextDelta { text } if text == "after restart"
+                )),
+                "events from the restarted daemon must arrive: {got:?}"
+            );
+            assert_eq!(
+                reset_turns(&got),
+                vec!["t-1".to_owned()],
+                "the restart must terminate the old live turn exactly once: {got:?}"
+            );
+            let recorded = recorded_subscribe_seqs(&seqs, 2);
+            assert_eq!(
+                recorded.first().copied(),
+                Some(0),
+                "first subscribe at 0: {recorded:?}"
+            );
+            assert_eq!(
+                recorded.get(1).copied(),
+                Some(0),
+                "a restart must resubscribe from 0, not the stale seq: {recorded:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // A restart inside the daemon's first second: the uptime drops from 1,200 ms to 100 ms, a
+        // 1,100 ms fall that the direct drop check catches even though the session anchor (a short
+        // reconnect ago) has barely aged. The old live turn is terminated and events from the new
+        // daemon arrive.
+        #[test]
+        fn restart_within_first_second_is_detected() {
+            let dir = temp_dir("chat-loss-early-restart");
+            let (stop, h, seqs) = spawn_fake_srxd(
+                &dir,
+                vec![
+                    ConnScript {
+                        events: vec![ev("t-1", ChatStreamEventKind::TextDelta { text: "a".into() })],
+                        uptime_ms: 1_200,
+                        ..Default::default()
+                    },
+                    ConnScript {
+                        events: vec![ev(
+                            "t-2",
+                            ChatStreamEventKind::TextDelta {
+                                text: "after early restart".into(),
+                            },
+                        )],
+                        hang: true,
+                        uptime_ms: 100,
+                        ..Default::default()
+                    },
+                ],
+            );
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 6_000, |evs| {
+                evs.iter().any(|e| matches!(
+                    &e.kind,
+                    ChatStreamEventKind::TextDelta { text } if text == "after early restart"
+                ))
+            });
+            assert!(
+                got.iter().any(|e| matches!(
+                    &e.kind,
+                    ChatStreamEventKind::TextDelta { text } if text == "after early restart"
+                )),
+                "an early restart must not leave the chat silent: {got:?}"
+            );
+            assert_eq!(
+                reset_turns(&got),
+                vec!["t-1".to_owned()],
+                "the early restart must terminate the old live turn once: {got:?}"
+            );
+            let recorded = recorded_subscribe_seqs(&seqs, 2);
+            assert_eq!(
+                recorded.get(1).copied(),
+                Some(0),
+                "an early restart must resubscribe from 0, not the stale seq: {recorded:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // A probe that never answers, answers after the client timeout, or answers without an
+        // uptime leaves the uptime unknown. The subscriber must still subscribe on its own fresh
+        // connection and keep streaming (no broken pipe, no desync), treating the reconnect as the
+        // same process and resuming without a false reset.
+        #[test]
+        fn probe_failures_do_not_break_the_stream() {
+            for mode in [PingMode::Silent, PingMode::Late, PingMode::NoUptime] {
+                let dir = temp_dir("chat-loss-probe-fail");
+                let (stop, h, _seqs) = spawn_fake_srxd(
+                    &dir,
+                    vec![
+                        ConnScript {
+                            events: vec![ev(
+                                "t-1",
+                                ChatStreamEventKind::TextDelta { text: "first".into() },
+                            )],
+                            uptime_ms: 50_000,
+                            ping: mode,
+                            ..Default::default()
+                        },
+                        ConnScript {
+                            events: vec![ev(
+                                "t-2",
+                                ChatStreamEventKind::TextDelta { text: "resumed".into() },
+                            )],
+                            hang: true,
+                            uptime_ms: 50_300,
+                            ping: mode,
+                            ..Default::default()
+                        },
+                    ],
+                );
+                let (driver, received) = subscribe(&dir);
+                let got = wait_until(&received, 6_000, |evs| {
+                    evs.iter().any(|e| matches!(
+                        &e.kind,
+                        ChatStreamEventKind::TextDelta { text } if text == "resumed"
+                    ))
+                });
+                assert!(
+                    got.iter().any(|e| matches!(
+                        &e.kind,
+                        ChatStreamEventKind::TextDelta { text } if text == "resumed"
+                    )),
+                    "an unanswered/late/uptimeless probe must not break the stream (mode {:?}): {got:?}",
+                    mode as u8
+                );
+                assert!(
+                    !got.iter().any(is_stream_reset),
+                    "an ambiguous probe must resume, not raise a false reset (mode {:?}): {got:?}",
+                    mode as u8
+                );
+                drop(driver);
+                stop.store(true, Ordering::Release);
+                let _ = h.join();
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+
+        // Two sessions each have a live turn: a lost connection must terminate both, not only one.
+        #[test]
+        fn two_live_sessions_each_reset_on_disconnect() {
+            let dir = temp_dir("chat-loss-two-sessions");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![ConnScript {
+                    events: vec![
+                        evs(
+                            "s-A",
+                            "t-1",
+                            ChatStreamEventKind::TextDelta { text: "A".into() },
+                        ),
+                        evs(
+                            "s-B",
+                            "t-2",
+                            ChatStreamEventKind::TextDelta { text: "B".into() },
+                        ),
+                    ],
+                    ..Default::default()
+                }],
+            );
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 10_000, |evs| {
+                evs.iter().filter(|e| is_stream_reset(e)).count() >= 2
+            });
+            let mut turns = reset_turns(&got);
+            turns.sort();
+            assert_eq!(
+                turns,
+                vec!["t-1".to_owned(), "t-2".to_owned()],
+                "both live turns must be terminated: {got:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // An approval that is answered and whose turn completes leaves no live turn: a later
+        // disconnect raises no reset.
+        #[test]
+        fn approval_then_complete_raises_no_reset() {
+            let dir = temp_dir("chat-loss-approval-done");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![ConnScript {
+                    events: vec![
+                        ev(
+                            "t-1",
+                            ChatStreamEventKind::ApprovalRequired {
+                                approval_id: "a-1".into(),
+                                summary: "approve?".into(),
+                            },
+                        ),
+                        ev(
+                            "t-1",
+                            ChatStreamEventKind::TurnCompleted {
+                                tokens_in: 1,
+                                tokens_out: 1,
+                                ttft_ms: 1,
+                            },
+                        ),
+                    ],
+                    ..Default::default()
+                }],
+            );
+            let (driver, received) = subscribe(&dir);
+            // Wait past the quick-reconnect give-up window so a stale entry would have fired.
+            let got = wait_until(&received, 5_000, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e.kind, ChatStreamEventKind::TurnCompleted { .. }))
+            });
+            std::thread::sleep(Duration::from_millis(4_000));
+            let got = {
+                let mut all = got;
+                all.extend(
+                    received
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .iter()
+                        .cloned(),
+                );
+                all
+            };
+            assert!(
+                !got.iter().any(is_stream_reset),
+                "an answered, completed turn must not be reset: {got:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // An approval whose turn never ends is still live: a lost connection terminates it.
+        #[test]
+        fn approval_without_terminal_is_reset() {
+            let dir = temp_dir("chat-loss-approval-live");
+            let (stop, h, _seqs) = spawn_fake_srxd(
+                &dir,
+                vec![ConnScript {
+                    events: vec![ev(
+                        "t-1",
+                        ChatStreamEventKind::ApprovalRequired {
+                            approval_id: "a-1".into(),
+                            summary: "approve?".into(),
+                        },
+                    )],
+                    ..Default::default()
+                }],
+            );
+            let (driver, received) = subscribe(&dir);
+            let got = wait_until(&received, 10_000, |evs| evs.iter().any(is_stream_reset));
+            assert_eq!(
+                reset_turns(&got),
+                vec!["t-1".to_owned()],
+                "a live approval turn must be terminated on connection loss: {got:?}"
+            );
+            drop(driver);
+            stop.store(true, Ordering::Release);
+            let _ = h.join();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        fn wait_for_sock(sock: &std::path::Path) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !sock.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(sock.exists(), "srxd client.sock did not appear");
+        }
+
+        fn count_completed(evs: &[ChatStreamEvent]) -> usize {
+            evs.iter()
+                .filter(|e| matches!(e.kind, ChatStreamEventKind::TurnCompleted { .. }))
+                .count()
+        }
+
+        fn delta_texts(evs: &[ChatStreamEvent]) -> Vec<String> {
+            evs.iter()
+                .filter_map(|e| match &e.kind {
+                    ChatStreamEventKind::TextDelta { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        // A UDS proxy between the chat subscriber and a real srxd. Raising the cut generation drops
+        // the in-flight proxied connection (shutdown both ends) to model a connection loss; the
+        // subscriber then reconnects through the proxy to the SAME srxd.
+        fn spawn_cutting_proxy(
+            front: PathBuf,
+            back: PathBuf,
+        ) -> (Arc<AtomicU64>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+            let listener = UnixListener::bind(&front).unwrap_or_else(|e| panic!("proxy bind: {e}"));
+            let _ = listener.set_nonblocking(true);
+            let stop = Arc::new(AtomicBool::new(false));
+            let cut_gen = Arc::new(AtomicU64::new(0));
+            let stop_s = Arc::clone(&stop);
+            let gen_s = Arc::clone(&cut_gen);
+            let handle = std::thread::spawn(move || {
+                let mut pairs = Vec::new();
+                while !stop_s.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((client, _)) => {
+                            let Ok(srxd) = UnixStream::connect(&back) else {
+                                continue;
+                            };
+                            let _ = client.set_read_timeout(Some(Duration::from_millis(50)));
+                            let _ = srxd.set_read_timeout(Some(Duration::from_millis(50)));
+                            let gen_at_start = gen_s.load(Ordering::Acquire);
+                            let (Ok(c_rd), Ok(s_wr)) = (client.try_clone(), srxd.try_clone())
+                            else {
+                                continue;
+                            };
+                            let g1 = Arc::clone(&gen_s);
+                            let st1 = Arc::clone(&stop_s);
+                            let g2 = Arc::clone(&gen_s);
+                            let st2 = Arc::clone(&stop_s);
+                            let t1 =
+                                std::thread::spawn(move || pump(c_rd, s_wr, g1, gen_at_start, st1));
+                            let t2 = std::thread::spawn(move || {
+                                pump(srxd, client, g2, gen_at_start, st2)
+                            });
+                            pairs.push((t1, t2));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                for (t1, t2) in pairs {
+                    let _ = t1.join();
+                    let _ = t2.join();
+                }
+            });
+            (cut_gen, stop, handle)
+        }
+
+        // Copies one direction until stop, a cut (generation change), or either end closes.
+        fn pump(
+            mut from: UnixStream,
+            mut to: UnixStream,
+            cut_gen: Arc<AtomicU64>,
+            gen_at_start: u64,
+            stop: Arc<AtomicBool>,
+        ) {
+            let mut buf = [0u8; 8192];
+            loop {
+                if stop.load(Ordering::Acquire) || cut_gen.load(Ordering::Acquire) != gen_at_start {
+                    let _ = from.shutdown(std::net::Shutdown::Both);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                match from.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                    Ok(n) => {
+                        if to.write_all(&buf[..n]).is_err() {
+                            return;
+                        }
+                        let _ = to.flush();
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        continue;
+                    }
+                    Err(_) => {
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // End-to-end proof against a REAL srxd that a fake server cannot show: a new daemon numbers
+        // events from 1, so the subscriber must resubscribe from 0 (not the stale seq) and still
+        // deliver the next turn. Also exercises the long-outage park: the subscriber parks while
+        // the daemon is down, and the prompt send path (notify_resubscribe) reconnects it.
+        #[test]
+        fn real_srxd_restart_delivers_next_turn_events() {
+            use std::process::Command;
+            let Some(srxd_bin) = find_srxd() else {
+                panic!("sibling srxd binary not built (cargo build -p srxd --no-default-features)");
+            };
+            let state_dir = temp_dir("chat-restart-s");
+            let work_dir = temp_dir("chat-restart-w");
+            let spawn_srxd = |bin: &std::path::Path| {
+                SrxdChildGuard(
+                    Command::new(bin)
+                        .args([
+                            "--state-dir",
+                            state_dir.to_string_lossy().as_ref(),
+                            "--workspace",
+                            work_dir.to_string_lossy().as_ref(),
+                        ])
+                        .spawn()
+                        .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+                )
+            };
+
+            // Daemon #1: run one turn and confirm the real subscriber sees its events.
+            let srxd1 = spawn_srxd(&srxd_bin);
+            let sock = state_dir.join("client.sock");
+            wait_for_sock(&sock);
+            let (driver, received) = subscribe(&state_dir);
+            let client = DesktopDaemonClient::new(state_dir.clone());
+            let created = client
+                .create_chat_session(&srx_proto::ChatSessionCreateReq::default())
+                .unwrap_or_else(|e| panic!("create_chat_session: {e}"));
+            let sid = created.session_id.clone();
+            let send = |c: &DesktopDaemonClient, session: &str, text: &str| {
+                let _ = c.send_chat_prompt(&ChatPromptReq {
+                    session_id: session.to_owned(),
+                    prompt: text.to_owned(),
+                    delivery: InboxDeliveryMode::Steer,
+                    agent_mode: "Build".to_owned(),
+                    model_id: None,
+                    attachments: Vec::new(),
+                    btw: false,
+                });
+            };
+            send(&client, &sid, "first turn");
+            let before = wait_until(&received, 10_000, |evs| count_completed(evs) >= 1);
+            assert!(
+                count_completed(&before) >= 1,
+                "the first turn must stream a TurnCompleted: {before:?}"
+            );
+            let completed_before = count_completed(&before);
+
+            // Stop daemon #1 and stay down long enough that the subscriber parks (past the quick
+            // reconnect window), modelling a laptop sleep or an update. Remove the stale socket
+            // that a hard kill leaves behind so daemon #2 binds a fresh one.
+            drop(srxd1);
+            let _ = std::fs::remove_file(&sock);
+            std::thread::sleep(Duration::from_millis(4_000));
+
+            // Daemon #2 on the SAME state dir: a fresh process with a new nonce and seq from 1.
+            let srxd2 = spawn_srxd(&srxd_bin);
+            let client2 = DesktopDaemonClient::new(state_dir.clone());
+            // Retry connect until daemon #2 binds and accepts (readiness, not just a socket file).
+            let created2 = {
+                let deadline = Instant::now() + Duration::from_secs(12);
+                loop {
+                    match client2.create_chat_session(&srx_proto::ChatSessionCreateReq::default()) {
+                        Ok(record) => break record,
+                        Err(_) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        Err(e) => panic!("create_chat_session 2: {e}"),
+                    }
+                }
+            };
+            // The prompt send path wakes the parked subscriber now that daemon #2 is up.
+            driver.notify_resubscribe();
+            let sid2 = created2.session_id.clone();
+            send(&client2, &sid2, "second turn");
+
+            let after = wait_until(&received, 12_000, |evs| {
+                count_completed(evs) > completed_before
+            });
+            assert!(
+                count_completed(&after) > completed_before,
+                "after a real restart the subscriber must deliver the next turn's events \
+                 (got {} completed, had {} before): {after:?}",
+                count_completed(&after),
+                completed_before
+            );
+
+            drop(driver);
+            drop(srxd2);
+            let _ = std::fs::remove_dir_all(&state_dir);
+            let _ = std::fs::remove_dir_all(&work_dir);
+        }
+
+        // End-to-end proof against a REAL srxd that the prior build could not pass: a same-process
+        // connection cut around a turn must NOT re-deliver the earlier turn (no doubling) and must
+        // deliver the next turn once with no StreamReset, so the view shows no banner. The old
+        // nonce-based build treated every reconnect as a restart, resubscribed from 0, replayed the
+        // first turn's text twice, and raised a false StreamReset. The zero-config native-local
+        // backend emits one TextDelta plus one TurnCompleted per turn (identical canned text for
+        // every prompt here), so "exactly once" means a 1:1 delta-to-completion count: a replay of
+        // the first turn would raise the delta and completion counts to three.
+        #[test]
+        fn real_srxd_midturn_cut_delivers_turn_once_without_reset() {
+            use std::process::Command;
+            let Some(srxd_bin) = find_srxd() else {
+                panic!("sibling srxd binary not built (cargo build -p srxd --no-default-features)");
+            };
+            let state_dir = temp_dir("chat-cut-s");
+            let work_dir = temp_dir("chat-cut-w");
+            let proxy_dir = temp_dir("chat-cut-p");
+            let _srxd = SrxdChildGuard(
+                Command::new(&srxd_bin)
+                    .args([
+                        "--state-dir",
+                        state_dir.to_string_lossy().as_ref(),
+                        "--workspace",
+                        work_dir.to_string_lossy().as_ref(),
+                    ])
+                    .spawn()
+                    .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+            );
+            let srxd_sock = state_dir.join("client.sock");
+            wait_for_sock(&srxd_sock);
+
+            let proxy_sock = proxy_dir.join("client.sock");
+            let (cut_gen, pstop, ph) = spawn_cutting_proxy(proxy_sock.clone(), srxd_sock.clone());
+            wait_for_sock(&proxy_sock);
+
+            // The subscriber connects THROUGH the proxy; session and prompt traffic goes direct, so
+            // the cut hits only the event stream.
+            let (driver, received) = subscribe(&proxy_dir);
+            let ctl = DesktopDaemonClient::new(state_dir.clone());
+            let created = ctl
+                .create_chat_session(&srx_proto::ChatSessionCreateReq::default())
+                .unwrap_or_else(|e| panic!("create_chat_session: {e}"));
+            let sid = created.session_id.clone();
+            let send = |text: &str| {
+                let _ = ctl.send_chat_prompt(&ChatPromptReq {
+                    session_id: sid.clone(),
+                    prompt: text.to_owned(),
+                    delivery: InboxDeliveryMode::Steer,
+                    agent_mode: "Build".to_owned(),
+                    model_id: None,
+                    attachments: Vec::new(),
+                    btw: false,
+                });
+            };
+
+            // Turn 1: the subscriber sees one delta and one completion; the highest seq advances.
+            send("first turn");
+            wait_until(&received, 10_000, |evs| count_completed(evs) >= 1);
+            let after_first = received.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            assert_eq!(
+                count_completed(&after_first),
+                1,
+                "turn 1 must complete before the cut: {after_first:?}"
+            );
+
+            // Cut the subscriber's connection and run turn 2 so the loss spans the turn. The
+            // subscriber reconnects to the SAME srxd (uptime kept climbing) and resumes from the
+            // highest seq, so the server replays nothing already seen.
+            cut_gen.fetch_add(1, Ordering::Release);
+            send("second turn");
+            let all = wait_until(&received, 15_000, |evs| count_completed(evs) >= 2);
+
+            assert!(
+                !all.iter().any(is_stream_reset),
+                "a same-process cut must raise no StreamReset (so no banner): {all:?}"
+            );
+            assert_eq!(
+                count_completed(&all),
+                2,
+                "both turns must complete exactly once: {all:?}"
+            );
+            let deltas = delta_texts(&all);
+            assert_eq!(
+                deltas.len(),
+                2,
+                "exactly one text delta per turn, none replayed after the cut: {deltas:?}"
+            );
+
+            pstop.store(true, Ordering::Release);
+            drop(driver);
+            let _ = ph.join();
+            drop(_srxd);
+            let _ = std::fs::remove_dir_all(&state_dir);
+            let _ = std::fs::remove_dir_all(&work_dir);
+            let _ = std::fs::remove_dir_all(&proxy_dir);
+        }
+    }
 }

@@ -532,6 +532,43 @@ mod tool_row_drain_tests {
         assert!(view.last_chat_error.is_some());
     }
 
+    // A lost srxd connection mid-answer reuses the StreamReset terminal state: the open tool row
+    // stops, the turn seals, and the banner offers the existing "Reload Session" recovery action.
+    #[test]
+    fn stream_reset_closes_row_and_offers_reload() {
+        let ev = recorded_events();
+        let mut view = new_view();
+        feed(&mut view, &ev[0..=0]);
+        assert_eq!(tool_row(&view, 0).0, ToolRowStatus::Running);
+
+        let reset = ChatStreamEvent {
+            seq: ev[0].seq + 1,
+            session_id: ev[0].session_id.clone(),
+            turn_id: ev[0].turn_id.clone(),
+            trust_tier: srx_proto::BackendTrustTier::NativeLocal,
+            kind: srx_proto::ChatStreamEventKind::TurnFailed {
+                code: srx_proto::ChatErrorCode::StreamReset,
+                message: "Lost connection to srxd mid-answer.".to_owned(),
+            },
+        };
+        feed(&mut view, std::slice::from_ref(&reset));
+
+        assert_eq!(tool_row(&view, 0).0, ToolRowStatus::Stopped);
+        let Some(banner) = view.last_chat_error.as_ref() else {
+            panic!("expected a StreamReset banner");
+        };
+        assert_eq!(banner.code, srx_proto::ChatErrorCode::StreamReset);
+        assert_eq!(
+            srx_proto::ChatErrorCode::StreamReset.recovery_label(),
+            "Reload Session"
+        );
+        assert!(
+            view.status_message.contains("Reload Session"),
+            "status should surface the recovery action: {}",
+            view.status_message
+        );
+    }
+
     // Replaying the whole turn, as a stream resync or a history reload does, makes no second rows.
     #[test]
     fn replay_makes_no_double_rows() {

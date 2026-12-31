@@ -122,6 +122,10 @@ fn validate_proximity_change_id(change_id: &str) -> Result<(), SurfaceError> {
 struct PingEgressWire {
     #[serde(default)]
     egress_tier: Option<srx_proto::EgressTier>,
+    /// Daemon run time in milliseconds, from the process `started_at` instant. The chat
+    /// subscriber reads it to tell a same-process reconnect from a restart (uptime resets near 0).
+    #[serde(default)]
+    uptime_ms: Option<u64>,
 }
 
 #[cfg(unix)]
@@ -2939,7 +2943,11 @@ impl Drop for UiEventSubscriber {
 }
 
 #[cfg(unix)]
-fn is_transport_disconnect(err: &SurfaceError) -> bool {
+/// Canonical message for a lost chat connection, shared by the subscriber and the send path.
+pub(crate) const CHAT_STREAM_RESET_MESSAGE: &str =
+    "Lost connection to srxd mid-answer. Reload the session to see the latest state.";
+
+pub(crate) fn is_transport_disconnect(err: &SurfaceError) -> bool {
     let SurfaceError::Platform(msg) = err else {
         return false;
     };
@@ -7008,14 +7016,65 @@ pub struct MockEchoBackendDriver {
     state: std::sync::Mutex<MockEchoState>,
 }
 
+/// Wake signal for the chat event subscriber thread.
+///
+/// The subscriber reconnects on its own for a short transient outage, then parks on `cv` with no
+/// timer (`Dormant0Hz`: no idle wakeups). The prompt send path calls [`ChatResubWake::notify`] so
+/// the next prompt reconnects after a long outage. `request_stop` also wakes the park for a clean
+/// app quit.
+struct ChatResubWake {
+    wake: std::sync::Mutex<bool>,
+    cv: std::sync::Condvar,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl ChatResubWake {
+    fn new() -> Self {
+        Self {
+            wake: std::sync::Mutex::new(false),
+            cv: std::sync::Condvar::new(),
+            stop: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Wakes a parked subscriber so it reconnects now. Called from the prompt send path.
+    fn notify(&self) {
+        let mut g = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+        *g = true;
+        self.cv.notify_all();
+    }
+
+    fn request_stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut g = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+        *g = true;
+        self.cv.notify_all();
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Blocks until [`ChatResubWake::notify`] or [`ChatResubWake::request_stop`]. No timer runs.
+    /// Returns `false` when stopped.
+    fn park(&self) -> bool {
+        let mut g = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+        while !*g && !self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        *g = false;
+        !self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 struct ChatEventSubHandle {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: std::sync::Arc<ChatResubWake>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for ChatEventSubHandle {
     fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.wake.request_stop();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -7026,6 +7085,7 @@ impl Drop for ChatEventSubHandle {
 pub struct LiveDaemonBackendDriver {
     client: DesktopDaemonClient,
     subs: std::sync::Mutex<Vec<ChatEventSubHandle>>,
+    resubscribe: std::sync::Arc<ChatResubWake>,
 }
 
 impl LiveDaemonBackendDriver {
@@ -7035,6 +7095,7 @@ impl LiveDaemonBackendDriver {
         Self {
             client,
             subs: std::sync::Mutex::new(Vec::new()),
+            resubscribe: std::sync::Arc::new(ChatResubWake::new()),
         }
     }
 
@@ -7043,6 +7104,235 @@ impl LiveDaemonBackendDriver {
     pub const fn client(&self) -> &DesktopDaemonClient {
         &self.client
     }
+
+    /// Wakes a parked chat subscriber so the next user prompt reconnects after a long outage.
+    ///
+    /// The call does nothing when no subscriber parked, so it is safe on every prompt send.
+    pub fn notify_resubscribe(&self) {
+        self.resubscribe.notify();
+    }
+}
+
+/// Chat subscriber tuning: quick in-thread reconnects, then park. No timer runs.
+#[cfg(unix)]
+const QUICK_RECONNECT_ATTEMPTS: u32 = 5;
+#[cfg(unix)]
+const INITIAL_BACKOFF_MS: u64 = 100;
+#[cfg(unix)]
+const MAX_BACKOFF_MS: u64 = 2_000;
+/// Daemon uptime climbs monotonically per process, so a decrease across two probes past this
+/// jitter tolerance is a restart. This catches a restart even inside the daemon's first second,
+/// as long as the earlier probe caught the old daemon older than the new one by this margin.
+#[cfg(unix)]
+const RESTART_UPTIME_DROP_MS: u64 = 250;
+/// Second, complementary restart check: the first probe anchors the daemon's run time to our
+/// monotonic session clock, which then climbs together for one process. A reconnect whose uptime
+/// falls this far below "anchor uptime + elapsed session time" is a restart. This catches the case
+/// the drop check misses, where the old daemon was only ever probed while it was still young.
+#[cfg(unix)]
+const RESTART_UPTIME_MARGIN_MS: u64 = 1_500;
+
+/// Set of live `(session_id, turn_id)` turns the subscriber must terminate on a lost connection.
+#[cfg(unix)]
+type ChatTurnSet = std::collections::BTreeSet<(String, String)>;
+
+/// Outcome of the chat read loop.
+#[cfg(unix)]
+enum ChatReadOutcome {
+    /// The app asked the subscriber to stop.
+    Stopped,
+    /// The connection dropped; the caller must try to reconnect.
+    Disconnected,
+}
+
+/// Whether the subscriber loop continues or exits.
+#[cfg(unix)]
+enum ChatRecover {
+    Continue,
+    Stop,
+}
+
+/// Reads the daemon run time (milliseconds) through `CMD_PING`. Returns `None` when the ping
+/// fails or carries no uptime, so the caller treats the process identity as unchanged.
+#[cfg(unix)]
+/// Reads the daemon uptime on a SEPARATE short-lived connection, best effort. A dead, busy, slow,
+/// or uptime-less daemon returns `None`; the probe never touches the subscription connection, so a
+/// failed or late ping can neither break nor desync the chat stream.
+#[cfg(unix)]
+fn probe_daemon_uptime(client: &DesktopDaemonClient) -> Option<u64> {
+    let mut conn = client.connect().ok()?;
+    // Short timeout: a slow daemon yields `None` (ambiguous) instead of delaying the subscribe.
+    conn.set_read_timeout(Some(std::time::Duration::from_millis(500)))
+        .ok()?;
+    let bytes = conn.call_raw(CMD_PING, Vec::new()).ok()?;
+    serde_json::from_slice::<PingEgressWire>(&bytes)
+        .ok()
+        .and_then(|p| p.uptime_ms)
+}
+
+/// Terminates every turn that was live when the connection was lost or the daemon restarted.
+#[cfg(unix)]
+fn emit_stream_resets(
+    active: &mut ChatTurnSet,
+    hi: u64,
+    on_event: &ChatEventCallback,
+    wakeup: &Option<WorkerWakeupFn>,
+) {
+    for (session_id, turn_id) in std::mem::take(active) {
+        on_event(srx_proto::ChatStreamEvent {
+            seq: hi,
+            session_id,
+            turn_id,
+            trust_tier: srx_proto::BackendTrustTier::NativeLocal,
+            kind: srx_proto::ChatStreamEventKind::TurnFailed {
+                code: srx_proto::ChatErrorCode::StreamReset,
+                message: CHAT_STREAM_RESET_MESSAGE.to_owned(),
+            },
+        });
+        if let Some(cb) = wakeup {
+            cb();
+        }
+    }
+}
+
+/// Connect-and-subscribe step. Connects, reads the daemon uptime, and on a detected restart
+/// terminates the prior live turns and resets the cursor to 0 so the new daemon's events (numbered
+/// from 1) arrive. Then subscribes to chat and approval events from the current `highest_seq`.
+#[cfg(unix)]
+fn chat_connect_and_subscribe(
+    client: &DesktopDaemonClient,
+    highest_seq: &mut u64,
+    anchor: &mut Option<(u64, std::time::Instant)>,
+    last_uptime: &mut Option<u64>,
+    active_turns: &mut ChatTurnSet,
+    on_event: &ChatEventCallback,
+    wakeup: &Option<WorkerWakeupFn>,
+) -> Result<LocalRpcClient, SurfaceError> {
+    // Probe uptime on a SEPARATE short connection FIRST, best effort. A failed, slow, or late probe
+    // never touches the subscription connection, so it can neither break nor desync the stream, and
+    // the subscription connection below never sits idle waiting for the probe.
+    if let Some(uptime) = probe_daemon_uptime(client) {
+        let now = std::time::Instant::now();
+        // Two complementary restart checks. A drop past the jitter tolerance is a restart. A fall
+        // below the anchored run time catches a restart the drop misses, where the old daemon was
+        // only ever probed young: the session clock has aged even though both probes read low.
+        let dropped =
+            last_uptime.is_some_and(|prev| uptime.saturating_add(RESTART_UPTIME_DROP_MS) < prev);
+        let aged = anchor.is_some_and(|(base, at)| {
+            uptime.saturating_add(RESTART_UPTIME_MARGIN_MS)
+                < base.saturating_add(at.elapsed().as_millis() as u64)
+        });
+        if dropped || aged {
+            emit_stream_resets(active_turns, *highest_seq, on_event, wakeup);
+            *highest_seq = 0;
+            *anchor = Some((uptime, now));
+        } else if anchor.is_none() {
+            *anchor = Some((uptime, now));
+        }
+        *last_uptime = Some(uptime);
+    }
+    // No uptime (dead, busy, or uptime-less daemon) is ambiguous: resume from `highest_seq`. A same
+    // process continues with no loss and nothing twice; a restart that defeats both checks here
+    // (both this probe and the anchor were taken while the daemon was very young, within the first
+    // second of our session) stays silent only until the next reconnect probes and detects it.
+    let mut conn = client.connect()?;
+    chat_subscribe_on(&mut conn, *highest_seq)?;
+    Ok(conn)
+}
+
+/// Subscribes the open connection to chat and approval events from `last_seq`.
+#[cfg(unix)]
+fn chat_subscribe_on(conn: &mut LocalRpcClient, last_seq: u64) -> Result<(), SurfaceError> {
+    let body = serde_json::to_vec(&srx_proto::EventsSubscribeReq {
+        last_seq,
+        topics: vec!["chat".to_owned(), "approval".to_owned()],
+    })
+    .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    conn.call_raw(srx_proto::CMD_EVENTS_SUBSCRIBE, body)
+        .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    conn.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+        .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    Ok(())
+}
+
+/// Read loop step. Forwards each chat or approval push to `on_event`, tracks the highest seq and
+/// the live-turn set, and returns the reason it left: a stop request or a dropped connection.
+#[cfg(unix)]
+fn read_chat_stream(
+    conn: &mut LocalRpcClient,
+    resub: &ChatResubWake,
+    highest_seq: &mut u64,
+    active_turns: &mut ChatTurnSet,
+    on_event: &ChatEventCallback,
+    wakeup: &Option<WorkerWakeupFn>,
+) -> ChatReadOutcome {
+    while !resub.is_stopped() {
+        match conn.try_recv_push() {
+            Ok(Some((_hdr, env))) if env.kind == srx_proto::CMD_EVENTS_SUBSCRIBE => {
+                let Ok(frame) =
+                    serde_json::from_slice::<srx_proto::DaemonEventFrame>(&env.body_bytes)
+                else {
+                    continue;
+                };
+                let Ok(mut ev) =
+                    serde_json::from_str::<srx_proto::ChatStreamEvent>(&frame.payload_json)
+                else {
+                    continue;
+                };
+                if ev.seq == 0 {
+                    ev.seq = frame.seq;
+                }
+                *highest_seq = (*highest_seq).max(ev.seq);
+                let key = (ev.session_id.clone(), ev.turn_id.clone());
+                match ev.kind {
+                    srx_proto::ChatStreamEventKind::TurnCompleted { .. }
+                    | srx_proto::ChatStreamEventKind::TurnFailed { .. }
+                    | srx_proto::ChatStreamEventKind::TurnCancelled => {
+                        active_turns.remove(&key);
+                    }
+                    _ => {
+                        if !ev.turn_id.is_empty() {
+                            active_turns.insert(key);
+                        }
+                    }
+                }
+                on_event(ev);
+                if let Some(cb) = wakeup {
+                    cb();
+                }
+            }
+            Ok(Some(_)) | Ok(None) => continue,
+            Err(_) => return ChatReadOutcome::Disconnected,
+        }
+    }
+    ChatReadOutcome::Stopped
+}
+
+/// Backoff-and-park step. Retries quickly for a short blip; once the quick attempts run out it
+/// terminates the live turns once and parks with no timer until `notify_resubscribe` or stop.
+#[cfg(unix)]
+fn backoff_then_maybe_park(
+    attempts: &mut u32,
+    backoff_ms: &mut u64,
+    resub: &ChatResubWake,
+    active_turns: &mut ChatTurnSet,
+    highest_seq: u64,
+    on_event: &ChatEventCallback,
+    wakeup: &Option<WorkerWakeupFn>,
+) -> ChatRecover {
+    *attempts += 1;
+    if *attempts > QUICK_RECONNECT_ATTEMPTS {
+        emit_stream_resets(active_turns, highest_seq, on_event, wakeup);
+        if !resub.park() {
+            return ChatRecover::Stop;
+        }
+        *attempts = 0;
+        *backoff_ms = INITIAL_BACKOFF_MS;
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(*backoff_ms));
+        *backoff_ms = backoff_ms.saturating_mul(2).min(MAX_BACKOFF_MS);
+    }
+    ChatRecover::Continue
 }
 
 impl BackendDriver for LiveDaemonBackendDriver {
@@ -7068,61 +7358,98 @@ impl BackendDriver for LiveDaemonBackendDriver {
         on_event: ChatEventCallback,
         wakeup: Option<WorkerWakeupFn>,
     ) -> Result<(), SurfaceError> {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop_bg = std::sync::Arc::clone(&stop);
+        // The subscriber recovers on its own. A same-process reconnect (uptime kept climbing)
+        // resumes from `highest_seq`, so no event is lost or repeated. A restart (uptime reset
+        // near 0) resubscribes from 0, so the new daemon's events, numbered from 1, arrive. When
+        // the quick attempts run out, or on a restart, each live turn ends with one
+        // `TurnFailed(StreamReset)`; an idle or finished turn ends none. The thread then parks
+        // with no timer (`Dormant0Hz`); `notify_resubscribe` reconnects it after a long outage.
+        let resub = std::sync::Arc::clone(&self.resubscribe);
+        let resub_bg = std::sync::Arc::clone(&self.resubscribe);
         let client = self.client.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), SurfaceError>>();
         let handle = std::thread::Builder::new()
             .name("srx-ui-chat-events".to_owned())
             .spawn(move || {
-                let mut conn = match client.connect() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(e));
+                let mut highest_seq = last_seq;
+                let mut anchor: Option<(u64, std::time::Instant)> = None;
+                let mut last_uptime: Option<u64> = None;
+                let mut active_turns: ChatTurnSet = std::collections::BTreeSet::new();
+                let mut attempts: u32 = 0;
+                let mut backoff_ms = INITIAL_BACKOFF_MS;
+                let mut first = true;
+
+                loop {
+                    if resub_bg.is_stopped() {
                         return;
                     }
-                };
-                let body = match serde_json::to_vec(&srx_proto::EventsSubscribeReq {
-                    last_seq,
-                    topics: vec!["chat".to_owned(), "approval".to_owned()],
-                }) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(SurfaceError::Platform(e.to_string())));
-                        return;
-                    }
-                };
-                if let Err(e) = conn.call_raw(srx_proto::CMD_EVENTS_SUBSCRIBE, body) {
-                    let _ = ready_tx.send(Err(SurfaceError::Platform(e.to_string())));
-                    return;
-                }
-                if let Err(e) = conn.set_read_timeout(Some(std::time::Duration::from_millis(100))) {
-                    let _ = ready_tx.send(Err(SurfaceError::Platform(e.to_string())));
-                    return;
-                }
-                let _ = ready_tx.send(Ok(()));
-                while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-                    match conn.try_recv_push() {
-                        Ok(Some((_hdr, env))) if env.kind == srx_proto::CMD_EVENTS_SUBSCRIBE => {
-                            let Ok(frame) = serde_json::from_slice::<srx_proto::DaemonEventFrame>(
-                                &env.body_bytes,
-                            ) else {
-                                continue;
-                            };
-                            if let Ok(mut ev) = serde_json::from_str::<srx_proto::ChatStreamEvent>(
-                                &frame.payload_json,
+                    // Step 1: connect, detect a restart from the daemon uptime, and subscribe.
+                    let mut conn = match chat_connect_and_subscribe(
+                        &client,
+                        &mut highest_seq,
+                        &mut anchor,
+                        &mut last_uptime,
+                        &mut active_turns,
+                        &on_event,
+                        &wakeup,
+                    ) {
+                        Ok(conn) => conn,
+                        Err(e) => {
+                            if first {
+                                let _ = ready_tx.send(Err(e));
+                                return;
+                            }
+                            // Step 3: back off for a blip, or park after the quick attempts.
+                            if matches!(
+                                backoff_then_maybe_park(
+                                    &mut attempts,
+                                    &mut backoff_ms,
+                                    &resub_bg,
+                                    &mut active_turns,
+                                    highest_seq,
+                                    &on_event,
+                                    &wakeup,
+                                ),
+                                ChatRecover::Stop
                             ) {
-                                if ev.seq == 0 {
-                                    ev.seq = frame.seq;
-                                }
-                                on_event(ev);
-                                if let Some(ref cb) = wakeup {
-                                    cb();
-                                }
+                                return;
+                            }
+                            continue;
+                        }
+                    };
+                    if first {
+                        let _ = ready_tx.send(Ok(()));
+                        first = false;
+                    }
+                    attempts = 0;
+                    backoff_ms = INITIAL_BACKOFF_MS;
+
+                    // Step 2: read the stream until a stop request or a dropped connection.
+                    match read_chat_stream(
+                        &mut conn,
+                        &resub_bg,
+                        &mut highest_seq,
+                        &mut active_turns,
+                        &on_event,
+                        &wakeup,
+                    ) {
+                        ChatReadOutcome::Stopped => return,
+                        ChatReadOutcome::Disconnected => {
+                            if matches!(
+                                backoff_then_maybe_park(
+                                    &mut attempts,
+                                    &mut backoff_ms,
+                                    &resub_bg,
+                                    &mut active_turns,
+                                    highest_seq,
+                                    &on_event,
+                                    &wakeup,
+                                ),
+                                ChatRecover::Stop
+                            ) {
+                                return;
                             }
                         }
-                        Ok(Some(_)) | Ok(None) => continue,
-                        Err(_) => break,
                     }
                 }
             })
@@ -7132,18 +7459,18 @@ impl BackendDriver for LiveDaemonBackendDriver {
             Ok(Ok(())) => {
                 let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
                 subs.push(ChatEventSubHandle {
-                    stop,
+                    wake: resub,
                     handle: Some(handle),
                 });
                 Ok(())
             }
             Ok(Err(e)) => {
-                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                resub.request_stop();
                 let _ = handle.join();
                 Err(e)
             }
             Err(_) => {
-                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                resub.request_stop();
                 let _ = handle.join();
                 Err(SurfaceError::Platform(
                     "chat event subscriber failed to initialize".to_owned(),
@@ -7151,7 +7478,6 @@ impl BackendDriver for LiveDaemonBackendDriver {
             }
         }
     }
-
     #[cfg(not(unix))]
     fn subscribe_events(
         &self,
