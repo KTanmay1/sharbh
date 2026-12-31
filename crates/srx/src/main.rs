@@ -2601,7 +2601,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Daemon { action } => {
-                cmd_daemon(*action)?;
+                cmd_daemon(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Config { action } => {
@@ -5243,7 +5243,7 @@ fn cmd_doctor(
     Ok(())
 }
 
-fn cmd_daemon(action: DaemonAction) -> Result<(), String> {
+fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result<(), String> {
     match action {
         DaemonAction::Start {
             state_dir,
@@ -5251,7 +5251,7 @@ fn cmd_daemon(action: DaemonAction) -> Result<(), String> {
             dry_run,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
             let ws = workspace
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             if dry_run {
@@ -5276,7 +5276,7 @@ fn cmd_daemon(action: DaemonAction) -> Result<(), String> {
             print_or_json(&out, json, &format!("srxd running at {}", sock.display()))
         }
         DaemonAction::Status { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
             let live: Result<serde_json::Value, String> =
                 client::rpc_call_empty(&dir, srx_proto::SocketPlane::Client, srx_proto::CMD_PING);
             match live {
@@ -5313,7 +5313,7 @@ fn cmd_daemon(action: DaemonAction) -> Result<(), String> {
             }
         }
         DaemonAction::Stop { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
             let resp: serde_json::Value = client::rpc_call_empty(
                 &dir,
                 srx_proto::SocketPlane::Admin,
@@ -5332,7 +5332,7 @@ fn cmd_daemon(action: DaemonAction) -> Result<(), String> {
             deadline_ms,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_daemon_state_dir(state_dir, global_state_dir.clone());
             let resp: srx_proto::DrainReloadResp = client::rpc_call(
                 &dir,
                 srx_proto::SocketPlane::Admin,
@@ -7954,6 +7954,13 @@ pub(crate) fn default_state_dir() -> PathBuf {
     std::env::temp_dir().join("srx-daemon")
 }
 
+/// Resolves the daemon state directory. The per-subcommand `--state-dir` flag
+/// wins first. The global `--state-dir` flag is the next fallback. The
+/// built-in default applies last.
+fn resolve_daemon_state_dir(sub: Option<PathBuf>, global: Option<PathBuf>) -> PathBuf {
+    sub.or(global).unwrap_or_else(default_state_dir)
+}
+
 static FORCE_JSON_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Records whether the global `--output-format json` option is active.
@@ -8051,6 +8058,21 @@ fn format_quota_window_line(w: &srx_proto::QuotaWindowStatusDto, now_ns: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_honors_global_state_dir_flag() {
+        let global = PathBuf::from("/tmp/srx-global-sd");
+        let sub = PathBuf::from("/tmp/srx-sub-sd");
+        // The global `--state-dir` flag (before the subcommand) is honored.
+        assert_eq!(resolve_daemon_state_dir(None, Some(global.clone())), global);
+        // The per-subcommand `--state-dir` flag wins over the global flag.
+        assert_eq!(
+            resolve_daemon_state_dir(Some(sub.clone()), Some(global)),
+            sub
+        );
+        // With neither flag, the built-in default applies.
+        assert_eq!(resolve_daemon_state_dir(None, None), default_state_dir());
+    }
 
     #[test]
     fn broken_pipe_message_matches_only_stdout_epipe() {
