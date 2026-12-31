@@ -525,6 +525,7 @@ mod tests {
         assert_eq!(kept.len(), 128);
     }
 
+    #[cfg_attr(miri, ignore = "spawns OS child process unsupported by Miri")]
     #[test]
     fn run_cmd_stdout_bounded_returns_none_on_timeout_and_reaps_child() {
         #[cfg(windows)]
