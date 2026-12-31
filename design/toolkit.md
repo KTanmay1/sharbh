@@ -404,6 +404,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `00acd64cc` | Hardened Batch 5 presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items. |
 | `Tantrh/sharbh` | `ece51728d` | Hardened Batch 4 presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items. |
 | `Tantrh/sharbh` | `2e5bb1fc7` | Hardened Batch 3 presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items, completing all ten numbered batches. |
+| `Tantrh/sharbh` | `1dd999e65` | Hardened core `widgets.rs` presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items, completing presenter hardening across all surfaces. |
 
 ---
 
