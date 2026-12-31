@@ -17,8 +17,8 @@ use crate::{
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::header::{
-    AUTHORIZATION, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, HOST, LOCATION,
-    RANGE, USER_AGENT,
+    ACCEPT_ENCODING, AUTHORIZATION, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
+    HOST, LOCATION, RANGE, USER_AGENT,
 };
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -211,17 +211,27 @@ fn parse_https_url(raw: &str) -> Result<(String, String, u16, String), SandboxEr
         }
         None => (rest, "/".to_owned()),
     };
+    let lower_raw = raw.to_ascii_lowercase();
     if authority.contains('@')
         || authority.contains('\\')
         || path_and_query.contains('#')
         || path_and_query.contains('\\')
+        || lower_raw.contains("%00")
+        || lower_raw.contains("%0a")
+        || lower_raw.contains("%0d")
     {
         return Err(SandboxError::PolicyDenied(
-            "mirror URL must not contain credentials, backslash, or fragment".into(),
+            "mirror URL must not contain credentials, backslash, fragment, or encoded control bytes"
+                .into(),
         ));
     }
     let (host, port_opt) = split_authority_host_port(authority)?;
     let port = port_opt.unwrap_or(443);
+    if port == 0 {
+        return Err(SandboxError::PolicyDenied(
+            "mirror URL port must be in 1..=65535".into(),
+        ));
+    }
     Ok((
         authority.to_ascii_lowercase(),
         host.to_ascii_lowercase(),
@@ -280,13 +290,22 @@ fn validate_parent_dir(dest_path: &Path) -> Result<PathBuf, SandboxError> {
             "dest_path parent must not be empty".into(),
         ));
     }
-    let meta = std::fs::symlink_metadata(parent).map_err(|e| {
-        SandboxError::HelperSpawnFailed(format!("stat parent {}: {e}", parent.display()))
-    })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(SandboxError::PolicyDenied(
-            "dest_path parent must be a regular non-symlink directory".into(),
-        ));
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new("/") {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(ancestor).map_err(|e| {
+            SandboxError::HelperSpawnFailed(format!("stat parent {}: {e}", ancestor.display()))
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(SandboxError::PolicyDenied(
+                "dest_path parent and ancestors must be regular non-symlink directories".into(),
+            ));
+        }
     }
     Ok(parent.to_path_buf())
 }
@@ -297,7 +316,10 @@ fn is_unsafe_download_char(c: char) -> bool {
 
 fn validate_auth_bearer(policy: &HubDownloadPolicy) -> Result<(), SandboxError> {
     if let Some(ref token) = policy.auth_bearer
-        && (token.is_empty() || token.chars().any(is_unsafe_download_char))
+        && (token.is_empty()
+            || token
+                .chars()
+                .any(|c| c.is_whitespace() || is_unsafe_download_char(c)))
     {
         return Err(SandboxError::PolicyDenied(
             "auth_bearer token is empty or contains invalid characters".into(),
@@ -799,6 +821,7 @@ async fn download_verified_inner(
                 .method("GET")
                 .uri(&path_and_query)
                 .header(HOST, &authority)
+                .header(ACCEPT_ENCODING, "identity")
                 .header(USER_AGENT, &user_agent)
                 .header(RANGE, format!("bytes={range_start}-{range_end_inclusive}"))
                 .header(CONNECTION, "close");
@@ -1137,6 +1160,7 @@ pub async fn download_hub_artifact(
             .method("GET")
             .uri(&path_and_query)
             .header(HOST, &authority)
+            .header(ACCEPT_ENCODING, "identity")
             .header(USER_AGENT, &user_agent)
             .header(CONNECTION, "close");
         if send_auth && let Some(ref token) = policy.auth_bearer {
@@ -1385,8 +1409,62 @@ mod hub_download_hardening_tests {
             Err(SandboxError::PolicyDenied(_))
         ));
 
+        let mut with_space = base.clone();
+        with_space.auth_bearer = Some(Zeroizing::new("tok en".to_owned()));
+        assert!(matches!(
+            validate_auth_bearer(&with_space),
+            Err(SandboxError::PolicyDenied(_))
+        ));
+
+        let mut with_tab = base.clone();
+        with_tab.auth_bearer = Some(Zeroizing::new("tok\ten".to_owned()));
+        assert!(matches!(
+            validate_auth_bearer(&with_tab),
+            Err(SandboxError::PolicyDenied(_))
+        ));
+
         let mut valid = base;
         valid.auth_bearer = Some(Zeroizing::new("valid-token-123".to_owned()));
         assert!(validate_auth_bearer(&valid).is_ok());
+    }
+
+    #[test]
+    fn parse_https_url_rejects_port_zero_and_encoded_controls() {
+        for bad in [
+            "https://hub.example:0/a",
+            "https://hub.example/a%0db",
+            "https://hub.example/a%0Ab",
+            "https://hub.example/a%00b",
+        ] {
+            assert!(
+                matches!(parse_https_url(bad), Err(SandboxError::PolicyDenied(_))),
+                "expected PolicyDenied for '{bad}'"
+            );
+        }
+        assert!(parse_https_url("https://hub.example:443/a").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_parent_dir_rejects_nested_symlink_ancestors() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("srx-hub-dl-parent-{}-{nanos}", std::process::id()));
+        let real_nested = root.join("real").join("nested");
+        std::fs::create_dir_all(&real_nested).unwrap_or_else(|e| panic!("mkdir real/nested: {e}"));
+        let sym = root.join("sym");
+        std::os::unix::fs::symlink(root.join("real"), &sym)
+            .unwrap_or_else(|e| panic!("symlink sym: {e}"));
+
+        assert!(validate_parent_dir(&real_nested.join("out.bin")).is_ok());
+        assert!(matches!(
+            validate_parent_dir(&sym.join("nested").join("out.bin")),
+            Err(SandboxError::PolicyDenied(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

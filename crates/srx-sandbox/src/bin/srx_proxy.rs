@@ -551,11 +551,19 @@ fn load_optional_bearer_from_env(name: Option<&str>) -> Result<Option<Zeroizing<
 }
 
 fn validate_hub_fetch_fields(url: &str, dest_path: &str) -> Result<(), String> {
-    if url.is_empty() || url.chars().any(is_bidi_or_invisible_control) {
+    if url.is_empty()
+        || url.trim() != url
+        || url
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible_control(c))
+    {
         return Err("invalid hub fetch url".to_owned());
     }
     if dest_path.is_empty()
-        || dest_path.chars().any(is_bidi_or_invisible_control)
+        || dest_path.trim() != dest_path
+        || dest_path
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible_control(c))
         || Path::new(dest_path)
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -1582,6 +1590,11 @@ mod tests {
         assert!(
             super::validate_hub_fetch_fields("https://hub.test/a", "/tmp/../escape.bin").is_err()
         );
+        assert!(super::validate_hub_fetch_fields(" https://hub.test/a", "/tmp/out.bin").is_err());
+        assert!(super::validate_hub_fetch_fields("https://hub.test/a\n", "/tmp/out.bin").is_err());
+        assert!(super::validate_hub_fetch_fields("https://hub.test/a", " /tmp/out.bin").is_err());
+        assert!(super::validate_hub_fetch_fields("https://hub.test/a", "/tmp/out.bin ").is_err());
+        assert!(super::validate_hub_fetch_fields("https://hub.test/a", "/tmp/out\0.bin").is_err());
 
         #[cfg(unix)]
         {
