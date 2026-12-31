@@ -1696,6 +1696,8 @@ impl SharbhDesktopView {
         {
             self.oc.chat_composer.input = text;
         }
+        self.chat_timeline.clear();
+        self.chat_turn_streamed_delta = false;
         self.status_message = if hit {
             format!("Switched to cached session {session_id} (refreshing)...")
         } else {
@@ -1715,6 +1717,8 @@ impl SharbhDesktopView {
                                 .complete_session_refresh(&sid, rev, detail.nodes, None);
                         if applied {
                             view.oc.inbox = detail.inbox;
+                            view.chat_timeline.clear();
+                            view.chat_turn_streamed_delta = false;
                             view.status_message = format!("Synced session {sid}.");
                         }
                     }
@@ -2229,11 +2233,13 @@ impl SharbhDesktopView {
             self.shell.daemon_state_dir(),
             self.oc.active_session_id.clone(),
         ) {
+            let repo_id = Self::canonical_desktop_repo_id(self.workspace.root.as_deref());
             let _ = self.dispatch_bg_ipc(move || {
                 let client = DesktopDaemonClient::new(sd);
                 let result = client
                     .create_chat_session(&srx_proto::ChatSessionCreateReq {
                         parent_session_id: Some(sid.clone()),
+                        repo_id,
                         ..srx_proto::ChatSessionCreateReq::default()
                     })
                     .map(|forked| {
@@ -2245,6 +2251,8 @@ impl SharbhDesktopView {
                 Box::new(move |view| match result {
                     Ok((fid, detail, sessions)) => {
                         view.oc.active_session_id = Some(fid.clone());
+                        view.chat_timeline.clear();
+                        view.chat_turn_streamed_delta = false;
                         if let Some(d) = detail {
                             view.oc.nodes = d.nodes;
                             view.oc.inbox = d.inbox;
@@ -2317,6 +2325,8 @@ impl SharbhDesktopView {
                         view.oc.active_session_id = None;
                         view.oc.nodes.clear();
                         view.oc.inbox.clear();
+                        view.chat_timeline.clear();
+                        view.chat_turn_streamed_delta = false;
                         if let Some(s) = sessions {
                             view.oc.sessions = s;
                             view.persist_session_headers_best_effort();
@@ -3150,5 +3160,20 @@ mod adr0034_tests {
 
         view.chat_timeline.clear();
         assert_eq!(view.chat_timeline.block_count(), 0);
+    }
+
+    #[test]
+    fn oc_switch_session_clears_stale_chat_timeline_and_stream_flag() {
+        use super::SharbhDesktopView;
+        let mut view =
+            SharbhDesktopView::new(None, false, srx_icons::theme::ThemeId::SharbhDark, false);
+        view.chat_timeline.push_delta("stale turn output");
+        view.chat_timeline.seal_turn();
+        view.chat_turn_streamed_delta = true;
+        assert_eq!(view.chat_timeline.block_count(), 1);
+
+        let _ = view.oc_switch_session("sess-b".to_owned());
+        assert_eq!(view.chat_timeline.block_count(), 0);
+        assert!(!view.chat_turn_streamed_delta);
     }
 }
