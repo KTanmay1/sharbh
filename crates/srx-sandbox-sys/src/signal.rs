@@ -111,6 +111,7 @@ mod tests {
         arm_interrupt_counter, interrupt_hits, last_interrupt_signal, restore_default_interrupt,
     };
 
+    #[cfg_attr(miri, ignore = "sigemptyset/sigaction/raise are unsupported by Miri on Linux")]
     #[test]
     fn arm_then_raise_counts_and_records_the_signal() {
         arm_interrupt_counter(true);
