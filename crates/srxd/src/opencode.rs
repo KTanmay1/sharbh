@@ -169,6 +169,59 @@ fn scrub_text(input: &str) -> String {
     text
 }
 
+/// Reports whether `repo_id` is a safe chat-session logical label.
+///
+/// The daemon resolves a session `repo_id` as a workspace directory in
+/// `resolve_session_workspace`. An imported snapshot must carry a label with no
+/// path separators, parent segments, whitespace, or hidden characters. This gate
+/// stops a crafted snapshot from pointing live work at an attacker-chosen path.
+fn opencode_repo_id_is_valid(repo_id: &str) -> bool {
+    let repo = repo_id.trim();
+    !repo.is_empty()
+        && repo.chars().count() <= 96
+        && !repo.starts_with('-')
+        && !repo.contains("..")
+        && !repo.contains('/')
+        && !repo.contains('\\')
+        && !repo.chars().any(char::is_whitespace)
+        && !has_unsafe_opencode_field_char(repo_id)
+}
+
+/// Converts a scrubbed `repo_id` into an import-safe logical label.
+///
+/// A live session stores its absolute workspace path in `repo_id`. The import
+/// gate rejects a path-shaped label, so each exported snapshot must carry a safe
+/// label. A label that already meets the gate stays unchanged. A path collapses
+/// to its final segment with unsafe characters removed.
+fn export_safe_repo_label(scrubbed: &str) -> String {
+    if opencode_repo_id_is_valid(scrubbed) {
+        return scrubbed.trim().to_owned();
+    }
+    let segment = scrubbed
+        .rsplit(['/', '\\'])
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    let mut label = String::with_capacity(segment.len());
+    for ch in segment.chars() {
+        if srx_proto::is_invisible_or_control(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            label.push('-');
+        } else {
+            label.push(ch);
+        }
+    }
+    let label = label.replace("..", "-");
+    let label: String = label.trim_matches(['-', '.']).chars().take(96).collect();
+    if label.is_empty() {
+        "workspace".to_owned()
+    } else {
+        label
+    }
+}
+
 fn is_non_reversible_scope(scope: &str, title: &str) -> bool {
     let lower = format!(
         "{} {}",
@@ -853,7 +906,7 @@ impl DaemonRuntime {
         req: &ChatSessionIdReq,
     ) -> Result<ChatSessionExportResp, DaemonError> {
         let mut detail = self.handle_chat_session_get(req)?;
-        detail.session.repo_id = scrub_text(&detail.session.repo_id);
+        detail.session.repo_id = export_safe_repo_label(&scrub_text(&detail.session.repo_id));
         detail.session.title = scrub_text(&detail.session.title);
         for node in &mut detail.nodes {
             node.content = scrub_text(&node.content);
@@ -892,15 +945,7 @@ impl DaemonRuntime {
             ));
         }
         let repo = req.session.repo_id.trim();
-        if repo.is_empty()
-            || repo.chars().count() > 96
-            || repo.starts_with('-')
-            || repo.contains("..")
-            || repo.contains('/')
-            || repo.contains('\\')
-            || repo.chars().any(char::is_whitespace)
-            || has_unsafe_opencode_field_char(&req.session.repo_id)
-        {
+        if !opencode_repo_id_is_valid(&req.session.repo_id) {
             return Err(DaemonError::BadRequest(
                 "invalid snapshot repo_id".to_owned(),
             ));
@@ -5612,6 +5657,57 @@ mod tests {
                 Err(DaemonError::BadRequest(_))
             ));
         }
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn export_rewrites_path_repo_id_into_importable_label() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = std::env::temp_dir().join(format!("srxd-exp-import-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("proj one");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+
+        // A live session with no explicit repo_id stores the workspace path.
+        let sess = rt.handle_chat_session_create(&ChatSessionCreateReq {
+            repo_id: None,
+            title: Some("Export import".to_owned()),
+            agent_mode: Some("Build".to_owned()),
+            parent_session_id: None,
+        })?;
+        assert!(
+            sess.repo_id.contains('/'),
+            "live repo_id is the workspace path, got {}",
+            sess.repo_id
+        );
+
+        // Export must emit a label the import gate accepts.
+        let exported = rt.handle_chat_session_export(&ChatSessionIdReq {
+            session_id: sess.session_id,
+        })?;
+        assert!(opencode_repo_id_is_valid(&exported.session.repo_id));
+        assert!(!exported.session.repo_id.contains('/'));
+        assert!(!exported.session.repo_id.contains('\\'));
+        assert!(!exported.session.repo_id.chars().any(char::is_whitespace));
+
+        // The round trip now succeeds without a prior move.
+        let imported = rt.handle_chat_session_import(&exported)?;
+        assert_eq!(imported.repo_id, exported.session.repo_id);
+
+        // An already-valid label stays unchanged through export.
+        let labelled = rt.handle_chat_session_create(&ChatSessionCreateReq {
+            repo_id: Some("repo-alt".to_owned()),
+            title: Some("Labelled".to_owned()),
+            agent_mode: Some("Build".to_owned()),
+            parent_session_id: None,
+        })?;
+        let exported_label = rt.handle_chat_session_export(&ChatSessionIdReq {
+            session_id: labelled.session_id,
+        })?;
+        assert_eq!(exported_label.session.repo_id, "repo-alt");
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
