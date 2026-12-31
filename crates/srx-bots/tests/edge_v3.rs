@@ -111,9 +111,39 @@ fn migrates_v2_to_v3_with_backup_and_edge_crud() -> TestResult {
     };
     store.upsert_trigger_rule(&rule)?;
     assert_eq!(store.get_trigger_rule("rule-pr-check")?, Some(rule.clone()));
-    let mut bad_rule = rule;
+    let mut bad_rule = rule.clone();
     bad_rule.author_trust_rank = 2;
     assert!(store.upsert_trigger_rule(&bad_rule).is_err());
+
+    let mut zero_pk = rule.clone();
+    zero_pk.author_pubkey = [0u8; 32];
+    assert!(store.upsert_trigger_rule(&zero_pk).is_err());
+
+    let mut zero_sig = rule.clone();
+    zero_sig.author_signature = [0u8; 64];
+    assert!(store.upsert_trigger_rule(&zero_sig).is_err());
+
+    let mut neg_ts = rule.clone();
+    neg_ts.created_ns = -1;
+    assert!(store.upsert_trigger_rule(&neg_ts).is_err());
+
+    for bad_json in [
+        "",
+        "{}",
+        "[123]",
+        r#"[" lead"]"#,
+        r#"["bad\u001b"]"#,
+        r#"["bad\u202e"]"#,
+    ] {
+        let mut bad_ev = rule.clone();
+        bad_ev.allowed_events_json = bad_json.to_owned();
+        assert!(store.upsert_trigger_rule(&bad_ev).is_err());
+        let mut bad_sender = rule.clone();
+        bad_sender.allowed_senders_json = bad_json.to_owned();
+        assert!(store.upsert_trigger_rule(&bad_sender).is_err());
+    }
+    assert!(store.get_trigger_rule("").is_err());
+    assert!(store.get_trigger_rule("bad\x1bid").is_err());
     let mut bad_secret = ep.clone();
     bad_secret.key_ref = "sk-proj-1234567890abcdefghijklmnop".to_owned();
     assert!(store.upsert_edge_endpoint(&bad_secret).is_err());

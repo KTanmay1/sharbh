@@ -878,6 +878,51 @@ impl BotStateStore {
 
     /// Inserts or updates a signed `bot_trigger_rules` row (`srx-bots.db` v4, `ADR-0046`).
     pub fn upsert_trigger_rule(&self, row: &BotTriggerRuleRow) -> Result<(), BotError> {
+        const MAX_TRIGGER_JSON_BYTES: usize = 8_192;
+        const MAX_TRIGGER_LIST_ITEMS: usize = 128;
+        const MAX_TRIGGER_ITEM_BYTES: usize = 128;
+
+        fn validate_trigger_json_list(label: &str, raw: &str) -> Result<(), BotError> {
+            if raw.is_empty()
+                || raw.len() > MAX_TRIGGER_JSON_BYTES
+                || raw.chars().any(srx_proto::is_invisible_or_control)
+            {
+                return Err(BotError::InvalidInput(format!(
+                    "{label} must be 1..={MAX_TRIGGER_JSON_BYTES} bytes without control or invisible chars"
+                )));
+            }
+            let val: serde_json::Value = serde_json::from_str(raw)
+                .map_err(|e| BotError::InvalidInput(format!("{label} is invalid JSON: {e}")))?;
+            let Some(items) = val.as_array() else {
+                return Err(BotError::InvalidInput(format!(
+                    "{label} must be a JSON string array"
+                )));
+            };
+            if items.len() > MAX_TRIGGER_LIST_ITEMS {
+                return Err(BotError::InvalidInput(format!(
+                    "{label} exceeds {MAX_TRIGGER_LIST_ITEMS} items"
+                )));
+            }
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(BotError::InvalidInput(format!(
+                        "{label} entries must be strings"
+                    )));
+                };
+                if s.is_empty()
+                    || s.len() > MAX_TRIGGER_ITEM_BYTES
+                    || s != s.trim()
+                    || s.chars()
+                        .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+                {
+                    return Err(BotError::InvalidInput(format!(
+                        "{label} entry is empty, untrimmed, oversized, or contains forbidden chars"
+                    )));
+                }
+            }
+            Ok(())
+        }
+
         validate_ident("rule_id", &row.rule_id, 128)?;
         validate_ident("profile_slug", &row.profile_slug, 64)?;
         validate_ident("action_template_id", &row.action_template_id, 128)?;
@@ -886,6 +931,23 @@ impl BotStateStore {
                 "trigger rule author_trust_rank must be >= 3 (VerifiedArtifact)".to_owned(),
             ));
         }
+        if row.author_pubkey == [0u8; 32] {
+            return Err(BotError::InvalidInput(
+                "trigger rule author_pubkey must not be all-zero".to_owned(),
+            ));
+        }
+        if row.author_signature == [0u8; 64] {
+            return Err(BotError::InvalidInput(
+                "trigger rule author_signature must not be all-zero".to_owned(),
+            ));
+        }
+        if row.created_ns < 0 {
+            return Err(BotError::InvalidInput(
+                "trigger rule created_ns must be non-negative".to_owned(),
+            ));
+        }
+        validate_trigger_json_list("allowed_events_json", &row.allowed_events_json)?;
+        validate_trigger_json_list("allowed_senders_json", &row.allowed_senders_json)?;
         if !(1..=1_000).contains(&row.max_fires_per_hour) {
             return Err(BotError::InvalidInput(
                 "trigger rule max_fires_per_hour must be within 1..=1000".to_owned(),
@@ -940,6 +1002,7 @@ impl BotStateStore {
 
     /// Reads one `bot_trigger_rules` row by `rule_id`.
     pub fn get_trigger_rule(&self, rule_id: &str) -> Result<Option<BotTriggerRuleRow>, BotError> {
+        validate_ident("rule_id", rule_id, 128)?;
         self.with_conn_mut(|conn| {
             conn.query_row(
                 "SELECT rule_id, profile_slug, provider, author_trust_rank, author_pubkey,
@@ -958,6 +1021,8 @@ impl BotStateStore {
                             )
                         })?;
                     let rank_i64: i64 = row.get(3)?;
+                    let author_trust_rank = u8::try_from(rank_i64)
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, rank_i64))?;
                     let pk_vec: Vec<u8> = row.get(4)?;
                     let pk: [u8; 32] = pk_vec.try_into().map_err(|_| {
                         rusqlite::Error::InvalidColumnType(
@@ -975,19 +1040,23 @@ impl BotStateStore {
                         )
                     })?;
                     let max_fires_i64: i64 = row.get(9)?;
+                    let max_fires_per_hour = u32::try_from(max_fires_i64)
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(9, max_fires_i64))?;
                     let spend_i64: i64 = row.get(10)?;
+                    let spend_cap_micro_usd = u64::try_from(spend_i64)
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(10, spend_i64))?;
                     Ok(BotTriggerRuleRow {
                         rule_id: row.get(0)?,
                         profile_slug: row.get(1)?,
                         provider,
-                        author_trust_rank: u8::try_from(rank_i64).unwrap_or(0),
+                        author_trust_rank,
                         author_pubkey: pk,
                         author_signature: sig,
                         allowed_events_json: row.get(6)?,
                         allowed_senders_json: row.get(7)?,
                         action_template_id: row.get(8)?,
-                        max_fires_per_hour: u32::try_from(max_fires_i64).unwrap_or(0),
-                        spend_cap_micro_usd: u64::try_from(spend_i64).unwrap_or(0),
+                        max_fires_per_hour,
+                        spend_cap_micro_usd,
                         created_ns: row.get(11)?,
                     })
                 },
