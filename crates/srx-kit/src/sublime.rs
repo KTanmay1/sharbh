@@ -329,6 +329,20 @@ fn map_sublime_command(cmd: &str) -> Option<&'static str> {
         "select_to_eof" => Some("editor.select_to_eof"),
         "collapse_selections_to_start" => Some("editor.collapse_selections_to_start"),
         "collapse_selections_to_end" => Some("editor.collapse_selections_to_end"),
+        "split_lines_on_pipe" => Some("editor.split_lines_on_pipe"),
+        "join_lines_pipe" => Some("editor.join_lines_pipe"),
+        "sort_lines_by_last_word" => Some("editor.sort_lines_by_last_word"),
+        "trim_empty_edge_lines" => Some("editor.trim_empty_edge_lines"),
+        "c_string_escape" => Some("editor.c_string_escape"),
+        "c_string_unescape" => Some("editor.c_string_unescape"),
+        "rot47" => Some("editor.rot47"),
+        "strip_non_ascii" => Some("editor.strip_non_ascii"),
+        "collapse_spaces" => Some("editor.collapse_spaces"),
+        "reverse_chars_per_line" => Some("editor.reverse_chars_per_line"),
+        "wrap_with_double_quotes" => Some("editor.wrap_with_double_quotes"),
+        "wrap_with_single_quotes" => Some("editor.wrap_with_single_quotes"),
+        "wrap_with_angle_brackets" => Some("editor.wrap_with_angle_brackets"),
+        "drop_first_cursor" => Some("editor.drop_first_cursor"),
         _ => None,
     }
 }
@@ -631,6 +645,20 @@ fn is_allowed_sublime_command_id(cmd_id: &str) -> bool {
             | "editor.select_to_eof"
             | "editor.collapse_selections_to_start"
             | "editor.collapse_selections_to_end"
+            | "editor.split_lines_on_pipe"
+            | "editor.join_lines_pipe"
+            | "editor.sort_lines_by_last_word"
+            | "editor.trim_empty_edge_lines"
+            | "editor.c_string_escape"
+            | "editor.c_string_unescape"
+            | "editor.rot47"
+            | "editor.strip_non_ascii"
+            | "editor.collapse_spaces"
+            | "editor.reverse_chars_per_line"
+            | "editor.wrap_with_double_quotes"
+            | "editor.wrap_with_single_quotes"
+            | "editor.wrap_with_angle_brackets"
+            | "editor.drop_first_cursor"
     )
 }
 
@@ -3380,6 +3408,43 @@ command = "editor.add_next_match"
             import_sublime_keymap_jsonc(raw).unwrap_or_else(|e| panic!("import failed: {e}"));
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].command_id, "editor.xml_escape");
+        assert_eq!(report.blocked_safety_chords.len(), 2);
+    }
+
+    #[test]
+    fn wave6e_pipe_last_word_trim_edge_c_rot47_ascii_spaces_rev_wrap_drop_mappings() {
+        let cases = [
+            ("split_lines_on_pipe", "editor.split_lines_on_pipe"),
+            ("join_lines_pipe", "editor.join_lines_pipe"),
+            ("sort_lines_by_last_word", "editor.sort_lines_by_last_word"),
+            ("trim_empty_edge_lines", "editor.trim_empty_edge_lines"),
+            ("c_string_escape", "editor.c_string_escape"),
+            ("c_string_unescape", "editor.c_string_unescape"),
+            ("rot47", "editor.rot47"),
+            ("strip_non_ascii", "editor.strip_non_ascii"),
+            ("collapse_spaces", "editor.collapse_spaces"),
+            ("reverse_chars_per_line", "editor.reverse_chars_per_line"),
+            ("wrap_with_double_quotes", "editor.wrap_with_double_quotes"),
+            ("wrap_with_single_quotes", "editor.wrap_with_single_quotes"),
+            (
+                "wrap_with_angle_brackets",
+                "editor.wrap_with_angle_brackets",
+            ),
+            ("drop_first_cursor", "editor.drop_first_cursor"),
+        ];
+        for (sub_cmd, srx_cmd) in cases {
+            assert_eq!(map_sublime_command(sub_cmd), Some(srx_cmd));
+            assert!(is_allowed_sublime_command_id(srx_cmd));
+        }
+        let raw = r#"[
+            { "keys": ["alt+a"], "command": "rot47" },
+            { "keys": ["escape"], "command": "drop_first_cursor" },
+            { "keys": ["super+alt+r"], "command": "rot47" }
+        ]"#;
+        let (rules, report) =
+            import_sublime_keymap_jsonc(raw).unwrap_or_else(|e| panic!("import failed: {e}"));
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].command_id, "editor.rot47");
         assert_eq!(report.blocked_safety_chords.len(), 2);
     }
 }
