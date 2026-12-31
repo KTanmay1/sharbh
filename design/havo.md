@@ -145,7 +145,7 @@ flowchart LR
 | 5 | Latency: idle, AC-only local speculative pre-builds | `sharbh` | `RFC-H1B` | `Draft` | [speculate.md](./speculate.md) | `speculative_prebuilds`, `srx-sys::hardware` `PowerSourceProbe`, `SpeculatePlanItem`. |
 | 6 | Trust: capability-sealed generated code components | `sharbh` -> `shulni` | `ADR-0040` -> `RFC-H4` | `Folded` (MVP) / `Staged` (`WASI 0.3`) | [ADR-0007](../adr/0007-sandbox.md), [ADR-0009](../adr/0009-shulini.md) | Linear-memory `srx_eval_v1` now; `WASI 0.3` waits for `Shulni` gate `G10`. |
 | 7 | Empirical future-cost badges (fan-out, churn, RSS deltas) | `sharbh` | `RFC-A` + `RFC-H1` | `Landed` | [attention.md](./attention.md), [ADR-0045](../adr/0045-attention.md) | Unweighted `ReviewProofGetV2Resp` badges on `0x0DD9`; no composite gate score. |
-| 8 | ADE builds itself (self-host gated by own evals) | `sharbh` | `Checkpoint 0C` + `0C-B` | `Landed` (`0C`) / `Staged` (`0C-B`) | [bootstrap.md](./bootstrap.md), [ADR-0042](../adr/0042-bootstrap.md) | External `N-1` verifier live; `hub` merge, outbox, and `quorum_m >= 2` in `0C-B`. |
+| 8 | ADE builds itself (self-host gated by own evals) | `sharbh` | `Checkpoint 0C` + `0C-B` | `Landed` (`0C` + `0C-B`) | [bootstrap.md](./bootstrap.md), [ADR-0042](../adr/0042-bootstrap.md) | External `N-1` verifier, `hub` merge, `"srx_bootstrap_v1"` outbox, `quorum_m >= 2`, and `< 5 s` `FREEZE` live. |
 | 9 | Kill the file and repo (content-addressed semantic graph) | `shulni` | `RFC-H4` (Track B) | `Staged` (Post-`G10`) | [shulini.md](./shulini.md), [ADR-0009](../adr/0009-shulini.md) | Out-of-process `Interop` (`CLI`/`LSP`/`.wasm`) with `.sn`/Git export views. |
 | 10 | Humans review intent, not diffs, plus proof-carrying code | `sharbh` + `shulni` | `RFC-A` -> `RFC-H4` | `Landed` (`RFC-A`) / `Staged` (`RFC-H4`) | [review.md](./review.md), [ADR-0009](../adr/0009-shulini.md) | `review_proof.rs` and `Lane::Control` live; `.sn` proofs wait for `G10`. |
 | 11 | Nightly per-repo LoRA adapters and off-box context forks | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-H3` | `Staged` (`v0.4.0+`) | [enterprise.md](./enterprise.md), [ADR-0020](../adr/0020-commercial.md) | Off-box `>= 64 GiB` GPU, `LoraJobAdapter`, blind `eval_runs`, `DeclassificationReceipt`. |
@@ -172,16 +172,9 @@ flowchart LR
 * **`RFC-C2` (`Landed`):** Stateful runtime twins via `Mandrh` `fork_world()`, `RuntimeTwinProvider`, and scrubbed `OTLP` ingestion (`EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`, [twin.md](./twin.md), [ADR-0048](../adr/0048-twin.md)).
 * **`ADR-0044` (`Landed`):** Solo Multica workflow parity (`KERNEL_V20_DDL`, [multica.md](./multica.md)).
 * **`RFC-H1` (`Landed`):** Lexicographic `HAVO`, taste priors, `Lane 0` `Checkers-First`, and future-cost badges (`KERNEL_V21_DDL` = `94` tables, `EXT_CAP_HAVO_V1`, `0x0DF0..=0x0DF5`, taste hardening `50f2a5765`, [attention.md](./attention.md), [ADR-0045](../adr/0045-attention.md)).
-* **Checkpoint `0C` (`Landed`):** External `N-1` bootstrap verifier, `DSSE` receipts, `is_bootstrap_protected_path`, scrubbed launcher, and Round 1 hardening `8a9fa51a1` ([bootstrap.md](./bootstrap.md), [ADR-0042](../adr/0042-bootstrap.md)).
+* **Checkpoint `0C` + `0C-B` (`Landed`):** External `N-1` bootstrap verifier, `DSSE` receipts, `is_bootstrap_protected_path`, scrubbed launcher, Round 1 hardening `8a9fa51a1`, and `0C-B` follow-up (`17ef46864`, `dc0354f1e`: `hub.rs` consolidation, `"srx_bootstrap_v1"` outbox, `'bootstrap:selfhost'` scope/IPC, `quorum_m >= 2`, `SqliteNonceReplayStore`, `< 5 s` `FREEZE` process-group abort, strict cross-OS sandbox env) ([bootstrap.md](./bootstrap.md), [ADR-0042](../adr/0042-bootstrap.md)).
 * **`ADR-0046` (`Landed`):** Edge ingress and `ScheduledGrantV1` (`KERNEL_V22_DDL` = `95` tables, `EXT_CAP_EDGE_INGRESS_V1`, `0x0148..=0x014F`, [ingress.md](./ingress.md)).
 * **`ADR-0047` (`Landed`):** Phase 0 game retirement ([ADR-0047](../adr/0047-studios.md)).
-
-### Checkpoint `0C-B` — Bootstrap Hardening Follow-Up
-
-* Consolidate `crates/srx-verify/src/dsse.rs` verification onto `crates/srx-policy/src/hub.rs` ([updater.md](./updater.md)).
-* Add the `srx-audit.db` `"srx_bootstrap_v1"` writer and outbox flow.
-* Add `org_policy_state` `'bootstrap:selfhost'` scope and IPC enforcement.
-* Add `< 5 s` mid-build `FREEZE` process-group termination, `quorum_m >= 2` ceremonies, `SqliteNonceReplayStore`, and strict cross-OS sandboxing.
 
 ### `RFC-H1B` — Speculative Drafts and AC Power Gate (`Draft`: [speculate.md](./speculate.md))
 
