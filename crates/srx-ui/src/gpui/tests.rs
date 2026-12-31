@@ -17173,3 +17173,72 @@ fn approval_capsule_s_key_routes_session_approval_and_blocks_in_kiosk_tv() {
         .unwrap_or_else(|| panic!("expected TvKioskReadOnly"));
     assert!(matches!(kiosk_err, SurfaceError::TvKioskReadOnly));
 }
+
+#[test]
+fn orca_gpui_worktree_and_run_helpers_enforce_kiosk_and_fail_fast_validation() {
+    let mut kiosk = SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
+    assert_eq!(
+        kiosk.update_worktree_card_state("wt-1".to_owned(), srx_proto::WorktreeCardState::InReview),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.start_run(Some("run-1".to_owned())),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.update_run_status("r1".to_owned(), "stopped"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.create_quick_worktree(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.create_quick_worktree_cow(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.commit_selected_worktree("feat: ok".to_owned()),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.push_selected_worktree("origin".to_owned()),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.draft_selected_worktree_pr(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let mut desk = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+    assert!(matches!(
+        desk.update_worktree_card_state("   ".to_owned(), srx_proto::WorktreeCardState::InProgress),
+        Err(SurfaceError::Platform(msg)) if msg.contains("worktree id cannot be empty")
+    ));
+    assert!(matches!(
+        desk.start_run(Some("   ".to_owned())),
+        Err(SurfaceError::Platform(msg)) if msg.contains("run name cannot be empty")
+    ));
+    assert!(matches!(
+        desk.update_run_status("  ".to_owned(), "stopped"),
+        Err(SurfaceError::Platform(msg)) if msg.contains("run id cannot be empty")
+    ));
+    assert!(matches!(
+        desk.update_run_status("r1".to_owned(), "bogus"),
+        Err(SurfaceError::Platform(msg)) if msg.contains("invalid run status")
+    ));
+    assert!(matches!(
+        desk.commit_selected_worktree("   ".to_owned()),
+        Err(SurfaceError::Platform(msg)) if msg.contains("commit message cannot be empty")
+    ));
+
+    let mut live = DesktopLiveState::default();
+    live.egress_tier = Some(srx_proto::EgressTier::LanVpnMesh);
+    desk.shell.set_live_state_for_test(live);
+    for bad_remote in ["", "   ", "--delete", "origin bad", "origin\nline"] {
+        assert!(matches!(
+            desk.push_selected_worktree(bad_remote.to_owned()),
+            Err(SurfaceError::Platform(msg)) if msg.contains("invalid git remote name")
+        ));
+    }
+}

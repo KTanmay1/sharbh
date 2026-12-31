@@ -894,6 +894,11 @@ impl OrchestrationStore {
         &self,
         req: &WorktreeCardUpdateReq,
     ) -> Result<WorktreeRecord, DaemonError> {
+        if req.id.trim().is_empty() {
+            return Err(DaemonError::BadRequest(
+                "worktree id cannot be empty".to_owned(),
+            ));
+        }
         let now_ns = SystemClock.now_ns();
         let conn = self.conn.lock().map_err(|_| lock_err())?;
         let changed = conn
@@ -1013,6 +1018,11 @@ impl OrchestrationStore {
     /// The caller already unlinked the Git worktree with a path-scoped command.
     /// This never runs a global prune, so it cannot disturb another worktree.
     pub fn worktree_forget(&self, id: &str) -> Result<(), DaemonError> {
+        if id.trim().is_empty() {
+            return Err(DaemonError::BadRequest(
+                "worktree id cannot be empty".to_owned(),
+            ));
+        }
         {
             let conn = self.conn.lock().map_err(|_| lock_err())?;
             conn.execute("DELETE FROM worktrees WHERE id = ?1", params![id])
@@ -2955,6 +2965,11 @@ impl OrchestrationStore {
         &self,
         req: &WorktreeCommitReq,
     ) -> Result<WorktreeCommitResp, DaemonError> {
+        if req.worktree_id.trim().is_empty() {
+            return Err(DaemonError::BadRequest(
+                "worktree id cannot be empty".to_owned(),
+            ));
+        }
         let msg = req.message.trim();
         if msg.is_empty() || msg.len() > 4_096 {
             return Err(DaemonError::BadRequest(
@@ -3209,6 +3224,11 @@ impl OrchestrationStore {
     }
 
     fn find_worktree(&self, id_or_slug: &str) -> Result<WorktreeRecord, DaemonError> {
+        if id_or_slug.trim().is_empty() {
+            return Err(DaemonError::BadRequest(
+                "worktree id cannot be empty".to_owned(),
+            ));
+        }
         let conn = self.conn.lock().map_err(|_| lock_err())?;
         conn.query_row(
             "SELECT id, slug, branch, path, base_ref, card_state, created_ns, updated_ns
@@ -6579,5 +6599,94 @@ mod tests {
         assert_eq!(truncated.len(), 255);
         assert!(truncated.bytes().all(|b| b == b'a'));
         assert_eq!(truncate_utf8_bytes("short", 256), "short");
+    }
+
+    #[test]
+    fn worktree_operations_reject_blank_ids_fail_fast() {
+        let base =
+            std::env::temp_dir().join(format!("srxd-orch-w38-wt-blank-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let state = base.join("state");
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+        let store =
+            OrchestrationStore::open(&state, ws).unwrap_or_else(|e| panic!("open store: {e}"));
+        let blank = "   ".to_owned();
+        let assert_blank = |res: Result<(), DaemonError>, label: &str| {
+            let err = res
+                .err()
+                .unwrap_or_else(|| panic!("expected blank id error for {label}"));
+            assert!(
+                matches!(&err, DaemonError::BadRequest(msg) if msg.contains("worktree id cannot be empty")),
+                "unexpected error for {label}: {err:?}"
+            );
+        };
+        assert_blank(
+            store
+                .worktree_status(&WorktreeStatusReq { id: blank.clone() })
+                .map(|_| ()),
+            "worktree_status",
+        );
+        assert_blank(
+            store
+                .worktree_diff(&WorktreeDiffReq {
+                    id: blank.clone(),
+                    cached: false,
+                })
+                .map(|_| ()),
+            "worktree_diff",
+        );
+        assert_blank(
+            store
+                .worktree_update_card(&WorktreeCardUpdateReq {
+                    id: blank.clone(),
+                    card_state: WorktreeCardState::InProgress,
+                })
+                .map(|_| ()),
+            "worktree_update_card",
+        );
+        assert_blank(
+            store.worktree_remove(&WorktreeRemoveReq {
+                id: blank.clone(),
+                force: false,
+            }),
+            "worktree_remove",
+        );
+        assert_blank(store.worktree_forget(&blank), "worktree_forget");
+        assert_blank(
+            store
+                .worktree_commit(&WorktreeCommitReq {
+                    worktree_id: blank.clone(),
+                    message: "feat: test".to_owned(),
+                    stage_all: false,
+                })
+                .map(|_| ()),
+            "worktree_commit",
+        );
+        assert_blank(
+            store
+                .worktree_push(
+                    &WorktreePushReq {
+                        worktree_id: blank.clone(),
+                        remote: Some("origin".to_owned()),
+                        set_upstream: false,
+                        approval_actor: Some("op".to_owned()),
+                    },
+                    false,
+                )
+                .map(|_| ()),
+            "worktree_push",
+        );
+        assert_blank(
+            store
+                .worktree_pr_draft(&WorktreePrDraftReq {
+                    worktree_id: blank,
+                    base_branch: None,
+                    title: None,
+                })
+                .map(|_| ()),
+            "worktree_pr_draft",
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

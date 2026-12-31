@@ -4303,19 +4303,8 @@ impl DaemonBridge {
                 Ok(summary)
             }
             "/wt-card" => {
-                let parts: Vec<&str> = rest.split_whitespace().collect();
-                if parts.len() != 2 {
-                    return Err(
-                        "usage: /wt-card <worktree_id> <todo|in-progress|in-review|completed>"
-                            .to_owned(),
-                    );
-                }
-                validate_orca_id_token(parts[0], "worktree_id", false)?;
-                let card_state = parse_worktree_card_state(parts[1])?;
-                let rec = self.update_worktree_card(&WorktreeCardUpdateReq {
-                    id: parts[0].to_owned(),
-                    card_state,
-                })?;
+                let req = parse_wt_card_slash_args(rest)?;
+                let rec = self.update_worktree_card(&req)?;
                 let _ = Self::new(self.state_dir.clone()).sync_into(app);
                 let summary = app.scrub_text(&format!(
                     "[srxd] wt updated id={} slug={} state={}",
@@ -4327,19 +4316,13 @@ impl DaemonBridge {
                 Ok(summary)
             }
             "/wt-remove" => {
-                let parts: Vec<&str> = rest.split_whitespace().collect();
-                let id = parts
-                    .first()
-                    .copied()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "usage: /wt-remove <worktree_id> [--force]".to_owned())?;
-                let force = parts.iter().skip(1).any(|p| *p == "--force");
-                self.remove_worktree(&WorktreeRemoveReq {
-                    id: id.to_owned(),
-                    force,
-                })?;
+                let req = parse_wt_remove_slash_args(rest)?;
+                self.remove_worktree(&req)?;
                 let _ = Self::new(self.state_dir.clone()).sync_into(app);
-                let summary = app.scrub_text(&format!("[srxd] wt removed id={id} force={force}"));
+                let summary = app.scrub_text(&format!(
+                    "[srxd] wt removed id={} force={}",
+                    req.id, req.force
+                ));
                 app.push_chat_line(&summary);
                 Ok(summary)
             }
@@ -5583,6 +5566,47 @@ pub fn parse_wt_create_slash_args(rest: &str) -> Result<WorktreeCreateReq, Strin
     })
 }
 
+/// Parses `/wt-card <worktree_id> <todo|in-progress|in-review|completed>`.
+pub fn parse_wt_card_slash_args(rest: &str) -> Result<WorktreeCardUpdateReq, String> {
+    let usage = "usage: /wt-card <worktree_id> <todo|in-progress|in-review|completed>";
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() != 2 {
+        return Err(usage.to_owned());
+    }
+    validate_orca_id_token(parts[0], "worktree_id", false)?;
+    let card_state = parse_worktree_card_state(parts[1])?;
+    Ok(WorktreeCardUpdateReq {
+        id: parts[0].to_owned(),
+        card_state,
+    })
+}
+
+/// Parses `/wt-remove <worktree_id> [--force]`.
+pub fn parse_wt_remove_slash_args(rest: &str) -> Result<WorktreeRemoveReq, String> {
+    let usage = "usage: /wt-remove <worktree_id> [--force]";
+    let mut force = false;
+    let mut id: Option<&str> = None;
+    for tok in rest.split_whitespace() {
+        if tok == "--force" {
+            force = true;
+        } else if tok.starts_with('-') {
+            return Err(format!("unknown /wt-remove flag '{tok}'; {usage}"));
+        } else if id.is_none() {
+            id = Some(tok);
+        } else {
+            return Err(usage.to_owned());
+        }
+    }
+    let Some(id) = id else {
+        return Err(usage.to_owned());
+    };
+    validate_orca_id_token(id, "worktree_id", false)?;
+    Ok(WorktreeRemoveReq {
+        id: id.to_owned(),
+        force,
+    })
+}
+
 /// Parses `/worker-done <task_id> <dispatch_id> <completed|failed|blocked> [summary...]`.
 pub fn parse_worker_done_slash_args(rest: &str) -> Result<WorkerDoneReq, String> {
     let usage =
@@ -6535,6 +6559,48 @@ mod approval_binding_tests {
         assert!(parse_wt_create_slash_args("feat-a task/bad.lock").is_err());
         assert!(parse_wt_create_slash_args("feat-a b1 main extra").is_err());
         assert!(parse_wt_create_slash_args("feat\u{202e}a").is_err());
+    }
+
+    #[test]
+    fn parse_wt_card_and_remove_slash_args_validate_flags_and_ids() {
+        let card = parse_wt_card_slash_args("wt-1 in-review")
+            .unwrap_or_else(|e| panic!("wt-card failed: {e}"));
+        assert_eq!(card.id, "wt-1");
+        assert_eq!(card.card_state, WorktreeCardState::InReview);
+        for bad in [
+            "",
+            "wt-1",
+            "wt-1 in-review extra",
+            "wt-1 bogus",
+            "wt\u{202e}1 todo",
+        ] {
+            assert!(
+                parse_wt_card_slash_args(bad).is_err(),
+                "expected reject for /wt-card {bad:?}"
+            );
+        }
+
+        let rm =
+            parse_wt_remove_slash_args("wt-1").unwrap_or_else(|e| panic!("wt-remove failed: {e}"));
+        assert_eq!(rm.id, "wt-1");
+        assert!(!rm.force);
+
+        let rm_after = parse_wt_remove_slash_args("wt-1 --force")
+            .unwrap_or_else(|e| panic!("wt-remove after failed: {e}"));
+        assert_eq!(rm_after.id, "wt-1");
+        assert!(rm_after.force);
+
+        let rm_before = parse_wt_remove_slash_args("--force wt-1")
+            .unwrap_or_else(|e| panic!("wt-remove before failed: {e}"));
+        assert_eq!(rm_before.id, "wt-1");
+        assert!(rm_before.force);
+
+        for bad in ["", "--force", "wt-1 --bogus", "wt-1 wt-2", "wt\u{202e}1"] {
+            assert!(
+                parse_wt_remove_slash_args(bad).is_err(),
+                "expected reject for /wt-remove {bad:?}"
+            );
+        }
     }
 
     #[test]

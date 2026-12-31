@@ -1800,6 +1800,15 @@ fn orca_parity_six_surface_and_fail_closed_gate() {
         .unwrap_or_else(|e| panic!("parse_worker_done_slash_args: {e}"));
     assert_eq!(parsed_done.outcome, srx_proto::OrchTaskStatus::Completed);
     assert!(srx_tui::daemon::parse_wt_create_slash_args("feat-1 --bogus").is_err());
+    let parsed_wc = srx_tui::daemon::parse_wt_card_slash_args("wt-1 in-review")
+        .unwrap_or_else(|e| panic!("parse_wt_card_slash_args: {e}"));
+    assert_eq!(parsed_wc.card_state, srx_proto::WorktreeCardState::InReview);
+    assert!(srx_tui::daemon::parse_wt_card_slash_args("wt-1 bogus").is_err());
+    let parsed_wr = srx_tui::daemon::parse_wt_remove_slash_args("--force wt-1")
+        .unwrap_or_else(|e| panic!("parse_wt_remove_slash_args: {e}"));
+    assert!(parsed_wr.force);
+    assert_eq!(parsed_wr.id, "wt-1");
+    assert!(srx_tui::daemon::parse_wt_remove_slash_args("wt-1 --bogus").is_err());
     assert!(srx_tui::daemon::parse_worker_done_slash_args("t1 d1 dispatched").is_err());
     let parsed_gc = srx_tui::daemon::parse_gate_create_slash_args("r1 Ship v0.1?")
         .unwrap_or_else(|e| panic!("parse_gate_create_slash_args: {e}"));

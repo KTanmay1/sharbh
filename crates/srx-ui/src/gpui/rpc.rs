@@ -1110,6 +1110,12 @@ impl SharbhDesktopView {
         if self.shell.is_kiosk_tv() {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        let trimmed_msg = message.trim();
+        if trimmed_msg.is_empty() {
+            return Err(SurfaceError::Platform(
+                "commit message cannot be empty".to_owned(),
+            ));
+        }
         let Some(wt_id) = self.selected_worktree.clone() else {
             return Err(SurfaceError::Platform("no worktree selected".to_owned()));
         };
@@ -1119,7 +1125,7 @@ impl SharbhDesktopView {
                     .dispatch_live_action(DesktopLiveAction::CommitWorktree(
                         srx_proto::WorktreeCommitReq {
                             worktree_id: wt_id.clone(),
-                            message,
+                            message: trimmed_msg.to_owned(),
                             stage_all: true,
                         },
                     ))?
@@ -1146,6 +1152,15 @@ impl SharbhDesktopView {
             self.status_message = "Worktree push blocked in AirgapLocal mode.".to_owned();
             return Err(SurfaceError::Platform(self.status_message.clone()));
         }
+        let trimmed_remote = remote.trim();
+        if trimmed_remote.is_empty()
+            || trimmed_remote.starts_with('-')
+            || trimmed_remote
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(SurfaceError::Platform("invalid git remote name".to_owned()));
+        }
         let Some(wt_id) = self.selected_worktree.clone() else {
             return Err(SurfaceError::Platform("no worktree selected".to_owned()));
         };
@@ -1155,7 +1170,7 @@ impl SharbhDesktopView {
                     .dispatch_live_action(DesktopLiveAction::PushWorktree(
                         srx_proto::WorktreePushReq {
                             worktree_id: wt_id.clone(),
-                            remote: Some(remote.clone()),
+                            remote: Some(trimmed_remote.to_owned()),
                             set_upstream: false,
                             approval_actor: Some("desktop-operator".to_owned()),
                         },
@@ -1168,7 +1183,7 @@ impl SharbhDesktopView {
             return Ok(self.status_message.clone());
         }
         self.status_message =
-            format!("Push unavailable for worktree {wt_id} to {remote} (offline).");
+            format!("Push unavailable for worktree {wt_id} to {trimmed_remote} (offline).");
         Err(SurfaceError::Platform(self.status_message.clone()))
     }
 

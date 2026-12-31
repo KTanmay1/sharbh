@@ -44,15 +44,24 @@ impl SharbhDesktopView {
         worktree_id: String,
         card_state: WorktreeCardState,
     ) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let trimmed_id = worktree_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(SurfaceError::Platform(
+                "worktree id cannot be empty".to_owned(),
+            ));
+        }
         let _ = self
             .shell
             .dispatch_live_action(DesktopLiveAction::UpdateWorktreeCard(
                 WorktreeCardUpdateReq {
-                    id: worktree_id.clone(),
+                    id: trimmed_id.to_owned(),
                     card_state,
                 },
             ))?;
-        self.status_message = format!("Worktree {worktree_id} moved to {}.", card_state.as_str());
+        self.status_message = format!("Worktree {trimmed_id} moved to {}.", card_state.as_str());
         self.refresh_daemon();
         Ok(())
     }
@@ -90,7 +99,21 @@ impl SharbhDesktopView {
 
     /// Starts a new orchestration run via `srxd` (blocked in TV kiosk mode).
     pub fn start_run(&mut self, name: Option<String>) -> Result<RunRecord, SurfaceError> {
-        let run_name = name.unwrap_or_else(|| format!("run-{}", self.run_counter));
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let run_name = match name {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(SurfaceError::Platform(
+                        "run name cannot be empty".to_owned(),
+                    ));
+                }
+                trimmed.to_owned()
+            }
+            None => format!("run-{}", self.run_counter),
+        };
         let result = self
             .shell
             .dispatch_live_action(DesktopLiveAction::CreateRun(RunCreateReq {
@@ -116,18 +139,35 @@ impl SharbhDesktopView {
         run_id: String,
         status: &str,
     ) -> Result<RunRecord, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let trimmed_id = run_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(SurfaceError::Platform("run id cannot be empty".to_owned()));
+        }
+        let normalized = match status.trim().to_ascii_lowercase().as_str() {
+            "active" => "active",
+            "stopped" => "stopped",
+            "completed" => "completed",
+            other => {
+                return Err(SurfaceError::Platform(format!(
+                    "invalid run status '{other}'; expected active, stopped, or completed"
+                )));
+            }
+        };
         let result = self
             .shell
             .dispatch_live_action(DesktopLiveAction::UpdateRun(RunUpdateReq {
-                run_id,
-                status: status.to_owned(),
+                run_id: trimmed_id.to_owned(),
+                status: normalized.to_owned(),
             }))?;
         let DesktopLiveResult::Run(record) = result else {
             return Err(SurfaceError::Platform(
                 "unexpected srxd response for UpdateRun".to_owned(),
             ));
         };
-        let verb = match status {
+        let verb = match normalized {
             "active" => "Resumed",
             "completed" => "Completed",
             _ => "Stopped",
@@ -166,6 +206,9 @@ impl SharbhDesktopView {
 
     /// Creates a quick worktree via `srxd` (blocked in TV kiosk mode).
     pub fn create_quick_worktree(&mut self) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
         let slug = format!("wt-{}", self.worktree_counter);
         let result = self
             .shell
@@ -186,6 +229,9 @@ impl SharbhDesktopView {
 
     /// Creates a quick CoW-seeded worktree via `srxd` (blocked in TV kiosk mode).
     pub fn create_quick_worktree_cow(&mut self) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
         let slug = format!("wt-{}", self.worktree_counter);
         let result = self
             .shell
