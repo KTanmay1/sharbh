@@ -16660,3 +16660,140 @@ fn zed_phase44_antigravity_preview_browser_media_pdf_and_delta_url()
 
     Ok(())
 }
+
+#[test]
+fn zed_phase44_targeted_lsp_code_action_and_named_rename()
+-> Result<(), Box<dyn std::error::Error>> {
+    use srx_editor::TextBuffer as _;
+
+    let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p44b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    let initial = "fn old_name() -> i32 { old_name() }\n";
+    std::fs::write(dir.join("src/main.rs"), initial)?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/main.rs")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursor_line = 0;
+        doc.cursor_col = 4; // inside `old_name`
+    }
+
+    // Populate two distinct code actions: index 0 preferred, index 1 non-preferred.
+    let uri = format!("file://{}/src/main.rs", dir.display());
+    let zero_pos = srx_proto::LspPosDto {
+        line: 0,
+        character: 0,
+    };
+    view.shell.ide_mut().lsp_overlay.code_actions = vec![
+        crate::ide::LspOverlayCodeAction {
+            title: "Preferred action".to_owned(),
+            kind: Some("quickfix".to_owned()),
+            is_preferred: true,
+            edits: vec![srx_proto::LspFileEditsDto {
+                uri: uri.clone(),
+                edits: vec![srx_proto::LspTextEditDto {
+                    range: srx_proto::LspRangeDto {
+                        start: zero_pos,
+                        end: zero_pos,
+                    },
+                    new_text: "// action0\n".to_owned(),
+                }],
+            }],
+        },
+        crate::ide::LspOverlayCodeAction {
+            title: "Secondary action".to_owned(),
+            kind: Some("refactor".to_owned()),
+            is_preferred: false,
+            edits: vec![srx_proto::LspFileEditsDto {
+                uri,
+                edits: vec![srx_proto::LspTextEditDto {
+                    range: srx_proto::LspRangeDto {
+                        start: zero_pos,
+                        end: zero_pos,
+                    },
+                    new_text: "// action1\n".to_owned(),
+                }],
+            }],
+        },
+    ];
+
+    assert!(view.execute_palette_action("lsp: apply code action:9").is_err());
+    assert!(view.execute_palette_action("lsp: apply code action:abc").is_err());
+    view.execute_palette_action("lsp: apply code action:1")?;
+    let after_action = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        })
+        .unwrap_or_default();
+    assert!(after_action.starts_with("// action1\n"));
+    assert!(!after_action.contains("// action0"));
+
+    // Move cursor to `old_name` on line 1 after the inserted comment.
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursor_line = 1;
+        doc.cursor_col = 4;
+    }
+
+    // Named rename validates identifier and prepares + applies rename preview.
+    assert!(view.execute_palette_action("lsp: rename:").is_err());
+    assert!(view.execute_palette_action("lsp: rename:bad-name").is_err());
+    assert!(view.execute_palette_action("lsp: rename:old_name").is_err());
+    view.execute_palette_action("lsp: rename:better_name")?;
+    assert!(
+        !view.shell.ide().lsp_overlay.rename_preview.is_empty(),
+        "expected rename preview entries"
+    );
+    assert!(
+        view.shell
+            .ide()
+            .lsp_overlay
+            .rename_preview
+            .iter()
+            .all(|e| e.new_text == "better_name")
+    );
+    view.execute_palette_action("lsp: apply rename")?;
+    let after_rename = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        })
+        .unwrap_or_default();
+    assert!(after_rename.contains("fn better_name() -> i32 { better_name() }"));
+    assert!(view.execute_palette_action("lsp: rename:better_name").is_err());
+
+    // TV kiosk refuses both targeted LSP actions.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/main.rs")?;
+    for cmd in ["lsp: apply code action:0", "lsp: rename:kiosk_name"] {
+        assert_eq!(
+            kiosk.execute_palette_action(cmd),
+            Err(SurfaceError::TvKioskReadOnly),
+            "expected kiosk refusal for {cmd}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

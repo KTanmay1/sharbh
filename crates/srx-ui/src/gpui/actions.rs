@@ -6831,127 +6831,7 @@ impl SharbhDesktopView {
                 }
             }
             "lsp: rename" => {
-                if kiosk {
-                    return Err(SurfaceError::TvKioskReadOnly);
-                }
-                let Some((rel_path, line, col, ident, full_text)) =
-                    self.workspace.active_doc.as_ref().map(|d| {
-                        let line_txt = d.buffer.line_utf8(d.cursor_line as u64).unwrap_or_default();
-                        let ident = active_ident_at_cursor(&line_txt, d.cursor_col);
-                        let full = d
-                            .buffer
-                            .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
-                            .unwrap_or_default();
-                        (d.rel_path.clone(), d.cursor_line, d.cursor_col, ident, full)
-                    })
-                else {
-                    return Err(SurfaceError::Platform(
-                        "no active editor document".to_owned(),
-                    ));
-                };
-                if ident.is_empty() {
-                    return Err(SurfaceError::Platform(
-                        "no symbol at cursor to rename".to_owned(),
-                    ));
-                }
-                let candidate = self.editor_line_buf.trim();
-                let new_name = if !candidate.is_empty()
-                    && candidate != ident
-                    && candidate
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    candidate.to_owned()
-                } else {
-                    format!("{ident}_renamed")
-                };
-                if let Some(dir) = self.shell.daemon_state_dir()
-                    && let Some(root) = self.workspace.root.clone()
-                {
-                    let (lang_id, _, _) = lsp_lang_and_command(&rel_path);
-                    let req = srx_proto::LspRenameReq {
-                        language_id: lang_id.to_owned(),
-                        uri: format!("file://{}/{rel_path}", root.display()),
-                        pos: srx_proto::LspPosDto {
-                            line: u32::try_from(line).unwrap_or(u32::MAX),
-                            character: u32::try_from(col).unwrap_or(u32::MAX),
-                        },
-                        new_name: new_name.clone(),
-                    };
-                    let ws_root_cb = root.clone();
-                    let old_ident = ident;
-                    let syncs = self.lsp_build_syncs(lang_id, false);
-                    let open = std::sync::Arc::clone(&self.lsp_open_docs);
-                    self.status_message = format!("Renaming '{old_ident}' -> '{new_name}'...");
-                    let dispatched = self.dispatch_bg_ipc(move || {
-                        let client = DesktopDaemonClient::new(dir);
-                        // Send the full current text of every open document first, in FIFO order.
-                        let snapshot = match lsp_run_syncs(&client, &open, syncs) {
-                            Ok(snap) => snap,
-                            Err(reason) => {
-                                return Box::new(move |view: &mut SharbhDesktopView| {
-                                    view.status_message = format!("LSP rename skipped: {reason}");
-                                });
-                            }
-                        };
-                        let res = client.lsp_rename(&req);
-                        Box::new(move |view: &mut SharbhDesktopView| {
-                            match res {
-                                Ok(resp) => {
-                                    let mut preview = Vec::new();
-                                    for file in &resp.files {
-                                        let Some(rel) =
-                                            rel_path_from_workspace_file_uri(&ws_root_cb, &file.uri)
-                                        else {
-                                            continue;
-                                        };
-                                        for edit in &file.edits {
-                                            if preview.len() < crate::ide::MAX_LSP_OVERLAY_ITEMS {
-                                                preview.push(crate::ide::LspRenamePreviewEntry {
-                                                    path: rel.clone(),
-                                                    line: edit.range.start.line,
-                                                    old_text: old_ident.clone(),
-                                                    new_text: edit.new_text.clone(),
-                                                });
-                                            }
-                                        }
-                                    }
-                                    let count = preview.len();
-                                    view.shell.ide_mut().lsp_overlay.rename_preview = preview;
-                                    match view.apply_lsp_workspace_edits_guarded(
-                                        resp.files,
-                                        snapshot.as_ref(),
-                                    ) {
-                                        Ok((applied, files_touched)) => {
-                                            view.status_message = format!(
-                                                "Prepared {count} rename edit(s) (applied {applied} across {files_touched} file(s))."
-                                            );
-                                        }
-                                        Err(err) => {
-                                            view.status_message =
-                                                format!("LSP rename blocked: {err}");
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    view.status_message = format!("LSP rename failed: {err}");
-                                }
-                            }
-                        })
-                    });
-                    if !dispatched {
-                        self.status_message =
-                            "LSP rename not started: background queue is busy.".to_owned();
-                    }
-                } else {
-                    let preview =
-                        collect_local_rename_preview(&rel_path, &full_text, &ident, &new_name);
-                    let count = preview.len();
-                    self.shell.ide_mut().lsp_overlay.rename_preview = preview;
-                    self.status_message = format!(
-                        "Prepared {count} rename preview(s) for '{ident}' -> '{new_name}'."
-                    );
-                }
+                self.run_lsp_rename(None, kiosk)?;
             }
             "lsp: signature help" => {
                 let Some((rel_path, line, col, full_text)) =
@@ -7488,6 +7368,19 @@ impl SharbhDesktopView {
                         .as_deref()
                         .unwrap_or(trimmed);
                     self.status_message = format!("Opened embedded Delta preview: {shown}");
+                } else if let Some(raw_idx) = action_id.strip_prefix("lsp: apply code action:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let idx = raw_idx.trim().parse::<usize>().map_err(|_| {
+                        SurfaceError::Platform(format!(
+                            "invalid code action index: {}",
+                            raw_idx.trim()
+                        ))
+                    })?;
+                    let _ = self.apply_lsp_code_action(idx)?;
+                } else if let Some(raw_name) = action_id.strip_prefix("lsp: rename:") {
+                    self.run_lsp_rename(Some(raw_name.trim()), kiosk)?;
                 } else {
                     return Err(SurfaceError::Platform(format!(
                         "unknown palette action: {action_id}"
@@ -10159,6 +10052,152 @@ impl SharbhDesktopView {
             "[{target_sev}] {target_path}:{} {target_msg}",
             target_line + 1
         );
+        Ok(())
+    }
+
+    /// Prepares and applies (when connected to `srxd`) an LSP symbol rename.
+    fn run_lsp_rename(
+        &mut self,
+        explicit_name: Option<&str>,
+        kiosk: bool,
+    ) -> Result<(), SurfaceError> {
+        if kiosk {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let Some((rel_path, line, col, ident, full_text)) =
+            self.workspace.active_doc.as_ref().map(|d| {
+                let line_txt = d.buffer.line_utf8(d.cursor_line as u64).unwrap_or_default();
+                let ident = active_ident_at_cursor(&line_txt, d.cursor_col);
+                let full = d
+                    .buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .unwrap_or_default();
+                (d.rel_path.clone(), d.cursor_line, d.cursor_col, ident, full)
+            })
+        else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        if ident.is_empty() {
+            return Err(SurfaceError::Platform(
+                "no symbol at cursor to rename".to_owned(),
+            ));
+        }
+        let new_name = match explicit_name {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty()
+                    || !trimmed
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    return Err(SurfaceError::Platform(format!(
+                        "invalid rename identifier '{trimmed}'"
+                    )));
+                }
+                if trimmed == ident {
+                    return Err(SurfaceError::Platform(format!(
+                        "new name '{trimmed}' matches current symbol"
+                    )));
+                }
+                trimmed.to_owned()
+            }
+            None => {
+                let candidate = self.editor_line_buf.trim();
+                if !candidate.is_empty()
+                    && candidate != ident
+                    && candidate
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    candidate.to_owned()
+                } else {
+                    format!("{ident}_renamed")
+                }
+            }
+        };
+        if let Some(dir) = self.shell.daemon_state_dir()
+            && let Some(root) = self.workspace.root.clone()
+        {
+            let (lang_id, _, _) = lsp_lang_and_command(&rel_path);
+            let req = srx_proto::LspRenameReq {
+                language_id: lang_id.to_owned(),
+                uri: format!("file://{}/{rel_path}", root.display()),
+                pos: srx_proto::LspPosDto {
+                    line: u32::try_from(line).unwrap_or(u32::MAX),
+                    character: u32::try_from(col).unwrap_or(u32::MAX),
+                },
+                new_name: new_name.clone(),
+            };
+            let ws_root_cb = root.clone();
+            let old_ident = ident;
+            let syncs = self.lsp_build_syncs(lang_id, false);
+            let open = std::sync::Arc::clone(&self.lsp_open_docs);
+            self.status_message = format!("Renaming '{old_ident}' -> '{new_name}'...");
+            let dispatched = self.dispatch_bg_ipc(move || {
+                let client = DesktopDaemonClient::new(dir);
+                // Send the full current text of every open document first, in FIFO order.
+                let snapshot = match lsp_run_syncs(&client, &open, syncs) {
+                    Ok(snap) => snap,
+                    Err(reason) => {
+                        return Box::new(move |view: &mut SharbhDesktopView| {
+                            view.status_message = format!("LSP rename skipped: {reason}");
+                        });
+                    }
+                };
+                let res = client.lsp_rename(&req);
+                Box::new(move |view: &mut SharbhDesktopView| match res {
+                    Ok(resp) => {
+                        let mut preview = Vec::new();
+                        for file in &resp.files {
+                            let Some(rel) =
+                                rel_path_from_workspace_file_uri(&ws_root_cb, &file.uri)
+                            else {
+                                continue;
+                            };
+                            for edit in &file.edits {
+                                if preview.len() < crate::ide::MAX_LSP_OVERLAY_ITEMS {
+                                    preview.push(crate::ide::LspRenamePreviewEntry {
+                                        path: rel.clone(),
+                                        line: edit.range.start.line,
+                                        old_text: old_ident.clone(),
+                                        new_text: edit.new_text.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        let count = preview.len();
+                        view.shell.ide_mut().lsp_overlay.rename_preview = preview;
+                        match view.apply_lsp_workspace_edits_guarded(resp.files, snapshot.as_ref())
+                        {
+                            Ok((applied, files_touched)) => {
+                                view.status_message = format!(
+                                    "Prepared {count} rename edit(s) (applied {applied} across {files_touched} file(s))."
+                                );
+                            }
+                            Err(err) => {
+                                view.status_message = format!("LSP rename blocked: {err}");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        view.status_message = format!("LSP rename failed: {err}");
+                    }
+                })
+            });
+            if !dispatched {
+                self.status_message =
+                    "LSP rename not started: background queue is busy.".to_owned();
+            }
+        } else {
+            let preview = collect_local_rename_preview(&rel_path, &full_text, &ident, &new_name);
+            let count = preview.len();
+            self.shell.ide_mut().lsp_overlay.rename_preview = preview;
+            self.status_message = format!(
+                "Prepared {count} rename preview(s) for '{ident}' -> '{new_name}'."
+            );
+        }
         Ok(())
     }
 
