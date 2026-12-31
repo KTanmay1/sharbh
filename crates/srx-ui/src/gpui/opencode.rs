@@ -2196,7 +2196,7 @@ impl SharbhDesktopView {
                 let client = DesktopDaemonClient::new(sd);
                 let result = client.voice_session(&srx_proto::VoiceSessionReq {
                     session_id,
-                    action: "check".to_owned(),
+                    action: "dictate".to_owned(),
                     transcript_utf8: Some(clean),
                     audio_digest_hex: None,
                     confidence_bps: 9500,
