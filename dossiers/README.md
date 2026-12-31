@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1182 (7 manual source-level audits + 1175 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 718 | `Disqualified`: 122
+* **Total Tool Dossiers:** 1190 (7 manual source-level audits + 1183 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 726 | `Disqualified`: 122
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 48 ADRs | 31 feature docs (27 subsystem) | 560 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1393,3 +1393,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | insta | [insta](./insta/README.md) | Open-source, **Apache-2.0** *(Rust snapshot testing crate with cargo-insta TUI and vscode-insta)* | **Interop** |
 | cargo-generate | [cargo-generate](./cargo-generate/README.md) | Open-source, **Apache-2.0** and **MIT** *(Rust project scaffolder with liquid/rhai; alias ashleygwilliams/cargo-generate)* | **Interop** |
 | cargo-release | [cargo-release](./cargo-release/README.md) | Open-source, **Apache-2.0** and **MIT** *(Dry-run-first Cargo release CLI; alias sunng87/cargo-release)* | **Interop** |
+| cross | [cross](./cross/README.md) | Open-source, **Apache-2.0** and **MIT** *(Containerized Cargo cross-build and QEMU test wrapper; alias rust-embedded/cross)* | **Interop** |
+| cargo-bloat | [cargo-bloat](./cargo-bloat/README.md) | Open-source, **MIT** *(Binary-size and compile-time analyzer; dormant since 2024-05-10)* | **Interop** |
+| criterion | [criterion](./criterion/README.md) | Open-source, **Apache-2.0** and **MIT** *(Statistics-driven Rust micro-benchmarking harness; alias japaric/criterion.rs)* | **Interop** |
+| divan | [divan](./divan/README.md) | Open-source, **Apache-2.0** and **MIT** *(Lightweight Rust macro benchmark crate with AllocProfiler)* | **Interop** |
+| actionlint | [actionlint](./actionlint/README.md) | Open-source, **MIT** *(Go static checker for GitHub Actions workflow syntax, types, and scripts)* | **Interop** |
+| taplo | [taplo](./taplo/README.md) | Open-source, **MIT** *(Rust lossless TOML toolkit, formatter, schema validator, and LSP)* | **Interop** |
+| sigstore-go | [sigstore-go](./sigstore-go/README.md) | Open-source, **Apache-2.0** *(OpenSSF Sigstore Go verifier; 3 patched GHSAs, pin >= v1.4.2)* | **Interop** |
+| in-toto-golang | [in-toto-golang](./in-toto-golang/README.md) | Open-source, **Apache-2.0** *(CNCF in-toto Go library; LICENSE verified, 2 patched GHSAs, pin >= v0.11.0)* | **Interop** |

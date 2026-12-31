@@ -342,6 +342,8 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `tweag/nickel` | [nickel](./nickel/README.md) | Transferred to `nickel-lang/nickel` (verified 2026-12-31) |
 | `ashleygwilliams/cargo-generate` | [cargo-generate](./cargo-generate/README.md) | Transferred to `cargo-generate/cargo-generate` (verified 2026-12-31) |
 | `sunng87/cargo-release` | [cargo-release](./cargo-release/README.md) | Transferred to `crate-ci/cargo-release` (verified 2026-12-31) |
+| `rust-embedded/cross` | [cross](./cross/README.md) | Transferred to `cross-rs/cross` (verified 2026-12-31) |
+| `japaric/criterion.rs` | [criterion](./criterion/README.md) | Transferred to `bheisler/criterion.rs` (verified 2026-12-31) |
 
 ---
 
