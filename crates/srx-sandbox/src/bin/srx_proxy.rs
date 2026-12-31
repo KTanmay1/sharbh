@@ -1105,6 +1105,56 @@ fn write_oci_blob_atomic_0400(dest_path: &Path, bytes: &[u8]) -> Result<(), Stri
 }
 
 #[cfg(feature = "oci-fetch")]
+fn validate_oci_dest_path(dest_path_str: &str) -> Result<&Path, String> {
+    if dest_path_str.is_empty()
+        || dest_path_str.trim() != dest_path_str
+        || dest_path_str.chars().any(is_bidi_or_invisible_control)
+    {
+        return Err("invalid dest_path".to_owned());
+    }
+    let dest_path = Path::new(dest_path_str);
+    if dest_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("invalid dest_path".to_owned());
+    }
+    let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err("dest_path must have a non-empty parent directory".to_owned());
+    };
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new("/") {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(
+                    "dest_path parent and ancestors must be real non-symlink directories"
+                        .to_owned(),
+                );
+            }
+            Err(err) => {
+                return Err(format!("failed to stat dest_path parent: {err}"));
+            }
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(dest_path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err("dest_path must not be a symlink or special file".to_owned());
+    }
+    if dest_path.file_name().and_then(|n| n.to_str()).is_none() {
+        return Err("dest_path must have a valid UTF-8 filename".to_owned());
+    }
+    Ok(dest_path)
+}
+
+#[cfg(feature = "oci-fetch")]
 fn run_oci_pull(spec_path: &str, cli_pqc_strict_tls: bool) -> ExitCode {
     let raw = match read_bounded_regular_config(spec_path, "--oci-pull-json") {
         Ok(s) => s,
@@ -1120,41 +1170,13 @@ fn run_oci_pull(spec_path: &str, cli_pqc_strict_tls: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let dest_path = Path::new(&spec.dest_path);
-    if spec.dest_path.is_empty()
-        || dest_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        || spec.dest_path.chars().any(is_bidi_or_invisible_control)
-    {
-        eprintln!("ERROR: invalid dest_path");
-        return ExitCode::FAILURE;
-    }
-    let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        eprintln!("ERROR: dest_path must have a non-empty parent directory");
-        return ExitCode::FAILURE;
-    };
-    match fs::symlink_metadata(parent) {
-        Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_dir() => {}
-        Ok(_) => {
-            eprintln!("ERROR: dest_path parent must be a real non-symlink directory");
-            return ExitCode::FAILURE;
-        }
+    let dest_path = match validate_oci_dest_path(&spec.dest_path) {
+        Ok(p) => p,
         Err(err) => {
-            eprintln!("ERROR: failed to stat dest_path parent: {err}");
+            eprintln!("ERROR: {err}");
             return ExitCode::FAILURE;
         }
-    }
-    if let Ok(meta) = fs::symlink_metadata(dest_path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        eprintln!("ERROR: dest_path must not be a symlink or special file");
-        return ExitCode::FAILURE;
-    }
-    if dest_path.file_name().and_then(|n| n.to_str()).is_none() {
-        eprintln!("ERROR: dest_path must have a valid UTF-8 filename");
-        return ExitCode::FAILURE;
-    }
+    };
     let pqc_strict_tls = spec.pqc_strict_tls || cli_pqc_strict_tls;
     let tls_config = if pqc_strict_tls {
         match srx_sandbox::proxy_server::build_pqc_required_rustls_client_config() {
@@ -1766,5 +1788,40 @@ mod tests {
         assert!(del_out.contains("\"status\":\"deleted\""));
         assert!(!del_out.contains(secret));
         assert!(store.read_secret(&kref).is_err());
+    }
+
+    #[cfg(all(feature = "oci-fetch", unix))]
+    #[test]
+    fn oci_dest_path_rejects_padded_paths_and_nested_symlink_ancestors() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("srx-proxy-oci-dest-{}-{nanos}", std::process::id()));
+        let real_nested = root.join("real").join("nested");
+        std::fs::create_dir_all(&real_nested).unwrap_or_else(|e| panic!("mkdir real/nested: {e}"));
+        let sym = root.join("sym");
+        std::os::unix::fs::symlink(root.join("real"), &sym)
+            .unwrap_or_else(|e| panic!("symlink sym: {e}"));
+
+        let valid = real_nested.join("out.wasm");
+        let valid_str = valid
+            .to_str()
+            .unwrap_or_else(|| panic!("valid path must be UTF-8"));
+        assert!(super::validate_oci_dest_path(valid_str).is_ok());
+
+        let leading = format!(" {valid_str}");
+        let trailing = format!("{valid_str} ");
+        assert!(super::validate_oci_dest_path(&leading).is_err());
+        assert!(super::validate_oci_dest_path(&trailing).is_err());
+
+        let via_sym = sym.join("nested").join("out.wasm");
+        let via_sym_str = via_sym
+            .to_str()
+            .unwrap_or_else(|| panic!("symlink path must be UTF-8"));
+        assert!(super::validate_oci_dest_path(via_sym_str).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

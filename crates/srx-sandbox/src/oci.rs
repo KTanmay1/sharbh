@@ -15,7 +15,10 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::StatusCode;
-use hyper::header::{ACCEPT, CONNECTION, CONTENT_LENGTH, HOST, LOCATION, USER_AGENT};
+use hyper::header::{
+    ACCEPT, ACCEPT_ENCODING, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, HOST, LOCATION,
+    USER_AGENT,
+};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -105,6 +108,27 @@ fn is_ascii_digits_nonempty(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn validate_identity_content_encoding(headers: &hyper::HeaderMap) -> Result<(), SandboxError> {
+    let mut encodings = headers.get_all(CONTENT_ENCODING).iter();
+    let Some(enc_val) = encodings.next() else {
+        return Ok(());
+    };
+    if encodings.next().is_some() {
+        return Err(SandboxError::PolicyDenied(
+            "duplicate Content-Encoding header rejected".into(),
+        ));
+    }
+    let enc_str = enc_val
+        .to_str()
+        .map_err(|_| SandboxError::PolicyDenied("non-UTF-8 Content-Encoding header".into()))?;
+    if !enc_str.trim().eq_ignore_ascii_case("identity") {
+        return Err(SandboxError::PolicyDenied(
+            "unexpected Content-Encoding header on OCI response".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn hex_encode_32(bytes: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
@@ -189,6 +213,11 @@ pub fn parse_digest_pinned_oci_reference(raw: &str) -> Result<OciPinnedReference
     }
     let (host_raw, port_opt) = split_authority_host_port(registry_raw)?;
     let port = port_opt.unwrap_or(443);
+    if port == 0 {
+        return Err(SandboxError::PolicyDenied(
+            "OCI registry port must be in 1..=65535".to_owned(),
+        ));
+    }
     let host = host_raw.to_ascii_lowercase();
     let registry = registry_raw.to_ascii_lowercase();
     if host != "localhost" && !host.contains('.') {
@@ -346,6 +375,7 @@ async fn https_get_bounded(
             .uri(&cur_path)
             .header(HOST, &cur_registry)
             .header(ACCEPT, accept)
+            .header(ACCEPT_ENCODING, "identity")
             .header(USER_AGENT, OCI_USER_AGENT)
             .header(CONNECTION, "close")
             .body(Full::new(Bytes::new()))
@@ -428,6 +458,7 @@ async fn https_get_bounded(
                 "unexpected OCI HTTP status {status}"
             )));
         }
+        validate_identity_content_encoding(resp.headers())?;
 
         let mut expected_cl: Option<u64> = None;
         let mut cl_headers = resp.headers().get_all(CONTENT_LENGTH).iter();
@@ -505,11 +536,9 @@ pub async fn pull_verified_oci_blob(
         )));
     }
     let parsed = parse_digest_pinned_oci_reference(raw_ref)?;
-    if !policy
-        .allowed_registries
-        .iter()
-        .any(|allowed| allowed.eq_ignore_ascii_case(&parsed.registry))
-    {
+    if !policy.allowed_registries.iter().any(|allowed| {
+        authority_matches_allowlist_entry(allowed, &parsed.registry, &parsed.host, parsed.port)
+    }) {
         return Err(SandboxError::PolicyDenied(format!(
             "OCI registry '{}' is not in allowed_registries",
             parsed.registry
@@ -578,6 +607,11 @@ pub async fn pull_verified_oci_blob(
             "OCI layer digest must be 64 lowercase hexadecimal characters".to_owned(),
         ));
     }
+    if layer.size == 0 {
+        return Err(SandboxError::PolicyDenied(
+            "OCI layer size must be greater than zero".to_owned(),
+        ));
+    }
     if layer.size > policy.max_artifact_bytes {
         return Err(SandboxError::BodyTooLarge {
             actual: layer.size,
@@ -590,7 +624,7 @@ pub async fn pull_verified_oci_blob(
         &parsed,
         &blob_path,
         OCI_BLOB_ACCEPT,
-        policy.max_artifact_bytes,
+        layer.size,
         true,
         policy,
         &tls_cfg,
@@ -751,6 +785,7 @@ mod tests {
             format!("oci://ghcr.io/acme\\p@sha256:{digest}"),
             format!("oci://ghcr.io/acme/%2e%2e/p@sha256:{digest}"),
             format!("oci://ghcr.io/acme/p%2fother@sha256:{digest}"),
+            format!("oci://ghcr.io:0/acme/p@sha256:{digest}"),
         ] {
             assert!(
                 parse_digest_pinned_oci_reference(&bad).is_err(),
@@ -1103,5 +1138,191 @@ mod tests {
             8443
         ));
         assert!(parse_redirect_https_target("https://cdn.ghcr.test/a%0db").is_err());
+    }
+
+    #[test]
+    fn pull_verified_oci_blob_hardens_encoding_zero_layer_streaming_cap_and_port_allowlist() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| panic!("tokio runtime build failed: {e}"));
+
+        rt.block_on(async {
+            let spawn_custom = |acceptor: tokio_rustls::TlsAcceptor,
+                                responses: Vec<(String, Vec<u8>)>| async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .unwrap_or_else(|e| panic!("bind: {e}"));
+                let addr = listener
+                    .local_addr()
+                    .unwrap_or_else(|e| panic!("addr: {e}"));
+                let handle = tokio::spawn(async move {
+                    for (head, body) in responses {
+                        let Ok((tcp, _)) = listener.accept().await else {
+                            break;
+                        };
+                        let Ok(mut tls) = acceptor.accept(tcp).await else {
+                            continue;
+                        };
+                        let mut buf = vec![0u8; 4096];
+                        let _ = tls.read(&mut buf).await;
+                        let _ = tls.write_all(head.as_bytes()).await;
+                        let _ = tls.write_all(&body).await;
+                    }
+                });
+                (addr, handle)
+            };
+
+            let blob = b"ok-wasm".to_vec();
+            let blob_sha = hex_encode_32(&Sha256::digest(&blob).into());
+            let media_type = "application/vnd.wasm.content.layer.v1+wasm";
+            let manifest_bytes = format!(
+                r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{{"mediaType":"{media_type}","digest":"sha256:{blob_sha}","size":{}}}]}}"#,
+                blob.len()
+            )
+            .into_bytes();
+            let manifest_sha = hex_encode_32(&Sha256::digest(&manifest_bytes).into());
+            let uri = format!("oci://ghcr.io:443/tantrh/plugins/lint@sha256:{manifest_sha}");
+
+            let base_policy = OciFetchPolicy {
+                egress_tier: EgressTier::InternetRelay,
+                allow_lan_rfc1918: false,
+                pqc_strict_tls: false,
+                max_artifact_bytes: 1024 * 1024,
+                allowed_registries: vec!["ghcr.io".to_owned()],
+                allowed_redirect_hosts: Vec::new(),
+                max_redirects: MAX_OCI_REDIRECTS,
+                timeout_secs: 5,
+                tls_config: None,
+                tls_addr_override: None,
+            };
+
+            // 1. Bare "ghcr.io" allows :443 and succeeds with identity Content-Encoding.
+            let (acc_ok, cli_ok) = make_tls_pair(vec!["ghcr.io".to_owned()]);
+            let (addr_ok, srv_ok) = spawn_custom(
+                acc_ok,
+                vec![
+                    (
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {OCI_MANIFEST_ACCEPT}\r\nContent-Encoding: identity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            manifest_bytes.len()
+                        ),
+                        manifest_bytes.clone(),
+                    ),
+                    (
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {OCI_BLOB_ACCEPT}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            blob.len()
+                        ),
+                        blob.clone(),
+                    ),
+                ],
+            )
+            .await;
+            let ok_policy = OciFetchPolicy {
+                tls_config: Some(cli_ok),
+                tls_addr_override: Some(addr_ok),
+                ..base_policy.clone()
+            };
+            let pulled = pull_verified_oci_blob(&uri, &ok_policy)
+                .await
+                .unwrap_or_else(|e| panic!("expected bare ghcr.io to match :443: {e}"));
+            let _ = srv_ok.await;
+            assert_eq!(pulled.bytes, blob);
+
+            // 1b. Bare "ghcr.io" rejects non-443 port :8443.
+            let uri_8443 = format!("oci://ghcr.io:8443/tantrh/plugins/lint@sha256:{manifest_sha}");
+            let port_err = pull_verified_oci_blob(&uri_8443, &base_policy).await;
+            assert!(matches!(port_err, Err(SandboxError::PolicyDenied(_))));
+
+            // 2. Non-identity Content-Encoding: gzip on manifest is rejected.
+            let (acc_gz, cli_gz) = make_tls_pair(vec!["ghcr.io".to_owned()]);
+            let (addr_gz, srv_gz) = spawn_custom(
+                acc_gz,
+                vec![(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {OCI_MANIFEST_ACCEPT}\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        manifest_bytes.len()
+                    ),
+                    manifest_bytes.clone(),
+                )],
+            )
+            .await;
+            let gz_policy = OciFetchPolicy {
+                tls_config: Some(cli_gz),
+                tls_addr_override: Some(addr_gz),
+                ..base_policy.clone()
+            };
+            let gz_err = pull_verified_oci_blob(&uri, &gz_policy).await;
+            let _ = srv_gz.await;
+            assert!(matches!(gz_err, Err(SandboxError::PolicyDenied(_))));
+
+            // 3. Zero-byte layer rejected before blob fetch.
+            let zero_manifest = format!(
+                r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{{"mediaType":"{media_type}","digest":"sha256:{blob_sha}","size":0}}]}}"#
+            )
+            .into_bytes();
+            let zero_sha = hex_encode_32(&Sha256::digest(&zero_manifest).into());
+            let zero_uri = format!("oci://ghcr.io:443/tantrh/plugins/lint@sha256:{zero_sha}");
+            let (acc_z, cli_z) = make_tls_pair(vec!["ghcr.io".to_owned()]);
+            let (addr_z, srv_z) = spawn_custom(
+                acc_z,
+                vec![(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {OCI_MANIFEST_ACCEPT}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        zero_manifest.len()
+                    ),
+                    zero_manifest,
+                )],
+            )
+            .await;
+            let z_policy = OciFetchPolicy {
+                tls_config: Some(cli_z),
+                tls_addr_override: Some(addr_z),
+                ..base_policy.clone()
+            };
+            let z_err = pull_verified_oci_blob(&zero_uri, &z_policy).await;
+            let _ = srv_z.await;
+            assert!(matches!(z_err, Err(SandboxError::PolicyDenied(_))));
+
+            // 4. Streaming blob read is capped to layer.size (4), not policy.max_artifact_bytes.
+            let cap_manifest = format!(
+                r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{{"mediaType":"{media_type}","digest":"sha256:{blob_sha}","size":4}}]}}"#
+            )
+            .into_bytes();
+            let cap_sha = hex_encode_32(&Sha256::digest(&cap_manifest).into());
+            let cap_uri = format!("oci://ghcr.io:443/tantrh/plugins/lint@sha256:{cap_sha}");
+            let (acc_c, cli_c) = make_tls_pair(vec!["ghcr.io".to_owned()]);
+            let (addr_c, srv_c) = spawn_custom(
+                acc_c,
+                vec![
+                    (
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {OCI_MANIFEST_ACCEPT}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            cap_manifest.len()
+                        ),
+                        cap_manifest,
+                    ),
+                    (
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {OCI_BLOB_ACCEPT}\r\nConnection: close\r\n\r\n"
+                        ),
+                        vec![b'x'; 100],
+                    ),
+                ],
+            )
+            .await;
+            let c_policy = OciFetchPolicy {
+                tls_config: Some(cli_c),
+                tls_addr_override: Some(addr_c),
+                ..base_policy
+            };
+            let cap_err = pull_verified_oci_blob(&cap_uri, &c_policy).await;
+            let _ = srv_c.await;
+            assert!(
+                matches!(cap_err, Err(SandboxError::BodyTooLarge { limit: 4, .. })),
+                "expected BodyTooLarge capped at layer.size=4, got {cap_err:?}"
+            );
+        });
     }
 }
