@@ -229,11 +229,23 @@ jobs:
             echo "pitch_media_dir=" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Build and check srx-arcade WASM assets
+        shell: bash
+        run: |
+          SRX_NO_PREBUILT=1 cargo xtask arcade build --out-dir target/arcade
+          SRX_NO_PREBUILT=1 cargo xtask arcade check --out-dir target/arcade
+
       - name: Build and check srx-island WASM studio assets
         shell: bash
         run: |
           SRX_NO_PREBUILT=1 cargo xtask island build --out-dir target/island
           SRX_NO_PREBUILT=1 cargo xtask island check --out-dir target/island
+
+      - name: Build and check srx-flagship WASM assets
+        shell: bash
+        run: |
+          SRX_NO_PREBUILT=1 cargo xtask flagship build --out-dir target/flagship
+          SRX_NO_PREBUILT=1 cargo xtask flagship check --out-dir target/flagship
 
       - name: Cache pinned permissive foundry fonts (Roboto v2.138 + Roboto Mono v3.000)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -282,12 +294,14 @@ jobs:
             --out dist/website \
             --origin https://sharbh.dev \
             --base-path / \
+            --arcade-dir target/arcade \
             --island-dir target/island \
+            --flagship-dir target/flagship \
             --fonts-dir target/web-fonts \
             --enable-replay \
             "${EXTRA[@]}"
 
-      - name: Verify emitted edge config and studio assets
+      - name: Verify emitted edge config and arcade assets
         shell: bash
         run: |
           test -f dist/website/_headers
@@ -299,14 +313,47 @@ jobs:
           test -f dist/website/contain/index.html
           test -f dist/website/contain/replay/index.html
           test -f dist/website/assets/replay/verify.js
+          test -f dist/website/assets/arcade/srx_arcade.wasm
+          test -f dist/website/assets/arcade/boot.js
+          ls dist/website/assets/arcade.*.css >/dev/null
           test -f dist/website/learn/studio/index.html
           ls dist/website/assets/islands/*-srx_island.wasm
           ls dist/website/assets/islands/*-srx_island.js
-          test -f dist/website/learn/play/cedar/index.html
-          test ! -e dist/website/learn/play/metro/index.html
-          test ! -e dist/website/learn/play/heli/index.html
-          test ! -e dist/website/learn/play/lift/index.html
-          grep -q "^/learn/play/metro/\* /learn/ 302$" dist/website/_redirects
+          test -f dist/website/learn/play/metro/index.html
+          test -f dist/website/learn/play/vault/index.html
+          test -f dist/website/learn/play/breaker/index.html
+          test -f dist/website/learn/play/bastion/index.html
+          test -f dist/website/learn/play/pinball/index.html
+          test -f dist/website/learn/play/drift/index.html
+          test -f dist/website/learn/play/vanguard/index.html
+          test -f dist/website/learn/play/green/index.html
+          test -f dist/website/learn/play/billiards/index.html
+          test -f dist/website/learn/play/bowling/index.html
+          test -f dist/website/learn/play/hockey/index.html
+          test -f dist/website/learn/play/stack/index.html
+          test -f dist/website/learn/play/maze/index.html
+          test -f dist/website/learn/play/cycle/index.html
+          test -f dist/website/learn/play/roll/index.html
+          test -f dist/website/learn/play/cross/index.html
+          test -f dist/website/learn/play/tank/index.html
+          test -f dist/website/learn/play/hop/index.html
+          test -f dist/website/learn/play/invade/index.html
+          test -f dist/website/learn/play/bomber/index.html
+          test -f dist/website/learn/play/meteor/index.html
+          test -f dist/website/learn/play/missile/index.html
+          test -f dist/website/learn/play/lander/index.html
+          test -f dist/website/learn/play/viper/index.html
+          test -f dist/website/learn/play/vortex/index.html
+          test -f dist/website/learn/play/dig/index.html
+          test -f dist/website/learn/play/defend/index.html
+          test -f dist/website/learn/play/joust/index.html
+          test -f dist/website/learn/play/climb/index.html
+          test -f dist/website/learn/play/blitz/index.html
+          test -f dist/website/learn/play/slice/index.html
+          test -f dist/website/learn/play/burst/index.html
+          ls dist/website/assets/flagship.*.css >/dev/null
+          ls dist/website/assets/flagship/*-srx_flagship.wasm
+          ls dist/website/assets/flagship/*-srx_flagship.js
 
       - name: Upload built website artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -401,7 +448,7 @@ jobs:
             echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
             exit 1
           fi
-          for path in "/" "/features/" "/docs/" "/tools/" "/tools/alacritty/" "/matrix/" "/learn/" "/learn/studio/" "/learn/play/cedar/" "/learn/play/undo/" "/learn/play/tokens/" "/learn/play/lattice/" "/learn/play/swarm/" "/learn/play/voice/" "/contain/" "/contain/exfil/" "/contain/replay/" "/assets/replay/verify.js" "/brand/" "/fonts/" "/benchmarks/" "/labs/" "/showcase/" "/llms.txt" "/rss.xml"; do
+          for path in "/" "/features/" "/docs/" "/tools/" "/tools/alacritty/" "/matrix/" "/learn/" "/learn/studio/" "/learn/play/cedar/" "/learn/play/undo/" "/learn/play/tokens/" "/learn/play/lattice/" "/learn/play/swarm/" "/learn/play/voice/" "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/" "/learn/play/drift/" "/learn/play/vanguard/" "/learn/play/green/" "/learn/play/billiards/" "/learn/play/bowling/" "/learn/play/hockey/" "/learn/play/stack/" "/learn/play/maze/" "/learn/play/cycle/" "/learn/play/roll/" "/learn/play/cross/" "/learn/play/tank/" "/learn/play/hop/" "/learn/play/invade/" "/learn/play/bomber/" "/learn/play/meteor/" "/learn/play/missile/" "/learn/play/lander/" "/learn/play/viper/" "/learn/play/vortex/" "/learn/play/dig/" "/learn/play/defend/" "/learn/play/joust/" "/learn/play/climb/" "/learn/play/blitz/" "/learn/play/slice/" "/learn/play/burst/" "/learn/play/dash/" "/learn/play/slide/" "/learn/play/vial/" "/learn/play/raid/" "/learn/play/lode/" "/learn/play/rover/" "/learn/play/heli/" "/contain/" "/contain/exfil/" "/contain/replay/" "/assets/replay/verify.js" "/brand/" "/fonts/" "/benchmarks/" "/labs/" "/showcase/" "/llms.txt" "/rss.xml" "/assets/arcade/srx_arcade.wasm" "/assets/arcade/boot.js"; do
             code="000"
             for route_try in 1 2 3 4 5 6; do
               code=$(curl -sS -o /dev/null -w "%{http_code}" "${base}${path}")
@@ -413,11 +460,24 @@ jobs:
             done
             test "$code" -eq 200
           done
-          for rpath in "/games/" "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/" "/learn/play/drift/" "/learn/play/vanguard/" "/learn/play/green/" "/learn/play/billiards/" "/learn/play/bowling/" "/learn/play/hockey/" "/learn/play/stack/" "/learn/play/maze/" "/learn/play/cycle/" "/learn/play/roll/" "/learn/play/cross/" "/learn/play/tank/" "/learn/play/hop/" "/learn/play/invade/" "/learn/play/bomber/" "/learn/play/meteor/" "/learn/play/missile/" "/learn/play/lander/" "/learn/play/viper/" "/learn/play/vortex/" "/learn/play/dig/" "/learn/play/defend/" "/learn/play/joust/" "/learn/play/climb/" "/learn/play/blitz/" "/learn/play/slice/" "/learn/play/burst/" "/learn/play/dash/" "/learn/play/slide/" "/learn/play/vial/" "/learn/play/raid/" "/learn/play/lode/" "/learn/play/rover/" "/learn/play/heli/" "/learn/play/lift/"; do
-            rhdrs=$(curl -sSI "${base}${rpath}")
-            echo "$rhdrs" | head -n 1 | grep -q "302"
-            echo "$rhdrs" | grep -iq "^location: .*/learn/$"
+          flagship_css_checked=0
+          for css_path in dist/website/assets/flagship.*.css; do
+            [ -f "$css_path" ] || continue
+            css_file="$(basename "$css_path")"
+            code="000"
+            for route_try in 1 2 3 4 5 6; do
+              code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}/assets/${css_file}")
+              echo "${base}/assets/${css_file} -> HTTP ${code} (attempt ${route_try})"
+              if [ "$code" -eq 200 ]; then
+                break
+              fi
+              sleep 5
+            done
+            test "$code" -eq 200
+            curl -fsSI -H "Cache-Control: no-cache" --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/${css_file}?t=${GITHUB_SHA}" | grep -iq "immutable"
+            flagship_css_checked=$((flagship_css_checked + 1))
           done
+          test "$flagship_css_checked" -ge 1
           relay_code=$(curl -sS -o /dev/null -w "%{http_code}" "${base}/r/")
           echo "${base}/r/ -> HTTP ${relay_code}"
           test "$relay_code" -eq 404
@@ -435,7 +495,7 @@ jobs:
           done
           for apath in "/learn/play/cedar/" "/learn/play/undo/" "/learn/play/tokens/" "/learn/play/lattice/" "/learn/play/swarm/" "/learn/play/voice/"; do
             hdrs=$(curl -sSI "${base}${apath}")
-            echo "$hdrs" | grep -qi "script-src 'none';"
+            echo "$hdrs" | grep -qi "script-src 'self' 'wasm-unsafe-eval'"
           done
           studio_hdrs=$(curl -sSI "${base}/learn/studio/")
           echo "$studio_hdrs" | grep -qi "script-src 'self' 'wasm-unsafe-eval'"

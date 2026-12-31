@@ -5,8 +5,8 @@ use crate::ingest::{
     DocPage, SUBTRACK_DEFS, SiteData, ToolRow, extract_gtm_summary, strip_front_matter,
 };
 use crate::learn::{
-    PERSONA_TRACKS, render_drill, render_games_arcade, render_learn_hub, render_persona_track,
-    render_play_hub,
+    PERSONA_TRACKS, render_drill, render_flagship_page, render_games_arcade, render_learn_hub,
+    render_persona_track, render_play_hub,
 };
 use crate::markdown::{
     TocItem, brand_asset_dimensions, html_escape, render_markdown_doc_with_assets,
@@ -21,98 +21,7 @@ use std::path::Path;
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 const WEBSITE_HEADERS_BASE: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  Cache-Control: no-cache, must-revalidate\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=(), browsing-topics=(), bluetooth=()\n\n/assets/*\n  ! Cache-Control\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/site.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/nx.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/interactive.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/features.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/arcade.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/pitch.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/studio.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n\n/install.sh\n  Cache-Control: no-cache, must-revalidate\n\n/install.ps1\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_PLAY_GAME_BLOCK: &str = "\n/learn/play/:game/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
-const WEBSITE_REDIRECTS: &str = "/audit/* /tools/:splat 301\n\
-/download /downloads/ 301\n\
-/games /learn/ 302\n\
-/games/* /learn/ 302\n\
-/learn/play/metro /learn/ 302\n\
-/learn/play/metro/* /learn/ 302\n\
-/learn/play/vault /learn/ 302\n\
-/learn/play/vault/* /learn/ 302\n\
-/learn/play/breaker /learn/ 302\n\
-/learn/play/breaker/* /learn/ 302\n\
-/learn/play/bastion /learn/ 302\n\
-/learn/play/bastion/* /learn/ 302\n\
-/learn/play/pinball /learn/ 302\n\
-/learn/play/pinball/* /learn/ 302\n\
-/learn/play/drift /learn/ 302\n\
-/learn/play/drift/* /learn/ 302\n\
-/learn/play/vanguard /learn/ 302\n\
-/learn/play/vanguard/* /learn/ 302\n\
-/learn/play/green /learn/ 302\n\
-/learn/play/green/* /learn/ 302\n\
-/learn/play/billiards /learn/ 302\n\
-/learn/play/billiards/* /learn/ 302\n\
-/learn/play/bowling /learn/ 302\n\
-/learn/play/bowling/* /learn/ 302\n\
-/learn/play/hockey /learn/ 302\n\
-/learn/play/hockey/* /learn/ 302\n\
-/learn/play/stack /learn/ 302\n\
-/learn/play/stack/* /learn/ 302\n\
-/learn/play/maze /learn/ 302\n\
-/learn/play/maze/* /learn/ 302\n\
-/learn/play/cycle /learn/ 302\n\
-/learn/play/cycle/* /learn/ 302\n\
-/learn/play/roll /learn/ 302\n\
-/learn/play/roll/* /learn/ 302\n\
-/learn/play/cross /learn/ 302\n\
-/learn/play/cross/* /learn/ 302\n\
-/learn/play/tank /learn/ 302\n\
-/learn/play/tank/* /learn/ 302\n\
-/learn/play/hop /learn/ 302\n\
-/learn/play/hop/* /learn/ 302\n\
-/learn/play/invade /learn/ 302\n\
-/learn/play/invade/* /learn/ 302\n\
-/learn/play/bomber /learn/ 302\n\
-/learn/play/bomber/* /learn/ 302\n\
-/learn/play/meteor /learn/ 302\n\
-/learn/play/meteor/* /learn/ 302\n\
-/learn/play/missile /learn/ 302\n\
-/learn/play/missile/* /learn/ 302\n\
-/learn/play/lander /learn/ 302\n\
-/learn/play/lander/* /learn/ 302\n\
-/learn/play/viper /learn/ 302\n\
-/learn/play/viper/* /learn/ 302\n\
-/learn/play/vortex /learn/ 302\n\
-/learn/play/vortex/* /learn/ 302\n\
-/learn/play/dig /learn/ 302\n\
-/learn/play/dig/* /learn/ 302\n\
-/learn/play/defend /learn/ 302\n\
-/learn/play/defend/* /learn/ 302\n\
-/learn/play/joust /learn/ 302\n\
-/learn/play/joust/* /learn/ 302\n\
-/learn/play/climb /learn/ 302\n\
-/learn/play/climb/* /learn/ 302\n\
-/learn/play/blitz /learn/ 302\n\
-/learn/play/blitz/* /learn/ 302\n\
-/learn/play/slice /learn/ 302\n\
-/learn/play/slice/* /learn/ 302\n\
-/learn/play/burst /learn/ 302\n\
-/learn/play/burst/* /learn/ 302\n\
-/learn/play/dash /learn/ 302\n\
-/learn/play/dash/* /learn/ 302\n\
-/learn/play/slide /learn/ 302\n\
-/learn/play/slide/* /learn/ 302\n\
-/learn/play/vial /learn/ 302\n\
-/learn/play/vial/* /learn/ 302\n\
-/learn/play/raid /learn/ 302\n\
-/learn/play/raid/* /learn/ 302\n\
-/learn/play/lode /learn/ 302\n\
-/learn/play/lode/* /learn/ 302\n\
-/learn/play/rover /learn/ 302\n\
-/learn/play/rover/* /learn/ 302\n\
-/learn/play/heli /learn/ 302\n\
-/learn/play/heli/* /learn/ 302\n\
-/learn/play/lift /learn/ 302\n\
-/learn/play/lift/* /learn/ 302\n\
-/docs/features/matrix/ /matrix/ 301\n\
-/docs/features/matrix /matrix/ 301\n\
-/docs/guides/roadmap/ /roadmap/ 301\n\
-/docs/guides/roadmap /roadmap/ 301\n\
-/rscode /ide/ 301\n\
-/rscode/ /ide/ 301\n\
-/investors https://tantrh.com/investors/ 301\n\
-/investors/* https://tantrh.com/investors/ 301\n";
+const WEBSITE_REDIRECTS: &str = "/audit/* /tools/:splat 301\n/download /downloads/ 301\n/games /learn/play/ 301\n/games/* /learn/play/:splat 301\n/docs/features/matrix/ /matrix/ 301\n/docs/features/matrix /matrix/ 301\n/docs/guides/roadmap/ /roadmap/ 301\n/docs/guides/roadmap /roadmap/ 301\n/rscode /ide/ 301\n/rscode/ /ide/ 301\n/investors https://tantrh.com/investors/ 301\n/investors/* https://tantrh.com/investors/ 301\n";
 
 const WEBSITE_HEADERS_REPLAY_BLOCK: &str = "\n/contain/replay/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'none'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_BLOCK: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
@@ -1319,7 +1228,7 @@ fn render_policy_studio_page(data: &SiteData, resolver: &UrlResolver) -> String 
 </div>\n\
 <p class=\"btn-row\">\
 <a class=\"btn\" href=\"{}\">Open Attack vs. Contain</a>\
-<a class=\"btn\" href=\"{}\">Open Pure-CSS Drills</a>\
+<a class=\"btn\" href=\"{}\">Launch 6 Arcade Labs</a>\
 <a class=\"btn\" href=\"{}\">Read Sandbox Spec</a>\
 </p>\n\
 <aside class=\"card\" aria-label=\"Act-2 Labs federated studios\">\n\
@@ -2031,7 +1940,7 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         ),
         (
             "/learn/cookbook-verify/",
-            "Cookbook: Verify Docs, Citations, and Studio Budgets",
+            "Cookbook: Verify Docs, Citations, and Flagship Budgets",
         ),
         (
             "/learn/cookbook-site/",
@@ -2068,6 +1977,167 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
             "Customizations, Rules, Skills, Hooks & MCP",
         ),
         ("/enterprise/", "Enterprise Security & Policy"),
+    ] {
+        llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
+    }
+    llms.push_str("\n## Interactive Labs & Arcade\n");
+    for (route, label) in [
+        (
+            "/learn/play/metro/",
+            "Metro Rail — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/vault/",
+            "Obsidian Vault — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/breaker/",
+            "Vault Breaker — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/bastion/",
+            "Cyber Bastion — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/pinball/",
+            "Cyber Pinball — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/drift/",
+            "Cyber Drift — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/vanguard/",
+            "Cyber Vanguard — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/green/",
+            "Cyber Green — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/billiards/",
+            "Cyber Cue — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/bowling/",
+            "Cyber Bowl — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/hockey/",
+            "Cyber Rink — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/stack/",
+            "Cyber Stack — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/maze/",
+            "Cyber Maze — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/cycle/",
+            "Cyber Cycle — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/roll/",
+            "Cyber Roll — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/cross/",
+            "Cyber Cross — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/tank/",
+            "Cyber Tank — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/hop/",
+            "Cyber Hop — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/invade/",
+            "Cyber Invade — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/bomber/",
+            "Cyber Bomber — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/meteor/",
+            "Cyber Meteor — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/missile/",
+            "Cyber Missile — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/lander/",
+            "Cyber Lander — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/viper/",
+            "Cyber Viper — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/vortex/",
+            "Cyber Vortex — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/dig/",
+            "Cyber Dig — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/defend/",
+            "Cyber Defend — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/joust/",
+            "Cyber Joust — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/climb/",
+            "Cyber Climb — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/blitz/",
+            "Cyber Blitz — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/slice/",
+            "Cyber Slice — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/burst/",
+            "Cyber Burst — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/dash/",
+            "Cyber Dash — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/slide/",
+            "Cyber Slide — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/vial/",
+            "Cyber Vial — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/raid/",
+            "Cyber Raid — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/lode/",
+            "Cyber Lode — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/rover/",
+            "Cyber Rover — 3D Containment Lab (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/heli/",
+            "Cyber Heli — 3D Containment Lab (WebGL2 PBR)",
+        ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
     }
@@ -4227,8 +4297,241 @@ srx acp --state-dir ~/.srx</code></pre>\n\
             &html,
         );
     }
-    // Phase 0 (ADR-0047): retired flagship routes return 1-hop 302 redirects to /learn/.
-    let _flagship_on = resolver.flagship_assets.is_some();
+    let flagship_on = resolver.flagship_assets.is_some();
+    insert(
+        "/learn/play/metro/",
+        "Metro Rail (Flagship Runner)",
+        "Tier-2 WebGL2 PBR 3-lane Endless Runner with exo-courier rig and wet-rail reflections.",
+        &render_flagship_page("metro", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/vault/",
+        "Obsidian Vault (Flagship Match-3)",
+        "Tier-2 WebGL2 PBR refractive crystal Match-3 with containment seals and special combos.",
+        &render_flagship_page("vault", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/breaker/",
+        "Vault Breaker (Flagship Brick-Breaker)",
+        "Tier-2 WebGL2 PBR 3D physics Brick-Breaker with security gates, laser bolts, and refractive crystals.",
+        &render_flagship_page("breaker", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/bastion/",
+        "Cyber Bastion (Flagship Tower Defense)",
+        "Tier-2 WebGL2 PBR 3D Tactical Tower Defense with Cedar Firewall EMP pulses and refractive Prism Spires.",
+        &render_flagship_page("bastion", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/pinball/",
+        "Cyber Pinball (Flagship Pinball)",
+        "Tier-2 WebGL2 PBR 3D Tactical Pinball with Cedar Lock 3-ball multiball and neon slingshots.",
+        &render_flagship_page("pinball", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/drift/",
+        "Cyber Drift (Flagship Drift Racer)",
+        "Tier-2 WebGL2 PBR 3D isometric time-trial racer with Slipstream apex gates and Nitro boost.",
+        &render_flagship_page("drift", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/vanguard/",
+        "Cyber Vanguard (Flagship Space Shooter)",
+        "Tier-2 WebGL2 PBR 3D space rail-shooter with Aegis Overdrive, asteroids, and Dreadnought cores.",
+        &render_flagship_page("vanguard", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/green/",
+        "Cyber Green (Flagship Mini-Golf)",
+        "Tier-2 WebGL2 PBR 3D isometric mini-golf with holo-boost strips and moving sweeper gates.",
+        &render_flagship_page("green", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/billiards/",
+        "Cyber Cue (Flagship Billiards)",
+        "Tier-2 WebGL2 PBR 3D isometric billiards with Laser Sight preview and precision pot bonus.",
+        &render_flagship_page("billiards", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/bowling/",
+        "Cyber Bowl (Flagship Bowling)",
+        "Tier-2 WebGL2 PBR 3D ten-pin bowling with Laser Pin lane guidance and domino pin physics.",
+        &render_flagship_page("bowling", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/hockey/",
+        "Cyber Rink (Flagship Air Hockey)",
+        "Tier-2 WebGL2 PBR 3D air hockey with Laser Dash bursts and first-to-7 arena matches.",
+        &render_flagship_page("hockey", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/stack/",
+        "Cyber Stack (Flagship Stacker)",
+        "Tier-2 WebGL2 PBR 3D tetromino stacker with wall kicks, ghost projection, and Cedar Lock purge.",
+        &render_flagship_page("stack", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/maze/",
+        "Cyber Maze (Flagship Neon Maze)",
+        "Tier-2 WebGL2 PBR 3D neon maze with Power Cores, 4 AI Sentinels, and Cedar Pulse.",
+        &render_flagship_page("maze", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/cycle/",
+        "Cyber Cycle (Flagship Light-Cycles)",
+        "Tier-2 WebGL2 PBR 3D neon light-cycles arena with 3 AI rivals and Cedar Jump.",
+        &render_flagship_page("cycle", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/roll/",
+        "Cyber Roll (Flagship Marble Sky-Run)",
+        "Tier-2 WebGL2 PBR 3D neon marble sky-run with moving bridges, gems, and Cedar Magnet.",
+        &render_flagship_page("roll", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/cross/",
+        "Cyber Cross (Flagship Lane-Hopper)",
+        "Tier-2 WebGL2 PBR 3D neon lane-hopper with hover-traffic, plasma river rafts, and Cedar Freeze.",
+        &render_flagship_page("cross", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/tank/",
+        "Cyber Tank (Flagship Tank Arena)",
+        "Tier-2 WebGL2 PBR 3D neon tank arena with ricochet shells, cover monoliths, and Cedar Shield.",
+        &render_flagship_page("tank", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/hop/",
+        "Cyber Hop (Flagship Iso-Pyramid)",
+        "Tier-2 WebGL2 PBR 3D neon iso-pyramid with Warp Discs, chasing orbs, and Cedar Freeze.",
+        &render_flagship_page("hop", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/invade/",
+        "Cyber Invade (Flagship Formation Defender)",
+        "Tier-2 WebGL2 PBR 3D neon formation invaders with diving raiders, bunkers, and Cedar Aegis.",
+        &render_flagship_page("invade", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/bomber/",
+        "Cyber Bomber (Flagship Grid Bomber)",
+        "Tier-2 WebGL2 PBR 3D neon grid bomber with chain blasts, hover-drones, and Cedar Blast.",
+        &render_flagship_page("bomber", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/meteor/",
+        "Cyber Meteor (Flagship Vector Meteor Field)",
+        "Tier-2 WebGL2 PBR 3D toroidal meteor field with 3-tier splits, saucers, and Cedar Pulse.",
+        &render_flagship_page("meteor", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/missile/",
+        "Cyber Missile (Flagship Sky Shield)",
+        "Tier-2 WebGL2 PBR 3D missile defense with 6 geodesic cities, MIRV splitters, and Cedar Dome.",
+        &render_flagship_page("missile", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/lander/",
+        "Cyber Lander (Flagship Lunar Lander)",
+        "Tier-2 WebGL2 PBR 3D lunar descent with crosswind, finite fuel, 3 landing pads, and Cedar Hover.",
+        &render_flagship_page("lander", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/viper/",
+        "Cyber Viper (Flagship Fungal Viper)",
+        "Tier-2 WebGL2 PBR 3D centipede shooter with splitting chains, fungal crystals, spider bonus, and Cedar Sweep.",
+        &render_flagship_page("viper", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/vortex/",
+        "Cyber Vortex (Flagship Web Vortex)",
+        "Tier-2 WebGL2 PBR 3D tube shooter with 12-lane web tunnels, Flippers, Tankers, Pulsars, and Cedar Zapper.",
+        &render_flagship_page("vortex", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/dig/",
+        "Cyber Dig (Flagship Subterranean Dig)",
+        "Tier-2 WebGL2 PBR 3D subterranean tunneler with strata carving, harpoon inflation, falling boulders, and Cedar Seismic.",
+        &render_flagship_page("dig", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/defend/",
+        "Cyber Defend (Flagship Horizon Defender)",
+        "Tier-2 WebGL2 PBR 3D wrap-around planet defender with colonist rescue, Landers, Mutants, minimap radar, and Cedar Smart Bomb.",
+        &render_flagship_page("defend", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/joust/",
+        "Cyber Joust (Flagship Sky Joust)",
+        "Tier-2 WebGL2 PBR 3D aerial lance dueler with suspended neon platforms, hatching eggs, rival knights, and Cedar Lance.",
+        &render_flagship_page("joust", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/climb/",
+        "Cyber Climb (Flagship Girder Climb)",
+        "Tier-2 WebGL2 PBR 3D neon girder climber with sloped decks, plasma ladders, rolling energy barrels, Neon Hammer, and Cedar Hammer.",
+        &render_flagship_page("climb", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/blitz/",
+        "Cyber Blitz (Flagship Arena Blitz)",
+        "Tier-2 WebGL2 PBR 3D neon arena survivor with Grunt drones, knockback Hulks, Electrode pylons, ally rescue chains, and Cedar Nova.",
+        &render_flagship_page("blitz", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/slice/",
+        "Cyber Slice (Flagship Territory Slice)",
+        "Tier-2 WebGL2 PBR 3D neon territory slicer with BFS flood-fill capture, bouncing Qix core, Sparx sentinels, 2x slow-draw, and Cedar Freeze.",
+        &render_flagship_page("slice", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/burst/",
+        "Cyber Burst (Flagship Orb Burst)",
+        "Tier-2 WebGL2 PBR 3D neon odd-r hex orb cannon with bank-shot aim guide, BFS cluster clear, ceiling anchor drops, and Cedar Prism wild orb.",
+        &render_flagship_page("burst", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/dash/",
+        "Cyber Dash (Flagship Gem Dash)",
+        "Tier-2 WebGL2 PBR 3D neon subterranean cavern digger with falling boulders, diagonal roll physics, firefly patrols, gem quota, and Cedar Anchor.",
+        &render_flagship_page("dash", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/slide/",
+        "Cyber Slide (Flagship Ice Slide)",
+        "Tier-2 WebGL2 PBR 3D neon ice-block slider arena with kickable sliding blocks, drone crush chains, diamond triad bonus, wall shakes, and Cedar Quake.",
+        &render_flagship_page("slide", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/vial/",
+        "Cyber Vial (Flagship Vial Purge)",
+        "Tier-2 WebGL2 PBR 3D neon capsule-and-virus purge chamber with 4-cell run clears, gravity cascades, and Cedar Sanitize.",
+        &render_flagship_page("vial", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/raid/",
+        "Cyber Raid (Flagship Canyon Raid)",
+        "Tier-2 WebGL2 PBR 3D vertical-scrolling canyon jet raid with banking channels, fuel depots, bridge runs, and Cedar Refuel.",
+        &render_flagship_page("raid", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/lode/",
+        "Cyber Lode (Flagship Lode Run)",
+        "Tier-2 WebGL2 PBR 3D neon brick-digging platformer with ladders, monkey bars, gold vaults, sentries, and Cedar Lock.",
+        &render_flagship_page("lode", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/rover/",
+        "Cyber Rover (Flagship Lunar Patrol)",
+        "Tier-2 WebGL2 PBR 3D side-scrolling lunar patrol buggy with crater jumps, boulders, saucers, twin cannons, and Cedar Shield.",
+        &render_flagship_page("rover", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/heli/",
+        "Cyber Heli (Flagship Choplifter)",
+        "Tier-2 WebGL2 PBR 3D side-view rescue helicopter with bunker cracking, hostage airlift, AA tanks, drones, and Cedar Flare.",
+        &render_flagship_page("heli", &href_fn, flagship_on),
+    );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);
     insert(

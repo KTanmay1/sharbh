@@ -952,11 +952,7 @@ fn nextgen_motion_syntax_mermaid_popovers_and_consoles_present() {
     assert!(!headers.contains("/assets/pitch/media/*"));
     let redirects = fs::read_to_string(web_out.join("_redirects"))
         .unwrap_or_else(|e| panic!("read _redirects failed: {e}"));
-    assert!(redirects.contains("/games /learn/ 302"));
-    assert!(redirects.contains("/games/* /learn/ 302"));
-    assert!(redirects.contains("/learn/play/metro/* /learn/ 302"));
-    assert!(redirects.contains("/learn/play/heli/* /learn/ 302"));
-    assert!(!web_out.join("learn/play/metro/index.html").exists());
+    assert!(redirects.contains("/games/* /learn/play/:splat 301"));
     assert!(redirects.contains("/audit/* /tools/:splat 301"));
     assert!(redirects.contains("/investors https://tantrh.com/investors/ 301"));
     assert!(redirects.contains("/investors/* https://tantrh.com/investors/ 301"));
@@ -1711,9 +1707,9 @@ fn markdown_hardening_blocks_c1_bidi_backslash_and_attr_spoofing() {
 }
 
 #[test]
-fn learn_play_hub_serves_pure_css_drills_without_game_promos() {
+fn learn_play_hub_links_trinity_arcades() {
     let root = repo_root();
-    let out = temp_dir("pure-css-drills");
+    let out = temp_dir("trinity-arcades");
     build_site(&BuildOptions {
         target: SiteTarget::Website,
         repo: root,
@@ -1734,19 +1730,12 @@ fn learn_play_hub_serves_pure_css_drills_without_game_promos() {
     .unwrap_or_else(|e| panic!("build_site failed: {e}"));
     let html = fs::read_to_string(out.join("learn/play/index.html"))
         .unwrap_or_else(|e| panic!("read learn/play/index.html failed: {e}"));
+    assert!(html.contains("https://shulni.dev/learn/"));
+    assert!(html.contains("https://prangri.dev/play/"));
+    assert!(html.contains("https://mandrh.dev/play/"));
     assert!(html.contains("/learn/play/cedar/"));
-    assert!(html.contains("/learn/studio/"));
-    for kw in [
-        "3D runway",
-        "focus ring",
-        "clutch parry",
-        "shader dither",
-        "/learn/play/metro/",
-    ] {
-        assert!(
-            !html.contains(kw),
-            "learn/play/index.html must not contain '{kw}'"
-        );
+    for kw in ["3D runway", "focus ring", "clutch parry", "shader dither"] {
+        assert!(html.contains(kw), "learn/play/index.html missing '{kw}'");
     }
     let _ = fs::remove_dir_all(&out);
 }
@@ -6088,16 +6077,16 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() {
         attack_proof: None,
         arcade_dir: None,
         island_dir: None,
-        flagship_dir: None,
+        flagship_dir: Some(stage.clone()),
         pitch_media_dir: None,
         fonts_dir: None,
     })
-    .unwrap_or_else(|e| panic!("phase0 website build failed: {e}"));
+    .unwrap_or_else(|e| panic!("flagship website build failed: {e}"));
 
     assert_eq!(manifest.non_arcade_js_file_count, 0);
     assert_eq!(manifest.non_arcade_wasm_file_count, 0);
-    assert_eq!(manifest.flagship_js_file_count, 0);
-    assert_eq!(manifest.flagship_wasm_file_count, 0);
+    assert_eq!(manifest.flagship_js_file_count, 1);
+    assert_eq!(manifest.flagship_wasm_file_count, 1);
 
     let hub_html = fs::read_to_string(out.join("learn/play/index.html"))
         .unwrap_or_else(|e| panic!("read hub: {e}"));
@@ -6108,68 +6097,33 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() {
         )
         .is_ok()
     );
-    assert!(!hub_html.contains("/learn/play/metro/"));
-    assert!(!hub_html.contains("/learn/play/vault/"));
-    assert!(!out.join("learn/play/metro/index.html").exists());
-    assert!(!out.join("learn/play/heli/index.html").exists());
+    assert!(hub_html.contains("/learn/play/metro/"));
+    assert!(hub_html.contains("/learn/play/vault/"));
 
-    let redirects = fs::read_to_string(out.join("_redirects"))
-        .unwrap_or_else(|e| panic!("read _redirects: {e}"));
-    for slug in [
-        "metro",
-        "vault",
-        "breaker",
-        "bastion",
-        "pinball",
-        "drift",
-        "vanguard",
-        "green",
-        "billiards",
-        "bowling",
-        "hockey",
-        "stack",
-        "maze",
-        "cycle",
-        "roll",
-        "cross",
-        "tank",
-        "hop",
-        "invade",
-        "bomber",
-        "meteor",
-        "missile",
-        "lander",
-        "viper",
-        "vortex",
-        "dig",
-        "defend",
-        "joust",
-        "climb",
-        "blitz",
-        "slice",
-        "burst",
-        "dash",
-        "slide",
-        "vial",
-        "raid",
-        "lode",
-        "rover",
-        "heli",
-    ] {
-        assert!(
-            redirects.contains(&format!("/learn/play/{slug} /learn/ 302")),
-            "missing 302 redirect for {slug}"
-        );
-        assert!(
-            redirects.contains(&format!("/learn/play/{slug}/* /learn/ 302")),
-            "missing 302 wildcard redirect for {slug}"
-        );
+    let metro_html = fs::read_to_string(out.join("learn/play/metro/index.html"))
+        .unwrap_or_else(|e| panic!("read metro: {e}"));
+    assert!(metro_html.contains("integrity=\"sha256-"));
+    assert!(metro_html.contains("data-wasm-sri=\"sha256-"));
+    assert!(metro_html.contains("data-game-id=\"1\""));
+    assert!(!metro_html.contains("<noscript"));
+
+    let vault_html = fs::read_to_string(out.join("learn/play/vault/index.html"))
+        .unwrap_or_else(|e| panic!("read vault: {e}"));
+    assert!(vault_html.contains("integrity=\"sha256-"));
+    assert!(vault_html.contains("data-wasm-sri=\"sha256-"));
+    assert!(vault_html.contains("data-game-id=\"2\""));
+    assert!(!vault_html.contains("<noscript"));
+
+    // Single-byte tamper in flagship WASM must fail verification.
+    let fl_dir = out.join("assets/flagship");
+    for entry in fs::read_dir(&fl_dir).unwrap_or_else(|e| panic!("read dir: {e}")) {
+        let p = entry.unwrap_or_else(|e| panic!("entry: {e}")).path();
+        if p.extension().and_then(|s| s.to_str()) == Some("wasm") {
+            let mut b = fs::read(&p).unwrap_or_else(|e| panic!("read wasm: {e}"));
+            b[0] ^= 0xff;
+            fs::write(&p, b).unwrap_or_else(|e| panic!("tamper wasm: {e}"));
+        }
     }
-
-    let headers =
-        fs::read_to_string(out.join("_headers")).unwrap_or_else(|e| panic!("read _headers: {e}"));
-    assert!(!headers.contains("/learn/play/:game/*"));
-
     assert!(
         verify_site_all(
             &root,
@@ -6180,9 +6134,9 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() {
             false,
             false,
             false,
-            false,
+            true,
         )
-        .is_ok()
+        .is_err()
     );
 
     let _ = fs::remove_dir_all(&stage);
@@ -6418,18 +6372,22 @@ fn benchmarks_cagebench_v003_and_receipt_panel() {
     }
     let play_html = fs::read_to_string(out_default.join("learn/play/index.html"))
         .unwrap_or_else(|e| panic!("read learn/play: {e}"));
-    for retired in [
-        "Tantrh 3D Tower Defense Quartet",
-        "TANTRH 3D TACTICAL PINBALL QUARTET",
-        "https://shulni.dev/learn/citadel/",
-        "https://prangri.dev/play/beacon/",
-        "https://mandrh.dev/play/ridge/",
-    ] {
-        assert!(
-            !play_html.contains(retired),
-            "learn/play/index.html must not contain retired promo '{retired}'"
-        );
-    }
+    assert!(play_html.contains("Tantrh 3D Tower Defense Quartet"));
+    assert!(play_html.contains("https://shulni.dev/learn/citadel/"));
+    assert!(play_html.contains("https://prangri.dev/play/beacon/"));
+    assert!(play_html.contains("https://mandrh.dev/play/ridge/"));
+    assert!(play_html.contains("https://mandrh.dev/play/vault/"));
+    assert!(play_html.contains("https://mandrh.dev/play/breaker/"));
+    assert!(play_html.contains("https://mandrh.dev/play/summit/"));
+    assert!(play_html.contains("TANTRH 3D TACTICAL PINBALL QUARTET"));
+    assert!(play_html.contains("https://shulni.dev/learn/piston/"));
+    assert!(play_html.contains("https://prangri.dev/play/ricochet/"));
+    assert!(play_html.contains("https://mandrh.dev/play/latch/"));
+    assert!(play_html.contains("https://mandrh.dev/play/vector/"));
+    assert!(play_html.contains("https://mandrh.dev/play/sentinel/"));
+    assert!(play_html.contains("https://shulni.dev/learn/slagputt/"));
+    assert!(play_html.contains("https://prangri.dev/play/prismputt/"));
+    assert!(play_html.contains("https://mandrh.dev/play/green/"));
     let learn_html = fs::read_to_string(out_default.join("learn/index.html"))
         .unwrap_or_else(|e| panic!("read learn: {e}"));
     assert!(learn_html.contains("FOUR-TAB DEVELOPER PROOF STUDIO"));

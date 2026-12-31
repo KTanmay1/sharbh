@@ -2351,7 +2351,7 @@ fn load_redirect_sources(out_dir: &Path) -> Result<Vec<(String, bool)>, SiteErro
             continue;
         }
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() >= 3 && matches!(parts[2], "301" | "302") {
+        if parts.len() >= 3 && parts[2] == "301" {
             let src = parts[0];
             if let Some(prefix) = src.strip_suffix('*') {
                 out.push((prefix.to_owned(), true));

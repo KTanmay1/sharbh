@@ -440,14 +440,28 @@ pub fn render_games_arcade(
     breadcrumb_prefix: &str,
 ) -> String {
     let total_rounds: usize = scenarios.iter().map(|s| s.rounds.len()).sum();
-    let _ = games_base;
+    let base = games_base.trim_end_matches('/');
     format!(
-        "<p class=\"breadcrumb\">{breadcrumb_prefix}Drills</p>\n\
-<div class=\"eyebrow\">{} PURE HTML &amp; CSS &middot; ZERO JAVASCRIPT</div>\n\
-<h1>Interactive Sharbh Drills</h1>\n\
-<p class=\"lead\">Work through pure-HTML and CSS scenario drills for Cedar policy rules, token compression, Trishula control, CAS <code>/undo</code>, Swarm Refinery, and Voice Guard across <strong>{total_rounds} rounds</strong> at <code>0 B</code> JavaScript.</p>\n{}",
+        "<p class=\"breadcrumb\">{breadcrumb_prefix}Games</p>\n\
+<div class=\"eyebrow\">{} TANTRH ARCADE &middot; SCOPED WEBGL2 + PURE-CSS FALLBACK</div>\n\
+<h1>Interactive Sharbh Simulators</h1>\n\
+<p class=\"lead\">Operate a live Cedar Firewall Console, 6-stage Token Compressor, 3-axis Trishula Control Deck, CAS <code>/undo</code> Time-Machine, Swarm Refinery, and Voice Guard across <strong>{total_rounds} rounds</strong>. M20 WebGL2 arcades add a 3D runway, lane portals, focus ring, clutch parry, shader dither, and instant <code>R</code> restart.</p>\n{}\
+<section class=\"trinity-arcades\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">TANTRH 3D WEBGL2 ARCADES</div><h2>Play Across All Four Repositories</h2></div></div>\n\
+<div class=\"grid grid-3\">\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>6 Dedicated 3D Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, LATTICE: TRISHULA, SWARM: REFINERY, and VOICE: GUARD inside one scoped WebGL2 engine.</p></div><span class=\"card-foot\">Launch CEDAR: BREACH {}</span></a>\n\
+<a class=\"card-link\" href=\"https://shulni.dev/learn/\" rel=\"noopener noreferrer\" target=\"_blank\"><div><div class=\"eyebrow\">SHULNI COMPILER &middot; sn / .sn</div><h3>6 Shulni Compiler Games</h3><p class=\"muted\">Play EFFECT: BREAKER, ARENA: FLOOR, SECRET: OPAQUE, CAS: LEASE, C11: STRICT, and PQC: XWING across the Shulni arcade hub.</p></div><span class=\"card-foot\">shulni.dev/learn/ {}</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.dev/play/\" rel=\"noopener noreferrer\" target=\"_blank\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>6 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, SEAM: FAILOVER, GLYPH: ATLAS, and FOCUS: LOCK across the Prangri arcade hub.</p></div><span class=\"card-foot\">prangri.dev/play/ {}</span></a>\n\
+<a class=\"card-link\" href=\"https://mandrh.dev/play/\" rel=\"noopener noreferrer\" target=\"_blank\"><div><div class=\"eyebrow\">MANDRH SUBSTRATE &middot; mn</div><h3>6 Mandrh OS Games</h3><p class=\"muted\">Play PCR-11: RATCHET, QUOTE: CUCKOO, BUDGET: 16GIB, IOMMU: RING0, CAP: ATTENUATE, and FORK: RESEED across the Mandrh arcade hub.</p></div><span class=\"card-foot\">mandrh.dev/play/ {}</span></a>\n\
+</div>\n\
+</section>\n",
         icon("gamepad-2"),
         render_game_cards(scenarios, href, games_base),
+        href(&format!("{base}/cedar/")),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
     )
 }
 
@@ -558,7 +572,94 @@ pub fn render_learn_hub(
         href("/learn/studio/"),
     ));
     html.push_str(&format!(
-        "<div class=\"section-head\"><div><div class=\"eyebrow\">HANDS-ON SIMULATORS</div><h2>Interactive Drills</h2></div><a class=\"btn\" href=\"{}\">Open Drills {}</a></div>\n{}\
+        "<section class=\"card\" aria-label=\"3D Containment Labs\">\n\
+<div class=\"eyebrow\">{} TIER-2 WEBGL2 PBR &middot; ROUTE-SCOPED CSP AIRLOCK</div>\n\
+<h2>3D Containment Labs (Runner, Match-3, Brick-Breaker, Tower Defense, Pinball, Drift, Star, Golf, Pool, Bowling, Air Hockey, Stacker, Neon Maze, Light-Cycles, Marble Sky-Run, Lane-Hopper, Tank Arena, Iso-Pyramid, Formation Invaders, Grid Bomber, Vector Meteor Field, Sky Shield, Lunar Lander, Fungal Viper, Web Vortex, Subterranean Dig, Horizon Defender, Sky Joust, Girder Climb, Arena Blitz, Territory Slice, Orb Burst, Gem Dash &amp; Ice Slide)</h2>\n\
+<p class=\"muted\">Clean-room WebGL2 PBR originals built on <code>srx-flagship</code> with GPU-baked textures, PCF shadows, and SHA-256 SRI isolation.</p>\n\
+<p class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">Play Metro Rail (Runner) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Obsidian Vault (Match-3) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Vault Breaker (Brick-Breaker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bastion (Tower Defense) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Pinball (Pinball) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Drift (Drift) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Vanguard (Star) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Green (Golf) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Cue (Pool) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bowl (Bowling) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Rink (Hockey) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Stack (Stacker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Maze (Maze) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Cycle (Cycles) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Roll (Sky-Run) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Cross (Lane-Hop) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Tank (Tank Arena) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Hop (Iso-Pyramid) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Invade (Invaders) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bomber (Grid Bomber) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Meteor (Meteor) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Missile (Missile) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Lander (Lander) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Viper (Viper) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Vortex (Vortex) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Dig (Dig) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Defend (Defender) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Joust (Joust) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Climb (Climb) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Blitz (Blitz) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Slice (Slice) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Burst (Burst) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Dash (Dash) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Slide (Slide) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Vial (Vial) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Raid (Raid) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Lode (Lode) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Rover (Rover) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Heli (Heli) {}</a></p>\n\
+</section>\n",
+        icon("zap"),
+        href("/learn/play/metro/"),
+        icon("arrow-right"),
+        href("/learn/play/vault/"),
+        icon("arrow-right"),
+        href("/learn/play/breaker/"),
+        icon("arrow-right"),
+        href("/learn/play/bastion/"),
+        icon("arrow-right"),
+        href("/learn/play/pinball/"),
+        icon("arrow-right"),
+        href("/learn/play/drift/"),
+        icon("arrow-right"),
+        href("/learn/play/vanguard/"),
+        icon("arrow-right"),
+        href("/learn/play/green/"),
+        icon("arrow-right"),
+        href("/learn/play/billiards/"),
+        icon("arrow-right"),
+        href("/learn/play/bowling/"),
+        icon("arrow-right"),
+        href("/learn/play/hockey/"),
+        icon("arrow-right"),
+        href("/learn/play/stack/"),
+        icon("arrow-right"),
+        href("/learn/play/maze/"),
+        icon("arrow-right"),
+        href("/learn/play/cycle/"),
+        icon("arrow-right"),
+        href("/learn/play/roll/"),
+        icon("arrow-right"),
+        href("/learn/play/cross/"),
+        icon("arrow-right"),
+        href("/learn/play/tank/"),
+        icon("arrow-right"),
+        href("/learn/play/hop/"),
+        icon("arrow-right"),
+        href("/learn/play/invade/"),
+        icon("arrow-right"),
+        href("/learn/play/bomber/"),
+        icon("arrow-right"),
+        href("/learn/play/meteor/"),
+        icon("arrow-right"),
+        href("/learn/play/missile/"),
+        icon("arrow-right"),
+        href("/learn/play/lander/"),
+        icon("arrow-right"),
+        href("/learn/play/viper/"),
+        icon("arrow-right"),
+        href("/learn/play/vortex/"),
+        icon("arrow-right"),
+        href("/learn/play/dig/"),
+        icon("arrow-right"),
+        href("/learn/play/defend/"),
+        icon("arrow-right"),
+        href("/learn/play/joust/"),
+        icon("arrow-right"),
+        href("/learn/play/climb/"),
+        icon("arrow-right"),
+        href("/learn/play/blitz/"),
+        icon("arrow-right"),
+        href("/learn/play/slice/"),
+        icon("arrow-right"),
+        href("/learn/play/burst/"),
+        icon("arrow-right"),
+        href("/learn/play/dash/"),
+        icon("arrow-right"),
+        href("/learn/play/slide/"),
+        icon("arrow-right"),
+        href("/learn/play/vial/"),
+        icon("arrow-right"),
+        href("/learn/play/raid/"),
+        icon("arrow-right"),
+        href("/learn/play/lode/"),
+        icon("arrow-right"),
+        href("/learn/play/rover/"),
+        icon("arrow-right"),
+        href("/learn/play/heli/"),
+        icon("arrow-right"),
+    ));
+    html.push_str(&format!(
+        "<div class=\"section-head\"><div><div class=\"eyebrow\">HANDS-ON SIMULATORS</div><h2>Interactive Games Arcade</h2></div><a class=\"btn\" href=\"{}\">Open Arcade {}</a></div>\n{}\
 <section class=\"card\" aria-label=\"Tantrh Learning Portals\">\n\
 <div class=\"eyebrow\">{} TANTRH LEARNING PORTALS</div>\n\
 <h2>Sibling Repositories</h2>\n\
@@ -717,14 +818,379 @@ pub fn render_play_hub(
         href("/contain/"),
         href("/showcase/"),
     );
-    // Phase 0 (ADR-0047): retired flagship links and quartet game promos removed.
+    let flagship_callout = format!(
+        "<section class=\"card\" aria-label=\"3D Containment Labs\">\n\
+<div class=\"eyebrow\">{} TIER-2 WEBGL2 PBR &middot; ZERO ASSETS IN GIT</div>\n\
+<h2>3D Containment Labs (Runner, Match-3, Brick-Breaker, Tower Defense, Pinball, Drift, Star, Golf, Pool, Bowling, Air Hockey, Stacker, Neon Maze, Light-Cycles, Marble Sky-Run, Lane-Hopper, Tank Arena, Iso-Pyramid, Formation Invaders, Grid Bomber, Vector Meteor Field, Sky Shield, Lunar Lander, Fungal Viper, Web Vortex, Subterranean Dig, Horizon Defender, Sky Joust, Girder Climb, Arena Blitz, Territory Slice, Orb Burst, Gem Dash &amp; Ice Slide)</h2>\n\
+<p class=\"muted\">Clean-room 60 FPS WebGL2 PBR games with GPU-baked textures, PCF shadows, RGBM fallback, and SHA-256 SRI isolation.</p>\n\
+<p class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">Play Metro Rail (Runner) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Obsidian Vault (Match-3) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Vault Breaker (Brick-Breaker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bastion (Tower Defense) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Pinball (Pinball) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Drift (Drift) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Vanguard (Star) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Green (Golf) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Cue (Pool) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bowl (Bowling) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Rink (Hockey) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Stack (Stacker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Maze (Maze) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Cycle (Cycles) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Roll (Sky-Run) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Cross (Lane-Hop) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Tank (Tank Arena) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Hop (Iso-Pyramid) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Invade (Invaders) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bomber (Grid Bomber) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Meteor (Meteor) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Missile (Missile) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Lander (Lander) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Viper (Viper) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Vortex (Vortex) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Dig (Dig) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Defend (Defender) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Joust (Joust) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Climb (Climb) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Blitz (Blitz) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Slice (Slice) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Burst (Burst) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Dash (Dash) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Slide (Slide) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Vial (Vial) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Raid (Raid) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Lode (Lode) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Rover (Rover) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Heli (Heli) {}</a></p>\n\
+</section>\n",
+        icon("zap"),
+        href("/learn/play/metro/"),
+        icon("arrow-right"),
+        href("/learn/play/vault/"),
+        icon("arrow-right"),
+        href("/learn/play/breaker/"),
+        icon("arrow-right"),
+        href("/learn/play/bastion/"),
+        icon("arrow-right"),
+        href("/learn/play/pinball/"),
+        icon("arrow-right"),
+        href("/learn/play/drift/"),
+        icon("arrow-right"),
+        href("/learn/play/vanguard/"),
+        icon("arrow-right"),
+        href("/learn/play/green/"),
+        icon("arrow-right"),
+        href("/learn/play/billiards/"),
+        icon("arrow-right"),
+        href("/learn/play/bowling/"),
+        icon("arrow-right"),
+        href("/learn/play/hockey/"),
+        icon("arrow-right"),
+        href("/learn/play/stack/"),
+        icon("arrow-right"),
+        href("/learn/play/maze/"),
+        icon("arrow-right"),
+        href("/learn/play/cycle/"),
+        icon("arrow-right"),
+        href("/learn/play/roll/"),
+        icon("arrow-right"),
+        href("/learn/play/cross/"),
+        icon("arrow-right"),
+        href("/learn/play/tank/"),
+        icon("arrow-right"),
+        href("/learn/play/hop/"),
+        icon("arrow-right"),
+        href("/learn/play/invade/"),
+        icon("arrow-right"),
+        href("/learn/play/bomber/"),
+        icon("arrow-right"),
+        href("/learn/play/meteor/"),
+        icon("arrow-right"),
+        href("/learn/play/missile/"),
+        icon("arrow-right"),
+        href("/learn/play/lander/"),
+        icon("arrow-right"),
+        href("/learn/play/viper/"),
+        icon("arrow-right"),
+        href("/learn/play/vortex/"),
+        icon("arrow-right"),
+        href("/learn/play/dig/"),
+        icon("arrow-right"),
+        href("/learn/play/defend/"),
+        icon("arrow-right"),
+        href("/learn/play/joust/"),
+        icon("arrow-right"),
+        href("/learn/play/climb/"),
+        icon("arrow-right"),
+        href("/learn/play/blitz/"),
+        icon("arrow-right"),
+        href("/learn/play/slice/"),
+        icon("arrow-right"),
+        href("/learn/play/burst/"),
+        icon("arrow-right"),
+        href("/learn/play/dash/"),
+        icon("arrow-right"),
+        href("/learn/play/slide/"),
+        icon("arrow-right"),
+        href("/learn/play/vial/"),
+        icon("arrow-right"),
+        href("/learn/play/raid/"),
+        icon("arrow-right"),
+        href("/learn/play/lode/"),
+        icon("arrow-right"),
+        href("/learn/play/rover/"),
+        icon("arrow-right"),
+        href("/learn/play/heli/"),
+        icon("arrow-right"),
+    );
+    let tantrh_td_triad = format!(
+        "<section class=\"card\" aria-label=\"Tantrh 3D Tower Defense Quartet\">\n\
+<div class=\"eyebrow\"><span class=\"status-pill status-pill--info\">Interactive Concept Trainer &middot; Not a Runtime Benchmark</span> &middot; Act-2 &lt;= 10% Footer</div>\n\
+<h2>Tantrh 3D Tower Defense Quartet</h2>\n\
+<p class=\"muted\">Explore thirty-nine clean-room WebGL2 game genres (156 games) across Sharbh, Shulni, Prangri, and Mandrh. Each game runs behind its own route-scoped CSP airlock.</p>\n\
+<div class=\"eyebrow\">TANTRH 3D RUNNER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Metro Rail (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/forge/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Runner (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/skyrail/\" rel=\"noopener noreferrer\" target=\"_blank\">Skyrail (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/ridge/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Ridge (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D MATCH-3 QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Obsidian Vault (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/crucible/\" rel=\"noopener noreferrer\" target=\"_blank\">Crucible Match (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prism/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Match (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/vault/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Vault (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D BRICK-BREAKER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Vault Breaker (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/anvil/\" rel=\"noopener noreferrer\" target=\"_blank\">Anvil Breaker (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/shatter/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Shatter (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/breaker/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Breaker (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D TOWER DEFENSE QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Bastion (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/citadel/\" rel=\"noopener noreferrer\" target=\"_blank\">Alloy Citadel (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/beacon/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Beacon (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/summit/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Bastion (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D TACTICAL PINBALL QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Pinball (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/piston/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Piston (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/ricochet/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Ricochet (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/latch/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Latch (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D DRIFT RACER QUARTET</div>\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Drift (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/turbo/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Turbo (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/apex/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Apex (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/vector/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Vector (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D SPACE RAIL-SHOOTER QUARTET</div>\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Vanguard (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/starforge/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Nova (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/pulsar/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Pulsar (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/sentinel/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Sentinel (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D MINI-GOLF QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Green (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagputt/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Putt (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismputt/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Putt (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/green/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Green (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D BILLIARDS QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Cue (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagcue/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Cue (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismcue/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Cue (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/cue/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Cue (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D BOWLING QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Bowl (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagbowl/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Bowl (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismbowl/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Bowl (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/bowl/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Bowl (Mandrh) {}</a></p>\
+<div class=\"eyebrow\">TANTRH 3D AIR HOCKEY QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Rink (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slaghockey/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Rink (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismrink/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Rink (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/rink/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Rink (Mandrh) {}</a></p>\
+<div class=\"eyebrow\">TANTRH 3D BLOCK-STACKER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Stack (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagstack/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Stack (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismstack/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Stack (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/stack/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Stack (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON MAZE QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Maze (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagmaze/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Maze (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismmaze/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Maze (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/maze/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Maze (Mandrh) {}</a></p>\
+<div class=\"eyebrow\">TANTRH 3D LIGHT-CYCLES QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Cycle (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagcycle/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Cycle (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismcycle/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Cycle (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/cycle/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Cycle (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D MARBLE SKY-RUN QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Roll (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagroll/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Roll (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismroll/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Roll (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/roll/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Roll (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON LANE-HOPPER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Cross (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagcross/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Cross (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismcross/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Cross (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/cross/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Cross (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON TANK ARENA QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Tank (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagtank/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Tank (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismtank/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Tank (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/tank/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Tank (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON ISO-PYRAMID QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Hop (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slaghop/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Hop (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismhop/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Hop (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/hop/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Hop (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D FORMATION INVADERS QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Invade (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slaginvade/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Invade (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prisminvade/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Invade (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/invade/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Invade (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D GRID BOMBER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Bomber (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagbomber/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Bomber (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismbomber/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Bomber (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/bomber/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Bomber (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D METEOR FIELD QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Meteor (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagmeteor/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Meteor (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismmeteor/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Meteor (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/meteor/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Meteor (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D SKY SHIELD QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Missile (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagmissile/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Missile (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismmissile/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Missile (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/missile/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Missile (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D LUNAR LANDER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Lander (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slaglander/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Lander (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismlander/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Lander (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/lander/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Lander (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D FUNGAL VIPER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Viper (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagviper/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Viper (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismviper/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Viper (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/viper/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Viper (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D WEB VORTEX QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Vortex (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagvortex/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Vortex (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismvortex/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Vortex (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/vortex/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Vortex (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D SUBTERRANEAN DIG QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Dig (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagdig/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Dig (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismdig/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Dig (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/dig/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Dig (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D HORIZON DEFENDER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Defend (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagdefend/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Defend (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismdefend/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Defend (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/defend/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Defend (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D SKY JOUST QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Joust (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagjoust/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Joust (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismjoust/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Joust (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/joust/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Joust (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D GIRDER CLIMB QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Climb (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagclimb/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Climb (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismclimb/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Climb (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/climb/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Climb (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D ARENA BLITZ QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Blitz (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagblitz/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Blitz (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismblitz/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Blitz (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/blitz/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Blitz (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D TERRITORY SLICE QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Slice (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagslice/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Slice (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismslice/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Slice (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/slice/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Slice (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D ORB BURST QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Burst (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagburst/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Burst (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismburst/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Burst (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/burst/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Burst (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D GEM DASH QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Dash (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagdash/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Dash (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismdash/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Dash (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/dash/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Dash (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D ICE SLIDE QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Slide (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagslide/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Slide (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismslide/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Slide (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/slide/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Slide (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D VIAL PURGE QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Vial (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagvial/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Vial (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismvial/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Vial (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/vial/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Vial (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D CANYON RAID QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Raid (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagraid/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Raid (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismraid/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Raid (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/raid/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Raid (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D LODE RUN QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Lode (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slaglode/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Lode (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismlode/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Lode (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/lode/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Lode (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D LUNAR PATROL QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Rover (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagrover/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Rover (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismrover/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Rover (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/rover/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Rover (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D CHOPLIFTER QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Heli (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagheli/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Heli (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismheli/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Heli (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/heli/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Heli (Mandrh) {}</a></p>\n\
+</section>\n",
+        href("/learn/play/metro/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/vault/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/breaker/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/bastion/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/pinball/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/drift/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/vanguard/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/green/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/billiards/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/bowling/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/hockey/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/stack/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/maze/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/cycle/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/roll/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/cross/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/tank/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/hop/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/invade/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/bomber/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/meteor/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/missile/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/lander/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/viper/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/vortex/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/dig/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/defend/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/joust/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/climb/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/blitz/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/slice/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/burst/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/dash/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/slide/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/vial/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/raid/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/lode/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/rover/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/heli/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+    );
     format!(
-        "{}{studio_callout}",
+        "{}{studio_callout}{flagship_callout}{tantrh_td_triad}",
         render_games_arcade(scenarios, href, games_base, &prefix)
     )
 }
 
-#[allow(dead_code)]
 pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: bool) -> String {
     let (title, lead, genre_tag, start_lbl, controls_note, ma_l, mb_l, alts) = match slug {
         "vault" => (
