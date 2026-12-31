@@ -1455,7 +1455,7 @@ impl DaemonRuntime {
                 }
                 let skip = dir.join("skip-verify").is_file();
                 if !skip {
-                    match self.cuj1_verify_worktree(&run_root, &diff, &dir) {
+                    match self.cuj1_verify_worktree(&run_root, &diff, &dir, &workspace) {
                         Ok(note) => {
                             let suffix = format!("\n{note}");
                             assistant.push_str(&suffix);
@@ -1544,6 +1544,7 @@ impl DaemonRuntime {
         worktree: &Path,
         diff: &str,
         dir: &Path,
+        detect_root: &Path,
     ) -> Result<String, String> {
         let diff_path = dir.join("patch.diff");
         write_regular_atomic(&diff_path, diff.as_bytes(), "cuj1 patch diff")
@@ -1552,10 +1553,15 @@ impl DaemonRuntime {
             return Err("srx-verify helper is missing".to_owned());
         };
         let skip_path = dir.join("skip-verify");
+        // Detect the applicable check from the pre-turn workspace, run it against
+        // the edited worktree. This keeps a manifest deletion in this turn from
+        // turning a refusal into an apply.
         let args = vec![
             "quick-check".to_owned(),
             "--workspace".to_owned(),
             worktree.to_string_lossy().into_owned(),
+            "--detect-root".to_owned(),
+            detect_root.to_string_lossy().into_owned(),
             "--diff".to_owned(),
             diff_path.to_string_lossy().into_owned(),
             "--skip-file".to_owned(),
@@ -1568,6 +1574,12 @@ impl DaemonRuntime {
             Ok(VerifyWait::Passed(bytes)) => {
                 let text = String::from_utf8_lossy(&bytes);
                 if text.contains("\"skipped\":true") || text.contains("\"skipped\": true") {
+                    if text.contains("no-quick-check-detected") {
+                        return Ok(
+                            "No quick check is known for this project. Applying without a check."
+                                .to_owned(),
+                        );
+                    }
                     return Ok("Quick Check skipped.".to_owned());
                 }
                 let _ = write_verify_receipt(

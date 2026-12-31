@@ -603,6 +603,32 @@ pub fn scan_patch_antigaming(unified_diff: &str) -> AntiGamingReport {
     }
 }
 
+/// Returns true when `package.json` declares a real `test` script. The default
+/// `npm init` script only prints an error and exits non-zero, so it is not a
+/// usable check and counts as no check. A file that cannot be read or parsed
+/// keeps the check, so a damaged manifest never removes it.
+fn package_json_has_test_script(repo_root: &Path) -> bool {
+    let path = repo_root.join("package.json");
+    let Ok(bytes) = srx_sys::read_regular_file_capped(&path, 4 * 1024 * 1024, "package.json")
+    else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return true;
+    };
+    match value
+        .get("scripts")
+        .and_then(|scripts| scripts.get("test"))
+        .and_then(|test| test.as_str())
+    {
+        Some(script) => {
+            let trimmed = script.trim();
+            !trimmed.is_empty() && !trimmed.contains("no test specified")
+        }
+        None => false,
+    }
+}
+
 /// Auto-detects the fastest bounded repository check while pinning host `.cargo/config.toml`.
 pub fn detect_quick_check_plan(
     repo_root: &Path,
@@ -618,16 +644,20 @@ pub fn detect_quick_check_plan(
         };
     }
 
-    let command = if repo_root.join("Cargo.toml").is_file() {
+    let command: Vec<&str> = if repo_root.join("Cargo.toml").is_file() {
         vec!["cargo", "check", "--tests"]
     } else if repo_root.join("pyproject.toml").is_file() {
         vec!["pytest", "-q", "-x"]
-    } else if repo_root.join("package.json").is_file() {
+    } else if repo_root.join("package.json").is_file() && package_json_has_test_script(repo_root) {
         vec!["npm", "test", "--", "--bail"]
     } else if repo_root.join("Makefile").is_file() {
         vec!["make", "check"]
     } else {
-        vec!["cargo", "check"]
+        // No known check marker (Go, Java, C/C++, HTML, documents, or a
+        // package.json with no real test script). Signal "no check" with an
+        // empty command so the caller applies the edit without a check instead
+        // of running cargo check in a project that is not Rust.
+        Vec::new()
     };
 
     QuickCheckPlan {

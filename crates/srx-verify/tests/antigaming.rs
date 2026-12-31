@@ -152,3 +152,63 @@ fn detect_quick_check_plan_enforces_budget_and_cargo_config_pin() {
     let _ = fs::remove_dir_all(&rust_dir);
     let _ = fs::remove_dir_all(&py_dir);
 }
+
+#[test]
+fn detect_quick_check_plan_reports_no_check_for_non_rust_projects() {
+    // No known marker (Go, Java, C/C++, HTML, documents): no check exists, so
+    // the plan command is empty and the caller applies without running a check.
+    let none_dir = temp_dir("none");
+    assert!(
+        detect_quick_check_plan(&none_dir, None).command.is_empty(),
+        "a project with no marker file must yield no check command"
+    );
+
+    let go_dir = temp_dir("go");
+    fs::write(go_dir.join("go.mod"), "module example.com/x\n\ngo 1.22\n")
+        .unwrap_or_else(|e| panic!("write go.mod: {e}"));
+    assert!(
+        detect_quick_check_plan(&go_dir, None).command.is_empty(),
+        "go.mod is not a known check marker"
+    );
+
+    // package.json with only the npm init default test script is not a usable
+    // check, so it also counts as no check.
+    let npm_default_dir = temp_dir("npm-default");
+    fs::write(
+        npm_default_dir.join("package.json"),
+        "{\"scripts\":{\"test\":\"echo \\\"Error: no test specified\\\" && exit 1\"}}\n",
+    )
+    .unwrap_or_else(|e| panic!("write package.json: {e}"));
+    assert!(
+        detect_quick_check_plan(&npm_default_dir, None)
+            .command
+            .is_empty(),
+        "the npm init default test script must count as no check"
+    );
+
+    // package.json with a real test script still runs npm test.
+    let npm_real_dir = temp_dir("npm-real");
+    fs::write(
+        npm_real_dir.join("package.json"),
+        "{\"scripts\":{\"test\":\"vitest run\"}}\n",
+    )
+    .unwrap_or_else(|e| panic!("write package.json: {e}"));
+    assert_eq!(
+        detect_quick_check_plan(&npm_real_dir, None).command,
+        vec!["npm", "test", "--", "--bail"],
+        "a real test script must still run npm test"
+    );
+
+    // A damaged package.json does not remove the check.
+    fs::write(npm_real_dir.join("package.json"), "{ not json")
+        .unwrap_or_else(|e| panic!("write package.json: {e}"));
+    assert_eq!(
+        detect_quick_check_plan(&npm_real_dir, None).command.first(),
+        Some(&"npm".to_owned())
+    );
+
+    let _ = fs::remove_dir_all(&none_dir);
+    let _ = fs::remove_dir_all(&go_dir);
+    let _ = fs::remove_dir_all(&npm_default_dir);
+    let _ = fs::remove_dir_all(&npm_real_dir);
+}

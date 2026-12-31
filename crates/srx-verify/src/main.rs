@@ -2572,6 +2572,7 @@ fn run_confined_quick_check(
 
 fn run_cli_quick_check(args: &[String]) -> Result<ExitCode, String> {
     let mut workspace = PathBuf::from(".");
+    let mut detect_root: Option<PathBuf> = None;
     let mut diff_path: Option<PathBuf> = None;
     let mut skip_file: Option<PathBuf> = None;
     let mut json = false;
@@ -2584,6 +2585,13 @@ fn run_cli_quick_check(args: &[String]) -> Result<ExitCode, String> {
                     args.get(i)
                         .ok_or_else(|| "missing value for --workspace".to_owned())?,
                 );
+            }
+            "--detect-root" => {
+                i += 1;
+                detect_root =
+                    Some(PathBuf::from(args.get(i).ok_or_else(|| {
+                        "missing value for --detect-root".to_owned()
+                    })?));
             }
             "--diff" => {
                 i += 1;
@@ -2638,9 +2646,29 @@ fn run_cli_quick_check(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::FAILURE);
         }
     }
-    let plan = detect_quick_check_plan(&workspace, None);
+    // Detect which check applies from the pre-turn project root (`--detect-root`,
+    // the unmodified workspace) so an edit that deletes a manifest in this turn
+    // cannot turn a refusal into an apply. The check still runs against
+    // `--workspace` (the edited worktree).
+    let detection_root = detect_root.as_deref().unwrap_or(workspace.as_path());
+    let plan = detect_quick_check_plan(detection_root, None);
     if plan.command.is_empty() {
-        return Err("quick-check plan has an empty command".to_owned());
+        // No known check for this project. Report it as skipped (never passed)
+        // and succeed so the caller applies the edit without a check.
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "passed": true,
+                    "skipped": true,
+                    "reason": "no-quick-check-detected",
+                    "esc_skip_enabled": true,
+                })
+            );
+        } else {
+            println!("quick-check skipped: no check detected");
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     let timeout = Duration::from_millis(plan.timeout_ms.min(QUICK_CHECK_MAX_MS));
     let (passed, reason) =
