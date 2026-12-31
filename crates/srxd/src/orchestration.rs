@@ -3065,7 +3065,7 @@ impl OrchestrationStore {
         if req.set_upstream {
             cmd.arg("-u");
         }
-        cmd.arg(remote).arg(&wt.branch);
+        cmd.arg("--").arg(remote).arg(&wt.branch);
         let out = run_command_bounded(
             &mut cmd,
             "git push",
@@ -3142,6 +3142,8 @@ impl OrchestrationStore {
             "## Summary\n\nBranch `{}` into `{base_branch}` (`{files_changed}` files, `+{insertions}` / `-{deletions}`).\n\n## Commits\n\n{commits_md}\n",
             wt.branch
         );
+        reject_secret("title", &title)?;
+        reject_secret("body_markdown", &body_markdown)?;
         Ok(WorktreePrDraftResp {
             worktree_id: wt.id,
             head_branch: wt.branch,

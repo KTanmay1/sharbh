@@ -21,9 +21,9 @@ milestone = "v0.2.0"
 
 ## Status Evidence
 
-The [RPC definitions](../../crates/srx-proto/src/daemon_rpc.rs) and [T3 import code](../../crates/srx-kernel/src/t3_import.rs) do not prove a live commit, push, and PR draft.
+The [RPC definitions](../../crates/srx-proto/src/daemon_rpc.rs), Cedar `WorktreePush` rules in [baseline.cedar](../../crates/srx-policy/policies/baseline.cedar), and [t3code_parity.rs](../../crates/srxd/tests/t3code_parity.rs) verify live commit, policy-gated push, and PR draft. [GitHubForgeClient](../../crates/srx-agent/src/forges.rs) posts approval-gated draft PR payloads.
 
-Open gap: [#1554](https://github.com/Tantrh/sharbh/issues/1554).
+Closed gap: [#1554](https://github.com/Tantrh/sharbh/issues/1554).
 
 ## Scope
 

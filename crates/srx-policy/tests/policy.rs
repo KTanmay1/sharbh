@@ -1157,3 +1157,47 @@ fn start_task_environment_enforces_adr0044_invariants() {
             .any(|id| id == "inv-9-plan-explore-readonly")
     );
 }
+
+#[test]
+fn worktree_push_requires_user_approval_and_blocks_airgap() {
+    let eng = engine();
+    let now_ns = 1_700_000_000_000_000_000;
+    let make_req = |principal_type: &str, human_approved: bool, egress_tier: EgressTier| {
+        let mut context = base_ctx();
+        context.egress_tier = egress_tier;
+        context.human_approved = human_approved;
+        context.action_risk = ActionRisk::ExternalMutation;
+        PolicyRequest {
+            principal_type: principal_type.to_owned(),
+            principal_id: "actor-1".to_owned(),
+            action: "WorktreePush".to_owned(),
+            resource_type: "Repo".to_owned(),
+            resource_id: "wt-1:origin".to_owned(),
+            context,
+        }
+    };
+
+    // Non-human Agent principal denied even with human_approved=true.
+    let d_agent = eng
+        .evaluate(&make_req("Agent", true, EgressTier::LanVpnMesh), now_ns)
+        .unwrap_or_else(|e| panic!("eval agent: {e}"));
+    assert!(matches!(d_agent.verdict, PolicyVerdict::Forbid { .. }));
+
+    // Unapproved User denied.
+    let d_unapproved = eng
+        .evaluate(&make_req("User", false, EgressTier::LanVpnMesh), now_ns)
+        .unwrap_or_else(|e| panic!("eval unapproved: {e}"));
+    assert!(matches!(d_unapproved.verdict, PolicyVerdict::Forbid { .. }));
+
+    // Approved User denied under AirgapLocal.
+    let d_airgap = eng
+        .evaluate(&make_req("User", true, EgressTier::AirgapLocal), now_ns)
+        .unwrap_or_else(|e| panic!("eval airgap: {e}"));
+    assert!(matches!(d_airgap.verdict, PolicyVerdict::Forbid { .. }));
+
+    // Approved User permitted outside AirgapLocal.
+    let d_ok = eng
+        .evaluate(&make_req("User", true, EgressTier::LanVpnMesh), now_ns)
+        .unwrap_or_else(|e| panic!("eval ok: {e}"));
+    assert_eq!(d_ok.verdict, PolicyVerdict::Permit);
+}

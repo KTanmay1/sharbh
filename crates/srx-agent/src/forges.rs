@@ -543,6 +543,139 @@ fn parse_created_issue(
     })
 }
 
+/// Origin-pinned GitHub forge client (`FF-081`, `#1554`).
+pub struct GitHubForgeClient {
+    pub policy: ForgeOriginPolicy,
+    pub broker_ref: String,
+}
+
+impl GitHubForgeClient {
+    /// Creates a client pinned to `https://api.github.com`.
+    pub fn new(broker_ref: impl Into<String>) -> Self {
+        Self {
+            policy: ForgeOriginPolicy {
+                kind: ForgeKind::GitHub,
+                pinned_origin: "https://api.github.com".to_owned(),
+                api_version: "2022-11-28".to_owned(),
+            },
+            broker_ref: broker_ref.into(),
+        }
+    }
+
+    /// Creates a client pinned strictly to `github_api_host` (for GitHub Enterprise Server).
+    pub fn with_host(
+        github_api_host: &str,
+        broker_ref: impl Into<String>,
+    ) -> Result<Self, AgentError> {
+        let pinned_origin = require_https_origin(github_api_host)?;
+        Ok(Self {
+            policy: ForgeOriginPolicy {
+                kind: ForgeKind::GitHub,
+                pinned_origin,
+                api_version: "2022-11-28".to_owned(),
+            },
+            broker_ref: broker_ref.into(),
+        })
+    }
+
+    /// Opens a draft Pull Request from a [`srx_proto::WorktreePrDraftResp`] after approval checks.
+    pub fn create_draft_pull_request(
+        &self,
+        transport: &dyn ForgeHttpTransport,
+        owner: &str,
+        repo: &str,
+        draft: &srx_proto::WorktreePrDraftResp,
+        ctx: MutationContext<'_>,
+    ) -> Result<PullRequestSummary, AgentError> {
+        verify_mutation_approval(ctx.approval, ctx.now_ns)?;
+        validate_url_segment("owner", owner, false)?;
+        validate_url_segment("repo", repo, false)?;
+        for (label, value) in [
+            ("head_branch", draft.head_branch.as_str()),
+            ("base_branch", draft.base_branch.as_str()),
+        ] {
+            if value.is_empty()
+                || value.len() > 256
+                || value
+                    .chars()
+                    .any(|c| c.is_control() || is_bidi_or_invisible(c))
+            {
+                return Err(AgentError::TransportFailed {
+                    detail: format!("invalid {label} for draft pull request"),
+                });
+            }
+        }
+        if draft.title.trim().is_empty() {
+            return Err(AgentError::TransportFailed {
+                detail: "draft pull request title must not be empty".to_owned(),
+            });
+        }
+        let body = serde_json::json!({
+            "title": draft.title,
+            "head": draft.head_branch,
+            "base": draft.base_branch,
+            "body": draft.body_markdown,
+            "draft": true,
+        })
+        .to_string();
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Accept".to_owned(),
+            "application/vnd.github+json".to_owned(),
+        );
+        headers.insert("X-GitHub-Api-Version".to_owned(), "2022-11-28".to_owned());
+        let req = ForgeHttpRequest {
+            method: ForgeHttpMethod::Post,
+            url: format!("{}/repos/{owner}/{repo}/pulls", self.policy.pinned_origin),
+            headers,
+            body: Some(body),
+            broker_credential_ref: Some(self.broker_ref.clone()),
+        };
+        let resp = execute_pinned_request(transport, &self.policy, &req, ctx.egress)?;
+        ensure_2xx("GitHub", resp.status)?;
+        if resp.body.len() > MAX_FORGE_RESPONSE_BYTES {
+            return Err(AgentError::TransportFailed {
+                detail: "GitHub draft PR payload exceeded maximum size".to_owned(),
+            });
+        }
+        let val: serde_json::Value =
+            serde_json::from_str(&resp.body).map_err(|e| AgentError::TransportFailed {
+                detail: format!("invalid GitHub draft PR JSON: {e}"),
+            })?;
+        let number = val
+            .get("number")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| AgentError::TransportFailed {
+                detail: "GitHub draft PR response missing numeric 'number'".to_owned(),
+            })?;
+        Ok(PullRequestSummary {
+            number,
+            title: val
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&draft.title)
+                .to_owned(),
+            head_ref: val
+                .get("head")
+                .and_then(|h| h.get("ref"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&draft.head_branch)
+                .to_owned(),
+            base_ref: val
+                .get("base")
+                .and_then(|b| b.get("ref"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&draft.base_branch)
+                .to_owned(),
+            state: val
+                .get("state")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("draft")
+                .to_owned(),
+        })
+    }
+}
+
 /// Origin-pinned GitLab forge client (`FF-083`).
 pub struct GitLabForgeClient {
     pub policy: ForgeOriginPolicy,

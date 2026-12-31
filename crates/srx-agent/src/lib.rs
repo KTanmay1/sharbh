@@ -79,9 +79,10 @@ pub use edit::{
 };
 pub use forges::{
     AzureDevOpsForgeClient, BitbucketForgeClient, ForgeHttpMethod, ForgeHttpRequest,
-    ForgeHttpResponse, ForgeHttpTransport, GitLabForgeClient, GiteaForgeClient, MutationContext,
-    StackBranch, StackMergePlan, build_github_project_v2_status_mutation, execute_pinned_request,
-    plan_stack_merge_through, validate_outbound_forge_request, verify_mutation_approval,
+    ForgeHttpResponse, ForgeHttpTransport, GitHubForgeClient, GitLabForgeClient, GiteaForgeClient,
+    MutationContext, StackBranch, StackMergePlan, build_github_project_v2_status_mutation,
+    execute_pinned_request, plan_stack_merge_through, validate_outbound_forge_request,
+    verify_mutation_approval,
 };
 pub use framing::{MAX_UNTRUSTED_DIFF_BYTES, frame_untrusted_diff};
 pub use goal::{

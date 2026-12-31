@@ -2833,10 +2833,61 @@ impl DaemonRuntime {
                     return Err(DaemonError::UnauthorizedPlane(CMD_WORKTREE_PUSH));
                 }
                 let req: srx_proto::WorktreePushReq = decode_json(&env.body_bytes)?;
+                let remote_name = req.remote.as_deref().unwrap_or("origin").trim();
+                let approval_actor = req
+                    .approval_actor
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let (principal_type, principal_id, human_approved) = match approval_actor {
+                    Some(actor) => ("User", actor, true),
+                    None => ("Agent", "unapproved", false),
+                };
+                let policy_req = PolicyRequest {
+                    principal_type: principal_type.to_owned(),
+                    principal_id: principal_id.to_owned(),
+                    action: "WorktreePush".to_owned(),
+                    resource_type: "Repo".to_owned(),
+                    resource_id: format!("{}:{remote_name}", req.worktree_id),
+                    context: srx_policy::PolicyContext {
+                        session_id: SessionId([0u8; 16]),
+                        autonomy_mode: self.axes.autonomy,
+                        sandbox_tier: self.axes.sandbox,
+                        egress_tier: self.axes.egress,
+                        agent_mode: srx_proto::AgentMode::Build,
+                        tainted_by_untrusted_read: false,
+                        action_consumes_tainted_input: false,
+                        target_is_pinned_llm_provider: false,
+                        source_trust_rank: srx_proto::TrustRank::OperatorSigned,
+                        action_risk: srx_proto::ActionRisk::ExternalMutation,
+                        human_approved,
+                        hardware_biometric_verified: false,
+                        voice_confirmed: false,
+                        has_verified_tier3_override: false,
+                        pinned_allowlist_match: false,
+                        room_shared: false,
+                        scrubbed_clean: true,
+                        surface_kind: srx_proto::SurfaceKind::Cli,
+                        peer_role: String::new(),
+                        peer_verified: false,
+                        peer_revoked: false,
+                        target_url_scheme: None,
+                        target_url_host: None,
+                        target_url_path: None,
+                        expected_source_digest: None,
+                        declassification: None,
+                    },
+                };
+                let decision = self.evaluate_and_audit(&policy_req)?;
+                if !matches!(decision.verdict, PolicyVerdict::Permit) {
+                    return Err(DaemonError::Policy(decision.deny_reason.unwrap_or_else(
+                        || format!("WorktreePush denied by policy: {:?}", decision.verdict),
+                    )));
+                }
                 let airgap = self.axes.egress == EgressTier::AirgapLocal;
                 let resp = self.orch.worktree_push(&req, airgap)?;
                 self.record_t3_audit(
-                    req.approval_actor.as_deref().unwrap_or("operator"),
+                    approval_actor.unwrap_or("operator"),
                     "worktree_push",
                     &serde_json::json!({
                         "worktree_id": resp.worktree_id,

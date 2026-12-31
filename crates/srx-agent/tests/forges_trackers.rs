@@ -5,8 +5,8 @@
 use srx_agent::{
     ALL_ACCOUNT_PROVIDERS, AccountSlot, AgentError, AzureDevOpsForgeClient, BitbucketForgeClient,
     CliReleaseCandidate, CliUpdatePolicy, CliUpdateVerdict, DEFAULT_MIN_RELEASE_AGE_SECS,
-    ForgeHttpRequest, ForgeHttpResponse, ForgeHttpTransport, GitLabForgeClient, GiteaForgeClient,
-    MultiAccountRegistry, MutationContext, StackBranch, adf_to_markdown,
+    ForgeHttpRequest, ForgeHttpResponse, ForgeHttpTransport, GitHubForgeClient, GitLabForgeClient,
+    GiteaForgeClient, MultiAccountRegistry, MutationContext, StackBranch, adf_to_markdown,
     build_github_project_v2_status_mutation, build_jira_update_payload,
     build_linear_update_mutation, evaluate_cli_update, import_tracker_issue_to_plan_markdown,
     markdown_to_adf, parse_jira_issue_json, parse_linear_issues_graphql,
@@ -586,4 +586,131 @@ fn hardening_forge_path_injection_http_status_adf_depth_toml_injection_and_updat
         ),
         CliUpdateVerdict::Denied { .. }
     ));
+}
+
+#[test]
+fn github_forge_client_creates_approval_gated_draft_pr_from_worktree_draft() {
+    struct CaptureTransport {
+        seen: Mutex<Vec<ForgeHttpRequest>>,
+        response: ForgeHttpResponse,
+    }
+    impl ForgeHttpTransport for CaptureTransport {
+        fn send(&self, req: &ForgeHttpRequest) -> Result<ForgeHttpResponse, AgentError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(req.clone());
+            Ok(self.response.clone())
+        }
+    }
+
+    let draft = srx_proto::WorktreePrDraftResp {
+        worktree_id: "wt-1".to_owned(),
+        head_branch: "feat/live-push".to_owned(),
+        base_branch: "main".to_owned(),
+        title: "Live push draft PR".to_owned(),
+        body_markdown: "## Summary\n\nBranch `feat/live-push` into `main`.".to_owned(),
+        files_changed: 1,
+        insertions: 2,
+        deletions: 1,
+    };
+    let gh = GitHubForgeClient::new("keychain://srx/github");
+    let receipt = valid_receipt(2_000_000);
+    let make_transport = || {
+        CaptureTransport {
+        seen: Mutex::new(Vec::new()),
+        response: ForgeHttpResponse {
+            status: 201,
+            headers: BTreeMap::new(),
+            body: r#"{"number":42,"title":"Live push draft PR","state":"open","head":{"ref":"feat/live-push"},"base":{"ref":"main"}}"#.to_owned(),
+        },
+    }
+    };
+
+    // Missing approval denied.
+    let t_no_approval = make_transport();
+    assert!(
+        gh.create_draft_pull_request(
+            &t_no_approval,
+            "Tantrh",
+            "sharbh",
+            &draft,
+            MutationContext {
+                approval: None,
+                now_ns: 1_000_000,
+                egress: EgressTier::InternetRelay,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        t_no_approval
+            .seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    );
+
+    // AirgapLocal denied even with valid receipt.
+    let t_airgap = make_transport();
+    assert!(
+        gh.create_draft_pull_request(
+            &t_airgap,
+            "Tantrh",
+            "sharbh",
+            &draft,
+            MutationContext {
+                approval: Some(&receipt),
+                now_ns: 1_000_000,
+                egress: EgressTier::AirgapLocal,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        t_airgap
+            .seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    );
+
+    // Approved InternetRelay posts draft:true with broker credential ref only.
+    let t_ok = make_transport();
+    let pr = gh
+        .create_draft_pull_request(
+            &t_ok,
+            "Tantrh",
+            "sharbh",
+            &draft,
+            MutationContext {
+                approval: Some(&receipt),
+                now_ns: 1_000_000,
+                egress: EgressTier::InternetRelay,
+            },
+        )
+        .unwrap_or_else(|e| panic!("draft PR should succeed: {e}"));
+    assert_eq!(pr.number, 42);
+    assert_eq!(pr.head_ref, "feat/live-push");
+    assert_eq!(pr.base_ref, "main");
+    let captured = t_ok.seen.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(captured.len(), 1);
+    assert_eq!(
+        captured[0].url,
+        "https://api.github.com/repos/Tantrh/sharbh/pulls"
+    );
+    assert_eq!(
+        captured[0].broker_credential_ref.as_deref(),
+        Some("keychain://srx/github")
+    );
+    assert!(!captured[0].headers.contains_key("Authorization"));
+    let body_json: serde_json::Value =
+        serde_json::from_str(captured[0].body.as_deref().unwrap_or(""))
+            .unwrap_or_else(|e| panic!("parse sent body: {e}"));
+    assert_eq!(body_json.get("draft"), Some(&serde_json::json!(true)));
+    assert_eq!(
+        body_json.get("head"),
+        Some(&serde_json::json!("feat/live-push"))
+    );
+    assert_eq!(body_json.get("base"), Some(&serde_json::json!("main")));
 }

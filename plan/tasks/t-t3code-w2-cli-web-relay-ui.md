@@ -22,9 +22,9 @@ milestone = "v0.2.0"
 
 ## Status Evidence
 
-The [CLI](../../crates/srx/src/main.rs) and [web server](../../crates/srx-web/src/server.rs) expose actions. They do not establish live push and PR drafts across surfaces.
+The [CLI](../../crates/srx/src/main.rs) and [web server](../../crates/srx-web/src/server.rs) expose actions. [t3code_parity.rs](../../crates/srxd/tests/t3code_parity.rs) verifies live commit, policy-gated push, and PR draft RPCs. Closed gap: [#1554](https://github.com/Tantrh/sharbh/issues/1554).
 
-Open gaps: [#1510](https://github.com/Tantrh/sharbh/issues/1510), [#1554](https://github.com/Tantrh/sharbh/issues/1554).
+Open gap: [#1510](https://github.com/Tantrh/sharbh/issues/1510).
 
 ## Scope
 

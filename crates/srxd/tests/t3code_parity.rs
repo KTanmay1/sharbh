@@ -250,3 +250,178 @@ fn thread_hub_queue_handoff_checkpoints_git_and_pair_approval() {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn live_worktree_commit_policy_gated_push_and_pr_draft_rpc() {
+    use srx_proto::{
+        CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
+        ProtoVersion, RpcEnvelope, SocketPlane, WorktreeCommitResp, WorktreePrDraftResp,
+        WorktreePushResp, WorktreeRecord,
+    };
+    use srxd::{DaemonConfig, DaemonError, DaemonRuntime};
+
+    let root = temp_dir("live-repo");
+    let bare_remote = temp_dir("live-remote");
+    let state_allowed = temp_dir("live-state-ok");
+    let state_airgap = temp_dir("live-state-ag");
+    init_git_repo(&root);
+
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    run_git(&bare_remote, &["init", "--bare"]);
+    let remote_str = bare_remote.to_string_lossy().into_owned();
+    run_git(&root, &["remote", "add", "origin", &remote_str]);
+    run_git(&root, &["push", "-u", "origin", "main"]);
+
+    let mut cfg_ok = DaemonConfig::zero_config(state_allowed.clone(), root.clone());
+    cfg_ok.cli_overrides_jcs = Some(r#"{"egress":"LanVpnMesh"}"#.to_owned());
+    let rt_ok = DaemonRuntime::open(cfg_ok).unwrap_or_else(|e| panic!("open rt_ok: {e}"));
+
+    let make_env = |kind: u16, body: &[u8]| RpcEnvelope {
+        proto_version: ProtoVersion::CURRENT,
+        kind,
+        body_bytes: body.to_vec(),
+        ext_bytes: Vec::new(),
+    };
+
+    // 1. Create worktree over CMD_WORKTREE_CREATE.
+    let wt_body = serde_json::to_vec(&WorktreeCreateReq {
+        slug: "live-push".to_owned(),
+        branch: Some("feat/live-push".to_owned()),
+        base_ref: Some("main".to_owned()),
+        cow_seed: false,
+    })
+    .unwrap_or_else(|e| panic!("encode create: {e}"));
+    let (wt_bytes, _) = rt_ok
+        .handle_rpc(
+            SocketPlane::Client,
+            &make_env(CMD_WORKTREE_CREATE, &wt_body),
+        )
+        .unwrap_or_else(|e| panic!("create rpc: {e}"));
+    let wt: WorktreeRecord =
+        serde_json::from_slice(&wt_bytes).unwrap_or_else(|e| panic!("decode wt: {e}"));
+    let wt_path = PathBuf::from(&wt.path);
+    fs::write(wt_path.join("hello.txt"), "v2-live\n")
+        .unwrap_or_else(|e| panic!("write hello: {e}"));
+
+    // 2. Commit over CMD_WORKTREE_COMMIT (0x0027).
+    let commit_body = serde_json::to_vec(&WorktreeCommitReq {
+        worktree_id: wt.id.clone(),
+        message: "feat: live commit for push and PR draft".to_owned(),
+        stage_all: true,
+    })
+    .unwrap_or_else(|e| panic!("encode commit: {e}"));
+    let (commit_bytes, _) = rt_ok
+        .handle_rpc(
+            SocketPlane::Client,
+            &make_env(CMD_WORKTREE_COMMIT, &commit_body),
+        )
+        .unwrap_or_else(|e| panic!("commit rpc: {e}"));
+    let commit: WorktreeCommitResp =
+        serde_json::from_slice(&commit_bytes).unwrap_or_else(|e| panic!("decode commit: {e}"));
+    assert!(!commit.commit_oid.is_empty());
+    assert_eq!(commit.branch, "feat/live-push");
+
+    // 3. Worker plane denied.
+    let approved_push_body = serde_json::to_vec(&WorktreePushReq {
+        worktree_id: wt.id.clone(),
+        remote: Some("origin".to_owned()),
+        set_upstream: true,
+        approval_actor: Some("sarvex".to_owned()),
+    })
+    .unwrap_or_else(|e| panic!("encode push: {e}"));
+    let worker_err = rt_ok.handle_rpc(
+        SocketPlane::Worker,
+        &make_env(CMD_WORKTREE_PUSH, &approved_push_body),
+    );
+    assert!(matches!(worker_err, Err(DaemonError::UnauthorizedPlane(_))));
+
+    // 4. Unapproved push denied by Cedar WorktreePush policy.
+    let unapproved_push_body = serde_json::to_vec(&WorktreePushReq {
+        worktree_id: wt.id.clone(),
+        remote: Some("origin".to_owned()),
+        set_upstream: true,
+        approval_actor: None,
+    })
+    .unwrap_or_else(|e| panic!("encode unapproved push: {e}"));
+    let unapproved_err = rt_ok.handle_rpc(
+        SocketPlane::Client,
+        &make_env(CMD_WORKTREE_PUSH, &unapproved_push_body),
+    );
+    assert!(
+        matches!(unapproved_err, Err(DaemonError::Policy(_))),
+        "expected Policy error for unapproved push, got {unapproved_err:?}"
+    );
+
+    // 5. AirgapLocal push denied by Cedar even with approval_actor.
+    let cfg_ag = DaemonConfig::zero_config(state_airgap.clone(), root.clone());
+    let rt_ag = DaemonRuntime::open(cfg_ag).unwrap_or_else(|e| panic!("open rt_ag: {e}"));
+    let airgap_err = rt_ag.handle_rpc(
+        SocketPlane::Client,
+        &make_env(CMD_WORKTREE_PUSH, &approved_push_body),
+    );
+    assert!(
+        matches!(airgap_err, Err(DaemonError::Policy(_))),
+        "expected Policy error under AirgapLocal, got {airgap_err:?}"
+    );
+    drop(rt_ag);
+
+    // 6. Approved push in LanVpnMesh pushes to bare remote over CMD_WORKTREE_PUSH (0x0028).
+    let (push_bytes, _) = rt_ok
+        .handle_rpc(
+            SocketPlane::Client,
+            &make_env(CMD_WORKTREE_PUSH, &approved_push_body),
+        )
+        .unwrap_or_else(|e| panic!("push rpc: {e}"));
+    let push: WorktreePushResp =
+        serde_json::from_slice(&push_bytes).unwrap_or_else(|e| panic!("decode push: {e}"));
+    assert!(push.pushed);
+    assert_eq!(push.remote, "origin");
+    assert_eq!(push.branch, "feat/live-push");
+
+    let remote_oid = run_git(&bare_remote, &["rev-parse", "refs/heads/feat/live-push"]);
+    assert_eq!(remote_oid, commit.commit_oid);
+
+    // 7. Draft PR generation over CMD_WORKTREE_PR_DRAFT (0x0029).
+    let pr_body = serde_json::to_vec(&WorktreePrDraftReq {
+        worktree_id: wt.id,
+        base_branch: Some("main".to_owned()),
+        title: Some("Live push draft PR".to_owned()),
+    })
+    .unwrap_or_else(|e| panic!("encode pr draft: {e}"));
+    let (pr_bytes, _) = rt_ok
+        .handle_rpc(
+            SocketPlane::Client,
+            &make_env(CMD_WORKTREE_PR_DRAFT, &pr_body),
+        )
+        .unwrap_or_else(|e| panic!("pr draft rpc: {e}"));
+    let pr: WorktreePrDraftResp =
+        serde_json::from_slice(&pr_bytes).unwrap_or_else(|e| panic!("decode pr draft: {e}"));
+    assert_eq!(pr.head_branch, "feat/live-push");
+    assert_eq!(pr.base_branch, "main");
+    assert_eq!(pr.files_changed, 1);
+    assert!(pr.insertions >= 1);
+    assert!(
+        pr.body_markdown
+            .contains("feat: live commit for push and PR draft")
+    );
+
+    drop(rt_ok);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&bare_remote);
+    let _ = fs::remove_dir_all(&state_allowed);
+    let _ = fs::remove_dir_all(&state_airgap);
+}

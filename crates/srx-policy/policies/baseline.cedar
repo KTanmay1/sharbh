@@ -13,6 +13,26 @@ forbid (
     principal is Srx::Peer
 };
 
+// Invariant: Block WorktreePush for all principals under AirgapLocal egress tier.
+@id("inv-worktree-push-airgap-forbid")
+forbid (
+    principal,
+    action == Srx::Action::"WorktreePush",
+    resource
+) when {
+    context.axes.egressTier == "AirgapLocal"
+};
+
+// Invariant: WorktreePush requires a human User principal with explicit human approval.
+@id("inv-worktree-push-human-approval")
+forbid (
+    principal,
+    action == Srx::Action::"WorktreePush",
+    resource
+) when {
+    !(principal is Srx::User) || !context.humanApproved
+};
+
 // Invariant 2: Hard-block DarkFactory paired with SandboxTier 3 without verified override.
 @id("inv-2-dark-factory-tier3")
 forbid (
@@ -31,6 +51,7 @@ forbid (
     principal,
     action in [
         Srx::Action::"EgressHttp",
+        Srx::Action::"WorktreePush",
         Srx::Action::"CallMcp",
         Srx::Action::"CallA2a",
         Srx::Action::"InvokeTool",
