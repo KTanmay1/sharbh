@@ -76,7 +76,7 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
-fn read_bounded_nofollow_file(
+pub(crate) fn read_bounded_nofollow_file(
     abs_path: &Path,
     max_bytes: u64,
 ) -> Result<(String, Option<u32>), DebugError> {
@@ -144,7 +144,11 @@ fn read_bounded_nofollow_file(
     Ok((content, mode))
 }
 
-fn atomic_write_nofollow(target: &Path, bytes: &[u8], mode: u32) -> Result<(), DebugError> {
+pub(crate) fn atomic_write_nofollow(
+    target: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), DebugError> {
     match fs::symlink_metadata(target) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {

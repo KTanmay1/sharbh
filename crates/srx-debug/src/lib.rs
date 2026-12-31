@@ -6,6 +6,7 @@
 
 pub mod dap;
 pub mod disasm;
+pub mod recovery;
 pub mod sandbox;
 pub mod store;
 pub mod types;
@@ -20,6 +21,12 @@ pub use disasm::{
     AnsiDebugConsole, ConsoleCategory, ConsoleEntry, DisassemblyInstruction, DisassemblyView,
     MAX_CONSOLE_ENTRIES, MAX_CONSOLE_LINE_BYTES, MAX_DISASM_INSTRUCTIONS, scrub_debug_secrets,
     strip_all_escapes_and_controls,
+};
+pub use recovery::{
+    CrashRecoveryManifest, CrashRecoveryReport, DebugTargetMode, MAX_RECOVERY_MANIFEST_BYTES,
+    MAX_RECOVERY_PROBES, MAX_RECOVERY_TARGETS, ProbeRecoveryItem, ProbeRecoveryStatus,
+    RECOVERY_MANIFEST_SCHEMA_VER, TargetReapDecision, TargetRecoveryItem, TrackedProbeFile,
+    TrackedTargetProcess, blake3_hex_lower, evaluate_target_reap_decision, recover_crash_manifest,
 };
 pub use sandbox::{
     AdapterAllowlist, ConfinedAdapterPlan, DEFAULT_ALLOWED_ADAPTER_NAMES, MAX_ADAPTER_ARGS,

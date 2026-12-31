@@ -7,8 +7,10 @@
 //! Starts only after an explicit desktop debug request. Stays out of process.
 
 use srx_debug::{
-    DapMessage, decode_dap_frame, encode_dap_frame, is_mutating_or_sensitive_eval,
-    run_stdio_worker_loop, scrub_debug_secrets,
+    CrashRecoveryManifest, DapMessage, DebugTargetMode, ProbeRecoveryStatus, SOURCE_MARKER_PREFIX,
+    TargetReapDecision, TrackedProbeFile, TrackedTargetProcess, blake3_hex_lower, decode_dap_frame,
+    encode_dap_frame, is_mutating_or_sensitive_eval, recover_crash_manifest, run_stdio_worker_loop,
+    scrub_debug_secrets,
 };
 use std::io;
 use std::path::PathBuf;
@@ -92,6 +94,86 @@ fn run_self_test(as_json: bool) -> Result<(), String> {
     if hits == 0 || scrubbed.contains(&fake_secret) {
         return Err("DAP secret scrubber failed to redact synthetic secret".to_owned());
     }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("srx-dbg-selftest-{}-{stamp}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let recovery_res = (|| -> Result<(), String> {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir self-test dir: {e}"))?;
+        let clean = dir.join("clean.rs");
+        let dirty = dir.join("dirty.rs");
+        let manifest_path = dir.join("recovery.json");
+        let clean_body = format!("fn ok() {{}}\n{SOURCE_MARKER_PREFIX}01aa x\n");
+        let dirty_orig = format!("fn ed() {{}}\n{SOURCE_MARKER_PREFIX}01bb y\n");
+        let dirty_now = format!("fn ed() {{ let z = 1; }}\n{SOURCE_MARKER_PREFIX}01bb y\n");
+        std::fs::write(&clean, clean_body.as_bytes()).map_err(|e| e.to_string())?;
+        std::fs::write(&dirty, dirty_now.as_bytes()).map_err(|e| e.to_string())?;
+        let mut manifest = CrashRecoveryManifest::new("self-test");
+        manifest.targets = vec![
+            TrackedTargetProcess {
+                pid: 10,
+                started_ns: 100,
+                mode: DebugTargetMode::Launch,
+            },
+            TrackedTargetProcess {
+                pid: 11,
+                started_ns: 200,
+                mode: DebugTargetMode::Launch,
+            },
+            TrackedTargetProcess {
+                pid: 12,
+                started_ns: 300,
+                mode: DebugTargetMode::Attach,
+            },
+        ];
+        manifest.probes = vec![
+            TrackedProbeFile {
+                probe_id_hex: "01aa".to_owned(),
+                rel_path: "clean.rs".to_owned(),
+                post_insert_blake3_hex: blake3_hex_lower(clean_body.as_bytes()),
+            },
+            TrackedProbeFile {
+                probe_id_hex: "01bb".to_owned(),
+                rel_path: "dirty.rs".to_owned(),
+                post_insert_blake3_hex: blake3_hex_lower(dirty_orig.as_bytes()),
+            },
+        ];
+        manifest
+            .save_nofollow(&manifest_path)
+            .map_err(|e| e.to_string())?;
+        let reloaded =
+            CrashRecoveryManifest::load_nofollow(&manifest_path).map_err(|e| e.to_string())?;
+        let mut reaped = Vec::new();
+        let report = recover_crash_manifest(
+            &dir,
+            &reloaded,
+            |pid| match pid {
+                10 => Some(100),
+                11 => Some(999),
+                12 => Some(300),
+                _ => None,
+            },
+            |pid| reaped.push(pid),
+        )
+        .map_err(|e| e.to_string())?;
+        if reaped != vec![10]
+            || report.targets[0].decision != TargetReapDecision::ReapLaunchTree
+            || report.targets[1].decision != TargetReapDecision::SkippedStalePid
+            || report.targets[2].decision != TargetReapDecision::PreserveAttachTarget
+            || report.probes[0].status != ProbeRecoveryStatus::Removed
+            || report.probes[1].status != ProbeRecoveryStatus::DirtyConflict
+        {
+            return Err("crash recovery self-test invariants failed".to_owned());
+        }
+        let dirty_after = std::fs::read_to_string(&dirty).map_err(|e| e.to_string())?;
+        if dirty_after != dirty_now {
+            return Err("DirtyConflict file was modified during recovery".to_owned());
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    recovery_res?;
     if as_json {
         println!(
             "{}",
@@ -100,11 +182,12 @@ fn run_self_test(as_json: bool) -> Result<(), String> {
                 "dap_framing": "pass",
                 "eval_guard": "blocked",
                 "scrubbed": true,
+                "crash_recovery": "pass",
             })
         );
     } else {
         println!(
-            "srx-debug-worker self-test OK: dap_framing=pass eval_guard=blocked scrubbed=true"
+            "srx-debug-worker self-test OK: dap_framing=pass eval_guard=blocked scrubbed=true crash_recovery=pass"
         );
     }
     Ok(())
