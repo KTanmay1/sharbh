@@ -235,10 +235,11 @@ impl SessionBuffer {
 struct ManagedPty {
     info: LiveSessionInfo,
     buffer: Arc<Mutex<SessionBuffer>>,
-    #[cfg(unix)]
     writer: std::fs::File,
     #[cfg(unix)]
     pgid: i32,
+    #[cfg(windows)]
+    spawned: srx_pty_sys::SpawnedPty,
 }
 
 impl ManagedPty {
@@ -453,12 +454,94 @@ impl LivePtyManager {
             Ok(info)
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let mut pty_env = BTreeMap::new();
+            for key in ["PATH", "USERNAME", "USERPROFILE", "SystemRoot", "ComSpec"] {
+                if let Ok(val) = std::env::var(key) {
+                    pty_env.insert(key.to_owned(), val);
+                }
+            }
+            let spawned = srx_pty_sys::spawn_pty(&srx_pty_sys::SpawnPtyRequest {
+                program: program.clone(),
+                args: req.args.clone(),
+                cwd: cwd.clone(),
+                env: pty_env,
+                cols,
+                rows,
+                cell_width_px: 8,
+                cell_height_px: 16,
+            })
+            .map_err(|e| DaemonError::Io(format!("spawn_pty failed: {e}")))?;
+
+            let pid = spawned.pid;
+            let mut reader_file = spawned
+                .output
+                .try_clone()
+                .map_err(|e| DaemonError::Io(format!("clone pty reader failed: {e}")))?;
+            let writer = spawned
+                .input
+                .try_clone()
+                .map_err(|e| DaemonError::Io(format!("clone pty writer failed: {e}")))?;
+
+            let buffer = Arc::new(Mutex::new(SessionBuffer::try_new()?));
+            let reader_buf = Arc::clone(&buffer);
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut tmp = [0u8; 4096];
+                loop {
+                    match reader_file.read(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Ok(mut guard) = reader_buf.lock() {
+                                guard.push(&tmp[..n]);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if let Ok(mut guard) = reader_buf.lock() {
+                    guard.flush_carry_eof();
+                    guard.alive = false;
+                }
+            });
+
+            let info = LiveSessionInfo {
+                session_id: session_id.clone(),
+                worktree_id: req.worktree_id.clone(),
+                cwd,
+                program,
+                pid,
+                cols,
+                rows,
+                last_seq: 0,
+                alive: true,
+                exit_code: None,
+                created_ns: now_ns,
+            };
+            let mut guard = self.sessions.lock().map_err(|_| lock_err())?;
+            if guard.len() >= MAX_LIVE_SESSIONS {
+                drop(guard);
+                return Err(DaemonError::BadRequest(
+                    "live PTY session cap reached".to_owned(),
+                ));
+            }
+            guard.insert(
+                session_id,
+                ManagedPty {
+                    info: info.clone(),
+                    buffer,
+                    writer,
+                    spawned,
+                },
+            );
+            Ok(info)
+        }
+
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (cols, rows, cwd, program, session_id, now_ns);
-            Err(DaemonError::Io(
-                "Windows ConPTY live wiring lands in Phase 1B".to_owned(),
-            ))
+            Err(DaemonError::Io("PTY spawn unavailable".to_owned()))
         }
     }
 
@@ -486,7 +569,7 @@ impl LivePtyManager {
                 "write payload exceeds {MAX_PTY_WRITE_BYTES} bytes"
             )));
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             use std::io::Write;
             let mut writer = {
@@ -505,7 +588,7 @@ impl LivePtyManager {
             writer.flush().map_err(|e| DaemonError::Io(e.to_string()))?;
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = req;
             Err(DaemonError::Io("PTY write unavailable".to_owned()))
@@ -572,7 +655,23 @@ impl LivePtyManager {
             }
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let cols = req.cols.clamp(20, 400);
+            let rows = req.rows.clamp(5, 200);
+            let mut guard = self.sessions.lock().map_err(|_| lock_err())?;
+            let entry = guard.get_mut(&req.session_id).ok_or_else(|| {
+                DaemonError::BadRequest(format!("session not found: {}", req.session_id))
+            })?;
+            entry
+                .spawned
+                .resize(cols, rows)
+                .map_err(|e| DaemonError::Io(e.to_string()))?;
+            entry.info.cols = cols;
+            entry.info.rows = rows;
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = req;
             Err(DaemonError::Io("PTY resize unavailable".to_owned()))
@@ -593,7 +692,18 @@ impl LivePtyManager {
             let _ = srx_pty_sys::terminate_group(entry.pgid, 200);
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let entry = {
+                let mut guard = self.sessions.lock().map_err(|_| lock_err())?;
+                guard.remove(&req.session_id).ok_or_else(|| {
+                    DaemonError::BadRequest(format!("session not found: {}", req.session_id))
+                })?
+            };
+            let _ = entry.spawned.terminate_and_close();
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = req;
             Err(DaemonError::Io("PTY kill unavailable".to_owned()))
@@ -610,6 +720,16 @@ impl LivePtyManager {
             };
             for (_, entry) in entries {
                 let _ = srx_pty_sys::terminate_group(entry.pgid, 100);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let entries = match self.sessions.lock() {
+                Ok(mut guard) => std::mem::take(&mut *guard),
+                Err(_) => return,
+            };
+            for (_, entry) in entries {
+                let _ = entry.spawned.terminate_and_close();
             }
         }
     }

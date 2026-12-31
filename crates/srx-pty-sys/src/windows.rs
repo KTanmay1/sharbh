@@ -1,24 +1,38 @@
 //! Clean-room Windows ConPTY and nested Job Object support.
 
 use crate::{PtySysError, SpawnPtyRequest, validate_windows_batch_args};
+use std::fs::File;
+use std::os::windows::io::FromRawHandle;
 use std::path::PathBuf;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Threading::{
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTUPINFOEXW,
+    UpdateProcThreadAttribute,
 };
 
 /// Handle to one Windows ConPTY session and nested Job Object.
 pub struct SpawnedPty {
     pub pid: u32,
     pub pgid: i32,
+    pub input: File,
+    pub output: File,
     hpc: HPCON,
     job: HANDLE,
+    process: HANDLE,
 }
 
 impl SpawnedPty {
@@ -84,7 +98,27 @@ impl SpawnedPty {
         Ok(())
     }
 
+    /// Returns the exit code if the child already exited.
+    pub fn try_wait(&mut self) -> Result<Option<i32>, PtySysError> {
+        wait_process(self.process, 0)
+    }
+
+    /// Waits for the child to exit and returns the exit code.
+    pub fn wait(&mut self) -> Result<i32, PtySysError> {
+        wait_process(self.process, u32::MAX)?
+            .ok_or_else(|| PtySysError::Io("ConPTY wait returned without an exit code".to_owned()))
+    }
+
     fn close_handles(&mut self) {
+        if !self.process.is_null() && self.process != INVALID_HANDLE_VALUE {
+            let process = self.process;
+            self.process = std::ptr::null_mut();
+            #[allow(unsafe_code)]
+            // SAFETY: `process` is an owned valid process handle closed exactly once.
+            unsafe {
+                CloseHandle(process);
+            }
+        }
         if !self.job.is_null() && self.job != INVALID_HANDLE_VALUE {
             let job = self.job;
             self.job = std::ptr::null_mut();
@@ -108,6 +142,41 @@ impl SpawnedPty {
             .join();
         }
     }
+}
+
+fn wait_process(process: HANDLE, timeout_ms: u32) -> Result<Option<i32>, PtySysError> {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    if process.is_null() || process == INVALID_HANDLE_VALUE {
+        return Err(PtySysError::Io(
+            "ConPTY process handle is invalid".to_owned(),
+        ));
+    }
+    let wait = {
+        #[allow(unsafe_code)]
+        // SAFETY: `process` is an owned valid process handle.
+        unsafe {
+            WaitForSingleObject(process, timeout_ms)
+        }
+    };
+    if wait == WAIT_TIMEOUT {
+        return Ok(None);
+    }
+    if wait != WAIT_OBJECT_0 {
+        return Err(PtySysError::Io("WaitForSingleObject failed".to_owned()));
+    }
+    let mut code: u32 = 0;
+    let ok = {
+        #[allow(unsafe_code)]
+        // SAFETY: `process` is signaled and `code` is writable stack storage.
+        unsafe {
+            GetExitCodeProcess(process, &mut code)
+        }
+    };
+    if ok == 0 {
+        return Err(PtySysError::Io("GetExitCodeProcess failed".to_owned()));
+    }
+    Ok(Some(i32::try_from(code).unwrap_or(-1)))
 }
 
 impl Drop for SpawnedPty {
@@ -202,7 +271,21 @@ pub unsafe fn create_conpty_handle(
     Ok(hpc)
 }
 
-/// Validates batch arguments and returns a placeholder error until full Win32 launch wiring lands.
+fn to_wide(raw: &str) -> Vec<u16> {
+    raw.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn close_raw(handle: HANDLE) {
+    if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+        #[allow(unsafe_code)]
+        // SAFETY: `handle` is an owned Win32 handle closed exactly once on this path.
+        unsafe {
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// Validates batch arguments and launches a ConPTY child.
 pub fn spawn_pty(req: &SpawnPtyRequest) -> Result<SpawnedPty, PtySysError> {
     if req.cols == 0 || req.rows == 0 {
         return Err(PtySysError::Io(
@@ -246,14 +329,198 @@ pub fn spawn_pty(req: &SpawnPtyRequest) -> Result<SpawnedPty, PtySysError> {
     }
     validate_windows_batch_args(&req.program, &req.args)?;
     let job = create_nested_kill_on_close_job()?;
-    #[allow(unsafe_code)]
-    // SAFETY: `job` is an owned valid handle created above and must be closed before returning error.
-    unsafe {
-        CloseHandle(job);
+
+    let mut input_read: HANDLE = std::ptr::null_mut();
+    let mut input_write: HANDLE = std::ptr::null_mut();
+    let mut output_read: HANDLE = std::ptr::null_mut();
+    let mut output_write: HANDLE = std::ptr::null_mut();
+    let pipe_ok = {
+        #[allow(unsafe_code)]
+        // SAFETY: Output pointers receive owned anonymous pipe handles on success.
+        unsafe {
+            CreatePipe(&mut input_read, &mut input_write, std::ptr::null(), 0) != 0
+                && CreatePipe(&mut output_read, &mut output_write, std::ptr::null(), 0) != 0
+        }
+    };
+    if !pipe_ok {
+        close_raw(input_read);
+        close_raw(input_write);
+        close_raw(output_read);
+        close_raw(output_write);
+        close_raw(job);
+        return Err(PtySysError::Io("CreatePipe failed".to_owned()));
     }
-    Err(PtySysError::Io(
-        "ConPTY child launch requires active Windows pipe setup".to_owned(),
-    ))
+    #[allow(unsafe_code)]
+    // SAFETY: Parent-side pipe handles must not inherit into the child.
+    unsafe {
+        SetHandleInformation(input_write, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(output_read, HANDLE_FLAG_INHERIT, 0);
+    }
+
+    let hpc = {
+        #[allow(unsafe_code)]
+        // SAFETY: Pipe handles are valid owned handles created above.
+        unsafe {
+            create_conpty_handle(req.cols, req.rows, input_read, output_write)
+        }
+    };
+    close_raw(input_read);
+    close_raw(output_write);
+    let hpc = match hpc {
+        Ok(hpc) => hpc,
+        Err(err) => {
+            close_raw(input_write);
+            close_raw(output_read);
+            close_raw(job);
+            return Err(err);
+        }
+    };
+
+    let mut attr_size: usize = 0;
+    #[allow(unsafe_code)]
+    // SAFETY: First call queries the required attribute-list size.
+    unsafe {
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut attr_size);
+    }
+    let mut attr_buf = vec![0u8; attr_size];
+    let attr_list = attr_buf.as_mut_ptr().cast();
+    let init_ok = {
+        #[allow(unsafe_code)]
+        // SAFETY: `attr_buf` is allocated to `attr_size` bytes.
+        unsafe {
+            InitializeProcThreadAttributeList(attr_list, 1, 0, &mut attr_size)
+        }
+    };
+    if init_ok == 0 {
+        close_raw(input_write);
+        close_raw(output_read);
+        close_raw(job);
+        return Err(PtySysError::Io(
+            "InitializeProcThreadAttributeList failed".to_owned(),
+        ));
+    }
+    let update_ok = {
+        #[allow(unsafe_code)]
+        // SAFETY: `attr_list` is initialized and `hpc` is a valid pseudoconsole.
+        unsafe {
+            UpdateProcThreadAttribute(
+                attr_list,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                hpc as *mut _,
+                std::mem::size_of::<HPCON>(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        }
+    };
+    if update_ok == 0 {
+        #[allow(unsafe_code)]
+        // SAFETY: `attr_list` was initialized above.
+        unsafe {
+            DeleteProcThreadAttributeList(attr_list);
+        }
+        close_raw(input_write);
+        close_raw(output_read);
+        close_raw(job);
+        return Err(PtySysError::Io(
+            "UpdateProcThreadAttribute failed".to_owned(),
+        ));
+    }
+
+    let mut cmdline = req.program.clone();
+    for arg in &req.args {
+        cmdline.push(' ');
+        cmdline.push_str(arg);
+    }
+    let mut cmdline_w = to_wide(&cmdline);
+    let cwd_w = to_wide(&req.cwd);
+    let mut env_block: Vec<u16> = Vec::new();
+    for (k, v) in &req.env {
+        env_block.extend(format!("{k}={v}").encode_utf16());
+        env_block.push(0);
+    }
+    env_block.push(0);
+
+    let mut si: STARTUPINFOEXW = {
+        #[allow(unsafe_code)]
+        // SAFETY: All-zero initialization is valid before setting required STARTUPINFO fields.
+        unsafe {
+            std::mem::zeroed()
+        }
+    };
+    si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    si.lpAttributeList = attr_list;
+    let mut pi: PROCESS_INFORMATION = {
+        #[allow(unsafe_code)]
+        // SAFETY: All-zero initialization is valid for PROCESS_INFORMATION output.
+        unsafe {
+            std::mem::zeroed()
+        }
+    };
+    let created = {
+        #[allow(unsafe_code)]
+        // SAFETY: Command line, cwd, environment, and attribute list stay alive across the call.
+        unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                cmdline_w.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                env_block.as_mut_ptr().cast(),
+                cwd_w.as_ptr(),
+                &si.StartupInfo,
+                &mut pi,
+            )
+        }
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: `attr_list` was initialized above.
+    unsafe {
+        DeleteProcThreadAttributeList(attr_list);
+    }
+    if created == 0 {
+        close_raw(input_write);
+        close_raw(output_read);
+        close_raw(job);
+        return Err(PtySysError::Io("CreateProcessW failed".to_owned()));
+    }
+    close_raw(pi.hThread);
+    let assign_ok = {
+        #[allow(unsafe_code)]
+        // SAFETY: `job` and `pi.hProcess` are valid owned handles.
+        unsafe {
+            AssignProcessToJobObject(job, pi.hProcess)
+        }
+    };
+    if assign_ok == 0 {
+        close_raw(pi.hProcess);
+        close_raw(input_write);
+        close_raw(output_read);
+        close_raw(job);
+        return Err(PtySysError::Io(
+            "AssignProcessToJobObject failed".to_owned(),
+        ));
+    }
+
+    #[allow(unsafe_code)]
+    // SAFETY: Parent pipe handles transfer into owned File wrappers.
+    let input = unsafe { File::from_raw_handle(input_write as _) };
+    #[allow(unsafe_code)]
+    // SAFETY: Parent pipe handles transfer into owned File wrappers.
+    let output = unsafe { File::from_raw_handle(output_read as _) };
+
+    Ok(SpawnedPty {
+        pid: pi.dwProcessId,
+        pgid: i32::try_from(pi.dwProcessId).unwrap_or(0),
+        input,
+        output,
+        hpc,
+        job,
+        process: pi.hProcess,
+    })
 }
 
 /// Formats a Windows owner-scoped Named Pipe path for one workspace group.
