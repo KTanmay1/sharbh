@@ -9026,14 +9026,11 @@ impl DaemonRuntime {
         let Ok(text) = String::from_utf8(raw) else {
             return;
         };
-        let matches_deleted = |item: &str| {
-            let il = item
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .to_ascii_lowercase();
-            il == slug.to_ascii_lowercase() || title.is_some_and(|t| il == t.to_ascii_lowercase())
+        let is_deleted = |name: &str| {
+            name.eq_ignore_ascii_case(slug) || title.is_some_and(|t| name.eq_ignore_ascii_case(t))
         };
+        let matches_deleted =
+            |item: &str| is_deleted(item.trim().trim_matches('"').trim_matches('\''));
         let mut changed = false;
         let mut out_lines: Vec<String> = Vec::new();
         let mut in_outliner = false;
@@ -9053,21 +9050,30 @@ impl DaemonRuntime {
                 if kt == "favorites" {
                     let vt = v.trim();
                     if let Some(inner) = vt.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                        let kept: Vec<String> = inner
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|item| !item.is_empty())
-                            .filter(|item| {
-                                if matches_deleted(item) {
-                                    changed = true;
-                                    false
-                                } else {
-                                    true
-                                }
-                            })
-                            .map(str::to_owned)
-                            .collect();
-                        if changed {
+                        // Read the list as TOML, so that a comma in a quoted name stays in it.
+                        // Keep the text of the other names, because other programs read this line.
+                        let names = toml::de::ValueDeserializer::parse(vt)
+                            .and_then(Vec::<toml::Spanned<String>>::deserialize);
+                        let items: Vec<(bool, &str)> = match &names {
+                            Ok(names) => names
+                                .iter()
+                                .map(|name| (is_deleted(name.get_ref()), &vt[name.span()]))
+                                .collect(),
+                            // TOML refuses names without quotes. Split such a list at each comma.
+                            Err(_) => inner
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|item| !item.is_empty())
+                                .map(|item| (matches_deleted(item), item))
+                                .collect(),
+                        };
+                        if items.iter().any(|(deleted, _)| *deleted) {
+                            changed = true;
+                            let kept: Vec<&str> = items
+                                .iter()
+                                .filter(|(deleted, _)| !deleted)
+                                .map(|(_, text)| *text)
+                                .collect();
                             out_lines.push(format!("favorites = [{}]", kept.join(", ")));
                             continue;
                         }
