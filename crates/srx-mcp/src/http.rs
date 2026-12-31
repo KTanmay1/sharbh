@@ -10,15 +10,17 @@ use crate::wire::{
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Request path of the MCP endpoint.
 pub const MCP_HTTP_PATH: &str = "/mcp";
+/// Request path of RFC 9728 Protected Resource Metadata discovery (`ADR-0046`).
+pub const OAUTH_PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-resource";
 
 const MIN_TOKEN_BYTES: usize = 32;
 const MAX_HEAD_BYTES: usize = 8 * 1024;
@@ -202,12 +204,107 @@ fn read_more(stream: &mut TcpStream, buf: &mut Vec<u8>, deadline: Instant) -> Re
     Err(408)
 }
 
+/// Operator-configured RFC 8707-bound inbound OAuth 2.1 access token (`ADR-0046`).
+///
+/// Stores only the SHA-256 digest of the bearer token; plaintext is never retained.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboundOAuthTokenSpec {
+    pub token_sha256: [u8; 32],
+    pub audience: String,
+    pub scopes: BTreeSet<String>,
+    pub expires_at_secs: Option<u64>,
+}
+
+impl InboundOAuthTokenSpec {
+    /// Builds a token spec by validating and hashing `plaintext_token` with SHA-256.
+    pub fn from_plaintext_token(
+        plaintext_token: &str,
+        audience: impl Into<String>,
+        scopes: BTreeSet<String>,
+        expires_at_secs: Option<u64>,
+    ) -> Result<Self, McpError> {
+        if plaintext_token.len() < MIN_TOKEN_BYTES
+            || !plaintext_token.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(McpError::PolicyDenied {
+                reason: format!(
+                    "OAuth bearer token needs {MIN_TOKEN_BYTES} or more printable bytes"
+                ),
+            });
+        }
+        Ok(Self {
+            token_sha256: Sha256::digest(plaintext_token.as_bytes()).into(),
+            audience: audience.into(),
+            scopes,
+            expires_at_secs,
+        })
+    }
+}
+
+/// Optional RFC 9728 / RFC 8707 OAuth 2.1 configuration for [`LoopbackHttpServer`] (`ADR-0046`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboundOAuthConfig {
+    pub authorization_servers: Vec<String>,
+    pub scopes_supported: Vec<String>,
+    pub scope_tool_allowlist: BTreeMap<String, BTreeSet<String>>,
+    pub tokens: Vec<InboundOAuthTokenSpec>,
+}
+
+struct InboundOAuthState {
+    metadata_json: Vec<u8>,
+    metadata_url: String,
+    scope_tool_allowlist: BTreeMap<String, BTreeSet<String>>,
+    tokens: Vec<InboundOAuthTokenSpec>,
+}
+
+fn validate_oauth_issuer_url(raw: &str) -> Result<(), McpError> {
+    if raw.is_empty()
+        || raw.len() > 512
+        || raw.contains('?')
+        || raw.contains('#')
+        || raw.contains("..")
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || srx_proto::is_invisible_or_control(c))
+    {
+        return Err(McpError::PolicyDenied {
+            reason: format!("invalid OAuth authorization_server URL '{raw}'"),
+        });
+    }
+    let is_https = raw.starts_with("https://");
+    let is_loopback_http = raw.starts_with("http://127.0.0.1:")
+        || raw.starts_with("http://127.0.0.1/")
+        || raw == "http://127.0.0.1"
+        || raw.starts_with("http://localhost:")
+        || raw.starts_with("http://localhost/")
+        || raw == "http://localhost"
+        || raw.starts_with("http://[::1]:")
+        || raw.starts_with("http://[::1]/")
+        || raw == "http://[::1]";
+    if !is_https && !is_loopback_http {
+        return Err(McpError::PolicyDenied {
+            reason: format!(
+                "OAuth authorization_server '{raw}' must use https:// or loopback http://"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Bound loopback listener that serves one JSON-RPC message per `POST`.
 pub struct LoopbackHttpServer {
     listener: TcpListener,
     addr: SocketAddr,
     token_sha256: [u8; 32],
     sessions: Mutex<VecDeque<String>>,
+    oauth: Option<InboundOAuthState>,
 }
 
 impl LoopbackHttpServer {
@@ -235,7 +332,51 @@ impl LoopbackHttpServer {
             addr,
             token_sha256: Sha256::digest(bearer_token.as_bytes()).into(),
             sessions: Mutex::new(VecDeque::new()),
+            oauth: None,
         })
+    }
+
+    /// Enables RFC 9728 Protected Resource Metadata discovery, RFC 8707 audience checks, and
+    /// closed scope-to-tool allowlisting on `tools/call` (`ADR-0046`).
+    pub fn with_oauth_config(mut self, cfg: InboundOAuthConfig) -> Result<Self, McpError> {
+        if cfg.authorization_servers.is_empty() {
+            return Err(McpError::PolicyDenied {
+                reason: "OAuth config requires at least one authorization_server".to_owned(),
+            });
+        }
+        for issuer in &cfg.authorization_servers {
+            validate_oauth_issuer_url(issuer)?;
+        }
+        let port = self.addr.port();
+        let resource = format!("http://127.0.0.1:{port}{MCP_HTTP_PATH}");
+        let metadata_url = format!("http://127.0.0.1:{port}{OAUTH_PROTECTED_RESOURCE_PATH}");
+        let meta = srx_sandbox::ProtectedResourceMetadata {
+            resource,
+            authorization_servers: cfg.authorization_servers,
+            scopes_supported: cfg.scopes_supported,
+            bearer_methods_supported: vec!["header".to_owned()],
+        };
+        let metadata_json = serde_json::to_vec(&meta).map_err(|e| McpError::FrameInvalid {
+            reason: format!("failed to encode RFC 9728 metadata: {e}"),
+        })?;
+        if metadata_json.len() > srx_sandbox::MAX_RFC9728_METADATA_BYTES {
+            return Err(McpError::PolicyDenied {
+                reason: format!(
+                    "RFC 9728 metadata exceeds {} bytes",
+                    srx_sandbox::MAX_RFC9728_METADATA_BYTES
+                ),
+            });
+        }
+        precheck_json_depth(&metadata_json, 16).map_err(|e| McpError::PolicyDenied {
+            reason: format!("RFC 9728 metadata depth rejected: {e}"),
+        })?;
+        self.oauth = Some(InboundOAuthState {
+            metadata_json,
+            metadata_url,
+            scope_tool_allowlist: cfg.scope_tool_allowlist,
+            tokens: cfg.tokens,
+        });
+        Ok(self)
     }
 
     /// Returns the bound address, with the assigned port when the request was port `0`.
@@ -251,9 +392,30 @@ impl LoopbackHttpServer {
     where
         H: Fn(&[u8]) -> Option<Vec<u8>> + Sync,
     {
+        self.serve_bounded(None, handler)
+    }
+
+    /// Accepts up to `max_requests` connections and returns cleanly once they finish.
+    pub fn serve_requests<H>(&self, max_requests: usize, handler: H) -> Result<(), McpError>
+    where
+        H: Fn(&[u8]) -> Option<Vec<u8>> + Sync,
+    {
+        self.serve_bounded(Some(max_requests), handler)
+    }
+
+    fn serve_bounded<H>(&self, max_requests: Option<usize>, handler: H) -> Result<(), McpError>
+    where
+        H: Fn(&[u8]) -> Option<Vec<u8>> + Sync,
+    {
         let active = AtomicUsize::new(0);
+        let mut accepted = 0usize;
         std::thread::scope(|scope| {
             loop {
+                if let Some(limit) = max_requests
+                    && accepted >= limit
+                {
+                    return Ok(());
+                }
                 let mut stream = match self.listener.accept() {
                     Ok((stream, _)) => stream,
                     Err(e)
@@ -266,6 +428,7 @@ impl LoopbackHttpServer {
                     }
                     Err(e) => return Err(io_failed("accept", &e)),
                 };
+                accepted = accepted.saturating_add(1);
                 if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     active.fetch_sub(1, Ordering::SeqCst);
                     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -333,9 +496,19 @@ impl LoopbackHttpServer {
         let Some(head) = parse_head(&buf[..head_end]) else {
             return Reply::status(400);
         };
-        if let Err(reply) = self.check_origin_and_auth(&head) {
+        if let Err(reply) = self.check_origin(&head) {
             return reply;
         }
+        if head.method == "GET"
+            && head.target == OAUTH_PROTECTED_RESOURCE_PATH
+            && let Some(ref oauth) = self.oauth
+        {
+            return Reply::json(200, oauth.metadata_json.clone());
+        }
+        let allowed_tools = match self.check_auth(&head) {
+            Ok(tools) => tools,
+            Err(reply) => return reply,
+        };
         if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err() {
             return Reply::status(500);
         }
@@ -381,10 +554,10 @@ impl LoopbackHttpServer {
         {
             return Reply::status(400);
         }
-        self.dispatch(&body, session, handler)
+        self.dispatch(&body, session, allowed_tools.as_ref(), handler)
     }
 
-    fn check_origin_and_auth(&self, head: &RequestHead) -> Result<(), Reply> {
+    fn check_origin(&self, head: &RequestHead) -> Result<(), Reply> {
         let port = self.addr.port();
         let authorities = [
             self.addr.to_string(),
@@ -401,19 +574,80 @@ impl LoopbackHttpServer {
         {
             return Err(Reply::status(403));
         }
-        // Compare digests so that the comparison time does not depend on the token.
-        let presented = head
-            .headers
-            .get("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|t| <[u8; 32]>::from(Sha256::digest(t.as_bytes())));
-        if !presented.is_some_and(|digest| ct_eq_bytes(&digest, &self.token_sha256)) {
-            return Err(Reply::status(401).with_header("WWW-Authenticate", "Bearer"));
-        }
         Ok(())
     }
 
-    fn dispatch<H>(&self, body: &[u8], session: Option<&str>, handler: &H) -> Reply
+    fn unauthorized_reply(&self) -> Reply {
+        if let Some(ref oauth) = self.oauth {
+            Reply::status(401).with_header(
+                "WWW-Authenticate",
+                format!(r#"Bearer resource_metadata="{}""#, oauth.metadata_url),
+            )
+        } else {
+            Reply::status(401).with_header("WWW-Authenticate", "Bearer")
+        }
+    }
+
+    fn check_auth(&self, head: &RequestHead) -> Result<Option<BTreeSet<String>>, Reply> {
+        // Compare digests so that the comparison time does not depend on the token.
+        let Some(digest) = head
+            .headers
+            .get("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(|t| <[u8; 32]>::from(Sha256::digest(t.as_bytes())))
+        else {
+            return Err(self.unauthorized_reply());
+        };
+        if let Some(ref oauth) = self.oauth {
+            let port = self.addr.port();
+            let valid_auds = [
+                format!("http://127.0.0.1:{port}{MCP_HTTP_PATH}"),
+                format!("http://localhost:{port}{MCP_HTTP_PATH}"),
+                format!("http://[::1]:{port}{MCP_HTTP_PATH}"),
+            ];
+            let now_secs = unix_now_secs();
+            let mut matched: Option<&InboundOAuthTokenSpec> = None;
+            for tok in &oauth.tokens {
+                if ct_eq_bytes(&digest, &tok.token_sha256) {
+                    matched = Some(tok);
+                }
+            }
+            if let Some(tok) = matched {
+                if tok.expires_at_secs.is_some_and(|exp| now_secs >= exp) {
+                    return Err(self.unauthorized_reply());
+                }
+                if !valid_auds
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&tok.audience))
+                {
+                    return Err(self.unauthorized_reply());
+                }
+                let mut allowed_tools = BTreeSet::new();
+                for scope in &tok.scopes {
+                    if let Some(tools) = oauth.scope_tool_allowlist.get(scope) {
+                        allowed_tools.extend(tools.iter().cloned());
+                    }
+                }
+                return Ok(Some(allowed_tools));
+            }
+            if !ct_eq_bytes(&digest, &self.token_sha256) {
+                return Err(self.unauthorized_reply());
+            }
+            return Ok(None);
+        }
+        if !ct_eq_bytes(&digest, &self.token_sha256) {
+            return Err(self.unauthorized_reply());
+        }
+        Ok(None)
+    }
+
+    fn dispatch<H>(
+        &self,
+        body: &[u8],
+        session: Option<&str>,
+        allowed_tools: Option<&BTreeSet<String>>,
+        handler: &H,
+    ) -> Reply
     where
         H: Fn(&[u8]) -> Option<Vec<u8>>,
     {
@@ -436,6 +670,27 @@ impl LoopbackHttpServer {
                 None => return Reply::status(400),
                 Some(id) if !self.has_session(id) => return Reply::status(404),
                 Some(_) => {}
+            }
+        }
+        if let Some(allowset) = allowed_tools
+            && message.get("method").and_then(Value::as_str) == Some("tools/call")
+        {
+            let tool_name = message
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str);
+            if !tool_name.is_some_and(|n| allowset.contains(n)) {
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                let err_body = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32001,
+                        "message": "policy denied: tool not permitted by OAuth token scope"
+                    }
+                });
+                let bytes = serde_json::to_vec(&err_body).unwrap_or_default();
+                return Reply::json(200, bytes);
             }
         }
         // Handlers read one message per line, so remove the client's formatting.

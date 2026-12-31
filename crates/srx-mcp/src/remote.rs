@@ -366,6 +366,189 @@ impl McpTransport for RemoteMcpTransport {
     }
 }
 
+/// Refresh-grant deadline enforced by `srx-proxy` (`RFC 9700` rotation, `ADR-0046`).
+pub const OAUTH_PROXY_GRANT_TIMEOUT_SECS: u64 = 8;
+
+/// Non-TLS wire plan matching `srx_sandbox::oauth_refresh::OAuthRefreshRequest` (`ADR-0046`).
+///
+/// Keeps `srx-mcp` at `default = []` with zero TLS crates while delegating refresh custody
+/// strictly to loopback `srx-proxy`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyOAuthRefreshPlan {
+    pub refresh_ref: String,
+    pub egress_tier: EgressTier,
+    pub allow_lan_rfc1918: bool,
+}
+
+/// Verified and scrubbed server-initiated MCP reverse-RPC tagged `UntrustedExternal` (`ADR-0046`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaintedReverseRpcFrame {
+    pub method: crate::wire::McpServerReverseMethod,
+    pub params: serde_json::Value,
+    pub trust_rank: srx_proto::TrustRank,
+}
+
+fn canonical_remote_resource_origin(endpoint: &RemoteMcpEndpoint) -> String {
+    let host = endpoint.host.to_ascii_lowercase();
+    let is_default_port = (endpoint.scheme.eq_ignore_ascii_case("https") && endpoint.port == 443)
+        || (endpoint.scheme.eq_ignore_ascii_case("http") && endpoint.port == 80);
+    if is_default_port {
+        format!("{}://{host}", endpoint.scheme.to_ascii_lowercase())
+    } else {
+        format!(
+            "{}://{host}:{}",
+            endpoint.scheme.to_ascii_lowercase(),
+            endpoint.port
+        )
+    }
+}
+
+/// Validates RFC 9728 Protected Resource Metadata for an outbound remote MCP endpoint (`ADR-0046`).
+pub fn prepare_remote_oauth_discovery(
+    raw_metadata_json: &[u8],
+    endpoint: &RemoteMcpEndpoint,
+    operator_allowed_issuers: &[String],
+    egress_tier: EgressTier,
+) -> Result<srx_sandbox::ProtectedResourceMetadata, McpError> {
+    let expected_origin = canonical_remote_resource_origin(endpoint);
+    srx_sandbox::parse_and_validate_rfc9728_metadata(
+        raw_metadata_json,
+        &expected_origin,
+        operator_allowed_issuers,
+        egress_tier,
+    )
+    .map_err(|e| McpError::PolicyDenied {
+        reason: format!("remote RFC 9728 validation failed: {e}"),
+    })
+}
+
+/// Builds an OAuth 2.1 `PKCE S256` authorization URL pinned to `endpoint`'s RFC 8707 origin.
+pub fn build_remote_pkce_authorize_url(
+    auth_endpoint: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    endpoint: &RemoteMcpEndpoint,
+    scope: &str,
+    pkce: &srx_sandbox::PkceChallenge,
+) -> Result<String, McpError> {
+    if pkce.method() != srx_sandbox::PKCE_METHOD_S256 {
+        return Err(McpError::PolicyDenied {
+            reason: "OAuth 2.1 requires PKCE S256".to_owned(),
+        });
+    }
+    let resource = canonical_remote_resource_origin(endpoint);
+    srx_sandbox::build_oauth_authorize_url(
+        auth_endpoint,
+        client_id,
+        redirect_uri,
+        &resource,
+        scope,
+        pkce,
+    )
+    .map_err(|e| McpError::PolicyDenied {
+        reason: format!("failed to build OAuth PKCE authorize URL: {e}"),
+    })
+}
+
+/// Resolves an RFC 8707-bound bearer token from [`srx_sandbox::OAuthTokenVault`].
+pub fn resolve_remote_bearer_from_vault(
+    vault: &srx_sandbox::OAuthTokenVault,
+    endpoint: &RemoteMcpEndpoint,
+    issuer: &str,
+    scope: &str,
+    now_secs: u64,
+) -> Result<String, McpError> {
+    let resource = canonical_remote_resource_origin(endpoint);
+    let token = vault
+        .resolve_for_request(&resource, issuer, scope, now_secs)
+        .map_err(|e| McpError::PolicyDenied {
+            reason: format!("OAuth vault denied token resolution: {e}"),
+        })?;
+    Ok(token.as_str().to_owned())
+}
+
+/// Validates and builds a loopback `srx-proxy` OAuth refresh request (`ADR-0046`).
+pub fn prepare_proxy_oauth_refresh(
+    refresh_ref: &str,
+    egress_tier: EgressTier,
+) -> Result<ProxyOAuthRefreshPlan, McpError> {
+    if egress_tier == EgressTier::AirgapLocal {
+        return Err(McpError::PolicyDenied {
+            reason: "OAuth token refresh is blocked in AirgapLocal".to_owned(),
+        });
+    }
+    parse_broker_secret_ref(refresh_ref).map_err(|e| McpError::PolicyDenied {
+        reason: format!("OAuth refresh_ref rejected: {e}"),
+    })?;
+    Ok(ProxyOAuthRefreshPlan {
+        refresh_ref: refresh_ref.to_owned(),
+        egress_tier,
+        allow_lan_rfc1918: false,
+    })
+}
+
+/// Enforces framing bounds, reverse-RPC policy, scrubbing, and `UntrustedExternal` taint (`ADR-0046`).
+pub fn gate_inbound_reverse_rpc(
+    raw_frame: &[u8],
+    policy: &crate::wire::McpReverseRpcPolicy,
+) -> Result<TaintedReverseRpcFrame, McpError> {
+    if raw_frame.len() > crate::wire::MAX_JSONRPC_FRAME_BYTES {
+        return Err(McpError::FrameInvalid {
+            reason: format!(
+                "reverse-RPC frame exceeds {} bytes",
+                crate::wire::MAX_JSONRPC_FRAME_BYTES
+            ),
+        });
+    }
+    crate::wire::precheck_json_depth(raw_frame, crate::wire::MAX_JSON_NESTING_DEPTH).map_err(
+        |e| McpError::FrameInvalid {
+            reason: format!("reverse-RPC nesting depth rejected: {e}"),
+        },
+    )?;
+    let parsed: serde_json::Value =
+        serde_json::from_slice(raw_frame).map_err(|e| McpError::FrameInvalid {
+            reason: format!("reverse-RPC frame is not valid JSON: {e}"),
+        })?;
+    let Some(obj) = parsed.as_object() else {
+        return Err(McpError::FrameInvalid {
+            reason: "reverse-RPC frame must be a JSON object".to_owned(),
+        });
+    };
+    let Some(method_name) = obj.get("method").and_then(serde_json::Value::as_str) else {
+        return Err(McpError::FrameInvalid {
+            reason: "reverse-RPC frame missing string method".to_owned(),
+        });
+    };
+    let Some(rev_method) = crate::wire::McpServerReverseMethod::from_method_name(method_name)
+    else {
+        return Err(McpError::PolicyDenied {
+            reason: format!(
+                "reverse-RPC denied ({}): unsupported method '{method_name}'",
+                crate::wire::JSONRPC_ERR_REVERSE_RPC_DENIED
+            ),
+        });
+    };
+    crate::wire::evaluate_server_reverse_rpc(rev_method, *policy).map_err(|why| {
+        McpError::PolicyDenied {
+            reason: format!(
+                "reverse-RPC denied ({}): {why}",
+                crate::wire::JSONRPC_ERR_REVERSE_RPC_DENIED
+            ),
+        }
+    })?;
+    let mut params = obj
+        .get("params")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    let _ = crate::stdio::scrub_inbound_json_value(&mut params);
+    Ok(TaintedReverseRpcFrame {
+        method: rev_method,
+        params,
+        trust_rank: srx_proto::TrustRank::UntrustedExternal,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

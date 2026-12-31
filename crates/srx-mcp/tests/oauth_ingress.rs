@@ -1,0 +1,312 @@
+//! External Tier 1 tests for OAuth 2.1 HTTP MCP (`RFC 9728`, `RFC 8707`, `PKCE S256`,
+//! `OAuthTokenVault`, `srx-proxy` refresh plan, and reverse-RPC gating; `ADR-0046`).
+
+use srx_mcp::{
+    InboundOAuthConfig, InboundOAuthTokenSpec, LoopbackHttpServer, MCP_HTTP_PATH,
+    McpReverseRpcPolicy, McpServerReverseMethod, OAUTH_PROTECTED_RESOURCE_PATH, RemoteMcpEndpoint,
+    build_remote_pkce_authorize_url, gate_inbound_reverse_rpc, prepare_proxy_oauth_refresh,
+    prepare_remote_oauth_discovery, resolve_remote_bearer_from_vault,
+};
+use srx_proto::{EgressTier, TrustRank};
+use srx_sandbox::{BoundAccessToken, OAuthTokenVault, PinnedAllowRule, PkceChallenge};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn send_http(addr: SocketAddr, raw: &str) -> Result<String, std::io::Error> {
+    let mut stream = TcpStream::connect(addr)?;
+    stream.write_all(raw.as_bytes())?;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn header_value<'a>(resp: &'a str, name: &str) -> Option<&'a str> {
+    resp.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            Some(v.trim())
+        } else {
+            None
+        }
+    })
+}
+
+fn body_of(resp: &str) -> &str {
+    resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")
+}
+
+fn sample_remote_endpoint() -> RemoteMcpEndpoint {
+    RemoteMcpEndpoint {
+        scheme: "https".to_owned(),
+        host: "mcp.example.test".to_owned(),
+        port: 443,
+        path_prefix: "/mcp".to_owned(),
+        proxy_listen_addr: "127.0.0.1:0".to_owned(),
+        allow_rule: PinnedAllowRule {
+            scheme: "https".to_owned(),
+            host: "mcp.example.test".to_owned(),
+            path_prefix: "/mcp".to_owned(),
+            credential_slot: "keychain://mcp/example".to_owned(),
+            account_handle_header: None,
+            require_cedar_permit: true,
+            max_redirects: 0,
+        },
+    }
+}
+
+#[test]
+fn inbound_http_serves_rfc9728_checks_origin_audience_and_tool_scope() -> TestResult {
+    let now_secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let op_token = "operator_static_token_1234567890_abcdef";
+    let scoped_token = "scoped_oauth_token_0987654321_xyz123";
+    let wrong_aud_token = "wrong_audience_token_1111111111_222222";
+    let expired_token = "expired_oauth_token_3333333333_444444";
+
+    let raw_server = LoopbackHttpServer::bind("127.0.0.1:0".parse()?, op_token)?;
+    let addr = raw_server.local_addr();
+    let port = addr.port();
+    let resource_uri = format!("http://127.0.0.1:{port}{MCP_HTTP_PATH}");
+    let expected_meta_url = format!("http://127.0.0.1:{port}{OAUTH_PROTECTED_RESOURCE_PATH}");
+
+    let mut allowlist = BTreeMap::new();
+    allowlist.insert(
+        "read:status".to_owned(),
+        BTreeSet::from(["srx.status".to_owned()]),
+    );
+    let cfg = InboundOAuthConfig {
+        authorization_servers: vec!["https://auth.example.test".to_owned()],
+        scopes_supported: vec!["read:status".to_owned()],
+        scope_tool_allowlist: allowlist,
+        tokens: vec![
+            InboundOAuthTokenSpec::from_plaintext_token(
+                scoped_token,
+                &resource_uri,
+                BTreeSet::from(["read:status".to_owned()]),
+                Some(now_secs + 3600),
+            )?,
+            InboundOAuthTokenSpec::from_plaintext_token(
+                wrong_aud_token,
+                "https://other.example.test/mcp",
+                BTreeSet::from(["read:status".to_owned()]),
+                Some(now_secs + 3600),
+            )?,
+            InboundOAuthTokenSpec::from_plaintext_token(
+                expired_token,
+                &resource_uri,
+                BTreeSet::from(["read:status".to_owned()]),
+                Some(now_secs.saturating_sub(1)),
+            )?,
+        ],
+    };
+    let server = Arc::new(raw_server.with_oauth_config(cfg)?);
+    let srv_bg = Arc::clone(&server);
+    let handle = std::thread::spawn(move || {
+        srv_bg.serve_requests(8, |_msg| {
+            Some(br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#.to_vec())
+        })
+    });
+
+    // 1. Spoofed Host rejected before metadata discovery (403).
+    let spoof = send_http(
+        addr,
+        &format!("GET {OAUTH_PROTECTED_RESOURCE_PATH} HTTP/1.1\r\nHost: evil.example\r\n\r\n"),
+    )?;
+    assert!(spoof.starts_with("HTTP/1.1 403 "));
+
+    // 2. Valid RFC 9728 discovery returns 200 JSON matching resource URI.
+    let meta_resp = send_http(
+        addr,
+        &format!("GET {OAUTH_PROTECTED_RESOURCE_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    )?;
+    assert!(meta_resp.starts_with("HTTP/1.1 200 "));
+    let meta_json: serde_json::Value = serde_json::from_str(body_of(&meta_resp))?;
+    assert_eq!(meta_json["resource"], resource_uri);
+
+    // 3. Missing bearer returns 401 with resource_metadata challenge.
+    let unauth = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+    )?;
+    assert!(unauth.starts_with("HTTP/1.1 401 "));
+    assert_eq!(
+        header_value(&unauth, "www-authenticate"),
+        Some(format!(r#"Bearer resource_metadata="{expected_meta_url}""#).as_str())
+    );
+
+    // 4. Wrong RFC 8707 audience returns 401.
+    let wrong_aud = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {wrong_aud_token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+    )?;
+    assert!(wrong_aud.starts_with("HTTP/1.1 401 "));
+
+    // 5. Expired token returns 401.
+    let expired = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {expired_token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+    )?;
+    assert!(expired.starts_with("HTTP/1.1 401 "));
+
+    // 6. Initialize session with scoped OAuth token.
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let init = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {scoped_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )?;
+    assert!(init.starts_with("HTTP/1.1 200 "));
+    let session_id = header_value(&init, "mcp-session-id")
+        .ok_or("missing mcp-session-id")?
+        .to_owned();
+
+    // 7. In-scope tool succeeds.
+    let ok_call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.status","arguments":{}}}"#;
+    let ok_resp = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {scoped_token}\r\nMcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ok_call}",
+            ok_call.len()
+        ),
+    )?;
+    assert!(ok_resp.starts_with("HTTP/1.1 200 "));
+    let ok_json: serde_json::Value = serde_json::from_str(body_of(&ok_resp))?;
+    assert_eq!(ok_json["result"]["ok"], true);
+
+    // 8. Out-of-scope tool is denied with -32001.
+    let bad_call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srx.exec","arguments":{}}}"#;
+    let bad_resp = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {scoped_token}\r\nMcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_call}",
+            bad_call.len()
+        ),
+    )?;
+    assert!(bad_resp.starts_with("HTTP/1.1 200 "));
+    let bad_json: serde_json::Value = serde_json::from_str(body_of(&bad_resp))?;
+    assert_eq!(bad_json["error"]["code"], -32001);
+
+    handle.join().map_err(|_| "server thread panicked")??;
+    Ok(())
+}
+
+#[test]
+fn outbound_oauth_custody_and_reverse_rpc_gate_fail_closed() -> TestResult {
+    let ep = sample_remote_endpoint();
+    let meta_raw = br#"{"resource":"https://mcp.example.test/mcp","authorization_servers":["https://auth.example.test"],"scopes_supported":["read"]}"#;
+
+    // AirgapLocal blocks remote RFC 9728 discovery.
+    assert!(
+        prepare_remote_oauth_discovery(
+            meta_raw,
+            &ep,
+            &["https://auth.example.test".to_owned()],
+            EgressTier::AirgapLocal,
+        )
+        .is_err()
+    );
+    // Untrusted issuer rejected.
+    assert!(
+        prepare_remote_oauth_discovery(
+            meta_raw,
+            &ep,
+            &["https://other.example.test".to_owned()],
+            EgressTier::InternetRelay,
+        )
+        .is_err()
+    );
+    // Allowlisted issuer succeeds.
+    let meta = prepare_remote_oauth_discovery(
+        meta_raw,
+        &ep,
+        &["https://auth.example.test".to_owned()],
+        EgressTier::InternetRelay,
+    )?;
+    assert_eq!(
+        meta.authorization_servers,
+        vec!["https://auth.example.test"]
+    );
+
+    // PKCE S256 authorize URL binds RFC 8707 resource.
+    let pkce = PkceChallenge::generate()?;
+    let auth_url = build_remote_pkce_authorize_url(
+        "https://auth.example.test/authorize",
+        "srx-client",
+        "http://127.0.0.1:4123/cb",
+        &ep,
+        "read",
+        &pkce,
+    )?;
+    assert!(auth_url.contains("code_challenge_method=S256"));
+    assert!(auth_url.contains("resource=https%3A%2F%2Fmcp.example.test"));
+
+    // OAuthTokenVault resolves strictly on exact (origin, issuer, scope) and non-expiry.
+    let mut vault = OAuthTokenVault::new();
+    vault.store_token(BoundAccessToken::new(
+        "tok_abc_12345",
+        "https://mcp.example.test",
+        "https://auth.example.test",
+        "read",
+        2_000,
+    )?)?;
+    assert_eq!(
+        resolve_remote_bearer_from_vault(&vault, &ep, "https://auth.example.test", "read", 1_500)?,
+        "tok_abc_12345"
+    );
+    assert!(
+        resolve_remote_bearer_from_vault(&vault, &ep, "https://auth.example.test", "write", 1_500)
+            .is_err()
+    );
+    assert!(
+        resolve_remote_bearer_from_vault(&vault, &ep, "https://auth.example.test", "read", 2_000)
+            .is_err()
+    );
+
+    // Refresh plan blocks AirgapLocal and non-keychain refs.
+    assert!(
+        prepare_proxy_oauth_refresh("keychain://mcp/refresh", EgressTier::AirgapLocal).is_err()
+    );
+    assert!(prepare_proxy_oauth_refresh("env://SECRET", EgressTier::InternetRelay).is_err());
+    let plan = prepare_proxy_oauth_refresh("keychain://mcp/refresh", EgressTier::InternetRelay)?;
+    assert!(!plan.allow_lan_rfc1918);
+
+    // Reverse-RPC gate denies disallowed methods and tags/scrubs allowed payloads.
+    let sampling_frame = br#"{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage","params":{"prompt":"leak sk-proj-1234567890abcdefghijklmnop"}}"#;
+    assert!(gate_inbound_reverse_rpc(sampling_frame, &McpReverseRpcPolicy::default()).is_err());
+    let allowed = gate_inbound_reverse_rpc(
+        sampling_frame,
+        &McpReverseRpcPolicy {
+            allow_roots_list: false,
+            allow_elicitation: false,
+            allow_sampling: true,
+            human_approved: true,
+        },
+    )?;
+    assert_eq!(
+        allowed.method,
+        McpServerReverseMethod::SamplingCreateMessage
+    );
+    assert_eq!(allowed.trust_rank, TrustRank::UntrustedExternal);
+    assert!(
+        !allowed
+            .params
+            .to_string()
+            .contains("sk-proj-1234567890abcdefghijklmnop")
+    );
+
+    let unknown = br#"{"jsonrpc":"2.0","id":1,"method":"host/exec","params":{}}"#;
+    assert!(gate_inbound_reverse_rpc(unknown, &McpReverseRpcPolicy::default()).is_err());
+    Ok(())
+}

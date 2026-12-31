@@ -8,6 +8,7 @@ pub mod acp_client;
 pub mod acp_worker;
 pub mod ag_ui;
 pub mod cas;
+pub mod catalog;
 pub mod codemode;
 pub mod contract;
 pub mod decision;
@@ -48,6 +49,15 @@ pub use ag_ui::{AgUiEvent, MAX_AG_UI_EVENT_BYTES, decode_ag_ui_sse_frame, encode
 pub use cas::{
     CheckpointLedger, DEFAULT_MAX_CAS_BLOBS, DEFAULT_MAX_CAS_BYTES, FileTurnCheckpoint,
     MAX_CHECKPOINT_ENTRIES, MemoryCasStore, open_turn_checkpoints, sha256_blob,
+};
+pub use catalog::{
+    CliCatalogError, MANAGED_CLI_CATALOG_COUNT, MANAGED_CLI_DSSE_PAYLOAD_TYPE,
+    MAX_MANAGED_CLI_DSSE_PAYLOAD_BYTES, ManagedCliCatalogEntry, ManagedCliInstallKind,
+    ManagedCliInstallPlan, ManagedCliReleaseCandidate, ManagedCliReleasePayload,
+    WITNESS_MIN_RELEASE_AGE_HOURS, WITNESS_MIN_RELEASE_AGE_SECS, WitnessClass, WitnessTimestamp,
+    build_cli_catalog_status, build_sandboxed_acp_config, builtin_managed_cli_catalog,
+    evaluate_managed_cli_install, find_managed_cli, pin_managed_cli_binary,
+    select_authoritative_witness,
 };
 pub use codemode::{
     AgentCodemodeClient, DEFAULT_PTC_OUTPUT_BYTES, MAX_PTC_RPC_PAYLOAD_BYTES, PtcDispatcher,

@@ -43,7 +43,10 @@ pub use db::{
     DbIntrospect, DbIntrospectError, DbObjectKind, DbObjectSummary, DbSchemaSnapshot,
     MAX_SQL_BYTES, ReadOnlyDbGuard,
 };
-pub use http::{LoopbackHttpServer, MCP_HTTP_PATH, generate_bearer_token};
+pub use http::{
+    InboundOAuthConfig, InboundOAuthTokenSpec, LoopbackHttpServer, MCP_HTTP_PATH,
+    OAUTH_PROTECTED_RESOURCE_PATH, generate_bearer_token,
+};
 pub use inbound::InboundMcpServer;
 pub use manager::{
     DEFAULT_LINEAR_PERMIT_TTL_NS, MAX_STDERR_RING_BYTES, MAX_STREAMABLE_HTTP_MCP_BYTES,
@@ -81,7 +84,11 @@ pub use policy::{
     compute_tool_fingerprint, estimate_tokens, format_tool_dts, is_blocked_mcp_env_key,
     scrub_mcp_json_value, scrub_mcp_text, validate_app_manifest, validate_launcher,
 };
-pub use remote::RemoteMcpTransport;
+pub use remote::{
+    OAUTH_PROXY_GRANT_TIMEOUT_SECS, ProxyOAuthRefreshPlan, RemoteMcpTransport,
+    TaintedReverseRpcFrame, build_remote_pkce_authorize_url, gate_inbound_reverse_rpc,
+    prepare_proxy_oauth_refresh, prepare_remote_oauth_discovery, resolve_remote_bearer_from_vault,
+};
 pub use serve::{ServedToolDef, ServedToolGate, ServedToolGateConfig};
 pub use skill::{
     InstallAuditPhase, InstallFaultPoint, InstalledSkillRecord, MAX_SINGLE_SKILL_STUB_TOKENS,
