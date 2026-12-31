@@ -6,6 +6,7 @@
 mod acp;
 mod airgap;
 mod antigravity_cli;
+mod archive;
 mod audit;
 mod blob;
 mod bots;

@@ -59,27 +59,23 @@ const MAX_SIGNERS_BYTES: u64 = 64 * 1024;
 const MAX_SUMS_BYTES: u64 = 1024 * 1024;
 const MAX_SIG_BYTES: u64 = 64 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(test)]
+use crate::archive::MAX_ARCHIVE_ENTRIES;
+use crate::archive::{MAX_ARCHIVE_BYTES, MAX_EXTRACTED_TOTAL_BYTES, MAX_STAGED_DEPTH};
 const MAX_RELEASE_ROOT_BYTES: u64 = 1024 * 1024;
-const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_EXTRACTED_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DOWNLOAD_URL_BYTES: usize = 2_048;
-const MAX_STAGED_DEPTH: usize = 16;
-const MAX_ARCHIVE_ENTRIES: usize = 4_096;
-const ARCHIVE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
-const ARCHIVE_EXTRACT_TIMEOUT: Duration = Duration::from_secs(120);
 const SMOKE_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(feature = "online-update")]
 const MAX_RELEASE_QUERY_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_ARCHIVE_LIST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SUBPROCESS_LOG_BYTES: usize = 64 * 1024;
 const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const SSHSIG_BEGIN: &str = "-----BEGIN SSH SIGNATURE-----";
 
 struct BoundedCommandOutput {
     status: ExitStatus,
-    stdout: Vec<u8>,
+    _stdout: Vec<u8>,
     _stderr: Vec<u8>,
-    stdout_truncated: bool,
+    _stdout_truncated: bool,
 }
 
 fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
@@ -148,9 +144,9 @@ fn run_command_bounded(
         .map_err(|_| "stderr reader thread panicked".to_owned())?;
     Ok(BoundedCommandOutput {
         status,
-        stdout,
+        _stdout: stdout,
         _stderr: stderr,
-        stdout_truncated,
+        _stdout_truncated: stdout_truncated,
     })
 }
 const SSHSIG_END: &str = "-----END SSH SIGNATURE-----";
@@ -1475,11 +1471,7 @@ fn download_https_file(
     }
 }
 
-fn has_windows_drive_prefix(entry: &str) -> bool {
-    let bytes = entry.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-}
-
+#[cfg(test)]
 fn validate_tar_listing_safe(listing: &str) -> Result<(), String> {
     let mut count = 0usize;
     for raw in listing.lines() {
@@ -1493,16 +1485,7 @@ fn validate_tar_listing_safe(listing: &str) -> Result<(), String> {
                 "archive listing exceeds maximum entry cap ({MAX_ARCHIVE_ENTRIES})"
             ));
         }
-        if entry.starts_with('/')
-            || entry.starts_with('\\')
-            || has_windows_drive_prefix(entry)
-            || has_control_or_bidi(entry)
-        {
-            return Err(format!("unsafe tar entry '{entry}'"));
-        }
-        if entry.split(['/', '\\']).any(|seg| seg == "..") {
-            return Err(format!("tar entry escapes root: '{entry}'"));
-        }
+        let _ = crate::archive::validate_archive_entry_path(entry)?;
     }
     Ok(())
 }
@@ -1594,176 +1577,7 @@ fn verify_staged_dir_recursive(
 
 fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
     validate_update_path(archive, "archive")?;
-    let meta = fs::symlink_metadata(archive)
-        .map_err(|e| format!("cannot stat archive '{}': {e}", archive.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err("archive must be a regular non-symlink file".to_owned());
-    }
-    let name = archive
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if name.starts_with('-') || archive.to_string_lossy().starts_with('-') {
-        return Err("archive path must not start with '-'".to_owned());
-    }
-    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        let mut list_cmd = Command::new("tar");
-        list_cmd.args(["-tzf"]).arg(archive);
-        let list = run_command_bounded(
-            &mut list_cmd,
-            ARCHIVE_LIST_TIMEOUT,
-            MAX_ARCHIVE_LIST_BYTES,
-            MAX_SUBPROCESS_LOG_BYTES,
-        )
-        .map_err(|e| format!("tar -tzf failed: {e}"))?;
-        if !list.status.success() {
-            return Err("tar -tzf exited non-zero".to_owned());
-        }
-        if list.stdout_truncated {
-            return Err(format!(
-                "tar -tzf listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
-            ));
-        }
-        let listing = std::str::from_utf8(&list.stdout)
-            .map_err(|_| "archive listing contains invalid UTF-8".to_owned())?;
-        validate_tar_listing_safe(listing)?;
-        let mut extract_cmd = Command::new("tar");
-        extract_cmd
-            .args(["-xzf"])
-            .arg(archive)
-            .arg("-C")
-            .arg(dst_dir);
-        let extract = run_command_bounded(
-            &mut extract_cmd,
-            ARCHIVE_EXTRACT_TIMEOUT,
-            MAX_SUBPROCESS_LOG_BYTES,
-            MAX_SUBPROCESS_LOG_BYTES,
-        )
-        .map_err(|e| format!("tar -xzf failed: {e}"))?;
-        if !extract.status.success() {
-            return Err("tar -xzf exited non-zero".to_owned());
-        }
-        Ok(())
-    } else if name.ends_with(".tar.zst") {
-        let mut list_cmd = Command::new("tar");
-        list_cmd.args(["--zstd", "-tf"]).arg(archive);
-        let list = run_command_bounded(
-            &mut list_cmd,
-            ARCHIVE_LIST_TIMEOUT,
-            MAX_ARCHIVE_LIST_BYTES,
-            MAX_SUBPROCESS_LOG_BYTES,
-        )
-        .map_err(|e| format!("tar --zstd -tf failed: {e}"))?;
-        if !list.status.success() {
-            return Err("tar --zstd -tf exited non-zero".to_owned());
-        }
-        if list.stdout_truncated {
-            return Err(format!(
-                "tar --zstd -tf listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
-            ));
-        }
-        let listing = std::str::from_utf8(&list.stdout)
-            .map_err(|_| "archive listing contains invalid UTF-8".to_owned())?;
-        validate_tar_listing_safe(listing)?;
-        let mut extract_cmd = Command::new("tar");
-        extract_cmd
-            .args(["--zstd", "-xf"])
-            .arg(archive)
-            .arg("-C")
-            .arg(dst_dir);
-        let extract = run_command_bounded(
-            &mut extract_cmd,
-            ARCHIVE_EXTRACT_TIMEOUT,
-            MAX_SUBPROCESS_LOG_BYTES,
-            MAX_SUBPROCESS_LOG_BYTES,
-        )
-        .map_err(|e| format!("tar --zstd -xf failed: {e}"))?;
-        if !extract.status.success() {
-            return Err("tar --zstd -xf exited non-zero".to_owned());
-        }
-        Ok(())
-    } else if name.ends_with(".zip") {
-        #[cfg(unix)]
-        {
-            let mut list_cmd = Command::new("unzip");
-            list_cmd.args(["-Z1"]).arg(archive);
-            let list = run_command_bounded(
-                &mut list_cmd,
-                ARCHIVE_LIST_TIMEOUT,
-                MAX_ARCHIVE_LIST_BYTES,
-                MAX_SUBPROCESS_LOG_BYTES,
-            )
-            .map_err(|e| format!("unzip -Z1 failed: {e}"))?;
-            if !list.status.success() {
-                return Err("unzip -Z1 exited non-zero".to_owned());
-            }
-            if list.stdout_truncated {
-                return Err(format!(
-                    "unzip -Z1 listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
-                ));
-            }
-            let listing = std::str::from_utf8(&list.stdout)
-                .map_err(|_| "archive listing contains invalid UTF-8".to_owned())?;
-            validate_tar_listing_safe(listing)?;
-            let mut extract_cmd = Command::new("unzip");
-            extract_cmd.args(["-q"]).arg(archive).arg("-d").arg(dst_dir);
-            let extract = run_command_bounded(
-                &mut extract_cmd,
-                ARCHIVE_EXTRACT_TIMEOUT,
-                MAX_SUBPROCESS_LOG_BYTES,
-                MAX_SUBPROCESS_LOG_BYTES,
-            )
-            .map_err(|e| format!("unzip failed: {e}"))?;
-            if !extract.status.success() {
-                return Err("unzip exited non-zero".to_owned());
-            }
-        }
-        #[cfg(windows)]
-        {
-            let mut list_cmd = Command::new("tar");
-            list_cmd.args(["-tf"]).arg(archive);
-            let list = run_command_bounded(
-                &mut list_cmd,
-                ARCHIVE_LIST_TIMEOUT,
-                MAX_ARCHIVE_LIST_BYTES,
-                MAX_SUBPROCESS_LOG_BYTES,
-            )
-            .map_err(|e| format!("tar -tf (zip) failed: {e}"))?;
-            if !list.status.success() {
-                return Err("tar -tf (zip) exited non-zero".to_owned());
-            }
-            if list.stdout_truncated {
-                return Err(format!(
-                    "tar -tf (zip) listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
-                ));
-            }
-            let listing = std::str::from_utf8(&list.stdout)
-                .map_err(|_| "archive listing contains invalid UTF-8".to_owned())?;
-            validate_tar_listing_safe(listing)?;
-            let mut extract_cmd = Command::new("tar");
-            extract_cmd
-                .args(["-xf"])
-                .arg(archive)
-                .arg("-C")
-                .arg(dst_dir);
-            let extract = run_command_bounded(
-                &mut extract_cmd,
-                ARCHIVE_EXTRACT_TIMEOUT,
-                MAX_SUBPROCESS_LOG_BYTES,
-                MAX_SUBPROCESS_LOG_BYTES,
-            )
-            .map_err(|e| format!("tar -xf (zip) failed: {e}"))?;
-            if !extract.status.success() {
-                return Err("tar -xf (zip) exited non-zero".to_owned());
-            }
-        }
-        Ok(())
-    } else {
-        Err(format!(
-            "unsupported archive format '{}'",
-            archive.display()
-        ))
-    }
+    crate::archive::extract_archive(archive, dst_dir)
 }
 
 fn load_org_mdm_active() -> Result<bool, String> {
