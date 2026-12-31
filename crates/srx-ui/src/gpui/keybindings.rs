@@ -223,6 +223,20 @@ impl SharbhDesktopView {
                         }
                     }
                 }
+                "s" if !ctrl && !platform && !alt && !self.shell.is_kiosk_tv() => {
+                    if let Some((true, id)) = pending.get(self.approval_selected).cloned() {
+                        let res = self.decide_approval_with_note(
+                            id,
+                            true,
+                            Some("allow_for_session".to_owned()),
+                        );
+                        self.apply_action_status(res);
+                        let remaining = self.pending_capsule_items().len();
+                        if self.approval_selected >= remaining {
+                            self.approval_selected = remaining.saturating_sub(1);
+                        }
+                    }
+                }
                 "d" if !ctrl && !platform && !alt && !self.shell.is_kiosk_tv() => {
                     if let Some((true, id)) = pending.get(self.approval_selected).cloned() {
                         let res = self.decide_approval(id, false);

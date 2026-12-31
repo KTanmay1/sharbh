@@ -17085,3 +17085,91 @@ fn gpui_sublime_wave6e_pipe_last_word_trim_edge_c_rot47_ascii_spaces_rev_wrap_dr
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn approval_decide_req_and_status_carry_session_scope_note() {
+    let digest = [7u8; 32];
+    let req = crate::gpui::rpc::build_approval_decide_req(
+        "ap-sess".to_owned(),
+        true,
+        Some("allow_for_session".to_owned()),
+        Some(digest),
+    );
+    assert_eq!(req.approval_id, "ap-sess");
+    assert!(req.allow);
+    assert_eq!(req.actor, "desktop-user");
+    assert_eq!(req.note.as_deref(), Some("allow_for_session"));
+    assert_eq!(req.payload_blake3, Some(digest));
+
+    assert_eq!(
+        crate::gpui::rpc::approval_decision_status_message(
+            "ap-sess",
+            true,
+            Some("allow_for_session")
+        ),
+        "Approved ap-sess for session."
+    );
+    assert_eq!(
+        crate::gpui::rpc::approval_decision_status_message("ap-1", true, None),
+        "Approved ap-1."
+    );
+    assert_eq!(
+        crate::gpui::rpc::approval_decision_status_message("ap-1", false, None),
+        "Denied ap-1."
+    );
+}
+
+#[test]
+fn approval_capsule_s_key_routes_session_approval_and_blocks_in_kiosk_tv() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    let rec = srx_proto::PendingApprovalRecord {
+        id: "ap-s".to_owned(),
+        session_id: Some("s-1".to_owned()),
+        title: "Run tests".to_owned(),
+        scope: "exec".to_owned(),
+        status: "pending".to_owned(),
+        created_ns: 1,
+        decided_ns: None,
+        thread_id: None,
+        action_digest: None,
+        action_risk: Some("Non-Reversible".to_owned()),
+        payload_blake3: None,
+        assurance_ext: None,
+    };
+    let mut live = view.shell.live_state().clone();
+    live.approvals = vec![rec];
+    live.pending_approval_count = 1;
+    view.shell.set_live_state_for_test(live);
+    view.open_approval_capsule();
+    view.status_message = crate::gpui::capsule::APPROVAL_ESC_MICRO_HINT.to_owned();
+
+    // Non-Reversible 500 ms dwell applies to session-scoped approval as well.
+    let dwell_err = view
+        .decide_approval_with_note(
+            "ap-s".to_owned(),
+            true,
+            Some("allow_for_session".to_owned()),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected 500 ms dwell error"));
+    assert!(dwell_err.to_string().contains("500 ms safety dwell"));
+
+    assert!(view.handle_key_input_with_modifiers("s", Some("s"), false, false, false));
+    assert_ne!(
+        view.status_message,
+        crate::gpui::capsule::APPROVAL_ESC_MICRO_HINT
+    );
+    assert!(view.approval_capsule_open);
+
+    // TV kiosk mode rejects mutating session-scoped approval requests.
+    let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    let kiosk_err = kiosk
+        .decide_approval_with_note(
+            "ap-s".to_owned(),
+            true,
+            Some("allow_for_session".to_owned()),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected TvKioskReadOnly"));
+    assert!(matches!(kiosk_err, SurfaceError::TvKioskReadOnly));
+}

@@ -54,6 +54,7 @@ pub fn render_approval_capsule(
     let mut pending_idx = 0usize;
     for ap in &live.approvals {
         let id_ok = ap.id.clone();
+        let id_session = ap.id.clone();
         let id_deny = ap.id.clone();
         let is_selected = if ap.status == "pending" {
             let sel = pending_idx == view.approval_selected;
@@ -133,6 +134,30 @@ pub fn render_approval_capsule(
                                         cx.notify();
                                     }))
                                     .child("Allow (Enter)"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("cap-ap-session-{}", ap.id)))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded(px(inner_r))
+                                    .bg(rgba8(cap.bg()))
+                                    .border_1()
+                                    .border_color(rgba8(cap.border()))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgba8(cap.fg()))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = this.decide_approval_with_note(
+                                            id_session.clone(),
+                                            true,
+                                            Some("allow_for_session".to_owned()),
+                                        );
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("Allow session (S)"),
                             )
                             .child(
                                 div()

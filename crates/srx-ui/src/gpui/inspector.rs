@@ -246,6 +246,7 @@ fn render_approvals_body(
 
     for ap in &live.approvals {
         let id_ok = ap.id.clone();
+        let id_session = ap.id.clone();
         let id_deny = ap.id.clone();
         col = col.child(
             div()
@@ -298,6 +299,29 @@ fn render_approvals_body(
                                         cx.notify();
                                     }))
                                     .child("Approve"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("insp-ap-session-{}", ap.id)))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(ctrl_r))
+                                    .bg(rgba8(cap.bg()))
+                                    .border_1()
+                                    .border_color(rgba8(cap.border()))
+                                    .text_xs()
+                                    .text_color(rgba8(cap.fg()))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = this.decide_approval_with_note(
+                                            id_session.clone(),
+                                            true,
+                                            Some("allow_for_session".to_owned()),
+                                        );
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("Allow session"),
                             )
                             .child(
                                 div()

@@ -76,12 +76,52 @@ pub(crate) fn sanitize_and_redact_orca_text(input: &str) -> String {
     LinearSecretMatcher::new().redact(&out).0
 }
 
+pub(crate) fn build_approval_decide_req(
+    approval_id: String,
+    allow: bool,
+    note: Option<String>,
+    payload_blake3: Option<[u8; 32]>,
+) -> ApprovalDecideReq {
+    ApprovalDecideReq {
+        approval_id,
+        allow,
+        actor: "desktop-user".to_owned(),
+        note,
+        payload_blake3,
+    }
+}
+
+pub(crate) fn approval_decision_status_message(
+    approval_id: &str,
+    allow: bool,
+    note: Option<&str>,
+) -> String {
+    if allow && note == Some("allow_for_session") {
+        format!("Approved {approval_id} for session.")
+    } else if allow {
+        format!("Approved {approval_id}.")
+    } else {
+        format!("Denied {approval_id}.")
+    }
+}
+
 impl SharbhDesktopView {
     /// Approves or denies one pending approval item (blocked in TV kiosk mode).
     pub fn decide_approval(
         &mut self,
         approval_id: String,
         allow: bool,
+    ) -> Result<(), SurfaceError> {
+        self.decide_approval_with_note(approval_id, allow, None)
+    }
+
+    /// Approves or denies one pending approval item with an optional scope note
+    /// (for example `"allow_for_session"`). Blocked in TV kiosk mode.
+    pub fn decide_approval_with_note(
+        &mut self,
+        approval_id: String,
+        allow: bool,
+        note: Option<String>,
     ) -> Result<(), SurfaceError> {
         let bound_digest = if let Some(rec) = self
             .shell
@@ -98,17 +138,12 @@ impl SharbhDesktopView {
         } else {
             None
         };
+        let req = build_approval_decide_req(approval_id.clone(), allow, note.clone(), bound_digest);
         let _ = self
             .shell
-            .dispatch_live_action(DesktopLiveAction::DecideApproval(ApprovalDecideReq {
-                approval_id: approval_id.clone(),
-                allow,
-                actor: "desktop-user".to_owned(),
-                note: None,
-                payload_blake3: bound_digest,
-            }))?;
-        let verb = if allow { "Approved" } else { "Denied" };
-        self.status_message = format!("{verb} {approval_id}.");
+            .dispatch_live_action(DesktopLiveAction::DecideApproval(req))?;
+        self.status_message =
+            approval_decision_status_message(&approval_id, allow, note.as_deref());
         self.refresh_daemon();
         let remaining = self
             .shell
