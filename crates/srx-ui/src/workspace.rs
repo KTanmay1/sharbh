@@ -3957,6 +3957,16 @@ impl EditorDocument {
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
+            // Keep the read, write, and execute bits of the target across the replace. The
+            // setuid and setgid bits do not go to new content, as for a normal write.
+            #[cfg(unix)]
+            if let Ok(meta) = fs::metadata(&target) {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(
+                    &tmp_path,
+                    fs::Permissions::from_mode(meta.permissions().mode() & 0o777),
+                )?;
+            }
             fs::rename(&tmp_path, &target)?;
             Ok(())
         })();
@@ -5501,6 +5511,45 @@ mod tests {
             );
         }
         assert!(is_bidi_override('\u{202E}') && !is_bidi_override('a'));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn save_keeps_the_target_file_mode_bits() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("srx-ws-savemode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        // An executable script and a read-only note: both modes must survive an edit + save.
+        std::fs::write(dir.join("run.sh"), "#!/bin/sh\necho hi\n")?;
+        std::fs::set_permissions(dir.join("run.sh"), std::fs::Permissions::from_mode(0o755))?;
+        std::fs::write(dir.join("note.txt"), "locked\n")?;
+        std::fs::set_permissions(dir.join("note.txt"), std::fs::Permissions::from_mode(0o444))?;
+
+        let mut script = EditorDocument::open_confined(&dir, "run.sh")?;
+        script.insert_text_at_cursor("echo bye\n", false)?;
+        let _ = script.save_confined(&dir, false)?;
+        let script_mode = std::fs::metadata(dir.join("run.sh"))?.permissions().mode() & 0o7777;
+        assert_eq!(
+            script_mode, 0o755,
+            "saving an executable file must keep its exec bit; mode={script_mode:o}"
+        );
+
+        let mut note = EditorDocument::open_confined(&dir, "note.txt")?;
+        note.insert_text_at_cursor("more\n", false)?;
+        let _ = note.save_confined(&dir, false)?;
+        let note_mode = std::fs::metadata(dir.join("note.txt"))?
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(
+            note_mode, 0o444,
+            "saving a read-only file must keep its 0444 mode; mode={note_mode:o}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     fn tabular_tmp_dir(tag: &str) -> PathBuf {
