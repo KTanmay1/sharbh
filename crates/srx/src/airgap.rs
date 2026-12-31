@@ -839,13 +839,21 @@ fn is_invisible_or_control(c: char) -> bool {
 }
 
 fn is_windows_reserved_stem(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
     matches!(
         stem.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -855,6 +863,7 @@ fn is_windows_reserved_stem(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -865,6 +874,27 @@ fn is_windows_reserved_stem(name: &str) -> bool {
             | "LPT8"
             | "LPT9"
     )
+}
+
+fn validate_frontier_cli_path(path: &Path, reject_parent_dir: bool) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("frontier path must not be empty".to_owned());
+    }
+    if raw
+        .chars()
+        .any(|c| is_invisible_or_control(c) || crate::audit::is_unsafe_path_char(c))
+    {
+        return Err("frontier path contains control or invisible characters".to_owned());
+    }
+    if path.components().any(|c| match c {
+        Component::ParentDir => reject_parent_dir,
+        Component::Normal(seg) => seg.to_str().is_some_and(is_windows_reserved_stem),
+        _ => false,
+    }) {
+        return Err("frontier path contains traversal or reserved device name".to_owned());
+    }
+    Ok(())
 }
 
 fn validate_clean_path(path: &Path, label: &str) -> Result<(), String> {
@@ -2197,6 +2227,10 @@ fn cmd_frontier(cmd: FrontierCommand) -> ExitCode {
                 }
             };
             if let Some(out_path) = out {
+                if let Err(e) = validate_frontier_cli_path(&out_path, true) {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
                 let joined = format!("{}\n", frames.join("\n"));
                 let parent = out_path
                     .parent()
@@ -2420,6 +2454,7 @@ pub fn cmd_depot(cmd: DepotCommand) -> ExitCode {
 }
 
 fn read_frontier_input_file(path: &Path) -> Result<String, String> {
+    validate_frontier_cli_path(path, false)?;
     let bytes = srx_sys::read_regular_file_capped(path, MAX_FRONTIER_INPUT_BYTES, "frontier input")
         .map_err(|e| e.to_string())?;
     String::from_utf8(bytes).map_err(|e| format!("frontier input is not valid UTF-8: {e}"))
@@ -3280,5 +3315,29 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn frontier_cli_path_validator_rejects_traversal_blank_invisibles_and_reserved_stems() {
+        for bad in [
+            "   ",
+            "bad\u{202E}file",
+            "CONIN$/frames.txt",
+            "NUL",
+            "con .txt",
+        ] {
+            assert!(
+                validate_frontier_cli_path(Path::new(bad), true).is_err(),
+                "expected output rejection for {bad:?}"
+            );
+            assert!(
+                validate_frontier_cli_path(Path::new(bad), false).is_err(),
+                "expected input rejection for {bad:?}"
+            );
+        }
+        assert!(validate_frontier_cli_path(Path::new("../escape"), true).is_err());
+        assert!(validate_frontier_cli_path(Path::new("../escape"), false).is_ok());
+        assert!(validate_frontier_cli_path(Path::new("dir/frames.txt"), true).is_ok());
+        assert!(validate_frontier_cli_path(Path::new("dir/frames.txt"), false).is_ok());
     }
 }
