@@ -37,39 +37,156 @@ fn validate_clean_id(id: &str, label: &str) -> Result<(), VcsError> {
     Ok(())
 }
 
+fn is_windows_reserved_segment(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_rel_path(path: &str) -> Result<(), VcsError> {
     if path.is_empty()
         || path.len() > 1_024
+        || path.trim() != path
         || path.starts_with('/')
+        || path.ends_with('/')
         || path.contains('\\')
-        || path.split('/').any(|s| s == "..")
+        || path.contains(':')
+        || path.contains("//")
         || path
             .chars()
             .any(|c| c.is_control() || is_invisible_format(c))
     {
         return Err(VcsError::Io(format!("invalid Delta file path: {path}")));
     }
+    for seg in path.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || is_windows_reserved_segment(seg)
+        {
+            return Err(VcsError::Io(format!("invalid Delta file path: {path}")));
+        }
+    }
     Ok(())
+}
+
+fn strip_ansi_csi_osc(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for nc in chars.by_ref() {
+                        if nc == '\x07' || nc == '\u{009C}' || (prev_esc && nc == '\\') {
+                            break;
+                        }
+                        prev_esc = nc == '\x1b';
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            for nc in chars.by_ref() {
+                if ('@'..='~').contains(&nc) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+        ) {
+            let mut prev_esc = false;
+            for nc in chars.by_ref() {
+                if nc == '\x07' || nc == '\u{009C}' || (prev_esc && nc == '\\') {
+                    break;
+                }
+                prev_esc = nc == '\x1b';
+            }
+            continue;
+        }
+        if is_invisible_format(ch) || ch.is_control() {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn token_has_url_userinfo(tok: &str) -> bool {
+    if let Some((_, rest)) = tok.split_once("://") {
+        let auth = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        return auth.contains('@');
+    }
+    false
 }
 
 fn scrub_summary_text(raw: &str, max_bytes: usize) -> String {
     let scan_cap = max_bytes.saturating_mul(4).max(1_024);
-    let mut cleaned = String::with_capacity(raw.len().min(scan_cap));
-    for ch in raw.chars() {
-        if is_invisible_format(ch) || ch.is_control() {
-            continue;
+    let mut bounded = raw.trim();
+    if bounded.len() > scan_cap {
+        let mut cut = scan_cap;
+        while cut > 0 && !bounded.is_char_boundary(cut) {
+            cut -= 1;
         }
-        if cleaned.len().saturating_add(ch.len_utf8()) > scan_cap {
-            break;
-        }
-        cleaned.push(ch);
+        bounded = &bounded[..cut];
     }
-    let (redacted, _) = LinearSecretMatcher::new().redact(cleaned.trim());
-    let mut end = redacted.len().min(max_bytes);
-    while end > 0 && !redacted.is_char_boundary(end) {
+    // Redact before stripping control chars so LinearSecretMatcher defeats ANSI/ZWSP splits.
+    let (pre_redacted, _) = LinearSecretMatcher::new().redact(bounded);
+    let cleaned = strip_ansi_csi_osc(&pre_redacted);
+    let mut tokens = Vec::new();
+    for tok in cleaned.split_whitespace() {
+        if token_has_url_userinfo(tok) {
+            tokens.push("[REDACTED:SRX]");
+        } else {
+            tokens.push(tok);
+        }
+    }
+    let joined = tokens.join(" ");
+    let mut end = joined.len().min(max_bytes);
+    while end > 0 && !joined.is_char_boundary(end) {
         end -= 1;
     }
-    redacted[..end].to_owned()
+    joined[..end].to_owned()
 }
 
 /// Author identity recorded on each causal [`DeltaOp`].
@@ -484,4 +601,37 @@ pub fn build_self_hosted_thread_link(thread_id: &str, relay_url: &str) -> Result
         "srx://thread/{thread_id}?relay={}",
         validated.canonical_url
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_summary_redacts_bearer_token_ansi_zwsp_and_url_userinfo() {
+        let s1 = scrub_summary_text("auth Bearer superSecretTok999 done", 256);
+        assert!(!s1.contains("superSecretTok999"));
+        assert!(s1.contains("done"));
+
+        let s2 = scrub_summary_text("key=ghp_\x1b[31m1234567890\u{200B}abcdef", 256);
+        assert!(!s2.contains("1234567890"));
+        assert!(!s2.contains("abcdef"));
+
+        let s3 = scrub_summary_text("push https://alice:secret@git.example/repo.git", 256);
+        assert!(!s3.contains("secret"));
+    }
+
+    #[test]
+    fn validate_rel_path_blocks_zwsp_drive_colon_and_reserved_names() {
+        for bad in [
+            "C:foo.rs",
+            "src/CON.rs",
+            "src/a\u{200B}b.rs",
+            "src/a.rs.",
+            "src//a.rs",
+            " src/a.rs ",
+        ] {
+            assert!(validate_rel_path(bad).is_err(), "expected reject for {bad}");
+        }
+    }
 }
