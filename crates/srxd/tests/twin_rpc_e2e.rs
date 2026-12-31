@@ -41,7 +41,10 @@ impl RuntimeTwinProvider for FakeTwinProvider {
     }
 
     fn spawn_twin(&self, req: &TwinSpawnRequest) -> Result<TwinProviderHandle, TwinInfraError> {
-        let g = self.next_gen.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let g = self
+            .next_gen
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
         Ok(TwinProviderHandle {
             twin_id: req.twin_id,
             backend: TwinBackendKind::Mandrh,
@@ -59,7 +62,11 @@ impl RuntimeTwinProvider for FakeTwinProvider {
         step: &TwinStepRequest,
     ) -> Result<TwinStepResult, TwinInfraError> {
         let is_base = handle.vm_gen_id[0] == 1;
-        let exit_code = if self.fail_first_step && is_base { 1 } else { 0 };
+        let exit_code = if self.fail_first_step && is_base {
+            1
+        } else {
+            0
+        };
         let mut h = blake3::Hasher::new();
         h.update(&handle.vm_gen_id);
         h.update(&step.step_seq.to_be_bytes());
@@ -152,8 +159,16 @@ async fn twin_lanes_caps_and_control_teardown_bypasses_saturated_sandbox()
     assert!(require_twin_cap(&["repro_v1".to_owned()]).is_err());
 
     let lanes = RpcLanes::new();
-    let p1 = lanes.semaphore(Lane::Sandbox).clone().acquire_owned().await?;
-    let p2 = lanes.semaphore(Lane::Sandbox).clone().acquire_owned().await?;
+    let p1 = lanes
+        .semaphore(Lane::Sandbox)
+        .clone()
+        .acquire_owned()
+        .await?;
+    let p2 = lanes
+        .semaphore(Lane::Sandbox)
+        .clone()
+        .acquire_owned()
+        .await?;
     let started = Instant::now();
     let ctrl = tokio::time::timeout(
         Duration::from_millis(250),
@@ -166,8 +181,8 @@ async fn twin_lanes_caps_and_control_teardown_bypasses_saturated_sandbox()
 }
 
 #[test]
-fn twin_lifecycle_audit_single_vm_and_stale_sigkill_reap()
--> Result<(), Box<dyn std::error::Error>> {
+fn twin_lifecycle_audit_single_vm_and_stale_sigkill_reap() -> Result<(), Box<dyn std::error::Error>>
+{
     let skel_json = r#"{"trace_id":"abcd","spans":[]}"#.to_owned();
     let skel_digest = *blake3::hash(skel_json.as_bytes()).as_bytes();
     let caps = vec![EXT_CAP_TWIN_V1.to_owned()];
@@ -347,7 +362,12 @@ fn twin_lifecycle_audit_single_vm_and_stale_sigkill_reap()
     kconn.execute(
         "INSERT INTO cas_pins (digest, owner_kind, owner_id, pinned_ns)
          VALUES (?1, ?2, ?3, ?4)",
-        params![skel_digest.as_slice(), CAS_OWNER_RUNTIME_TWIN, stale_twin_id.as_slice(), 1_000i64],
+        params![
+            skel_digest.as_slice(),
+            CAS_OWNER_RUNTIME_TWIN,
+            stale_twin_id.as_slice(),
+            1_000i64
+        ],
     )?;
 
     reap_stale_runtime_twins(&rt);
@@ -364,6 +384,173 @@ fn twin_lifecycle_audit_single_vm_and_stale_sigkill_reap()
         |r| r.get(0),
     )?;
     assert_eq!(pin_count, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+struct FailingTeardownProvider {
+    next_gen: AtomicU8,
+}
+
+impl RuntimeTwinProvider for FailingTeardownProvider {
+    fn probe_twin_backend(
+        &self,
+        requested: TwinBackendKind,
+    ) -> Result<TwinBackendKind, TwinInfraError> {
+        Ok(match requested {
+            TwinBackendKind::Auto => TwinBackendKind::Mandrh,
+            other => other,
+        })
+    }
+
+    fn spawn_twin(&self, req: &TwinSpawnRequest) -> Result<TwinProviderHandle, TwinInfraError> {
+        let g = self
+            .next_gen
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
+        Ok(TwinProviderHandle {
+            twin_id: req.twin_id,
+            backend: TwinBackendKind::Mandrh,
+            vm_gen_id: [g; 16],
+            prng_reseeded: true,
+            memory_mib: req.memory_mib,
+            pid: std::process::id(),
+            worktree_path: format_runtime_twin_lease_path(req.twin_id),
+        })
+    }
+
+    fn replay_step(
+        &self,
+        _handle: &TwinProviderHandle,
+        _step: &TwinStepRequest,
+    ) -> Result<TwinStepResult, TwinInfraError> {
+        Ok(TwinStepResult {
+            exit_code: 1,
+            state_digest: [0x22; 32],
+            infra_diverged: false,
+            detail: "reproduced".to_owned(),
+        })
+    }
+
+    fn capture_snapshot(
+        &self,
+        handle: &TwinProviderHandle,
+    ) -> Result<TwinSnapshotArtifact, TwinInfraError> {
+        Ok(TwinSnapshotArtifact {
+            twin_id: handle.twin_id,
+            state_digest: [0x22; 32],
+            entries: BTreeMap::new(),
+        })
+    }
+
+    fn teardown_twin(
+        &self,
+        _handle: &TwinProviderHandle,
+        _force_sigkill: bool,
+    ) -> Result<(), TwinInfraError> {
+        Err(TwinInfraError::TeardownFailed("stuck guest".to_owned()))
+    }
+}
+
+#[test]
+fn twin_hardening_blocks_unexecuted_diff_self_diff_secret_skeleton_and_tracks_failed_teardown()
+-> Result<(), Box<dyn std::error::Error>> {
+    let provider = Arc::new(FailingTeardownProvider {
+        next_gen: AtomicU8::new(0),
+    });
+    let (rt, dir) = open_temp_daemon(Some(provider))?;
+
+    let secret_skel = r#"{"note":"sk-1234567890abcdefghijklmnop"}"#.to_owned();
+    let secret_req = TwinSpawnReq {
+        repro_id: [0x22; 16],
+        skeleton_blake3: *blake3::hash(secret_skel.as_bytes()).as_bytes(),
+        skeleton_json: Some(secret_skel),
+        backend: TwinBackendKind::Auto,
+        memory_mib: 512,
+        egress_tier: EgressTier::AirgapLocal,
+        repo_id: "sharbh".to_owned(),
+        base_oid: "abc123".to_owned(),
+    };
+    assert!(matches!(
+        rt.handle_twin_spawn(SocketPlane::Client, "operator", &secret_req),
+        Err(DaemonError::Policy(_))
+    ));
+
+    let skel_json = r#"{"trace_id":"1234","spans":[]}"#.to_owned();
+    let skel_digest = *blake3::hash(skel_json.as_bytes()).as_bytes();
+    let spawn_req = TwinSpawnReq {
+        repro_id: [0x22; 16],
+        skeleton_blake3: skel_digest,
+        skeleton_json: Some(skel_json),
+        backend: TwinBackendKind::Auto,
+        memory_mib: 512,
+        egress_tier: EgressTier::AirgapLocal,
+        repo_id: "sharbh".to_owned(),
+        base_oid: "abc123".to_owned(),
+    };
+
+    let base = rt.handle_twin_spawn(SocketPlane::Client, "operator", &spawn_req)?;
+    let _ = rt.handle_twin_replay_step(
+        SocketPlane::Client,
+        "operator",
+        &TwinReplayStepReq {
+            twin_id: base.twin_id,
+            step_seq: 1,
+            command: "srx-replay".to_owned(),
+            args: vec![],
+            timeout_ms: 5_000,
+        },
+    )?;
+
+    // Self-diff rejected.
+    assert!(matches!(
+        rt.handle_twin_snapshot_diff(
+            SocketPlane::Client,
+            "operator",
+            &TwinSnapshotDiffReq {
+                base_twin_id: base.twin_id,
+                candidate_twin_id: base.twin_id,
+                repro_id: Some([0x22; 16]),
+                skeleton_blake3: skel_digest,
+            }
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
+
+    // Failing teardown updates registry status to InfraDiverged.
+    let td = rt.handle_twin_teardown(
+        SocketPlane::Client,
+        "operator",
+        &TwinTeardownReq {
+            twin_id: base.twin_id,
+            reason: "stop".to_owned(),
+            force_sigkill: true,
+        },
+    )?;
+    assert_eq!(td.terminated_state, TwinLifecycleState::InfraDiverged);
+    let base_status = rt
+        .list_twin_statuses()
+        .into_iter()
+        .find(|s| s.twin_id == base.twin_id)
+        .ok_or("missing base twin status")?;
+    assert_eq!(base_status.state, TwinLifecycleState::InfraDiverged);
+
+    // Spawn candidate without executing any replay step -> diff MUST be rejected.
+    let cand = rt.handle_twin_spawn(SocketPlane::Client, "operator", &spawn_req)?;
+    assert!(matches!(
+        rt.handle_twin_snapshot_diff(
+            SocketPlane::Client,
+            "operator",
+            &TwinSnapshotDiffReq {
+                base_twin_id: base.twin_id,
+                candidate_twin_id: cand.twin_id,
+                repro_id: Some([0x22; 16]),
+                skeleton_blake3: skel_digest,
+            }
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
