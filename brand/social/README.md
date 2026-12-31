@@ -13,12 +13,12 @@ This directory stores active Register A platform-sized social media assets for *
 <!-- srx:brand:start:inventory_social -->
 | Path | Size | Channel Key | Register | Bytes |
 | :--- | :--- | :--- | :--- | ---: |
-| `brand/social/avatar-mark-512.png` | 512x512 | active | A | 150028 |
-| `brand/social/linkedin-banner-foundry.jpg` | 1584x396 | active | A | 44989 |
-| `brand/social/og-foundry-1200x630.jpg` | 1200x630 | active | A | 86790 |
-| `brand/social/x-header-foundry.jpg` | 1500x500 | active | A | 59673 |
-| `brand/social/x-header-trinity-lockup.jpg` | 1500x500 | active | A | 57907 |
-| `brand/social/youtube-banner-foundry.jpg` | 2560x1440 | active | A | 169852 |
+| `brand/social/avatar-mark-512.png` | 512x512 | active | A | 144780 |
+| `brand/social/linkedin-banner-foundry.jpg` | 1584x396 | active | A | 57283 |
+| `brand/social/og-foundry-1200x630.jpg` | 1200x630 | active | A | 79853 |
+| `brand/social/x-header-foundry.jpg` | 1500x500 | active | A | 75188 |
+| `brand/social/x-header-trinity-lockup.jpg` | 1500x500 | active | A | 56244 |
+| `brand/social/youtube-banner-foundry.jpg` | 2560x1440 | active | A | 158462 |
 <!-- srx:brand:end:inventory_social -->
 
 ## LinkedIn `M0` Asset Notes

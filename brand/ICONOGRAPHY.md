@@ -97,21 +97,21 @@ Store active Sharbh and shared Trika assets in `brand/assets/` per `brand/manife
 <!-- srx:brand:start:inventory_assets -->
 | Path | Size | Bytes | SHA-256 |
 | :--- | :--- | ---: | :--- |
-| `brand/assets/apple-touch-icon.png` | 180x180 | 29039 | `baedfa48c0a4` |
-| `brand/assets/favicon-32x32.png` | 32x32 | 1723 | `36de3577db75` |
-| `brand/assets/favicon.ico` | 32x32 | 1745 | `552870fb7dc0` |
-| `brand/assets/foundry-hero.jpg` | 1344x756 | 82899 | `1c39de6974b8` |
-| `brand/assets/icon.jpg` | 512x512 | 42498 | `b0b84ba4c3a7` |
-| `brand/assets/lockup-dark.svg` | vector | 25309 | `abbb05fbbc57` |
-| `brand/assets/lockup-light.svg` | vector | 25310 | `0cd4fd43162d` |
+| `brand/assets/apple-touch-icon.png` | 180x180 | 28531 | `0372e7b91ce0` |
+| `brand/assets/favicon-32x32.png` | 32x32 | 1711 | `03b519252383` |
+| `brand/assets/favicon.ico` | 32x32 | 1733 | `28185a800970` |
+| `brand/assets/foundry-hero.jpg` | 1344x756 | 82299 | `9f51ee40541e` |
+| `brand/assets/icon.jpg` | 512x512 | 42113 | `f630b4d55a51` |
+| `brand/assets/lockup-dark.svg` | vector | 18723 | `3b699e5983a9` |
+| `brand/assets/lockup-light.svg` | vector | 18724 | `aec3d045590f` |
 | `brand/assets/mark-light.svg` | vector | 1430 | `ec1aa8a86f71` |
 | `brand/assets/mark-sm.svg` | vector | 1161 | `dc57714365e2` |
 | `brand/assets/mark.svg` | vector | 1430 | `6ad3a7929e68` |
 | `brand/assets/mono.svg` | vector | 1071 | `9746645a841f` |
-| `brand/assets/social-banner.jpg` | 1200x630 | 76463 | `5e4d4deaa5cc` |
-| `brand/assets/social-preview.png` | 1280x640 | 335458 | `707d48bca284` |
-| `brand/assets/trinity-lockup-dark.svg` | vector | 45093 | `1c927d45748c` |
-| `brand/assets/trinity-lockup-light.svg` | vector | 45094 | `2844cc05899e` |
+| `brand/assets/social-banner.jpg` | 1200x630 | 69439 | `6f4702d452b3` |
+| `brand/assets/social-preview.png` | 1280x640 | 146045 | `ea00dd4838f0` |
+| `brand/assets/trinity-lockup-dark.svg` | vector | 44424 | `f9c6318ac199` |
+| `brand/assets/trinity-lockup-light.svg` | vector | 44425 | `aa4ebf1ca9ac` |
 <!-- srx:brand:end:inventory_assets -->
 
 | Asset File | Format and Ratio | Register | Role | Sizing and Clear-Space Rule |
