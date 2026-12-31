@@ -505,6 +505,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let slug = require_non_empty(&slug, "worktree slug")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: WorktreeRecord = rpc_call(
                 &dir,
@@ -558,6 +559,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "worktree id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let st: WorktreeStatusResp = rpc_call(
                 &dir,
@@ -583,6 +585,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "worktree id")?;
             let card_state = parse_card_state(&state)?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: WorktreeRecord = rpc_call(
@@ -603,6 +606,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "worktree id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let val: serde_json::Value = rpc_call(
                 &dir,
@@ -621,6 +625,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "worktree id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let resp: WorktreeDiffResp = rpc_call(
                 &dir,
@@ -645,6 +650,8 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "worktree id")?;
+            let message = require_non_empty(&message, "commit message")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let resp: WorktreeCommitResp = rpc_call(
                 &dir,
@@ -673,6 +680,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "worktree id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let resp: WorktreePushResp = rpc_call(
                 &dir,
@@ -698,6 +706,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "worktree id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let resp: WorktreePrDraftResp = rpc_call(
                 &dir,
@@ -727,6 +736,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let name = require_non_empty(&name, "run name")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: RunRecord = rpc_call(
                 &dir,
@@ -773,6 +783,8 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "run id")?;
+            let status = parse_run_status(&status)?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: RunRecord = rpc_call(
                 &dir,
@@ -787,6 +799,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "run id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: RunRecord = rpc_call(
                 &dir,
@@ -808,6 +821,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "run id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: RunRecord = rpc_call(
                 &dir,
@@ -829,6 +843,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "run id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: RunRecord = rpc_call(
                 &dir,
@@ -858,6 +873,8 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
+            let title = require_non_empty(&title, "task title")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: TaskRecord = rpc_call(
                 &dir,
@@ -883,6 +900,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "task id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: TaskRecord = rpc_call(
                 &dir,
@@ -908,6 +926,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let items: Vec<TaskRecord> = rpc_call(
                 &dir,
@@ -947,6 +966,9 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
+            let task = require_non_empty(&task, "task id")?;
+            let agent = require_non_empty(&agent, "agent")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: DispatchRecord = rpc_call(
                 &dir,
@@ -980,6 +1002,8 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let task = require_non_empty(&task, "task id")?;
+            let dispatch = require_non_empty(&dispatch, "dispatch id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: DispatchRecord = rpc_call(
                 &dir,
@@ -1006,6 +1030,7 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let workers: Vec<DispatchRecord> = rpc_call(
                 &dir,
@@ -1038,6 +1063,10 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
+            let from = require_non_empty(&from, "sender")?;
+            let to = require_non_empty(&to, "recipient")?;
+            let body = require_non_empty(&body, "message body")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let msg: MailboxMessage = rpc_call(
                 &dir,
@@ -1063,6 +1092,8 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
+            let recipient = require_non_empty(&recipient, "recipient")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let msgs: Vec<MailboxMessage> = rpc_call(
                 &dir,
@@ -1099,6 +1130,10 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
+            let from = require_non_empty(&from, "sender")?;
+            let to = require_non_empty(&to, "recipient")?;
+            let question = require_non_empty(&question, "question")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let sent: MailboxMessage = rpc_call(
                 &dir,
@@ -1165,6 +1200,8 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
+            let question = require_non_empty(&question, "gate question")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let rec: GateRecord = rpc_call(
                 &dir,
@@ -1187,6 +1224,9 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "gate id")?;
+            let actor = require_non_empty(&actor, "gate actor")?;
+            let decision = require_non_empty(&decision, "gate decision")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let resp: GateResolveResp = rpc_call(
                 &dir,
@@ -1215,6 +1255,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let run = require_non_empty(&run, "run id")?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let items: Vec<GateRecord> = rpc_call(
                 &dir,
@@ -1590,6 +1631,25 @@ fn parse_card_state(raw: &str) -> Result<WorktreeCardState, String> {
     }
 }
 
+fn require_non_empty(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{label} cannot be empty"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_run_status(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "active" => Ok("active".to_owned()),
+        "stopped" => Ok("stopped".to_owned()),
+        "completed" => Ok("completed".to_owned()),
+        other => Err(format!(
+            "invalid run status '{other}'; expected active, stopped, or completed"
+        )),
+    }
+}
+
 fn parse_task_update_status(raw: &str) -> Result<OrchTaskStatus, String> {
     match raw.to_ascii_lowercase().as_str() {
         "pending" => Ok(OrchTaskStatus::Pending),
@@ -1937,6 +1997,101 @@ mod approval_binding_tests {
                 .err()
                 .unwrap_or_else(|| panic!("expected reject for worker outcome {bad}"));
             assert!(err.contains("completed, failed, or blocked"), "{err}");
+        }
+    }
+
+    #[test]
+    fn orca_cli_fail_fast_validation_rejects_blank_args_and_invalid_run_status() {
+        for (raw, expected) in [
+            ("active", "active"),
+            ("stopped", "stopped"),
+            ("completed", "completed"),
+            ("ACTIVE", "active"),
+            (" stopped ", "stopped"),
+        ] {
+            assert_eq!(parse_run_status(raw), Ok(expected.to_owned()));
+        }
+        for bad in ["", "bogus", "running"] {
+            assert!(
+                parse_run_status(bad)
+                    .err()
+                    .is_some_and(|e| e.contains("invalid run status")),
+                "expected invalid run status for {bad:?}"
+            );
+        }
+        assert_eq!(require_non_empty("  r1  ", "run id"), Ok("r1".to_owned()));
+        assert!(require_non_empty("", "run id").is_err());
+        assert!(require_non_empty("   ", "run id").is_err());
+
+        let missing = PathBuf::from("/nonexistent/srx-orca-w36-never-dial");
+        let err = cmd_run(RunAction::Update {
+            id: "r1".to_owned(),
+            status: "bogus".to_owned(),
+            state_dir: Some(missing.clone()),
+            json: false,
+        })
+        .err()
+        .unwrap_or_else(|| panic!("expected invalid run status"));
+        assert!(err.contains("invalid run status"), "{err}");
+
+        for (label, res) in [
+            (
+                "run resume",
+                cmd_run(RunAction::Resume {
+                    id: "   ".to_owned(),
+                    state_dir: Some(missing.clone()),
+                    json: false,
+                }),
+            ),
+            (
+                "task list",
+                cmd_task(TaskAction::List {
+                    run: "  ".to_owned(),
+                    state_dir: Some(missing.clone()),
+                    json: false,
+                }),
+            ),
+            (
+                "worker start",
+                cmd_worker(WorkerAction::Start {
+                    run: "r1".to_owned(),
+                    task: "t1".to_owned(),
+                    worktree: None,
+                    agent: "  ".to_owned(),
+                    command: Vec::new(),
+                    parent_depth: 0,
+                    target_server: None,
+                    inject_prompt: None,
+                    state_dir: Some(missing.clone()),
+                    json: false,
+                }),
+            ),
+            (
+                "inbox check",
+                cmd_inbox(InboxAction::Check {
+                    run: " ".to_owned(),
+                    recipient: "@all".to_owned(),
+                    mark_read: false,
+                    state_dir: Some(missing.clone()),
+                    json: false,
+                }),
+            ),
+            (
+                "gate resolve",
+                cmd_gate(GateAction::Resolve {
+                    id: "g1".to_owned(),
+                    actor: "op".to_owned(),
+                    decision: "  ".to_owned(),
+                    note: None,
+                    state_dir: Some(missing),
+                    json: false,
+                }),
+            ),
+        ] {
+            let err = res
+                .err()
+                .unwrap_or_else(|| panic!("expected blank-arg error for {label}"));
+            assert!(err.contains("cannot be empty"), "{label}: {err}");
         }
     }
 }

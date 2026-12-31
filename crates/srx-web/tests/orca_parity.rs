@@ -213,6 +213,44 @@ fn orca_routes_enforce_auth_kiosk_readonly_and_zero_js_panel() {
         );
     }
 
+    // Fail-fast validation on Operator HTML Orca forms (before Standalone mode).
+    for (path, fields) in [
+        ("/workspace/daemon/worktree/create", "slug=%20"),
+        ("/workspace/daemon/worktree/remove", "worktree_id=%20"),
+        ("/workspace/daemon/run/create", "name=%20"),
+        ("/workspace/daemon/gate/resolve", "gate_id=g1&decision=%20"),
+        ("/workspace/daemon/task/create", "run_id=r1&title=%20"),
+        (
+            "/workspace/daemon/worker/start",
+            "run_id=r1&task_id=t1&agent=%20",
+        ),
+        (
+            "/workspace/daemon/worker/done",
+            "task_id=%20&dispatch_id=d1&outcome=completed",
+        ),
+        (
+            "/workspace/daemon/worker/done",
+            "task_id=t1&dispatch_id=d1&outcome=dispatched",
+        ),
+        (
+            "/workspace/daemon/inbox/send",
+            "run_id=r1&recipient=@all&body=%20",
+        ),
+        ("/workspace/daemon/gate/create", "run_id=r1&question=%20"),
+    ] {
+        let form = format!("session_token={op_tok}&{fields}");
+        let (st, resp) = call_once(&server, "POST", path, &form, None);
+        assert_eq!(st, 200, "form {path} {fields}: {resp}");
+        assert!(
+            resp.contains("alert-bad"),
+            "expected alert-bad for {path} {fields}: {resp}"
+        );
+        assert!(
+            !resp.contains("Standalone mode: pass --state-dir"),
+            "expected fail-fast validation before Standalone mode on {path} {fields}: {resp}"
+        );
+    }
+
     // Mint + claim KioskViewer token via single-use invite handoff.
     let (inv_st, inv_body) = call_once(
         &server,

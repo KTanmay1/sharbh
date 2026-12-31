@@ -11379,43 +11379,55 @@ fn dispatch(
                 form.get("cow_seed").map(String::as_str),
                 Some("1" | "true" | "on")
             );
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match create_daemon_worktree(
-                    sd,
-                    &WorktreeCreateReq {
-                        slug,
-                        branch,
-                        base_ref,
-                        cow_seed,
+            let notice_res = if slug.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_worktree_create",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                ("alert-bad", "Worktree slug cannot be empty.".to_owned())
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match create_daemon_worktree(
+                        sd,
+                        &WorktreeCreateReq {
+                            slug,
+                            branch,
+                            base_ref,
+                            cow_seed,
+                        },
+                    ) {
+                        Ok(rec) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worktree_create",
+                                &session.role,
+                                &rec.slug,
+                                "OK",
+                            );
+                            ("alert-ok", format!("Worktree '{}' created.", rec.slug))
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worktree_create",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(rec) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worktree_create",
-                            &session.role,
-                            &rec.slug,
-                            "OK",
-                        );
-                        ("alert-ok", format!("Worktree '{}' created.", rec.slug))
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worktree_create",
-                            &session.role,
-                            "form",
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
@@ -11575,41 +11587,53 @@ fn dispatch(
                 .get("force")
                 .map(|v| matches!(v.as_str(), "1" | "true" | "on" | "yes"))
                 .unwrap_or(false);
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match remove_daemon_worktree(
-                    sd,
-                    &WorktreeRemoveReq {
-                        id: id.clone(),
-                        force,
+            let notice_res = if id.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_worktree_remove",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                ("alert-bad", "Worktree ID cannot be empty.".to_owned())
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match remove_daemon_worktree(
+                        sd,
+                        &WorktreeRemoveReq {
+                            id: id.clone(),
+                            force,
+                        },
+                    ) {
+                        Ok(()) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worktree_remove",
+                                &session.role,
+                                &id,
+                                "OK",
+                            );
+                            ("alert-ok", format!("Worktree '{id}' removed."))
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worktree_remove",
+                                &session.role,
+                                &id,
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(()) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worktree_remove",
-                            &session.role,
-                            &id,
-                            "OK",
-                        );
-                        ("alert-ok", format!("Worktree '{id}' removed."))
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worktree_remove",
-                            &session.role,
-                            &id,
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
@@ -11675,45 +11699,57 @@ fn dispatch(
                 .map(String::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .and_then(|s| s.parse::<u32>().ok());
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match create_daemon_run(
-                    sd,
-                    &RunCreateReq {
-                        name,
-                        worktree_id,
-                        max_depth,
+            let notice_res = if name.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_run_create",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                ("alert-bad", "Run name cannot be empty.".to_owned())
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match create_daemon_run(
+                        sd,
+                        &RunCreateReq {
+                            name,
+                            worktree_id,
+                            max_depth,
+                        },
+                    ) {
+                        Ok(rec) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_run_create",
+                                &session.role,
+                                &rec.id,
+                                "OK",
+                            );
+                            (
+                                "alert-ok",
+                                format!("Run '{}' created ({}).", rec.name, rec.id),
+                            )
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_run_create",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(rec) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_run_create",
-                            &session.role,
-                            &rec.id,
-                            "OK",
-                        );
-                        (
-                            "alert-ok",
-                            format!("Run '{}' created ({}).", rec.name, rec.id),
-                        )
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_run_create",
-                            &session.role,
-                            "form",
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
@@ -11778,49 +11814,64 @@ fn dispatch(
                 .get("note")
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match resolve_daemon_gate(
-                    sd,
-                    &GateResolveReq {
-                        gate_id: gate_id.clone(),
-                        actor: "web-operator".to_owned(),
-                        decision: decision.clone(),
-                        note,
+            let notice_res = if gate_id.is_empty() || decision.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_gate_resolve",
+                    &session.role,
+                    &gate_id,
+                    "DENY",
+                );
+                (
+                    "alert-bad",
+                    "Gate ID and decision cannot be empty.".to_owned(),
+                )
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match resolve_daemon_gate(
+                        sd,
+                        &GateResolveReq {
+                            gate_id: gate_id.clone(),
+                            actor: "web-operator".to_owned(),
+                            decision: decision.clone(),
+                            note,
+                        },
+                    ) {
+                        Ok(resp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_gate_resolve",
+                                &session.role,
+                                &format!("{} -> {}", resp.gate.id, decision),
+                                "OK",
+                            );
+                            (
+                                "alert-ok",
+                                format!(
+                                    "Gate '{}' resolved (conflict={}).",
+                                    resp.gate.id, resp.conflict
+                                ),
+                            )
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_gate_resolve",
+                                &session.role,
+                                &gate_id,
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(resp) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_gate_resolve",
-                            &session.role,
-                            &format!("{} -> {}", resp.gate.id, decision),
-                            "OK",
-                        );
-                        (
-                            "alert-ok",
-                            format!(
-                                "Gate '{}' resolved (conflict={}).",
-                                resp.gate.id, resp.conflict
-                            ),
-                        )
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_gate_resolve",
-                            &session.role,
-                            &gate_id,
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
@@ -11885,43 +11936,58 @@ fn dispatch(
                 .get("spec")
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match create_daemon_task(
-                    sd,
-                    &TaskCreateReq {
-                        run_id,
-                        title,
-                        spec,
-                        depends_on: Vec::new(),
+            let notice_res = if run_id.is_empty() || title.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_task_create",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                (
+                    "alert-bad",
+                    "Run ID and task title cannot be empty.".to_owned(),
+                )
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match create_daemon_task(
+                        sd,
+                        &TaskCreateReq {
+                            run_id,
+                            title,
+                            spec,
+                            depends_on: Vec::new(),
+                        },
+                    ) {
+                        Ok(task) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_task_create",
+                                &session.role,
+                                &task.id,
+                                "OK",
+                            );
+                            ("alert-ok", format!("Task '{}' created.", task.id))
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_task_create",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(task) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_task_create",
-                            &session.role,
-                            &task.id,
-                            "OK",
-                        );
-                        ("alert-ok", format!("Task '{}' created.", task.id))
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_task_create",
-                            &session.role,
-                            "form",
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
@@ -12123,50 +12189,65 @@ fn dispatch(
                 .get("inject_prompt")
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match start_daemon_worker(
-                    sd,
-                    &WorkerStartReq {
-                        run_id,
-                        task_id,
-                        worktree_id: None,
-                        agent,
-                        command: Vec::new(),
-                        parent_depth: 0,
-                        target_server,
-                        inject_prompt,
+            let notice_res = if run_id.is_empty() || task_id.is_empty() || agent.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_worker_start",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                (
+                    "alert-bad",
+                    "Run ID, task ID, and agent cannot be empty.".to_owned(),
+                )
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match start_daemon_worker(
+                        sd,
+                        &WorkerStartReq {
+                            run_id,
+                            task_id,
+                            worktree_id: None,
+                            agent,
+                            command: Vec::new(),
+                            parent_depth: 0,
+                            target_server,
+                            inject_prompt,
+                        },
+                    ) {
+                        Ok(disp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worker_start",
+                                &session.role,
+                                &disp.dispatch_id,
+                                "OK",
+                            );
+                            (
+                                "alert-ok",
+                                format!("Worker dispatch '{}' started.", disp.dispatch_id),
+                            )
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worker_start",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(disp) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worker_start",
-                            &session.role,
-                            &disp.dispatch_id,
-                            "OK",
-                        );
-                        (
-                            "alert-ok",
-                            format!("Worker dispatch '{}' started.", disp.dispatch_id),
-                        )
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worker_start",
-                            &session.role,
-                            "form",
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
@@ -12243,37 +12324,22 @@ fn dispatch(
                     "Invalid worker outcome '{other}'; expected completed, failed, or blocked."
                 ))),
             };
-            let notice_res = match (&cfg.state_dir, parsed_outcome) {
-                (Some(sd), Ok(outcome)) => match finish_daemon_worker(
-                    sd,
-                    &WorkerDoneReq {
-                        task_id,
-                        dispatch_id,
-                        outcome,
-                        summary,
-                        expected_step_seq: None,
-                        expected_step: None,
-                        expected_state_blake3: None,
-                    },
-                ) {
-                    Ok(disp) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worker_done",
-                            &session.role,
-                            &disp.dispatch_id,
-                            "OK",
-                        );
-                        (
-                            "alert-ok",
-                            format!(
-                                "Worker dispatch '{}' settled ({}).",
-                                disp.dispatch_id, disp.status
-                            ),
-                        )
-                    }
-                    Err(e) => {
+            let notice_res = if task_id.is_empty() || dispatch_id.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_worker_done",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                (
+                    "alert-bad",
+                    "Task ID and dispatch ID cannot be empty.".to_owned(),
+                )
+            } else {
+                match (parsed_outcome, &cfg.state_dir) {
+                    (Err(e), _) => {
                         record_audit(
                             auth,
                             now_ns,
@@ -12284,22 +12350,52 @@ fn dispatch(
                         );
                         ("alert-bad", e.to_string())
                     }
-                },
-                (Some(_), Err(e)) => {
-                    record_audit(
-                        auth,
-                        now_ns,
-                        "daemon_worker_done",
-                        &session.role,
-                        "form",
-                        "DENY",
-                    );
-                    ("alert-bad", e.to_string())
+                    (Ok(outcome), Some(sd)) => match finish_daemon_worker(
+                        sd,
+                        &WorkerDoneReq {
+                            task_id,
+                            dispatch_id,
+                            outcome,
+                            summary,
+                            expected_step_seq: None,
+                            expected_step: None,
+                            expected_state_blake3: None,
+                        },
+                    ) {
+                        Ok(disp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worker_done",
+                                &session.role,
+                                &disp.dispatch_id,
+                                "OK",
+                            );
+                            (
+                                "alert-ok",
+                                format!(
+                                    "Worker dispatch '{}' settled ({}).",
+                                    disp.dispatch_id, disp.status
+                                ),
+                            )
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worker_done",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
+                    },
+                    (Ok(_), None) => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
                 }
-                (None, _) => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
             };
             render_ws_html(
                 cfg,
@@ -12366,43 +12462,58 @@ fn dispatch(
                 .get("body")
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match send_daemon_mailbox(
-                    sd,
-                    &MailboxSendReq {
-                        run_id,
-                        sender: "web-operator".to_owned(),
-                        recipient,
-                        body,
+            let notice_res = if run_id.is_empty() || recipient.is_empty() || body.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_inbox_send",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                (
+                    "alert-bad",
+                    "Run ID, recipient, and message body cannot be empty.".to_owned(),
+                )
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match send_daemon_mailbox(
+                        sd,
+                        &MailboxSendReq {
+                            run_id,
+                            sender: "web-operator".to_owned(),
+                            recipient,
+                            body,
+                        },
+                    ) {
+                        Ok(msg) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_inbox_send",
+                                &session.role,
+                                &msg.id,
+                                "OK",
+                            );
+                            ("alert-ok", format!("Message '{}' sent.", msg.id))
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_inbox_send",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(msg) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_inbox_send",
-                            &session.role,
-                            &msg.id,
-                            "OK",
-                        );
-                        ("alert-ok", format!("Message '{}' sent.", msg.id))
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_inbox_send",
-                            &session.role,
-                            "form",
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
@@ -12731,43 +12842,58 @@ fn dispatch(
             } else {
                 parsed_opts
             };
-            let notice_res = match &cfg.state_dir {
-                Some(sd) => match create_daemon_gate(
-                    sd,
-                    &GateCreateReq {
-                        run_id,
-                        task_id: None,
-                        question,
-                        options,
+            let notice_res = if run_id.is_empty() || question.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_gate_create",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                (
+                    "alert-bad",
+                    "Run ID and gate question cannot be empty.".to_owned(),
+                )
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match create_daemon_gate(
+                        sd,
+                        &GateCreateReq {
+                            run_id,
+                            task_id: None,
+                            question,
+                            options,
+                        },
+                    ) {
+                        Ok(gate) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_gate_create",
+                                &session.role,
+                                &gate.id,
+                                "OK",
+                            );
+                            ("alert-ok", format!("Gate '{}' created.", gate.id))
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_gate_create",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
                     },
-                ) {
-                    Ok(gate) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_gate_create",
-                            &session.role,
-                            &gate.id,
-                            "OK",
-                        );
-                        ("alert-ok", format!("Gate '{}' created.", gate.id))
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_gate_create",
-                            &session.role,
-                            "form",
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                },
-                None => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                }
             };
             render_ws_html(
                 cfg,
