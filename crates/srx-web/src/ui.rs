@@ -439,6 +439,7 @@ textarea { min-height: 112px; resize: vertical; }
 .plan-meta { display: flex; flex-direction: column; min-width: 0; gap: 0.1rem; }
 .plan-key { font-family: var(--font-mono); font-size: 0.72rem; color: var(--accent-hi); font-weight: 700; }
 .plan-title { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-text { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .status-done { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
 .status-todo { border-color: var(--info); background: var(--info-soft); color: var(--info); }
 .status-backlog { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
@@ -6973,7 +6974,7 @@ pub fn render_opencode_hub_live(
             }
             let taint_tag = if node.tainted { " [tainted]" } else { "" };
             items.push_str(&format!(
-                "<div class=\"plan-row\"><span class=\"plan-meta\"><span class=\"plan-key\">{}{taint_tag}</span><span class=\"plan-title\">{}</span></span></div>",
+                "<div class=\"plan-row\"><span class=\"plan-meta\"><span class=\"plan-key\">{}{taint_tag}</span><span class=\"chat-text\">{}</span></span></div>",
                 html_escape(&node.role),
                 html_escape(&node.content),
             ));
@@ -11688,5 +11689,84 @@ mod issue_1291_ui_tests {
         assert!(ade.contains("rel=\"noopener noreferrer\""));
         assert!(!ade.contains("<script"));
         assert!(!ade.contains("style="));
+    }
+}
+
+#[cfg(test)]
+mod chat_text_wrap_tests {
+    use super::*;
+
+    fn node(role: &str, content: &str) -> srx_proto::ChatNodeRecord {
+        srx_proto::ChatNodeRecord {
+            node_id: format!("n-{role}"),
+            session_id: "s-1".to_owned(),
+            turn_index: 0,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            model_id: None,
+            reasoning: None,
+            trust_rank: 0,
+            tainted: false,
+            payload_cas_hex: String::new(),
+            created_ns: 1,
+        }
+    }
+
+    fn detail(nodes: Vec<srx_proto::ChatNodeRecord>) -> srx_proto::ChatSessionDetailResp {
+        srx_proto::ChatSessionDetailResp {
+            session: srx_proto::ChatSessionRecord {
+                session_id: "s-1".to_owned(),
+                parent_session_id: None,
+                repo_id: "default".to_owned(),
+                title: "T".to_owned(),
+                agent_mode: "build".to_owned(),
+                autonomy_mode: "manual".to_owned(),
+                sandbox_tier: "standard".to_owned(),
+                egress_tier: "AirgapLocal".to_owned(),
+                tainted: false,
+                archived: false,
+                created_ns: 1,
+                updated_ns: 1,
+                worktree_id: None,
+                terminal_session_id: None,
+                browser_profile_id: None,
+            },
+            nodes,
+            inbox: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn chat_text_css_rule_wraps_and_keeps_line_breaks() {
+        let css = build_app_css();
+        // The chat text class exists and wraps long and multi-line content.
+        assert!(
+            css.contains(
+                ".chat-text { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }"
+            ),
+            "app.css must define a wrapping .chat-text rule"
+        );
+        // The shared one-line title class stays clipped for titles and labels.
+        assert!(css.contains(".plan-title { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"));
+    }
+
+    #[test]
+    fn timeline_renders_chat_text_class_and_keeps_newlines() {
+        let long_token = "#".repeat(120);
+        let content = format!("Line A\nLine B\n\n    indented code\n{long_token}");
+        let d = detail(vec![node("user", &content)]);
+        let hub =
+            render_opencode_hub_live(&DaemonSnapshot::default(), Some(&d), "", "tok", "", true);
+        // The message content uses the wrapping class, not the one-line title class.
+        assert!(
+            hub.contains("<span class=\"chat-text\">Line A\nLine B"),
+            "chat message must render inside a .chat-text span with its line breaks"
+        );
+        // The full content, including the end, stays in the HTML.
+        assert!(
+            hub.contains(&long_token),
+            "the end of a long message must stay"
+        );
+        assert!(hub.contains("    indented code"), "indentation must stay");
     }
 }
