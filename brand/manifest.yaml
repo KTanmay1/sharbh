@@ -9,8 +9,8 @@ masters:
   - { path: brand/masters/foundry-subject.png, width: 2560, height: 2560, bytes: 2489113, sha256: "700a56a39e0e8c0af3b26614bc0f38de946b603596f7604ad1dcdb99881a2eae" }
   - { path: brand/plates/emblem-full.svg, width: 0, height: 0, bytes: 1708, sha256: "2ed8dc7f1b793ad5db16a5869f02a64a4fff6b83b2ef1ca6f681856ed5a1549b" }
   - { path: brand/plates/emblem-mono.svg, width: 0, height: 0, bytes: 1071, sha256: "9746645a841f380e4ce7c4453ff2db0acadd4d8c7ad6efd54c8db4a87d19efd0" }
-  - { path: brand/plates/lockup-dark.svg, width: 0, height: 0, bytes: 19093, sha256: "92230af51db2989effe66d9fbca9b76dc5b774c4f66f980875f138ebfecab80c" }
-  - { path: brand/plates/lockup-light.svg, width: 0, height: 0, bytes: 19101, sha256: "e13e61fb2ceecdba0d9c573f5b8246b4b72fa2e94e95a410eafa6aa07c1efcec" }
+  - { path: brand/plates/lockup-dark.svg, width: 0, height: 0, bytes: 19093, sha256: "b973d3c1ff17597e6f47c23d25a70f03f2c4c0bb71386993640e9e6167813002" }
+  - { path: brand/plates/lockup-light.svg, width: 0, height: 0, bytes: 19101, sha256: "ec73cba784b268dc15cb12d20b2c5c0c42691feff8f2a7fb6e74b1bb9cf237f2" }
   - { path: brand/plates/lockup-overlay.png, width: 656, height: 264, bytes: 9641, sha256: "29b8e9800b815edc14808515597846df1419becbe948209d4977a25103bced02" }
   - { path: brand/plates/trinity-lockup-dark.svg, width: 0, height: 0, bytes: 44637, sha256: "c9b460f58695c5030b3ef47c551c1a7feb81aa342960fa5585a114e0779091c6" }
   - { path: brand/plates/trinity-lockup-light.svg, width: 0, height: 0, bytes: 44641, sha256: "94c4a5dd0670b98c638ee9c58a50fa400aa49729ad6d524a90de7b42eac26456" }
@@ -21,8 +21,8 @@ generated:
   - { path: brand/assets/favicon.ico, width: 32, height: 32, bytes: 1733, sha256: "28185a800970dfd7e80c0f52948955499fab83a673938f88999999f0378b3a52" }
   - { path: brand/assets/foundry-hero.jpg, width: 1344, height: 756, bytes: 82299, sha256: "9f51ee40541e1a6274902612e6b3f86a8688bc0c1c81331d9b20fb48976b01de" }
   - { path: brand/assets/icon.jpg, width: 512, height: 512, bytes: 42113, sha256: "f630b4d55a512cb01a67f32f43515cedfef2778cf3d3c5a97049544c4008f105" }
-  - { path: brand/assets/lockup-dark.svg, width: null, height: null, bytes: 18723, sha256: "3b699e5983a95a22935e7e799896e2f3f1fa8cca35523198dd63398e53bede64" }
-  - { path: brand/assets/lockup-light.svg, width: null, height: null, bytes: 18724, sha256: "aec3d045590ffd9c88756c17076c068f7c06e712abe82b9a198b7c0e8d41be54" }
+  - { path: brand/assets/lockup-dark.svg, width: null, height: null, bytes: 18723, sha256: "676f118a9497a1a7afad3c94c3c8407b592790cf22dd27aad001beabce94c9f2" }
+  - { path: brand/assets/lockup-light.svg, width: null, height: null, bytes: 18724, sha256: "c1f65a3fd9d2ba584b632d56b68514085465b5e227401f8ff9b5df76b029ed3c" }
   - { path: brand/assets/mark-light.svg, width: null, height: null, bytes: 1430, sha256: "ec1aa8a86f71f9fd12d115a5526ed3ab6289e0d6b3f79d5e53a438b6c7eda6e9" }
   - { path: brand/assets/mark-sm.svg, width: null, height: null, bytes: 1161, sha256: "dc57714365e2f1ff887ce98cfd1cc499420a67738359217e2f40debf278a4bcd" }
   - { path: brand/assets/mark.svg, width: null, height: null, bytes: 1430, sha256: "6ad3a7929e683f6afc9a78900de7670ce3721cbbe0793ec241e67383f37df96f" }
