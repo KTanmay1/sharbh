@@ -1,92 +1,129 @@
-//! Process-wide `SIGINT` counter for interactive clients such as `srx chat`.
+//! Process-wide interrupt-signal counter for clients such as `srx chat` and
+//! headless `srx -p`.
 //!
-//! The handler only adds to an atomic, which is async-signal-safe. A caller
-//! polls the count and reacts (ask the daemon to stop, then quit on a second
-//! press), so the first `Ctrl-C` no longer ends the client.
+//! The handler only adds to an atomic and records the signal number, which is
+//! async-signal-safe. A caller polls the count and reacts (ask the daemon to
+//! stop, then quit on a second press), so the first signal no longer ends the
+//! client. `srx chat` watches `SIGINT`; headless `srx -p` also watches
+//! `SIGTERM`, so a terminated or `timeout`-killed one-shot stops the turn too.
 
 #[cfg(unix)]
 mod imp {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
     static HITS: AtomicU32 = AtomicU32::new(0);
+    static LAST: AtomicI32 = AtomicI32::new(0);
 
-    extern "C" fn on_sigint(_sig: libc::c_int) {
+    extern "C" fn on_interrupt(sig: libc::c_int) {
+        LAST.store(sig, Ordering::SeqCst);
         HITS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Installs the counting `SIGINT` handler. Call once at the start of an
-    /// interactive command, before worker threads start.
-    pub fn arm_sigint_counter() {
+    /// Sets the disposition of one signal.
+    ///
+    /// # Safety
+    ///
+    /// `handler` must be `SIG_DFL` or a function that is async-signal-safe.
+    #[allow(unsafe_code)]
+    unsafe fn set_handler(signum: libc::c_int, handler: libc::sighandler_t, flags: libc::c_int) {
         // SAFETY: a zeroed `sigaction` is a valid empty struct, and every field
-        // is set before the call. `on_sigint` only adds to an atomic, which is
-        // async-signal-safe. The mask is emptied and the flags are zero, so the
-        // call matches the libc ABI.
-        #[allow(unsafe_code)]
+        // is set before the call. The mask is emptied, so the call matches the
+        // libc ABI. The caller supplies a valid handler.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             libc::sigemptyset(&mut action.sa_mask);
-            action.sa_sigaction = on_sigint as *const () as libc::sighandler_t;
+            action.sa_sigaction = handler;
+            action.sa_flags = flags;
+            libc::sigaction(signum, &action, std::ptr::null_mut());
+        }
+    }
+
+    /// Installs the counting handler for `SIGINT`, and for `SIGTERM` when
+    /// `catch_sigterm` is true. Call once at the start of a command, before
+    /// worker threads start.
+    pub fn arm_interrupt_counter(catch_sigterm: bool) {
+        // SAFETY: `on_interrupt` only writes to atomics, which is
+        // async-signal-safe.
+        #[allow(unsafe_code)]
+        unsafe {
+            let handler = on_interrupt as *const () as libc::sighandler_t;
             // SA_RESTART so a press does not fail a blocking read on the worker
             // thread with EINTR; only the polling loop reacts to the count.
-            action.sa_flags = libc::SA_RESTART;
-            libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+            set_handler(libc::SIGINT, handler, libc::SA_RESTART);
+            if catch_sigterm {
+                set_handler(libc::SIGTERM, handler, libc::SA_RESTART);
+            }
         }
     }
 
-    /// Restores the default `SIGINT` disposition. Call when an interactive
-    /// command returns, so a later `Ctrl-C` ends the process as usual.
-    pub fn restore_default_sigint() {
+    /// Restores the default disposition of the signals [`arm_interrupt_counter`]
+    /// armed. Call when the command returns, so a later signal ends the process.
+    pub fn restore_default_interrupt(catch_sigterm: bool) {
         // SAFETY: `SIG_DFL` is the default disposition and a valid handler value.
-        // The mask is emptied and the flags are zero, so the call resets `SIGINT`
-        // to the kernel default and matches the libc ABI.
         #[allow(unsafe_code)]
         unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            libc::sigemptyset(&mut action.sa_mask);
-            action.sa_sigaction = libc::SIG_DFL;
-            action.sa_flags = 0;
-            libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+            set_handler(libc::SIGINT, libc::SIG_DFL, 0);
+            if catch_sigterm {
+                set_handler(libc::SIGTERM, libc::SIG_DFL, 0);
+            }
         }
     }
 
-    /// Returns the number of `SIGINT` presses since [`arm_sigint_counter`].
-    pub fn sigint_hits() -> u32 {
+    /// Returns the number of watched-signal presses since [`arm_interrupt_counter`].
+    pub fn interrupt_hits() -> u32 {
         HITS.load(Ordering::SeqCst)
+    }
+
+    /// Returns the number of the most recent watched signal, or `SIGINT` before
+    /// any arrives, so the caller can exit with `128 + signal`.
+    pub fn last_interrupt_signal() -> i32 {
+        let last = LAST.load(Ordering::SeqCst);
+        if last == 0 { libc::SIGINT } else { last }
     }
 }
 
 #[cfg(not(unix))]
 mod imp {
     /// No-op on non-unix targets, which handle console interrupts elsewhere.
-    pub fn arm_sigint_counter() {}
+    pub fn arm_interrupt_counter(_catch_sigterm: bool) {}
 
     /// No-op on non-unix targets.
-    pub fn restore_default_sigint() {}
+    pub fn restore_default_interrupt(_catch_sigterm: bool) {}
 
     /// Always zero on non-unix targets.
-    pub fn sigint_hits() -> u32 {
+    pub fn interrupt_hits() -> u32 {
         0
+    }
+
+    /// Always `SIGINT` (2) on non-unix targets.
+    pub fn last_interrupt_signal() -> i32 {
+        2
     }
 }
 
-pub use imp::{arm_sigint_counter, restore_default_sigint, sigint_hits};
+pub use imp::{
+    arm_interrupt_counter, interrupt_hits, last_interrupt_signal, restore_default_interrupt,
+};
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{arm_sigint_counter, restore_default_sigint, sigint_hits};
+    use super::{
+        arm_interrupt_counter, interrupt_hits, last_interrupt_signal, restore_default_interrupt,
+    };
 
     #[test]
-    fn arm_then_raise_increments_the_count() {
-        arm_sigint_counter();
-        let before = sigint_hits();
-        // SAFETY: the counting handler is installed above, so raising SIGINT only
+    fn arm_then_raise_counts_and_records_the_signal() {
+        arm_interrupt_counter(true);
+        let before = interrupt_hits();
+        // SAFETY: the counting handler is installed above, so raising SIGTERM only
         // adds to the atomic and does not end the test process.
         #[allow(unsafe_code)]
         unsafe {
-            libc::raise(libc::SIGINT);
+            libc::raise(libc::SIGTERM);
         }
-        assert!(sigint_hits() > before);
+        assert!(interrupt_hits() > before);
+        assert_eq!(last_interrupt_signal(), libc::SIGTERM);
         // Leave the default disposition so a later signal behaves as usual.
-        restore_default_sigint();
+        restore_default_interrupt(true);
     }
 }
