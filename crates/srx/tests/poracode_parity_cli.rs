@@ -1839,3 +1839,175 @@ fn srx_voice_self_test_dictate_phonemize_and_live_srxd_check_roundtrip()
 
     Ok(())
 }
+
+#[test]
+fn srx_machine_ssh_check_and_oauth_check_enforce_ff111_ff118_rules()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    if find_sibling_bin("srx-remote").is_none() {
+        eprintln!("skipping ssh-check/oauth-check test: sibling srx-remote binary not yet built");
+        return Ok(());
+    }
+
+    let raw_dir = temp_dir("ssh-oauth")?;
+    let dir = std::fs::canonicalize(&raw_dir)?;
+
+    let sk = SigningKey::from_bytes(&[0x61; 32]);
+    let vk_hex: String = sk
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let bin_path = dir.join("srxd-v2");
+    let bin_bytes = b"srxd-v2-e2e-binary";
+    std::fs::write(&bin_path, bin_bytes)?;
+    let bin_sha: [u8; 32] = Sha256::digest(bin_bytes).into();
+
+    let target_id = "prod-e2e";
+    let major: u16 = 1;
+    let minor: u16 = 0;
+    let release_epoch_ns: i64 = 2_000;
+    let health_timeout_ms: u64 = 5_000;
+
+    let mut msg = Vec::with_capacity(96 + target_id.len());
+    msg.extend_from_slice(b"SRX-REMOTE-SRXD-V1\0");
+    msg.extend_from_slice(&(target_id.len() as u64).to_le_bytes());
+    msg.extend_from_slice(target_id.as_bytes());
+    msg.extend_from_slice(&bin_sha);
+    msg.extend_from_slice(&major.to_le_bytes());
+    msg.extend_from_slice(&minor.to_le_bytes());
+    msg.extend_from_slice(&release_epoch_ns.to_le_bytes());
+    msg.extend_from_slice(&health_timeout_ms.to_le_bytes());
+    let sig_hex: String = sk
+        .sign(&msg)
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let plan_path = dir.join("plan.json");
+    let plan_json = serde_json::json!({
+        "target_id": target_id,
+        "binary_sha256": bin_sha.to_vec(),
+        "ed25519_sig": sig_hex,
+        "min_protocol_ver": { "major": major, "minor": minor },
+        "release_epoch_ns": release_epoch_ns,
+        "health_timeout_ms": health_timeout_ms,
+    });
+    std::fs::write(&plan_path, serde_json::to_vec(&plan_json)?)?;
+    let bin_str = bin_path.to_string_lossy().into_owned();
+    let plan_str = plan_path.to_string_lossy().into_owned();
+
+    let ok_ssh = run_srx(&[
+        "machine",
+        "ssh-check",
+        "--binary",
+        &bin_str,
+        "--plan",
+        &plan_str,
+        "--verifying-key",
+        &vk_hex,
+        "--host-proto",
+        "1.2",
+        "--active-epoch-ns",
+        "1000",
+        "--json",
+    ])?;
+    assert!(
+        ok_ssh.status.success(),
+        "srx machine ssh-check failed: {}",
+        String::from_utf8_lossy(&ok_ssh.stderr)
+    );
+    let sj: Value = serde_json::from_slice(&ok_ssh.stdout)?;
+    assert_eq!(sj["activated"].as_bool(), Some(true));
+
+    // Epoch downgrade and simulated health-probe rollback must fail closed.
+    assert!(
+        !run_srx(&[
+            "machine",
+            "ssh-check",
+            "--binary",
+            &bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &vk_hex,
+            "--host-proto",
+            "1.2",
+            "--active-epoch-ns",
+            "2000",
+        ])?
+        .status
+        .success()
+    );
+    assert!(
+        !run_srx(&[
+            "machine",
+            "ssh-check",
+            "--binary",
+            &bin_str,
+            "--plan",
+            &plan_str,
+            "--verifying-key",
+            &vk_hex,
+            "--host-proto",
+            "1.2",
+            "--active-epoch-ns",
+            "1000",
+            "--simulate-probe-fail",
+        ])?
+        .status
+        .success()
+    );
+
+    let ok_oauth = run_srx(&[
+        "machine",
+        "oauth-check",
+        "--bind",
+        "127.0.0.1:48080",
+        "--provider-host",
+        "github.com",
+        "--json",
+    ])?;
+    assert!(
+        ok_oauth.status.success(),
+        "srx machine oauth-check failed: {}",
+        String::from_utf8_lossy(&ok_oauth.stderr)
+    );
+    let oj: Value = serde_json::from_slice(&ok_oauth.stdout)?;
+    assert_eq!(oj["verified"].as_bool(), Some(true));
+    assert_eq!(oj["replay_blocked"].as_bool(), Some(true));
+
+    assert!(
+        !run_srx(&[
+            "machine",
+            "oauth-check",
+            "--bind",
+            "0.0.0.0:48080",
+            "--provider-host",
+            "github.com",
+        ])?
+        .status
+        .success()
+    );
+    assert!(
+        !run_srx(&[
+            "machine",
+            "oauth-check",
+            "--bind",
+            "127.0.0.1:48080",
+            "--provider-host",
+            "github.com",
+            "--ttl-secs",
+            "901",
+        ])?
+        .status
+        .success()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

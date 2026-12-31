@@ -326,6 +326,34 @@ pub enum MachineAction {
         #[arg(long)]
         json: bool,
     },
+    /// Verify a signed transactional remote srxd upgrade plan and rollback via srx-remote.
+    SshCheck {
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        verifying_key: String,
+        #[arg(long)]
+        host_proto: Option<String>,
+        #[arg(long)]
+        active_epoch_ns: Option<i64>,
+        #[arg(long)]
+        simulate_probe_fail: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify loopback-only host-oauth PKCE S256 broker bounds and replay protection via srx-remote.
+    OauthCheck {
+        #[arg(long)]
+        bind: String,
+        #[arg(long)]
+        provider_host: String,
+        #[arg(long)]
+        ttl_secs: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Subcommands for `srx skill` (read-only discovery and verification).
@@ -1839,6 +1867,85 @@ fn build_machine_layout_check_args(
     Ok(out)
 }
 
+fn build_machine_ssh_check_args(
+    binary: &std::path::Path,
+    plan: &std::path::Path,
+    verifying_key: &str,
+    host_proto: Option<&str>,
+    active_epoch_ns: Option<i64>,
+    simulate_probe_fail: bool,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    if verifying_key.len() != 64 || !verifying_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid --verifying-key: expected 64 ASCII hex characters".to_owned());
+    }
+    let mut out = vec![
+        "ssh-check".to_owned(),
+        "--binary".to_owned(),
+        validate_clean_helper_path(binary, "--binary")?,
+        "--plan".to_owned(),
+        validate_clean_helper_path(plan, "--plan")?,
+        "--verifying-key".to_owned(),
+        verifying_key.to_ascii_lowercase(),
+    ];
+    if let Some(proto) = host_proto {
+        let Some((maj, min)) = proto.split_once('.') else {
+            return Err("invalid --host-proto: expected <major.minor>".to_owned());
+        };
+        if maj.parse::<u16>().is_err() || min.parse::<u16>().is_err() {
+            return Err("invalid --host-proto: expected numeric <major.minor>".to_owned());
+        }
+        out.push("--host-proto".to_owned());
+        out.push(proto.to_owned());
+    }
+    if let Some(epoch) = active_epoch_ns {
+        out.push("--active-epoch-ns".to_owned());
+        out.push(epoch.to_string());
+    }
+    if simulate_probe_fail {
+        out.push("--simulate-probe-fail".to_owned());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
+fn build_machine_oauth_check_args(
+    bind: &str,
+    provider_host: &str,
+    ttl_secs: Option<i64>,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    if bind.parse::<std::net::SocketAddr>().is_err() {
+        return Err("invalid --bind socket address".to_owned());
+    }
+    if provider_host.trim().is_empty()
+        || provider_host != provider_host.trim()
+        || provider_host.starts_with('-')
+        || provider_host
+            .chars()
+            .any(srx_proto::is_invisible_or_control)
+    {
+        return Err("invalid --provider-host value".to_owned());
+    }
+    let mut out = vec![
+        "oauth-check".to_owned(),
+        "--bind".to_owned(),
+        bind.to_owned(),
+        "--provider-host".to_owned(),
+        provider_host.to_owned(),
+    ];
+    if let Some(ttl) = ttl_secs {
+        out.push("--ttl-secs".to_owned());
+        out.push(ttl.to_string());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
 fn run_remote_helper(args: &[String]) -> Result<(), String> {
     let bin = srx_sys::resolve_helper_bin("srx-remote")
         .ok_or_else(|| "helper binary 'srx-remote' not found next to srx".to_owned())?;
@@ -2022,6 +2129,35 @@ pub fn run_machine(action: MachineAction) -> Result<(), String> {
         }
         MachineAction::LayoutCheck { file, json } => {
             let args = build_machine_layout_check_args(&file, json)?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::SshCheck {
+            binary,
+            plan,
+            verifying_key,
+            host_proto,
+            active_epoch_ns,
+            simulate_probe_fail,
+            json,
+        } => {
+            let args = build_machine_ssh_check_args(
+                &binary,
+                &plan,
+                &verifying_key,
+                host_proto.as_deref(),
+                active_epoch_ns,
+                simulate_probe_fail,
+                json,
+            )?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::OauthCheck {
+            bind,
+            provider_host,
+            ttl_secs,
+            json,
+        } => {
+            let args = build_machine_oauth_check_args(&bind, &provider_host, ttl_secs, json)?;
             run_remote_helper(&args)?;
         }
     }
@@ -4505,5 +4641,72 @@ mod tests {
             vec!["phonemize", "--text", "sharbh build", "--barge-in", "--json"]
         );
         assert!(super::build_voice_phonemize_args("   ", false, false).is_err());
+    }
+
+    #[test]
+    fn machine_ssh_check_and_oauth_check_arg_builders_fail_closed() {
+        let vk = "a".repeat(64);
+        let ok_ssh = super::build_machine_ssh_check_args(
+            std::path::Path::new("/usr/local/bin/srxd"),
+            std::path::Path::new("/usr/local/share/plan.json"),
+            &vk,
+            Some("1.2"),
+            Some(1000),
+            false,
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid ssh-check args failed: {e}"));
+        assert_eq!(ok_ssh[0], "ssh-check");
+        assert!(ok_ssh.contains(&"--json".to_owned()));
+
+        assert!(
+            super::build_machine_ssh_check_args(
+                std::path::Path::new("../bad"),
+                std::path::Path::new("/plan.json"),
+                &vk,
+                None,
+                None,
+                false,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_ssh_check_args(
+                std::path::Path::new("/bin/srxd"),
+                std::path::Path::new("/plan.json"),
+                "bad-vk",
+                None,
+                None,
+                false,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_ssh_check_args(
+                std::path::Path::new("/bin/srxd"),
+                std::path::Path::new("/plan.json"),
+                &vk,
+                Some("bad"),
+                None,
+                false,
+                false,
+            )
+            .is_err()
+        );
+
+        let ok_oauth =
+            super::build_machine_oauth_check_args("127.0.0.1:48080", "github.com", Some(120), true)
+                .unwrap_or_else(|e| panic!("valid oauth-check args failed: {e}"));
+        assert_eq!(ok_oauth[0], "oauth-check");
+        assert!(
+            super::build_machine_oauth_check_args("not-an-addr", "github.com", None, false)
+                .is_err()
+        );
+        assert!(
+            super::build_machine_oauth_check_args("127.0.0.1:48080", "--inject", None, false)
+                .is_err()
+        );
     }
 }
