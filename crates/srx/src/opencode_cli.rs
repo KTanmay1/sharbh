@@ -330,6 +330,32 @@ fn current_workspace_repo_id() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Returns the part of `full` the live preview did not already show.
+///
+/// The preview (`streamed`) ends with the turn's answer text. `full` is the
+/// authoritative turn text: that same answer plus closing notes (Quick Check,
+/// Patch applied, Apply failed, interrupt, model errors) the preview file never
+/// carried. Find the longest suffix of `streamed` that is a prefix of `full`,
+/// then return `full` after it. The answer never repeats and no note is lost.
+pub(crate) fn unshown_suffix<'a>(streamed: &str, full: &'a str) -> &'a str {
+    let max = streamed.len().min(full.len());
+    let mut overlap = 0usize;
+    let mut len = max;
+    while len > 0 {
+        if full.is_char_boundary(len) {
+            let start = streamed.len() - len;
+            if streamed.is_char_boundary(start)
+                && streamed.as_bytes()[start..] == full.as_bytes()[..len]
+            {
+                overlap = len;
+                break;
+            }
+        }
+        len -= 1;
+    }
+    &full[overlap..]
+}
+
 /// Dispatches `srx chat` / `srx -p` live turn execution against `srxd`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_chat_prompt(
@@ -405,6 +431,17 @@ pub fn run_chat_prompt(
     });
     let stream_path = dir.join("cuj1").join(&sid).join("stream.txt");
     let mut shown = 0usize;
+    // Ctrl-C now stops the turn, not the client. Arm a counting SIGINT handler.
+    // The first press asks the daemon to interrupt the turn and keeps the client
+    // open to show the result; a second press quits the client at once.
+    srx_sandbox_sys::arm_sigint_counter();
+    // Send the interrupt from its own thread, so a second press quits at once even
+    // when the daemon is slow or frozen. Resend it until the turn ends, so an
+    // interrupt that lands before the turn reaches the daemon is not lost; the
+    // daemon clears a stale cancel flag only at the next turn start.
+    let turn_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut interrupt_thread: Option<std::thread::JoinHandle<()>> = None;
     let resp = loop {
         if !json
             && let Some(text) =
@@ -417,6 +454,51 @@ pub fn run_chat_prompt(
             let _ = std::io::stdout().flush();
             shown = text.len();
         }
+        let presses = srx_sandbox_sys::sigint_hits();
+        if presses > 0 && interrupt_thread.is_none() {
+            eprintln!("\nStopping the turn. Press Ctrl-C again to quit now.");
+            let dir_i = dir.clone();
+            let sid_i = sid.clone();
+            let done_i = turn_done.clone();
+            let stopped_i = stop_accepted.clone();
+            interrupt_thread = Some(std::thread::spawn(move || {
+                while !done_i.load(std::sync::atomic::Ordering::Relaxed) {
+                    let sent: Result<serde_json::Value, String> = client::rpc_call(
+                        &dir_i,
+                        SocketPlane::Client,
+                        CMD_CHAT_INTERRUPT,
+                        &ChatSessionIdReq {
+                            session_id: sid_i.clone(),
+                        },
+                    );
+                    if sent.is_ok() {
+                        stopped_i.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    for _ in 0..3 {
+                        if done_i.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }));
+        }
+        if presses > 1 {
+            // Two fast presses can arrive together: give the interrupt a short time
+            // to reach the daemon, and state only what the daemon accepted.
+            let deadline = std::time::Instant::now() + Duration::from_millis(500);
+            while !stop_accepted.load(std::sync::atomic::Ordering::Relaxed)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if stop_accepted.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("\nQuit. srxd stops the turn.");
+            } else {
+                eprintln!("\nQuit. srxd did not answer, so the turn can continue.");
+            }
+            std::process::exit(130);
+        }
         match rx.try_recv() {
             Ok(result) => break result?,
             Err(mpsc::TryRecvError::Empty) => {
@@ -427,16 +509,45 @@ pub fn run_chat_prompt(
             }
         }
     };
+    // The turn ended. Stop the resend thread and let Ctrl-C end the client again.
+    turn_done.store(true, std::sync::atomic::Ordering::Relaxed);
+    srx_sandbox_sys::restore_default_sigint();
+    if let Some(handle) = interrupt_thread.take() {
+        let _ = handle.join();
+    }
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
         );
-    } else if shown == 0 {
+        return Ok(());
+    }
+    // The live stream is a preview the worker writes. The response carries the
+    // authoritative turn text, which also holds trailing notes (Quick Check,
+    // Patch applied, Apply failed, interrupt, model errors) that the stream file
+    // never receives. Flush any remaining preview, then print whatever of the
+    // final text the preview did not already show.
+    let streamed = srx_sys::read_regular_file_capped(&stream_path, 4 * 1024 * 1024, "cuj1-stream")
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    if streamed.len() > shown && streamed.is_char_boundary(shown) {
+        print!("{}", &streamed[shown..]);
+        shown = streamed.len();
+    }
+    if shown == 0 {
         println!("{}", resp.assistant_text);
     } else {
+        let tail = unshown_suffix(&streamed, &resp.assistant_text);
+        // A zero overlap means no suffix of the preview matched the start of the
+        // final text, so the preview diverged. Separate the authoritative text.
+        if tail.len() == resp.assistant_text.len() && !tail.is_empty() {
+            println!();
+        }
+        print!("{tail}");
         println!();
     }
+    let _ = std::io::stdout().flush();
     Ok(())
 }
 

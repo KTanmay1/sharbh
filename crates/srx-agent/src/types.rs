@@ -2462,6 +2462,32 @@ pub trait CommandRunner: Send + Sync + 'static {
         max_output_bytes: usize,
         timeout: std::time::Duration,
     ) -> Result<String, String>;
+
+    /// Like [`CommandRunner::run`], but stops the process group soon after
+    /// `cancel` fires. The default ignores `cancel` and runs to completion.
+    #[allow(clippy::too_many_arguments)]
+    fn run_cancellable(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        sandbox: srx_proto::SandboxTier,
+        egress: srx_proto::EgressTier,
+        max_output_bytes: usize,
+        timeout: std::time::Duration,
+        cancel: &CancelToken,
+    ) -> Result<String, String> {
+        let _ = cancel;
+        self.run(
+            program,
+            args,
+            cwd,
+            sandbox,
+            egress,
+            max_output_bytes,
+            timeout,
+        )
+    }
 }
 
 /// Isolation trait that wraps `srx-mcp` behind `AgentPolicyGate` (`U-05`).

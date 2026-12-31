@@ -15,6 +15,7 @@ mod process;
 #[cfg(feature = "proximity-os")]
 pub mod proximity;
 mod sbpl;
+mod signal;
 mod wfp;
 
 pub use env::{
@@ -48,6 +49,7 @@ pub use sbpl::{
     SbplConfig, generate_room_b_agent_sbpl_profile, generate_sbpl_profile,
     generate_sbpl_profile_with_deny_reads,
 };
+pub use signal::{arm_sigint_counter, restore_default_sigint, sigint_hits};
 pub use wfp::{
     AppContainerCapability, WfpAction, WfpAddrScope, WfpFilterRule, WfpLayer, WfpProtocol,
     WindowsEgressConfig, WindowsEgressPolicy, build_windows_egress_policy,

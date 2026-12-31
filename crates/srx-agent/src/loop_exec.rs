@@ -625,6 +625,7 @@ pub struct BuiltinWorkspaceTools {
     stale_retries_by_file: BTreeMap<String, u8>,
     last_mutation_digests: Option<(String, BlobDigest, BlobDigest)>,
     command_runner: Option<Arc<dyn CommandRunner>>,
+    run_cancel: CancelToken,
     sandbox_tier: SandboxTier,
     egress_tier: EgressTier,
     todo_items_json: String,
@@ -656,6 +657,7 @@ impl BuiltinWorkspaceTools {
             stale_retries_by_file: BTreeMap::new(),
             last_mutation_digests: None,
             command_runner: None,
+            run_cancel: CancelToken::new(),
             sandbox_tier: SandboxTier::Tier2OsSandbox,
             egress_tier: EgressTier::AirgapLocal,
             todo_items_json: "[]".to_owned(),
@@ -669,6 +671,11 @@ impl BuiltinWorkspaceTools {
     pub fn with_command_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
         self.command_runner = Some(runner);
         self
+    }
+
+    /// Sets the token that stops a running command soon after an interrupt.
+    pub fn set_run_cancel(&mut self, cancel: CancelToken) {
+        self.run_cancel = cancel;
     }
 
     /// Persists each edit checkpoint to `store` so that `/undo` survives a restart.
@@ -1731,7 +1738,7 @@ impl BuiltinWorkspaceTools {
                 "command execution denied: no sandboxed command runner attached".to_owned(),
             );
         };
-        match runner.run(
+        match runner.run_cancellable(
             program,
             &cmd_args,
             &self.root,
@@ -1739,6 +1746,7 @@ impl BuiltinWorkspaceTools {
             self.egress_tier,
             MAX_CMD_OUTPUT_BYTES,
             DEFAULT_CMD_TIMEOUT,
+            &self.run_cancel,
         ) {
             Ok(mut text) => {
                 if text.len() > MAX_CMD_OUTPUT_BYTES {
@@ -1937,6 +1945,29 @@ impl CommandRunner for OsCommandRunner {
         max_output_bytes: usize,
         timeout: std::time::Duration,
     ) -> Result<String, String> {
+        self.run_cancellable(
+            program,
+            args,
+            cwd,
+            sandbox_tier,
+            egress_tier,
+            max_output_bytes,
+            timeout,
+            &CancelToken::new(),
+        )
+    }
+
+    fn run_cancellable(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        sandbox_tier: SandboxTier,
+        egress_tier: EgressTier,
+        max_output_bytes: usize,
+        timeout: std::time::Duration,
+        cancel: &CancelToken,
+    ) -> Result<String, String> {
         if program.trim().is_empty() || program.chars().any(is_unsafe_exec_char) {
             return Err("invalid command program (empty, control, NUL, or BiDi char)".to_owned());
         }
@@ -2012,6 +2043,19 @@ impl CommandRunner for OsCommandRunner {
             match handle.try_wait() {
                 Ok(Some(code)) => break code,
                 Ok(None) => {
+                    if cancel.is_cancelled() {
+                        let _ = srx_sandbox_sys::terminate_process_group(
+                            &mut handle,
+                            std::time::Duration::from_millis(250),
+                        );
+                        if let Some(h) = stdout_handle {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = stderr_handle {
+                            let _ = h.join();
+                        }
+                        return Err(format!("command '{program}' cancelled"));
+                    }
                     if start.elapsed() >= timeout {
                         let _ = srx_sandbox_sys::terminate_process_group(
                             &mut handle,
@@ -4167,6 +4211,8 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         let mut tool_calls_executed = 0u32;
         let mut made_progress = false;
         let mut first_denied: Option<(String, String)> = None;
+        // A running command observes this token and stops soon after an interrupt.
+        self.tools.set_run_cancel(cancel.clone());
 
         for (idx, mut call) in calls.into_iter().enumerate() {
             if cancel.is_cancelled() {

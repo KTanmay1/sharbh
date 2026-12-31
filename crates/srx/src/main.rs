@@ -2368,11 +2368,35 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     );
                 }
                 _ => {
+                    // The live stream is a preview; `assistant_text` is authoritative
+                    // and also holds trailing notes (Quick Check, Patch applied, Apply
+                    // failed, interrupt, model errors) the stream file never receives.
+                    // Print whatever of the final text the preview did not already show.
+                    let streamed = srx_sys::read_regular_file_capped(
+                        &stream_path,
+                        4 * 1024 * 1024,
+                        "cuj1-stream",
+                    )
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                    if streamed.len() > shown && streamed.is_char_boundary(shown) {
+                        print!("{}", &streamed[shown..]);
+                        shown = streamed.len();
+                    }
                     if shown == 0 {
                         println!("{assistant_text}");
                     } else {
+                        let tail = opencode_cli::unshown_suffix(&streamed, &assistant_text);
+                        // A zero overlap means the preview diverged from the final
+                        // text; separate the authoritative text onto its own line.
+                        if tail.len() == assistant_text.len() && !tail.is_empty() {
+                            println!();
+                        }
+                        print!("{tail}");
                         println!();
                     }
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
             }
             // Exit 1 (within the documented 0..5 range) when the model call

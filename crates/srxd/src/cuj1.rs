@@ -1471,6 +1471,15 @@ impl DaemonRuntime {
         }
         let streamed_live = shown > 0;
         let ttft_ms = first_token_ms.unwrap_or(0);
+        // An interrupt left the `cancel` flag for this turn. Tell the user the turn
+        // stopped; the verify/apply note below still reports whether edits landed.
+        if dir.join("cancel").is_file() {
+            let note = "\nTurn interrupted.";
+            assistant.push_str(note);
+            if streamed_live {
+                emit_cuj1_text_delta(self, session_id, turn_id, note);
+            }
+        }
         // Name the files the agent wrote with its file tools that git ignores.
         // `git add -A` skips them, so the patch never carries them. A build output
         // a command made is never named, only a file-tool write. This runs even

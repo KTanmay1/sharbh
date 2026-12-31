@@ -1001,6 +1001,23 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
             },
         );
     }
+    // Poll the cancel file in the background so an interrupt reaches the turn even
+    // while a command runs and no event fires. The token is shared with the loop,
+    // so a running command and the LLM stream both observe it.
+    let watch_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watch_handle = cancel_file.clone().map(|path| {
+        let token = cancel.clone();
+        let done = watch_done.clone();
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if path.is_file() {
+                    token.cancel();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        })
+    });
     let mut outcome = match runner
         .run_prompt(&prompt, cancel, |ev| {
             if let Some(path) = cancel_file.as_ref()
@@ -1053,6 +1070,10 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
             return Err(msg);
         }
     };
+    watch_done.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(h) = watch_handle {
+        let _ = h.join();
+    }
     let tail = match redactor.lock() {
         Ok(mut guard) => guard.finish(),
         Err(_) => String::new(),
