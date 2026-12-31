@@ -306,6 +306,45 @@ pub struct MapRpcResponse {
     pub nodes: Vec<MapRpcNode>,
 }
 
+/// Maximum files the offline `/map` workspace walk scans before it stops.
+pub const MAP_SCAN_LIMIT: u32 = 2_048;
+/// Maximum files the offline `/map` reads functions and types from.
+pub const MAP_SYMBOL_FILE_LIMIT: usize = 128;
+/// Maximum nodes an offline `/map` response carries.
+pub const MAP_NODE_LIMIT: usize = 64;
+
+/// Builds a one-line notice when a `/map` response shows signs of truncation.
+///
+/// The walk limits are not on the wire, so a printing client derives the notice
+/// from `total_scanned` and the node count against the shared limits above.
+/// `total_scanned` also counts files without functions, such as images, so the
+/// notice says that the map can be incomplete, not that it is. Returns `None`
+/// for a small, complete project.
+pub fn map_partial_notice(total_scanned: u32, node_count: usize, depth: u8) -> Option<String> {
+    let scan_cap = total_scanned >= MAP_SCAN_LIMIT;
+    let symbol_cap = (total_scanned as usize) > MAP_SYMBOL_FILE_LIMIT;
+    let node_cap = node_count >= MAP_NODE_LIMIT;
+    if !(scan_cap || symbol_cap || node_cap) {
+        return None;
+    }
+    let mut notice = String::from("the map can be incomplete:");
+    if scan_cap {
+        notice.push_str(&alloc::format!(" stopped after {MAP_SCAN_LIMIT} files;"));
+    }
+    if symbol_cap {
+        notice.push_str(&alloc::format!(
+            " functions and types come from at most {MAP_SYMBOL_FILE_LIMIT} of the {total_scanned} files;"
+        ));
+    }
+    if node_cap {
+        notice.push_str(&alloc::format!(
+            " showing the first {MAP_NODE_LIMIT} results, use a narrower query;"
+        ));
+    }
+    notice.push_str(&alloc::format!(" searched to depth {depth}"));
+    Some(notice)
+}
+
 /// Out-of-process worker request handed from `srxd` to `srx-agent hyperplan --stdin-json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -661,4 +700,41 @@ pub struct PlanMutationResponse {
     pub readme_synced: bool,
     #[serde(default)]
     pub deleted: bool,
+}
+
+#[cfg(test)]
+mod map_notice_tests {
+    use super::{MAP_NODE_LIMIT, MAP_SCAN_LIMIT, MAP_SYMBOL_FILE_LIMIT, map_partial_notice};
+
+    #[test]
+    fn small_complete_map_shows_no_notice() {
+        assert!(map_partial_notice(3, 3, 4).is_none());
+        // Exactly at the symbol limit is not "above" it, and few nodes: still complete.
+        assert!(map_partial_notice(MAP_SYMBOL_FILE_LIMIT as u32, 10, 4).is_none());
+    }
+
+    #[test]
+    fn above_symbol_limit_names_the_first_files_and_the_depth() {
+        let Some(notice) = map_partial_notice(200, 10, 4) else {
+            panic!("200 scanned files is above the symbol limit");
+        };
+        assert!(
+            notice.contains("functions and types come from at most 128 of the 200 files"),
+            "{notice}"
+        );
+        assert!(notice.contains("searched to depth 4"), "{notice}");
+        assert!(!notice.contains("stopped after"), "{notice}");
+    }
+
+    #[test]
+    fn scan_and_node_caps_each_add_their_clause() {
+        let Some(notice) = map_partial_notice(MAP_SCAN_LIMIT, MAP_NODE_LIMIT, 4) else {
+            panic!("the scan and node caps must produce a notice");
+        };
+        assert!(notice.contains("stopped after 2048 files"), "{notice}");
+        assert!(
+            notice.contains("showing the first 64 results, use a narrower query"),
+            "{notice}"
+        );
+    }
 }
