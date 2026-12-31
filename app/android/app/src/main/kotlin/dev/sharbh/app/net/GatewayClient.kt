@@ -1610,6 +1610,8 @@ class GatewayClient(
         provider: String,
         accountFp: String,
         trustRing: String? = null,
+        scope: String? = null,
+        sessionId: String? = null,
     ): PoolActionResp {
         ensureWritable()
         val body = JSONObject()
@@ -1618,6 +1620,8 @@ class GatewayClient(
             .put("account_fp", accountFp)
             .put("surface_kind", "mobile")
         if (trustRing != null) body.put("trust_ring", trustRing)
+        if (scope != null) body.put("scope", scope)
+        if (sessionId != null) body.put("session_id", sessionId)
         return PoolActionResp.fromJson(JSONObject(postRaw("/api/v1/auth/pool/action", body)))
     }
 

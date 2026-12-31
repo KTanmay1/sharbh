@@ -994,6 +994,13 @@ fn native_ui_wires_quota_pool_and_tv_kiosk_guard() {
         root.join("app/android/app/src/main/kotlin/dev/sharbh/app/net/Models.kt"),
     )
     .unwrap_or_else(|e| panic!("read Models.kt: {e}"));
+    let gateway_swift =
+        std::fs::read_to_string(root.join("app/apple/Sources/SrxMobileKit/Gateway.swift"))
+            .unwrap_or_else(|e| panic!("read Gateway.swift: {e}"));
+    let gateway_kt = std::fs::read_to_string(
+        root.join("app/android/app/src/main/kotlin/dev/sharbh/app/net/GatewayClient.kt"),
+    )
+    .unwrap_or_else(|e| panic!("read GatewayClient.kt: {e}"));
 
     for token in [
         "isWindowExpired",
@@ -1034,6 +1041,16 @@ fn native_ui_wires_quota_pool_and_tv_kiosk_guard() {
     assert!(
         sharbh_kt.contains("if (resp.ok)"),
         "SharbhApp.kt missing PoolActionResp resp.ok rejection check"
+    );
+    assert!(
+        gateway_swift.contains("body[\"scope\"] = scope")
+            && gateway_swift.contains("body[\"session_id\"] = sessionId"),
+        "Gateway.swift missing scoped pool action fields"
+    );
+    assert!(
+        gateway_kt.contains("body.put(\"scope\", scope)")
+            && gateway_kt.contains("body.put(\"session_id\", sessionId)"),
+        "GatewayClient.kt missing scoped pool action fields"
     );
 
     for token in [

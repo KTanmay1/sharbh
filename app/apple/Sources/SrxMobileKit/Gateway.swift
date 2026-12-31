@@ -1935,7 +1935,9 @@ public final class GatewayClient: @unchecked Sendable {
         action: String,
         provider: String,
         accountFp: String,
-        trustRing: String? = nil
+        trustRing: String? = nil,
+        scope: String? = nil,
+        sessionId: String? = nil
     ) async throws -> PoolActionResp {
         try ensureWritable()
         var body: [String: Any] = [
@@ -1945,6 +1947,8 @@ public final class GatewayClient: @unchecked Sendable {
             "surface_kind": "mobile",
         ]
         if let trustRing { body["trust_ring"] = trustRing }
+        if let scope { body["scope"] = scope }
+        if let sessionId { body["session_id"] = sessionId }
         let data = try await postData("/api/v1/auth/pool/action", body: body)
         return try decoder.decode(PoolActionResp.self, from: data)
     }

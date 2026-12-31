@@ -6722,6 +6722,33 @@ fn validate_gateway_pool_action_body(body: &[u8]) -> Result<(), &'static str> {
             return Err("trust_ring is invalid");
         }
     }
+    if let Some(raw_scope) = req.scope.as_deref() {
+        if has_unsafe_gateway_field_char(raw_scope) {
+            return Err("scope is invalid");
+        }
+        let scope = raw_scope.trim().to_ascii_lowercase();
+        if !matches!(scope.as_str(), "default" | "pin_thread" | "next_turn") {
+            return Err("scope is invalid");
+        }
+        if matches!(scope.as_str(), "pin_thread" | "next_turn") {
+            if action != "switch" {
+                return Err("scope requires switch action");
+            }
+            if req.session_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return Err("session_id is required for scoped switch");
+            }
+        }
+    }
+    if let Some(raw_sid) = req.session_id.as_deref() {
+        let sid = raw_sid.trim();
+        if has_unsafe_gateway_field_char(raw_sid)
+            || sid.is_empty()
+            || sid.len() > 128
+            || !sid.bytes().all(|b| (b'!'..=b'~').contains(&b))
+        {
+            return Err("session_id is invalid");
+        }
+    }
     if let Some(surface) = req.surface_kind.as_deref() {
         let s = surface.trim();
         if s.is_empty() || s.len() > 32 || has_unsafe_gateway_field_char(surface) {
@@ -9796,6 +9823,36 @@ mod opencode_tests {
         assert!(
             validate_gateway_pool_action_body(
                 br#"{"action":"reset","provider":"bad/provider","account_fp":"fp1"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            validate_gateway_pool_action_body(
+                br#"{"action":"switch","provider":"openai","account_fp":"fp1","scope":"pin_thread","session_id":"sess-1"}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_gateway_pool_action_body(
+                br#"{"action":"switch","provider":"openai","account_fp":"fp1","scope":"next_turn","session_id":"sess-2"}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_gateway_pool_action_body(
+                br#"{"action":"switch","provider":"openai","account_fp":"fp1","scope":"bogus","session_id":"sess-1"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            validate_gateway_pool_action_body(
+                br#"{"action":"drain","provider":"openai","account_fp":"fp1","scope":"pin_thread","session_id":"sess-1"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            validate_gateway_pool_action_body(
+                br#"{"action":"switch","provider":"openai","account_fp":"fp1","scope":"next_turn"}"#
             )
             .is_err()
         );

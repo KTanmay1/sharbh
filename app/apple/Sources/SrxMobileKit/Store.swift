@@ -1446,7 +1446,9 @@ public final class SharbhStore: ObservableObject {
         action: String,
         provider: String,
         accountFp: String,
-        trustRing: String? = nil
+        trustRing: String? = nil,
+        scope: String? = nil,
+        sessionId: String? = nil
     ) async -> Bool {
         guard !client.tvKiosk else { return false }
         do {
@@ -1454,7 +1456,9 @@ public final class SharbhStore: ObservableObject {
                 action: action,
                 provider: provider,
                 accountFp: accountFp,
-                trustRing: trustRing
+                trustRing: trustRing,
+                scope: scope,
+                sessionId: sessionId
             )
             if !resp.ok {
                 lastErrorMessage = resp.detail
