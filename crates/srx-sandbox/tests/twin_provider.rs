@@ -29,7 +29,10 @@ fn twin_spawn_enforces_airgap_and_memory_ceiling() {
         Err(TwinInfraError::AirgapRequired)
     );
     assert_eq!(
-        validate_twin_spawn_request(&sample_req(EgressTier::AirgapLocal, MAX_TWIN_MEMORY_MIB + 1)),
+        validate_twin_spawn_request(&sample_req(
+            EgressTier::AirgapLocal,
+            MAX_TWIN_MEMORY_MIB + 1
+        )),
         Err(TwinInfraError::MemoryLimitExceeded {
             actual: MAX_TWIN_MEMORY_MIB + 1,
             limit: MAX_TWIN_MEMORY_MIB,
@@ -93,4 +96,61 @@ fn fork_reseed_barrier_requires_prng_reseed_and_rotated_vm_gen_id() {
         verify_fork_reseed_barrier(parent, &handle),
         Err(TwinInfraError::DowngradeForbidden)
     );
+}
+
+#[test]
+fn twin_hardening_validates_repo_oid_worktree_path_and_auto_prng_error() {
+    for bad_repo in [" sharbh", "../escape", "a\\b", "bad\u{202E}repo"] {
+        let mut req = sample_req(EgressTier::AirgapLocal, 512);
+        req.repo_id = bad_repo.to_owned();
+        assert!(validate_twin_spawn_request(&req).is_err());
+    }
+    let long_oid = "a".repeat(65);
+    for bad_oid in [
+        "--upload-pack",
+        "abc..def",
+        " abc123",
+        "xyz123",
+        long_oid.as_str(),
+    ] {
+        let mut req = sample_req(EgressTier::AirgapLocal, 512);
+        req.base_oid = bad_oid.to_owned();
+        assert!(validate_twin_spawn_request(&req).is_err());
+    }
+
+    let mandrh_unverified =
+        Tier1RuntimeTwinProvider::unconfigured().with_mandrh(MandrhRpcSandboxConfig {
+            socket_path: PathBuf::from("/nonexistent/mandrh.sock"),
+            prng_reseed_verified: false,
+        });
+    assert_eq!(
+        mandrh_unverified.probe_twin_backend(TwinBackendKind::Auto),
+        Err(TwinInfraError::PrngReseedUnverified)
+    );
+
+    let parent = [3u8; 16];
+    let good = TwinProviderHandle {
+        twin_id: [1u8; 16],
+        backend: TwinBackendKind::Mandrh,
+        vm_gen_id: [9u8; 16],
+        prng_reseeded: true,
+        memory_mib: 512,
+        pid: 42,
+        worktree_path: format_runtime_twin_lease_path([1u8; 16]),
+    };
+    let mut bad_twin_id = good.clone();
+    bad_twin_id.twin_id = [0u8; 16];
+    assert!(verify_fork_reseed_barrier(parent, &bad_twin_id).is_err());
+
+    let mut bad_mem = good.clone();
+    bad_mem.memory_mib = 0;
+    assert!(verify_fork_reseed_barrier(parent, &bad_mem).is_err());
+    bad_mem.memory_mib = MAX_TWIN_MEMORY_MIB + 1;
+    assert!(verify_fork_reseed_barrier(parent, &bad_mem).is_err());
+
+    let mut spoofed_path = good.clone();
+    spoofed_path.worktree_path = "/etc/passwd".to_owned();
+    assert!(verify_fork_reseed_barrier(parent, &spoofed_path).is_err());
+    spoofed_path.worktree_path = format_runtime_twin_lease_path([2u8; 16]);
+    assert!(verify_fork_reseed_barrier(parent, &spoofed_path).is_err());
 }

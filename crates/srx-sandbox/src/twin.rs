@@ -105,6 +105,18 @@ pub fn format_runtime_twin_lease_path(twin_id: [u8; 16]) -> String {
     out
 }
 
+const MAX_TWIN_REPO_ID_BYTES: usize = 256;
+const MAX_TWIN_BASE_OID_BYTES: usize = 64;
+const MAX_TWIN_WORKTREE_PATH_BYTES: usize = 256;
+
+fn ct_eq_16(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Enforces `AirgapLocal`, non-zero IDs, memory cap, and zero silent downgrade.
 pub fn validate_twin_spawn_request(req: &TwinSpawnRequest) -> Result<(), TwinInfraError> {
     if req.egress_tier != EgressTier::AirgapLocal {
@@ -122,12 +134,25 @@ pub fn validate_twin_spawn_request(req: &TwinSpawnRequest) -> Result<(), TwinInf
         });
     }
     if req.repo_id.trim().is_empty()
-        || req.base_oid.trim().is_empty()
+        || req.repo_id != req.repo_id.trim()
+        || req.repo_id.len() > MAX_TWIN_REPO_ID_BYTES
+        || req.repo_id.contains("..")
+        || req.repo_id.contains('\\')
         || req.repo_id.chars().any(is_invisible_or_control)
-        || req.base_oid.chars().any(is_invisible_or_control)
     {
         return Err(TwinInfraError::Io(
-            "repo_id and base_oid must be non-empty clean strings".to_owned(),
+            "repo_id must be 1..=256 trimmed clean bytes without traversal".to_owned(),
+        ));
+    }
+    if req.base_oid.is_empty()
+        || req.base_oid != req.base_oid.trim()
+        || req.base_oid.len() > MAX_TWIN_BASE_OID_BYTES
+        || req.base_oid.starts_with('-')
+        || req.base_oid.contains("..")
+        || !req.base_oid.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(TwinInfraError::Io(
+            "base_oid must be 1..=64 hex characters".to_owned(),
         ));
     }
     Ok(())
@@ -141,7 +166,7 @@ pub fn verify_fork_reseed_barrier(
     if !handle.prng_reseeded {
         return Err(TwinInfraError::PrngReseedUnverified);
     }
-    if handle.vm_gen_id == [0u8; 16] || handle.vm_gen_id == parent_vm_gen_id {
+    if ct_eq_16(&handle.vm_gen_id, &[0u8; 16]) || ct_eq_16(&handle.vm_gen_id, &parent_vm_gen_id) {
         return Err(TwinInfraError::VmGenIdUnchanged);
     }
     if !matches!(
@@ -149,6 +174,28 @@ pub fn verify_fork_reseed_barrier(
         TwinBackendKind::Mandrh | TwinBackendKind::Tier1MicroVm
     ) {
         return Err(TwinInfraError::DowngradeForbidden);
+    }
+    if handle.twin_id == [0u8; 16] {
+        return Err(TwinInfraError::Io(
+            "twin handle twin_id must be non-zero".to_owned(),
+        ));
+    }
+    if handle.memory_mib == 0 || handle.memory_mib > MAX_TWIN_MEMORY_MIB {
+        return Err(TwinInfraError::MemoryLimitExceeded {
+            actual: handle.memory_mib,
+            limit: MAX_TWIN_MEMORY_MIB,
+        });
+    }
+    if !handle.worktree_path.starts_with(RUNTIME_TWIN_LEASE_PREFIX)
+        || handle.worktree_path.len() > MAX_TWIN_WORKTREE_PATH_BYTES
+        || handle.worktree_path.contains("..")
+        || handle.worktree_path.contains('\\')
+        || handle.worktree_path.chars().any(is_invisible_or_control)
+        || handle.worktree_path != format_runtime_twin_lease_path(handle.twin_id)
+    {
+        return Err(TwinInfraError::Io(
+            "twin handle worktree_path must match canonical /runtime-twin/<uuid> URI".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -256,8 +303,12 @@ impl RuntimeTwinProvider for Tier1RuntimeTwinProvider {
                 }
             }
             TwinBackendKind::Auto => {
-                if let Ok(true) = mandrh_ready() {
-                    return Ok(TwinBackendKind::Mandrh);
+                match mandrh_ready() {
+                    Ok(true) => return Ok(TwinBackendKind::Mandrh),
+                    Err(TwinInfraError::PrngReseedUnverified) => {
+                        return Err(TwinInfraError::PrngReseedUnverified);
+                    }
+                    Ok(false) | Err(_) => {}
                 }
                 if let Ok(true) = tier1_ready() {
                     return Ok(TwinBackendKind::Tier1MicroVm);
