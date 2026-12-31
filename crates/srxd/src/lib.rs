@@ -2617,24 +2617,19 @@ impl DaemonRuntime {
         supported_caps: CapFlags,
         authority: &handshake::HandshakeAuthority,
     ) -> Result<(ServerHello, Ready), DaemonError> {
-        let min_pair = (hello.min_ver.major, hello.min_ver.minor);
-        let max_pair = (hello.max_ver.major, hello.max_ver.minor);
-        let daemon_pair = (DAEMON_PROTO_VERSION.major, DAEMON_PROTO_VERSION.minor);
-        if min_pair > max_pair {
+        if hello.min_ver > hello.max_ver {
             return Err(DaemonError::BadRequest(
                 "protocol version range inverted (min_ver > max_ver)".to_owned(),
             ));
         }
-        if daemon_pair < min_pair || daemon_pair > max_pair {
-            return Err(DaemonError::BadRequest(
-                "protocol version outside client supported range".to_owned(),
-            ));
-        }
+        let negotiated = DAEMON_PROTO_VERSION
+            .negotiate_local_n1(hello.min_ver, hello.max_ver)
+            .map_err(|_| {
+                DaemonError::BadRequest(
+                    "protocol version outside client supported range".to_owned(),
+                )
+            })?;
         let requires_reconnect_mac = authority.verify_hello(hello)?;
-        let negotiated = ProtoVersion {
-            major: DAEMON_PROTO_VERSION.major,
-            minor: DAEMON_PROTO_VERSION.minor,
-        };
         let mut daemon_nonce = [0u8; 32];
         getrandom::fill(&mut daemon_nonce)
             .map_err(|e| DaemonError::Io(format!("daemon_nonce getrandom failed: {e}")))?;

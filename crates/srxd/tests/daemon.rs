@@ -154,6 +154,43 @@ fn daemon_cold_start_and_zero_config_rpc_roundtrip() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn handshake_accepts_current_and_previous_minor_clients() -> Result<(), Box<dyn std::error::Error>>
+{
+    use srx_proto::ProtoVersion;
+
+    let hello = |ver: ProtoVersion| ClientHello {
+        min_ver: ver,
+        max_ver: ver,
+        plane: SocketPlane::Client,
+        client_nonce: [1u8; 32],
+        client_caps: 0,
+        auth: HandshakeAuth::OsPeerCredOnly,
+    };
+    let current = ProtoVersion::CURRENT;
+    let (sh, ready) = DaemonRuntime::handshake(&hello(current))?;
+    assert_eq!(sh.negotiated, current);
+    assert_eq!(ready.negotiated, current);
+
+    if let Some(minor) = current.minor.checked_sub(1) {
+        let previous = ProtoVersion { minor, ..current };
+        let (sh, _) = DaemonRuntime::handshake(&hello(previous))?;
+        assert_eq!(sh.negotiated, previous);
+    }
+
+    let too_new = ProtoVersion {
+        minor: current.minor + 2,
+        ..current
+    };
+    assert!(DaemonRuntime::handshake(&hello(too_new)).is_err());
+    let other_major = ProtoVersion {
+        major: current.major + 1,
+        ..current
+    };
+    assert!(DaemonRuntime::handshake(&hello(other_major)).is_err());
+    Ok(())
+}
+
+#[test]
 fn handshake_nonce_version_range_symlink_state_dir_and_hook_validation()
 -> Result<(), Box<dyn std::error::Error>> {
     let hello = ClientHello {
