@@ -310,3 +310,116 @@ fn vram_lease_guard_admit_and_lease_enforces_exclusivity_without_poisoning_hyste
         .release(BASE_NOW_NS + 1_000)
         .unwrap_or_else(|e| panic!("release lease B: {e}"));
 }
+
+#[test]
+fn lease_and_guard_reject_invalid_timestamps_ttl_labels_and_release_does_not_leak() {
+    let broker = broker_16gb();
+    let holder = worker_id(0xE1);
+
+    // Reject negative now_ns, excessive TTL, i64 overflow, and empty/control/BiDi labels.
+    assert!(
+        ResourceLease::acquire_local_weights(
+            Arc::clone(&broker),
+            holder,
+            "ok-model",
+            FOUR_GIB,
+            DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS,
+            -1,
+        )
+        .is_err()
+    );
+    assert!(
+        ResourceLease::acquire_local_weights(
+            Arc::clone(&broker),
+            holder,
+            "ok-model",
+            FOUR_GIB,
+            25 * 60 * 60 * 1_000_000_000,
+            BASE_NOW_NS,
+        )
+        .is_err()
+    );
+    assert!(
+        ResourceLease::acquire_local_weights(
+            Arc::clone(&broker),
+            holder,
+            "ok-model",
+            FOUR_GIB,
+            DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS,
+            i64::MAX - 10,
+        )
+        .is_err()
+    );
+    for bad_label in ["", "bad\x1bmodel", "bad\u{202E}model"] {
+        assert!(
+            ResourceLease::acquire_local_weights(
+                Arc::clone(&broker),
+                holder,
+                bad_label,
+                FOUR_GIB,
+                DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS,
+                BASE_NOW_NS,
+            )
+            .is_err()
+        );
+    }
+
+    // release(-1) must return Err AND still release the broker slot via Drop.
+    let lease = ResourceLease::acquire_local_weights(
+        Arc::clone(&broker),
+        holder,
+        "leak-check",
+        SIXTEEN_GIB,
+        DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS,
+        BASE_NOW_NS,
+    )
+    .unwrap_or_else(|e| panic!("acquire failed: {e}"));
+    assert!(lease.release(-1).is_err());
+
+    let reacquired = ResourceLease::acquire_local_weights(
+        Arc::clone(&broker),
+        worker_id(0xE2),
+        "after-invalid-release",
+        SIXTEEN_GIB,
+        DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS,
+        BASE_NOW_NS + 1_000,
+    )
+    .unwrap_or_else(|e| panic!("slot leaked after release(-1): {e}"));
+    reacquired
+        .release(BASE_NOW_NS + 2_000)
+        .unwrap_or_else(|e| panic!("release reacquired failed: {e}"));
+
+    let mut guard = VramLeaseGuard::new(UNIFIED_16GB_MB);
+    let bad_quant_req = ModelResidencyRequest {
+        model_label: "valid".to_owned(),
+        weights_mb: 1_024,
+        kv_cache_q8_mb: 256,
+        kv_quant: format!("F16\x1b\u{202E}{}", "x".repeat(80)),
+    };
+    match guard.admit_model(&bad_quant_req, 12_000, BASE_NOW_NS) {
+        Err(LlmError::UnsupportedKvQuant { quant }) => {
+            assert!(!quant.contains('\x1b'));
+            assert!(!quant.contains('\u{202E}'));
+            assert!(quant.ends_with("..."));
+        }
+        other => panic!("expected sanitized UnsupportedKvQuant, got {other:?}"),
+    }
+    let ok_req = ModelResidencyRequest {
+        model_label: "valid".to_owned(),
+        weights_mb: 1_024,
+        kv_cache_q8_mb: 256,
+        kv_quant: "Q8_0".to_owned(),
+    };
+    assert!(guard.admit_model(&ok_req, 12_000, -5).is_err());
+    let bad_label_req = ModelResidencyRequest {
+        model_label: "bad\u{202E}".to_owned(),
+        weights_mb: 1_024,
+        kv_cache_q8_mb: 256,
+        kv_quant: "Q8_0".to_owned(),
+    };
+    assert!(
+        guard
+            .admit_model(&bad_label_req, 12_000, BASE_NOW_NS)
+            .is_err()
+    );
+}

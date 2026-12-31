@@ -11,6 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_SOFT_UNLOAD_MS: u64 = 2_000;
 /// Default TTL in nanoseconds for local-weight broker leases (`5 min`).
 pub const DEFAULT_LOCAL_WEIGHT_LEASE_TTL_NS: i64 = 300_000_000_000;
+const MAX_LOCAL_WEIGHT_LEASE_TTL_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
+const MAX_MODEL_LABEL_BYTES: usize = 1_024;
 /// Hysteresis window in milliseconds for Two-Tier Residency (`V-LLM-12`).
 pub const TWO_TIER_HYSTERESIS_MS: u64 = 30_000;
 /// Default unified-memory host threshold for `16 GiB` residency checks.
@@ -267,6 +269,37 @@ fn wall_clock_now_ns(fallback_ns: i64) -> i64 {
         .unwrap_or(fallback_ns)
 }
 
+fn validate_model_label(label: &str) -> Result<(), LlmError> {
+    if label.is_empty()
+        || label.len() > MAX_MODEL_LABEL_BYTES
+        || label.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return Err(LlmError::TransportFailed {
+            detail:
+                "invalid model label: must be 1..=1024 bytes without control or invisible chars"
+                    .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn sanitize_kv_quant(raw: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || srx_proto::is_invisible_or_control(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Opaque 16-byte lease holder identifier decoupled from `srx-kernel`.
 pub type WeightHolderId = [u8; 16];
 
@@ -339,7 +372,18 @@ impl<B: WeightLeaseBroker + ?Sized> ResourceLease<B> {
         ttl_ns: i64,
         now_ns: i64,
     ) -> Result<Self, LlmError> {
-        if required_bytes == 0 || ttl_ns <= 0 {
+        let model_label = model_label.into();
+        validate_model_label(&model_label)?;
+        if now_ns < 0
+            || ttl_ns <= 0
+            || ttl_ns > MAX_LOCAL_WEIGHT_LEASE_TTL_NS
+            || now_ns.checked_add(ttl_ns).is_none()
+        {
+            return Err(LlmError::TransportFailed {
+                detail: "invalid lease timestamp or TTL bounds".to_owned(),
+            });
+        }
+        if required_bytes == 0 {
             return Err(LlmError::InsufficientMemory {
                 required_mb: 0,
                 budget_mb: 0,
@@ -358,7 +402,7 @@ impl<B: WeightLeaseBroker + ?Sized> ResourceLease<B> {
             Some(grant) => Ok(Self {
                 broker,
                 grant,
-                model_label: model_label.into(),
+                model_label,
                 released: false,
             }),
             None => Err(LlmError::InsufficientMemory {
@@ -392,6 +436,11 @@ impl<B: WeightLeaseBroker + ?Sized> ResourceLease<B> {
 
     /// Explicitly releases the broker slot and surfaces any broker error.
     pub fn release(mut self, now_ns: i64) -> Result<(), LlmError> {
+        if now_ns < 0 {
+            return Err(LlmError::TransportFailed {
+                detail: "invalid release timestamp: must be non-negative".to_owned(),
+            });
+        }
         self.released = true;
         self.broker.release_slot(self.grant.grant_id, now_ns)
     }
@@ -444,6 +493,12 @@ impl VramLeaseGuard {
         available_mib: u32,
         now_ns: i64,
     ) -> Result<(), LlmError> {
+        if now_ns < 0 {
+            return Err(LlmError::TransportFailed {
+                detail: "invalid admission timestamp: must be non-negative".to_owned(),
+            });
+        }
+        validate_model_label(&req.model_label)?;
         let effective_avail = available_mib.min(self.host_memory_mb);
         let usable_mb = effective_avail.saturating_sub(SPIKE_RESERVE_MIB);
         if req.weights_mb == 0 {
@@ -467,7 +522,7 @@ impl VramLeaseGuard {
         if !req.kv_quant.eq_ignore_ascii_case("Q8_0") && !req.kv_quant.eq_ignore_ascii_case("Q4_0")
         {
             return Err(LlmError::UnsupportedKvQuant {
-                quant: req.kv_quant.clone(),
+                quant: sanitize_kv_quant(&req.kv_quant),
             });
         }
         let hyst_ns = i64::try_from(self.hysteresis_ms)
