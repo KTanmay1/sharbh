@@ -729,6 +729,9 @@ async fn worker_client_wakes_pending_calls_on_disconnect() {
     let dir = short_tmp("cli-disc");
     let sock_path = dir.join("w.sock");
     let listener = UnixListener::bind(&sock_path).unwrap_or_else(|e| panic!("bind uds: {e}"));
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))
+        .unwrap_or_else(|e| panic!("chmod uds: {e}"));
 
     let srv = tokio::spawn(async move {
         let Ok((mut s, _)) = listener.accept().await else {
