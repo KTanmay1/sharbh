@@ -2809,6 +2809,17 @@ impl EditorDocument {
         changed
     }
 
+    /// Drops the earliest cursor/selection when more than one exists.
+    pub fn drop_first_cursor(&mut self) -> bool {
+        self.sync_single_caret_if_line_col_moved();
+        self.push_soft_undo();
+        let changed = self.cursors.drop_first_cursor();
+        if changed {
+            self.sync_cursor_line_col_from_state();
+        }
+        changed
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self, kiosk_tv: bool) -> Result<usize, SurfaceError> {
         if kiosk_tv {

@@ -16661,7 +16661,10 @@ fn zed_phase44_antigravity_preview_browser_media_pdf_and_delta_url()
     view.execute_palette_action("preview: pdf goto:99")?;
     assert_eq!(view.shell.subsystems().pdf_viewer.current_page, 5);
     assert!(view.execute_palette_action("preview: pdf goto:0").is_err());
-    assert!(view.execute_palette_action("preview: pdf goto:abc").is_err());
+    assert!(
+        view.execute_palette_action("preview: pdf goto:abc")
+            .is_err()
+    );
     view.execute_palette_action("preview: pdf zoom in")?;
     assert_eq!(view.shell.subsystems().pdf_viewer.zoom_pct, 125);
     view.execute_palette_action("preview: pdf reset zoom")?;
@@ -16685,8 +16688,8 @@ fn zed_phase44_antigravity_preview_browser_media_pdf_and_delta_url()
 }
 
 #[test]
-fn zed_phase44_targeted_lsp_code_action_and_named_rename()
--> Result<(), Box<dyn std::error::Error>> {
+fn zed_phase44_targeted_lsp_code_action_and_named_rename() -> Result<(), Box<dyn std::error::Error>>
+{
     use srx_editor::TextBuffer as _;
 
     let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p44b-{}", std::process::id()));
@@ -16747,8 +16750,14 @@ fn zed_phase44_targeted_lsp_code_action_and_named_rename()
         },
     ];
 
-    assert!(view.execute_palette_action("lsp: apply code action:9").is_err());
-    assert!(view.execute_palette_action("lsp: apply code action:abc").is_err());
+    assert!(
+        view.execute_palette_action("lsp: apply code action:9")
+            .is_err()
+    );
+    assert!(
+        view.execute_palette_action("lsp: apply code action:abc")
+            .is_err()
+    );
     view.execute_palette_action("lsp: apply code action:1")?;
     let after_action = view
         .workspace
@@ -16798,7 +16807,10 @@ fn zed_phase44_targeted_lsp_code_action_and_named_rename()
         })
         .unwrap_or_default();
     assert!(after_rename.contains("fn better_name() -> i32 { better_name() }"));
-    assert!(view.execute_palette_action("lsp: rename:better_name").is_err());
+    assert!(
+        view.execute_palette_action("lsp: rename:better_name")
+            .is_err()
+    );
 
     // TV kiosk refuses both targeted LSP actions.
     let mut kiosk = SharbhDesktopView::with_workspace(
@@ -16911,4 +16923,165 @@ fn browser_selection_with_a_secret_does_not_jam_the_composer() {
             .as_deref()
             .is_some_and(|p| srx_proto::contains_untrusted_web(p) && !p.contains(&secret))
     );
+}
+
+#[test]
+fn gpui_sublime_wave6e_pipe_last_word_trim_edge_c_rot47_ascii_spaces_rev_wrap_drop()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-wave6e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("src/p.txt"), "a | b | | c\n")?;
+    std::fs::write(dir.join("src/lw.txt"), "z Beta\na alpha\nm Gamma\n")?;
+    std::fs::write(dir.join("src/te.txt"), "\n  \none\n\ntwo\n  \n")?;
+    std::fs::write(dir.join("src/cs.txt"), "a\"b\nc")?;
+    std::fs::write(dir.join("src/r47.txt"), "Hello, 123!")?;
+    std::fs::write(dir.join("src/na.txt"), "café résumé!")?;
+    std::fs::write(dir.join("src/sp.txt"), "a   \t b\nc\t\td")?;
+    std::fs::write(dir.join("src/rc.txt"), "abc\n123")?;
+    std::fs::write(dir.join("src/wdq.txt"), "hi")?;
+    std::fs::write(dir.join("src/wsq.txt"), "hi")?;
+    std::fs::write(dir.join("src/wab.txt"), "hi")?;
+    std::fs::write(dir.join("src/dc.txt"), "ab cd ef")?;
+
+    let active_text = |v: &SharbhDesktopView| -> String {
+        v.workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| {
+                d.buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .ok()
+            })
+            .unwrap_or_default()
+    };
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    view.open_workspace_file("src/p.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.split_lines_on_pipe")?);
+    assert_eq!(active_text(&view), "a\nb\nc\n");
+    assert!(
+        view.execute_palette_action("editor: join lines with pipe")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "a | b | c\n");
+
+    view.open_workspace_file("src/lw.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.sort_lines_by_last_word")?);
+    assert_eq!(active_text(&view), "a alpha\nz Beta\nm Gamma\n");
+
+    view.open_workspace_file("src/te.txt")?;
+    assert!(
+        view.execute_palette_action("editor: trim leading and trailing blank lines")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "one\n\ntwo\n");
+
+    view.open_workspace_file("src/cs.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.c_string_escape")?);
+    assert_eq!(active_text(&view), "a\\\"b\\nc");
+    assert!(view.select_all_in_active_doc());
+    assert!(
+        view.execute_palette_action("editor: unescape c string")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "a\"b\nc");
+
+    view.open_workspace_file("src/r47.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.rot47")?);
+    assert_ne!(active_text(&view), "Hello, 123!");
+    assert!(view.select_all_in_active_doc());
+    assert!(view.execute_palette_action("editor: rot47").is_ok());
+    assert_eq!(active_text(&view), "Hello, 123!");
+
+    view.open_workspace_file("src/na.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.strip_non_ascii")?);
+    assert_eq!(active_text(&view), "caf rsum!");
+
+    view.open_workspace_file("src/sp.txt")?;
+    assert!(
+        view.execute_palette_action("editor: collapse spaces per line")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "a b\nc d");
+
+    view.open_workspace_file("src/rc.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.reverse_chars_per_line")?);
+    assert_eq!(active_text(&view), "cba\n321");
+
+    view.open_workspace_file("src/wdq.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.wrap_with_double_quotes")?);
+    assert_eq!(active_text(&view), "\"hi\"");
+
+    view.open_workspace_file("src/wsq.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(
+        view.execute_palette_action("editor: wrap with single quotes")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "'hi'");
+
+    view.open_workspace_file("src/wab.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.wrap_with_angle_brackets")?);
+    assert_eq!(active_text(&view), "<hi>");
+
+    view.open_workspace_file("src/dc.txt")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursors.selections = vec![
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(0),
+                head: srx_editor::CharOffset(2),
+                preferred_col: None,
+            },
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(3),
+                head: srx_editor::CharOffset(5),
+                preferred_col: None,
+            },
+        ];
+    }
+    assert!(view.dispatch_sublime_command_id("editor.drop_first_cursor")?);
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| (
+            d.cursors.selections.len(),
+            d.cursors.selections[0].ordered()
+        )),
+        Some((1, (srx_editor::CharOffset(3), srx_editor::CharOffset(5))))
+    );
+
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/dc.txt")?;
+    assert!(kiosk.drop_first_cursor().is_ok());
+    assert_eq!(
+        kiosk.dispatch_sublime_command_id("editor.wrap_with_double_quotes"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.execute_palette_action("editor: strip non-ascii characters"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.dispatch_sublime_command_id("editor.split_lines_on_pipe"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }

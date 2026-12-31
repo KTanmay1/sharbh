@@ -756,6 +756,12 @@ impl SharbhDesktopView {
             srx_editor::LinePermuteOp::ToggleBlockquote => {
                 "Toggled markdown blockquote.".to_owned()
             }
+            srx_editor::LinePermuteOp::SplitOnPipe => "Split lines on pipe.".to_owned(),
+            srx_editor::LinePermuteOp::JoinLinesPipe => "Joined lines with pipe.".to_owned(),
+            srx_editor::LinePermuteOp::SortByLastWord => "Sorted lines by last word.".to_owned(),
+            srx_editor::LinePermuteOp::TrimEmptyEdgeLines => {
+                "Trimmed leading and trailing blank lines.".to_owned()
+            }
         };
         Ok(())
     }
@@ -1985,6 +1991,62 @@ impl SharbhDesktopView {
             }
             "editor.collapse_selections_to_end" => {
                 let _ = self.collapse_selections_to_edge(true)?;
+                Ok(true)
+            }
+            "editor.split_lines_on_pipe" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnPipe)?;
+                Ok(true)
+            }
+            "editor.join_lines_pipe" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesPipe)?;
+                Ok(true)
+            }
+            "editor.sort_lines_by_last_word" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByLastWord)?;
+                Ok(true)
+            }
+            "editor.trim_empty_edge_lines" => {
+                self.sort_lines(srx_editor::LinePermuteOp::TrimEmptyEdgeLines)?;
+                Ok(true)
+            }
+            "editor.c_string_escape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CStringEscape)?;
+                Ok(true)
+            }
+            "editor.c_string_unescape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CStringUnescape)?;
+                Ok(true)
+            }
+            "editor.rot47" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::Rot47)?;
+                Ok(true)
+            }
+            "editor.strip_non_ascii" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripNonAscii)?;
+                Ok(true)
+            }
+            "editor.collapse_spaces" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CollapseSpaces)?;
+                Ok(true)
+            }
+            "editor.reverse_chars_per_line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::ReverseCharsPerLine)?;
+                Ok(true)
+            }
+            "editor.wrap_with_double_quotes" => {
+                let _ = self.wrap_selections('"', '"')?;
+                Ok(true)
+            }
+            "editor.wrap_with_single_quotes" => {
+                let _ = self.wrap_selections('\'', '\'')?;
+                Ok(true)
+            }
+            "editor.wrap_with_angle_brackets" => {
+                let _ = self.wrap_selections('<', '>')?;
+                Ok(true)
+            }
+            "editor.drop_first_cursor" => {
+                let _ = self.drop_first_cursor()?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -4794,6 +4856,12 @@ impl SharbhDesktopView {
                 srx_editor::TextCodecOp::KeepDigitsOnly => "Kept ASCII digits only.",
                 srx_editor::TextCodecOp::ReverseWords => "Reversed word order on each line.",
                 srx_editor::TextCodecOp::StripMarkdown => "Stripped Markdown formatting.",
+                srx_editor::TextCodecOp::CStringEscape => "Escaped C string literal.",
+                srx_editor::TextCodecOp::CStringUnescape => "Unescaped C string literal.",
+                srx_editor::TextCodecOp::Rot47 => "Applied ROT47 transform.",
+                srx_editor::TextCodecOp::StripNonAscii => "Stripped non-ASCII characters.",
+                srx_editor::TextCodecOp::CollapseSpaces => "Collapsed spaces on each line.",
+                srx_editor::TextCodecOp::ReverseCharsPerLine => "Reversed characters on each line.",
             }
             .to_owned()
         } else {
@@ -5336,6 +5404,22 @@ impl SharbhDesktopView {
             "Collapsed selections to end.".to_owned()
         } else {
             "Collapsed selections to start.".to_owned()
+        };
+        Ok(changed)
+    }
+
+    /// Drops the earliest cursor/selection when more than one exists.
+    pub fn drop_first_cursor(&mut self) -> Result<bool, SurfaceError> {
+        let changed = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            doc.drop_first_cursor()
+        } else {
+            false
+        };
+        self.workspace.sync_active_doc_into_map();
+        self.status_message = if changed {
+            "Dropped first cursor.".to_owned()
+        } else {
+            "Only one cursor active.".to_owned()
         };
         Ok(changed)
     }

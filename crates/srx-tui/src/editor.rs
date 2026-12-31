@@ -1722,6 +1722,17 @@ impl TuiEditorState {
         changed
     }
 
+    /// Drops the earliest cursor/selection when more than one exists.
+    pub fn drop_first_cursor(&mut self) -> bool {
+        let changed = self.session.cursors.drop_first_cursor();
+        self.status_message = if changed {
+            "Dropped first cursor.".to_owned()
+        } else {
+            "Only one cursor active.".to_owned()
+        };
+        changed
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, TuiError> {
         if self.is_large_file_mode() {
@@ -3614,6 +3625,48 @@ impl TuiEditorState {
             "editor.collapse_selections_to_end" => {
                 let _ = self.collapse_selections_to_edge(true);
             }
+            "editor.split_lines_on_pipe" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnPipe)?;
+            }
+            "editor.join_lines_pipe" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesPipe)?;
+            }
+            "editor.sort_lines_by_last_word" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByLastWord)?;
+            }
+            "editor.trim_empty_edge_lines" => {
+                self.sort_lines(srx_editor::LinePermuteOp::TrimEmptyEdgeLines)?;
+            }
+            "editor.c_string_escape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CStringEscape)?;
+            }
+            "editor.c_string_unescape" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CStringUnescape)?;
+            }
+            "editor.rot47" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::Rot47)?;
+            }
+            "editor.strip_non_ascii" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripNonAscii)?;
+            }
+            "editor.collapse_spaces" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CollapseSpaces)?;
+            }
+            "editor.reverse_chars_per_line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::ReverseCharsPerLine)?;
+            }
+            "editor.wrap_with_double_quotes" => {
+                let _ = self.wrap_selections('"', '"')?;
+            }
+            "editor.wrap_with_single_quotes" => {
+                let _ = self.wrap_selections('\'', '\'')?;
+            }
+            "editor.wrap_with_angle_brackets" => {
+                let _ = self.wrap_selections('<', '>')?;
+            }
+            "editor.drop_first_cursor" => {
+                let _ = self.drop_first_cursor();
+            }
             "file.copy_filename" => {
                 let name = self
                     .rel_path
@@ -5376,6 +5429,145 @@ ensure_newline_at_eof_on_save = true
             ro.sort_lines(srx_editor::LinePermuteOp::ToggleBlockquote)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tui_editor_sublime_wave6e_pipe_last_word_trim_edge_c_rot47_ascii_spaces_rev_wrap_drop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut p = TuiEditorState::open_text("p.txt", "a | b | | c\n");
+        p.sort_lines(srx_editor::LinePermuteOp::SplitOnPipe)?;
+        assert_eq!(p.text(), "a\nb\nc\n");
+        p.sort_lines(srx_editor::LinePermuteOp::JoinLinesPipe)?;
+        assert_eq!(p.text(), "a | b | c\n");
+
+        let mut lw = TuiEditorState::open_text("lw.txt", "z Beta\na alpha\nm Gamma\n");
+        lw.sort_lines(srx_editor::LinePermuteOp::SortByLastWord)?;
+        assert_eq!(lw.text(), "a alpha\nz Beta\nm Gamma\n");
+
+        let mut te = TuiEditorState::open_text("te.txt", "\n  \none\n\ntwo\n  \n");
+        te.sort_lines(srx_editor::LinePermuteOp::TrimEmptyEdgeLines)?;
+        assert_eq!(te.text(), "one\n\ntwo\n");
+
+        let mut na = TuiEditorState::open_text("na.txt", "café résumé!");
+        assert!(na.transform_text_codec(srx_editor::TextCodecOp::StripNonAscii)?);
+        assert_eq!(na.text(), "caf rsum!");
+
+        let mut sp = TuiEditorState::open_text("sp.txt", "a   \t b\nc\t\td");
+        assert!(sp.transform_text_codec(srx_editor::TextCodecOp::CollapseSpaces)?);
+        assert_eq!(sp.text(), "a b\nc d");
+
+        let mut rc = TuiEditorState::open_text("rc.txt", "abc\n123");
+        assert!(rc.transform_text_codec(srx_editor::TextCodecOp::ReverseCharsPerLine)?);
+        assert_eq!(rc.text(), "cba\n321");
+
+        let mut km = TuiEditorState::open_text("km.txt", "a\"b\nc");
+        km.import_sublime_keymap(
+            r#"[
+                { "keys": ["super+alt+e"], "command": "c_string_escape" },
+                { "keys": ["super+alt+u"], "command": "c_string_unescape" },
+                { "keys": ["super+alt+r"], "command": "rot47" },
+                { "keys": ["super+alt+d"], "command": "wrap_with_double_quotes" },
+                { "keys": ["super+alt+s"], "command": "wrap_with_single_quotes" },
+                { "keys": ["super+alt+a"], "command": "wrap_with_angle_brackets" },
+                { "keys": ["super+alt+f"], "command": "drop_first_cursor" }
+            ]"#,
+        )?;
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+e")?,
+            Some("editor.c_string_escape".to_owned())
+        );
+        assert_eq!(km.text(), "a\\\"b\\nc");
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+u")?,
+            Some("editor.c_string_unescape".to_owned())
+        );
+        assert_eq!(km.text(), "a\"b\nc");
+
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+r")?,
+            Some("editor.rot47".to_owned())
+        );
+        assert_ne!(km.text(), "a\"b\nc");
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+r")?,
+            Some("editor.rot47".to_owned())
+        );
+        assert_eq!(km.text(), "a\"b\nc");
+
+        let mut w = TuiEditorState::open_text("w.txt", "hi");
+        w.import_sublime_keymap(
+            r#"[
+                { "keys": ["super+alt+d"], "command": "wrap_with_double_quotes" },
+                { "keys": ["super+alt+s"], "command": "wrap_with_single_quotes" },
+                { "keys": ["super+alt+a"], "command": "wrap_with_angle_brackets" }
+            ]"#,
+        )?;
+        w.select_all();
+        assert_eq!(
+            w.dispatch_imported_sublime_chord("Primary+Alt+d")?,
+            Some("editor.wrap_with_double_quotes".to_owned())
+        );
+        assert_eq!(w.text(), "\"hi\"");
+        w.select_all();
+        assert_eq!(
+            w.dispatch_imported_sublime_chord("Primary+Alt+s")?,
+            Some("editor.wrap_with_single_quotes".to_owned())
+        );
+        assert_eq!(w.text(), "'\"hi\"'");
+        w.select_all();
+        assert_eq!(
+            w.dispatch_imported_sublime_chord("Primary+Alt+a")?,
+            Some("editor.wrap_with_angle_brackets".to_owned())
+        );
+        assert_eq!(w.text(), "<'\"hi\"'>");
+
+        km.session.cursors.selections = vec![
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(0),
+                head: srx_editor::CharOffset(1),
+                preferred_col: None,
+            },
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(2),
+                head: srx_editor::CharOffset(3),
+                preferred_col: None,
+            },
+        ];
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+f")?,
+            Some("editor.drop_first_cursor".to_owned())
+        );
+        assert_eq!(km.session.cursors.selections.len(), 1);
+        assert_eq!(
+            km.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(2), srx_editor::CharOffset(3))
+        );
+
+        let mut ro = TuiEditorState::open_text("ro.txt", "ab cd");
+        ro.session.large_file_readonly = true;
+        ro.session.cursors.selections = vec![
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(0),
+                head: srx_editor::CharOffset(2),
+                preferred_col: None,
+            },
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(3),
+                head: srx_editor::CharOffset(5),
+                preferred_col: None,
+            },
+        ];
+        assert!(ro.drop_first_cursor());
+        assert!(
+            ro.sort_lines(srx_editor::LinePermuteOp::SplitOnPipe)
+                .is_err()
+        );
+        assert!(ro.wrap_selections('"', '"').is_err());
         Ok(())
     }
 }

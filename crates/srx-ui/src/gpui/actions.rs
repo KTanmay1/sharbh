@@ -524,6 +524,36 @@ impl SharbhDesktopView {
                 "Sublime",
                 "chevron-right",
             ),
+            ("Editor: Split Lines on Pipe", "Sublime", "code"),
+            ("Editor: Join Lines with Pipe", "Sublime", "code"),
+            ("Editor: Sort Lines by Last Word", "Sublime", "list"),
+            (
+                "Editor: Trim Leading and Trailing Blank Lines",
+                "Sublime",
+                "trash",
+            ),
+            ("Editor: Escape C String", "Sublime", "code"),
+            ("Editor: Unescape C String", "Sublime", "code"),
+            ("Editor: ROT47", "Sublime", "refresh"),
+            ("Editor: Strip Non-ASCII Characters", "Sublime", "trash"),
+            ("Editor: Collapse Spaces per Line", "Sublime", "code"),
+            ("Editor: Reverse Characters per Line", "Sublime", "refresh"),
+            (
+                "Editor: Wrap Selections with Double Quotes",
+                "Sublime",
+                "code",
+            ),
+            (
+                "Editor: Wrap Selections with Single Quotes",
+                "Sublime",
+                "code",
+            ),
+            (
+                "Editor: Wrap Selections with Angle Brackets",
+                "Sublime",
+                "code",
+            ),
+            ("Editor: Drop First Cursor", "Sublime", "list"),
             (
                 "Editor: Convert Indentation to Spaces",
                 "Sublime",
@@ -2166,6 +2196,63 @@ impl SharbhDesktopView {
             }
             "Editor: Collapse Selections to End" => {
                 let res = self.execute_palette_action("editor: collapse selections to end");
+                self.apply_action_status(res);
+            }
+            "Editor: Split Lines on Pipe" => {
+                let res = self.execute_palette_action("editor: split lines on pipe");
+                self.apply_action_status(res);
+            }
+            "Editor: Join Lines with Pipe" => {
+                let res = self.execute_palette_action("editor: join lines with pipe");
+                self.apply_action_status(res);
+            }
+            "Editor: Sort Lines by Last Word" => {
+                let res = self.execute_palette_action("editor: sort lines by last word");
+                self.apply_action_status(res);
+            }
+            "Editor: Trim Leading and Trailing Blank Lines" => {
+                let res =
+                    self.execute_palette_action("editor: trim leading and trailing blank lines");
+                self.apply_action_status(res);
+            }
+            "Editor: Escape C String" => {
+                let res = self.execute_palette_action("editor: escape c string");
+                self.apply_action_status(res);
+            }
+            "Editor: Unescape C String" => {
+                let res = self.execute_palette_action("editor: unescape c string");
+                self.apply_action_status(res);
+            }
+            "Editor: ROT47" => {
+                let res = self.execute_palette_action("editor: rot47");
+                self.apply_action_status(res);
+            }
+            "Editor: Strip Non-ASCII Characters" => {
+                let res = self.execute_palette_action("editor: strip non-ascii characters");
+                self.apply_action_status(res);
+            }
+            "Editor: Collapse Spaces per Line" => {
+                let res = self.execute_palette_action("editor: collapse spaces per line");
+                self.apply_action_status(res);
+            }
+            "Editor: Reverse Characters per Line" => {
+                let res = self.execute_palette_action("editor: reverse characters per line");
+                self.apply_action_status(res);
+            }
+            "Editor: Wrap Selections with Double Quotes" => {
+                let res = self.execute_palette_action("editor: wrap with double quotes");
+                self.apply_action_status(res);
+            }
+            "Editor: Wrap Selections with Single Quotes" => {
+                let res = self.execute_palette_action("editor: wrap with single quotes");
+                self.apply_action_status(res);
+            }
+            "Editor: Wrap Selections with Angle Brackets" => {
+                let res = self.execute_palette_action("editor: wrap with angle brackets");
+                self.apply_action_status(res);
+            }
+            "Editor: Drop First Cursor" => {
+                let res = self.execute_palette_action("editor: drop first cursor");
                 self.apply_action_status(res);
             }
             "Editor: Delete Unbookmarked Lines" => {
@@ -4048,6 +4135,48 @@ impl SharbhDesktopView {
             }
             "editor: collapse selections to end" => {
                 let _ = self.collapse_selections_to_edge(true)?;
+            }
+            "editor: split lines on pipe" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnPipe)?;
+            }
+            "editor: join lines with pipe" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesPipe)?;
+            }
+            "editor: sort lines by last word" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByLastWord)?;
+            }
+            "editor: trim leading and trailing blank lines" => {
+                self.sort_lines(srx_editor::LinePermuteOp::TrimEmptyEdgeLines)?;
+            }
+            "editor: escape c string" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CStringEscape)?;
+            }
+            "editor: unescape c string" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CStringUnescape)?;
+            }
+            "editor: rot47" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::Rot47)?;
+            }
+            "editor: strip non-ascii characters" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripNonAscii)?;
+            }
+            "editor: collapse spaces per line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::CollapseSpaces)?;
+            }
+            "editor: reverse characters per line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::ReverseCharsPerLine)?;
+            }
+            "editor: wrap with double quotes" => {
+                let _ = self.wrap_selections('"', '"')?;
+            }
+            "editor: wrap with single quotes" => {
+                let _ = self.wrap_selections('\'', '\'')?;
+            }
+            "editor: wrap with angle brackets" => {
+                let _ = self.wrap_selections('<', '>')?;
+            }
+            "editor: drop first cursor" => {
+                let _ = self.drop_first_cursor()?;
             }
             "editor: unwrap delimiters" => {
                 let _ = self.unwrap_delimiters()?;
@@ -7361,7 +7490,9 @@ impl SharbhDesktopView {
                             "delta preview url cannot be empty".to_owned(),
                         ));
                     }
-                    let _ = self.zed_delta.toggle_embedded_preview(Some(trimmed), kiosk)?;
+                    let _ = self
+                        .zed_delta
+                        .toggle_embedded_preview(Some(trimmed), kiosk)?;
                     let shown = self
                         .zed_delta
                         .embedded_preview_url
@@ -10194,9 +10325,8 @@ impl SharbhDesktopView {
             let preview = collect_local_rename_preview(&rel_path, &full_text, &ident, &new_name);
             let count = preview.len();
             self.shell.ide_mut().lsp_overlay.rename_preview = preview;
-            self.status_message = format!(
-                "Prepared {count} rename preview(s) for '{ident}' -> '{new_name}'."
-            );
+            self.status_message =
+                format!("Prepared {count} rename preview(s) for '{ident}' -> '{new_name}'.");
         }
         Ok(())
     }

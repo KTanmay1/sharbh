@@ -144,6 +144,7 @@ pub const CMD_SELECT_TO_LINE_BOUNDARY: u32 = 92;
 pub const CMD_DUPLICATE_SELECTIONS: u32 = 93;
 pub const CMD_SELECT_TO_DOC_BOUNDARY: u32 = 94;
 pub const CMD_COLLAPSE_SELECTIONS_TO_EDGE: u32 = 95;
+pub const CMD_DROP_FIRST_CURSOR: u32 = 96;
 
 #[derive(Default)]
 struct WasmEditorHost {
@@ -1476,6 +1477,10 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     35 => LinePermuteOp::SplitOnSemicolon,
                     36 => LinePermuteOp::JoinLinesSemicolon,
                     37 => LinePermuteOp::ToggleBlockquote,
+                    38 => LinePermuteOp::SplitOnPipe,
+                    39 => LinePermuteOp::JoinLinesPipe,
+                    40 => LinePermuteOp::SortByLastWord,
+                    41 => LinePermuteOp::TrimEmptyEdgeLines,
                     _ => LinePermuteOp::SortAscIgnoreCase,
                 };
                 island
@@ -1780,6 +1785,12 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     43 => TextCodecOp::KeepDigitsOnly,
                     44 => TextCodecOp::ReverseWords,
                     45 => TextCodecOp::StripMarkdown,
+                    46 => TextCodecOp::CStringEscape,
+                    47 => TextCodecOp::CStringUnescape,
+                    48 => TextCodecOp::Rot47,
+                    49 => TextCodecOp::StripNonAscii,
+                    50 => TextCodecOp::CollapseSpaces,
+                    51 => TextCodecOp::ReverseCharsPerLine,
                     _ => return RC_OUT_OF_RANGE,
                 };
                 island
@@ -1935,6 +1946,9 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     1 => ('[', ']'),
                     2 => ('{', '}'),
                     3 => ('`', '`'),
+                    4 => ('"', '"'),
+                    5 => ('\'', '\''),
+                    6 => ('<', '>'),
                     _ => return RC_OUT_OF_RANGE,
                 };
                 island
@@ -1991,6 +2005,10 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                 .map_err(|e| e.to_string()),
             CMD_COLLAPSE_SELECTIONS_TO_EDGE => {
                 host.last_count = u32::from(island.collapse_selections_to_edge(arg != 0));
+                Ok(None)
+            }
+            CMD_DROP_FIRST_CURSOR => {
+                host.last_count = u32::from(island.drop_first_cursor());
                 Ok(None)
             }
             _ => return RC_OUT_OF_RANGE,
@@ -2961,6 +2979,26 @@ mod tests {
             srx_web_editor_exec_command(CMD_COLLAPSE_SELECTIONS_TO_EDGE, 1),
             RC_OK
         );
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+    }
+
+    #[test]
+    fn wave6e_wasm_abi_pipe_last_word_trim_edge_c_rot47_ascii_spaces_rev_wrap_drop() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+        let init = b"e.txta | b\nc";
+        assert_eq!(wasm_abi_write_input(init), RC_OK);
+        assert_eq!(srx_web_editor_open(5, (init.len() - 5) as u32), RC_OK);
+        for op in 38..=41 {
+            assert_eq!(srx_web_editor_exec_command(CMD_SORT_LINES, op), RC_OK);
+        }
+        for op in 46..=51 {
+            assert_eq!(srx_web_editor_exec_command(CMD_TEXT_CODEC, op), RC_OK);
+        }
+        for arg in 4..=6 {
+            assert_eq!(srx_web_editor_exec_command(CMD_WRAP_SELECTIONS, arg), RC_OK);
+        }
+        assert_eq!(srx_web_editor_exec_command(CMD_DROP_FIRST_CURSOR, 0), RC_OK);
         assert_eq!(srx_web_editor_reset(), RC_OK);
     }
 }

@@ -1471,6 +1471,11 @@ impl WebEditorIsland {
         self.session.cursors.collapse_selections_to_edge(to_end)
     }
 
+    /// Drops the earliest cursor/selection when more than one exists.
+    pub fn drop_first_cursor(&mut self) -> bool {
+        self.session.cursors.drop_first_cursor()
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, WebError> {
         let (edits, after) = self
@@ -3283,6 +3288,84 @@ mod issue_1291_tests {
         assert_eq!(
             cur.session.cursors.selections[0].ordered(),
             (srx_editor::CharOffset(11), srx_editor::CharOffset(11))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wave6e_web_editor_island_pipe_last_word_trim_edge_c_rot47_ascii_spaces_rev_wrap_drop()
+    -> Result<(), WebError> {
+        let mut p = WebEditorIsland::open_text("p.txt", "a | b | | c\n");
+        p.sort_lines(LinePermuteOp::SplitOnPipe)?;
+        assert_eq!(p.text(), "a\nb\nc\n");
+        p.sort_lines(LinePermuteOp::JoinLinesPipe)?;
+        assert_eq!(p.text(), "a | b | c\n");
+
+        let mut lw = WebEditorIsland::open_text("lw.txt", "z Beta\na alpha\nm Gamma\n");
+        lw.sort_lines(LinePermuteOp::SortByLastWord)?;
+        assert_eq!(lw.text(), "a alpha\nz Beta\nm Gamma\n");
+
+        let mut te = WebEditorIsland::open_text("te.txt", "\n  \none\n\ntwo\n  \n");
+        te.sort_lines(LinePermuteOp::TrimEmptyEdgeLines)?;
+        assert_eq!(te.text(), "one\n\ntwo\n");
+
+        let mut cs = WebEditorIsland::open_text("cs.txt", "a\"b\nc");
+        cs.select_all();
+        assert!(cs.transform_text_codec(TextCodecOp::CStringEscape)?);
+        assert_eq!(cs.text(), "a\\\"b\\nc");
+        cs.select_all();
+        assert!(cs.transform_text_codec(TextCodecOp::CStringUnescape)?);
+        assert_eq!(cs.text(), "a\"b\nc");
+
+        let mut r = WebEditorIsland::open_text("r.txt", "Hello, 123!");
+        r.select_all();
+        assert!(r.transform_text_codec(TextCodecOp::Rot47)?);
+        assert_ne!(r.text(), "Hello, 123!");
+        r.select_all();
+        assert!(r.transform_text_codec(TextCodecOp::Rot47)?);
+        assert_eq!(r.text(), "Hello, 123!");
+
+        let mut na = WebEditorIsland::open_text("na.txt", "café résumé!");
+        assert!(na.transform_text_codec(TextCodecOp::StripNonAscii)?);
+        assert_eq!(na.text(), "caf rsum!");
+
+        let mut sp = WebEditorIsland::open_text("sp.txt", "a   \t b\nc\t\td");
+        assert!(sp.transform_text_codec(TextCodecOp::CollapseSpaces)?);
+        assert_eq!(sp.text(), "a b\nc d");
+
+        let mut rc = WebEditorIsland::open_text("rc.txt", "abc\n123");
+        assert!(rc.transform_text_codec(TextCodecOp::ReverseCharsPerLine)?);
+        assert_eq!(rc.text(), "cba\n321");
+
+        let mut w = WebEditorIsland::open_text("w.txt", "hi");
+        w.select_all();
+        assert_eq!(w.wrap_selections('"', '"')?, 1);
+        assert_eq!(w.text(), "\"hi\"");
+        w.select_all();
+        assert_eq!(w.wrap_selections('\'', '\'')?, 1);
+        assert_eq!(w.text(), "'\"hi\"'");
+        w.select_all();
+        assert_eq!(w.wrap_selections('<', '>')?, 1);
+        assert_eq!(w.text(), "<'\"hi\"'>");
+
+        let mut dc = WebEditorIsland::open_text("dc.txt", "ab cd");
+        dc.session.cursors.selections = vec![
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(0),
+                head: srx_editor::CharOffset(2),
+                preferred_col: None,
+            },
+            srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(3),
+                head: srx_editor::CharOffset(5),
+                preferred_col: None,
+            },
+        ];
+        assert!(dc.drop_first_cursor());
+        assert_eq!(dc.session.cursors.selections.len(), 1);
+        assert_eq!(
+            dc.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(3), srx_editor::CharOffset(5))
         );
         Ok(())
     }
