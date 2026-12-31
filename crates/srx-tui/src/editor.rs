@@ -9,7 +9,7 @@ use srx_editor::{
     ByteOffset, CompoundGotoQuery, CursorSelection, DeclarativeMacro, EditorMacroOp, EditorSession,
     FindError, MAX_MULTI_CURSOR_LIMIT, MAX_REPLACE_EXPANDED_COMPACT_BYTES, MAX_UNDO_BYTES,
     MultiCursorState, RopeBuffer, TextBuffer, TextEdit, build_regex_replace_edits,
-    find_regex_in_buffer,
+    compute_streamed_blake3, find_regex_in_buffer,
 };
 use srx_kit::{
     HOT_EXIT_MAX_BUFFER_COMPACT_BYTES, HOT_EXIT_SCHEMA_VERSION, HotExitDeltaEntry, HotExitManifest,
@@ -118,6 +118,20 @@ fn strip_ansi_and_invisible(raw: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Parses a 64-character lowercase BLAKE3 hex digest into raw bytes.
+fn parse_blake3_hex_64(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let pair = std::str::from_utf8(&bytes[i * 2..i * 2 + 2]).ok()?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
 }
 
 fn validate_editor_rel_path(path: &str) -> Result<(), TuiError> {
@@ -2664,6 +2678,11 @@ impl TuiEditorState {
             RopeBuffer::from_bytes(&entry.delta_bytes).map_err(|e| TuiError::EditorError {
                 detail: format!("hot-exit UTF-8 failed: {e}"),
             })?;
+        // Keep the base hash the user edited from, so a later save compares the disk
+        // file against that base and not against the dirty delta. Fall back to the
+        // restored-buffer hash only when the stored field is malformed.
+        let expected_blake3 = parse_blake3_hex_64(&entry.base_blake3_hex)
+            .unwrap_or_else(|| compute_streamed_blake3(&buffer));
         self.rel_path = restored_path;
         self.session = EditorSession::new(
             buffer,
@@ -2672,6 +2691,7 @@ impl TuiEditorState {
             MAX_MULTI_CURSOR_LIMIT,
             1,
         );
+        self.session.expected_blake3 = expected_blake3;
         self.dirty = true;
         self.status_message = "Restored from hot-exit".to_owned();
         Ok(true)
