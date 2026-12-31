@@ -267,10 +267,14 @@ struct WalkOutput {
     total_scanned: u32,
     files: Vec<String>,
     indexable: Vec<(String, PathBuf)>,
+    ignore: GitignoreMatcher,
 }
 
 fn walk_workspace(workspace: &Path, max_depth: u8) -> Result<WalkOutput, String> {
-    let ignore = GitignoreMatcher::load_root_gitignore(workspace);
+    // The matcher grows as the walk descends: each directory adds its own
+    // `.gitignore` (scoped to that directory) before its children are checked, so
+    // a deeper file overrides a shallower one, exactly as `git` resolves them.
+    let mut ignore = GitignoreMatcher::load_root_gitignore(workspace);
     let mut stack = vec![(workspace.to_path_buf(), 0u8)];
     let mut files = Vec::new();
     let mut indexable = Vec::new();
@@ -285,6 +289,17 @@ fn walk_workspace(workspace: &Path, max_depth: u8) -> Result<WalkOutput, String>
         dirs_visited = dirs_visited.saturating_add(1);
         if dirs_visited > MAX_MAP_DIRS {
             break;
+        }
+        // The root `.gitignore` is already loaded. A deeper directory adds its own
+        // rules here, before its entries are tested.
+        if depth > 0
+            && let Ok(rel) = dir.strip_prefix(workspace)
+        {
+            let dir_rel = rel.to_string_lossy().replace('\\', "/");
+            let dir_rel = dir_rel.trim_matches('/');
+            if !dir_rel.is_empty() {
+                ignore.add_dir_gitignore(&dir, dir_rel);
+            }
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -342,6 +357,7 @@ fn walk_workspace(workspace: &Path, max_depth: u8) -> Result<WalkOutput, String>
         total_scanned,
         files,
         indexable,
+        ignore,
     })
 }
 
@@ -431,6 +447,7 @@ fn run_map(args: &[String]) -> Result<(), String> {
         total_scanned,
         files,
         indexable,
+        ignore,
     } = walk_workspace(&workspace, max_depth)?;
     let ts = now_ns();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -498,6 +515,11 @@ fn run_map(args: &[String]) -> Result<(), String> {
     let mut seen: BTreeSet<(String, u32)> = BTreeSet::new();
     let mut push_node = |file_path: String, kind: &str, line: u32| {
         if !node_kept_in_workspace(&workspace, &file_path) {
+            return;
+        }
+        // A stale index row for a file that a nested `.gitignore` now excludes must
+        // not surface. Namespaced keys (vault notes) carry ':' and are always kept.
+        if !file_path.contains(':') && ignore.is_ignored(&file_path, false) {
             return;
         }
         if nodes.len() >= MAX_MAP_NODES {
@@ -1728,6 +1750,53 @@ mod tests {
         };
         assert_eq!(out.total_scanned, 1);
         assert_eq!(out.files, vec!["src/main.rs".to_owned()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_workspace_respects_nested_gitignore() {
+        // A `.gitignore` in a subfolder must apply to that folder and below. The
+        // root-only walk missed this: it kept `pkg/dist/` and it never re-included
+        // `pkg/keep.log`. This test fails on that older behavior.
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-index-main-nested-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mk = |rel: &str, body: &[u8]| {
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir {rel}: {e}"));
+            }
+            std::fs::write(&p, body).unwrap_or_else(|e| panic!("write {rel}: {e}"));
+        };
+        mk(".gitignore", b"*.log\n");
+        mk("src/main.rs", b"fn main() {}\n");
+        mk("src/app.log", b"x\n");
+        mk("pkg/.gitignore", b"dist/\n!keep.log\n");
+        mk("pkg/mod.rs", b"// mod\n");
+        mk("pkg/debug.log", b"x\n");
+        mk("pkg/keep.log", b"keep\n");
+        mk("pkg/dist/bundle.js", b"x\n");
+
+        let out = match walk_workspace(&dir, 8) {
+            Ok(w) => w,
+            Err(e) => panic!("walk failed: {e}"),
+        };
+        let has = |rel: &str| out.files.iter().any(|f| f == rel);
+        // Kept files.
+        assert!(has("src/main.rs"), "files: {:?}", out.files);
+        assert!(has("pkg/mod.rs"), "files: {:?}", out.files);
+        // A parent `*.log` ignores these; no nested rule re-includes them.
+        assert!(!has("src/app.log"), "files: {:?}", out.files);
+        assert!(!has("pkg/debug.log"), "files: {:?}", out.files);
+        // A nested negation re-includes this one (fails on the old root-only walk).
+        assert!(has("pkg/keep.log"), "files: {:?}", out.files);
+        // A nested `dist/` excludes the subtree (fails on the old root-only walk).
+        assert!(!has("pkg/dist/bundle.js"), "files: {:?}", out.files);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

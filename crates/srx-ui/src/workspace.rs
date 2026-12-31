@@ -601,6 +601,25 @@ impl WorkspaceExplorer {
             if entries.len() >= MAX_WORKSPACE_FILES {
                 break;
             }
+            // A `.gitignore` in a subfolder applies to that folder and below.
+            // Load it before this folder's children, so nested rules and
+            // negations match the Git rules the editor search already follows.
+            if depth > 0
+                && let Ok(rel) = dir.strip_prefix(&canon_root)
+            {
+                let dir_rel = rel.to_string_lossy().replace('\\', "/");
+                let nested_gi = dir.join(".gitignore");
+                if let Ok(gi_meta) = fs::symlink_metadata(&nested_gi)
+                    && gi_meta.file_type().is_file()
+                    && !gi_meta.file_type().is_symlink()
+                    && gi_meta.len() <= MAX_ROOT_GITIGNORE_BYTES
+                    && let Ok(bytes) =
+                        read_capped_regular_file(&nested_gi, MAX_ROOT_GITIGNORE_BYTES, ".gitignore")
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                {
+                    gitignore.add_gitignore(&dir_rel, text);
+                }
+            }
             let Ok(read_dir) = fs::read_dir(&dir) else {
                 continue;
             };
@@ -5252,6 +5271,44 @@ mod tests {
             Some(b"zz\n".to_vec())
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_dir_respects_nested_gitignore() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-ui-nested-gi-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mk = |rel: &str, body: &[u8]| {
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).expect("mkdir");
+            }
+            std::fs::write(&p, body).expect("write");
+        };
+        mk(".gitignore", b"*.log\n");
+        mk("src/app.rs", b"x\n");
+        mk("pkg/.gitignore", b"dist/\n!keep.log\n");
+        mk("pkg/mod.rs", b"x\n");
+        mk("pkg/debug.log", b"x\n");
+        mk("pkg/keep.log", b"x\n");
+        mk("pkg/dist/bundle.js", b"x\n");
+
+        let entries = WorkspaceExplorer::scan_dir(&dir).expect("scan");
+        let names: std::collections::BTreeSet<String> =
+            entries.iter().map(|e| e.rel_path.clone()).collect();
+        assert!(names.contains("src/app.rs"), "{names:?}");
+        assert!(names.contains("pkg/mod.rs"), "{names:?}");
+        // A parent `*.log` still hides this one; no nested rule re-includes it.
+        assert!(!names.contains("pkg/debug.log"), "{names:?}");
+        // The nested negation re-includes this (fails on the old root-only load).
+        assert!(names.contains("pkg/keep.log"), "{names:?}");
+        // The nested `dist/` excludes this (fails on the old root-only load).
+        assert!(!names.contains("pkg/dist/bundle.js"), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

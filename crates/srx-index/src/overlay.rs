@@ -20,8 +20,10 @@ pub const MAX_ACTIVE_WORKTREES: usize = 64;
 pub const MAX_OVERLAY_FILES_PER_WORKTREE: usize = 1_024;
 /// Maximum byte size read from a root `.gitignore` file (`64 KiB`).
 pub const MAX_GITIGNORE_BYTES: u64 = 64 * 1024;
-/// Maximum rules parsed from a root `.gitignore` file.
+/// Maximum rules parsed from one `.gitignore` file.
 pub const MAX_GITIGNORE_RULES: usize = 512;
+/// Maximum total rules kept across all nested `.gitignore` files in one walk.
+const MAX_GITIGNORE_RULES_TOTAL: usize = 8_192;
 const MAX_OVERLAY_ID_BYTES: usize = 256;
 const MAX_GITIGNORE_LINE_BYTES: usize = 4_096;
 
@@ -108,6 +110,8 @@ pub fn is_excluded_index_path(rel_path: &str) -> bool {
 
 #[derive(Debug, Clone)]
 struct GitignoreRule {
+    /// Workspace-relative directory that owns the rule, empty for the root.
+    base_dir: String,
     pattern: String,
     negated: bool,
     dir_only: bool,
@@ -121,11 +125,39 @@ pub struct GitignoreMatcher {
 }
 
 impl GitignoreMatcher {
-    /// Parses up to [`MAX_GITIGNORE_RULES`] rules from `.gitignore` content.
+    /// Creates a matcher with no rules.
+    pub fn new() -> Self {
+        Self { rules: Vec::new() }
+    }
+
+    /// Parses one `.gitignore` body whose rules apply to the workspace root.
     pub fn from_gitignore_str(content: &str) -> Self {
-        let mut rules = Vec::new();
+        let mut matcher = Self::new();
+        matcher.add_gitignore("", content);
+        matcher
+    }
+
+    /// Returns the number of rules kept so far.
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+
+    /// Drops rules past `len`, so a walk can forget a finished subtree.
+    pub fn truncate_rules(&mut self, len: usize) {
+        self.rules.truncate(len);
+    }
+
+    /// Parses one `.gitignore` body whose rules apply to `base_dir` and below.
+    ///
+    /// `base_dir` is the workspace-relative directory that holds the file, or the
+    /// empty string for the workspace root. Rules keep their order, so a deeper
+    /// file added later wins over a shallower one, as `git` resolves them.
+    pub fn add_gitignore(&mut self, base_dir: &str, content: &str) {
+        let base = normalize_rel_path(base_dir);
+        let base = base.trim_matches('/').to_owned();
+        let mut added_here = 0usize;
         for raw_line in content.lines() {
-            if rules.len() >= MAX_GITIGNORE_RULES {
+            if added_here >= MAX_GITIGNORE_RULES || self.rules.len() >= MAX_GITIGNORE_RULES_TOTAL {
                 break;
             }
             let line = raw_line.trim_end_matches('\r');
@@ -160,79 +192,49 @@ impl GitignoreMatcher {
             if pat.is_empty() {
                 continue;
             }
-            rules.push(GitignoreRule {
+            self.rules.push(GitignoreRule {
+                base_dir: base.clone(),
                 pattern: pat,
                 negated,
                 dir_only,
                 anchored,
             });
+            added_here += 1;
         }
-        Self { rules }
     }
 
-    /// Loads `workspace/.gitignore` if it is a regular non-symlink file within [`MAX_GITIGNORE_BYTES`].
+    /// Reads `dir/.gitignore` with the root loader's bounds and adds its rules.
+    ///
+    /// `dir_rel` is the workspace-relative path of `dir`.
+    pub fn add_dir_gitignore(&mut self, dir: &Path, dir_rel: &str) {
+        if self.rules.len() >= MAX_GITIGNORE_RULES_TOTAL {
+            return;
+        }
+        if let Some(text) = read_capped_gitignore(&dir.join(".gitignore")) {
+            self.add_gitignore(dir_rel, &text);
+        }
+    }
+
+    /// Loads the workspace root `.gitignore` and `.git/info/exclude`.
+    ///
+    /// `.git/info/exclude` holds repository-local rules that `git` applies at the
+    /// lowest precedence, so they load first. A global user `.gitignore` is never
+    /// read, so a project that avoids it on purpose keeps those files.
     pub fn load_root_gitignore(workspace: &Path) -> Self {
-        use std::io::Read;
-        let path = workspace.join(".gitignore");
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            return Self::default();
-        };
-        if meta.file_type().is_symlink()
-            || !meta.file_type().is_file()
-            || meta.len() > MAX_GITIGNORE_BYTES
-        {
-            return Self::default();
+        let mut matcher = Self::new();
+        if let Some(text) = read_info_exclude(workspace) {
+            matcher.add_gitignore("", &text);
         }
-        let file = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                let Ok(f) = std::fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK)
-                    .open(&path)
-                else {
-                    return Self::default();
-                };
-                f
-            }
-            #[cfg(not(unix))]
-            {
-                let Ok(f) = std::fs::File::open(&path) else {
-                    return Self::default();
-                };
-                f
-            }
-        };
-        let Ok(open_meta) = file.metadata() else {
-            return Self::default();
-        };
-        if !open_meta.file_type().is_file() || open_meta.len() > MAX_GITIGNORE_BYTES {
-            return Self::default();
+        if let Some(text) = read_capped_gitignore(&workspace.join(".gitignore")) {
+            matcher.add_gitignore("", &text);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if open_meta.dev() != meta.dev() || open_meta.ino() != meta.ino() {
-                return Self::default();
-            }
-        }
-        let mut buf = Vec::new();
-        if file
-            .take(MAX_GITIGNORE_BYTES.saturating_add(1))
-            .read_to_end(&mut buf)
-            .is_err()
-            || (buf.len() as u64) > MAX_GITIGNORE_BYTES
-        {
-            return Self::default();
-        }
-        let Ok(text) = std::str::from_utf8(&buf) else {
-            return Self::default();
-        };
-        Self::from_gitignore_str(text)
+        matcher
     }
 
-    /// Returns `true` when `rel_path` matches a mandatory exclusion or `.gitignore` rule.
+    /// Returns `true` when `rel_path` matches a mandatory exclusion or a `.gitignore` rule.
+    ///
+    /// A mandatory exclusion wins over every `.gitignore` rule, so a negation in a
+    /// nested `.gitignore` can never bring back a credential or build artifact.
     pub fn is_ignored(&self, rel_path: &str, is_dir: bool) -> bool {
         if is_excluded_index_path(rel_path) {
             return true;
@@ -244,12 +246,86 @@ impl GitignoreMatcher {
         }
         let mut ignored = false;
         for rule in &self.rules {
-            if rule_matches(rule, norm, is_dir) {
+            // A rule only applies to paths inside its own directory and below.
+            let scoped = if rule.base_dir.is_empty() {
+                norm
+            } else if let Some(rest) = norm.strip_prefix(rule.base_dir.as_str()) {
+                match rest.strip_prefix('/') {
+                    Some(sub) => sub,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            if scoped.is_empty() {
+                continue;
+            }
+            if rule_matches(rule, scoped, is_dir) {
                 ignored = !rule.negated;
             }
         }
         ignored
     }
+}
+
+/// Reads a `.gitignore`-style file as bounded UTF-8 without following a symlink.
+fn read_capped_gitignore(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() > MAX_GITIGNORE_BYTES
+    {
+        return None;
+    }
+    let file = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK)
+                .open(path)
+                .ok()?
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::File::open(path).ok()?
+        }
+    };
+    let open_meta = file.metadata().ok()?;
+    if !open_meta.file_type().is_file() || open_meta.len() > MAX_GITIGNORE_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if open_meta.dev() != meta.dev() || open_meta.ino() != meta.ino() {
+            return None;
+        }
+    }
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_GITIGNORE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .is_err()
+        || (buf.len() as u64) > MAX_GITIGNORE_BYTES
+    {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+/// Reads `workspace/.git/info/exclude` when `.git` is a real directory.
+///
+/// A `.git` file (a worktree or submodule link) is skipped, never resolved.
+fn read_info_exclude(workspace: &Path) -> Option<String> {
+    let git = workspace.join(".git");
+    let meta = std::fs::symlink_metadata(&git).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return None;
+    }
+    read_capped_gitignore(&git.join("info").join("exclude"))
 }
 
 fn rule_matches(rule: &GitignoreRule, norm_path: &str, is_dir: bool) -> bool {

@@ -1073,7 +1073,7 @@ pub fn scan_workspace_scip_documents(root: &Path) -> Result<(Vec<ScipDocument>, 
     }
     let canon_root = fs::canonicalize(root)
         .map_err(|e| IndexError::InvalidInput(format!("cannot canonicalize root: {e}")))?;
-    let gitignore = GitignoreMatcher::load_root_gitignore(&canon_root);
+    let mut gitignore = GitignoreMatcher::load_root_gitignore(&canon_root);
 
     let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(canon_root.clone(), 0)];
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
@@ -1089,6 +1089,20 @@ pub fn scan_workspace_scip_documents(root: &Path) -> Result<(Vec<ScipDocument>, 
         if dirs_visited > MAX_SCIP_WALK_DIRS {
             truncated = true;
             break;
+        }
+        // The root `.gitignore` is already loaded. A deeper directory adds its own
+        // rules here, before its entries are tested.
+        if depth > 0
+            && let Ok(rel) = dir.strip_prefix(&canon_root)
+        {
+            let dir_rel = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if !dir_rel.is_empty() {
+                gitignore.add_dir_gitignore(&dir, &dir_rel);
+            }
         }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
