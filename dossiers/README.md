@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1190 (7 manual source-level audits + 1183 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 726 | `Disqualified`: 122
+* **Total Tool Dossiers:** 1198 (7 manual source-level audits + 1191 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 733 | `Disqualified`: 123
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 48 ADRs | 31 feature docs (27 subsystem) | 572 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1401,3 +1401,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | taplo | [taplo](./taplo/README.md) | Open-source, **MIT** *(Rust lossless TOML toolkit, formatter, schema validator, and LSP)* | **Interop** |
 | sigstore-go | [sigstore-go](./sigstore-go/README.md) | Open-source, **Apache-2.0** *(OpenSSF Sigstore Go verifier; 3 patched GHSAs, pin >= v1.4.2)* | **Interop** |
 | in-toto-golang | [in-toto-golang](./in-toto-golang/README.md) | Open-source, **Apache-2.0** *(CNCF in-toto Go library; LICENSE verified, 2 patched GHSAs, pin >= v0.11.0)* | **Interop** |
+| umoci | [umoci](./umoci/README.md) | Open-source, **Apache-2.0** *(OCI image layout unpack/repack tool; rootless, patched CVE-2021-29136)* | **Interop** |
+| capslock | [capslock](./capslock/README.md) | Open-source, **BSD-3-Clause** *(Google static call-graph capability analyzer for Go dependencies)* | **Interop** |
+| loom | [loom](./loom/README.md) | Open-source, **MIT** *(Tokio concurrency permutation model checker; alias carllerche/loom)* | **Interop** |
+| wasm-tools | [wasm-tools](./wasm-tools/README.md) | Open-source, **Apache-2.0 WITH LLVM-exception**, **Apache-2.0**, and **MIT** *(Bytecode Alliance Wasm/WIT CLI and fuzz toolkit)* | **Interop** |
+| cargo-component | [cargo-component](./cargo-component/README.md) | Open-source, **Apache-2.0 WITH LLVM-exception** *(Archived 2026-12-15 Wasm wrapper; replaced by rustc + wasm-tools)* | **Disqualified** |
+| cargo-udeps | [cargo-udeps](./cargo-udeps/README.md) | Open-source, **Apache-2.0** and **MIT** *(Nightly compiler-accurate unused Cargo dependency scanner; LICENSE verified)* | **Interop** |
+| cargo-edit | [cargo-edit](./cargo-edit/README.md) | Open-source, **Apache-2.0** and **MIT** *(Cargo upgrade and set-version subcommands; MSRV 1.97)* | **Interop** |
+| tokei | [tokei](./tokei/README.md) | Open-source, **Apache-2.0** and **MIT** *(Fast Rust SLOC counter; LICENCE-* verified, alias Aaronepower/tokei)* | **Interop** |

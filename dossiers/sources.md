@@ -344,6 +344,8 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `sunng87/cargo-release` | [cargo-release](./cargo-release/README.md) | Transferred to `crate-ci/cargo-release` (verified 2026-12-31) |
 | `rust-embedded/cross` | [cross](./cross/README.md) | Transferred to `cross-rs/cross` (verified 2026-12-31) |
 | `japaric/criterion.rs` | [criterion](./criterion/README.md) | Transferred to `bheisler/criterion.rs` (verified 2026-12-31) |
+| `carllerche/loom` | [loom](./loom/README.md) | Transferred to `tokio-rs/loom` (verified 2026-12-31) |
+| `Aaronepower/tokei` | [tokei](./tokei/README.md) | Transferred to `XAMPPRocky/tokei` (verified 2026-12-31) |
 
 ---
 
