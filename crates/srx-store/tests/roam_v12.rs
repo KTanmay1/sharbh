@@ -603,18 +603,51 @@ fn redeem_onboarding_mask_ancestor_restore_and_lost_principals_invariants()
     assert_eq!(ob.completed_mask, 0x0005);
     assert_eq!(ob.current_step, 11);
 
-    // MovePreview lost_principals_count excludes None roles and principals kept on target.
+    // MovePreview lost_principals_count excludes None roles, principals kept on target,
+    // and principals holding a direct role on the moved place itself.
     store.set_roam_place_role("p-mid", "lost-user", "person", RoamRole::Editor, 10)?;
     store.set_roam_place_role("p-mid", "shared-user", "person", RoamRole::Participant, 10)?;
+    store.set_roam_place_role("p-mid", "direct-user", "person", RoamRole::Participant, 10)?;
     store.set_roam_place_role("p-mid", "revoked-user", "person", RoamRole::None, 10)?;
     store.set_roam_place_role("target", "shared-user", "person", RoamRole::Viewer, 10)?;
     store.set_roam_place_role("target", "revoked-user", "person", RoamRole::None, 10)?;
+    store.set_roam_place_role("leaf", "direct-user", "person", RoamRole::Viewer, 10)?;
     let preview = store.move_roam_place("leaf", "target", true, 20)?;
     assert_eq!(preview.lost_principals_count, 1);
 
-    // Ancestor archive check blocks restoring leaf when grandparent is archived.
+    // Ancestor archive check blocks moving or restoring leaf when grandparent is archived.
     assert_eq!(store.archive_roam_place_subtree("gp", false, 30)?, 3);
+    assert!(store.move_roam_place("leaf", "target", true, 35).is_err());
     assert!(store.archive_roam_place_subtree("leaf", true, 40).is_err());
+
+    // Duplicate insert_roam_inbox_request must fail closed without clobbering resolved items.
+    let inbox_item = RoamInboxItemDto {
+        request_id: "req-no-clobber".to_owned(),
+        session_id: "s1".to_owned(),
+        place_id: "global".to_owned(),
+        kind: RoamRequestKind::Question,
+        title: "Original".to_owned(),
+        detail_json: "{}".to_owned(),
+        status: "pending".to_owned(),
+        created_ns: 10,
+        resolved_ns: None,
+    };
+    store.insert_roam_inbox_request(&inbox_item, 10)?;
+    assert_eq!(
+        store
+            .resolve_roam_inbox_request("req-no-clobber", "submitted", 20)?
+            .map(|r| r.status),
+        Some("submitted".to_owned())
+    );
+    assert!(store.insert_roam_inbox_request(&inbox_item, 30).is_err());
+    let listed = store.list_roam_inbox_requests(20)?;
+    assert_eq!(
+        listed
+            .iter()
+            .find(|r| r.request_id == "req-no-clobber")
+            .map(|r| r.status.as_str()),
+        Some("submitted")
+    );
 
     Ok(())
 }

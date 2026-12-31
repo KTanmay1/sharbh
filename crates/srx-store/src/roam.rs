@@ -559,7 +559,7 @@ impl KernelStore {
             .lock()
             .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
         conn.execute(
-            "INSERT OR REPLACE INTO roam_inbox_requests
+            "INSERT INTO roam_inbox_requests
              (request_id, session_id, place_id, kind_u8, title, detail_json, status, created_ns, resolved_ns)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
@@ -1053,6 +1053,11 @@ impl KernelStore {
                 "Unknown target parent place: {target_parent_id}"
             )));
         }
+        if archived_ids.contains(place_id) {
+            return Err(KernelError::Storage(
+                "Cannot move an archived Place; restore it first".to_owned(),
+            ));
+        }
         if archived_ids.contains(target_parent_id) {
             return Err(KernelError::Storage(
                 "Cannot move a Place under an archived parent".to_owned(),
@@ -1119,8 +1124,14 @@ impl KernelStore {
                            WHERE new_r.place_id = ?2
                              AND new_r.principal_id = old_r.principal_id
                              AND new_r.role_u8 > 0
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM roam_place_roles self_r
+                           WHERE self_r.place_id = ?3
+                             AND self_r.principal_id = old_r.principal_id
+                             AND self_r.role_u8 > 0
                        )",
-                    params![old_p, target_parent_id],
+                    params![old_p, target_parent_id, place_id],
                     |r| r.get::<_, i64>(0),
                 )
                 .map(|c| c.max(0) as usize)

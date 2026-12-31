@@ -2383,7 +2383,7 @@ fn is_kiosk_readonly_post(req: &HttpRequest) -> bool {
                 .is_ok_and(|p| p.member.is_none())
         }
         "/api/v1/roam/canvas" => serde_json::from_slice::<srx_proto::RoamCanvasOpReq>(&req.body)
-            .is_ok_and(|p| p.action.trim() == "list"),
+            .is_ok_and(|p| p.action.trim().eq_ignore_ascii_case("list")),
         _ => false,
     }
 }
