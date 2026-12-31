@@ -388,7 +388,7 @@ fn print_help() {
         "  srx-agent mode-check <build|plan|general|explore> <tool_name> [--path <rel>] [--tainted] [--json]"
     );
     println!(
-        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--receipt-stdin] | --provider anthropic|openai|openrouter|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--stream-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
+        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--receipt-stdin] | --provider anthropic|openai|openrouter|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--stream-file <path>] [--events-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
     );
     println!(
         "  srx-agent undo [turn_id] [--workspace <dir>] [--state-dir <path>] [--force] [--json]"
@@ -729,6 +729,153 @@ fn scrub_delta_and_emit(
     }
 }
 
+const MAX_LIVE_TOOL_ID_CHARS: usize = 64;
+const MAX_LIVE_TOOL_NAME_CHARS: usize = 64;
+const MAX_LIVE_TOOL_PREVIEW_CHARS: usize = 240;
+
+fn sanitize_live_event_field(raw: &str, max_chars: usize) -> String {
+    let redacted = cached_secret_matcher().redact(raw).0;
+    let mut cleaned = String::with_capacity(redacted.len());
+    let mut chars = redacted.chars().peekable();
+    let mut prev_space = false;
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if srx_proto::is_invisible_format(c) {
+            continue;
+        }
+        if matches!(c, '\r' | '\n' | '\t' | ' ') {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        cleaned.push(c);
+        prev_space = false;
+    }
+    let trimmed = cleaned.trim_end();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars <= 3 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let mut out: String = trimmed.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+fn format_live_tool_event_jsonl(ev: &AgentTurnEvent) -> Option<String> {
+    let payload = match ev {
+        AgentTurnEvent::ToolRequested { turn, call } => {
+            let name = sanitize_live_event_field(&call.name, MAX_LIVE_TOOL_NAME_CHARS);
+            let sanitized_id = sanitize_live_event_field(&call.id, MAX_LIVE_TOOL_ID_CHARS);
+            let call_id = if sanitized_id.is_empty() {
+                format!("t{turn}-{name}")
+            } else {
+                sanitized_id
+            };
+            let args_raw = serde_json::to_string(&call.arguments).unwrap_or_default();
+            let args_preview = sanitize_live_event_field(&args_raw, MAX_LIVE_TOOL_PREVIEW_CHARS);
+            serde_json::json!({
+                "kind": "tool_start",
+                "turn": turn,
+                "call_id": call_id,
+                "name": name,
+                "args_preview": args_preview,
+            })
+        }
+        AgentTurnEvent::ToolCompleted {
+            turn,
+            id,
+            name,
+            ok,
+            summary,
+        } => {
+            let name = sanitize_live_event_field(name, MAX_LIVE_TOOL_NAME_CHARS);
+            let sanitized_id = sanitize_live_event_field(id, MAX_LIVE_TOOL_ID_CHARS);
+            let call_id = if sanitized_id.is_empty() {
+                format!("t{turn}-{name}")
+            } else {
+                sanitized_id
+            };
+            let summary = sanitize_live_event_field(summary, MAX_LIVE_TOOL_PREVIEW_CHARS);
+            serde_json::json!({
+                "kind": "tool_done",
+                "turn": turn,
+                "call_id": call_id,
+                "name": name,
+                "ok": ok,
+                "summary": summary,
+            })
+        }
+        AgentTurnEvent::ToolDenied {
+            turn,
+            id,
+            name,
+            reason,
+        } => {
+            let name = sanitize_live_event_field(name, MAX_LIVE_TOOL_NAME_CHARS);
+            let sanitized_id = sanitize_live_event_field(id, MAX_LIVE_TOOL_ID_CHARS);
+            let call_id = if sanitized_id.is_empty() {
+                format!("t{turn}-{name}")
+            } else {
+                sanitized_id
+            };
+            let reason = sanitize_live_event_field(reason, MAX_LIVE_TOOL_PREVIEW_CHARS);
+            serde_json::json!({
+                "kind": "tool_denied",
+                "turn": turn,
+                "call_id": call_id,
+                "name": name,
+                "reason": reason,
+            })
+        }
+        _ => return None,
+    };
+    let mut line = payload.to_string();
+    line.push('\n');
+    Some(line)
+}
+
+fn emit_live_tool_event(ev: &AgentTurnEvent, events_file: Option<&std::path::Path>) {
+    if let (Some(path), Some(line)) = (events_file, format_live_tool_event_jsonl(ev)) {
+        let _ = append_stream_chunk(path, &line);
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HistoryEntry {
@@ -890,6 +1037,7 @@ const RUN_VALUE_FLAGS: &[&str] = &[
     "--steer-file",
     "--cancel-file",
     "--stream-file",
+    "--events-file",
     "--approval-dir",
     "--daemon-state-dir",
     "--state-dir",
@@ -956,6 +1104,7 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     let steer_file = parse_flag(args, "--steer-file")?.map(PathBuf::from);
     let cancel_file = parse_flag(args, "--cancel-file")?.map(PathBuf::from);
     let stream_file = parse_flag(args, "--stream-file")?.map(PathBuf::from);
+    let events_file = parse_flag(args, "--events-file")?.map(PathBuf::from);
     let approval_dir = parse_flag(args, "--approval-dir")?.map(PathBuf::from);
     let daemon_state_dir = parse_flag(args, "--daemon-state-dir")?
         .map(validate_daemon_state_dir)
@@ -1048,6 +1197,7 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
             if let AgentTurnEvent::AssistantDelta { text, .. } = ev {
                 scrub_delta_and_emit(&redactor, text, as_json, stream_file.as_deref());
             }
+            emit_live_tool_event(ev, events_file.as_deref());
         })
         .await
     {
@@ -2041,6 +2191,9 @@ mod run_flag_tests {
             "--explain this flag",
             "--max-turns",
             "3",
+            "--events-file",
+            "/tmp/events.jsonl",
+            "--events-file=/tmp/events.jsonl",
             "--approval-dir",
             "/tmp/approvals",
             "--receipt-stdin",
@@ -2048,5 +2201,129 @@ mod run_flag_tests {
             "--json",
         ]);
         assert_eq!(reject_unknown_run_flags(&valid), Ok(()));
+    }
+
+    #[test]
+    fn format_live_tool_event_jsonl_sanitizes_redacts_and_caps_fields() {
+        assert!(format_live_tool_event_jsonl(&AgentTurnEvent::TurnStarted { turn: 1 }).is_none());
+        assert!(
+            format_live_tool_event_jsonl(&AgentTurnEvent::AssistantDelta {
+                turn: 1,
+                text: "hi".to_owned(),
+            })
+            .is_none()
+        );
+
+        let secret = format!("sk-ant-{}", "a".repeat(28));
+        let long_summary = format!(
+            "\x1b[31merr\x1b[0m\u{202E}\ntoken={secret}\t{}",
+            "x".repeat(300)
+        );
+        let req_line = format_live_tool_event_jsonl(&AgentTurnEvent::ToolRequested {
+            turn: 2,
+            call: srx_agent::AgentToolCall {
+                id: String::new(),
+                name: "exec\n\x1b[32m".to_owned(),
+                arguments: serde_json::json!({ "cmd": format!("echo {secret}") }),
+            },
+        })
+        .unwrap_or_else(|| panic!("expected tool_start jsonl"));
+        assert!(req_line.ends_with('\n'));
+        assert_eq!(req_line.lines().count(), 1);
+        let req: serde_json::Value =
+            serde_json::from_str(req_line.trim()).unwrap_or_else(|e| panic!("parse req: {e}"));
+        assert_eq!(req["kind"], "tool_start");
+        assert_eq!(req["turn"], 2);
+        assert_eq!(req["call_id"], "t2-exec");
+        assert_eq!(req["name"], "exec");
+        assert!(!req["args_preview"].as_str().unwrap_or("").contains(&secret));
+
+        let done_line = format_live_tool_event_jsonl(&AgentTurnEvent::ToolCompleted {
+            turn: 2,
+            id: "call-1".to_owned(),
+            name: "read".to_owned(),
+            ok: true,
+            summary: long_summary,
+        })
+        .unwrap_or_else(|| panic!("expected tool_done jsonl"));
+        let done: serde_json::Value =
+            serde_json::from_str(done_line.trim()).unwrap_or_else(|e| panic!("parse done: {e}"));
+        assert_eq!(done["kind"], "tool_done");
+        assert_eq!(done["ok"], true);
+        let summary = done["summary"].as_str().unwrap_or("");
+        assert!(!summary.contains(&secret));
+        assert!(!summary.contains('\x1b'));
+        assert!(!summary.contains('\u{202E}'));
+        assert!(!summary.contains('\n'));
+        assert!(summary.chars().count() <= MAX_LIVE_TOOL_PREVIEW_CHARS);
+
+        let deny_line = format_live_tool_event_jsonl(&AgentTurnEvent::ToolDenied {
+            turn: 3,
+            id: "call-2".to_owned(),
+            name: "write".to_owned(),
+            reason: "policy\ndenied".to_owned(),
+        })
+        .unwrap_or_else(|| panic!("expected tool_denied jsonl"));
+        let deny: serde_json::Value =
+            serde_json::from_str(deny_line.trim()).unwrap_or_else(|e| panic!("parse deny: {e}"));
+        assert_eq!(deny["kind"], "tool_denied");
+        assert_eq!(deny["reason"], "policy denied");
+    }
+
+    #[test]
+    fn emit_live_tool_event_appends_and_refuses_symlink() {
+        let dir =
+            std::env::temp_dir().join(format!("srx-agent-events-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let events_path = dir.join("events.jsonl");
+
+        emit_live_tool_event(
+            &AgentTurnEvent::ToolRequested {
+                turn: 1,
+                call: srx_agent::AgentToolCall {
+                    id: "c1".to_owned(),
+                    name: "read".to_owned(),
+                    arguments: serde_json::json!({"path": "Cargo.toml"}),
+                },
+            },
+            Some(&events_path),
+        );
+        emit_live_tool_event(
+            &AgentTurnEvent::ToolCompleted {
+                turn: 1,
+                id: "c1".to_owned(),
+                name: "read".to_owned(),
+                ok: true,
+                summary: "ok".to_owned(),
+            },
+            Some(&events_path),
+        );
+        let body = std::fs::read_to_string(&events_path).unwrap_or_default();
+        assert_eq!(body.lines().count(), 2);
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("target.txt");
+            let _ = std::fs::write(&target, "");
+            let link = dir.join("events-link.jsonl");
+            let _ = std::os::unix::fs::symlink(&target, &link);
+            emit_live_tool_event(
+                &AgentTurnEvent::ToolDenied {
+                    turn: 1,
+                    id: "c2".to_owned(),
+                    name: "exec".to_owned(),
+                    reason: "blocked".to_owned(),
+                },
+                Some(&link),
+            );
+            assert!(
+                std::fs::read_to_string(&target)
+                    .unwrap_or_default()
+                    .is_empty()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
