@@ -3218,6 +3218,64 @@ pub fn dispatch_submitted_line(
             }
             return TuiLoopAction::Continue;
         }
+        "/query-table" => {
+            let arg = rest.trim();
+            let lower = arg.to_ascii_lowercase();
+            if lower.is_empty() || lower == "toggle" {
+                let on = app.outliner.toggle_query_table_mode();
+                app.push_chat_line(&format!(
+                    "[query-table] mode={}",
+                    if on { "table" } else { "list" }
+                ));
+            } else if lower == "on" {
+                app.outliner.query_table_mode = true;
+                app.push_chat_line("[query-table] mode=table");
+            } else if lower == "off" {
+                app.outliner.query_table_mode = false;
+                app.push_chat_line("[query-table] mode=list");
+            } else if let Some(spec) = arg.strip_prefix("sort ") {
+                let mut parts = spec.split_whitespace();
+                let col_tok = parts.next().unwrap_or("");
+                let dir_tok = parts.next().unwrap_or("asc").to_ascii_lowercase();
+                match srx_editor::outliner::QueryTableColumn::from_token(col_tok) {
+                    Some(col) => {
+                        let desc = matches!(dir_tok.as_str(), "desc" | "down" | "true");
+                        app.outliner.set_query_table_sort(Some(col), desc);
+                        app.outliner.query_table_mode = true;
+                        app.push_chat_line(&format!(
+                            "[query-table] sort={} {}",
+                            col.as_key(),
+                            if desc { "desc" } else { "asc" }
+                        ));
+                    }
+                    None => app.push_chat_line(
+                        "[query-table] unknown column (use page|task|priority|due|block|path|ord)",
+                    ),
+                }
+            } else if let Some(cols_raw) = arg.strip_prefix("cols ") {
+                let cols = srx_editor::outliner::parse_query_columns_spec(cols_raw);
+                let names: Vec<&str> = cols.iter().map(|c| c.as_key()).collect();
+                app.outliner.set_query_table_columns(cols);
+                app.outliner.query_table_mode = true;
+                app.push_chat_line(&format!("[query-table] cols={}", names.join(",")));
+            } else {
+                app.push_chat_line(
+                    "[query-table] usage: /query-table [toggle|on|off|sort <col> [asc|desc]|cols <c1,c2>]",
+                );
+            }
+            if app.outliner.query_table_mode && !app.outliner.last_query_rows.is_empty() {
+                let table = app.outliner.format_last_query_table();
+                let lines: Vec<String> = table
+                    .lines()
+                    .take(16)
+                    .map(|l| format!("[query-table] {l}"))
+                    .collect();
+                for line in lines {
+                    app.push_chat_line(&line);
+                }
+            }
+            return TuiLoopAction::Continue;
+        }
         "/favorite" => {
             if let Some(root) = workspace_root {
                 match app.outliner.toggle_favorite_active_page(root) {

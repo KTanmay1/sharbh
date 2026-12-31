@@ -2416,6 +2416,321 @@ where
     results
 }
 
+/// Maximum number of columns projected in a Logseq query table view.
+pub const MAX_QUERY_TABLE_COLUMNS: usize = 8;
+/// Maximum number of rows projected in a Logseq query table view.
+pub const MAX_QUERY_TABLE_ROWS: usize = 200;
+/// Maximum number of characters kept in one query table cell.
+pub const MAX_QUERY_TABLE_CELL_CHARS: usize = 160;
+
+/// Supported column identifiers for Logseq `query-table::` views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QueryTableColumn {
+    Page,
+    Task,
+    Priority,
+    Due,
+    Block,
+    Path,
+    Order,
+}
+
+impl QueryTableColumn {
+    /// Parses a Logseq or CLI column token (e.g. `:page`, `priority`, `scheduled`).
+    pub fn from_token(raw: &str) -> Option<Self> {
+        let cleaned = raw.trim().trim_start_matches(':').to_ascii_lowercase();
+        match cleaned.as_str() {
+            "page" => Some(Self::Page),
+            "task" | "marker" => Some(Self::Task),
+            "priority" => Some(Self::Priority),
+            "due" | "scheduled" | "deadline" => Some(Self::Due),
+            "block" | "body" | "content" => Some(Self::Block),
+            "path" => Some(Self::Path),
+            "ord" | "order" => Some(Self::Order),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase query-parameter key.
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Page => "page",
+            Self::Task => "task",
+            Self::Priority => "priority",
+            Self::Due => "due",
+            Self::Block => "block",
+            Self::Path => "path",
+            Self::Order => "ord",
+        }
+    }
+
+    /// Display column header.
+    pub const fn header(self) -> &'static str {
+        match self {
+            Self::Page => "Page",
+            Self::Task => "Task",
+            Self::Priority => "Priority",
+            Self::Due => "Due",
+            Self::Block => "Block",
+            Self::Path => "Path",
+            Self::Order => "Ord",
+        }
+    }
+
+    /// Default ordered column set when `query-properties::` is absent or empty.
+    pub fn default_columns() -> Vec<Self> {
+        vec![
+            Self::Page,
+            Self::Task,
+            Self::Priority,
+            Self::Due,
+            Self::Block,
+        ]
+    }
+}
+
+/// Configuration parsed from Logseq `query-table::`, `query-properties::`, `query-sort-by::`,
+/// and `query-sort-desc::` block properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryTableConfig {
+    pub enabled: bool,
+    pub columns: Vec<QueryTableColumn>,
+    pub sort_by: Option<QueryTableColumn>,
+    pub sort_desc: bool,
+}
+
+impl Default for QueryTableConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            columns: QueryTableColumn::default_columns(),
+            sort_by: None,
+            sort_desc: false,
+        }
+    }
+}
+
+/// One projected row inside a [`QueryTableProjection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryTableProjectedRow {
+    pub slug: String,
+    pub rel_path: String,
+    pub ord: u32,
+    pub cells: Vec<String>,
+}
+
+/// Sorted, bounded tabular projection of [`srx_proto::GraphQueryRow`] values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryTableProjection {
+    pub columns: Vec<QueryTableColumn>,
+    pub headers: Vec<String>,
+    pub rows: Vec<QueryTableProjectedRow>,
+}
+
+/// Parses a Logseq `query-properties::` or comma-separated column spec into unique columns.
+pub fn parse_query_columns_spec(raw: &str) -> Vec<QueryTableColumn> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['[', '('])
+        .trim_end_matches([']', ')']);
+    let mut cols = Vec::new();
+    for tok in trimmed.split(|c: char| c == ',' || c.is_whitespace()) {
+        if cols.len() >= MAX_QUERY_TABLE_COLUMNS {
+            break;
+        }
+        if let Some(col) = QueryTableColumn::from_token(tok)
+            && !cols.contains(&col)
+        {
+            cols.push(col);
+        }
+    }
+    if cols.is_empty() {
+        QueryTableColumn::default_columns()
+    } else {
+        cols
+    }
+}
+
+/// Extracts [`QueryTableConfig`] from an outliner block's properties.
+pub fn parse_query_table_config(block: &OutlinerBlock) -> QueryTableConfig {
+    let mut cfg = QueryTableConfig::default();
+    for prop in &block.properties {
+        let key = prop.key.trim().to_ascii_lowercase();
+        let val = prop.value.trim();
+        match key.as_str() {
+            "query-table" => {
+                cfg.enabled = matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+            }
+            "query-properties" => {
+                cfg.columns = parse_query_columns_spec(val);
+            }
+            "query-sort-by" => {
+                cfg.sort_by = QueryTableColumn::from_token(val);
+            }
+            "query-sort-desc" => {
+                cfg.sort_desc = matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+/// Formats UTC epoch nanoseconds as `YYYY-MM-DD` (Howard Hinnant civil-from-days).
+pub fn format_epoch_ns_ymd(ns: i64) -> String {
+    let days = ns.div_euclid(1_000_000_000).div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn format_priority_cell(priority: Option<u8>) -> &'static str {
+    match priority {
+        Some(1) => "[#A]",
+        Some(2) => "[#B]",
+        Some(3) => "[#C]",
+        _ => "-",
+    }
+}
+
+fn sanitize_table_cell(raw: &str) -> String {
+    let collapsed = raw.replace(['\r', '\n'], " ");
+    let trimmed = collapsed.trim();
+    let count = trimmed.chars().count();
+    if count <= MAX_QUERY_TABLE_CELL_CHARS {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed
+        .chars()
+        .take(MAX_QUERY_TABLE_CELL_CHARS.saturating_sub(3))
+        .collect();
+    out.push_str("...");
+    out
+}
+
+/// Projects and sorts query rows according to `config`, capped at [`MAX_QUERY_TABLE_ROWS`].
+pub fn project_query_table(
+    rows: &[srx_proto::GraphQueryRow],
+    config: &QueryTableConfig,
+) -> QueryTableProjection {
+    let columns: Vec<QueryTableColumn> = if config.columns.is_empty() {
+        QueryTableColumn::default_columns()
+    } else {
+        config
+            .columns
+            .iter()
+            .copied()
+            .take(MAX_QUERY_TABLE_COLUMNS)
+            .collect()
+    };
+    let headers: Vec<String> = columns.iter().map(|c| c.header().to_owned()).collect();
+    let mut ordered: Vec<&srx_proto::GraphQueryRow> =
+        rows.iter().take(MAX_QUERY_TABLE_ROWS).collect();
+    if let Some(sort_col) = config.sort_by {
+        ordered.sort_by(|a, b| {
+            let primary = match sort_col {
+                QueryTableColumn::Page => a
+                    .slug
+                    .to_ascii_lowercase()
+                    .cmp(&b.slug.to_ascii_lowercase()),
+                QueryTableColumn::Task => a
+                    .task_state
+                    .as_deref()
+                    .unwrap_or("ZZZ")
+                    .cmp(b.task_state.as_deref().unwrap_or("ZZZ")),
+                QueryTableColumn::Priority => a
+                    .priority
+                    .unwrap_or(u8::MAX)
+                    .cmp(&b.priority.unwrap_or(u8::MAX)),
+                QueryTableColumn::Due => a
+                    .due_ns
+                    .unwrap_or(i64::MAX)
+                    .cmp(&b.due_ns.unwrap_or(i64::MAX)),
+                QueryTableColumn::Block => a
+                    .body_redacted
+                    .to_ascii_lowercase()
+                    .cmp(&b.body_redacted.to_ascii_lowercase()),
+                QueryTableColumn::Path => a.rel_path.cmp(&b.rel_path),
+                QueryTableColumn::Order => a.ord.cmp(&b.ord),
+            };
+            let directed = if config.sort_desc {
+                primary.reverse()
+            } else {
+                primary
+            };
+            directed.then_with(|| a.slug.cmp(&b.slug).then_with(|| a.ord.cmp(&b.ord)))
+        });
+    }
+    let projected_rows = ordered
+        .into_iter()
+        .map(|row| {
+            let cells = columns
+                .iter()
+                .map(|col| match col {
+                    QueryTableColumn::Page => sanitize_table_cell(&row.slug),
+                    QueryTableColumn::Task => {
+                        sanitize_table_cell(row.task_state.as_deref().unwrap_or("NOTE"))
+                    }
+                    QueryTableColumn::Priority => format_priority_cell(row.priority).to_owned(),
+                    QueryTableColumn::Due => row
+                        .due_ns
+                        .map(format_epoch_ns_ymd)
+                        .unwrap_or_else(|| "-".to_owned()),
+                    QueryTableColumn::Block => sanitize_table_cell(&row.body_redacted),
+                    QueryTableColumn::Path => sanitize_table_cell(&row.rel_path),
+                    QueryTableColumn::Order => row.ord.to_string(),
+                })
+                .collect();
+            QueryTableProjectedRow {
+                slug: row.slug.clone(),
+                rel_path: row.rel_path.clone(),
+                ord: row.ord,
+                cells,
+            }
+        })
+        .collect();
+    QueryTableProjection {
+        columns,
+        headers,
+        rows: projected_rows,
+    }
+}
+
+/// Formats a [`QueryTableProjection`] as a pipe-escaped GitHub-Flavored Markdown table.
+pub fn format_query_table_markdown(proj: &QueryTableProjection) -> String {
+    if proj.rows.is_empty() {
+        return "No matching rows.\n".to_owned();
+    }
+    let mut out = String::new();
+    out.push_str("| ");
+    out.push_str(&proj.headers.join(" | "));
+    out.push_str(" |\n| ");
+    out.push_str(
+        &proj
+            .headers
+            .iter()
+            .map(|_| "---")
+            .collect::<Vec<_>>()
+            .join(" | "),
+    );
+    out.push_str(" |\n");
+    for row in &proj.rows {
+        let escaped: Vec<String> = row.cells.iter().map(|c| c.replace('|', "\\|")).collect();
+        out.push_str("| ");
+        out.push_str(&escaped.join(" | "));
+        out.push_str(" |\n");
+    }
+    out
+}
+
 /// Splits a focused bullet or Org headline body at `split_body_byte` into two siblings.
 pub fn split_block_edit(
     text: &str,
@@ -6079,6 +6394,74 @@ mod tests {
         assert!(sec.is_some_and(|t| {
             t.secret_redacted && t.text == TRANSCLUSION_SECRET_REDACTED && !t.text.contains("ghp_")
         }));
+    }
+
+    #[test]
+    fn query_table_config_parses_logseq_properties_sorts_and_formats_markdown() {
+        let doc = "- {{query (task TODO)}}\n  query-table:: true\n  query-properties:: [:page :priority :due :block]\n  query-sort-by:: priority\n  query-sort-desc:: false\n";
+        let tree = parse_outliner("pages/q.md", true, doc);
+        let cfg = parse_query_table_config(&tree.blocks[0]);
+        assert!(cfg.enabled);
+        assert_eq!(
+            cfg.columns,
+            vec![
+                QueryTableColumn::Page,
+                QueryTableColumn::Priority,
+                QueryTableColumn::Due,
+                QueryTableColumn::Block
+            ]
+        );
+        assert_eq!(cfg.sort_by, Some(QueryTableColumn::Priority));
+        assert!(!cfg.sort_desc);
+        assert_eq!(format_epoch_ns_ymd(1_798_588_800_000_000_000), "2026-12-30");
+
+        let rows = vec![
+            srx_proto::GraphQueryRow {
+                slug: "beta".to_owned(),
+                rel_path: "pages/beta.md".to_owned(),
+                ord: 1,
+                body_redacted: "Task | pipe".to_owned(),
+                task_state: Some("TODO".to_owned()),
+                priority: None,
+                due_ns: None,
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            },
+            srx_proto::GraphQueryRow {
+                slug: "alpha".to_owned(),
+                rel_path: "pages/alpha.md".to_owned(),
+                ord: 0,
+                body_redacted: "High prio".to_owned(),
+                task_state: Some("TODO".to_owned()),
+                priority: Some(1),
+                due_ns: Some(1_798_588_800_000_000_000),
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            },
+            srx_proto::GraphQueryRow {
+                slug: "gamma".to_owned(),
+                rel_path: "pages/gamma.md".to_owned(),
+                ord: 2,
+                body_redacted: "Med prio".to_owned(),
+                task_state: Some("DOING".to_owned()),
+                priority: Some(2),
+                due_ns: None,
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            },
+        ];
+        let asc = project_query_table(&rows, &cfg);
+        assert_eq!(asc.rows[0].slug, "alpha");
+        assert_eq!(asc.rows[1].slug, "gamma");
+        assert_eq!(asc.rows[2].slug, "beta");
+        assert_eq!(asc.rows[0].cells[1], "[#A]");
+        assert_eq!(asc.rows[0].cells[2], "2026-12-30");
+        let md = format_query_table_markdown(&asc);
+        assert!(md.contains("| Page | Priority | Due | Block |\n"));
+        assert!(md.contains("Task \\| pipe"));
+
+        let mut desc_cfg = cfg;
+        desc_cfg.sort_desc = true;
+        let desc = project_query_table(&rows, &desc_cfg);
+        assert_eq!(desc.rows[0].slug, "beta");
+        assert_eq!(desc.rows[2].slug, "alpha");
     }
 }
 

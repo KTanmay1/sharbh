@@ -1211,6 +1211,7 @@ fn render_inline_spans_html_with_context(
     spans: &[srx_editor::outliner::InlineSpan],
     macros: &std::collections::BTreeMap<String, String>,
     transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
+    query_table_cfg: Option<&srx_editor::outliner::QueryTableConfig>,
 ) -> String {
     use srx_editor::outliner::InlineSpan;
     let mut out = String::new();
@@ -1240,10 +1241,30 @@ fn render_inline_spans_html_with_context(
             }
             InlineSpan::Query(q) => {
                 let expr = format!("{{{{query {q}}}}}");
-                out.push_str(&format!(
-                    "<a href=\"/agenda?q={}\">query</a>",
-                    percent_encode_query_value(&expr)
-                ));
+                if let Some(cfg) = query_table_cfg
+                    && cfg.enabled
+                {
+                    let mut href =
+                        format!("/agenda?q={}&view=table", percent_encode_query_value(&expr));
+                    if let Some(sort_col) = cfg.sort_by {
+                        href.push_str("&sort=");
+                        href.push_str(sort_col.as_key());
+                    }
+                    if cfg.sort_desc {
+                        href.push_str("&desc=true");
+                    }
+                    if cfg.columns != srx_editor::outliner::QueryTableColumn::default_columns() {
+                        let cols: Vec<&str> = cfg.columns.iter().map(|c| c.as_key()).collect();
+                        href.push_str("&cols=");
+                        href.push_str(&cols.join(","));
+                    }
+                    out.push_str(&format!("<a href=\"{href}\">query (table)</a>"));
+                } else {
+                    out.push_str(&format!(
+                        "<a href=\"/agenda?q={}\">query</a>",
+                        percent_encode_query_value(&expr)
+                    ));
+                }
             }
             InlineSpan::WikiLink(t) => {
                 out.push_str(&format!(
@@ -1707,10 +1728,12 @@ pub fn render_outliner_blocks_html_with_context(
                 html_escape(marker.as_keyword())
             ));
         }
+        let qt_cfg = srx_editor::outliner::parse_query_table_config(block);
         out.push_str(&render_inline_spans_html_with_context(
             &block.spans,
             macros,
             transclusions,
+            Some(&qt_cfg),
         ));
         if is_collapsed && hidden_count > 0 {
             out.push_str(&format!(
@@ -2312,10 +2335,90 @@ pub fn render_agenda_page(query: &GraphQueryResp) -> String {
 
 /// Renders the `0 B JS` SSR `/agenda` view with an editable query form and clickable note links.
 pub fn render_agenda_page_with_query(query_expr: &str, query: &GraphQueryResp) -> String {
+    render_agenda_page_with_table_options(
+        query_expr,
+        query,
+        &srx_editor::outliner::QueryTableConfig::default(),
+    )
+}
+
+/// Renders the `0 B JS` SSR `/agenda` view supporting both list and sortable Logseq table views.
+pub fn render_agenda_page_with_table_options(
+    query_expr: &str,
+    query: &GraphQueryResp,
+    config: &srx_editor::outliner::QueryTableConfig,
+) -> String {
+    use srx_editor::outliner::{QueryTableColumn, project_query_table};
+    let enc_q = percent_encode_query_value(query_expr);
+    let cols_param = if config.columns != QueryTableColumn::default_columns() {
+        let joined = config
+            .columns
+            .iter()
+            .map(|c| c.as_key())
+            .collect::<Vec<_>>()
+            .join(",");
+        Some(joined)
+    } else {
+        None
+    };
+    let sort_sel = |col: Option<QueryTableColumn>| -> &'static str {
+        if config.sort_by == col {
+            " selected"
+        } else {
+            ""
+        }
+    };
     let mut body = format!(
-        "<h1>Agenda</h1><form method=\"get\" action=\"/agenda\"><input type=\"text\" name=\"q\" aria-label=\"Agenda query\" value=\"{}\" placeholder=\"(task TODO)\"><button type=\"submit\">Run Agenda</button></form>",
-        html_escape(query_expr)
+        "<h1>Agenda</h1><form method=\"get\" action=\"/agenda\">\
+<input type=\"text\" name=\"q\" aria-label=\"Agenda query\" value=\"{}\" placeholder=\"(task TODO)\">\
+<select name=\"view\" aria-label=\"View mode\">\
+<option value=\"list\"{}>List</option>\
+<option value=\"table\"{}>Table</option>\
+</select>\
+<select name=\"sort\" aria-label=\"Sort column\">\
+<option value=\"\"{}>Default</option>\
+<option value=\"page\"{}>Page</option>\
+<option value=\"task\"{}>Task</option>\
+<option value=\"priority\"{}>Priority</option>\
+<option value=\"due\"{}>Due</option>\
+<option value=\"block\"{}>Block</option>\
+<option value=\"path\"{}>Path</option>\
+<option value=\"ord\"{}>Ord</option>\
+</select>\
+<label><input type=\"checkbox\" name=\"desc\" value=\"true\"{}> Desc</label>",
+        html_escape(query_expr),
+        if config.enabled { "" } else { " selected" },
+        if config.enabled { " selected" } else { "" },
+        sort_sel(None),
+        sort_sel(Some(QueryTableColumn::Page)),
+        sort_sel(Some(QueryTableColumn::Task)),
+        sort_sel(Some(QueryTableColumn::Priority)),
+        sort_sel(Some(QueryTableColumn::Due)),
+        sort_sel(Some(QueryTableColumn::Block)),
+        sort_sel(Some(QueryTableColumn::Path)),
+        sort_sel(Some(QueryTableColumn::Order)),
+        if config.sort_desc { " checked" } else { "" },
     );
+    if let Some(cols) = &cols_param {
+        body.push_str(&format!(
+            "<input type=\"hidden\" name=\"cols\" value=\"{}\">",
+            html_escape(cols)
+        ));
+    }
+    body.push_str("<button type=\"submit\">Run Agenda</button></form>");
+    let cols_suffix = cols_param
+        .as_ref()
+        .map(|c| format!("&cols={}", percent_encode_query_value(c)))
+        .unwrap_or_default();
+    let sort_suffix = config
+        .sort_by
+        .map(|s| format!("&sort={}", s.as_key()))
+        .unwrap_or_default();
+    let desc_suffix = if config.sort_desc { "&desc=true" } else { "" };
+    body.push_str(&format!(
+        "<p class=\"view-toggle\"><a href=\"/agenda?q={enc_q}&view=list{sort_suffix}{desc_suffix}{cols_suffix}\">List</a> · \
+<a href=\"/agenda?q={enc_q}&view=table{sort_suffix}{desc_suffix}{cols_suffix}\">Table</a></p>"
+    ));
     if let Some(diag) = &query.diagnostic {
         body.push_str(&format!(
             "<p role=\"alert\">[{}] {}</p>",
@@ -2323,21 +2426,62 @@ pub fn render_agenda_page_with_query(query_expr: &str, query: &GraphQueryResp) -
             html_escape(&diag.message)
         ));
     }
-    body.push_str("<ul>");
-    for row in &query.rows {
-        let state = row.task_state.as_deref().unwrap_or("NOTE");
-        body.push_str(&format!(
-            "<li><strong>{}</strong> · <a href=\"{}\">{}</a> — {}</li>",
-            html_escape(state),
-            note_href(&row.slug),
-            html_escape(&row.slug),
-            html_escape(&row.body_redacted)
-        ));
+    if config.enabled {
+        let proj = project_query_table(&query.rows, config);
+        body.push_str("<table class=\"query-table\"><thead><tr>");
+        for col in &proj.columns {
+            let next_desc = if config.sort_by == Some(*col) {
+                !config.sort_desc
+            } else {
+                false
+            };
+            body.push_str(&format!(
+                "<th><a href=\"/agenda?q={enc_q}&view=table&sort={}&desc={next_desc}{cols_suffix}\">{}</a></th>",
+                col.as_key(),
+                html_escape(col.header())
+            ));
+        }
+        body.push_str("</tr></thead><tbody>");
+        if proj.rows.is_empty() {
+            body.push_str(&format!(
+                "<tr><td colspan=\"{}\">No matching tasks.</td></tr>",
+                proj.columns.len().max(1)
+            ));
+        } else {
+            for row in &proj.rows {
+                body.push_str("<tr>");
+                for (col, cell) in proj.columns.iter().zip(row.cells.iter()) {
+                    if *col == QueryTableColumn::Page {
+                        body.push_str(&format!(
+                            "<td><a href=\"{}\">{}</a></td>",
+                            note_href(&row.slug),
+                            html_escape(cell)
+                        ));
+                    } else {
+                        body.push_str(&format!("<td>{}</td>", html_escape(cell)));
+                    }
+                }
+                body.push_str("</tr>");
+            }
+        }
+        body.push_str("</tbody></table>");
+    } else {
+        body.push_str("<ul>");
+        for row in &query.rows {
+            let state = row.task_state.as_deref().unwrap_or("NOTE");
+            body.push_str(&format!(
+                "<li><strong>{}</strong> · <a href=\"{}\">{}</a> — {}</li>",
+                html_escape(state),
+                note_href(&row.slug),
+                html_escape(&row.slug),
+                html_escape(&row.body_redacted)
+            ));
+        }
+        if query.rows.is_empty() {
+            body.push_str("<li>No matching tasks.</li>");
+        }
+        body.push_str("</ul>");
     }
-    if query.rows.is_empty() {
-        body.push_str("<li>No matching tasks.</li>");
-    }
-    body.push_str("</ul>");
     ssr_shell("Agenda", &body)
 }
 
@@ -4133,5 +4277,69 @@ mod tests {
         assert!(html.contains("[Secret content redacted]"));
         assert!(!html.contains("ghp_"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_agenda_table_view_sorts_escapes_xss_and_emits_zero_js() {
+        let resp = GraphQueryResp {
+            graph_rev: 1,
+            rows: vec![
+                GraphQueryRow {
+                    slug: "low".to_owned(),
+                    rel_path: "pages/low.md".to_owned(),
+                    ord: 1,
+                    body_redacted: "<script>alert(1)</script>".to_owned(),
+                    task_state: Some("TODO".to_owned()),
+                    priority: Some(2),
+                    due_ns: None,
+                    trust_rank: TrustRank::RepoUnverified,
+                },
+                GraphQueryRow {
+                    slug: "high".to_owned(),
+                    rel_path: "pages/high.md".to_owned(),
+                    ord: 0,
+                    body_redacted: "Ship table".to_owned(),
+                    task_state: Some("TODO".to_owned()),
+                    priority: Some(1),
+                    due_ns: Some(1_798_588_800_000_000_000),
+                    trust_rank: TrustRank::RepoUnverified,
+                },
+            ],
+            next_cursor: None,
+            has_more: false,
+            cas_overflow_digest: None,
+            diagnostic: None,
+        };
+        let cfg = srx_editor::outliner::QueryTableConfig {
+            enabled: true,
+            columns: srx_editor::outliner::QueryTableColumn::default_columns(),
+            sort_by: Some(srx_editor::outliner::QueryTableColumn::Priority),
+            sort_desc: false,
+        };
+        let html = render_agenda_page_with_table_options("(task TODO)", &resp, &cfg);
+        assert_zero_js_zero_storage(&html);
+        assert!(html.contains("<table class=\"query-table\">"));
+        assert!(html.contains("sort=priority&desc=true"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        let high_pos = html.find("href=\"/notes/high\"").unwrap_or(usize::MAX);
+        let low_pos = html.find("href=\"/notes/low\"").unwrap_or(0);
+        assert!(high_pos < low_pos);
+
+        let md = "- {{query (task TODO)}}\n  query-table:: true\n  query-sort-by:: priority\n";
+        let page = render_journal_page_full_with_macros_and_zoom(
+            "pages/q.md",
+            md,
+            None,
+            Some("tok"),
+            None,
+            true,
+            &[],
+            false,
+            &std::collections::BTreeMap::new(),
+            None,
+        );
+        assert!(page.contains("view=table&sort=priority"));
+        assert!(page.contains("query (table)"));
     }
 }

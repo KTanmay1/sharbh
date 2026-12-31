@@ -119,6 +119,10 @@ pub struct DesktopOutlinerState {
     pub datalog_preset: DatalogResultPreset,
     pub datalog_last_rows: Vec<srx_proto::GraphQueryRow>,
     pub datalog_last_diagnostic: Option<srx_proto::GraphQueryDiagnostic>,
+    pub query_table_view: bool,
+    pub query_sort_by: Option<srx_editor::outliner::QueryTableColumn>,
+    pub query_sort_desc: bool,
+    pub query_columns: Vec<srx_editor::outliner::QueryTableColumn>,
     pub live_embed_opt_in: bool,
     pub active_live_embeds: usize,
 }
@@ -190,6 +194,10 @@ impl Default for DesktopOutlinerState {
             datalog_preset: DatalogResultPreset::Table,
             datalog_last_rows: Vec::new(),
             datalog_last_diagnostic: None,
+            query_table_view: false,
+            query_sort_by: None,
+            query_sort_desc: false,
+            query_columns: srx_editor::outliner::QueryTableColumn::default_columns(),
             live_embed_opt_in: false,
             active_live_embeds: 0,
         }
@@ -2276,6 +2284,90 @@ impl DesktopOutlinerState {
         self.query_cache.insert((graph_rev, expr), resp);
     }
 
+    /// Toggles Logseq query table view mode on Desktop GPUI.
+    pub fn toggle_query_table_view(&mut self) {
+        self.query_table_view = !self.query_table_view;
+    }
+
+    /// Sets the active query table sort column and direction.
+    pub fn set_query_table_sort(
+        &mut self,
+        sort_by: Option<srx_editor::outliner::QueryTableColumn>,
+        sort_desc: bool,
+    ) {
+        self.query_sort_by = sort_by;
+        self.query_sort_desc = sort_desc;
+    }
+
+    /// Updates visible query table columns (capped at `MAX_QUERY_TABLE_COLUMNS`).
+    pub fn set_query_table_columns(&mut self, cols: Vec<srx_editor::outliner::QueryTableColumn>) {
+        self.query_columns = if cols.is_empty() {
+            srx_editor::outliner::QueryTableColumn::default_columns()
+        } else {
+            cols.into_iter()
+                .take(srx_editor::outliner::MAX_QUERY_TABLE_COLUMNS)
+                .collect()
+        };
+    }
+
+    /// Merges block-level `query-table::` properties with Desktop GPUI state defaults.
+    pub fn effective_query_table_config(
+        &self,
+        block_idx: Option<usize>,
+    ) -> srx_editor::outliner::QueryTableConfig {
+        let mut cfg = srx_editor::outliner::QueryTableConfig {
+            enabled: self.query_table_view,
+            columns: self.query_columns.clone(),
+            sort_by: self.query_sort_by,
+            sort_desc: self.query_sort_desc,
+        };
+        if let Some(idx) = block_idx
+            && let Some(block) = self.block_tree.blocks.get(idx)
+        {
+            let block_cfg = srx_editor::outliner::parse_query_table_config(block);
+            if block_cfg.enabled {
+                cfg.enabled = true;
+            }
+            if block
+                .properties
+                .iter()
+                .any(|p| p.key.eq_ignore_ascii_case("query-properties"))
+            {
+                cfg.columns = block_cfg.columns;
+            }
+            if block_cfg.sort_by.is_some() {
+                cfg.sort_by = block_cfg.sort_by;
+            }
+            if block
+                .properties
+                .iter()
+                .any(|p| p.key.eq_ignore_ascii_case("query-sort-desc"))
+            {
+                cfg.sort_desc = block_cfg.sort_desc;
+            }
+        }
+        cfg
+    }
+
+    /// Projects cached query rows (or `datalog_last_rows` when `expr` is empty) into a table.
+    pub fn project_query_table_for(
+        &self,
+        expr: &str,
+        block_idx: Option<usize>,
+    ) -> Option<srx_editor::outliner::QueryTableProjection> {
+        let rows = if expr.is_empty() {
+            self.datalog_last_rows.as_slice()
+        } else {
+            self.query_cache
+                .iter()
+                .rev()
+                .find(|((_, k), _)| k == expr)
+                .map(|(_, v)| v.rows.as_slice())?
+        };
+        let cfg = self.effective_query_table_config(block_idx);
+        Some(srx_editor::outliner::project_query_table(rows, &cfg))
+    }
+
     /// Pins a page or block reference at the top of `ToolId::BlockStack`.
     pub fn push_block_stack(&mut self, item: BlockStackRef) {
         self.block_stack.push_dedup(item);
@@ -4302,21 +4394,53 @@ fn render_inline_spans(
                             .child(format!("Query: {expr}")),
                     );
                 if let Some(resp) = cached {
-                    for (ri, r) in resp.rows.iter().take(6).enumerate() {
-                        let rs = r.slug.clone();
+                    let table_cfg = view.outliner.effective_query_table_config(Some(block_idx));
+                    if table_cfg.enabled {
+                        let proj =
+                            srx_editor::outliner::project_query_table(&resp.rows, &table_cfg);
                         qbox = qbox.child(
                             div()
-                                .id(SharedString::from(format!("il-qr-{block_idx}-{sidx}-{ri}")))
                                 .text_xs()
-                                .text_color(rgba8(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_outliner_slug(&rs, None);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }))
-                                .child(format!("• {} — {}", r.slug, r.body_redacted)),
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(proj.headers.join(" | ")),
                         );
+                        for (ri, r) in proj.rows.iter().take(6).enumerate() {
+                            let rs = r.slug.clone();
+                            qbox = qbox.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "il-qr-{block_idx}-{sidx}-{ri}"
+                                    )))
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_primary))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_outliner_slug(&rs, None);
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }))
+                                    .child(r.cells.join(" | ")),
+                            );
+                        }
+                    } else {
+                        for (ri, r) in resp.rows.iter().take(6).enumerate() {
+                            let rs = r.slug.clone();
+                            qbox = qbox.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "il-qr-{block_idx}-{sidx}-{ri}"
+                                    )))
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_primary))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_outliner_slug(&rs, None);
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }))
+                                    .child(format!("• {} — {}", r.slug, r.body_redacted)),
+                            );
+                        }
                     }
                 }
                 row = row.child(qbox);
@@ -5822,5 +5946,66 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         );
         assert!(plain.contains("GpuiShared"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpui_query_table_projection_honors_block_properties_sorting_and_toggle() {
+        let mut st = DesktopOutlinerState::default();
+        st.load_document_from_disk(
+            "pages/qt.md",
+            "- {{query (task TODO)}}\n  query-table:: true\n  query-properties:: [:page :priority :block]\n  query-sort-by:: priority\n",
+            true,
+        );
+        st.cache_query_result(
+            1,
+            "(task TODO)".to_owned(),
+            GraphQueryResp {
+                graph_rev: 1,
+                rows: vec![
+                    srx_proto::GraphQueryRow {
+                        slug: "z".to_owned(),
+                        rel_path: "pages/z.md".to_owned(),
+                        ord: 1,
+                        body_redacted: "Later".to_owned(),
+                        task_state: Some("TODO".to_owned()),
+                        priority: Some(3),
+                        due_ns: None,
+                        trust_rank: srx_proto::TrustRank::RepoUnverified,
+                    },
+                    srx_proto::GraphQueryRow {
+                        slug: "a".to_owned(),
+                        rel_path: "pages/a.md".to_owned(),
+                        ord: 0,
+                        body_redacted: "Urgent".to_owned(),
+                        task_state: Some("TODO".to_owned()),
+                        priority: Some(1),
+                        due_ns: None,
+                        trust_rank: srx_proto::TrustRank::RepoUnverified,
+                    },
+                ],
+                next_cursor: None,
+                has_more: false,
+                cas_overflow_digest: None,
+                diagnostic: None,
+            },
+        );
+        let proj = st
+            .project_query_table_for("(task TODO)", Some(0))
+            .unwrap_or_else(|| panic!("expected gpui query table projection"));
+        assert_eq!(proj.headers, vec!["Page", "Priority", "Block"]);
+        assert_eq!(proj.rows[0].slug, "a");
+        assert_eq!(proj.rows[1].slug, "z");
+        st.toggle_query_table_view();
+        assert!(st.query_table_view);
+        st.set_query_table_sort(Some(srx_editor::outliner::QueryTableColumn::Page), true);
+        st.set_query_table_columns(vec![
+            srx_editor::outliner::QueryTableColumn::Page,
+            srx_editor::outliner::QueryTableColumn::Task,
+        ]);
+        let toggled = st
+            .project_query_table_for("(task TODO)", None)
+            .unwrap_or_else(|| panic!("expected state query table projection"));
+        assert_eq!(toggled.headers, vec!["Page", "Task"]);
+        assert_eq!(toggled.rows[0].slug, "z");
     }
 }

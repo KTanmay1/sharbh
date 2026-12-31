@@ -300,6 +300,10 @@ pub struct TuiOutlinerState {
     pub graph_selected_idx: usize,
     pub last_query_title: Option<String>,
     pub last_query_rows: Vec<GraphQueryRow>,
+    pub query_table_mode: bool,
+    pub query_sort_by: Option<srx_editor::outliner::QueryTableColumn>,
+    pub query_sort_desc: bool,
+    pub query_columns: Vec<srx_editor::outliner::QueryTableColumn>,
     pub status_banner: Option<String>,
 }
 
@@ -345,6 +349,10 @@ impl Default for TuiOutlinerState {
             graph_selected_idx: 0,
             last_query_title: None,
             last_query_rows: Vec::new(),
+            query_table_mode: false,
+            query_sort_by: None,
+            query_sort_desc: false,
+            query_columns: srx_editor::outliner::QueryTableColumn::default_columns(),
             status_banner: None,
         }
     }
@@ -618,6 +626,45 @@ impl TuiOutlinerState {
                 )
             },
         );
+    }
+
+    /// Toggles query table display mode and returns the new value.
+    pub fn toggle_query_table_mode(&mut self) -> bool {
+        self.query_table_mode = !self.query_table_mode;
+        self.query_table_mode
+    }
+
+    /// Sets the sort column and direction for TUI query table mode.
+    pub fn set_query_table_sort(
+        &mut self,
+        sort_by: Option<srx_editor::outliner::QueryTableColumn>,
+        desc: bool,
+    ) {
+        self.query_sort_by = sort_by;
+        self.query_sort_desc = desc;
+    }
+
+    /// Sets visible columns for TUI query table mode.
+    pub fn set_query_table_columns(&mut self, cols: Vec<srx_editor::outliner::QueryTableColumn>) {
+        self.query_columns = if cols.is_empty() {
+            srx_editor::outliner::QueryTableColumn::default_columns()
+        } else {
+            cols.into_iter()
+                .take(srx_editor::outliner::MAX_QUERY_TABLE_COLUMNS)
+                .collect()
+        };
+    }
+
+    /// Formats `last_query_rows` as a scrubbed Markdown table.
+    pub fn format_last_query_table(&self) -> String {
+        let cfg = srx_editor::outliner::QueryTableConfig {
+            enabled: true,
+            columns: self.query_columns.clone(),
+            sort_by: self.query_sort_by,
+            sort_desc: self.query_sort_desc,
+        };
+        let proj = srx_editor::outliner::project_query_table(&self.last_query_rows, &cfg);
+        scrub_tui_text(&srx_editor::outliner::format_query_table_markdown(&proj))
     }
 
     /// Drafts a vault file that does not exist on disk yet.
@@ -2929,13 +2976,20 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             ),
             Style::default().add_modifier(Modifier::BOLD),
         )));
-        for row in state.last_query_rows.iter().take(10) {
-            lines.push(Line::from(format!(
-                "  [{}#{}] {}",
-                scrub_tui_text(&row.slug),
-                row.ord,
-                scrub_tui_text(&row.body_redacted)
-            )));
+        if state.query_table_mode && !state.last_query_rows.is_empty() {
+            let table = state.format_last_query_table();
+            for line in table.lines().take(12) {
+                lines.push(Line::from(format!("  {line}")));
+            }
+        } else {
+            for row in state.last_query_rows.iter().take(10) {
+                lines.push(Line::from(format!(
+                    "  [{}#{}] {}",
+                    scrub_tui_text(&row.slug),
+                    row.ord,
+                    scrub_tui_text(&row.body_redacted)
+                )));
+            }
         }
     }
     lines.push(Line::from(""));
@@ -4331,6 +4385,53 @@ favorites = ["Arch", "Roadmap"]
         assert!(r3.contains(srx_editor::outliner::TRANSCLUSION_SECRET_REDACTED));
         assert!(!r3.contains("ghp_"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_query_table_mode_sorts_columns_and_renders_scrubbed_table() {
+        let mut st = TuiOutlinerState {
+            last_query_title: Some("(task TODO)".to_owned()),
+            last_query_rows: vec![
+                GraphQueryRow {
+                    slug: "low".to_owned(),
+                    rel_path: "pages/low.md".to_owned(),
+                    ord: 1,
+                    body_redacted: "\x1b[31mLow task".to_owned(),
+                    task_state: Some("TODO".to_owned()),
+                    priority: Some(3),
+                    due_ns: None,
+                    trust_rank: srx_proto::TrustRank::RepoUnverified,
+                },
+                GraphQueryRow {
+                    slug: "high".to_owned(),
+                    rel_path: "pages/high.md".to_owned(),
+                    ord: 0,
+                    body_redacted: "High | task".to_owned(),
+                    task_state: Some("TODO".to_owned()),
+                    priority: Some(1),
+                    due_ns: None,
+                    trust_rank: srx_proto::TrustRank::RepoUnverified,
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(st.toggle_query_table_mode());
+        st.set_query_table_sort(
+            Some(srx_editor::outliner::QueryTableColumn::Priority),
+            false,
+        );
+        st.set_query_table_columns(vec![
+            srx_editor::outliner::QueryTableColumn::Page,
+            srx_editor::outliner::QueryTableColumn::Priority,
+            srx_editor::outliner::QueryTableColumn::Block,
+        ]);
+        let table = st.format_last_query_table();
+        assert!(table.contains("| Page | Priority | Block |"));
+        assert!(table.contains("High \\| task"));
+        assert!(!table.contains("\x1b[31m"));
+        let high_pos = table.find("| high |").unwrap_or(usize::MAX);
+        let low_pos = table.find("| low |").unwrap_or(0);
+        assert!(high_pos < low_pos);
     }
 }
 

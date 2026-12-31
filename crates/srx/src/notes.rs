@@ -111,6 +111,18 @@ pub enum NotesAction {
         expr: String,
         #[arg(long, default_value_t = 100)]
         limit: u32,
+        /// Render query results as a Markdown table instead of a summary line.
+        #[arg(long)]
+        table: bool,
+        /// Sort table rows by column (`page|task|priority|due|block|path|ord`).
+        #[arg(long)]
+        sort: Option<String>,
+        /// Sort table rows in descending order.
+        #[arg(long)]
+        desc: bool,
+        /// Comma-separated columns (`page,task,priority,due,block,path,ord`).
+        #[arg(long)]
+        cols: Option<String>,
         #[arg(long)]
         vault: Option<PathBuf>,
         #[arg(long)]
@@ -1721,6 +1733,10 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
         NotesAction::Query {
             expr,
             limit,
+            table,
+            sort,
+            desc,
+            cols,
             vault,
             state_dir,
             json,
@@ -1741,6 +1757,9 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
             .map_err(|e| e.to_string())?;
             let human = match &resp.diagnostic {
                 Some(d) => format!("query diagnostic [{}]: {}", d.code, d.message),
+                None if table => {
+                    format_cli_query_table(&resp.rows, sort.as_deref(), desc, cols.as_deref())?
+                }
                 None => format!("notes query: {} row(s)", resp.rows.len()),
             };
             emit_json_or_text(&resp, json || global_json, &human)?;
@@ -4686,6 +4705,46 @@ mod tests {
         }));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn cli_query_table_sorts_filters_columns_and_escapes_pipes() {
+        let rows = vec![
+            srx_proto::GraphQueryRow {
+                slug: "beta".to_owned(),
+                rel_path: "pages/beta.md".to_owned(),
+                ord: 1,
+                body_redacted: "Beta | pipe".to_owned(),
+                task_state: Some("TODO".to_owned()),
+                priority: Some(2),
+                due_ns: None,
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            },
+            srx_proto::GraphQueryRow {
+                slug: "alpha".to_owned(),
+                rel_path: "pages/alpha.md".to_owned(),
+                ord: 0,
+                body_redacted: "Alpha task".to_owned(),
+                task_state: Some("TODO".to_owned()),
+                priority: Some(1),
+                due_ns: Some(1_798_588_800_000_000_000),
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            },
+        ];
+        assert!(format_cli_query_table(&rows, Some("bogus"), false, None).is_err());
+        let md = format_cli_query_table(
+            &rows,
+            Some("priority"),
+            false,
+            Some("page,priority,due,block"),
+        )
+        .unwrap_or_else(|e| panic!("cli query table: {e}"));
+        assert!(md.contains("| Page | Priority | Due | Block |\n"));
+        assert!(md.contains("2026-12-30"));
+        assert!(md.contains("Beta \\| pipe"));
+        let a_pos = md.find("| alpha |").unwrap_or(usize::MAX);
+        let b_pos = md.find("| beta |").unwrap_or(0);
+        assert!(a_pos < b_pos);
+    }
 }
 
 fn export_cli_clean_note(
@@ -5458,4 +5517,163 @@ fn resolve_cli_vault_transclusions(
         }
     }
     Ok(results)
+}
+
+fn cli_query_col_key(raw: &str) -> Option<&'static str> {
+    match raw
+        .trim()
+        .trim_start_matches(':')
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "page" => Some("page"),
+        "task" | "marker" => Some("task"),
+        "priority" => Some("priority"),
+        "due" | "scheduled" | "deadline" => Some("due"),
+        "block" | "body" | "content" => Some("block"),
+        "path" => Some("path"),
+        "ord" | "order" => Some("ord"),
+        _ => None,
+    }
+}
+
+fn cli_query_col_header(key: &str) -> &'static str {
+    match key {
+        "page" => "Page",
+        "task" => "Task",
+        "priority" => "Priority",
+        "due" => "Due",
+        "block" => "Block",
+        "path" => "Path",
+        "ord" => "Ord",
+        _ => "Col",
+    }
+}
+
+fn cli_format_ymd(ns: i64) -> String {
+    let days = ns.div_euclid(1_000_000_000).div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn format_cli_query_table(
+    rows: &[srx_proto::GraphQueryRow],
+    sort: Option<&str>,
+    desc: bool,
+    cols: Option<&str>,
+) -> Result<String, String> {
+    let columns: Vec<&'static str> = match cols {
+        Some(raw) if !raw.trim().is_empty() => {
+            let mut parsed = Vec::new();
+            for tok in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+                if tok.trim().is_empty() {
+                    continue;
+                }
+                let key = cli_query_col_key(tok)
+                    .ok_or_else(|| format!("unknown query table column: {tok}"))?;
+                if !parsed.contains(&key) && parsed.len() < 8 {
+                    parsed.push(key);
+                }
+            }
+            if parsed.is_empty() {
+                vec!["page", "task", "priority", "due", "block"]
+            } else {
+                parsed
+            }
+        }
+        _ => vec!["page", "task", "priority", "due", "block"],
+    };
+    let sort_key = match sort {
+        Some(s) if !s.trim().is_empty() => Some(cli_query_col_key(s).ok_or_else(|| {
+            format!("unknown sort column (use page|task|priority|due|block|path|ord): {s}")
+        })?),
+        _ => None,
+    };
+    if rows.is_empty() {
+        return Ok("No matching rows.\n".to_owned());
+    }
+    let mut ordered: Vec<&srx_proto::GraphQueryRow> = rows.iter().take(200).collect();
+    if let Some(sk) = sort_key {
+        ordered.sort_by(|a, b| {
+            let primary = match sk {
+                "page" => a
+                    .slug
+                    .to_ascii_lowercase()
+                    .cmp(&b.slug.to_ascii_lowercase()),
+                "task" => a
+                    .task_state
+                    .as_deref()
+                    .unwrap_or("ZZZ")
+                    .cmp(b.task_state.as_deref().unwrap_or("ZZZ")),
+                "priority" => a
+                    .priority
+                    .unwrap_or(u8::MAX)
+                    .cmp(&b.priority.unwrap_or(u8::MAX)),
+                "due" => a
+                    .due_ns
+                    .unwrap_or(i64::MAX)
+                    .cmp(&b.due_ns.unwrap_or(i64::MAX)),
+                "block" => a
+                    .body_redacted
+                    .to_ascii_lowercase()
+                    .cmp(&b.body_redacted.to_ascii_lowercase()),
+                "path" => a.rel_path.cmp(&b.rel_path),
+                "ord" => a.ord.cmp(&b.ord),
+                _ => std::cmp::Ordering::Equal,
+            };
+            let directed = if desc { primary.reverse() } else { primary };
+            directed.then_with(|| a.slug.cmp(&b.slug).then_with(|| a.ord.cmp(&b.ord)))
+        });
+    }
+    let headers: Vec<&str> = columns.iter().map(|k| cli_query_col_header(k)).collect();
+    let mut out = format!(
+        "| {} |\n| {} |\n",
+        headers.join(" | "),
+        vec!["---"; columns.len()].join(" | ")
+    );
+    for row in ordered {
+        let cells: Vec<String> = columns
+            .iter()
+            .map(|k| {
+                let raw = match *k {
+                    "page" => row.slug.clone(),
+                    "task" => row.task_state.clone().unwrap_or_else(|| "NOTE".to_owned()),
+                    "priority" => match row.priority {
+                        Some(1) => "[#A]".to_owned(),
+                        Some(2) => "[#B]".to_owned(),
+                        Some(3) => "[#C]".to_owned(),
+                        _ => "-".to_owned(),
+                    },
+                    "due" => row
+                        .due_ns
+                        .map(cli_format_ymd)
+                        .unwrap_or_else(|| "-".to_owned()),
+                    "block" => row.body_redacted.replace(['\r', '\n'], " "),
+                    "path" => row.rel_path.clone(),
+                    "ord" => row.ord.to_string(),
+                    _ => "-".to_owned(),
+                };
+                let trimmed = raw.trim();
+                let capped = if trimmed.chars().count() > 160 {
+                    let mut s: String = trimmed.chars().take(157).collect();
+                    s.push_str("...");
+                    s
+                } else {
+                    trimmed.to_owned()
+                };
+                capped.replace('|', "\\|")
+            })
+            .collect();
+        out.push_str(&format!("| {} |\n", cells.join(" | ")));
+    }
+    Ok(out)
 }

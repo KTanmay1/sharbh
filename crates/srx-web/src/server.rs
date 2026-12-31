@@ -2302,6 +2302,30 @@ fn dispatch(
                 .map(String::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("(task TODO)");
+            let view_table = req
+                .query
+                .get("view")
+                .is_some_and(|v| v.eq_ignore_ascii_case("table"));
+            let sort_by = req
+                .query
+                .get("sort")
+                .and_then(|s| srx_editor::outliner::QueryTableColumn::from_token(s));
+            let sort_desc = req
+                .query
+                .get("desc")
+                .is_some_and(|d| matches!(d.to_ascii_lowercase().as_str(), "true" | "1"));
+            let columns = req
+                .query
+                .get("cols")
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| srx_editor::outliner::parse_query_columns_spec(s))
+                .unwrap_or_else(srx_editor::outliner::QueryTableColumn::default_columns);
+            let table_cfg = srx_editor::outliner::QueryTableConfig {
+                enabled: view_table,
+                columns,
+                sort_by,
+                sort_desc,
+            };
             if q.len() > 4_096 {
                 HttpResponse::err_json(&WebError::BadRequest(
                     "Agenda query exceeds 4096 bytes.".to_owned(),
@@ -2320,7 +2344,7 @@ fn dispatch(
             {
                 HttpResponse::html(
                     200,
-                    crate::outliner::render_agenda_page_with_query(q, &resp),
+                    crate::outliner::render_agenda_page_with_table_options(q, &resp, &table_cfg),
                 )
             } else {
                 let empty_q = srx_proto::GraphQueryResp {
@@ -2333,7 +2357,7 @@ fn dispatch(
                 };
                 HttpResponse::html(
                     200,
-                    crate::outliner::render_agenda_page_with_query(q, &empty_q),
+                    crate::outliner::render_agenda_page_with_table_options(q, &empty_q, &table_cfg),
                 )
             }
         }
@@ -10328,10 +10352,9 @@ fn dispatch(
                 ) && let Ok(raw) = String::from_utf8(bytes)
                     && let Ok(cat) = srx_kit::import_zed_snippets_jsonc(&raw)
                 {
-                    summary.zed_inventory.push(format!(
-                        "snippets.json: {} snippet(s)",
-                        cat.entries().len()
-                    ));
+                    summary
+                        .zed_inventory
+                        .push(format!("snippets.json: {} snippet(s)", cat.entries().len()));
                 }
                 if let Ok(bytes) = srx_sys::read_regular_file_capped(
                     &zed_dir.join("tasks.json"),

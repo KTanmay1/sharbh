@@ -3094,6 +3094,31 @@ mod unix_web_outliner_live_e2e {
         assert!(trans_ssr.body.contains("<blockquote class=\"embed-page\">"));
         assert!(trans_ssr.body.contains("[Secret content redacted]"));
         assert!(!trans_ssr.body.contains("ghp_999999"));
+
+        // Wave 40: sortable Logseq query table view on /agenda.
+        let agenda_unauth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/agenda?q=(task%20TODO)&view=table",
+            &[],
+            "",
+        );
+        assert_strict_zero_js_csp(&agenda_unauth, "GET /agenda table unauth");
+        assert!(agenda_unauth.body.contains("<table class=\"query-table\">"));
+        assert!(agenda_unauth.body.contains("No matching tasks."));
+
+        let agenda_auth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/agenda?q=(task%20TODO)&view=table&sort=page&desc=false",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&agenda_auth, "GET /agenda table auth");
+        assert!(agenda_auth.body.contains("<table class=\"query-table\">"));
+        assert!(agenda_auth.body.contains("sort=priority"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

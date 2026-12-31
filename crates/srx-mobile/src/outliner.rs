@@ -576,6 +576,114 @@ impl MobileOutlinerStore {
         Ok(results)
     }
 
+    /// Runs a structured query and projects matching blocks into a sortable table
+    /// (`zero srx-editor`, `zero unsafe`, zero `unwrap`/`expect`).
+    pub fn query_table(
+        &self,
+        query_raw: &str,
+        sort_by: Option<&str>,
+        sort_desc: bool,
+        columns: Option<&[&str]>,
+    ) -> Result<MobileQueryTable, MobileError> {
+        let trimmed = query_raw.trim();
+        if trimmed.len() > 1024
+            || trimmed.contains(":view")
+            || trimmed.contains("(fn ")
+            || trimmed.contains("(fn[")
+        {
+            return Err(MobileError::Codec(
+                "unsupported or oversized mobile query".to_owned(),
+            ));
+        }
+        let norm_cols: Vec<String> = match columns {
+            Some(list) if !list.is_empty() => {
+                let mut out = Vec::new();
+                for raw in list {
+                    if out.len() >= 8 {
+                        break;
+                    }
+                    let c = raw.trim().trim_start_matches(':').to_ascii_lowercase();
+                    if matches!(c.as_str(), "page" | "task" | "priority" | "block")
+                        && !out.contains(&c)
+                    {
+                        out.push(c);
+                    }
+                }
+                if out.is_empty() {
+                    vec![
+                        "page".to_owned(),
+                        "task".to_owned(),
+                        "priority".to_owned(),
+                        "block".to_owned(),
+                    ]
+                } else {
+                    out
+                }
+            }
+            _ => vec![
+                "page".to_owned(),
+                "task".to_owned(),
+                "priority".to_owned(),
+                "block".to_owned(),
+            ],
+        };
+        let mut rows = Vec::new();
+        for (slug, page) in &self.pages {
+            for line in &page.blocks {
+                if rows.len() >= 100 {
+                    break;
+                }
+                if !matches_mobile_query(slug, line, trimmed) {
+                    continue;
+                }
+                let body = line.trim().strip_prefix("- ").unwrap_or(line.trim());
+                let redacted = if matches!(
+                    self.secrets.scan(body.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                ) {
+                    "[Secret content redacted]".to_owned()
+                } else {
+                    body.to_owned()
+                };
+                let task = extract_mobile_task_marker(body).to_owned();
+                let priority = extract_mobile_priority(body).to_owned();
+                rows.push(MobileQueryTableRow {
+                    page: slug.clone(),
+                    task,
+                    priority,
+                    block: redacted,
+                });
+            }
+        }
+        if let Some(col_raw) = sort_by {
+            let col = col_raw.trim().trim_start_matches(':').to_ascii_lowercase();
+            let prio_rank = |p: &str| match p {
+                "[#A]" => 1u8,
+                "[#B]" => 2,
+                "[#C]" => 3,
+                _ => u8::MAX,
+            };
+            rows.sort_by(|a, b| {
+                let ord = match col.as_str() {
+                    "page" => a.page.cmp(&b.page),
+                    "task" => a.task.cmp(&b.task),
+                    "priority" => prio_rank(&a.priority).cmp(&prio_rank(&b.priority)),
+                    "block" => a
+                        .block
+                        .to_ascii_lowercase()
+                        .cmp(&b.block.to_ascii_lowercase()),
+                    _ => std::cmp::Ordering::Equal,
+                };
+                let directed = if sort_desc { ord.reverse() } else { ord };
+                directed.then_with(|| a.page.cmp(&b.page).then_with(|| a.block.cmp(&b.block)))
+            });
+        }
+        Ok(MobileQueryTable {
+            columns: norm_cols,
+            rows,
+        })
+    }
+
     fn find_mobile_page_or_alias(&self, query: &str) -> Option<(String, &MobileOutlinerPage)> {
         let lower = query.trim().to_ascii_lowercase();
         if let Some(p) = self.pages.get(&lower) {
@@ -2577,6 +2685,97 @@ mod tests {
             res.get("((m-sec))").map(String::as_str),
             Some("[Secret content redacted]")
         );
+    }
+
+    #[test]
+    fn mobile_query_table_filters_sorts_extracts_priority_and_redacts_secrets() {
+        let mut store = MobileOutlinerStore::new();
+        for rel in ["pages/zeta.md", "pages/alpha.md"] {
+            let _ = store.handle_frame(
+                OutlinerFrameRequest {
+                    vault_root: "/vault".to_owned(),
+                    action: OutlinerFrameAction::OpenPage,
+                    target: Some(rel.to_owned()),
+                    query_expr: None,
+                    include_unlinked: false,
+                    depth: 1,
+                    limit: 16,
+                },
+                SurfaceKind::Mobile,
+            );
+        }
+        if let Some(p) = store.pages.get_mut("zeta") {
+            p.blocks = vec![
+                "- TODO [#C] Low item".to_owned(),
+                "- TODO [#B] ghp_123456789012345678901234567890123456".to_owned(),
+            ];
+        }
+        if let Some(p) = store.pages.get_mut("alpha") {
+            p.blocks = vec!["- TODO [#A] High item".to_owned()];
+        }
+        assert!(
+            store
+                .query_table(":view (fn [x] x)", None, false, None)
+                .is_err()
+        );
+        let tbl = store
+            .query_table(
+                "(task TODO)",
+                Some("priority"),
+                false,
+                Some(&["page", "priority", "block"]),
+            )
+            .unwrap_or_else(|e| panic!("mobile query table: {e}"));
+        assert_eq!(tbl.columns, vec!["page", "priority", "block"]);
+        assert_eq!(tbl.rows.len(), 3);
+        assert_eq!(tbl.rows[0].page, "alpha");
+        assert_eq!(tbl.rows[0].priority, "[#A]");
+        assert_eq!(tbl.rows[1].block, "[Secret content redacted]");
+        assert!(!tbl.rows[1].block.contains("ghp_"));
+        assert_eq!(tbl.rows[2].priority, "[#C]");
+    }
+}
+
+/// One row projected by [`MobileOutlinerStore::query_table`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileQueryTableRow {
+    pub page: String,
+    pub task: String,
+    pub priority: String,
+    pub block: String,
+}
+
+/// Sorted, secret-redacted mobile query table projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileQueryTable {
+    pub columns: Vec<String>,
+    pub rows: Vec<MobileQueryTableRow>,
+}
+
+fn extract_mobile_task_marker(body: &str) -> &'static str {
+    let first = body.split_whitespace().next().unwrap_or("");
+    match first {
+        "TODO" => "TODO",
+        "DOING" => "DOING",
+        "DONE" => "DONE",
+        "LATER" => "LATER",
+        "NOW" => "NOW",
+        "WAITING" => "WAITING",
+        "CANCELED" => "CANCELED",
+        "CANCELLED" => "CANCELLED",
+        _ => "NOTE",
+    }
+}
+
+fn extract_mobile_priority(body: &str) -> &'static str {
+    if body.contains("[#A]") {
+        "[#A]"
+    } else if body.contains("[#B]") {
+        "[#B]"
+    } else if body.contains("[#C]") {
+        "[#C]"
+    } else {
+        "-"
     }
 }
 
