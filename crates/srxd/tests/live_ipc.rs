@@ -2956,6 +2956,118 @@ done\n"
     }
 
     #[tokio::test]
+    async fn targeted_mcp_probe_scopes_counts_to_named_server() {
+        use sha2::{Digest, Sha256};
+        use srx_proto::McpProbeReq;
+        use std::os::unix::fs::PermissionsExt;
+
+        let state_dir = temp_dir("mcp-scope");
+        let work_dir = temp_dir("mcp-scope-work");
+        std::fs::create_dir_all(&state_dir).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+        std::fs::create_dir_all(&work_dir).unwrap_or_else(|e| panic!("mkdir work: {e}"));
+
+        let mock_bin = state_dir.join("mock-mcp-server");
+        let script = "#!/bin/sh\n\
+while IFS= read -r line; do\n\
+  case \"$line\" in\n\
+    *'\"initialize\"'*)\n\
+      printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}\\n'\n\
+      ;;\n\
+    *'\"ping\"'*)\n\
+      printf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\\n'\n\
+      ;;\n\
+    *'\"tools/list\"'*)\n\
+      printf '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[{\"name\":\"echo_tool\",\"description\":\"Echo helper\"}]}}\\n'\n\
+      exit 0\n\
+      ;;\n\
+  esac\n\
+done\n";
+        std::fs::write(&mock_bin, script.as_bytes())
+            .unwrap_or_else(|e| panic!("write mock mcp: {e}"));
+        std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("chmod mock mcp: {e}"));
+
+        let mut hasher = Sha256::new();
+        hasher.update(script.as_bytes());
+        let sha_hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let path = mock_bin.to_string_lossy();
+        let cfg = serde_json::json!([
+            {
+                "server_id": "alpha",
+                "binary_path": path,
+                "args": [],
+                "env_allowlist": [],
+                "expected_sha256_hex": sha_hex
+            },
+            {
+                "server_id": "beta",
+                "binary_path": path,
+                "args": [],
+                "env_allowlist": [],
+                "expected_sha256_hex": sha_hex
+            }
+        ]);
+        std::fs::write(
+            state_dir.join("mcp-servers.json"),
+            serde_json::to_vec(&cfg).unwrap_or_default(),
+        )
+        .unwrap_or_else(|e| panic!("write cfg: {e}"));
+
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(
+            state_dir.clone(),
+            work_dir.clone(),
+        ))
+        .unwrap_or_else(|e| panic!("open runtime: {e}"));
+
+        // A fleet probe sees both servers and both tools.
+        let fleet = rt
+            .handle_mcp_probe(McpProbeReq { server_id: None })
+            .unwrap_or_else(|e| panic!("fleet probe: {e}"));
+        assert_eq!(fleet.probed_count, 2);
+        assert_eq!(fleet.healthy_count, 2);
+        assert_eq!(fleet.total_tools, 2);
+
+        // A targeted probe reports only the named server, not the whole fleet.
+        let single = rt
+            .handle_mcp_probe(McpProbeReq {
+                server_id: Some("alpha".to_owned()),
+            })
+            .unwrap_or_else(|e| panic!("single probe: {e}"));
+        assert_eq!(single.probed_count, 1);
+        assert_eq!(
+            single.healthy_count, 1,
+            "healthy_count must count only the probed server"
+        );
+        assert_eq!(
+            single.total_tools, 1,
+            "total_tools must count only the probed server"
+        );
+        assert_eq!(
+            single.tools.len(),
+            1,
+            "tools must list only the probed server"
+        );
+        assert_eq!(
+            single.servers.len(),
+            1,
+            "servers must list only the probed server"
+        );
+        assert!(
+            single.summary.contains("(1 tools"),
+            "summary tool count must scope to the probed server: {}",
+            single.summary
+        );
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[tokio::test]
     async fn live_uds_mcp_call_cedar_and_session_grants() {
         use sha2::{Digest, Sha256};
         use srx_proto::{
