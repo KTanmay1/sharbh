@@ -144,6 +144,7 @@ cmd: srx|diag|srx-diag|shipped||Emit strict-allowlist diagnostic bundles for air
 cmd: srx|diag bots|srx-diag-bots|shipped|--json,--state-dir|Print bot profile count, DLQ depth, and ambiguous-intent counters
 cmd: srx|diag bundle|srx-diag-bundle|shipped|--inspect,--out,--state-dir,--via-daemon|Emit a strict-allowlist diagnostic bundle without paths, prompts, or secrets
 cmd: srx|diag incident|srx-diag-incident|shipped|--out,--state-dir|Export a redacted offline forensic bundle for one review item
+cmd: srx|diag top|srx-diag-top|shipped|--json,--state-dir|Show live daemon diagnostic counters including speculative draft metrics
 cmd: srx|diff-comments|srx-diff-comments|shipped||List or add hash-anchored inline diff comments
 cmd: srx|diff-comments add|srx-diff-comments-add|shipped|--author,--body,--content-hash,--file,--json,--line-end,--line-start,--state-dir|Add a hash-anchored inline diff comment
 cmd: srx|diff-comments list|srx-diff-comments-list|shipped|--file,--json,--state-dir|List persisted inline diff comments
@@ -303,7 +304,9 @@ cmd: srx|machine forward-list|srx-machine-forward-list|shipped|--json,--state-di
 cmd: srx|machine forward-revoke|srx-machine-forward-revoke|shipped|--id,--json,--state-dir|Revoke a persisted FF-003 forward lease by UUID hex or FQDN via srx-remote
 cmd: srx|machine layout-check|srx-machine-layout-check|shipped|--file,--json|Validate a declarative remote split-pane layout snapshot via srx-remote
 cmd: srx|machine list|srx-machine-list|shipped|--json,--state-dir|List configured remote machines
+cmd: srx|machine oauth-check|srx-machine-oauth-check|shipped|--bind,--json,--provider-host,--ttl-secs|Verify loopback-only host-oauth PKCE S256 broker bounds and replay protection via srx-remote
 cmd: srx|machine remove|srx-machine-remove|shipped|--state-dir|Remove a registered remote machine by label or ID
+cmd: srx|machine ssh-check|srx-machine-ssh-check|shipped|--active-epoch-ns,--binary,--host-proto,--json,--plan,--simulate-probe-fail,--verifying-key|Verify a signed transactional remote srxd upgrade plan and rollback via srx-remote
 cmd: srx|machine wsl-check|srx-machine-wsl-check|shipped|--binary,--cid,--distro,--json,--login-shell,--port,--sha256,--tcp-any,--tcp-loopback|Verify a WSL 2 guest relay binary digest, vsock-only binding, and handshake via srx-remote
 cmd: srx|map|srx-map|shipped|--budget,--dry-run,--epic,--json,--max-rounds,--state-dir|Query the offline code map over IPC (0x0800..=0x08FF)
 cmd: srx|mcp|srx-mcp|shipped||Register, pin, inspect, and probe stdio MCP servers via srxd
@@ -338,6 +341,7 @@ cmd: srx|model import|srx-model-import|shipped|--json,--state-dir|Import a local
 cmd: srx|models|srx-models|shipped|--json,--provider|List offline curated models, or pull a local GGUF onto loopback
 cmd: srx|models pull|srx-models-pull|shipped|--from,--json,--state-dir|Discover a loopback engine or start `llama-server` from a local GGUF
 cmd: srx|notes|srx-notes|shipped||Inspect and query a marked File Graph vault via `srxd`
+cmd: srx|notes aliases|srx-notes-aliases|shipped|--json,--resolve,--unlinked,--vault|List vault page aliases, resolve an alias to its canonical page, or find unlinked alias mentions
 cmd: srx|notes assets|srx-notes-assets|shipped|--json,--vault|List safe vault-local raster assets inside `<vault_root>/assets/`
 cmd: srx|notes backlinks|srx-notes-backlinks|shipped|--json,--limit,--state-dir,--unlinked,--vault|List linked backlinks and optional unlinked FTS5 mentions for a page slug
 cmd: srx|notes datalog|srx-notes-datalog|shipped|--json,--limit,--preset,--state-dir,--vault|Run a stratified `#+BEGIN_QUERY` Datalog query on the vault graph (`0x0818`)
@@ -604,6 +608,11 @@ cmd: srx|space confirm-edit|srx-space-confirm-edit|shipped|--action-digest,--act
 cmd: srx|space create|srx-space-create|shipped|--id,--json,--seed-hex,--state-dir|Create a new Team Space and sign its genesis DAG node
 cmd: srx|space list|srx-space-list|shipped|--json,--limit,--state-dir|List active Team Spaces managed by `srxd`
 cmd: srx|space sync|srx-space-sync|shipped|--id,--json,--known,--state-dir|Sync missing DAG nodes and detached epoch header from `srxd`
+cmd: srx|speculate|srx-speculate|shipped||Inspect, open, discard, or freeze speculative drafts (`0x0BE0..=0x0BE3`)
+cmd: srx|speculate discard|srx-speculate-discard|shipped|--json,--reason,--state-dir|Discard a speculative draft and unpin its CAS evidence
+cmd: srx|speculate freeze|srx-speculate-freeze|shipped|--clear,--json,--reason,--state-dir|Freeze or unfreeze speculative drafts on Lane::Control
+cmd: srx|speculate list|srx-speculate-list|shipped|--head-oid,--json,--limit,--state-dir,--workspace-id|List speculative drafts and telemetry counters
+cmd: srx|speculate open|srx-speculate-open|shipped|--head-oid,--json,--state-dir|Open a verified Ready speculative draft
 cmd: srx|stats|srx-stats|shipped|--json,--state-dir|Show token and spend usage statistics
 cmd: srx|status|srx-status|shipped|--json,--state-dir|Show live daemon, thread, worktree, session, device, and usage status
 cmd: srx|surface|srx-surface|shipped|--json,--kiosk-tv,--tui,--ui,--web|Resolve automatic surface selection across CLI, TUI, GUI, Web, and TV
