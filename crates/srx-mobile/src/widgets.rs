@@ -19,6 +19,53 @@ use srx_kit::{
     ThemePickerModel, ToastSeverity, ToggleModel, TreeViewModel, pack_overflow_bar,
 };
 
+const MAX_OVERFLOW_ITEMS: usize = 64;
+const MAX_ACTION_ITEMS: usize = 128;
+const MAX_TOASTS: usize = 16;
+const MAX_STATUS_SEGMENTS: usize = 32;
+const MAX_TREE_ROWS: usize = 256;
+const MAX_TABLE_COLUMNS: usize = 32;
+const MAX_TABLE_ROWS: usize = 256;
+const MAX_ACCORDION_SECTIONS: usize = 64;
+
+fn sanitize_mobile_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 const fn severity_name(severity: ToastSeverity) -> &'static str {
     match severity {
         ToastSeverity::Pass => "pass",
@@ -85,13 +132,16 @@ impl MobileToggleView {
     #[must_use]
     pub fn from_model(id: impl Into<String>, model: &ToggleModel, form: MobileSurfaceForm) -> Self {
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
-            marker: model.marker().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
+            marker: sanitize_mobile_text(model.marker()),
             checked: model.is_checked(),
             disabled: model.is_disabled(),
             invalid: model.is_invalid(),
-            detail: model.detail().filter(|d| !d.is_empty()).map(str::to_owned),
+            detail: model
+                .detail()
+                .filter(|d| !d.is_empty())
+                .map(sanitize_mobile_text),
             min_target_pt: form.min_target_pt(),
             read_only: form.is_read_only(),
         }
@@ -144,7 +194,7 @@ impl MobileSelectView {
                         "[ ]"
                     };
                     MobileSelectOptionView {
-                        label: opt.label.clone(),
+                        label: sanitize_mobile_text(&opt.label),
                         disabled: opt.disabled,
                         selected,
                         focused,
@@ -156,9 +206,9 @@ impl MobileSelectView {
             Vec::new()
         };
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
-            display_label: model.display_label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
+            display_label: sanitize_mobile_text(model.display_label()),
             open: model.is_open(),
             disabled: model.is_disabled(),
             options,
@@ -188,9 +238,9 @@ impl MobileThemePickerView {
         form: MobileSurfaceForm,
     ) -> Self {
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
-            selected_slug: model.selected_theme().slug().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
+            selected_slug: sanitize_mobile_text(model.selected_theme().slug()),
             cvd_safe: model.cvd_safe(),
             min_target_pt: form.min_target_pt(),
             read_only: form.is_read_only(),
@@ -229,6 +279,7 @@ fn project_action_items(
     model
         .filtered_indices()
         .into_iter()
+        .take(MAX_ACTION_ITEMS)
         .filter_map(|idx| {
             let item = model.items().get(idx)?;
             let selected = model.selection().contains(idx);
@@ -244,8 +295,8 @@ fn project_action_items(
             };
             Some(MobileActionItemView {
                 id: item.id,
-                label: item.label.clone(),
-                detail: item.detail.clone(),
+                label: sanitize_mobile_text(&item.label),
+                detail: sanitize_mobile_text(&item.detail),
                 disabled: item.disabled,
                 selected,
                 focused,
@@ -265,8 +316,8 @@ impl MobileActionListView {
         form: MobileSurfaceForm,
     ) -> Self {
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             items: project_action_items(model, form),
             min_target_pt: form.min_target_pt(),
             read_only: form.is_read_only(),
@@ -316,9 +367,10 @@ impl MobileStatusToastView {
                 .iter()
                 .rev()
                 .filter(|t| !t.is_expired_at(now_ms))
+                .take(MAX_TOASTS)
                 .map(|t| MobileToastEntry {
-                    marker: t.severity.marker().to_owned(),
-                    message: t.message.clone(),
+                    marker: sanitize_mobile_text(t.severity.marker()),
+                    message: sanitize_mobile_text(&t.message),
                     severity: severity_name(t.severity).to_owned(),
                 })
                 .collect()
@@ -326,14 +378,15 @@ impl MobileStatusToastView {
         let segments = model
             .segments()
             .iter()
+            .take(MAX_STATUS_SEGMENTS)
             .map(|seg| MobileStatusSegment {
-                marker: seg.severity.marker().to_owned(),
-                label: seg.label.clone(),
+                marker: sanitize_mobile_text(seg.severity.marker()),
+                label: sanitize_mobile_text(&seg.label),
                 severity: severity_name(seg.severity).to_owned(),
             })
             .collect();
         Self {
-            id: id.into(),
+            id: sanitize_mobile_text(&id.into()),
             safety_sealed,
             toasts,
             segments,
@@ -374,6 +427,7 @@ impl MobileTreeView {
         let rows = model
             .filtered_visible_indices()
             .into_iter()
+            .take(MAX_TREE_ROWS)
             .filter_map(|idx| {
                 let node = model.nodes().get(idx)?;
                 let marker = if node.is_branch {
@@ -382,7 +436,7 @@ impl MobileTreeView {
                     "*"
                 };
                 Some(MobileTreeRowView {
-                    label: node.label.clone(),
+                    label: sanitize_mobile_text(&node.label),
                     depth: node.visual_indent().min(MAX_VISUAL_INDENT),
                     marker: marker.to_owned(),
                     is_branch: node.is_branch,
@@ -394,7 +448,7 @@ impl MobileTreeView {
             })
             .collect();
         Self {
-            id: id.into(),
+            id: sanitize_mobile_text(&id.into()),
             rows,
             read_only: form.is_read_only(),
         }
@@ -416,11 +470,11 @@ impl MobileProgressView {
     #[must_use]
     pub fn from_model(id: impl Into<String>, model: &ProgressMeterModel) -> Self {
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
             value_bps: model.value_bps().min(MAX_PROGRESS_BPS),
             max_bps: MAX_PROGRESS_BPS,
-            ascii_bar: model.format_ascii_bar(),
+            ascii_bar: sanitize_mobile_text(&model.format_ascii_bar()),
         }
     }
 }
@@ -438,9 +492,9 @@ impl MobileCrumbTrailView {
     #[must_use]
     pub fn from_model(id: impl Into<String>, model: &CrumbTrailModel, max_chars: usize) -> Self {
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
-            folded: model.format_folded(max_chars),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
+            folded: sanitize_mobile_text(&model.format_folded(max_chars)),
         }
     }
 }
@@ -475,6 +529,7 @@ impl MobileDataTableView {
         let headers = model
             .columns()
             .iter()
+            .take(MAX_TABLE_COLUMNS)
             .enumerate()
             .map(|(idx, col)| {
                 let marker = if sort_col == Some(idx) {
@@ -482,25 +537,34 @@ impl MobileDataTableView {
                 } else {
                     ""
                 };
-                format!("{}{marker}", col.title)
+                format!(
+                    "{}{}",
+                    sanitize_mobile_text(&col.title),
+                    sanitize_mobile_text(marker),
+                )
             })
             .collect();
         let rows = model
             .display_order()
             .iter()
-            .take(max_rows)
+            .take(max_rows.min(MAX_TABLE_ROWS))
             .enumerate()
             .filter_map(|(disp, &raw_idx)| {
                 let row = model.rows().get(raw_idx)?;
                 Some(MobileDataTableRowView {
-                    cells: row.cells.clone(),
+                    cells: row
+                        .cells
+                        .iter()
+                        .take(MAX_TABLE_COLUMNS)
+                        .map(|c| sanitize_mobile_text(c))
+                        .collect(),
                     disabled: row.disabled,
                     active: model.active_display_row() == Some(disp),
                 })
             })
             .collect();
         Self {
-            id: id.into(),
+            id: sanitize_mobile_text(&id.into()),
             headers,
             rows,
             read_only: form.is_read_only(),
@@ -532,9 +596,10 @@ impl MobileDialogSheetView {
     ) -> Self {
         let visible = model.is_visible(safety_sealed);
         let bottom_sheet = model.is_bottom_sheet(viewport_w);
+        let clean_id = sanitize_mobile_text(&id.into());
         if !visible {
             return Self {
-                id: id.into(),
+                id: clean_id,
                 visible: false,
                 bottom_sheet,
                 title: String::new(),
@@ -544,11 +609,11 @@ impl MobileDialogSheetView {
             };
         }
         Self {
-            id: id.into(),
+            id: clean_id,
             visible: true,
             bottom_sheet,
-            title: model.title().to_owned(),
-            body: model.body().to_owned(),
+            title: sanitize_mobile_text(model.title()),
+            body: sanitize_mobile_text(model.body()),
             actions: project_action_items(model.actions(), form),
             read_only: form.is_read_only(),
         }
@@ -587,11 +652,12 @@ impl MobileAccordionView {
         let sections = model
             .sections()
             .iter()
+            .take(MAX_ACCORDION_SECTIONS)
             .enumerate()
             .map(|(idx, sec)| MobileAccordionSectionView {
-                title: sec.title.clone(),
+                title: sanitize_mobile_text(&sec.title),
                 body: if sec.expanded {
-                    sec.body.clone()
+                    sanitize_mobile_text(&sec.body)
                 } else {
                     String::new()
                 },
@@ -603,7 +669,7 @@ impl MobileAccordionView {
             })
             .collect();
         Self {
-            id: id.into(),
+            id: sanitize_mobile_text(&id.into()),
             sections,
             read_only: form.is_read_only(),
         }
@@ -632,15 +698,15 @@ impl MobileTextFieldView {
         form: MobileSurfaceForm,
     ) -> Self {
         let error = match model.validation() {
-            TextFieldValidation::Invalid { message } => Some(message.clone()),
+            TextFieldValidation::Invalid { message } => Some(sanitize_mobile_text(message)),
             _ => None,
         };
         Self {
-            id: id.into(),
-            label: model.label().to_owned(),
-            placeholder: model.placeholder().to_owned(),
-            text: model.text().to_owned(),
-            preedit: model.preedit().text().to_owned(),
+            id: sanitize_mobile_text(&id.into()),
+            label: sanitize_mobile_text(model.label()),
+            placeholder: sanitize_mobile_text(model.placeholder()),
+            text: sanitize_mobile_text(model.text()),
+            preedit: sanitize_mobile_text(model.preedit().text()),
             error,
             min_target_pt: form.min_target_pt(),
             read_only: form.is_read_only(),
@@ -666,19 +732,20 @@ impl MobileOverflowBarView {
         gap_px: u32,
         items: &[OverflowBarItem],
     ) -> Self {
-        let packed = pack_overflow_bar(budget_px, gap_px, items);
+        let bounded = &items[..items.len().min(MAX_OVERFLOW_ITEMS)];
+        let packed = pack_overflow_bar(budget_px, gap_px, bounded);
         let visible_ids = packed
             .visible_indices
             .into_iter()
-            .filter_map(|i| items.get(i).map(|item| item.id.to_owned()))
+            .filter_map(|i| bounded.get(i).map(|item| sanitize_mobile_text(item.id)))
             .collect();
         let overflow_ids = packed
             .overflow_indices
             .into_iter()
-            .filter_map(|i| items.get(i).map(|item| item.id.to_owned()))
+            .filter_map(|i| bounded.get(i).map(|item| sanitize_mobile_text(item.id)))
             .collect();
         Self {
-            id: id.into(),
+            id: sanitize_mobile_text(&id.into()),
             visible_ids,
             overflow_ids,
             used_width_px: packed.used_width_px,
@@ -889,6 +956,171 @@ mod tests {
         for res in encoded {
             match res {
                 Ok(json) => assert!(json.starts_with('{')),
+                Err(err) => panic!("snapshot serialization failed: {err}"),
+            }
+        }
+    }
+
+    #[test]
+    fn core_snapshots_strip_ansi_bidi_and_cap_collections() {
+        let form = MobileSurfaceForm::Phone;
+        let hostile = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}\u{200B}txt\x1b\n";
+
+        let toggle = MobileToggleView::from_model(
+            hostile,
+            &ToggleModel::checkbox(1, hostile, true).with_detail(hostile),
+            form,
+        );
+        let mut select_model = SelectModel::new(
+            2,
+            hostile,
+            hostile,
+            vec![ActionItemModel::new(1, hostile, "")],
+        );
+        assert!(select_model.open_popup(false));
+        let select = MobileSelectView::from_model(hostile, &select_model, form);
+        let picker = MobileThemePickerView::from_model(
+            hostile,
+            &ThemePickerModel::new(3, hostile, ThemeId::SharbhDark, true),
+            form,
+        );
+        let actions = MobileActionListView::from_model(
+            hostile,
+            &ActionListModel::new(
+                4,
+                hostile,
+                (0..200)
+                    .map(|i| ActionItemModel::new(i, format!("{hostile}-{i}"), hostile))
+                    .collect(),
+                ActionListOrientation::Vertical,
+            ),
+            form,
+        );
+        let mut bar_model = StatusToastBarModel::new(
+            5,
+            hostile,
+            (0..60)
+                .map(|i| StatusSegment::new(i, format!("{hostile}-{i}"), ToastSeverity::Pass))
+                .collect(),
+        );
+        for i in 0..40 {
+            bar_model.push_toast(ToastItem::new(
+                i,
+                format!("{hostile}-{i}"),
+                ToastSeverity::Info,
+                0,
+                5_000,
+            ));
+        }
+        let toast_bar = MobileStatusToastView::from_model(hostile, &bar_model, 100, false);
+        let tree = MobileTreeView::from_model(
+            hostile,
+            &TreeViewModel::new(
+                6,
+                hostile,
+                (0..320)
+                    .map(|i| TreeNodeModel::leaf(i, None, 0, format!("{hostile}-{i}")))
+                    .collect(),
+            ),
+            form,
+        );
+        let progress =
+            MobileProgressView::from_model(hostile, &ProgressMeterModel::new(7, hostile, 5_000));
+        let crumbs = MobileCrumbTrailView::from_model(
+            hostile,
+            &CrumbTrailModel::new(8, hostile, vec![CrumbSegment::new(1, hostile)]),
+            40,
+        );
+        let table = MobileDataTableView::from_model(
+            hostile,
+            &DataTableModel::new(
+                9,
+                hostile,
+                (0..50)
+                    .map(|i| TableColumn::new(i, format!("{hostile}-c{i}"), 8))
+                    .collect(),
+                (0..320)
+                    .map(|i| TableRow::new(i, (0..50).map(|_| hostile.to_owned()).collect()))
+                    .collect(),
+            ),
+            500,
+            form,
+        );
+        let sheet_model = DialogSheetModel::new(
+            10,
+            hostile,
+            hostile,
+            vec![ActionItemModel::new(1, hostile, "")],
+            true,
+        );
+        let sheet_hidden =
+            MobileDialogSheetView::from_model(hostile, &sheet_model, 390, true, form);
+        let sheet_open = MobileDialogSheetView::from_model(hostile, &sheet_model, 390, false, form);
+        let accordion = MobileAccordionView::from_model(
+            hostile,
+            &AccordionGroupModel::new(
+                11,
+                hostile,
+                (0..90)
+                    .map(|i| AccordionSection::new(i, format!("{hostile}-{i}"), hostile, true))
+                    .collect(),
+                true,
+            ),
+            form,
+        );
+        let mut field_model = TextFieldModel::new(12, hostile, hostile, 128);
+        let _ = field_model.insert_str(hostile);
+        field_model.set_preedit(hostile, &[]);
+        field_model.validate_with(|_| TextFieldValidation::Invalid {
+            message: hostile.to_owned(),
+        });
+        let field = MobileTextFieldView::from_model(hostile, &field_model, form);
+        let overflow_items: Vec<_> = (0..100)
+            .map(|i| OverflowBarItem {
+                id: hostile,
+                min_width_px: 1,
+                priority: i as u8,
+            })
+            .collect();
+        let overflow = MobileOverflowBarView::pack(hostile, 10_000, 1, &overflow_items);
+
+        assert!(actions.items.len() <= MAX_ACTION_ITEMS);
+        assert!(toast_bar.toasts.len() <= MAX_TOASTS);
+        assert!(toast_bar.segments.len() <= MAX_STATUS_SEGMENTS);
+        assert!(tree.rows.len() <= MAX_TREE_ROWS);
+        assert!(table.headers.len() <= MAX_TABLE_COLUMNS);
+        assert!(table.rows.len() <= MAX_TABLE_ROWS);
+        assert!(
+            table
+                .rows
+                .iter()
+                .all(|r| r.cells.len() <= MAX_TABLE_COLUMNS)
+        );
+        assert!(accordion.sections.len() <= MAX_ACCORDION_SECTIONS);
+        assert!(overflow.visible_ids.len() + overflow.overflow_ids.len() <= MAX_OVERFLOW_ITEMS);
+
+        for res in [
+            serde_json::to_string(&toggle),
+            serde_json::to_string(&select),
+            serde_json::to_string(&picker),
+            serde_json::to_string(&actions),
+            serde_json::to_string(&toast_bar),
+            serde_json::to_string(&tree),
+            serde_json::to_string(&progress),
+            serde_json::to_string(&crumbs),
+            serde_json::to_string(&table),
+            serde_json::to_string(&sheet_hidden),
+            serde_json::to_string(&sheet_open),
+            serde_json::to_string(&accordion),
+            serde_json::to_string(&field),
+            serde_json::to_string(&overflow),
+        ] {
+            match res {
+                Ok(json) => {
+                    assert!(!json.contains("\\u001b"));
+                    assert!(!json.contains('\u{202E}'));
+                    assert!(!json.contains('\u{200B}'));
+                }
                 Err(err) => panic!("snapshot serialization failed: {err}"),
             }
         }

@@ -18,6 +18,15 @@ use srx_kit::{
     ToggleModel, TreeViewModel, pack_overflow_bar,
 };
 
+const MAX_OVERFLOW_ITEMS: usize = 64;
+const MAX_ACTION_ITEMS: usize = 128;
+const MAX_TOASTS: usize = 16;
+const MAX_STATUS_SEGMENTS: usize = 32;
+const MAX_TREE_ROWS: usize = 256;
+const MAX_TABLE_COLUMNS: usize = 32;
+const MAX_TABLE_ROWS: usize = 256;
+const MAX_ACCORDION_SECTIONS: usize = 64;
+
 pub(crate) fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -31,6 +40,44 @@ pub(crate) fn escape_html(input: &str) -> String {
         }
     }
     out
+}
+
+fn escape_clean_html(input: &str) -> String {
+    let mut cleaned = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    escape_html(&cleaned)
 }
 
 const fn severity_class(severity: ToastSeverity) -> &'static str {
@@ -60,16 +107,16 @@ pub fn render_toggle_html(id: &str, model: &ToggleModel) -> String {
         .map(|d| {
             format!(
                 " <span class=\"srx-widget-muted\">({})</span>",
-                escape_html(d)
+                escape_clean_html(d)
             )
         })
         .unwrap_or_default();
     format!(
         "<span class=\"srx-widget srx-widget-toggle {state_class}\" data-widget-id=\"{id}\" role=\"switch\" aria-checked=\"{checked}\"><span class=\"srx-widget-marker\">{marker}</span> {label}{detail}</span>",
-        id = escape_html(id),
+        id = escape_clean_html(id),
         checked = model.is_checked(),
-        marker = escape_html(model.marker()),
-        label = escape_html(model.label()),
+        marker = escape_clean_html(model.marker()),
+        label = escape_clean_html(model.label()),
     )
 }
 
@@ -79,9 +126,9 @@ pub fn render_select_html(id: &str, model: &SelectModel) -> String {
     let chevron = if model.is_open() { "[^]" } else { "[v]" };
     let mut out = format!(
         "<div class=\"srx-widget srx-widget-select\" data-widget-id=\"{id}\"><div class=\"srx-widget-select-trigger\">{label}: {display} <span class=\"srx-widget-marker\">{chevron}</span></div>",
-        id = escape_html(id),
-        label = escape_html(model.label()),
-        display = escape_html(model.display_label()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
+        display = escape_clean_html(model.display_label()),
     );
     if model.is_open() && !model.is_disabled() {
         out.push_str("<ul class=\"srx-widget-select-list\" role=\"listbox\">");
@@ -104,7 +151,7 @@ pub fn render_select_html(id: &str, model: &SelectModel) -> String {
             };
             out.push_str(&format!(
                 "<li class=\"{cls}\"><span class=\"srx-widget-marker\">{marker}</span> {}</li>",
-                escape_html(&item.label),
+                escape_clean_html(&item.label),
             ));
         }
         out.push_str("</ul>");
@@ -128,9 +175,9 @@ pub fn render_theme_picker_html(id: &str, model: &ThemePickerModel) -> String {
     };
     format!(
         "<div class=\"srx-widget srx-widget-theme-picker\" data-widget-id=\"{id}\"><span>{label}: {slug}</span> <span class=\"{cvd_cls}\">{cvd_tag}</span></div>",
-        id = escape_html(id),
-        label = escape_html(model.label()),
-        slug = escape_html(model.selected_theme().slug()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
+        slug = escape_clean_html(model.selected_theme().slug()),
     )
 }
 
@@ -139,10 +186,10 @@ pub fn render_theme_picker_html(id: &str, model: &ThemePickerModel) -> String {
 pub fn render_action_list_html(id: &str, model: &ActionListModel) -> String {
     let mut out = format!(
         "<ul class=\"srx-widget srx-widget-actions\" data-widget-id=\"{id}\" aria-label=\"{label}\">",
-        id = escape_html(id),
-        label = escape_html(model.label()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
     );
-    for idx in model.filtered_indices() {
+    for idx in model.filtered_indices().into_iter().take(MAX_ACTION_ITEMS) {
         let Some(item) = model.items().get(idx) else {
             continue;
         };
@@ -158,12 +205,12 @@ pub fn render_action_list_html(id: &str, model: &ActionListModel) -> String {
         } else {
             format!(
                 " <span class=\"srx-widget-muted\">{}</span>",
-                escape_html(&item.detail)
+                escape_clean_html(&item.detail)
             )
         };
         out.push_str(&format!(
             "<li class=\"{cls}\">{}{}</li>",
-            escape_html(&item.label),
+            escape_clean_html(&item.label),
             detail
         ));
     }
@@ -181,28 +228,31 @@ pub fn render_status_toast_bar_html(
 ) -> String {
     let mut out = format!(
         "<div class=\"srx-widget srx-widget-status-toast\" data-widget-id=\"{id}\">",
-        id = escape_html(id),
+        id = escape_clean_html(id),
     );
     if !safety_sealed {
-        for toast in model.toasts().iter().rev() {
-            if toast.is_expired_at(now_ms) {
-                continue;
-            }
+        for toast in model
+            .toasts()
+            .iter()
+            .rev()
+            .filter(|t| !t.is_expired_at(now_ms))
+            .take(MAX_TOASTS)
+        {
             out.push_str(&format!(
                 "<div class=\"srx-widget-toast {cls}\" role=\"status\"><span class=\"srx-widget-marker\">{marker}</span> {msg}</div>",
                 cls = severity_class(toast.severity),
-                marker = escape_html(toast.severity.marker()),
-                msg = escape_html(&toast.message),
+                marker = escape_clean_html(toast.severity.marker()),
+                msg = escape_clean_html(&toast.message),
             ));
         }
     }
     out.push_str("<div class=\"srx-widget-status-bar\">");
-    for seg in model.segments() {
+    for seg in model.segments().iter().take(MAX_STATUS_SEGMENTS) {
         out.push_str(&format!(
             "<span class=\"srx-widget-segment {cls}\"><span class=\"srx-widget-marker\">{marker}</span> {label}</span>",
             cls = severity_class(seg.severity),
-            marker = escape_html(seg.severity.marker()),
-            label = escape_html(&seg.label),
+            marker = escape_clean_html(seg.severity.marker()),
+            label = escape_clean_html(&seg.label),
         ));
     }
     out.push_str("</div></div>");
@@ -214,9 +264,13 @@ pub fn render_status_toast_bar_html(
 pub fn render_tree_view_html(id: &str, model: &TreeViewModel) -> String {
     let mut out = format!(
         "<ul class=\"srx-widget srx-widget-tree\" data-widget-id=\"{id}\" role=\"tree\">",
-        id = escape_html(id),
+        id = escape_clean_html(id),
     );
-    for idx in model.filtered_visible_indices() {
+    for idx in model
+        .filtered_visible_indices()
+        .into_iter()
+        .take(MAX_TREE_ROWS)
+    {
         let Some(node) = model.nodes().get(idx) else {
             continue;
         };
@@ -235,7 +289,7 @@ pub fn render_tree_view_html(id: &str, model: &TreeViewModel) -> String {
         };
         out.push_str(&format!(
             "<li class=\"srx-widget-tree-depth-{depth} {cls}\" role=\"treeitem\"><span class=\"srx-widget-marker\">{marker}</span> {}</li>",
-            escape_html(&node.label),
+            escape_clean_html(&node.label),
         ));
     }
     out.push_str("</ul>");
@@ -247,9 +301,9 @@ pub fn render_tree_view_html(id: &str, model: &TreeViewModel) -> String {
 pub fn render_progress_meter_html(id: &str, model: &ProgressMeterModel) -> String {
     format!(
         "<div class=\"srx-widget srx-widget-progress\" data-widget-id=\"{id}\"><div class=\"srx-widget-progress-head\"><span>{label}</span> <span class=\"srx-widget-marker\">{bar}</span></div><progress class=\"srx-widget-progress-bar\" max=\"{max}\" value=\"{val}\"></progress></div>",
-        id = escape_html(id),
-        label = escape_html(model.label()),
-        bar = escape_html(&model.format_ascii_bar()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
+        bar = escape_clean_html(&model.format_ascii_bar()),
         max = MAX_PROGRESS_BPS,
         val = model.value_bps().min(MAX_PROGRESS_BPS),
     )
@@ -260,9 +314,9 @@ pub fn render_progress_meter_html(id: &str, model: &ProgressMeterModel) -> Strin
 pub fn render_crumb_trail_html(id: &str, model: &CrumbTrailModel, max_chars: usize) -> String {
     format!(
         "<nav class=\"srx-widget srx-widget-crumbs\" data-widget-id=\"{id}\" aria-label=\"{label}\">{folded}</nav>",
-        id = escape_html(id),
-        label = escape_html(model.label()),
-        folded = escape_html(&model.format_folded(max_chars)),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
+        folded = escape_clean_html(&model.format_folded(max_chars)),
     )
 }
 
@@ -272,9 +326,9 @@ pub fn render_data_table_html(id: &str, model: &DataTableModel, max_rows: usize)
     let (sort_col, sort_order) = model.sort_state();
     let mut out = format!(
         "<table class=\"srx-widget srx-widget-table\" data-widget-id=\"{id}\"><thead><tr>",
-        id = escape_html(id),
+        id = escape_clean_html(id),
     );
-    for (idx, col) in model.columns().iter().enumerate() {
+    for (idx, col) in model.columns().iter().take(MAX_TABLE_COLUMNS).enumerate() {
         let marker = if sort_col == Some(idx) {
             sort_order.marker()
         } else {
@@ -282,12 +336,17 @@ pub fn render_data_table_html(id: &str, model: &DataTableModel, max_rows: usize)
         };
         out.push_str(&format!(
             "<th>{}{}</th>",
-            escape_html(&col.title),
-            escape_html(marker)
+            escape_clean_html(&col.title),
+            escape_clean_html(marker)
         ));
     }
     out.push_str("</tr></thead><tbody>");
-    for (disp, &raw_idx) in model.display_order().iter().take(max_rows).enumerate() {
+    for (disp, &raw_idx) in model
+        .display_order()
+        .iter()
+        .take(max_rows.min(MAX_TABLE_ROWS))
+        .enumerate()
+    {
         let Some(row) = model.rows().get(raw_idx) else {
             continue;
         };
@@ -299,8 +358,8 @@ pub fn render_data_table_html(id: &str, model: &DataTableModel, max_rows: usize)
             ""
         };
         out.push_str(&format!("<tr class=\"{cls}\">"));
-        for cell in &row.cells {
-            out.push_str(&format!("<td>{}</td>", escape_html(cell)));
+        for cell in row.cells.iter().take(MAX_TABLE_COLUMNS) {
+            out.push_str(&format!("<td>{}</td>", escape_clean_html(cell)));
         }
         out.push_str("</tr>");
     }
@@ -326,9 +385,9 @@ pub fn render_dialog_sheet_html(
     };
     format!(
         "<div class=\"srx-widget srx-widget-dialog {sheet_cls}\" data-widget-id=\"{id}\" role=\"dialog\"><h3>{title}</h3><p>{body}</p>{actions}</div>",
-        id = escape_html(id),
-        title = escape_html(model.title()),
-        body = escape_html(model.body()),
+        id = escape_clean_html(id),
+        title = escape_clean_html(model.title()),
+        body = escape_clean_html(model.body()),
         actions = render_action_list_html(id, model.actions()),
     )
 }
@@ -338,14 +397,14 @@ pub fn render_dialog_sheet_html(
 pub fn render_accordion_group_html(id: &str, model: &AccordionGroupModel) -> String {
     let mut out = format!(
         "<div class=\"srx-widget srx-widget-accordion\" data-widget-id=\"{id}\">",
-        id = escape_html(id),
+        id = escape_clean_html(id),
     );
-    for sec in model.sections() {
+    for sec in model.sections().iter().take(MAX_ACCORDION_SECTIONS) {
         let open_attr = if sec.expanded { " open" } else { "" };
         out.push_str(&format!(
             "<details class=\"srx-widget-accordion-item\"{open_attr}><summary>{}</summary><p>{}</p></details>",
-            escape_html(&sec.title),
-            escape_html(&sec.body),
+            escape_clean_html(&sec.title),
+            escape_clean_html(&sec.body),
         ));
     }
     out.push_str("</div>");
@@ -358,7 +417,7 @@ pub fn render_text_field_html(id: &str, model: &TextFieldModel) -> String {
     let text_part = if model.text().is_empty() && model.preedit().is_empty() {
         format!(
             "<span class=\"srx-widget-muted\">{}</span>",
-            escape_html(model.placeholder())
+            escape_clean_html(model.placeholder())
         )
     } else {
         let preedit = if model.preedit().is_empty() {
@@ -366,22 +425,22 @@ pub fn render_text_field_html(id: &str, model: &TextFieldModel) -> String {
         } else {
             format!(
                 "<u class=\"srx-widget-accent\">{}</u>",
-                escape_html(model.preedit().text())
+                escape_clean_html(model.preedit().text())
             )
         };
-        format!("{}{}", escape_html(model.text()), preedit)
+        format!("{}{}", escape_clean_html(model.text()), preedit)
     };
     let validation = match model.validation() {
         TextFieldValidation::Valid => String::new(),
         TextFieldValidation::Invalid { message } => format!(
             " <span class=\"srx-widget-fail\">[ERR: {}]</span>",
-            escape_html(message)
+            escape_clean_html(message)
         ),
     };
     format!(
         "<div class=\"srx-widget srx-widget-field\" data-widget-id=\"{id}\"><span class=\"srx-widget-muted\">{label}:</span> {text_part}{validation}</div>",
-        id = escape_html(id),
-        label = escape_html(model.label()),
+        id = escape_clean_html(id),
+        label = escape_clean_html(model.label()),
     )
 }
 
@@ -393,18 +452,19 @@ pub fn render_overflow_bar_html(
     gap_px: u32,
     items: &[(OverflowBarItem, String)],
 ) -> String {
-    let specs: Vec<OverflowBarItem> = items.iter().map(|(item, _)| *item).collect();
+    let bounded = &items[..items.len().min(MAX_OVERFLOW_ITEMS)];
+    let specs: Vec<OverflowBarItem> = bounded.iter().map(|(item, _)| *item).collect();
     let packed = pack_overflow_bar(budget_px, gap_px, &specs);
     let mut out = format!(
         "<div class=\"srx-widget srx-widget-overflow\" data-widget-id=\"{id}\">",
-        id = escape_html(id),
+        id = escape_clean_html(id),
     );
     for idx in packed.visible_indices {
-        if let Some((spec, label)) = items.get(idx) {
+        if let Some((spec, label)) = bounded.get(idx) {
             out.push_str(&format!(
                 "<span class=\"srx-widget-overflow-item\" data-item-id=\"{}\">{}</span>",
-                escape_html(spec.id),
-                escape_html(label),
+                escape_clean_html(spec.id),
+                escape_clean_html(label),
             ));
         }
     }
@@ -516,5 +576,145 @@ mod tests {
         let wide = render_overflow_bar_html("status", 240, 8, &items);
         assert!(wide.contains("F2:BAL"));
         assert!(wide.contains("Cmd+K"));
+    }
+
+    #[test]
+    fn core_html_presenters_strip_ansi_bidi_escape_xss_and_cap_collections() {
+        let dirty =
+            "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n<img src=x><script>1</script>";
+
+        let toggle = ToggleModel::checkbox(1, dirty, true).with_detail(dirty);
+        let mut select =
+            SelectModel::new(2, dirty, dirty, vec![ActionItemModel::new(1, dirty, "")]);
+        assert!(select.open_popup(false));
+        let picker = ThemePickerModel::new(3, dirty, ThemeId::SharbhDark, true);
+        let actions = ActionListModel::new(
+            4,
+            dirty,
+            (0..200)
+                .map(|i| ActionItemModel::new(i, format!("{dirty}-{i}"), dirty))
+                .collect(),
+            ActionListOrientation::Vertical,
+        );
+        let mut bar = StatusToastBarModel::new(
+            5,
+            dirty,
+            (0..60)
+                .map(|i| StatusSegment::new(i, format!("{dirty}-{i}"), ToastSeverity::Pass))
+                .collect(),
+        );
+        for i in 0..40 {
+            bar.push_toast(ToastItem::new(
+                i,
+                format!("{dirty}-{i}"),
+                ToastSeverity::Info,
+                0,
+                5_000,
+            ));
+        }
+        let tree = TreeViewModel::new(
+            6,
+            dirty,
+            (0..320)
+                .map(|i| TreeNodeModel::leaf(i, None, 0, format!("{dirty}-{i}")))
+                .collect(),
+        );
+        let meter = ProgressMeterModel::new(7, dirty, 5_000);
+        let crumbs = CrumbTrailModel::new(8, dirty, vec![CrumbSegment::new(1, dirty)]);
+        let table = DataTableModel::new(
+            9,
+            dirty,
+            (0..50)
+                .map(|i| TableColumn::new(i, format!("{dirty}-c{i}"), 8))
+                .collect(),
+            (0..320)
+                .map(|i| TableRow::new(i, (0..50).map(|_| dirty.to_owned()).collect()))
+                .collect(),
+        );
+        let sheet = DialogSheetModel::new(
+            10,
+            dirty,
+            dirty,
+            vec![ActionItemModel::new(1, dirty, "")],
+            true,
+        );
+        let acc = AccordionGroupModel::new(
+            11,
+            dirty,
+            (0..90)
+                .map(|i| AccordionSection::new(i, format!("{dirty}-{i}"), dirty, true))
+                .collect(),
+            true,
+        );
+        let mut field = TextFieldModel::new(12, dirty, dirty, 128);
+        let _ = field.insert_str(dirty);
+        field.set_preedit(dirty, &[]);
+        field.validate_with(|_| TextFieldValidation::Invalid {
+            message: dirty.to_owned(),
+        });
+        let overflow_items: Vec<_> = (0..100)
+            .map(|i| {
+                (
+                    OverflowBarItem {
+                        id: dirty,
+                        min_width_px: 1,
+                        priority: i as u8,
+                    },
+                    format!("{dirty}-{i}"),
+                )
+            })
+            .collect();
+
+        let actions_html = render_action_list_html(dirty, &actions);
+        let action_count = actions_html.matches("<li ").count();
+        assert!(action_count > 0 && action_count <= MAX_ACTION_ITEMS);
+
+        let toast_html = render_status_toast_bar_html(dirty, &bar, 100, false);
+        let toast_count = toast_html.matches("role=\"status\"").count();
+        assert!(toast_count > 0 && toast_count <= MAX_TOASTS);
+        let seg_count = toast_html.matches("srx-widget-segment").count();
+        assert!(seg_count > 0 && seg_count <= MAX_STATUS_SEGMENTS);
+
+        let tree_html = render_tree_view_html(dirty, &tree);
+        let tree_count = tree_html.matches("role=\"treeitem\"").count();
+        assert!(tree_count > 0 && tree_count <= MAX_TREE_ROWS);
+
+        let table_html = render_data_table_html(dirty, &table, 500);
+        let th_count = table_html.matches("<th>").count();
+        assert!(th_count > 0 && th_count <= MAX_TABLE_COLUMNS);
+        let tr_count = table_html.matches("<tr ").count();
+        assert!(tr_count > 0 && tr_count <= MAX_TABLE_ROWS);
+
+        let acc_html = render_accordion_group_html(dirty, &acc);
+        let acc_count = acc_html.matches("<details ").count();
+        assert!(acc_count > 0 && acc_count <= MAX_ACCORDION_SECTIONS);
+
+        let overflow_html = render_overflow_bar_html(dirty, 10_000, 1, &overflow_items);
+        let overflow_count = overflow_html.matches("srx-widget-overflow-item").count();
+        assert!(overflow_count > 0 && overflow_count <= MAX_OVERFLOW_ITEMS);
+
+        for html in [
+            render_toggle_html(dirty, &toggle),
+            render_select_html(dirty, &select),
+            render_theme_picker_html(dirty, &picker),
+            actions_html,
+            toast_html,
+            tree_html,
+            render_progress_meter_html(dirty, &meter),
+            render_crumb_trail_html(dirty, &crumbs, 40),
+            table_html,
+            render_dialog_sheet_html(dirty, &sheet, 1024, false),
+            acc_html,
+            render_text_field_html(dirty, &field),
+            overflow_html,
+        ] {
+            assert!(!html.contains('\x1b'));
+            assert!(!html.contains('\u{202E}'));
+            assert!(!html.contains('\n'));
+            assert!(!html.contains("<img"));
+            assert!(!html.contains("<script"));
+            assert!(!html.contains("style="));
+            assert!(html.contains("Redtxt"));
+        }
     }
 }

@@ -27,6 +27,54 @@ use srx_kit::{
 };
 use srx_proto::FidelityProfile;
 
+const MAX_OVERFLOW_ITEMS: usize = 64;
+const MAX_OVERFLOW_GAP: usize = 16;
+const MAX_ACTION_ITEMS: usize = 128;
+const MAX_TOASTS: usize = 16;
+const MAX_STATUS_SEGMENTS: usize = 32;
+const MAX_TREE_ROWS: usize = 256;
+const MAX_TABLE_COLUMNS: usize = 32;
+const MAX_TABLE_ROWS: usize = 256;
+const MAX_ACCORDION_SECTIONS: usize = 64;
+
+fn sanitize_tui_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if srx_kit::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Resolved Ratatui styles for `srx-kit` widget presenters.
 #[derive(Clone, Copy, Debug)]
 pub struct TuiWidgetTheme {
@@ -126,16 +174,18 @@ pub fn render_overflow_bar_line(
     gap_cols: u32,
     entries: &[(OverflowBarItem, String, Style)],
 ) -> Line<'static> {
-    let specs: Vec<OverflowBarItem> = entries.iter().map(|(item, _, _)| *item).collect();
-    let packed = pack_overflow_bar(budget_cols, gap_cols, &specs);
-    let gap = " ".repeat(gap_cols as usize);
+    let bounded = &entries[..entries.len().min(MAX_OVERFLOW_ITEMS)];
+    let capped_gap = gap_cols.min(MAX_OVERFLOW_GAP as u32);
+    let specs: Vec<OverflowBarItem> = bounded.iter().map(|(item, _, _)| *item).collect();
+    let packed = pack_overflow_bar(budget_cols, capped_gap, &specs);
+    let gap = " ".repeat(capped_gap as usize);
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (pos, idx) in packed.visible_indices.into_iter().enumerate() {
-        if let Some((_, text, style)) = entries.get(idx) {
+        if let Some((_, text, style)) = bounded.get(idx) {
             if pos > 0 && !gap.is_empty() {
                 spans.push(Span::raw(gap.clone()));
             }
-            spans.push(Span::styled(text.clone(), *style));
+            spans.push(Span::styled(sanitize_tui_text(text), *style));
         }
     }
     Line::from(spans)
@@ -154,13 +204,16 @@ pub fn render_toggle_line(model: &ToggleModel, theme: &TuiWidgetTheme) -> Line<'
         theme.fg
     };
     let mut spans = vec![
-        Span::styled(format!("{} ", model.marker()), style),
-        Span::styled(model.label().to_owned(), style),
+        Span::styled(format!("{} ", sanitize_tui_text(model.marker())), style),
+        Span::styled(sanitize_tui_text(model.label()), style),
     ];
     if let Some(detail) = model.detail()
         && !detail.is_empty()
     {
-        spans.push(Span::styled(format!(" ({detail})"), theme.muted));
+        spans.push(Span::styled(
+            format!(" ({})", sanitize_tui_text(detail)),
+            theme.muted,
+        ));
     }
     Line::from(spans)
 }
@@ -177,7 +230,11 @@ pub fn render_select_lines(model: &SelectModel, theme: &TuiWidgetTheme) -> Vec<L
         theme.fg
     };
     let mut lines = vec![Line::from(vec![Span::styled(
-        format!("{}: {} {chevron}", model.label(), model.display_label()),
+        format!(
+            "{}: {} {chevron}",
+            sanitize_tui_text(model.label()),
+            sanitize_tui_text(model.display_label()),
+        ),
         base_style,
     )])];
     if model.is_open() && !model.is_disabled() {
@@ -201,7 +258,7 @@ pub fn render_select_lines(model: &SelectModel, theme: &TuiWidgetTheme) -> Vec<L
                 theme.fg
             };
             lines.push(Line::from(Span::styled(
-                format!("  {marker} {}", item.label),
+                format!("  {marker} {}", sanitize_tui_text(&item.label)),
                 item_style,
             )));
         }
@@ -216,7 +273,7 @@ pub fn render_action_list_lines(
     theme: &TuiWidgetTheme,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    for idx in model.filtered_indices() {
+    for idx in model.filtered_indices().into_iter().take(MAX_ACTION_ITEMS) {
         let Some(item) = model.items().get(idx) else {
             continue;
         };
@@ -238,9 +295,15 @@ pub fn render_action_list_lines(
         } else {
             theme.fg
         };
-        let mut spans = vec![Span::styled(format!("{marker} {}", item.label), style)];
+        let mut spans = vec![Span::styled(
+            format!("{marker} {}", sanitize_tui_text(&item.label)),
+            style,
+        )];
         if !item.detail.is_empty() {
-            spans.push(Span::styled(format!("  {}", item.detail), theme.muted));
+            spans.push(Span::styled(
+                format!("  {}", sanitize_tui_text(&item.detail)),
+                theme.muted,
+            ));
         }
         lines.push(Line::from(spans));
     }
@@ -257,23 +320,39 @@ pub fn render_status_toast_lines(
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if !safety_sealed {
-        for toast in model.toasts().iter().rev() {
-            if toast.is_expired_at(now_ms) {
-                continue;
-            }
+        for toast in model
+            .toasts()
+            .iter()
+            .rev()
+            .filter(|t| !t.is_expired_at(now_ms))
+            .take(MAX_TOASTS)
+        {
             lines.push(Line::from(Span::styled(
-                format!("{} {}", toast.severity.marker(), toast.message),
+                format!(
+                    "{} {}",
+                    sanitize_tui_text(toast.severity.marker()),
+                    sanitize_tui_text(&toast.message),
+                ),
                 theme.severity_style(toast.severity),
             )));
         }
     }
     let mut spans = Vec::new();
-    for (idx, seg) in model.segments().iter().enumerate() {
+    for (idx, seg) in model
+        .segments()
+        .iter()
+        .take(MAX_STATUS_SEGMENTS)
+        .enumerate()
+    {
         if idx > 0 {
             spans.push(Span::styled(" | ", theme.muted));
         }
         spans.push(Span::styled(
-            format!("{} {}", seg.severity.marker(), seg.label),
+            format!(
+                "{} {}",
+                sanitize_tui_text(seg.severity.marker()),
+                sanitize_tui_text(&seg.label),
+            ),
             theme.severity_style(seg.severity),
         ));
     }
@@ -296,7 +375,11 @@ pub fn render_theme_picker_line(model: &ThemePickerModel, theme: &TuiWidgetTheme
     };
     Line::from(vec![
         Span::styled(
-            format!("{}: {} ", model.label(), model.selected_theme().slug()),
+            format!(
+                "{}: {} ",
+                sanitize_tui_text(model.label()),
+                sanitize_tui_text(model.selected_theme().slug()),
+            ),
             if model.is_focused() {
                 theme.accent.add_modifier(Modifier::BOLD)
             } else {
@@ -311,7 +394,11 @@ pub fn render_theme_picker_line(model: &ThemePickerModel, theme: &TuiWidgetTheme
 #[must_use]
 pub fn render_tree_view_lines(model: &TreeViewModel, theme: &TuiWidgetTheme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    for idx in model.filtered_visible_indices() {
+    for idx in model
+        .filtered_visible_indices()
+        .into_iter()
+        .take(MAX_TREE_ROWS)
+    {
         let Some(node) = model.nodes().get(idx) else {
             continue;
         };
@@ -330,7 +417,7 @@ pub fn render_tree_view_lines(model: &TreeViewModel, theme: &TuiWidgetTheme) -> 
             theme.fg
         };
         lines.push(Line::from(Span::styled(
-            format!("{indent}{marker} {}", node.label),
+            format!("{indent}{marker} {}", sanitize_tui_text(&node.label)),
             style,
         )));
     }
@@ -349,8 +436,8 @@ pub fn render_progress_meter_line(
         theme.accent
     };
     Line::from(vec![
-        Span::styled(format!("{}: ", model.label()), theme.fg),
-        Span::styled(model.format_ascii_bar(), fill_style),
+        Span::styled(format!("{}: ", sanitize_tui_text(model.label())), theme.fg),
+        Span::styled(sanitize_tui_text(&model.format_ascii_bar()), fill_style),
     ])
 }
 
@@ -362,7 +449,7 @@ pub fn render_crumb_trail_line(
     theme: &TuiWidgetTheme,
 ) -> Line<'static> {
     Line::from(Span::styled(
-        model.format_folded(max_chars),
+        sanitize_tui_text(&model.format_folded(max_chars)),
         if model.is_focused() {
             theme.accent
         } else {
@@ -382,6 +469,7 @@ pub fn render_data_table_lines(
     let header_cells: Vec<String> = model
         .columns()
         .iter()
+        .take(MAX_TABLE_COLUMNS)
         .enumerate()
         .map(|(idx, col)| {
             let marker = if sort_col == Some(idx) {
@@ -389,14 +477,23 @@ pub fn render_data_table_lines(
             } else {
                 ""
             };
-            format!("{}{marker}", col.title)
+            format!(
+                "{}{}",
+                sanitize_tui_text(&col.title),
+                sanitize_tui_text(marker),
+            )
         })
         .collect();
     let mut lines = vec![Line::from(Span::styled(
         header_cells.join(" | "),
         theme.accent.add_modifier(Modifier::BOLD),
     ))];
-    for (disp, &raw_idx) in model.display_order().iter().take(max_rows).enumerate() {
+    for (disp, &raw_idx) in model
+        .display_order()
+        .iter()
+        .take(max_rows.min(MAX_TABLE_ROWS))
+        .enumerate()
+    {
         let Some(row) = model.rows().get(raw_idx) else {
             continue;
         };
@@ -408,7 +505,13 @@ pub fn render_data_table_lines(
         } else {
             theme.fg
         };
-        lines.push(Line::from(Span::styled(row.cells.join(" | "), style)));
+        let cells: Vec<String> = row
+            .cells
+            .iter()
+            .take(MAX_TABLE_COLUMNS)
+            .map(|c| sanitize_tui_text(c))
+            .collect();
+        lines.push(Line::from(Span::styled(cells.join(" | "), style)));
     }
     lines
 }
@@ -425,10 +528,10 @@ pub fn render_dialog_sheet_lines(
     }
     let mut lines = vec![
         Line::from(Span::styled(
-            model.title().to_owned(),
+            sanitize_tui_text(model.title()),
             theme.accent.add_modifier(Modifier::BOLD),
         )),
-        Line::from(Span::styled(model.body().to_owned(), theme.muted)),
+        Line::from(Span::styled(sanitize_tui_text(model.body()), theme.muted)),
     ];
     lines.extend(render_action_list_lines(model.actions(), theme));
     lines
@@ -441,7 +544,12 @@ pub fn render_accordion_lines(
     theme: &TuiWidgetTheme,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    for (idx, sec) in model.sections().iter().enumerate() {
+    for (idx, sec) in model
+        .sections()
+        .iter()
+        .take(MAX_ACCORDION_SECTIONS)
+        .enumerate()
+    {
         let is_active = model.active_index() == Some(idx);
         let marker = if sec.expanded { "[-]" } else { "[+]" };
         let style = if sec.disabled {
@@ -452,12 +560,12 @@ pub fn render_accordion_lines(
             theme.fg
         };
         lines.push(Line::from(Span::styled(
-            format!("{marker} {}", sec.title),
+            format!("{marker} {}", sanitize_tui_text(&sec.title)),
             style,
         )));
         if sec.expanded && !sec.body.is_empty() {
             lines.push(Line::from(Span::styled(
-                format!("    {}", sec.body),
+                format!("    {}", sanitize_tui_text(&sec.body)),
                 theme.muted,
             )));
         }
@@ -468,23 +576,32 @@ pub fn render_accordion_lines(
 /// Renders a [`TextFieldModel`] line with validation message and preedit span.
 #[must_use]
 pub fn render_text_field_line(model: &TextFieldModel, theme: &TuiWidgetTheme) -> Line<'static> {
-    let mut spans = vec![Span::styled(format!("{}: ", model.label()), theme.muted)];
+    let mut spans = vec![Span::styled(
+        format!("{}: ", sanitize_tui_text(model.label())),
+        theme.muted,
+    )];
     let is_empty = model.text().is_empty() && model.preedit().is_empty();
     if is_empty {
-        spans.push(Span::styled(model.placeholder().to_owned(), theme.muted));
+        spans.push(Span::styled(
+            sanitize_tui_text(model.placeholder()),
+            theme.muted,
+        ));
     } else {
         if !model.text().is_empty() {
-            spans.push(Span::styled(model.text().to_owned(), theme.fg));
+            spans.push(Span::styled(sanitize_tui_text(model.text()), theme.fg));
         }
         if !model.preedit().is_empty() {
             spans.push(Span::styled(
-                model.preedit().text().to_owned(),
+                sanitize_tui_text(model.preedit().text()),
                 theme.accent.add_modifier(Modifier::UNDERLINED),
             ));
         }
     }
     if let TextFieldValidation::Invalid { message } = model.validation() {
-        spans.push(Span::styled(format!(" [ERR: {message}]"), theme.fail));
+        spans.push(Span::styled(
+            format!(" [ERR: {}]", sanitize_tui_text(message)),
+            theme.fail,
+        ));
     }
     Line::from(spans)
 }
@@ -646,6 +763,142 @@ mod tests {
             );
             assert!(!render_dialog_sheet_lines(&sheet, false, &theme).is_empty());
             assert!(render_dialog_sheet_lines(&sheet, true, &theme).is_empty());
+        }
+    }
+
+    #[test]
+    fn core_presenters_strip_ansi_bidi_and_cap_collections() {
+        let theme = TuiWidgetTheme::from_palette(
+            &palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false),
+            OutputCapability::NoColor,
+            FidelityProfile::Balanced,
+        );
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+
+        let overflow_entries: Vec<_> = (0..100)
+            .map(|i| {
+                (
+                    OverflowBarItem {
+                        id: "item",
+                        min_width_px: 1,
+                        priority: i as u8,
+                    },
+                    format!("{dirty}-{i}"),
+                    theme.fg,
+                )
+            })
+            .collect();
+        let overflow_text = line_text(&render_overflow_bar_line(
+            10_000,
+            u32::MAX,
+            &overflow_entries,
+        ));
+        assert!(!overflow_text.contains('\x1b'));
+        assert!(!overflow_text.contains('\u{202E}'));
+        assert!(!overflow_text.contains('\n'));
+        assert!(overflow_text.len() < 4_096);
+
+        let toggle = ToggleModel::checkbox(1, dirty, true).with_detail(dirty);
+        let mut select =
+            SelectModel::new(2, dirty, dirty, vec![ActionItemModel::new(1, dirty, "")]);
+        assert!(select.open_popup(false));
+        let picker = ThemePickerModel::new(3, dirty, ThemeId::SharbhDark, true);
+        let actions = ActionListModel::new(
+            4,
+            dirty,
+            (0..200)
+                .map(|i| ActionItemModel::new(i, format!("{dirty}-{i}"), dirty))
+                .collect(),
+            ActionListOrientation::Vertical,
+        );
+        let mut bar = StatusToastBarModel::new(
+            5,
+            dirty,
+            (0..60)
+                .map(|i| StatusSegment::new(i, format!("{dirty}-{i}"), ToastSeverity::Pass))
+                .collect(),
+        );
+        for i in 0..40 {
+            bar.push_toast(ToastItem::new(
+                i,
+                format!("{dirty}-{i}"),
+                ToastSeverity::Info,
+                0,
+                5_000,
+            ));
+        }
+        let tree = TreeViewModel::new(
+            6,
+            dirty,
+            (0..320)
+                .map(|i| TreeNodeModel::leaf(i, None, 0, format!("{dirty}-{i}")))
+                .collect(),
+        );
+        let meter = ProgressMeterModel::new(7, dirty, 5_000);
+        let crumbs = CrumbTrailModel::new(8, dirty, vec![CrumbSegment::new(1, dirty)]);
+        let table = DataTableModel::new(
+            9,
+            dirty,
+            (0..50)
+                .map(|i| TableColumn::new(i, format!("{dirty}-c{i}"), 8))
+                .collect(),
+            (0..320)
+                .map(|i| TableRow::new(i, (0..50).map(|_| dirty.to_owned()).collect()))
+                .collect(),
+        );
+        let sheet = DialogSheetModel::new(
+            10,
+            dirty,
+            dirty,
+            vec![ActionItemModel::new(1, dirty, "")],
+            true,
+        );
+        let acc = AccordionGroupModel::new(
+            11,
+            dirty,
+            (0..90)
+                .map(|i| AccordionSection::new(i, format!("{dirty}-{i}"), dirty, true))
+                .collect(),
+            true,
+        );
+        let mut field = TextFieldModel::new(12, dirty, dirty, 128);
+        let _ = field.insert_str(dirty);
+        field.set_preedit(dirty, &[]);
+        field.validate_with(|_| TextFieldValidation::Invalid {
+            message: dirty.to_owned(),
+        });
+
+        let action_lines = render_action_list_lines(&actions, &theme);
+        assert!(!action_lines.is_empty() && action_lines.len() <= MAX_ACTION_ITEMS);
+        let toast_lines = render_status_toast_lines(&bar, 100, false, &theme);
+        assert!(toast_lines.len() > 1 && toast_lines.len() <= MAX_TOASTS + 1);
+        let tree_lines = render_tree_view_lines(&tree, &theme);
+        assert!(!tree_lines.is_empty() && tree_lines.len() <= MAX_TREE_ROWS);
+        let table_lines = render_data_table_lines(&table, 500, &theme);
+        assert!(table_lines.len() > 1 && table_lines.len() <= MAX_TABLE_ROWS + 1);
+        let acc_lines = render_accordion_lines(&acc, &theme);
+        assert!(!acc_lines.is_empty() && acc_lines.len() <= MAX_ACCORDION_SECTIONS * 2);
+
+        let mut all_lines = vec![
+            render_toggle_line(&toggle, &theme),
+            render_theme_picker_line(&picker, &theme),
+            render_progress_meter_line(&meter, &theme),
+            render_crumb_trail_line(&crumbs, 40, &theme),
+            render_text_field_line(&field, &theme),
+        ];
+        all_lines.extend(render_select_lines(&select, &theme));
+        all_lines.extend(action_lines);
+        all_lines.extend(toast_lines);
+        all_lines.extend(tree_lines);
+        all_lines.extend(table_lines);
+        all_lines.extend(render_dialog_sheet_lines(&sheet, false, &theme));
+        all_lines.extend(acc_lines);
+
+        for line in all_lines {
+            let text = line_text(&line);
+            assert!(!text.contains('\x1b'));
+            assert!(!text.contains('\u{202E}'));
+            assert!(!text.contains('\n'));
         }
     }
 }
