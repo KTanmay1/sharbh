@@ -1035,6 +1035,29 @@ impl OrchestrationStore {
         Ok(())
     }
 
+    /// Forgets a worktree store row and its sidecar files without touching Git.
+    ///
+    /// The caller already unlinked the Git worktree with a path-scoped command.
+    /// This never runs a global prune, so it cannot disturb another worktree.
+    pub fn worktree_forget(&self, id: &str) -> Result<(), DaemonError> {
+        {
+            let conn = self.conn.lock().map_err(|_| lock_err())?;
+            conn.execute("DELETE FROM worktrees WHERE id = ?1", params![id])
+                .map_err(store_err)?;
+        }
+        let _ = srx_sys::remove_regular_file_nofollow(
+            &self.state_root().join("worktree-owners").join(id),
+            "worktree-owner",
+        );
+        let _ = srx_sys::remove_regular_file_nofollow(
+            &self.state_root().join("worktree-env").join(id),
+            "worktree-env",
+        );
+        let _ =
+            srx_sys::remove_dir_all_nofollow(&self.worktree_target_dir(id), "worktree-target-dir");
+        Ok(())
+    }
+
     pub fn run_create(&self, req: &RunCreateReq) -> Result<RunRecord, DaemonError> {
         if req.name.trim().is_empty() {
             return Err(DaemonError::BadRequest(

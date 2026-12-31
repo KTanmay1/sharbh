@@ -1122,8 +1122,12 @@ pub fn reap_worktree_leases(runtime: &DaemonRuntime) {
     };
     for path in report.reaped_paths {
         let p = PathBuf::from(&path);
-        if is_turn_worktree(&runtime.orch.worktrees_dir, &p) && p.is_dir() {
-            let _ = fs::remove_dir_all(&p);
+        if is_turn_worktree(&runtime.orch.worktrees_dir, &p) {
+            // The lease row is already released above. Unlink the Git worktree
+            // too, not only its directory, so a crash leaves no dead entry in
+            // the Git worktree list. A turn worktree only ever comes from the
+            // primary workspace.
+            remove_turn_worktree(runtime, &p, None);
         }
     }
 }
@@ -1131,15 +1135,63 @@ pub fn reap_worktree_leases(runtime: &DaemonRuntime) {
 /// Records a lease for a temporary chat-turn worktree, so that a later start can reap it.
 ///
 /// Do not call this for a user worktree. A lease marks a directory that `srxd` can delete.
-fn acquire_lease(runtime: &DaemonRuntime, worktree_path: &str) {
+fn acquire_lease(runtime: &DaemonRuntime, worktree_path: &str) -> Option<[u8; 16]> {
     let mut lease_id = [0u8; 16];
     lease_id.copy_from_slice(uuid::Uuid::now_v7().as_bytes());
     if lease_id == [0u8; 16] {
         lease_id[0] = 1;
     }
     let now_ns = SystemClock.now_ns();
-    if let Ok(db) = runtime.kernel_db.lock() {
-        let _ = db.acquire_worktree_lease(lease_id, std::process::id(), 1, worktree_path, now_ns);
+    let db = runtime.kernel_db.lock().ok()?;
+    db.acquire_worktree_lease(lease_id, std::process::id(), 1, worktree_path, now_ns)
+        .ok()
+        .map(|()| lease_id)
+}
+
+/// Removes a finished chat-turn worktree: its Git registration, its branch, its
+/// directory, its store row, and its lease. The caller runs this only after the
+/// turn ended and when the worktree holds nothing unsaved. It touches only a
+/// turn directory (the cuj1 prefix and a nonce) directly under the managed
+/// worktrees directory. It never follows a symlink and never runs a global
+/// prune. A failure does not fail the turn.
+fn remove_turn_worktree(runtime: &DaemonRuntime, run_root: &Path, lease_id: Option<[u8; 16]>) {
+    if !is_turn_worktree(&runtime.orch.worktrees_dir, run_root) {
+        return;
+    }
+    unlink_turn_git_worktree(&runtime.config.workspace_root, run_root);
+    if let Some(id) = lease_id
+        && let Ok(db) = runtime.kernel_db.lock()
+    {
+        let _ = db.release_worktree_lease(id, SystemClock.now_ns());
+    }
+    let run_root_str = run_root.to_string_lossy();
+    if let Ok(rows) = runtime.orch.worktree_list()
+        && let Some(rec) = rows.into_iter().find(|rec| rec.path == run_root_str)
+    {
+        let _ = runtime.orch.worktree_forget(&rec.id);
+    }
+}
+
+/// Unlinks one turn worktree from Git with a path-scoped command and deletes the
+/// branch that the turn made. If Git keeps the directory, it removes it without
+/// following a symlink. It refuses a path that is itself a symlink.
+fn unlink_turn_git_worktree(repo_root: &Path, path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return;
+    }
+    let path_str = path.to_string_lossy().into_owned();
+    let _ = git_output(
+        repo_root,
+        &["worktree", "remove", "--force", "--", path_str.as_str()],
+    );
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        let branch = format!("task/{name}");
+        let _ = git_output(repo_root, &["branch", "-D", branch.as_str()]);
+    }
+    if path.exists() {
+        let _ = srx_sys::remove_dir_all_nofollow(path, "turn-worktree-delete");
     }
 }
 
@@ -1287,6 +1339,11 @@ impl DaemonRuntime {
         let mut run_root = workspace.clone();
         let mut isolated = false;
         let mut _secondary_guard: Option<SecondaryWorktreeGuard> = None;
+        // Track the primary chat-turn worktree so the turn can remove it at the
+        // end, but only when the turn applied cleanly or produced no change.
+        let mut primary_turn = false;
+        let mut turn_lease: Option<[u8; 16]> = None;
+        let mut turn_worktree_disposable = false;
         if workspace.join(".git").exists() {
             let nonce = uuid::Uuid::now_v7().simple().to_string();
             let nonce = &nonce[..TURN_WORKTREE_NONCE_LEN.min(nonce.len())];
@@ -1303,7 +1360,7 @@ impl DaemonRuntime {
                     .is_ok()
                 {
                     let wt = self.orch.worktrees_dir.join(&slug);
-                    acquire_lease(self, &wt.to_string_lossy());
+                    turn_lease = acquire_lease(self, &wt.to_string_lossy());
                     if let Ok(rec) = self
                         .orch
                         .worktree_list()
@@ -1315,6 +1372,7 @@ impl DaemonRuntime {
                     }
                     run_root = wt;
                     isolated = true;
+                    primary_turn = true;
                 }
             } else {
                 let wt = self.orch.worktrees_dir.join(&slug);
@@ -1581,13 +1639,23 @@ impl DaemonRuntime {
                     // apart from a later user edit. A failed record must not fail
                     // the turn, so an undo later falls back to the pre-image check.
                     let _ = record_post_state(&self.config.state_dir, &workspace, session_id);
+                    // The edit now lives in the workspace and the Restore Point,
+                    // so the turn worktree holds nothing unsaved.
+                    turn_worktree_disposable = true;
                     "\nRestore Point saved. Patch applied.".to_owned()
                 };
                 assistant.push_str(&apply_note);
                 if streamed_live {
                     emit_cuj1_text_delta(self, session_id, turn_id, &apply_note);
                 }
+            } else {
+                // The turn produced no change, so its worktree holds nothing to
+                // keep and can be removed at the end of the turn.
+                turn_worktree_disposable = true;
             }
+        }
+        if primary_turn && turn_worktree_disposable {
+            remove_turn_worktree(self, &run_root, turn_lease);
         }
         let _ = self.cuj1_record_spend(session_id, assistant.len() as u64);
         write_flag(&dir.join("bucket"), "ready")?;
@@ -3778,6 +3846,158 @@ mod tests {
             .unwrap_or_else(|e| panic!("read res-3: {e}"));
         assert!(res3.contains("\"deny\""), "unexpected res-3: {res3}");
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_turn_worktree_matches_only_a_cuj1_nonce_under_the_worktrees_dir() {
+        let dir = std::path::Path::new("/state/worktrees");
+        // A real turn slug: the prefix and exactly twelve hexadecimal digits.
+        assert!(super::is_turn_worktree(dir, &dir.join("cuj1-0123456789ab")));
+        // A user worktree with a similar name is left alone.
+        assert!(!super::is_turn_worktree(dir, &dir.join("cuj1-feature")));
+        assert!(!super::is_turn_worktree(dir, &dir.join("myfeature")));
+        // Orchestration and fork slugs never match.
+        assert!(!super::is_turn_worktree(dir, &dir.join("th-0123abcd")));
+        assert!(!super::is_turn_worktree(dir, &dir.join("fork-0123abcd")));
+        // A wrong nonce length or a non-hex character never matches.
+        assert!(!super::is_turn_worktree(dir, &dir.join("cuj1-0123456789a")));
+        assert!(!super::is_turn_worktree(
+            dir,
+            &dir.join("cuj1-0123456789abc")
+        ));
+        assert!(!super::is_turn_worktree(
+            dir,
+            &dir.join("cuj1-0123456789ag")
+        ));
+        // A nested or outside path never matches.
+        assert!(!super::is_turn_worktree(
+            dir,
+            std::path::Path::new("/state/worktrees/sub/cuj1-0123456789ab"),
+        ));
+        assert!(!super::is_turn_worktree(
+            dir,
+            std::path::Path::new("/other/cuj1-0123456789ab"),
+        ));
+    }
+
+    #[test]
+    fn unlink_turn_git_worktree_removes_the_registration_branch_and_directory() {
+        let base = std::env::temp_dir().join(format!("srxd-unlink-{}", uuid::Uuid::now_v7()));
+        let repo = base.join("repo");
+        let worktrees = base.join("worktrees");
+        fs::create_dir_all(&repo).ok();
+        fs::create_dir_all(&worktrees).ok();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+                .map(|o| {
+                    (
+                        o.status.success(),
+                        String::from_utf8_lossy(&o.stdout).into_owned(),
+                    )
+                })
+                .unwrap_or((false, String::new()))
+        };
+        if !git(&repo, &["init", "-q"]).0 {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        fs::write(repo.join("a.txt"), "hello\n").ok();
+        git(&repo, &["add", "a.txt"]);
+        if !git(
+            &repo,
+            &[
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        )
+        .0
+        {
+            let _ = fs::remove_dir_all(&base);
+            return;
+        }
+        let turn = worktrees.join("cuj1-0123456789ab");
+        let turn_str = turn.to_string_lossy().into_owned();
+        assert!(
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "task/cuj1-0123456789ab",
+                    "--",
+                    turn_str.as_str(),
+                    "HEAD",
+                ],
+            )
+            .0,
+            "worktree add failed",
+        );
+        assert!(turn.is_dir(), "turn worktree should exist");
+        assert!(
+            git(&repo, &["worktree", "list"])
+                .1
+                .contains("cuj1-0123456789ab"),
+            "registration missing before",
+        );
+        assert!(
+            git(&repo, &["branch", "--list", "task/cuj1-0123456789ab"])
+                .1
+                .contains("task/cuj1-0123456789ab"),
+            "branch missing before",
+        );
+
+        super::unlink_turn_git_worktree(&repo, &turn);
+
+        assert!(!turn.exists(), "turn directory should be gone");
+        assert!(
+            !git(&repo, &["worktree", "list"])
+                .1
+                .contains("cuj1-0123456789ab"),
+            "registration leaked",
+        );
+        assert!(
+            git(&repo, &["branch", "--list", "task/cuj1-0123456789ab"])
+                .1
+                .trim()
+                .is_empty(),
+            "branch leaked",
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlink_turn_git_worktree_refuses_a_symlink_path() {
+        let base = std::env::temp_dir().join(format!("srxd-unlink-sym-{}", uuid::Uuid::now_v7()));
+        let worktrees = base.join("worktrees");
+        let real = base.join("real-data");
+        fs::create_dir_all(&worktrees).ok();
+        fs::create_dir_all(&real).ok();
+        fs::write(real.join("keep.txt"), "keep\n").ok();
+        let link = worktrees.join("cuj1-0123456789ab");
+        std::os::unix::fs::symlink(&real, &link).ok();
+        // The repo root is irrelevant: the symlink check returns first.
+        super::unlink_turn_git_worktree(&base, &link);
+        assert!(
+            link.symlink_metadata().is_ok(),
+            "symlink should be untouched"
+        );
+        assert!(real.join("keep.txt").is_file(), "symlink target must stay");
         let _ = fs::remove_dir_all(&base);
     }
 }
