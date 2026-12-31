@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 
 const BEGIN: &str = "--- SRX_UNTRUSTED_WEB_BEGIN ";
 const END: &str = "--- SRX_UNTRUSTED_WEB_END ";
+const FRAME_ID_HEX_LEN: usize = 16;
+const MAX_RAW_SCAN_MULTIPLIER: usize = 8;
 const RESERVED: &[u8] = b"SRX_UNTRUSTED_";
 const RESERVED_ESCAPE: &str = "SRX-ESCAPED-";
 const MAX_ORIGIN_CHARS: usize = 2048;
@@ -36,8 +38,10 @@ pub enum PromptSpan<'a> {
 ///
 /// The result has no line break, no control or invisible character, and no reserved marker.
 fn clean_field(raw: &str, max_chars: usize) -> String {
+    let raw_cap = max_chars.saturating_mul(MAX_RAW_SCAN_MULTIPLIER);
     let flat: String = raw
         .chars()
+        .take(raw_cap)
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !is_invisible_or_control(*c))
         .take(max_chars)
@@ -89,11 +93,27 @@ pub fn contains_untrusted_web(text: &str) -> bool {
 /// A frame without its end marker runs to the end of `text`, so a cut frame stays untrusted.
 fn frame_len(text: &str) -> usize {
     let after_begin = &text[BEGIN.len()..];
-    let Some(id_len) = after_begin.find(" ---") else {
+    let suffix = " ---\n";
+    let min_rest = FRAME_ID_HEX_LEN + suffix.len();
+    if after_begin.len() < min_rest {
         return text.len();
-    };
-    let end = format!("{END}{} ---", &after_begin[..id_len]);
-    text.find(&end).map_or(text.len(), |at| at + end.len())
+    }
+    let id_bytes = &after_begin.as_bytes()[..FRAME_ID_HEX_LEN];
+    if !id_bytes
+        .iter()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    {
+        return text.len();
+    }
+    if &after_begin.as_bytes()[FRAME_ID_HEX_LEN..min_rest] != suffix.as_bytes() {
+        return text.len();
+    }
+    let id = &after_begin[..FRAME_ID_HEX_LEN];
+    let header_len = BEGIN.len() + min_rest;
+    let needle = format!("\n{END}{id} ---");
+    text[header_len..]
+        .find(&needle)
+        .map_or(text.len(), |rel| header_len + rel + needle.len())
 }
 
 /// Splits `text` into operator text and untrusted web frames, in order.
