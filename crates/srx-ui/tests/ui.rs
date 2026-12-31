@@ -1966,13 +1966,11 @@ fn desktop_shell_record_frame_time_us_triggers_hysteresis_step_down() {
     shell.host_snapshot.health = ProbeHealthMap::all_live();
     shell.morph_engine.reset_backoff();
 
-    // Opt into Auto before testing stability step-up to Layered/Optical.
-    let _ = shell
+    // Selecting Auto is an explicit slider action, so it steps to the hardware ceiling at once.
+    let selected = shell
         .set_morph_slider(true, 100, None, 0)
         .unwrap_or_else(|e| panic!("slider auto: {e}"));
-    let _ = shell.evaluate_morph(0);
-    let promoted = shell.evaluate_morph(6_000);
-    assert_eq!(promoted.profile, FidelityProfile::Layered);
+    assert_eq!(selected.profile, FidelityProfile::Optical);
 
     // Feed sustained slow frames (30 ms > 144 Hz budget) across 5 seconds.
     let mut now_ms = 6_250u64;
