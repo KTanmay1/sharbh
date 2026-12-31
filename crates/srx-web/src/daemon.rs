@@ -8195,6 +8195,9 @@ mod tests {
                     dispatch_id: "d1".to_owned(),
                     outcome: OrchTaskStatus::Completed,
                     summary: "bad\u{202E}".to_owned(),
+                    expected_step_seq: None,
+                    expected_step: None,
+                    expected_state_blake3: None,
                 },
             ),
             Err(WebError::BadRequest(_))

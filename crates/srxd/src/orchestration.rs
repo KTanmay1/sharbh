@@ -5138,6 +5138,9 @@ mod tests {
                 task_id: created_task.id.clone(),
                 status: OrchTaskStatus::Ready,
                 note: Some(format!("note {secret}")),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .unwrap_or_else(|e| panic!("task_update: {e}"));
         let upd_note = updated_task
@@ -5171,6 +5174,9 @@ mod tests {
                 task_id: created_task.id.clone(),
                 outcome: OrchTaskStatus::Completed,
                 summary: format!("summary {secret}"),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .unwrap_or_else(|e| panic!("worker_done: {e}"));
         let settled_summary = settled
@@ -5511,6 +5517,9 @@ mod tests {
                 dispatch_id: d1.dispatch_id,
                 outcome: OrchTaskStatus::Completed,
                 summary: "done".to_owned(),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .unwrap_or_else(|e| panic!("worker_done t1: {e}"));
         store
@@ -5771,6 +5780,9 @@ mod tests {
                     dispatch_id: disp.dispatch_id.clone(),
                     outcome: bad_outcome,
                     summary: "nope".to_owned(),
+                    expected_step_seq: None,
+                    expected_step: None,
+                    expected_state_blake3: None,
                 })
                 .err()
                 .unwrap_or_else(|| panic!("expected reject for {bad_outcome:?}"));
@@ -5787,6 +5799,9 @@ mod tests {
                 dispatch_id: disp.dispatch_id,
                 outcome: OrchTaskStatus::Completed,
                 summary: "done".to_owned(),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .unwrap_or_else(|e| panic!("worker_done t1: {e}"));
         assert_eq!(settled.status, "settled");
@@ -5971,6 +5986,9 @@ mod tests {
                 task_id: task.id.clone(),
                 status: OrchTaskStatus::Dispatched,
                 note: None,
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .err()
             .unwrap_or_else(|| panic!("expected reject for direct Dispatched update"));
@@ -5983,6 +6001,9 @@ mod tests {
                 task_id: task.id.clone(),
                 status: OrchTaskStatus::Blocked,
                 note: Some(too_long_text.clone()),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             }),
             Err(DaemonError::BadRequest(_))
         ));
@@ -6009,6 +6030,9 @@ mod tests {
                 dispatch_id: disp.dispatch_id.clone(),
                 outcome: OrchTaskStatus::Completed,
                 summary: too_long_text.clone(),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             }),
             Err(DaemonError::BadRequest(_))
         ));
@@ -6018,6 +6042,9 @@ mod tests {
                 dispatch_id: disp.dispatch_id,
                 outcome: OrchTaskStatus::Completed,
                 summary: "ok".to_owned(),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .unwrap_or_else(|e| panic!("worker_done valid: {e}"));
         assert_eq!(settled.status, "settled");
@@ -6315,6 +6342,9 @@ mod tests {
                 task_id: task.id.clone(),
                 status: OrchTaskStatus::Ready,
                 note: None,
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .unwrap_or_else(|e| panic!("task_update ready: {e}"));
         let unsettled_err = store
@@ -6345,6 +6375,9 @@ mod tests {
                 dispatch_id: d1.dispatch_id,
                 outcome: OrchTaskStatus::Failed,
                 summary: "retry".to_owned(),
+                expected_step_seq: None,
+                expected_step: None,
+                expected_state_blake3: None,
             })
             .unwrap_or_else(|e| panic!("worker_done d1: {e}"));
         let d2 = store

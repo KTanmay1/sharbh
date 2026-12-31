@@ -279,6 +279,9 @@ mod unix_tests {
                             dispatch_id: disp.dispatch_id.clone(),
                             outcome: OrchTaskStatus::Completed,
                             summary: "bad".to_owned(),
+                            expected_step_seq: None,
+                            expected_step: None,
+                            expected_state_blake3: None,
                         })
                         .unwrap_or_default(),
                     )
@@ -294,6 +297,9 @@ mod unix_tests {
                         dispatch_id: disp.dispatch_id,
                         outcome: OrchTaskStatus::Completed,
                         summary: "ok".to_owned(),
+                        expected_step_seq: None,
+                        expected_step: None,
+                        expected_state_blake3: None,
                     })
                     .unwrap_or_default(),
                 )
@@ -718,6 +724,9 @@ mod unix_tests {
                             dispatch_id: disp.dispatch_id.clone(),
                             outcome: OrchTaskStatus::Completed,
                             summary: "done".to_owned(),
+                            expected_step_seq: None,
+                            expected_step: None,
+                            expected_state_blake3: None,
                         })
                         .unwrap_or_default(),
                     )
@@ -732,6 +741,9 @@ mod unix_tests {
                             dispatch_id: disp.dispatch_id,
                             outcome: OrchTaskStatus::Failed,
                             summary: "replay".to_owned(),
+                            expected_step_seq: None,
+                            expected_step: None,
+                            expected_state_blake3: None,
                         })
                         .unwrap_or_default(),
                     )
@@ -4272,6 +4284,9 @@ done\n",
                             dispatch_id: disp.dispatch_id,
                             outcome: OrchTaskStatus::Completed,
                             summary: "orca e2e ok".to_owned(),
+                            expected_step_seq: None,
+                            expected_step: None,
+                            expected_state_blake3: None,
                         })
                         .unwrap_or_default(),
                     )

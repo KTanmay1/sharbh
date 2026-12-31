@@ -11797,6 +11797,9 @@ fn dispatch(
                         task_id,
                         status,
                         note,
+                        expected_step_seq: None,
+                        expected_step: None,
+                        expected_state_blake3: None,
                     },
                 ) {
                     Ok(task) => {
@@ -12029,6 +12032,9 @@ fn dispatch(
                         dispatch_id,
                         outcome,
                         summary,
+                        expected_step_seq: None,
+                        expected_step: None,
+                        expected_state_blake3: None,
                     },
                 ) {
                     Ok(disp) => {

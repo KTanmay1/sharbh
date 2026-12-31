@@ -460,13 +460,7 @@ fn load_tasks_manifest(root: &Path) -> Result<(String, TasksManifest), String> {
         let manifest = import_vscode_tasks_jsonc(&raw).map_err(|e| e.to_string())?;
         return Ok((".vscode/tasks.json (auto-run denied)".to_owned(), manifest));
     }
-    Ok((
-        "none".to_owned(),
-        TasksManifest {
-            version: 1,
-            tasks: Vec::new(),
-        },
-    ))
+    Ok(("none".to_owned(), TasksManifest::default()))
 }
 
 fn build_import_report(root: &Path, apply: bool) -> Result<VscodeImportReport, String> {

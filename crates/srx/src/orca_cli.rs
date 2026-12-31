@@ -892,6 +892,9 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
                     task_id: id,
                     status: parse_task_update_status(&status)?,
                     note,
+                    expected_step_seq: None,
+                    expected_step: None,
+                    expected_state_blake3: None,
                 },
             )?;
             emit(
@@ -987,6 +990,9 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
                     dispatch_id: dispatch,
                     outcome: parse_worker_outcome(&outcome)?,
                     summary,
+                    expected_step_seq: None,
+                    expected_step: None,
+                    expected_state_blake3: None,
                 },
             )?;
             emit(
