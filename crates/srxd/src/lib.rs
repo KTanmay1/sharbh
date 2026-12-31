@@ -24,6 +24,7 @@ pub mod mandrh_viewport;
 pub mod market;
 pub mod mcp_diag;
 pub mod mesh;
+mod modellist;
 pub mod opencode;
 pub mod orchestration;
 pub mod proximity;

@@ -2333,6 +2333,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             };
             let assistant_text = resp.assistant_text;
+            // `srxd` may resolve the internal default to a real local model. Show
+            // that model in the structured output, and in text mode tell the user
+            // on stderr how to pin a different one.
+            let resolved_model_id = resp.model_id.as_str();
+            let model_was_resolved = cli.model.is_none()
+                && resolved_model_id != "sharbh-local-default"
+                && resolved_model_id != "local-default"
+                && !resolved_model_id.is_empty();
+            let effective_model = if model_was_resolved {
+                resolved_model_id
+            } else {
+                model
+            };
             // A model-call failure sets a dedicated flag in the session dir. It
             // drives the status field and a non-zero exit, while the action
             // bucket, which a quick-check failure also writes, keeps its own
@@ -2350,7 +2363,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         serde_json::json!({
                             "prompt": prompt_text,
                             "mode": mode,
-                            "model": model,
+                            "model": effective_model,
                             "thinking": thinking,
                             "sandbox": cli.sandbox,
                             "add_dirs": cli.add_dirs,
@@ -2367,7 +2380,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         serde_json::json!({
                             "event": "prompt_completed",
                             "mode": mode,
-                            "model": model,
+                            "model": effective_model,
                             "thinking": thinking,
                             "session_id": sid,
                             "assistant_text": assistant_text,
@@ -2377,6 +2390,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     );
                 }
                 _ => {
+                    if model_was_resolved {
+                        eprintln!(
+                            "note: no model named; using '{effective_model}'. Pass --model <name> to choose another."
+                        );
+                    }
                     // The live stream is a preview; `assistant_text` is authoritative
                     // and also holds trailing notes (Quick Check, Patch applied, Apply
                     // failed, interrupt, model errors) the stream file never receives.

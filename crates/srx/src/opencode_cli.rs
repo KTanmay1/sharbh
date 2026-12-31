@@ -525,6 +525,18 @@ pub fn run_chat_prompt(
         );
         return Ok(());
     }
+    // When no model was named and srxd resolved the internal default to a real
+    // local model, tell the user which model answered and how to pin another.
+    if model_id.is_none()
+        && resp.model_id != "sharbh-local-default"
+        && resp.model_id != "local-default"
+        && !resp.model_id.is_empty()
+    {
+        eprintln!(
+            "note: no model named; using '{}'. Pass --model <name> to choose another.",
+            resp.model_id
+        );
+    }
     // The live stream is a preview the worker writes. The response carries the
     // authoritative turn text, which also holds trailing notes (Quick Check,
     // Patch applied, Apply failed, interrupt, model errors) that the stream file

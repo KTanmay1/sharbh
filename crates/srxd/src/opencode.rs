@@ -1019,7 +1019,7 @@ impl DaemonRuntime {
                 }
                 trimmed.to_owned()
             }
-            _ => "sharbh-local-default".to_owned(),
+            _ => crate::cuj1::LOCAL_DEFAULT_MODEL_ID.to_owned(),
         };
         if req.attachments.len() > MAX_CHAT_ATTACHMENTS {
             return Err(DaemonError::BadRequest(
@@ -1168,6 +1168,10 @@ impl DaemonRuntime {
             &turn_id,
         )?;
         let assistant_text = live.assistant_text;
+        // When the turn resolved the internal default to a real local model,
+        // report that model to the client and store it on the assistant node, so
+        // every surface shows the model that answered.
+        let model_id = live.resolved_model.clone().unwrap_or(model_id);
         let asst_cas = self.write_chat_cas(&StoredNodePayload {
             role: "assistant".to_owned(),
             content: assistant_text.clone(),

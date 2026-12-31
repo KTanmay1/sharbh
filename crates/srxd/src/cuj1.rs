@@ -16,6 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Internal default model id. `srxd` uses it when a chat gives no explicit
+/// model. No real engine serves a model by this name, so the live turn
+/// resolves it to a model the local engine actually lists.
+pub(crate) const LOCAL_DEFAULT_MODEL_ID: &str = "sharbh-local-default";
+
 /// Longest a live turn may make no progress before `srxd` stops it. A turn makes
 /// progress on any model byte or an open approval. This
 /// matches the agent-side first-byte bound, so a slow local model that loads
@@ -38,6 +43,9 @@ pub struct Cuj1TurnOutput {
     pub assistant_text: String,
     pub streamed_live: bool,
     pub ttft_ms: u64,
+    /// The model that answered when the turn resolved the internal default to a
+    /// real local model. `None` when the session model was used unchanged.
+    pub resolved_model: Option<String>,
 }
 
 fn validate_session_workspace_dir(raw: &str) -> Option<PathBuf> {
@@ -561,6 +569,10 @@ fn model_failure_note(reason: &str) -> Option<String> {
 struct Cuj1State {
     in_flight: BTreeSet<String>,
     steers: BTreeMap<String, Vec<String>>,
+    /// Caches the model a session resolved for the internal default, keyed by
+    /// session id and mapped to `(endpoint, model)`. It keeps one model per
+    /// chat and limits the list query to once per session per endpoint.
+    resolved_models: BTreeMap<String, (String, String)>,
 }
 
 fn state() -> &'static Mutex<Cuj1State> {
@@ -569,6 +581,7 @@ fn state() -> &'static Mutex<Cuj1State> {
         Mutex::new(Cuj1State {
             in_flight: BTreeSet::new(),
             steers: BTreeMap::new(),
+            resolved_models: BTreeMap::new(),
         })
     })
 }
@@ -1593,6 +1606,7 @@ impl DaemonRuntime {
                 assistant_text: reason,
                 streamed_live: false,
                 ttft_ms: 0,
+                resolved_model: None,
             });
         }
 
@@ -1603,6 +1617,7 @@ impl DaemonRuntime {
                         .to_owned(),
                 streamed_live: false,
                 ttft_ms: 0,
+                resolved_model: None,
             });
         };
         let airgap = env_flag_truthy("SRX_AIRGAP");
@@ -1627,6 +1642,7 @@ impl DaemonRuntime {
                             assistant_text: format!("Cloud API proxy failed to start: {err}"),
                             streamed_live: false,
                             ttft_ms: 0,
+                            resolved_model: None,
                         });
                     }
                 }
@@ -1635,6 +1651,7 @@ impl DaemonRuntime {
                     assistant_text: empty_laptop_guidance(),
                     streamed_live: false,
                     ttft_ms: 0,
+                    resolved_model: None,
                 });
             }
         } else {
@@ -1642,8 +1659,57 @@ impl DaemonRuntime {
                 assistant_text: empty_laptop_guidance(),
                 streamed_live: false,
                 ttft_ms: 0,
+                resolved_model: None,
             });
         };
+
+        // Resolve the internal default model to a model the local engine serves.
+        // Without this, `srxd` sends `sharbh-local-default`, which Ollama rejects
+        // with HTTP 404, so the first chat on a fresh engine fails. An explicit
+        // `--model` or a saved endpoint model wins and is never replaced here. The
+        // choice is cached per session and endpoint, so a chat keeps one model and
+        // runs at most one list query per session.
+        let mut effective_model = model_id.to_owned();
+        let mut resolved_model: Option<String> = None;
+        let model_query_host = host.clone();
+        let model_query_port = port;
+        if cloud_proxy.is_none() && model_id == LOCAL_DEFAULT_MODEL_ID {
+            let endpoint_key = format!("{host}:{port}");
+            let cached = state().lock().ok().and_then(|s| {
+                s.resolved_models
+                    .get(session_id)
+                    .filter(|(ek, _)| ek == &endpoint_key)
+                    .map(|(_, m)| m.clone())
+            });
+            if let Some(m) = cached {
+                effective_model = m.clone();
+                resolved_model = Some(m);
+            } else {
+                match crate::modellist::query_local_models(&host, port) {
+                    crate::modellist::ModelListOutcome::Models(list) => {
+                        if let Some(chosen) = list.into_iter().next() {
+                            if let Ok(mut s) = state().lock() {
+                                s.resolved_models
+                                    .insert(session_id.to_owned(), (endpoint_key, chosen.clone()));
+                            }
+                            effective_model = chosen.clone();
+                            resolved_model = Some(chosen);
+                        }
+                    }
+                    crate::modellist::ModelListOutcome::EmptyOllama => {
+                        return Ok(Cuj1TurnOutput {
+                            assistant_text:
+                                "Ollama runs but has no model. Run: `ollama pull <name>`, then retry."
+                                    .to_owned(),
+                            streamed_live: false,
+                            ttft_ms: 0,
+                            resolved_model: None,
+                        });
+                    }
+                    crate::modellist::ModelListOutcome::Unavailable => {}
+                }
+            }
+        }
 
         let workspace = self.resolve_session_workspace(session_id);
         let same_primary =
@@ -1728,7 +1794,7 @@ impl DaemonRuntime {
             "--port".to_owned(),
             port.to_string(),
             "--model".to_owned(),
-            model_id.to_owned(),
+            effective_model.clone(),
             "--prompt".to_owned(),
             prompt.to_owned(),
             "--mode".to_owned(),
@@ -1842,6 +1908,7 @@ impl DaemonRuntime {
                     assistant_text: format!("Live agent turn failed: {err}"),
                     streamed_live: shown > 0,
                     ttft_ms: first_token_ms.unwrap_or(0),
+                    resolved_model: resolved_model.clone(),
                 });
             }
         };
@@ -1858,6 +1925,27 @@ impl DaemonRuntime {
             halt_reason_from_events(&parsed.events).and_then(|reason| model_failure_note(&reason))
         } else {
             None
+        };
+        // When the user named a model the server does not have, the generic 404
+        // note is not enough. Name the requested model and, when the engine lists
+        // them, the installed models. The engine list is untrusted, so `modellist`
+        // sanitizes and caps every name; the engine error body is never copied.
+        let model_note = match model_note {
+            Some(note)
+                if model_id != LOCAL_DEFAULT_MODEL_ID
+                    && note == "The model request failed (HTTP 404)." =>
+            {
+                let requested = crate::modellist::sanitize_display_name(model_id);
+                let mut enriched = format!("{note} The model '{requested}' is not on the server.");
+                if let crate::modellist::ModelListOutcome::Models(list) =
+                    crate::modellist::query_local_models(&model_query_host, model_query_port)
+                    && !list.is_empty()
+                {
+                    enriched.push_str(&format!(" Installed: {}.", list.join(", ")));
+                }
+                Some(enriched)
+            }
+            other => other,
         };
         // `srxd` stopped the turn because the model made no progress for the
         // silence budget. Report it like any model failure: a clear line, a
@@ -1939,6 +2027,7 @@ impl DaemonRuntime {
                         assistant_text: assistant,
                         streamed_live,
                         ttft_ms,
+                        resolved_model: resolved_model.clone(),
                     });
                 }
                 if let Err(reason) = deny_protected_diff(&diff) {
@@ -1952,6 +2041,7 @@ impl DaemonRuntime {
                         assistant_text: assistant,
                         streamed_live,
                         ttft_ms,
+                        resolved_model: resolved_model.clone(),
                     });
                 }
                 let skip = dir.join("skip-verify").is_file();
@@ -1975,6 +2065,7 @@ impl DaemonRuntime {
                                 assistant_text: assistant,
                                 streamed_live,
                                 ttft_ms,
+                                resolved_model: resolved_model.clone(),
                             });
                         }
                     }
@@ -2021,6 +2112,7 @@ impl DaemonRuntime {
             assistant_text: assistant,
             streamed_live,
             ttft_ms,
+            resolved_model,
         })
     }
 
