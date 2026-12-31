@@ -5,10 +5,11 @@
 //! zero proprietary `delta.dev` / `zed.dev` / `zed.industries` endpoints.
 
 use srx_kit::{
-    ImportedZedThemeFamily, SettingScope, ZedAutosave, ZedBaseKeymap, ZedDebugConfig,
-    ZedFormatOnSave, ZedKeymapBinding, ZedLayoutStyle, ZedSettings, ZedShowWhitespaces,
-    ZedSnippetCatalog, ZedSoftWrap, ZedThemeMode, import_zed_debug_jsonc, import_zed_keymap_jsonc,
-    import_zed_settings_jsonc, import_zed_snippets_jsonc, merge_zed_settings,
+    ImportedZedThemeFamily, SettingScope, ZedAutosave, ZedBaseKeymap, ZedCursorShape,
+    ZedDebugConfig, ZedFormatOnSave, ZedKeymapBinding, ZedLayoutStyle, ZedLineHeight, ZedSettings,
+    ZedShowWhitespaces, ZedSnippetCatalog, ZedSoftWrap, ZedThemeMode, import_zed_debug_jsonc,
+    import_zed_keymap_jsonc, import_zed_settings_jsonc, import_zed_snippets_jsonc,
+    merge_zed_settings,
 };
 use srx_policy::{
     LinearSecretMatcher, SecretMatcher, is_invisible_format, validate_relay_authority,
@@ -609,6 +610,66 @@ impl TuiZedDeltaState {
                     .ok_or_else(|| "usage: /zed tab-size <1..=16>".to_owned())?;
                 self.settings.tab_size = size;
                 Ok(format!("[zed] tab_size={size}"))
+            }
+            "cursor" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                self.settings.cursor_shape = match self.settings.cursor_shape {
+                    ZedCursorShape::Bar => ZedCursorShape::Block,
+                    ZedCursorShape::Block => ZedCursorShape::Underline,
+                    ZedCursorShape::Underline => ZedCursorShape::Hollow,
+                    ZedCursorShape::Hollow => ZedCursorShape::Bar,
+                };
+                Ok(format!("[zed] cursor={:?}", self.settings.cursor_shape))
+            }
+            "line-height" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                self.settings.buffer_line_height = match self.settings.buffer_line_height {
+                    ZedLineHeight::Comfortable => ZedLineHeight::Standard,
+                    ZedLineHeight::Standard => ZedLineHeight::CustomHundredths(180),
+                    ZedLineHeight::CustomHundredths(_) => ZedLineHeight::Comfortable,
+                };
+                Ok(format!(
+                    "[zed] line_height={:?}",
+                    self.settings.buffer_line_height
+                ))
+            }
+            "hard-tabs" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                self.settings.hard_tabs = !self.settings.hard_tabs;
+                Ok(format!("[zed] hard_tabs={}", self.settings.hard_tabs))
+            }
+            "git-gutter" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                self.settings.git_gutter = !self.settings.git_gutter;
+                Ok(format!("[zed] git_gutter={}", self.settings.git_gutter))
+            }
+            "indent-guides" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                self.settings.indent_guides_enabled = !self.settings.indent_guides_enabled;
+                Ok(format!(
+                    "[zed] indent_guides={}",
+                    self.settings.indent_guides_enabled
+                ))
+            }
+            "inlay-hints" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                self.settings.inlay_hints_enabled = !self.settings.inlay_hints_enabled;
+                Ok(format!(
+                    "[zed] inlay_hints={}",
+                    self.settings.inlay_hints_enabled
+                ))
             }
             "relnum" => {
                 if kiosk {
@@ -1428,6 +1489,47 @@ mod tests {
             "tab-size 4",
         ] {
             assert!(st.run_zed_command(cmd, true).is_err(), "expected kiosk err: {cmd}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tui_zed_phase43_remaining_editor_settings() -> Result<(), String> {
+        let mut st = TuiZedDeltaState::default();
+
+        assert!(st.run_zed_command("cursor", false)?.contains("cursor=Block"));
+        assert!(
+            st.run_zed_command("line-height", false)?
+                .contains("line_height=Standard")
+        );
+        let ht0 = st.settings.hard_tabs;
+        assert!(st.run_zed_command("hard-tabs", false).is_ok());
+        assert_eq!(st.settings.hard_tabs, !ht0);
+
+        let gg0 = st.settings.git_gutter;
+        assert!(st.run_zed_command("git-gutter", false).is_ok());
+        assert_eq!(st.settings.git_gutter, !gg0);
+
+        let ig0 = st.settings.indent_guides_enabled;
+        assert!(st.run_zed_command("indent-guides", false).is_ok());
+        assert_eq!(st.settings.indent_guides_enabled, !ig0);
+
+        let ih0 = st.settings.inlay_hints_enabled;
+        assert!(st.run_zed_command("inlay-hints", false).is_ok());
+        assert_eq!(st.settings.inlay_hints_enabled, !ih0);
+
+        for cmd in [
+            "cursor",
+            "line-height",
+            "hard-tabs",
+            "git-gutter",
+            "indent-guides",
+            "inlay-hints",
+        ] {
+            assert!(
+                st.run_zed_command(cmd, true).is_err(),
+                "expected kiosk refusal for {cmd}"
+            );
         }
         Ok(())
     }
