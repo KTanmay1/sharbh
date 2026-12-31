@@ -1469,6 +1469,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Lands 7 srx-policy fixes blocking weak Ed25519 keys, Unicode Tag/ANSI-split secrets, nested .github/gitfile escapes, and duplicate quorum aliases (356005f50..39409ff70), 7 srx-kit fixes hardening recovery-kit redaction, LocaleTag, DockState, UiSlotTree, and LayoutTree focus (f33970155..59fdce678), OpenCode Wave 29 (3f9ebc126), debugger jail confinement (b5dd53760), and K-INV-15 online-update feature gating (03795ebdd).",
         local_cmd: "cargo test -p srx-kit --lib",
     },
+    Act1ProofAnchor {
+        title: "560 Verified Papers, 48 ADRs, Strict Brand CI, & nx.css v3.2",
+        commit_ref: "c0a30b9a1",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 12 peer-reviewed T1 counterpoint DOIs reaching 560 verified research papers (348 peer-reviewed, 680 claims, >=43 papers, >=28 peer-reviewed, >=29 recent, >=8 counterpoint per domain, c0a30b9a1, 7b5cb0449), reaches 48 ADRs (ADR-0046..ADR-0048), enforces strict v2 brand CI across all four pillars (75d7ea28e, 271fa172f, 2577a9708), and ships nx.css v3.2 (a94fe2104).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "Edge Ingress (ADR-0046), KERNEL_V22 Scheduled Grants, & Ed25519 Webhooks",
+        commit_ref: "a5ff993bc",
+        anchor_rel: "adr/0046-ingress.md",
+        boundary: "Adds ADR-0046, wire contracts, ScheduledGrantV1, inv-sched-1..5 (a5ff993bc), KERNEL_V22 scheduled_grants, srx-bots.db v3 Ed25519 webhooks (4217d83e0), converged design/ingress.md (5dd675875), and non-normative design/havo.md umbrella map (daf91f8a9).",
+        local_cmd: "cargo test -p srx-policy --lib",
+    },
+    Act1ProofAnchor {
+        title: "ADR-0047 Phase 0 Game Retirement, Wave 33 Heli Quartet, & Pure-Rust Studios",
+        commit_ref: "00d81c6d5",
+        anchor_rel: "adr/0047-studios.md",
+        boundary: "Seals Wave 33 Heli Kata 39 (156-game quartet milestone, 4d7cd4dc9) and launches ADR-0047 Phase 0 game retirement (00d81c6d5) with 302 redirects to /learn/, retaining pure-Rust *-island studios (0 Hz idle) and 0 B JS pure-CSS drills while restoring strict CSP.",
+        local_cmd: "cargo test --manifest-path tools/srx-site/Cargo.toml --lib",
+    },
+    Act1ProofAnchor {
+        title: "RFC-C2 Runtime Twins (ADR-0048), Live Transclusion, Scoped Pool Overrides, & Zed",
+        commit_ref: "305b18b5c",
+        anchor_rel: "adr/0048-twin.md",
+        boundary: "Implements RFC-C2 runtime twins end-to-end (6e1a97608, e29b2ccd4, 536a77e69, 8a15c886a, 305b18b5c, /twin 0 B JS route), adds secret-safe outliner transclusion (ef2f26375), scoped pool quota overrides (eb71db916, 9b42ec6ee, 44d5e42b0), OpenCode Wave 30 (64fb05231), Orca hardening (92c333241), and Zed editor/TUI commands (04e62e70e, 445cdbf29).",
+        local_cmd: "cargo test -p srx-verify --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1515,7 +1543,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 208);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 212);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -1784,6 +1812,10 @@ mod tests {
             "Multica v0.19.0",
             "RFC-H1",
             "srx mcp remote",
+            "560 verified research papers",
+            "ADR-0046",
+            "ADR-0047",
+            "ADR-0048",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }

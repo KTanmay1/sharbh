@@ -1669,6 +1669,7 @@ pub(crate) fn guide_eyebrow(slug: &str) -> Option<&'static str> {
         "convergence" => Some("Guide &middot; Convergence Architecture"),
         "optics" => Some("Guide &middot; Flagship Cinema Optics"),
         "attention" => Some("Guide &middot; Attention &amp; Speculation"),
+        "havo" => Some("Guide &middot; Self-Improving ADE &amp; HAVO"),
         "storage" => Some("Guide &middot; Disk-Bounded Workflow"),
         "contracts" => Some("Guide &middot; Cross-Repo Contracts"),
         "repro" => Some("Guide &middot; Causal Incident Reproducers"),
