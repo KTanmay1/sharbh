@@ -17242,3 +17242,202 @@ fn orca_gpui_worktree_and_run_helpers_enforce_kiosk_and_fail_fast_validation() {
         ));
     }
 }
+
+#[test]
+fn zed_phase45_antigravity_internal_tools_processes_output_plugins_workspace_profiles()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::subsystems::{OutputLogLevel, PluginListEntry, UiProcessEntry};
+
+    let mut view = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+
+    // Processes: protect daemon PIDs, validate input, terminate workers.
+    view.shell.subsystems_mut().processes.upsert(UiProcessEntry {
+        pid: 100,
+        name: "srxd".to_owned(),
+        kind: "daemon".to_owned(),
+        protected_daemon: true,
+        rss_kib: 12_000,
+    })?;
+    view.shell.subsystems_mut().processes.upsert(UiProcessEntry {
+        pid: 200,
+        name: "worker-1".to_owned(),
+        kind: "worker".to_owned(),
+        protected_daemon: false,
+        rss_kib: 4_000,
+    })?;
+    for bad in [
+        "processes: terminate:100",
+        "processes: terminate:0",
+        "processes: terminate:abc",
+        "processes: terminate:999",
+    ] {
+        assert!(view.execute_palette_action(bad).is_err(), "expected err: {bad}");
+    }
+    view.execute_palette_action("processes: terminate:200")?;
+    let pids: Vec<u32> = view
+        .shell
+        .subsystems()
+        .processes
+        .processes
+        .iter()
+        .map(|p| p.pid)
+        .collect();
+    assert_eq!(pids, vec![100]);
+
+    // Output channels: select, cycle log level, clear active channel only.
+    view.shell
+        .subsystems_mut()
+        .output
+        .append("Sharbh", OutputLogLevel::Trace, "trace msg");
+    view.shell
+        .subsystems_mut()
+        .output
+        .append("Sharbh", OutputLogLevel::Error, "error msg");
+    view.shell
+        .subsystems_mut()
+        .output
+        .append("LSP", OutputLogLevel::Info, "lsp ready");
+    view.execute_palette_action("output: select:LSP")?;
+    assert_eq!(view.shell.subsystems().output.active_channel, "LSP");
+    assert!(view.execute_palette_action("output: select:Missing").is_err());
+    for expected in [
+        OutputLogLevel::Info,
+        OutputLogLevel::Warn,
+        OutputLogLevel::Error,
+        OutputLogLevel::Trace,
+    ] {
+        view.execute_palette_action("output: cycle level")?;
+        assert_eq!(view.shell.subsystems().output.min_level, expected);
+    }
+    view.execute_palette_action("output: clear")?;
+    assert!(
+        view.shell
+            .subsystems()
+            .output
+            .channels
+            .get("LSP")
+            .is_some_and(Vec::is_empty)
+    );
+    assert_eq!(
+        view.shell
+            .subsystems()
+            .output
+            .channels
+            .get("Sharbh")
+            .map(Vec::len),
+        Some(2)
+    );
+
+    // Plugins: require signature verification before install/enable; toggle/uninstall.
+    view.shell.subsystems_mut().plugins.register(PluginListEntry {
+        plugin_id: "acme.lint".to_owned(),
+        display_name: "Acme Lint".to_owned(),
+        version: "1.0.0".to_owned(),
+        signature_verified: true,
+        installed: false,
+        enabled: false,
+        capabilities: vec!["fs.read".to_owned()],
+        max_fuel: 1_000_000,
+        max_memory_bytes: 8 * 1024 * 1024,
+    })?;
+    view.shell.subsystems_mut().plugins.register(PluginListEntry {
+        plugin_id: "evil.unsigned".to_owned(),
+        display_name: "Unsigned".to_owned(),
+        version: "0.1.0".to_owned(),
+        signature_verified: false,
+        installed: false,
+        enabled: false,
+        capabilities: vec![],
+        max_fuel: 100_000,
+        max_memory_bytes: 1024 * 1024,
+    })?;
+    assert!(
+        view.execute_palette_action("plugins: install:evil.unsigned")
+            .is_err()
+    );
+    view.execute_palette_action("plugins: install:acme.lint")?;
+    view.execute_palette_action("plugins: disable:acme.lint")?;
+    let disabled = view
+        .shell
+        .subsystems()
+        .plugins
+        .visible_plugins()
+        .into_iter()
+        .find(|p| p.plugin_id == "acme.lint")
+        .map(|p| (p.installed, p.enabled));
+    assert_eq!(disabled, Some((true, false)));
+    view.execute_palette_action("plugins: enable:acme.lint")?;
+    let enabled = view
+        .shell
+        .subsystems()
+        .plugins
+        .visible_plugins()
+        .into_iter()
+        .find(|p| p.plugin_id == "acme.lint")
+        .map(|p| (p.installed, p.enabled));
+    assert_eq!(enabled, Some((true, true)));
+    view.execute_palette_action("plugins: uninstall:acme.lint")?;
+    let uninstalled = view
+        .shell
+        .subsystems()
+        .plugins
+        .visible_plugins()
+        .into_iter()
+        .find(|p| p.plugin_id == "acme.lint")
+        .map(|p| (p.installed, p.enabled));
+    assert_eq!(uninstalled, Some((false, false)));
+    assert!(
+        view.execute_palette_action("plugins: uninstall:nonexistent")
+            .is_err()
+    );
+
+    // Multi-root workspace, profile switch, and test watch toggle.
+    view.execute_palette_action("workspace: add root:crates/srx-ui")?;
+    assert!(
+        view.shell
+            .subsystems()
+            .workspace_trust
+            .roots
+            .contains(&"crates/srx-ui".to_owned())
+    );
+    assert!(view.execute_palette_action("workspace: add root:../etc").is_err());
+    assert!(view.execute_palette_action("workspace: add root:").is_err());
+
+    view.execute_palette_action("profile: switch:Review")?;
+    assert_eq!(
+        view.shell.subsystems().workspace_trust.active_profile,
+        "Review"
+    );
+    assert!(
+        view.execute_palette_action("profile: switch:NoSuchProfile")
+            .is_err()
+    );
+
+    let watch0 = view.shell.subsystems().tests.continuous_watch;
+    view.execute_palette_action("tests: toggle watch")?;
+    assert_eq!(view.shell.subsystems().tests.continuous_watch, !watch0);
+    view.execute_palette_action("tests: toggle watch")?;
+    assert_eq!(view.shell.subsystems().tests.continuous_watch, watch0);
+
+    // TV kiosk refuses all mutating Slice 45A actions.
+    let mut kiosk = SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
+    for cmd in [
+        "tests: toggle watch",
+        "output: clear",
+        "processes: terminate:200",
+        "plugins: install:acme.lint",
+        "plugins: enable:acme.lint",
+        "plugins: disable:acme.lint",
+        "plugins: uninstall:acme.lint",
+        "workspace: add root:crates/srx-ui",
+        "profile: switch:Review",
+    ] {
+        assert_eq!(
+            kiosk.execute_palette_action(cmd),
+            Err(SurfaceError::TvKioskReadOnly),
+            "expected kiosk refusal for {cmd}"
+        );
+    }
+
+    Ok(())
+}

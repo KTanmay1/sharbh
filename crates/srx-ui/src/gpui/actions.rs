@@ -213,6 +213,9 @@ impl SharbhDesktopView {
             ("Preview: Toggle Markdown Sync", "Preview", "refresh"),
             ("Workspace: Toggle Trust", "Trust", "shield"),
             ("Profile: Cycle Active Profile", "Profile", "layers"),
+            ("Tests: Toggle Watch Mode", "Tests", "refresh"),
+            ("Output: Clear Active Channel", "Output", "x"),
+            ("Output: Cycle Min Log Level", "Output", "list"),
             ("Editor: Pin / Unpin Active Tab", "Tab", "layers"),
             ("Editor: Split Group Vertical", "Split", "split-v"),
             ("Cycle Color Theme", "Appearance", "refresh"),
@@ -1229,6 +1232,18 @@ impl SharbhDesktopView {
             }
             "Profile: Cycle Active Profile" => {
                 let res = self.execute_palette_action("profile: cycle");
+                self.apply_action_status(res);
+            }
+            "Tests: Toggle Watch Mode" => {
+                let res = self.execute_palette_action("tests: toggle watch");
+                self.apply_action_status(res);
+            }
+            "Output: Clear Active Channel" => {
+                let res = self.execute_palette_action("output: clear");
+                self.apply_action_status(res);
+            }
+            "Output: Cycle Min Log Level" => {
+                let res = self.execute_palette_action("output: cycle level");
                 self.apply_action_status(res);
             }
             "Editor: Pin / Unpin Active Tab" => {
@@ -5504,6 +5519,43 @@ impl SharbhDesktopView {
                     "Workspace switched to Restricted Mode.".to_owned()
                 };
             }
+            "tests: toggle watch" => {
+                if kiosk {
+                    return Err(SurfaceError::TvKioskReadOnly);
+                }
+                self.shell.dispatch_subsystem_action(
+                    crate::subsystems::SubsystemAction::TestToggleWatch,
+                )?;
+                let enabled = self.shell.subsystems().tests.continuous_watch;
+                self.status_message = if enabled {
+                    "Test watch mode enabled.".to_owned()
+                } else {
+                    "Test watch mode disabled.".to_owned()
+                };
+            }
+            "output: clear" => {
+                if kiosk {
+                    return Err(SurfaceError::TvKioskReadOnly);
+                }
+                let output = &mut self.shell.subsystems_mut().output;
+                let active = output.active_channel.clone();
+                if let Some(lines) = output.channels.get_mut(&active) {
+                    lines.clear();
+                }
+                self.status_message = format!("Cleared output channel: {active}.");
+            }
+            "output: cycle level" => {
+                use crate::subsystems::OutputLogLevel;
+                let output = &mut self.shell.subsystems_mut().output;
+                let next = match output.min_level {
+                    OutputLogLevel::Trace => OutputLogLevel::Info,
+                    OutputLogLevel::Info => OutputLogLevel::Warn,
+                    OutputLogLevel::Warn => OutputLogLevel::Error,
+                    OutputLogLevel::Error => OutputLogLevel::Trace,
+                };
+                output.min_level = next;
+                self.status_message = format!("Output minimum level: {next:?}.");
+            }
             "profile: cycle" => {
                 let trust = &self.shell.subsystems().workspace_trust;
                 let idx = trust
@@ -7512,6 +7564,139 @@ impl SharbhDesktopView {
                     let _ = self.apply_lsp_code_action(idx)?;
                 } else if let Some(raw_name) = action_id.strip_prefix("lsp: rename:") {
                     self.run_lsp_rename(Some(raw_name.trim()), kiosk)?;
+                } else if let Some(raw_pid) = action_id.strip_prefix("processes: terminate:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let pid = raw_pid.trim().parse::<u32>().map_err(|_| {
+                        SurfaceError::Platform(format!("invalid process pid: {}", raw_pid.trim()))
+                    })?;
+                    if pid == 0 {
+                        return Err(SurfaceError::Platform(
+                            "process pid must be positive".to_owned(),
+                        ));
+                    }
+                    self.shell.subsystems_mut().processes.terminate(pid)?;
+                    self.status_message = format!("Terminated process {pid}.");
+                } else if let Some(raw_chan) = action_id.strip_prefix("output: select:") {
+                    let chan = raw_chan.trim();
+                    if chan.is_empty()
+                        || !self
+                            .shell
+                            .subsystems()
+                            .output
+                            .channels
+                            .contains_key(chan)
+                    {
+                        return Err(SurfaceError::Platform(format!(
+                            "output channel not found: {chan}"
+                        )));
+                    }
+                    self.shell.subsystems_mut().output.active_channel = chan.to_owned();
+                    self.status_message = format!("Selected output channel: {chan}.");
+                } else if let Some(raw_id) = action_id.strip_prefix("plugins: install:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let id = raw_id.trim();
+                    if id.is_empty() {
+                        return Err(SurfaceError::Platform(
+                            "plugin id cannot be empty".to_owned(),
+                        ));
+                    }
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::PluginInstall {
+                            plugin_id: id.to_owned(),
+                        },
+                    )?;
+                    self.status_message = format!("Installed plugin: {id}.");
+                } else if let Some(raw_id) = action_id.strip_prefix("plugins: enable:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let id = raw_id.trim();
+                    if id.is_empty() {
+                        return Err(SurfaceError::Platform(
+                            "plugin id cannot be empty".to_owned(),
+                        ));
+                    }
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::PluginSetEnabled {
+                            plugin_id: id.to_owned(),
+                            enabled: true,
+                        },
+                    )?;
+                    self.status_message = format!("Enabled plugin: {id}.");
+                } else if let Some(raw_id) = action_id.strip_prefix("plugins: disable:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let id = raw_id.trim();
+                    if id.is_empty() {
+                        return Err(SurfaceError::Platform(
+                            "plugin id cannot be empty".to_owned(),
+                        ));
+                    }
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::PluginSetEnabled {
+                            plugin_id: id.to_owned(),
+                            enabled: false,
+                        },
+                    )?;
+                    self.status_message = format!("Disabled plugin: {id}.");
+                } else if let Some(raw_id) = action_id.strip_prefix("plugins: uninstall:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let id = raw_id.trim();
+                    if id.is_empty() {
+                        return Err(SurfaceError::Platform(
+                            "plugin id cannot be empty".to_owned(),
+                        ));
+                    }
+                    if !self.shell.subsystems_mut().plugins.uninstall(id) {
+                        return Err(SurfaceError::Platform(format!("plugin not found: {id}")));
+                    }
+                    self.status_message = format!("Uninstalled plugin: {id}.");
+                } else if let Some(raw_root) = action_id.strip_prefix("workspace: add root:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let trimmed = raw_root.trim();
+                    if trimmed.is_empty()
+                        || trimmed.contains("..")
+                        || trimmed
+                            .chars()
+                            .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+                    {
+                        return Err(SurfaceError::Platform(format!(
+                            "invalid workspace root: {trimmed}"
+                        )));
+                    }
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::WorkspaceAddRoot(trimmed.to_owned()),
+                    )?;
+                    self.status_message = format!("Added workspace root: {trimmed}.");
+                } else if let Some(raw_profile) = action_id.strip_prefix("profile: switch:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let name = raw_profile.trim();
+                    if name.is_empty()
+                        || !self
+                            .shell
+                            .subsystems()
+                            .workspace_trust
+                            .profiles
+                            .iter()
+                            .any(|p| p == name)
+                    {
+                        return Err(SurfaceError::Platform(format!("unknown profile: {name}")));
+                    }
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::ProfileSwitch(name.to_owned()),
+                    )?;
+                    self.status_message = format!("Active profile: {name}.");
                 } else {
                     return Err(SurfaceError::Platform(format!(
                         "unknown palette action: {action_id}"
