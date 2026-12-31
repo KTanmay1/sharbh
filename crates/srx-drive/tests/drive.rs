@@ -1171,6 +1171,99 @@ fn ver_surf_71_desktop_first_frame_cold_and_warm_budgets() {
 }
 
 #[test]
+fn ver_surf_71_process_cold_start_fails_closed_and_measures_os_processes() {
+    let runner = DriveRunner::new();
+    let base = std::env::temp_dir().join(format!(
+        "srx-w60-cold-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let empty_dir = base.join("empty");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&empty_dir).unwrap_or_else(|e| panic!("mkdir empty: {e}"));
+
+    assert!(
+        runner
+            .run_ver_surf_71_strict(Some(&empty_dir), 3, 100)
+            .is_err()
+    );
+    assert!(
+        runner
+            .run_ver_surf_71_strict(Some(&empty_dir), 0, 100)
+            .is_err()
+    );
+    assert!(
+        runner
+            .run_ver_surf_71_strict(Some(&empty_dir), 3, 0)
+            .is_err()
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let write_bins = |sub: &str, body: &str| {
+            let dir = base.join(sub);
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {sub}: {e}"));
+            for name in ["srx-ui", "srx"] {
+                let p = dir.join(name);
+                std::fs::write(&p, body).unwrap_or_else(|e| panic!("write {name}: {e}"));
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
+                    .unwrap_or_else(|e| panic!("chmod {name}: {e}"));
+            }
+            dir
+        };
+
+        // Case 1: non-zero exit fails closed.
+        let fail_dir = write_bins("fail", "#!/bin/sh\nexit 1\n");
+        let r_fail = runner
+            .run_ver_surf_71_strict(Some(&fail_dir), 2, 100)
+            .unwrap_or_else(|e| panic!("fail_dir run: {e}"));
+        assert!(r_fail.process_measured);
+        assert!(!r_fail.passed);
+        assert!(!r_fail.cold_start_under_100ms);
+        assert!(
+            r_fail
+                .process_cold_start
+                .as_ref()
+                .is_some_and(|p| !p.srx_ui.exit_ok && !p.srx.exit_ok)
+        );
+
+        // Case 2: over budget fails closed.
+        let slow_dir = write_bins("slow", "#!/bin/sh\nsleep 0.05\nexit 0\n");
+        let r_slow = runner
+            .run_ver_surf_71_strict(Some(&slow_dir), 2, 10)
+            .unwrap_or_else(|e| panic!("slow_dir run: {e}"));
+        assert!(r_slow.process_measured);
+        assert!(!r_slow.passed);
+        assert!(
+            r_slow.cold_ms >= 40,
+            "expected >=40ms, got {}",
+            r_slow.cold_ms
+        );
+        assert!(
+            r_slow
+                .process_cold_start
+                .as_ref()
+                .is_some_and(|p| !p.srx_ui.under_budget && !p.srx.under_budget)
+        );
+
+        // Case 3: fast exit 0 passes.
+        let ok_dir = write_bins("ok", "#!/bin/sh\nexit 0\n");
+        let r_ok = runner
+            .run_ver_surf_71_strict(Some(&ok_dir), 3, 100)
+            .unwrap_or_else(|e| panic!("ok_dir run: {e}"));
+        assert!(r_ok.process_measured);
+        assert!(r_ok.srx_ui_exec_ms.is_some());
+        assert!(r_ok.srx_exec_ms.is_some());
+        assert!(r_ok.passed);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn ver_surf_72_hot_exit_recovers_dirty_and_omits_secrets() {
     let report = DriveRunner::new()
         .run_ver_surf_72()

@@ -79,8 +79,17 @@ use srx_web::{
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+
+/// Sublime-parity OS process cold-start budget (`VER-SURF-71`).
+pub const SUBLIME_COLD_START_BUDGET_MS: u64 = 100;
+/// Sublime-parity warm buffer open budget (`VER-SURF-71`).
+pub const SUBLIME_WARM_OPEN_BUDGET_MS: u64 = 30;
+/// Default number of OS process cold-start samples per binary.
+pub const DEFAULT_COLD_START_RUNS: u32 = 5;
 
 static VER33_SEQ: AtomicU64 = AtomicU64::new(0);
 static VER29_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -816,14 +825,46 @@ pub struct VerSurf70Report {
     pub passed: bool,
 }
 
+/// Timing report for one OS binary exec-to-exit (`--smoke-render`) cold-start sweep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessColdStartSample {
+    pub binary: String,
+    pub binary_path: String,
+    pub runs: u32,
+    pub samples_ms: Vec<u64>,
+    pub min_ms: u64,
+    pub median_ms: u64,
+    pub max_ms: u64,
+    pub budget_ms: u64,
+    pub exit_ok: bool,
+    pub under_budget: bool,
+}
+
+/// Combined OS process cold-start report for `srx-ui` and `srx` (`VER-SURF-71`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessColdStartReport {
+    pub srx_ui: ProcessColdStartSample,
+    pub srx: ProcessColdStartSample,
+    pub budget_ms: u64,
+    pub passed: bool,
+}
+
 /// Result of `VER-SURF-71` (`system-native` first paint, `< 100 ms` cold start, `< 30 ms` warm open).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerSurf71Report {
     pub system_native_first_paint: bool,
     pub cold_ms: u64,
     pub warm_ms: u64,
     pub cold_start_under_100ms: bool,
     pub warm_open_under_30ms: bool,
+    #[serde(default)]
+    pub process_measured: bool,
+    #[serde(default)]
+    pub srx_ui_exec_ms: Option<u64>,
+    #[serde(default)]
+    pub srx_exec_ms: Option<u64>,
+    #[serde(default)]
+    pub process_cold_start: Option<ProcessColdStartReport>,
     pub passed: bool,
 }
 
@@ -1167,7 +1208,7 @@ pub struct VerSurf105Report {
 }
 
 /// Combined report for `W1`–`W4` and all `67` `VER-SURF-*` checks (`01`..=`67`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkloadsSuiteReport {
     pub w1: W1Report,
     pub w2: W2Report,
@@ -1510,6 +1551,121 @@ fn exercise_srx_web_wasm_abi() -> bool {
             });
 
     ok && srx_web::srx_web_editor_reset() == srx_web::RC_OK
+}
+
+fn measure_ver_surf_71_first_paint_and_warm() -> (bool, u64, bool) {
+    let boot = srx_ui::FirstFrameBootState::default();
+    let system_native_first_paint = boot.active_font_profile
+        == srx_kit::DesktopFontProfile::SystemNative
+        && !boot.sidecar_fonts_verified
+        && boot.workspace_scan_deferred
+        && boot.daemon_attach_deferred;
+
+    let warm_start = Instant::now();
+    let _warm_buf = srx_ui::IdeBufferSession::new("src/lib.rs", "pub fn ok() -> bool { true }\n");
+    let warm_ms = warm_start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let warm_open_under_30ms = warm_ms < SUBLIME_WARM_OPEN_BUDGET_MS;
+    (system_native_first_paint, warm_ms, warm_open_under_30ms)
+}
+
+fn resolve_cold_start_binary(
+    bin_dir: Option<&Path>,
+    bin_name: &str,
+) -> Result<PathBuf, DriveError> {
+    let exe = format!("{bin_name}{}", std::env::consts::EXE_SUFFIX);
+    if let Some(dir) = bin_dir {
+        let candidate = dir.join(&exe);
+        if fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
+            return Ok(candidate);
+        }
+        return Err(DriveError::Surface(format!(
+            "cold-start binary '{exe}' not found in {}",
+            dir.display()
+        )));
+    }
+    if let Some(env_dir) = std::env::var_os("SRX_BIN_DIR")
+        && !env_dir.is_empty()
+    {
+        let candidate = Path::new(&env_dir).join(&exe);
+        if fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
+            return Ok(candidate);
+        }
+    }
+    if let Ok(cur) = std::env::current_exe() {
+        for anc in cur.ancestors().skip(1).take(6) {
+            let direct = anc.join(&exe);
+            if fs::metadata(&direct).is_ok_and(|m| m.is_file()) {
+                return Ok(direct);
+            }
+            let deps = anc.join("deps").join(&exe);
+            if fs::metadata(&deps).is_ok_and(|m| m.is_file()) {
+                return Ok(deps);
+            }
+        }
+    }
+    Err(DriveError::Surface(format!(
+        "cold-start binary '{exe}' not found beside current_exe() or in SRX_BIN_DIR"
+    )))
+}
+
+fn measure_binary_cold_start(
+    bin_name: &str,
+    bin_path: &Path,
+    args: &[&str],
+    runs: u32,
+    budget_ms: u64,
+) -> Result<ProcessColdStartSample, DriveError> {
+    let isolated_home = unique_drive_temp_path("srx-drive-cold", bin_name);
+    fs::create_dir_all(&isolated_home)
+        .map_err(|e| DriveError::Surface(format!("cold-start mkdir home: {e}")))?;
+
+    let mut samples_ms = Vec::with_capacity(runs as usize);
+    let mut exit_ok = true;
+    for _ in 0..runs {
+        let start = Instant::now();
+        let output = Command::new(bin_path)
+            .args(args)
+            .stdin(Stdio::null())
+            .env("HOME", &isolated_home)
+            .output();
+        let elapsed_ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        samples_ms.push(elapsed_ms);
+        match output {
+            Ok(out) => {
+                if !out.status.success() {
+                    exit_ok = false;
+                }
+            }
+            Err(err) => {
+                let _ = fs::remove_dir_all(&isolated_home);
+                return Err(DriveError::Surface(format!(
+                    "spawn {}: {err}",
+                    bin_path.display()
+                )));
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&isolated_home);
+
+    let mut sorted = samples_ms.clone();
+    sorted.sort_unstable();
+    let min_ms = sorted.first().copied().unwrap_or(0);
+    let median_ms = sorted.get(sorted.len() / 2).copied().unwrap_or(0);
+    let max_ms = sorted.last().copied().unwrap_or(0);
+    let under_budget = exit_ok && median_ms < budget_ms;
+
+    Ok(ProcessColdStartSample {
+        binary: bin_name.to_owned(),
+        binary_path: bin_path.display().to_string(),
+        runs,
+        samples_ms,
+        min_ms,
+        median_ms,
+        max_ms,
+        budget_ms,
+        exit_ok,
+        under_budget,
+    })
 }
 
 fn unique_drive_temp_path(prefix: &str, ext: &str) -> std::path::PathBuf {
@@ -6168,14 +6324,108 @@ impl DriveRunner {
         })
     }
 
+    /// Measures OS process exec-to-first-frame (`--smoke-render`) for `srx-ui` and `srx`.
+    pub fn run_process_cold_start(
+        &self,
+        bin_dir: Option<&Path>,
+        runs: u32,
+        budget_ms: u64,
+    ) -> Result<ProcessColdStartReport, DriveError> {
+        if runs == 0 || runs > 25 {
+            return Err(DriveError::Surface(format!(
+                "cold-start runs must be in 1..=25, got {runs}"
+            )));
+        }
+        if budget_ms == 0 || budget_ms > 60_000 {
+            return Err(DriveError::Surface(format!(
+                "cold-start budget_ms must be in 1..=60000, got {budget_ms}"
+            )));
+        }
+        let srx_ui_path = resolve_cold_start_binary(bin_dir, "srx-ui")?;
+        let srx_path = resolve_cold_start_binary(bin_dir, "srx")?;
+        let srx_ui = measure_binary_cold_start(
+            "srx-ui",
+            &srx_ui_path,
+            &["--smoke-render"],
+            runs,
+            budget_ms,
+        )?;
+        let srx =
+            measure_binary_cold_start("srx", &srx_path, &["--smoke-render"], runs, budget_ms)?;
+        let passed = srx_ui.exit_ok && srx_ui.under_budget && srx.exit_ok && srx.under_budget;
+        Ok(ProcessColdStartReport {
+            srx_ui,
+            srx,
+            budget_ms,
+            passed,
+        })
+    }
+
+    /// Runs `VER-SURF-71` strictly against real `srx-ui` and `srx` OS processes.
+    pub fn run_ver_surf_71_strict(
+        &self,
+        bin_dir: Option<&Path>,
+        runs: u32,
+        budget_ms: u64,
+    ) -> Result<VerSurf71Report, DriveError> {
+        let (system_native_first_paint, warm_ms, warm_open_under_30ms) =
+            measure_ver_surf_71_first_paint_and_warm();
+        let proc_report = self.run_process_cold_start(bin_dir, runs, budget_ms)?;
+        let cold_ms = proc_report.srx_ui.median_ms.max(proc_report.srx.median_ms);
+        let cold_start_under_100ms = proc_report.passed;
+        let srx_ui_exec_ms = Some(proc_report.srx_ui.median_ms);
+        let srx_exec_ms = Some(proc_report.srx.median_ms);
+        let passed = system_native_first_paint && cold_start_under_100ms && warm_open_under_30ms;
+        Ok(VerSurf71Report {
+            system_native_first_paint,
+            cold_ms,
+            warm_ms,
+            cold_start_under_100ms,
+            warm_open_under_30ms,
+            process_measured: true,
+            srx_ui_exec_ms,
+            srx_exec_ms,
+            process_cold_start: Some(proc_report),
+            passed,
+        })
+    }
+
     /// Runs `VER-SURF-71`: `system-native` first paint, `< 100 ms` cold start, `< 30 ms` warm open.
+    ///
+    /// Measures real `srx-ui` and `srx` OS processes when present alongside `current_exe()` or
+    /// `SRX_BIN_DIR`; otherwise retains the in-process check with `process_measured = false`.
     pub fn run_ver_surf_71(&self) -> Result<VerSurf71Report, DriveError> {
-        let boot = srx_ui::FirstFrameBootState::default();
-        let system_native_first_paint = boot.active_font_profile
-            == srx_kit::DesktopFontProfile::SystemNative
-            && !boot.sidecar_fonts_verified
-            && boot.workspace_scan_deferred
-            && boot.daemon_attach_deferred;
+        let (system_native_first_paint, warm_ms, warm_open_under_30ms) =
+            measure_ver_surf_71_first_paint_and_warm();
+
+        let should_measure_process = std::env::var_os("SRX_BIN_DIR").is_some_and(|v| !v.is_empty())
+            || !cfg!(debug_assertions);
+        if should_measure_process
+            && let Ok(proc_report) = self.run_process_cold_start(
+                None,
+                DEFAULT_COLD_START_RUNS,
+                SUBLIME_COLD_START_BUDGET_MS,
+            )
+        {
+            let cold_ms = proc_report.srx_ui.median_ms.max(proc_report.srx.median_ms);
+            let cold_start_under_100ms = proc_report.passed;
+            let srx_ui_exec_ms = Some(proc_report.srx_ui.median_ms);
+            let srx_exec_ms = Some(proc_report.srx.median_ms);
+            let passed =
+                system_native_first_paint && cold_start_under_100ms && warm_open_under_30ms;
+            return Ok(VerSurf71Report {
+                system_native_first_paint,
+                cold_ms,
+                warm_ms,
+                cold_start_under_100ms,
+                warm_open_under_30ms,
+                process_measured: true,
+                srx_ui_exec_ms,
+                srx_exec_ms,
+                process_cold_start: Some(proc_report),
+                passed,
+            });
+        }
 
         let cold_start = Instant::now();
         let _shell = srx_ui::DesktopShell::new(
@@ -6185,14 +6435,7 @@ impl DriveRunner {
         );
         let _cold_buf = srx_ui::IdeBufferSession::new("src/main.rs", "fn main() {}\n");
         let cold_ms = cold_start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-
-        let warm_start = Instant::now();
-        let _warm_buf =
-            srx_ui::IdeBufferSession::new("src/lib.rs", "pub fn ok() -> bool { true }\n");
-        let warm_ms = warm_start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-
-        let cold_start_under_100ms = cold_ms < 100;
-        let warm_open_under_30ms = warm_ms < 30;
+        let cold_start_under_100ms = cold_ms < SUBLIME_COLD_START_BUDGET_MS;
         let passed = system_native_first_paint && cold_start_under_100ms && warm_open_under_30ms;
         Ok(VerSurf71Report {
             system_native_first_paint,
@@ -6200,6 +6443,10 @@ impl DriveRunner {
             warm_ms,
             cold_start_under_100ms,
             warm_open_under_30ms,
+            process_measured: false,
+            srx_ui_exec_ms: None,
+            srx_exec_ms: None,
+            process_cold_start: None,
             passed,
         })
     }

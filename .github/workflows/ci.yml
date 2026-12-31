@@ -979,6 +979,32 @@ jobs:
           fi
           git commit -s -m "docs: fork smoke with dco"
 
+  cold-start:
+    name: cold-start (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event.repository.private == false || (github.event_name == 'workflow_dispatch' && inputs.full_matrix == true)) && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build release binaries for Sublime-parity cold-start check
+        run: cargo build --release -p srx-ui -p srx -p srx-drive
+
+      - name: Enforce <100 ms OS process exec-to-first-frame (VER-SURF-71)
+        run: cargo run --release -p srx-drive -- cold-start --bin-dir target/release --runs 5 --budget-ms 100 --json
+
   provenance:
     uses: Tantrh/.github/.github/workflows/reusable-provenance.yml@ffc26e74fa6d570e52529342db88d10bce91585e # reusable-provenance
     with:

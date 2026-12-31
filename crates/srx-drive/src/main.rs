@@ -84,9 +84,10 @@ fn print_help() {
     println!("  srx-drive swatches [--cvd-safe]");
     println!("  srx-drive bench [--frames <N>]");
     println!("  srx-drive def005 [--json] [--hardware-tier <low|mid|high|ci-software>] [--4k]");
+    println!("  srx-drive cold-start [--bin-dir <path>] [--runs <N>] [--budget-ms <MS>] [--json]");
     println!("  srx-drive ver-plug-01 [--json]");
     println!(
-        "  srx-drive workloads [--workload w1|w2|w3|w4|ver-plug-01|ver-surf-01|ver-surf-02|ver-surf-03|ver-surf-04|ver-surf-05|ver-surf-06|ver-surf-07|ver-surf-08|ver-surf-09|ver-surf-10|ver-surf-11|ver-surf-12|ver-surf-13|ver-surf-14|ver-surf-15|ver-surf-16|ver-surf-17|ver-surf-18|ver-surf-19|ver-surf-20|ver-surf-21|ver-surf-22|ver-surf-23|ver-surf-24|ver-surf-25|ver-surf-26|ver-surf-27|ver-surf-28|ver-surf-29|ver-surf-30|ver-surf-31|ver-surf-32|ver-surf-33|ver-surf-34|ver-surf-35|ver-surf-36|ver-surf-37|ver-surf-38|ver-surf-39|ver-surf-40|ver-surf-41|ver-surf-42|ver-surf-43|ver-surf-44|ver-surf-45|ver-surf-46|ver-surf-47|ver-surf-48|ver-surf-49|ver-surf-50|ver-surf-51|ver-surf-52|ver-surf-53|ver-surf-54|ver-surf-55|ver-surf-56|ver-surf-57|ver-surf-58|ver-surf-59|ver-surf-60|ver-surf-61|ver-surf-62|ver-surf-63|ver-surf-64|ver-surf-65|ver-surf-66|ver-surf-67|ver-surf-85|ver-surf-86|ver-surf-87|ver-surf-88|ver-surf-89|ver-surf-90|ver-surf-91|ver-surf-92|ver-surf-94|ver-surf-95|ver-surf-96|ver-surf-97|all] [--json]"
+        "  srx-drive workloads [--workload w1|w2|w3|w4|ver-plug-01|ver-surf-01|ver-surf-02|ver-surf-03|ver-surf-04|ver-surf-05|ver-surf-06|ver-surf-07|ver-surf-08|ver-surf-09|ver-surf-10|ver-surf-11|ver-surf-12|ver-surf-13|ver-surf-14|ver-surf-15|ver-surf-16|ver-surf-17|ver-surf-18|ver-surf-19|ver-surf-20|ver-surf-21|ver-surf-22|ver-surf-23|ver-surf-24|ver-surf-25|ver-surf-26|ver-surf-27|ver-surf-28|ver-surf-29|ver-surf-30|ver-surf-31|ver-surf-32|ver-surf-33|ver-surf-34|ver-surf-35|ver-surf-36|ver-surf-37|ver-surf-38|ver-surf-39|ver-surf-40|ver-surf-41|ver-surf-42|ver-surf-43|ver-surf-44|ver-surf-45|ver-surf-46|ver-surf-47|ver-surf-48|ver-surf-49|ver-surf-50|ver-surf-51|ver-surf-52|ver-surf-53|ver-surf-54|ver-surf-55|ver-surf-56|ver-surf-57|ver-surf-58|ver-surf-59|ver-surf-60|ver-surf-61|ver-surf-62|ver-surf-63|ver-surf-64|ver-surf-65|ver-surf-66|ver-surf-67|ver-surf-71|ver-surf-85|ver-surf-86|ver-surf-87|ver-surf-88|ver-surf-89|ver-surf-90|ver-surf-91|ver-surf-92|ver-surf-94|ver-surf-95|ver-surf-96|ver-surf-97|all] [--json]"
     );
     println!(
         "  srx-drive send --sock <path> <ping|render|morph|swatches|bench|workloads|telemetry>"
@@ -173,6 +174,79 @@ fn run() -> Result<(), String> {
                 report.frames, report.theme_slug, report.elapsed_ms
             );
             Ok(())
+        }
+        "cold-start" => {
+            let mut bin_dir: Option<std::path::PathBuf> = None;
+            let mut runs: u32 = srx_drive::DEFAULT_COLD_START_RUNS;
+            let mut budget_ms: u64 = srx_drive::SUBLIME_COLD_START_BUDGET_MS;
+            let mut json = false;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--json" => json = true,
+                    "--bin-dir" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err("missing value for --bin-dir".to_owned());
+                        };
+                        if val.is_empty() || val.chars().any(char::is_control) {
+                            return Err("invalid --bin-dir value".to_owned());
+                        }
+                        bin_dir = Some(std::path::PathBuf::from(val));
+                        i += 1;
+                    }
+                    "--runs" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err("missing value for --runs".to_owned());
+                        };
+                        runs = val
+                            .parse::<u32>()
+                            .map_err(|_| format!("invalid --runs value: {val}"))?;
+                        if runs == 0 || runs > 25 {
+                            return Err(format!("--runs must be in 1..=25, got {runs}"));
+                        }
+                        i += 1;
+                    }
+                    "--budget-ms" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err("missing value for --budget-ms".to_owned());
+                        };
+                        budget_ms = val
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --budget-ms value: {val}"))?;
+                        if budget_ms == 0 || budget_ms > 60_000 {
+                            return Err(format!(
+                                "--budget-ms must be in 1..=60000, got {budget_ms}"
+                            ));
+                        }
+                        i += 1;
+                    }
+                    other => return Err(format!("unknown cold-start option: {other}")),
+                }
+                i += 1;
+            }
+            let report = runner
+                .run_ver_surf_71_strict(bin_dir.as_deref(), runs, budget_ms)
+                .map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&report).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "srx-drive cold-start: srx_ui_ms={} srx_ms={} budget_ms={} warm_ms={} passed={}",
+                    report.srx_ui_exec_ms.unwrap_or(report.cold_ms),
+                    report.srx_exec_ms.unwrap_or(report.cold_ms),
+                    budget_ms,
+                    report.warm_ms,
+                    report.passed
+                );
+            }
+            if report.passed {
+                Ok(())
+            } else {
+                Err("cold-start budget exceeded or binary exited non-zero".to_owned())
+            }
         }
         "workloads" => {
             let mut target = "all";
@@ -2023,6 +2097,27 @@ fn run() -> Result<(), String> {
                         Ok(())
                     } else {
                         Err("workload ver-surf-64 failed".to_owned())
+                    }
+                }
+                "ver-surf-71" => {
+                    let r = runner.run_ver_surf_71().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-71: process_measured={} cold_ms={} warm_ms={} srx_ui_exec_ms={:?} srx_exec_ms={:?} passed={}",
+                            r.process_measured,
+                            r.cold_ms,
+                            r.warm_ms,
+                            r.srx_ui_exec_ms,
+                            r.srx_exec_ms,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-71 failed".to_owned())
                     }
                 }
                 "ver-plug-01" => run_ver_plug_01_cli(json),
