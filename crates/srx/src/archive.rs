@@ -1251,7 +1251,9 @@ mod tests {
             bomb_zst.push(b'A');
         }
         fs::write(&bomb, bomb_zst).unwrap_or_else(|e| panic!("write bomb zst: {e}"));
-        let bomb_err = extract_archive(&bomb, &dst).expect_err("rle bomb must be rejected");
+        let Err(bomb_err) = extract_archive(&bomb, &dst) else {
+            panic!("rle bomb must be rejected");
+        };
         assert!(
             bomb_err.contains("ratio or size limit")
                 || bomb_err.contains("MAX_EXTRACTED_TOTAL_BYTES"),

@@ -3155,6 +3155,45 @@ pub struct TuiVaultSettingsPatch {
     pub journals_dir: Option<String>,
 }
 
+/// Lists safe regular raster asset files inside `<vault_root>/assets/` (sorted, capped at `256`).
+pub(crate) fn list_vault_assets(vault_root: &Path) -> Vec<(String, u64)> {
+    let assets_dir = vault_root.join("assets");
+    let Ok(meta) = std::fs::symlink_metadata(&assets_dir) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let Ok(rd) = std::fs::read_dir(&assets_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        if out.len() >= 256 {
+            break;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if srx_editor::outliner::normalize_vault_asset_rel_path(&format!("assets/{name}")).is_none()
+        {
+            continue;
+        }
+        let Ok(fmeta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if fmeta.file_type().is_symlink()
+            || !fmeta.file_type().is_file()
+            || fmeta.len() > 10 * 1024 * 1024
+        {
+            continue;
+        }
+        out.push((name, fmeta.len()));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4553,43 +4592,4 @@ favorites = ["Arch", "Roadmap"]
         assert_eq!(hits[0].src_rel_path, "pages/ref.md");
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// Lists safe regular raster asset files inside `<vault_root>/assets/` (sorted, capped at `256`).
-pub(crate) fn list_vault_assets(vault_root: &Path) -> Vec<(String, u64)> {
-    let assets_dir = vault_root.join("assets");
-    let Ok(meta) = std::fs::symlink_metadata(&assets_dir) else {
-        return Vec::new();
-    };
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Vec::new();
-    }
-    let Ok(rd) = std::fs::read_dir(&assets_dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in rd.flatten() {
-        if out.len() >= 256 {
-            break;
-        }
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if srx_editor::outliner::normalize_vault_asset_rel_path(&format!("assets/{name}")).is_none()
-        {
-            continue;
-        }
-        let Ok(fmeta) = std::fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        if fmeta.file_type().is_symlink()
-            || !fmeta.file_type().is_file()
-            || fmeta.len() > 10 * 1024 * 1024
-        {
-            continue;
-        }
-        out.push((name, fmeta.len()));
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
 }
