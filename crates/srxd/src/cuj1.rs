@@ -12,11 +12,18 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const AGENT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest a live turn may make no progress before `srxd` stops it. A turn makes
+/// progress on any model byte or an open approval. This
+/// matches the agent-side first-byte bound, so a slow local model that loads
+/// from disk or runs a long prefill is not stopped. The value is a safe upper
+/// bound for a silent model, owned by the maintainers.
+const CUJ1_TURN_SILENCE_BUDGET: Duration = Duration::from_secs(600);
+/// Grace after a cooperative stop request before `srxd` hard-kills the worker.
+const CUJ1_TURN_CANCEL_GRACE: Duration = Duration::from_secs(10);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_STEER_BYTES: usize = 4_096;
 const MAX_CUJ1_SMALL_FILE_BYTES: u64 = 64 * 1024;
@@ -1396,6 +1403,13 @@ impl DaemonRuntime {
         }
         let started_at = Instant::now();
         let done = AtomicBool::new(false);
+        // Milliseconds since `started_at` of the most recent turn progress. The
+        // tailer stores a fresh value on any model byte or open approval. The
+        // worker runner stops the turn only after the silence budget with no
+        // update. `stalled` records a silence stop, so the turn reports a clear
+        // timeout, not a silent empty reply.
+        let last_progress_ms = AtomicU64::new(0);
+        let stalled = AtomicBool::new(false);
         let mut shown = 0usize;
         let mut first_token_ms: Option<u64> = None;
         let run_result = std::thread::scope(|scope| {
@@ -1404,8 +1418,10 @@ impl DaemonRuntime {
             let tail_shown = &mut shown;
             let tail_first = &mut first_token_ms;
             let tail_approval = &mut approval_bridge;
+            let tail_progress = &last_progress_ms;
             let tailer = scope.spawn(move || {
                 while !tail_done.load(Ordering::Relaxed) {
+                    let before = *tail_shown;
                     publish_stream_deltas(
                         self,
                         session_id,
@@ -1416,15 +1432,24 @@ impl DaemonRuntime {
                         tail_first,
                     );
                     tail_approval.poll(self, session_id, turn_id);
+                    if *tail_shown > before || tail_approval.in_flight.is_some() {
+                        tail_progress
+                            .store(started_at.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    }
                     std::thread::sleep(CUJ1_STREAM_POLL_INTERVAL);
                 }
             });
-            let out = crate::run_worker_json_with_env(
+            let out = crate::run_worker_json_progress(
                 &agent_bin,
                 &args,
                 stdin_bytes.as_deref(),
-                AGENT_TIMEOUT,
                 &extra_env,
+                &cancel_path,
+                CUJ1_TURN_SILENCE_BUDGET,
+                CUJ1_TURN_CANCEL_GRACE,
+                started_at,
+                &last_progress_ms,
+                &stalled,
             );
             done.store(true, Ordering::Relaxed);
             let _ = tailer.join();
@@ -1464,6 +1489,20 @@ impl DaemonRuntime {
             halt_reason_from_events(&parsed.events).and_then(|reason| model_failure_note(&reason))
         } else {
             None
+        };
+        // `srxd` stopped the turn because the model made no progress for the
+        // silence budget. Report it like any model failure: a clear line, a
+        // `model-error` flag for the exit code, and the partial reply kept. A
+        // user `/interrupt` does not set `stalled`, so it keeps its own path.
+        let model_note = if stalled.load(Ordering::Relaxed) {
+            Some(model_note.unwrap_or_else(|| {
+                format!(
+                    "The model sent nothing for {}s. srxd stopped the turn. Retry later.",
+                    CUJ1_TURN_SILENCE_BUDGET.as_secs()
+                )
+            }))
+        } else {
+            model_note
         };
         let mut assistant = parsed.final_text;
         if assistant.trim().is_empty() && model_note.is_none() {

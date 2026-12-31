@@ -13559,11 +13559,326 @@ pub(crate) fn run_worker_json_with_env(
     Ok(stdout)
 }
 
+/// Runs a worker like `run_worker_json_with_env`, but bounds the time with no
+/// progress, not the total wall-clock. A turn that keeps streaming bytes, runs a
+/// tool, or holds an open approval makes progress and runs as long as it needs.
+///
+/// `started_at` and `last_progress_ms` share one clock with the caller's tailer,
+/// which stores `started_at.elapsed()` in milliseconds on each progress signal.
+/// After `silence` with no progress, srxd touches `cancel_path`, the same
+/// cooperative stop file the `/interrupt` command writes, and sets `stalled`.
+/// The worker then stops itself, keeps its partial edits, and exits with a halt,
+/// so this returns `Ok`. Only when the worker ignores the stop for a further
+/// `grace` does srxd hard-kill it and return `Err`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_worker_json_progress(
+    bin: &Path,
+    args: &[String],
+    stdin_bytes: Option<&[u8]>,
+    extra_env: &[(String, String)],
+    cancel_path: &Path,
+    silence: std::time::Duration,
+    grace: std::time::Duration,
+    started_at: Instant,
+    last_progress_ms: &std::sync::atomic::AtomicU64,
+    stalled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, DaemonError> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+
+    const MAX_WORKER_STDOUT: u64 = 1024 * 1024;
+    const MAX_WORKER_STDERR: u64 = 64 * 1024;
+
+    if let Some(bytes) = stdin_bytes
+        && bytes.len() > MAX_WORKER_STDIN_BYTES
+    {
+        return Err(DaemonError::BadRequest(format!(
+            "worker stdin payload exceeds {MAX_WORKER_STDIN_BYTES} bytes"
+        )));
+    }
+
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .env_clear()
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in [
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "LANG",
+    ] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    for (key, val) in extra_env {
+        if key == "CARGO_TARGET_DIR"
+            || key.starts_with("SRX_PORT_")
+            || KEYRING_ENV.contains(&key.as_str())
+        {
+            cmd.env(key, val);
+        }
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| DaemonError::Io(format!("spawn {}: {e}", bin.display())))?;
+
+    let stdin_handle = if let Some(bytes) = stdin_bytes
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let owned = bytes.to_vec();
+        Some(std::thread::spawn(move || {
+            let _ = stdin.write_all(&owned);
+        }))
+    } else {
+        None
+    };
+
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || -> Result<Vec<u8>, String> {
+            let mut buf = Vec::new();
+            stdout
+                .take(MAX_WORKER_STDOUT + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| e.to_string())?;
+            if buf.len() as u64 > MAX_WORKER_STDOUT {
+                return Err("worker stdout exceeded 1 MiB cap".to_owned());
+            }
+            Ok(buf)
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr
+                .by_ref()
+                .take(MAX_WORKER_STDERR)
+                .read_to_end(&mut buf);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        })
+    });
+
+    let silence_ms = silence.as_millis() as u64;
+    let mut cancel_sent_at: Option<Instant> = None;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let now_ms = started_at.elapsed().as_millis() as u64;
+                let silent_ms = now_ms.saturating_sub(last_progress_ms.load(Ordering::Relaxed));
+                match cancel_sent_at {
+                    None if silent_ms >= silence_ms => {
+                        // No progress for the whole budget: ask the worker to stop.
+                        let _ = std::fs::write(cancel_path, b"1");
+                        stalled.store(true, Ordering::Relaxed);
+                        cancel_sent_at = Some(Instant::now());
+                    }
+                    Some(sent) if sent.elapsed() >= grace => {
+                        // The worker ignored the cooperative stop: hard-kill last.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(h) = stdin_handle {
+                            let _ = h.join();
+                        }
+                        return Err(DaemonError::Io(format!(
+                            "worker {} timed out",
+                            bin.display()
+                        )));
+                    }
+                    _ => {}
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdin_handle {
+                    let _ = h.join();
+                }
+                return Err(DaemonError::Io(format!(
+                    "wait worker {}: {e}",
+                    bin.display()
+                )));
+            }
+        }
+    };
+
+    if let Some(h) = stdin_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+    let stdout = match stdout_handle {
+        Some(h) => h
+            .join()
+            .map_err(|_| DaemonError::Io("worker stdout thread panicked".to_owned()))?
+            .map_err(DaemonError::Io)?,
+        None => Vec::new(),
+    };
+    if !status.success() {
+        return Err(DaemonError::Io(format!(
+            "worker {} exited with status {status}",
+            bin.display()
+        )));
+    }
+    Ok(stdout)
+}
+
 #[cfg(all(test, unix))]
 mod worker_exec_tests {
-    use super::run_worker_json;
+    use super::{run_worker_json, run_worker_json_progress};
     use std::path::Path;
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    fn prog_tmp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "srxd-prog-{}-{tag}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    // A worker that never makes progress is stopped after the silence budget.
+    // srxd first touches the cancel file, then hard-kills a worker that ignores
+    // it. The flat-deadline runner has no progress input at all, so this guards
+    // the new silence rule and its stall flag.
+    #[test]
+    fn progress_runner_stops_a_silent_worker() {
+        let dir = prog_tmp("silent");
+        let cancel = dir.join("cancel");
+        let started = Instant::now();
+        let last = AtomicU64::new(0);
+        let stalled = AtomicBool::new(false);
+        let out = run_worker_json_progress(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), "sleep 5; printf '{}'".to_owned()],
+            None,
+            &[],
+            &cancel,
+            Duration::from_millis(200),
+            Duration::from_millis(200),
+            started,
+            &last,
+            &stalled,
+        );
+        assert!(out.is_err(), "a silent worker must be stopped");
+        assert!(
+            stalled.load(Ordering::Relaxed),
+            "the stall flag must be set"
+        );
+        assert!(
+            cancel.is_file(),
+            "the cooperative cancel file must be written"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "it must not wait 5s"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A worker that keeps making progress runs past the silence budget and
+    // finishes on its own. The old flat deadline would kill it at the budget.
+    #[test]
+    fn progress_runner_keeps_a_worker_that_makes_progress() {
+        let dir = prog_tmp("progress");
+        let cancel = dir.join("cancel");
+        let started = Instant::now();
+        let last = Arc::new(AtomicU64::new(0));
+        let stalled = AtomicBool::new(false);
+        let last_bg = Arc::clone(&last);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let pump = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                last_bg.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let out = run_worker_json_progress(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), "sleep 1; printf '{}'".to_owned()],
+            None,
+            &[],
+            &cancel,
+            Duration::from_millis(200),
+            Duration::from_millis(200),
+            started,
+            &last,
+            &stalled,
+        );
+        stop.store(true, Ordering::Relaxed);
+        let _ = pump.join();
+        let bytes = out.unwrap_or_else(|e| panic!("a progressing worker must finish: {e}"));
+        assert_eq!(bytes, b"{}");
+        assert!(
+            !stalled.load(Ordering::Relaxed),
+            "a progressing turn is not a stall"
+        );
+        assert!(
+            !cancel.exists(),
+            "no cancel is written for a progressing turn"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(900),
+            "it ran the full worker"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A worker that honors the cancel file exits cleanly, so the turn returns
+    // Ok and the caller can still apply partial edits. No hard-kill happens.
+    #[test]
+    fn progress_runner_cooperative_cancel_returns_ok() {
+        let dir = prog_tmp("coop");
+        let cancel = dir.join("cancel");
+        let script = format!(
+            "while [ ! -f '{}' ]; do sleep 0.05; done; printf '{{}}'",
+            cancel.display()
+        );
+        let started = Instant::now();
+        let last = AtomicU64::new(0);
+        let stalled = AtomicBool::new(false);
+        let out = run_worker_json_progress(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script],
+            None,
+            &[],
+            &cancel,
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+            started,
+            &last,
+            &stalled,
+        );
+        let bytes = out.unwrap_or_else(|e| panic!("a cooperative cancel must return Ok: {e}"));
+        assert_eq!(bytes, b"{}");
+        assert!(
+            stalled.load(Ordering::Relaxed),
+            "a silence stop sets the flag"
+        );
+        assert!(cancel.is_file(), "the cancel file was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A worker that writes more than the stderr capture cap must keep its real exit status.
     #[test]

@@ -239,6 +239,7 @@ pub struct LoopbackProxyTransport {
     receipt_seed: Option<[u8; 32]>,
     request_path: Option<String>,
     idle_timeout: std::time::Duration,
+    first_byte_timeout: std::time::Duration,
 }
 
 impl fmt::Debug for LoopbackProxyTransport {
@@ -365,6 +366,12 @@ const LOOPBACK_HTTP_TIMEOUT_MS: u64 = 30_000;
 /// Matches the `srx-proxy` upstream SSE idle and duration limits.
 const LOOPBACK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const LOOPBACK_MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(300);
+/// Longest silence [`LlmTransport::stream_events`] accepts before the first
+/// streamed byte. It covers a local model that loads from disk or runs a long
+/// prompt prefill, which can stay silent for minutes before any output. The
+/// value is a safe upper bound, not a latency target; a maintainer can raise it
+/// for very slow hardware. Any byte, even an SSE keep-alive comment, resets it.
+const LOOPBACK_FIRST_BYTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const MAX_LOOPBACK_CHUNKS: usize = 65_536;
 const MAX_LOOPBACK_TRAILER_BYTES: usize = 16 * 1024;
 const MAX_LOOPBACK_TRAILER_LINES: usize = 64;
@@ -420,16 +427,23 @@ fn validate_loopback_request(
 async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
+    silence: std::time::Duration,
 ) -> Result<Option<String>, LlmError> {
     use tokio::io::AsyncBufReadExt;
     let mut buf = Vec::new();
     loop {
-        let available = reader
-            .fill_buf()
-            .await
-            .map_err(|e| LlmError::TransportFailed {
+        // Bound the wait for the next bytes, not the whole line, so a healthy
+        // slow drip resets the timer on every read that yields bytes.
+        let available = match tokio::time::timeout(silence, reader.fill_buf()).await {
+            Ok(res) => res.map_err(|e| LlmError::TransportFailed {
                 detail: format!("read stream line: {e}"),
-            })?;
+            })?,
+            Err(_) => {
+                return Err(LlmError::TransportFailed {
+                    detail: "loopback SSE stream timed out".to_owned(),
+                });
+            }
+        };
         if available.is_empty() {
             if buf.is_empty() {
                 return Ok(None);
@@ -553,9 +567,10 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
     is_chunked: bool,
     chunk_rem: &mut usize,
     pending: &mut Vec<u8>,
+    silence: std::time::Duration,
 ) -> Result<Option<String>, LlmError> {
     if !is_chunked {
-        return read_bounded_line(reader, MAX_SSE_LINE_BYTES).await;
+        return read_bounded_line(reader, MAX_SSE_LINE_BYTES, silence).await;
     }
     use tokio::io::AsyncReadExt;
     loop {
@@ -567,7 +582,7 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
             return Ok(Some(line));
         }
         if *chunk_rem == 0 {
-            let Some(size_line) = read_bounded_line(reader, 1024).await? else {
+            let Some(size_line) = read_bounded_line(reader, 1024, silence).await? else {
                 if pending.is_empty() {
                     return Ok(None);
                 }
@@ -607,12 +622,16 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
         }
         let to_read = (*chunk_rem).min(room).min(4096);
         let mut tmp = vec![0u8; to_read];
-        let n = reader
-            .read(&mut tmp)
-            .await
-            .map_err(|e| LlmError::TransportFailed {
+        let n = match tokio::time::timeout(silence, reader.read(&mut tmp)).await {
+            Ok(res) => res.map_err(|e| LlmError::TransportFailed {
                 detail: format!("read chunked SSE body: {e}"),
-            })?;
+            })?,
+            Err(_) => {
+                return Err(LlmError::TransportFailed {
+                    detail: "loopback SSE stream timed out".to_owned(),
+                });
+            }
+        };
         if n == 0 {
             return Err(LlmError::TransportFailed {
                 detail: "unexpected EOF in chunked SSE body".to_owned(),
@@ -622,7 +641,7 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
         *chunk_rem -= n;
         if *chunk_rem == 0 {
             let mut crlf = [0u8; 2];
-            let _ = reader.read_exact(&mut crlf).await;
+            let _ = tokio::time::timeout(silence, reader.read_exact(&mut crlf)).await;
         }
     }
 }
@@ -1380,6 +1399,7 @@ impl LoopbackProxyTransport {
             receipt_seed: None,
             request_path: None,
             idle_timeout: LOOPBACK_IDLE_TIMEOUT,
+            first_byte_timeout: LOOPBACK_FIRST_BYTE_TIMEOUT,
         })
     }
 
@@ -1399,10 +1419,20 @@ impl LoopbackProxyTransport {
         Ok(self)
     }
 
-    /// Sets the longest silence that [`LlmTransport::stream`] and `complete` accept.
+    /// Sets the longest silence that [`LlmTransport::stream`] and `complete`
+    /// accept, and that [`LlmTransport::stream_events`] accepts mid-stream once
+    /// the first byte has arrived.
     #[must_use]
     pub fn with_idle_timeout(mut self, idle: std::time::Duration) -> Self {
         self.idle_timeout = idle;
+        self
+    }
+
+    /// Sets the longest silence [`LlmTransport::stream_events`] accepts before
+    /// the first streamed byte arrives.
+    #[must_use]
+    pub fn with_first_byte_timeout(mut self, first_byte: std::time::Duration) -> Self {
+        self.first_byte_timeout = first_byte;
         self
     }
 
@@ -1811,6 +1841,8 @@ impl LlmTransport for LoopbackProxyTransport {
         let (addr, http_req) = self.build_http_request(account, &req, true)?;
         let (tx, rx) = tokio::sync::mpsc::channel(DEFAULT_AGENT_STREAM_CAPACITY);
         let task_cancel = cancel.clone();
+        let first_byte_timeout = self.first_byte_timeout;
+        let idle_timeout = self.idle_timeout;
 
         tokio::spawn(async move {
             if task_cancel.is_cancelled() {
@@ -1867,7 +1899,7 @@ impl LlmTransport for LoopbackProxyTransport {
                         let _ = tx.send(Ok(StreamEvent::Done(FinishReason::Cancelled))).await;
                         return;
                     }
-                    res = read_bounded_line(&mut reader, MAX_SSE_HEADER_BYTES) => res,
+                    res = read_bounded_line(&mut reader, MAX_SSE_HEADER_BYTES, first_byte_timeout) => res,
                 };
                 let line = match line_res {
                     Ok(Some(l)) => l,
@@ -1907,7 +1939,10 @@ impl LlmTransport for LoopbackProxyTransport {
             };
             if !(200..300).contains(&status) {
                 let mut err_buf = vec![0u8; MAX_LOOPBACK_ERR_SNIPPET_BYTES];
-                let n = reader.read(&mut err_buf).await.unwrap_or(0);
+                let n = match tokio::time::timeout(idle_timeout, reader.read(&mut err_buf)).await {
+                    Ok(Ok(read)) => read,
+                    _ => 0,
+                };
                 let body = String::from_utf8_lossy(&err_buf[..n]);
                 let err = if status == 402 {
                     LlmError::BillingExhausted
@@ -1951,13 +1986,18 @@ impl LlmTransport for LoopbackProxyTransport {
                         .await;
                     return;
                 }
+                let silence = if saw_data {
+                    idle_timeout
+                } else {
+                    first_byte_timeout
+                };
                 let line_res = tokio::select! {
                     biased;
                     () = task_cancel.cancelled() => {
                         let _ = tx.send(Ok(StreamEvent::Done(FinishReason::Cancelled))).await;
                         return;
                     }
-                    res = read_sse_body_line(&mut reader, is_chunked, &mut chunk_rem, &mut pending) => res,
+                    res = read_sse_body_line(&mut reader, is_chunked, &mut chunk_rem, &mut pending, silence) => res,
                 };
                 let line = match line_res {
                     Ok(Some(l)) => l,

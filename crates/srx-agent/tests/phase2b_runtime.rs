@@ -527,3 +527,236 @@ async fn loopback_stream_events_delivers_an_anthropic_markerless_close() -> Test
     assert_eq!(deltas, vec!["Hi".to_owned(), "-there".to_owned()]);
     Ok(())
 }
+
+/// A connected but silent model server sends no usable HTTP status line, then
+/// stalls. Old `stream_events` waited on the header read forever (only a cancel
+/// could end it). The fix bounds the pre-first-byte silence and returns a
+/// timeout transport error. The outer bound guards against a regression to the
+/// old unbounded wait: on the old code `recv()` never returns and it elapses.
+#[tokio::test]
+async fn stream_events_bounds_a_server_that_sends_no_headers() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            // A partial status line, then silence, mirrors the real stall.
+            let _ = sock.write_all(b"HTTP/1.0 2").await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(sock);
+        }
+    });
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?
+        .with_first_byte_timeout(Duration::from_millis(250));
+    let drained = tokio::time::timeout(
+        Duration::from_secs(10),
+        drain_events(&transport, "acct-silent"),
+    )
+    .await;
+    server.abort();
+    let (deltas, err, saw_done) =
+        drained.map_err(|_| "stream_events did not bound a silent server")??;
+    assert!(deltas.is_empty(), "no text can arrive: {deltas:?}");
+    assert!(!saw_done, "a timeout must not read as a clean end");
+    match err {
+        Some(LlmError::TransportFailed { detail }) => {
+            assert!(
+                detail.contains("timed out"),
+                "detail names a timeout: {detail}"
+            );
+        }
+        other => return Err(format!("expected a timeout transport error, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// Headers and one data frame arrive, then the server stalls mid-stream. The fix
+/// delivers the first token, then bounds the mid-stream silence with the idle
+/// budget. The long first-byte budget proves the mid-stream phase uses the idle
+/// budget, not the first-byte budget.
+#[tokio::test]
+async fn stream_events_bounds_mid_stream_silence_with_idle_budget() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = sock
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n")
+                .await;
+            // No [DONE]: hold the stream open and silent after the first token.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(sock);
+        }
+    });
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?
+        .with_idle_timeout(Duration::from_millis(250))
+        .with_first_byte_timeout(Duration::from_secs(30));
+    let drained = tokio::time::timeout(
+        Duration::from_secs(10),
+        drain_events(&transport, "acct-mid"),
+    )
+    .await;
+    server.abort();
+    let (deltas, err, saw_done) =
+        drained.map_err(|_| "stream_events did not bound a mid-stream stall")??;
+    assert_eq!(
+        deltas,
+        vec!["Hel".to_owned()],
+        "the first token must arrive"
+    );
+    assert!(!saw_done, "a timeout must not read as a clean end");
+    match err {
+        Some(LlmError::TransportFailed { detail }) => {
+            assert!(
+                detail.contains("timed out"),
+                "detail names a timeout: {detail}"
+            );
+        }
+        other => return Err(format!("expected a timeout transport error, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// A healthy but slow stream drips bytes with gaps shorter than the budget. Each
+/// byte resets the silence timer, so the stream must finish cleanly. A naive
+/// whole-line timeout would wrongly cut this.
+#[tokio::test]
+async fn stream_events_survives_a_slow_byte_drip() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let frame =
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"slowdrip\"}}]}\n\ndata: [DONE]\n\n";
+            for piece in frame.chunks(8) {
+                let _ = sock.write_all(piece).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            drop(sock);
+        }
+    });
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?
+        .with_idle_timeout(Duration::from_millis(300))
+        .with_first_byte_timeout(Duration::from_millis(300));
+    let drained = tokio::time::timeout(
+        Duration::from_secs(20),
+        drain_events(&transport, "acct-drip"),
+    )
+    .await;
+    server.abort();
+    let (deltas, err, saw_done) = drained.map_err(|_| "a slow drip must not time out")??;
+    assert_eq!(
+        deltas,
+        vec!["slowdrip".to_owned()],
+        "the dripped token must arrive"
+    );
+    assert!(err.is_none(), "a healthy drip must not error: {err:?}");
+    assert!(saw_done, "the stream must finish");
+    Ok(())
+}
+
+/// The first byte arrives after a wait longer than the idle budget but shorter
+/// than the first-byte budget, like a local model that loads from disk. The
+/// pre-first-token phase uses the generous first-byte budget, so the stream must
+/// finish, not get cut at the shorter idle budget.
+#[tokio::test]
+async fn stream_events_waits_for_a_slow_first_byte() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            // Silent for longer than the idle budget before any byte.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = sock
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\ndata: [DONE]\n\n")
+                .await;
+            drop(sock);
+        }
+    });
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?
+        .with_idle_timeout(Duration::from_millis(150))
+        .with_first_byte_timeout(Duration::from_secs(5));
+    let drained = tokio::time::timeout(
+        Duration::from_secs(20),
+        drain_events(&transport, "acct-first"),
+    )
+    .await;
+    server.abort();
+    let (deltas, err, saw_done) = drained.map_err(|_| "a slow first byte must not time out")??;
+    assert_eq!(
+        deltas,
+        vec!["ready".to_owned()],
+        "the delayed token must arrive"
+    );
+    assert!(err.is_none(), "a slow first byte must not error: {err:?}");
+    assert!(saw_done, "the stream must finish");
+    Ok(())
+}
+
+/// Cancellation (Ctrl-C) must still end the stream at once while it waits on a
+/// silent server, even with a long first-byte budget. The wait must not block
+/// the cancel path.
+#[tokio::test]
+async fn stream_events_cancel_wins_while_waiting_on_a_silent_server() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(sock);
+        }
+    });
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?
+        .with_first_byte_timeout(Duration::from_secs(30));
+    let cancel = CancelToken::new();
+    let mut handle = transport
+        .stream_events(
+            &AccountHandle("acct-cancel".to_owned()),
+            sample_request(),
+            cancel.clone(),
+        )
+        .await?;
+    let cancel_bg = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel_bg.cancel();
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(5), handle.recv())
+        .await
+        .map_err(|_| "cancel did not interrupt the wait")?;
+    server.abort();
+    // The handle reports a cancel either as a short-circuit `StreamCancelled`
+    // error (the biased cancel arm of `recv`) or as a `Done(Cancelled)` event.
+    // Both mean the wait ended at once on interrupt; `loop_exec` maps both to a
+    // cancelled halt.
+    match ev {
+        Some(Ok(StreamEvent::Done(FinishReason::Cancelled))) => Ok(()),
+        Some(Err(LlmError::StreamCancelled)) => Ok(()),
+        other => Err(format!("expected a cancellation, got {other:?}").into()),
+    }
+}
