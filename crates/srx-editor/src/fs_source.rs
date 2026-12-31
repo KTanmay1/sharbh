@@ -101,6 +101,8 @@ pub const MAX_WALK_DEPTH: usize = 256;
 pub const MAX_WALK_DIRS: usize = 32_768;
 /// Maximum number of directory entries collected from a single directory during walk.
 pub const MAX_WALK_DIR_ENTRIES: usize = 65_536;
+/// Maximum total number of directory entries visited across a single [`FsWorkspaceSource`] walk.
+pub const MAX_WALK_ENTRIES: usize = 262_144;
 /// Maximum number of `.gitignore` files loaded during a single [`FsWorkspaceSource`] walk.
 pub const MAX_GITIGNORE_FILES: usize = 4_096;
 
@@ -260,14 +262,16 @@ fn read_gitignore_capped(path: &Path) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-impl WorkspaceSearchSource for FsWorkspaceSource {
-    fn walk_candidates(
+impl FsWorkspaceSource {
+    fn walk_candidates_with_entry_budget(
         &self,
         max_files: usize,
+        max_entries: usize,
     ) -> Result<WorkspaceWalkResult, WorkspaceSearchError> {
         let mut result = WorkspaceWalkResult::default();
         let mut stack: Vec<(PathBuf, String, usize)> = vec![(self.root.clone(), String::new(), 0)];
         let mut visited_dirs = 0usize;
+        let mut visited_entries = 0usize;
 
         while let Some((dir_path, rel_dir, depth)) = stack.pop() {
             visited_dirs = visited_dirs.saturating_add(1);
@@ -292,6 +296,11 @@ impl WorkspaceSearchSource for FsWorkspaceSource {
             };
             let mut entries: Vec<(String, PathBuf)> = Vec::new();
             for entry_res in read_dir {
+                visited_entries = visited_entries.saturating_add(1);
+                if visited_entries > max_entries {
+                    result.truncated_files = true;
+                    return Ok(result);
+                }
                 if entries.len() >= MAX_WALK_DIR_ENTRIES {
                     result.truncated_files = true;
                     break;
@@ -355,6 +364,15 @@ impl WorkspaceSearchSource for FsWorkspaceSource {
         }
 
         Ok(result)
+    }
+}
+
+impl WorkspaceSearchSource for FsWorkspaceSource {
+    fn walk_candidates(
+        &self,
+        max_files: usize,
+    ) -> Result<WorkspaceWalkResult, WorkspaceSearchError> {
+        self.walk_candidates_with_entry_budget(max_files, MAX_WALK_ENTRIES)
     }
 
     fn read_file_capped(&self, rel_path: &str, max_bytes: u64) -> WorkspaceFileRead {
@@ -437,4 +455,51 @@ pub fn search_workspace_fs(
 ) -> Result<WorkspaceSearchReport, WorkspaceSearchError> {
     let source = FsWorkspaceSource::new(root)?;
     search_workspace_source(&source, config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-editor-fs-source-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
+        dir
+    }
+
+    #[test]
+    fn walk_candidates_discovers_regular_files_and_enforces_entry_budget() {
+        let root = make_temp_dir("entry-budget");
+        fs::write(root.join("alpha.rs"), "fn a() {}\n").unwrap_or_else(|e| panic!("write a: {e}"));
+        fs::write(root.join("beta.rs"), "fn b() {}\n").unwrap_or_else(|e| panic!("write b: {e}"));
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap_or_else(|e| panic!("mkdir sub: {e}"));
+        fs::write(sub.join("gamma.rs"), "fn c() {}\n").unwrap_or_else(|e| panic!("write c: {e}"));
+
+        let source = FsWorkspaceSource::new(&root).unwrap_or_else(|e| panic!("source: {e}"));
+        let full = source
+            .walk_candidates(64)
+            .unwrap_or_else(|e| panic!("walk full: {e}"));
+        assert!(!full.truncated_files);
+        let paths: Vec<&str> = full
+            .candidates
+            .iter()
+            .map(|c| c.rel_path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["alpha.rs", "beta.rs", "sub/gamma.rs"]);
+
+        let capped = source
+            .walk_candidates_with_entry_budget(64, 2)
+            .unwrap_or_else(|e| panic!("walk capped: {e}"));
+        assert!(capped.truncated_files);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

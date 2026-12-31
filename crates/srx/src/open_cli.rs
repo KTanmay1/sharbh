@@ -386,24 +386,42 @@ fn is_protected_local_open_path(path: &Path) -> bool {
     }
 }
 
+fn find_dot_git_ancestor(raw: &str) -> Option<(&str, &str)> {
+    let lower = raw.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    if bytes.len() < 6 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 6 {
+        if matches!(bytes[i], b'/' | b'\\')
+            && &bytes[i + 1..i + 5] == b".git"
+            && matches!(bytes[i + 5], b'/' | b'\\')
+            && raw.is_char_boundary(i + 5)
+            && raw.is_char_boundary(i + 6)
+        {
+            return Some((&raw[..i + 5], &raw[i + 6..]));
+        }
+    }
+    None
+}
+
 fn check_linked_worktree_ancestor(path: &Path) -> Result<(), String> {
     let raw = path.to_string_lossy();
-    let Some(idx) = raw.find("/.git/") else {
+    let Some((dot_git_raw, target_rel_raw)) = find_dot_git_ancestor(&raw) else {
         return Ok(());
     };
-    let dot_git = Path::new(&raw[..idx + 5]);
-    let target_rel = &raw[idx + 6..];
+    let dot_git = Path::new(dot_git_raw);
+    let target_rel = target_rel_raw.replace('\\', "/");
     if let Ok(meta) = std::fs::symlink_metadata(dot_git)
         && meta.file_type().is_file()
     {
-        srx_policy::validate_linked_worktree_gitfile(&OsPathCheckFs, dot_git, target_rel).map_err(
-            |e| {
+        srx_policy::validate_linked_worktree_gitfile(&OsPathCheckFs, dot_git, &target_rel)
+            .map_err(|e| {
                 format!(
                     "linked worktree validation failed for `{}`: {e}",
                     path.display()
                 )
-            },
-        )?;
+            })?;
     }
     Ok(())
 }
@@ -986,16 +1004,16 @@ impl OpenTarget {
                 "unsupported URI scheme in `{raw}`; use ssh://[user@]host[:port]/path"
             ));
         }
+        let (drive, rest) = split_windows_drive(raw);
+        if rest.is_empty() {
+            return Err(format!("invalid local open target `{raw}`"));
+        }
         if Path::new(raw).exists() {
             return Ok(Self::LocalFile {
                 path: raw.to_owned(),
                 line: None,
                 col: None,
             });
-        }
-        let (drive, rest) = split_windows_drive(raw);
-        if rest.is_empty() {
-            return Err(format!("invalid local open target `{raw}`"));
         }
         let (path_body, line, col) = split_optional_line_col(rest)?;
         let path = format!("{drive}{path_body}");
@@ -1465,12 +1483,30 @@ mod tests {
             "/tmp/repo/.GIT/config",
             "/tmp/repo/.SSH/id_rsa",
             r"repo\.git\hooks\pre-commit",
+            r"C:\repo\.git\COMMIT_EDITMSG",
         ] {
             assert!(
                 is_protected_local_open_path(Path::new(protected)),
                 "must protect `{protected}`"
             );
         }
+        assert!(OpenTarget::parse("c:").is_err());
+        assert_eq!(
+            rel_for_policy(Path::new(r"C:\repo\.git\COMMIT_EDITMSG")),
+            ".git/COMMIT_EDITMSG"
+        );
+        assert_eq!(
+            rel_for_policy(Path::new(r"C:\Users\dev\.ssh\id_ed25519")),
+            ".ssh/id_ed25519"
+        );
+        assert_eq!(
+            find_dot_git_ancestor(r"C:\repo\.git\COMMIT_EDITMSG"),
+            Some((r"C:\repo\.git", "COMMIT_EDITMSG"))
+        );
+        assert_eq!(
+            find_dot_git_ancestor("/repo/.git/hooks/pre-commit"),
+            Some(("/repo/.git", "hooks/pre-commit"))
+        );
         Ok(())
     }
 }
