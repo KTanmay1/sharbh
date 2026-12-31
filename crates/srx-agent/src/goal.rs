@@ -282,11 +282,21 @@ pub fn is_context_overflow_error(err: &LlmError) -> bool {
         return true;
     }
     let is_http_400 = msg.contains("http status 400") || msg.contains("http 400");
+    let is_auth_or_header_400 = msg.contains("invalid token")
+        || msg.contains("auth token")
+        || msg.contains("bearer token")
+        || msg.contains("api token")
+        || msg.contains("content-length");
     is_http_400
+        && !is_auth_or_header_400
         && (msg.contains("context")
-            || msg.contains("token")
+            || msg.contains("token limit")
+            || msg.contains("max_tokens")
+            || msg.contains("input tokens")
+            || msg.contains("tokens exceed")
             || msg.contains("too long")
-            || msg.contains("length"))
+            || msg.contains("maximum length")
+            || msg.contains("context length"))
 }
 
 /// Formats bytes as lowercase hexadecimal text.
@@ -405,7 +415,17 @@ pub(crate) fn atomic_write_file(
     owner_only_0600: bool,
 ) -> Result<(), String> {
     use std::io::Write;
+    use std::path::Component;
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    if path.as_os_str().is_empty()
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || path
+            .to_string_lossy()
+            .chars()
+            .any(srx_proto::is_invisible_or_control)
+    {
+        return Err("write target path contains traversal, control, or invisible chars".to_owned());
+    }
     let parent = path
         .parent()
         .ok_or_else(|| "write target has no parent directory".to_owned())?;
@@ -553,5 +573,33 @@ mod batch_ag_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overflow_avoids_auth_400_redact_handles_depth_and_ansi_and_write_blocks_traversal() {
+        // Exceeds srx_policy::redact_json_value depth limit (128).
+        let mut deep = serde_json::json!("leaf");
+        for _ in 0..136 {
+            deep = serde_json::json!([deep]);
+        }
+        let redacted_deep = redact_json_value(&deep);
+        assert!(redacted_deep.to_string().contains("[REDACTED:MAX_DEPTH]"));
+
+        let obf = serde_json::json!({
+            "tok": "ghp_\u{001B}[31m1234567890abcdef\u{200B}1234"
+        });
+        let redacted_obf = redact_json_value(&obf);
+        assert!(!redacted_obf.to_string().contains("1234567890abcdef"));
+
+        assert!(!is_context_overflow_error(&LlmError::TransportFailed {
+            detail: "HTTP 400: invalid auth token".to_owned(),
+        }));
+        assert!(!is_context_overflow_error(&LlmError::TransportFailed {
+            detail: "HTTP status 400: missing Content-Length header".to_owned(),
+        }));
+        assert!(is_context_overflow_error(&LlmError::TransportFailed {
+            detail: "HTTP status 400: input tokens exceed model limit".to_owned(),
+        }));
+        assert!(atomic_write_file(Path::new("../escape.json"), b"{}", true).is_err());
     }
 }
