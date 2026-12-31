@@ -10310,6 +10310,32 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
         assert!(rec_html.contains(">healthy / nominal<"));
         assert!(!rec_html.contains("Cooldown:"));
 
+        let mut scoped_daemon = recovered_daemon;
+        scoped_daemon.chat_sessions.push(srx_proto::ChatSessionRecord {
+            session_id: "sess-web-1".to_owned(),
+            parent_session_id: None,
+            repo_id: "repo-1".to_owned(),
+            title: "Main".to_owned(),
+            agent_mode: "Build".to_owned(),
+            autonomy_mode: "supervised".to_owned(),
+            sandbox_tier: "standard".to_owned(),
+            egress_tier: "AirgapLocal".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: now_ns,
+            updated_ns: now_ns,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        });
+        let scoped_html = render_quota_pool_card(&scoped_daemon, "tok123", "", true);
+        assert!(scoped_html.contains("name=\"session_id\" value=\"sess-web-1\""));
+        assert!(scoped_html.contains("name=\"scope\""));
+        assert!(scoped_html.contains("value=\"pin_thread\""));
+        assert!(scoped_html.contains("value=\"next_turn\""));
+        assert!(!scoped_html.contains("<script"));
+        assert!(!scoped_html.contains("style=\""));
+
         // Verify page-level render also omits raw script tags and inline styles.
         let page = render_workspace_page(&WorkspaceView {
             egress: EgressTier::LanVpnMesh,
@@ -10904,6 +10930,11 @@ fn render_quota_pool_card(
             } else {
                 "Reset"
             };
+        let active_sid = daemon
+            .chat_sessions
+            .first()
+            .map(|s| s.session_id.as_str())
+            .filter(|s| !s.is_empty());
         let actions = if is_operator {
             let mut ring_options = String::new();
             for candidate in ["local", "org_zdr", "personal", "mesh"] {
@@ -10916,6 +10947,35 @@ fn render_quota_pool_card(
                     "<option value=\"{candidate}\"{selected}>{candidate}</option>"
                 ));
             }
+            let switch_form = if let Some(sid) = active_sid {
+                let sid_esc = html_escape(sid);
+                format!(
+                    "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/pool/action\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<input type=\"hidden\" name=\"provider\" value=\"{prov}\">\
+<input type=\"hidden\" name=\"account_fp\" value=\"{fp}\">\
+<input type=\"hidden\" name=\"action\" value=\"switch\">\
+<input type=\"hidden\" name=\"session_id\" value=\"{sid_esc}\">\
+<select class=\"btn\" name=\"scope\" aria-label=\"Switch Scope\">\
+<option value=\"default\" selected>Default</option>\
+<option value=\"pin_thread\">This thread</option>\
+<option value=\"next_turn\">Next turn</option>\
+</select>\
+<button class=\"btn\" type=\"submit\">Switch</button>\
+</form>"
+                )
+            } else {
+                format!(
+                    "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/pool/action\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<input type=\"hidden\" name=\"provider\" value=\"{prov}\">\
+<input type=\"hidden\" name=\"account_fp\" value=\"{fp}\">\
+<button class=\"btn\" type=\"submit\" name=\"action\" value=\"switch\">Switch</button>\
+</form>"
+                )
+            };
             format!(
                 "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/pool/action\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
@@ -10924,8 +10984,8 @@ fn render_quota_pool_card(
 <input type=\"hidden\" name=\"account_fp\" value=\"{fp}\">\
 <button class=\"btn\" type=\"submit\" name=\"action\" value=\"{drain_val}\">{drain_btn_lbl}</button>\
 <button class=\"btn\" type=\"submit\" name=\"action\" value=\"reset\">{reset_btn_lbl}</button>\
-<button class=\"btn\" type=\"submit\" name=\"action\" value=\"switch\">Switch</button>\
 </form>\
+{switch_form}\
 <form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/pool/action\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
 <input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\

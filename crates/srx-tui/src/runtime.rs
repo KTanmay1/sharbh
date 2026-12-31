@@ -6191,40 +6191,24 @@ pub fn dispatch_submitted_line(
                             Err(e) => app.push_chat_line(&format!("[accounts] {e}")),
                         }
                     } else if parts.len() >= 3 {
-                        let action = match parts[0] {
-                            "ring" => "set_ring",
-                            other => other,
-                        };
-                        let ring = if action == "set_ring" {
-                            parts.get(3).map(|s| (*s).to_owned())
-                        } else {
-                            None
-                        };
-                        let req = srx_proto::PoolActionReq {
-                            action: action.to_owned(),
-                            provider: parts[1].to_owned(),
-                            account_fp: parts[2].to_owned(),
-                            trust_ring: ring,
-                            expected_token_epoch: None,
-                            surface_kind: None,
-                            scope: None,
-                            session_id: None,
-                        };
-                        match b.pool_action(&req) {
-                            Ok(r) => {
-                                app.push_chat_line(&format!(
-                                    "[accounts] ok={} {} {} rev={} ({})",
-                                    r.ok, r.action, r.account_fp, r.quota_revision, r.detail
-                                ));
-                                if let Ok((q, p)) = b.quota_and_pool() {
-                                    app.observe_quota_pool(q, Some(p));
+                        match parse_tui_pool_action_args(&parts, app.active_chat_session_id.as_deref()) {
+                            Ok(req) => match b.pool_action(&req) {
+                                Ok(r) => {
+                                    app.push_chat_line(&format!(
+                                        "[accounts] ok={} {} {} rev={} ({})",
+                                        r.ok, r.action, r.account_fp, r.quota_revision, r.detail
+                                    ));
+                                    if let Ok((q, p)) = b.quota_and_pool() {
+                                        app.observe_quota_pool(q, Some(p));
+                                    }
                                 }
-                            }
-                            Err(e) => app.push_chat_line(&format!("[accounts] {e}")),
+                                Err(e) => app.push_chat_line(&format!("[accounts] {e}")),
+                            },
+                            Err(msg) => app.push_chat_line(&format!("[accounts] {msg}")),
                         }
                     } else {
                         app.push_chat_line(
-                            "[accounts] Usage: /accounts | /accounts <reset|drain|undrain|switch|ring> <provider> <account_fp> [ring]",
+                            "[accounts] Usage: /accounts | /accounts <reset|drain|undrain|switch|ring> <provider> <account_fp> [ring | default|pin_thread|next_turn] [session_id]",
                         );
                     }
                 } else {
@@ -8954,6 +8938,63 @@ fn format_quota_eta(target_ns: i64, now_ns: i64) -> Option<String> {
     srx_proto::format_quota_duration_remaining(target_ns, now_ns)
 }
 
+fn parse_tui_pool_action_args(
+    parts: &[&str],
+    active_session_id: Option<&str>,
+) -> Result<srx_proto::PoolActionReq, &'static str> {
+    if parts.len() < 3 {
+        return Err(
+            "Usage: /accounts <reset|drain|undrain|switch|ring> <provider> <account_fp> [ring | default|pin_thread|next_turn] [session_id]",
+        );
+    }
+    let action = match parts[0] {
+        "ring" => "set_ring",
+        other => other,
+    };
+    let ring = if action == "set_ring" {
+        parts.get(3).map(|s| (*s).to_owned())
+    } else {
+        None
+    };
+    let (scope, session_id) = if action == "switch" {
+        match parts.get(3).copied() {
+            None => (None, None),
+            Some(raw_scope) => {
+                let norm = raw_scope.trim().to_ascii_lowercase();
+                match norm.as_str() {
+                    "default" => (Some("default".to_owned()), None),
+                    "pin_thread" | "next_turn" => {
+                        let sid = parts
+                            .get(4)
+                            .copied()
+                            .filter(|s| !s.is_empty())
+                            .or(active_session_id.filter(|s| !s.is_empty()))
+                            .ok_or(
+                                "pin_thread/next_turn requires an active chat session or explicit <session_id>",
+                            )?;
+                        (Some(norm), Some(sid.to_owned()))
+                    }
+                    _ => {
+                        return Err("Invalid scope; use default, pin_thread, or next_turn.");
+                    }
+                }
+            }
+        }
+    } else {
+        (None, None)
+    };
+    Ok(srx_proto::PoolActionReq {
+        action: action.to_owned(),
+        provider: parts[1].to_owned(),
+        account_fp: parts[2].to_owned(),
+        trust_ring: ring,
+        expected_token_epoch: None,
+        surface_kind: None,
+        scope,
+        session_id,
+    })
+}
+
 fn format_pool_exhaustion_line(
     pool: &srx_proto::PoolStatusResp,
     summary: Option<&srx_proto::QuotaSummaryResp>,
@@ -10957,6 +10998,29 @@ mod sublime_runtime_tests {
             format_quota_eta(273_601_000_000_000, 1_000_000_000).as_deref(),
             Some("3d 4h")
         );
+
+        let def_req =
+            parse_tui_pool_action_args(&["switch", "openai", "fp1", "default"], Some("sess-a"))
+                .unwrap_or_else(|e| panic!("default switch: {e}"));
+        assert_eq!(def_req.scope.as_deref(), Some("default"));
+        assert_eq!(def_req.session_id, None);
+
+        let pin_req =
+            parse_tui_pool_action_args(&["switch", "openai", "fp1", "pin_thread"], Some("sess-a"))
+                .unwrap_or_else(|e| panic!("pin switch: {e}"));
+        assert_eq!(pin_req.scope.as_deref(), Some("pin_thread"));
+        assert_eq!(pin_req.session_id.as_deref(), Some("sess-a"));
+
+        let next_req = parse_tui_pool_action_args(
+            &["switch", "openai", "fp1", "next_turn", "sess-explicit"],
+            Some("sess-a"),
+        )
+        .unwrap_or_else(|e| panic!("next_turn switch: {e}"));
+        assert_eq!(next_req.scope.as_deref(), Some("next_turn"));
+        assert_eq!(next_req.session_id.as_deref(), Some("sess-explicit"));
+
+        assert!(parse_tui_pool_action_args(&["switch", "openai", "fp1", "pin_thread"], None).is_err());
+        assert!(parse_tui_pool_action_args(&["switch", "openai", "fp1", "bogus"], Some("sess-a")).is_err());
 
         let now_ns = 1_000_000_000i64;
         let healthy = srx_proto::PoolStatusResp {
