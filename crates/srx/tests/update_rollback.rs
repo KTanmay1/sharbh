@@ -1203,3 +1203,32 @@ fn sign_release_emits_verified_bundle_consumed_by_offline_update() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn update_check_airgap_default_hints_from_dir_and_allow_egress() {
+    let dir = tmp_dir("airgap-hint");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap_or_else(|e| panic!("mkdir home: {e}"));
+    let out = Command::new(env!("CARGO_BIN_EXE_srx"))
+        .args(["update", "--check", "--state-dir"])
+        .arg(&dir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .output()
+        .unwrap_or_else(|e| panic!("run srx update --check failed: {e}"));
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        combined.contains("inv-update-3-airgap-requires-from-dir"),
+        "expected air-gap denial; combined={combined}"
+    );
+    assert!(
+        combined.contains("--from-dir") && combined.contains("--allow-update-egress"),
+        "missing next-step hint; combined={combined}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

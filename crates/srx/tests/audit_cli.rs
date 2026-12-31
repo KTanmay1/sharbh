@@ -278,3 +278,35 @@ fn srx_audit_cli_sanitizes_terminal_escapes_and_rejects_bad_ranges_and_traversal
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn audit_roi_missing_state_dir_prints_next_step_hint() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let missing = std::env::temp_dir().join(format!("sx-roi-miss-{}-{nanos}", std::process::id()));
+    let _ = fs::remove_dir_all(&missing);
+    let out = Command::new(srx_bin())
+        .args(["audit", "roi", "--state-dir"])
+        .arg(&missing)
+        .output()
+        .unwrap_or_else(|e| panic!("run srx audit roi failed: {e}"));
+    assert!(
+        !out.status.success(),
+        "expected failure for a missing state dir"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        combined.contains("state directory unavailable"),
+        "combined={combined}"
+    );
+    assert!(
+        combined.contains("srx daemon start") && combined.contains("--state-dir"),
+        "missing next-step hint; combined={combined}"
+    );
+}

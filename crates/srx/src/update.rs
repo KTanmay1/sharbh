@@ -1830,7 +1830,13 @@ fn evaluate_update_release_policy(
     match decision.verdict {
         PolicyVerdict::Permit => Ok(()),
         PolicyVerdict::Forbid { rule_id, .. } => {
-            Err(format!("UpdateRelease denied by Cedar policy: {rule_id}"))
+            if rule_id == "inv-update-3-airgap-requires-from-dir" {
+                Err(format!(
+                    "UpdateRelease denied by Cedar policy: {rule_id}. The air-gap default blocks update egress. Pass --from-dir <dir> for an offline bundle, or --allow-update-egress to permit GitHub Releases egress."
+                ))
+            } else {
+                Err(format!("UpdateRelease denied by Cedar policy: {rule_id}"))
+            }
         }
         other => Err(format!("UpdateRelease denied by Cedar policy: {other:?}")),
     }

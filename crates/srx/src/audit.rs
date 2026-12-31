@@ -1686,8 +1686,12 @@ pub(crate) fn probe_advisory_db_sha256(state_dir: &Path) -> Result<Option<String
 
 fn resolve_audit_db(state_dir: Option<PathBuf>) -> Result<PathBuf, String> {
     let dir = validate_state_dir(state_dir)?;
-    let dir_meta = fs::symlink_metadata(&dir)
-        .map_err(|e| format!("state directory unavailable ({}): {e}", dir.display()))?;
+    let dir_meta = fs::symlink_metadata(&dir).map_err(|e| {
+        format!(
+            "state directory unavailable ({}): {e}. Run 'srx daemon start' to start the daemon, or pass --state-dir <dir>.",
+            dir.display()
+        )
+    })?;
     if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
         return Err(format!(
             "state directory '{}' must be a regular non-symlink directory",
