@@ -715,6 +715,44 @@ pub(crate) fn resolve_sibling_bin(
     Ok(None)
 }
 
+/// Composes a layout-aware message for a later-layer sibling helper that the
+/// current build does not have. Packaged installs state that the helper is not
+/// part of the package yet; source and development layouts lead with the build
+/// step. Exit codes and `--json` output stay the responsibility of the caller.
+pub(crate) fn unavailable_helper_message(stem: &str, later_layer: &str, build_cmd: &str) -> String {
+    let origin = std::env::current_exe()
+        .map(|exe| crate::update::detect_install_origin_from(&exe))
+        .unwrap_or(crate::update::InstallOrigin::Cargo);
+    unavailable_helper_message_for(&origin, stem, later_layer, build_cmd)
+}
+
+fn unavailable_helper_message_for(
+    origin: &crate::update::InstallOrigin,
+    stem: &str,
+    later_layer: &str,
+    build_cmd: &str,
+) -> String {
+    use crate::update::InstallOrigin;
+    let packaged = matches!(
+        origin,
+        InstallOrigin::HomebrewFormula { .. }
+            | InstallOrigin::MacOsAppBundle
+            | InstallOrigin::Scoop
+            | InstallOrigin::SystemPackage
+            | InstallOrigin::Standalone {
+                unix_libexec: true,
+                ..
+            }
+    );
+    if packaged {
+        format!(
+            "'{stem}' is not available: it is not part of this package yet ({later_layer}).\nTo build it from source: {build_cmd}"
+        )
+    } else {
+        format!("'{stem}' is not available.\nBuild it with: {build_cmd}")
+    }
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -3042,6 +3080,55 @@ fn run_demo_pack(pack_dir: &Path, json: bool, _bin_dir: Option<&Path>) -> Result
 #[cfg(test)]
 mod tests {
     use super::{DRILL_FIXTURE_HEADER, check_loopback_target, verify_fixture_regular_file};
+
+    #[test]
+    fn unavailable_helper_message_is_layout_aware() {
+        use super::unavailable_helper_message_for;
+        use crate::update::InstallOrigin;
+
+        let packaged = InstallOrigin::Standalone {
+            prefix: std::path::PathBuf::from("/opt/sharbh"),
+            unix_libexec: true,
+        };
+        let msg = unavailable_helper_message_for(
+            &packaged,
+            "srx-web",
+            "the web surface ships in a later layer",
+            "cargo build -p srx-web --bin srx-web",
+        );
+        assert!(msg.contains("is not part of this package yet"), "{msg}");
+        assert!(
+            msg.contains("the web surface ships in a later layer"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("To build it from source: cargo build -p srx-web --bin srx-web"),
+            "{msg}"
+        );
+        assert!(!msg.contains("Build it with:"), "{msg}");
+
+        for source in [
+            InstallOrigin::Cargo,
+            InstallOrigin::Standalone {
+                prefix: std::path::PathBuf::from("/x/target/debug"),
+                unix_libexec: false,
+            },
+        ] {
+            let msg = unavailable_helper_message_for(
+                &source,
+                "srx-bots",
+                "review bots ship in a later layer",
+                "cargo build -p srx-bots --bin srx-bots",
+            );
+            assert!(
+                msg.starts_with(
+                    "'srx-bots' is not available.\nBuild it with: cargo build -p srx-bots --bin srx-bots"
+                ),
+                "{msg}"
+            );
+            assert!(!msg.contains("not part of this package yet"), "{msg}");
+        }
+    }
     use std::fs;
     use uuid::Uuid;
 

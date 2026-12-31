@@ -462,7 +462,12 @@ pub(crate) fn run_srx_bots_argv(argv: &[OsString]) -> ExitCode {
         Ok(Some(path)) => path,
         Ok(None) => {
             eprintln!(
-                "ERROR: missing sibling binary 'srx-bots' (build with: cargo build -p srx-bots --bin srx-bots)"
+                "ERROR: {}",
+                crate::drill::unavailable_helper_message(
+                    "srx-bots",
+                    "review bots ship in a later layer",
+                    "cargo build -p srx-bots --bin srx-bots",
+                )
             );
             return ExitCode::FAILURE;
         }

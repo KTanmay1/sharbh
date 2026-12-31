@@ -592,8 +592,11 @@ fn cmd_serve_inner(
     workspace: Option<PathBuf>,
 ) -> Result<(), String> {
     let bin = crate::drill::resolve_sibling_bin("srx-web", None)?.ok_or_else(|| {
-        "missing sibling binary 'srx-web' (build with: cargo build -p srx-web --bin srx-web)"
-            .to_owned()
+        crate::drill::unavailable_helper_message(
+            "srx-web",
+            "the web surface ships in a later layer",
+            "cargo build -p srx-web --bin srx-web",
+        )
     })?;
     let mut cmd = std::process::Command::new(&bin);
     cmd.arg("serve")
