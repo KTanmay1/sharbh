@@ -211,6 +211,7 @@ flowchart LR
 * **Transactional SSH env sync (`srx-remote::env_sync`):** Persists `0600` snapshots, diffs, and validates SSH environment changes via `srx machine env-sync`. Operators audit or remove targets via `env-list` and `env-clear`.
 * **Verified WSL and remote layouts (`srx-remote::wsl`, `srx-remote::layout`):** Enforces `vsock`-only SHA-256 WSL checks via `srx machine wsl-check` and declarative layout validation via `srx machine layout-check`.
 * **Offline local voice (`srx-voice`, `srx voice`):** Runs zero-GPL G2P, offline STT/TTS, airgap audio guards, and action barriers via `srx voice self-test`, `dictate`, `phonemize`, and `check`.
+* **Signed SSH activation and loopback OAuth (`srx-remote::ssh`, `srx-remote::oauth`):** Verifies Ed25519 remote upgrades with rollback via `srx machine ssh-check` and loopback PKCE `S256` via `oauth-check`.
 * **Parallel blind-oracle experiments (`srx-kernel::experiment`, `srx-oracle::experiment`):** Evaluates isolated candidate worktree arms in parallel via `srx verify experiment`.
 * **Visual action overlays (`srx-computer::overlay`):** Enforces `INV-GUI-10` redaction masks and verifies guard paths via `srx computer self-test` and `srx computer overlay-demo`.
 
