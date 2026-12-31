@@ -2598,7 +2598,9 @@ pub(crate) fn render_operator_supervision_nav(token_input: &str) -> String {
 <form method=\"post\" action=\"/contracts\">{token_input}\
 <button type=\"submit\" class=\"nav-btn\">Contracts</button></form>\
 <form method=\"post\" action=\"/repro\">{token_input}\
-<button type=\"submit\" class=\"nav-btn\">Repro</button></form>"
+<button type=\"submit\" class=\"nav-btn\">Repro</button></form>\
+<form method=\"post\" action=\"/twin\">{token_input}\
+<button type=\"submit\" class=\"nav-btn\">Twin</button></form>"
         )
     }
 }

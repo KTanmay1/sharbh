@@ -1864,6 +1864,7 @@ fn dispatch(
         }
         ("POST", "/repro/shadow") => handle_repro_shadow_post(req, cfg, auth, now_ns),
         ("GET", "/twin") => handle_twin_status_get(req, cfg, auth, now_ns),
+        ("POST", "/twin") => handle_rfc_nav_post("/twin", req, cfg, auth, now_ns),
         ("GET", "/speculate") => handle_speculate_get(req, cfg, auth, now_ns),
         ("POST", "/speculate/freeze") => handle_speculate_freeze_post(req, cfg, auth, now_ns),
         ("GET", "/checkers") => handle_checkers_get(req, cfg, auth, now_ns),

@@ -118,6 +118,7 @@ pub(crate) fn render_rfc_page_shell(
 <a href=\"/review\">Review</a>\
 <a href=\"/contracts\">Contracts</a>\
 <a href=\"/repro\">Repro</a>\
+<a href=\"/twin\">Twin</a>\
 <a href=\"/browser\">Browser</a>\
 <a href=\"/spaces\">Spaces</a>\
 <a href=\"/frontier\">Frontier</a>\
