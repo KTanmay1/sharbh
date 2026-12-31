@@ -4,7 +4,7 @@
 * **Date:** `2026-12-31`
 * **Version:** `0.0.1`
 * **Target Release:** `v0.2.0`
-* **Status:** Draft (Post-Goldfish Surgical Convergence)
+* **Status:** Implemented
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Multica Solo Parity](./multica.md) | [Bots Design](./bots.md) | [Protocols Design](./protocols.md) | [Plugins Design](./plugins.md) | [Updater RFC](./updater.md) | [Release Roadmap](./roadmap.md) | [Feature Freeze](../features/freeze.md) | [Feature Catalog](../features/catalog.yaml) | [Kernel Spec](../specs/kernel.md) | [Proto Spec](../specs/proto.md) | [Sandbox Spec](../specs/sandbox.md) | [ADR-0014](../adr/0014-platforms.md) | [ADR-0015](../adr/0015-plugin.md) | [ADR-0035](../adr/0035-protocols.md) | [ADR-0036](../adr/0036-spaces.md) | [ADR-0040](../adr/0040-convergence.md) | [ADR-0043](../adr/0043-updater.md) | [ADR-0044](../adr/0044-multica.md) | [ADR-0045](../adr/0045-attention.md) | [Workspace Rules](../AGENTS.md)
 
@@ -548,6 +548,17 @@ CLI commands and flags:
 * Run `cargo deny --all-features check`, `cargo xtask gui wall`, `cargo xtask docs check --warnings`, and `cargo xtask design check --strict`.
 * Confirm `srx-audit.db` stays at `user_version = 1` (`7` tables, `14` triggers), `srx-relay` links zero SQLite crates, and `srx-bots` links zero `srx-sandbox` crates.
 * Verify `srxd < 50 MiB` idle RSS and `srx < 15 MiB` stripped binary before the `v0.2.0` release.
+
+### Delivery Status
+
+All four implementation phases landed on `main` inside the frozen `44`-crate Track A workspace:
+
+* **Contracts and policy (`a5ff993bc`):** Added [ADR-0046](../adr/0046-ingress.md), `EXT_CAP_EDGE_INGRESS_V1`, `0x0148..=0x014F` DTOs, `ScheduledGrantV1`, and `Cedar` `inv-sched-1..5`.
+* **Storage and webhooks (`4217d83e0`):** Added `KERNEL_V22` (`95` tables, `scheduled_grants`) and `srx-bots.db` v3 (`bot_edge_endpoints`, `bot_grant_consumption`, `Ed25519` webhook verifier).
+* **MCP OAuth and catalog (`ff32a6452`):** Added `RFC 9728` and `RFC 8707` custody in `srx-mcp`, plus the 31-entry disabled `FF-037` `ManagedCliCatalog` in `srx-agent`.
+* **Daemon and CLI (`474935811`):** Wired `0x0148..=0x014F` in `srxd` and added `srx grant`, `srx edge`, and `srx cli-catalog` CLI commands.
+
+Named IANA timezone activation stays gated on the `v0.2.0` `jiff` binary-size audit.
 
 ---
 
