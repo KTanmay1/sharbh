@@ -138,7 +138,10 @@ fn inbound_http_serves_rfc9728_checks_origin_audience_and_tool_scope() -> TestRe
     assert!(unauth.starts_with("HTTP/1.1 401 "));
     assert_eq!(
         header_value(&unauth, "www-authenticate"),
-        Some(format!(r#"Bearer error="invalid_token", resource_metadata="{expected_meta_url}""#).as_str())
+        Some(
+            format!(r#"Bearer error="invalid_token", resource_metadata="{expected_meta_url}""#)
+                .as_str()
+        )
     );
 
     // 4. Wrong RFC 8707 audience returns 401.
@@ -481,4 +484,117 @@ fn reverse_rpc_gate_validates_jsonrpc_params_and_sanitizes_method_errors() {
     };
     assert!(!ctrl_err.contains('\x1b'));
     assert!(!ctrl_err.contains('\u{202E}'));
+}
+
+fn sign_mcp_cap_token(
+    sk: &ed25519_dalek::SigningKey,
+    audience: &str,
+    scopes: &[&str],
+    expires_ns: i64,
+    jti: [u8; 16],
+) -> String {
+    use ed25519_dalek::Signer;
+    let mut payload = Vec::new();
+    payload.extend_from_slice(srx_mcp::MCP_CAP_TOKEN_DOMAIN);
+    payload.extend_from_slice(&(audience.len() as u16).to_le_bytes());
+    payload.extend_from_slice(audience.as_bytes());
+    payload.extend_from_slice(&(scopes.len() as u16).to_le_bytes());
+    for scope in scopes {
+        payload.extend_from_slice(&(scope.len() as u16).to_le_bytes());
+        payload.extend_from_slice(scope.as_bytes());
+    }
+    payload.extend_from_slice(&expires_ns.to_le_bytes());
+    payload.extend_from_slice(&jti);
+    let sig = sk.sign(&payload);
+    payload.extend_from_slice(&sig.to_bytes());
+    srx_sandbox::oauth::encode_base64url_no_pad(&payload)
+}
+
+#[test]
+fn offline_mcp_cap_token_accepts_valid_and_rejects_wrong_aud_expired_or_tampered() -> TestResult {
+    use ed25519_dalek::SigningKey;
+    let static_token = "a".repeat(40);
+    let sk = SigningKey::from_bytes(&[0x33; 32]);
+    let pk = sk.verifying_key().to_bytes();
+
+    let raw_srv = LoopbackHttpServer::bind("127.0.0.1:0".parse()?, &static_token)?;
+    let addr = raw_srv.local_addr();
+    let port = addr.port();
+    let aud = format!("http://127.0.0.1:{port}{MCP_HTTP_PATH}");
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64;
+    let valid_exp_ns = (now_secs + 300) * 1_000_000_000;
+    let expired_ns = (now_secs - 60) * 1_000_000_000;
+
+    let valid_tok = sign_mcp_cap_token(&sk, &aud, &["read"], valid_exp_ns, [0xAA; 16]);
+    let wrong_aud_tok = sign_mcp_cap_token(
+        &sk,
+        "http://127.0.0.1:9999/mcp",
+        &["read"],
+        valid_exp_ns,
+        [0xBB; 16],
+    );
+    let expired_tok = sign_mcp_cap_token(&sk, &aud, &["read"], expired_ns, [0xCC; 16]);
+    let mut tampered_tok = valid_tok.clone();
+    tampered_tok.pop();
+    tampered_tok.push(if valid_tok.ends_with('A') { 'B' } else { 'A' });
+
+    // Unit-level verification checks.
+    let parsed = srx_mcp::verify_offline_mcp_cap_token(&valid_tok, &pk, now_secs * 1_000_000_000)?;
+    assert_eq!(parsed.audience, aud);
+    assert!(parsed.scopes.contains("read"));
+    assert!(
+        srx_mcp::verify_offline_mcp_cap_token(&expired_tok, &pk, now_secs * 1_000_000_000).is_err()
+    );
+    assert!(
+        srx_mcp::verify_offline_mcp_cap_token(&tampered_tok, &pk, now_secs * 1_000_000_000)
+            .is_err()
+    );
+
+    let mut allow = BTreeMap::new();
+    allow.insert("read".to_owned(), BTreeSet::from(["srx.status".to_owned()]));
+    let cfg = InboundOAuthConfig {
+        authorization_servers: vec!["https://auth.example.test".to_owned()],
+        scopes_supported: vec!["read".to_owned()],
+        scope_tool_allowlist: allow,
+        tokens: Vec::new(),
+        cap_pubkey: Some(pk),
+    };
+    let srv = Arc::new(raw_srv.with_oauth_config(cfg)?);
+    let srv_bg = Arc::clone(&srv);
+    let handle = std::thread::spawn(move || {
+        srv_bg.serve_requests(4, |_msg| {
+            Some(br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#.to_vec())
+        })
+    });
+
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let ok_resp = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {valid_tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )?;
+    assert!(
+        ok_resp.starts_with("HTTP/1.1 200"),
+        "expected 200, got: {ok_resp}"
+    );
+
+    for bad in [&wrong_aud_tok, &expired_tok, &tampered_tok] {
+        let resp = send_http(
+            addr,
+            &format!(
+                "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {bad}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        )?;
+        assert!(
+            resp.starts_with("HTTP/1.1 401"),
+            "expected 401, got: {resp}"
+        );
+    }
+    handle.join().map_err(|_| "server thread panicked")??;
+    Ok(())
 }

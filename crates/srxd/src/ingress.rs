@@ -1,4 +1,4 @@
-//! Daemon RPC handlers for `EXT_CAP_EDGE_INGRESS_V1` (`0x0148..=0x014F`, `ADR-0046`).
+//! Daemon RPC handlers for `EXT_CAP_EDGE_INGRESS_V1` (`0x0148..=0x0151`, `ADR-0046`).
 //!
 //! Runs strictly inside `L0` (`srxd`) with zero HTTP, TLS, NATS, SQL driver, `srx-bots`, or
 //! `srx-agent` link dependencies.
@@ -18,9 +18,10 @@ use srx_policy::{
 use srx_proto::{
     CliCatalogEntryDto, CliCatalogStatusReq, EXT_CAP_EDGE_INGRESS_V1, EdgeAuthScheme,
     EdgeEndpointDeleteReq, EdgeEndpointDto, EdgeEndpointListReq, EdgeEndpointUpsertReq, EgressTier,
-    EmptyOk, GrantExplainDto, GrantExplainReq, GrantListReq, GrantMintReq, GrantRevokeReq,
-    MAX_EDGE_ENDPOINT_BODY_BYTES, MAX_EDGE_REPLAY_WINDOW_SECS, MIN_EDGE_ENDPOINT_BODY_BYTES,
-    MIN_EDGE_REPLAY_WINDOW_SECS, ScheduledGrantDto, SocketPlane, is_invisible_or_control,
+    EmptyOk, GrantExplainDto, GrantExplainReq, GrantListReq, GrantMintReq, GrantReserveReq,
+    GrantReserveResp, GrantRevokeReq, GrantSettleReq, MAX_EDGE_ENDPOINT_BODY_BYTES,
+    MAX_EDGE_REPLAY_WINDOW_SECS, MIN_EDGE_ENDPOINT_BODY_BYTES, MIN_EDGE_REPLAY_WINDOW_SECS,
+    ScheduledGrantDto, SocketPlane, is_invisible_or_control, rpc_kind,
 };
 use srx_sandbox::BinLockStore;
 use srx_store::{ScheduledGrantRow, open_db_nofollow, prepare_db_and_sidecars_0600};
@@ -59,6 +60,31 @@ CREATE TABLE bot_grant_consumption (
 
 CREATE INDEX idx_bot_edge_endpoints_provider ON bot_edge_endpoints (provider, enabled);
 CREATE INDEX idx_bot_grant_consumption_grant ON bot_grant_consumption (grant_id);
+"#;
+
+const BOTS_V4_ADDITIVE_DDL: &str = r#"
+CREATE TABLE bot_trigger_rules (
+    rule_id               TEXT PRIMARY KEY CHECK (length(rule_id) BETWEEN 1 AND 128),
+    profile_slug          TEXT NOT NULL CHECK (length(profile_slug) BETWEEN 1 AND 64),
+    provider              TEXT NOT NULL CHECK (provider IN ('srx','github','slack','stripe','linear','jira','ci','sentry','datadog')),
+    author_trust_rank     INTEGER NOT NULL CHECK (author_trust_rank >= 3),
+    author_pubkey         BLOB NOT NULL CHECK (length(author_pubkey) = 32),
+    author_signature      BLOB NOT NULL CHECK (length(author_signature) = 64),
+    allowed_events_json   TEXT NOT NULL,
+    allowed_senders_json  TEXT NOT NULL,
+    action_template_id    TEXT NOT NULL CHECK (length(action_template_id) BETWEEN 1 AND 128),
+    max_fires_per_hour    INTEGER NOT NULL CHECK (max_fires_per_hour BETWEEN 1 AND 1000),
+    spend_cap_micro_usd   INTEGER NOT NULL CHECK (spend_cap_micro_usd >= 1),
+    created_ns            INTEGER NOT NULL
+) STRICT;
+
+ALTER TABLE bot_edge_endpoints ADD COLUMN profile_slug TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE bot_edge_endpoints ADD COLUMN route_slug TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE bot_edge_endpoints ADD COLUMN ed25519_pubkey BLOB NULL CHECK (ed25519_pubkey IS NULL OR length(ed25519_pubkey) = 32);
+ALTER TABLE bot_edge_endpoints ADD COLUMN grant_id BLOB NULL CHECK (grant_id IS NULL OR length(grant_id) = 16);
+ALTER TABLE bot_edge_endpoints ADD COLUMN max_future_skew_s INTEGER NOT NULL DEFAULT 60 CHECK (max_future_skew_s BETWEEN 0 AND 300);
+
+CREATE INDEX idx_bot_edge_endpoints_active ON bot_edge_endpoints (provider, route_slug, enabled);
 "#;
 
 /// Verifies that the peer negotiated [`EXT_CAP_EDGE_INGRESS_V1`] inside `EXT_TAG_CAP_EXT_V2`.
@@ -161,16 +187,24 @@ fn open_default_bots_db(state_dir: &std::path::Path) -> Result<Connection, Daemo
         .map_err(|e| DaemonError::Store(format!("read srx-bots.db user_version: {e}")))?;
     match ver {
         0 => {
-            conn.execute_batch(&format!("{BOTS_V3_INIT_DDL}\nPRAGMA user_version = 3;"))
-                .map_err(|e| DaemonError::Store(format!("init srx-bots.db v3 tables: {e}")))?;
+            conn.execute_batch(&format!(
+                "{BOTS_V3_INIT_DDL}\n{BOTS_V4_ADDITIVE_DDL}\nPRAGMA user_version = 4;"
+            ))
+            .map_err(|e| DaemonError::Store(format!("init srx-bots.db v4 tables: {e}")))?;
         }
         2 => {
             conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE;\n{BOTS_V3_INIT_DDL}\nPRAGMA user_version = 3;\nCOMMIT;"
+                "BEGIN IMMEDIATE;\n{BOTS_V3_INIT_DDL}\n{BOTS_V4_ADDITIVE_DDL}\nPRAGMA user_version = 4;\nCOMMIT;"
             ))
-            .map_err(|e| DaemonError::Store(format!("migrate srx-bots.db v2->v3: {e}")))?;
+            .map_err(|e| DaemonError::Store(format!("migrate srx-bots.db v2->v4: {e}")))?;
         }
         3 => {
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE;\n{BOTS_V4_ADDITIVE_DDL}\nPRAGMA user_version = 4;\nCOMMIT;"
+            ))
+            .map_err(|e| DaemonError::Store(format!("migrate srx-bots.db v3->v4: {e}")))?;
+        }
+        4 => {
             let count: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'bot_edge_endpoints'",
@@ -180,7 +214,7 @@ fn open_default_bots_db(state_dir: &std::path::Path) -> Result<Connection, Daemo
                 .map_err(|e| DaemonError::Store(format!("check bot_edge_endpoints: {e}")))?;
             if count != 1 {
                 return Err(DaemonError::Store(
-                    "srx-bots.db v3 missing bot_edge_endpoints table".to_owned(),
+                    "srx-bots.db v4 missing bot_edge_endpoints table".to_owned(),
                 ));
             }
         }
@@ -228,21 +262,10 @@ fn read_endpoint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EdgeEndpointDt
 impl DaemonRuntime {
     fn append_grant_audit(
         &self,
-        event_kind: ScheduledGrantEventKind,
-        row: &ScheduledGrantRow,
-        reason: Option<String>,
+        actor: &str,
+        ext: ScheduledGrantReceiptExtV1,
         created_ns: i64,
     ) -> Result<(), DaemonError> {
-        let ext = ScheduledGrantReceiptExtV1 {
-            schema_ver: SCHEDULED_GRANT_EXT_SCHEMA_VER,
-            event_kind,
-            grant_id_hex: hex_id16(&row.grant_id),
-            automation_id_hex: hex_id16(&row.automation_id),
-            revocation_epoch: row.revocation_epoch,
-            runs_used: row.runs_used,
-            spent_micro_usd: row.spent_micro_usd,
-            reason,
-        };
         let ext_jcs = ext
             .merge_into_ext_jcs("{}")
             .map_err(|e| DaemonError::BadRequest(format!("INVALID_GRANT_BOUNDS: {e}")))?;
@@ -251,7 +274,7 @@ impl DaemonRuntime {
             outbox_seq: OutboxSeq(seq),
             event_id: Uuid::now_v7(),
             category: AuditCategory::PolicyDecision,
-            actor: "operator".to_owned(),
+            actor: actor.to_owned(),
             payload_jcs: r#"{"action":"ScheduledGrant"}"#.to_owned(),
             created_ns,
         };
@@ -265,7 +288,91 @@ impl DaemonRuntime {
         Ok(())
     }
 
-    /// Handles `CMD_GRANT_MINT` (`0x0148`, `Lane::Control`).
+    fn append_grant_row_audit(
+        &self,
+        actor: &str,
+        event_kind: ScheduledGrantEventKind,
+        row: &ScheduledGrantRow,
+        reason: Option<String>,
+        created_ns: i64,
+    ) -> Result<(), DaemonError> {
+        self.append_grant_audit(
+            actor,
+            ScheduledGrantReceiptExtV1 {
+                schema_ver: SCHEDULED_GRANT_EXT_SCHEMA_VER,
+                event_kind,
+                grant_id_hex: hex_id16(&row.grant_id),
+                automation_id_hex: hex_id16(&row.automation_id),
+                revocation_epoch: row.revocation_epoch,
+                runs_used: row.runs_used,
+                spent_micro_usd: row.spent_micro_usd,
+                reason,
+            },
+            created_ns,
+        )
+    }
+
+    fn eval_scheduled_grant_policy(
+        &self,
+        row: &ScheduledGrantRow,
+        in_window: bool,
+        revoked: bool,
+        budget_ok: bool,
+        airgap_safe: bool,
+        ts: i64,
+    ) -> Result<PolicyVerdict, DaemonError> {
+        let policy_ctx = ScheduledGrantPolicyContext {
+            valid: in_window,
+            revoked,
+            budget_ok,
+            airgap_safe,
+        };
+        let policy_req = PolicyRequest {
+            principal_type: "Worker".to_owned(),
+            principal_id: "ScheduledGrantRunner".to_owned(),
+            action: "ExecuteScheduledAutomation".to_owned(),
+            resource_type: "Repo".to_owned(),
+            resource_id: hex_id16(&row.workspace_id),
+            context: PolicyContext {
+                session_id: SessionId(row.grant_id),
+                autonomy_mode: AutonomyMode::SupervisedWave,
+                sandbox_tier: row.sandbox_tier,
+                egress_tier: self.axes.egress,
+                agent_mode: AgentMode::Build,
+                tainted_by_untrusted_read: false,
+                action_consumes_tainted_input: false,
+                target_is_pinned_llm_provider: false,
+                source_trust_rank: TrustRank::OperatorSigned,
+                action_risk: ActionRisk::LocalStateWrite,
+                human_approved: true,
+                hardware_biometric_verified: false,
+                voice_confirmed: false,
+                has_verified_tier3_override: false,
+                pinned_allowlist_match: true,
+                room_shared: false,
+                scrubbed_clean: true,
+                surface_kind: SurfaceKind::Cli,
+                peer_role: String::new(),
+                peer_verified: false,
+                peer_revoked: false,
+                target_url_scheme: None,
+                target_url_host: None,
+                target_url_path: None,
+                expected_source_digest: None,
+                declassification: None,
+            },
+        };
+        let guard = self
+            .policy
+            .read()
+            .map_err(|_| DaemonError::Policy("policy lock poisoned".to_owned()))?;
+        let decision = guard
+            .evaluate_with_scheduled_grant_attrs(&policy_req, &policy_ctx, ts)
+            .map_err(|e| DaemonError::Policy(format!("grant policy eval failed: {e}")))?;
+        Ok(decision.verdict)
+    }
+
+    /// Handles `CMD_GRANT_MINT` (`0x0148`, `Lane::Serial`).
     pub fn handle_grant_mint(
         &self,
         plane: SocketPlane,
@@ -331,7 +438,7 @@ impl DaemonRuntime {
                 .map_err(|e| DaemonError::Store(format!("read scheduled_grant: {e}")))?
                 .ok_or_else(|| DaemonError::Store("inserted grant missing".to_owned()))?
         };
-        self.append_grant_audit(ScheduledGrantEventKind::Mint, &row, None, ts)?;
+        self.append_grant_row_audit("operator", ScheduledGrantEventKind::Mint, &row, None, ts)?;
         Ok(row_to_dto(row))
     }
 
@@ -351,12 +458,50 @@ impl DaemonRuntime {
         Ok(rows.into_iter().map(row_to_dto).collect())
     }
 
-    /// Handles `CMD_GRANT_REVOKE` (`0x014A`, `Lane::Control`).
+    /// Handles `CMD_GRANT_REVOKE` (`0x014A`, `Lane::Serial`).
     pub fn handle_grant_revoke(
         &self,
         plane: SocketPlane,
         req: &GrantRevokeReq,
     ) -> Result<EmptyOk, DaemonError> {
+        if let Some(workspace_id) = req.revoke_all_for_workspace {
+            if plane != SocketPlane::Admin {
+                return Err(DaemonError::Policy(
+                    "BIOMETRIC_REQUIRED: workspace grant revocation requires admin plane"
+                        .to_owned(),
+                ));
+            }
+            let reason = if let Some(ref raw) = req.reason {
+                validate_clean_field("reason", raw, 256)?;
+                Some(raw.clone())
+            } else {
+                None
+            };
+            let ts = now_ns();
+            let (new_epoch, _revoked_count) = {
+                let db = self
+                    .kernel_db
+                    .lock()
+                    .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+                db.revoke_all_workspace_grants(workspace_id, ts)
+                    .map_err(|e| DaemonError::Store(format!("revoke_all_workspace_grants: {e}")))?
+            };
+            self.append_grant_audit(
+                "operator",
+                ScheduledGrantReceiptExtV1 {
+                    schema_ver: SCHEDULED_GRANT_EXT_SCHEMA_VER,
+                    event_kind: ScheduledGrantEventKind::RevokeAll,
+                    grant_id_hex: hex_id16(&workspace_id),
+                    automation_id_hex: hex_id16(&[0u8; 16]),
+                    revocation_epoch: new_epoch,
+                    runs_used: 0,
+                    spent_micro_usd: 0,
+                    reason,
+                },
+                ts,
+            )?;
+            return Ok(EmptyOk {});
+        }
         if plane == SocketPlane::Worker {
             return Err(DaemonError::Policy(
                 "BIOMETRIC_REQUIRED: worker plane cannot revoke scheduled grants".to_owned(),
@@ -391,7 +536,114 @@ impl DaemonRuntime {
                 .map_err(|e| DaemonError::Store(format!("reload scheduled_grant: {e}")))?
                 .ok_or_else(|| DaemonError::Store("revoked grant missing".to_owned()))?
         };
-        self.append_grant_audit(ScheduledGrantEventKind::Revoke, &row, reason, ts)?;
+        self.append_grant_row_audit(
+            "operator",
+            ScheduledGrantEventKind::Revoke,
+            &row,
+            reason,
+            ts,
+        )?;
+        Ok(EmptyOk {})
+    }
+
+    /// Handles `CMD_GRANT_RESERVE` (`0x0150`, `Lane::Serial`).
+    ///
+    /// Uses the daemon's authoritative host clock and never accepts caller-supplied timestamps.
+    pub fn handle_grant_reserve(
+        &self,
+        plane: SocketPlane,
+        req: &GrantReserveReq,
+    ) -> Result<GrantReserveResp, DaemonError> {
+        if !matches!(plane, SocketPlane::Worker | SocketPlane::Admin) {
+            return Err(DaemonError::UnauthorizedPlane(rpc_kind::CMD_GRANT_RESERVE));
+        }
+        let ts = now_ns();
+        let row = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.get_scheduled_grant(req.grant_id)
+                .map_err(|e| DaemonError::Store(format!("lookup scheduled_grant: {e}")))?
+                .ok_or_else(|| DaemonError::BadRequest("NOT_FOUND".to_owned()))?
+        };
+        let revoked = row.revoked_ns.is_some();
+        let in_window = ts >= row.not_before_ns && ts < row.expires_ns;
+        let remaining_runs = row.max_runs.saturating_sub(row.runs_used);
+        let remaining_total = row
+            .max_usd_total_micro_usd
+            .saturating_sub(row.spent_micro_usd);
+        let budget_ok = remaining_runs > 0 && remaining_total >= req.reserve_micro_usd;
+        let airgap_safe = row.egress_tier == EgressTier::AirgapLocal;
+        let verdict =
+            self.eval_scheduled_grant_policy(&row, in_window, revoked, budget_ok, airgap_safe, ts)?;
+        if let PolicyVerdict::Forbid { rule_id } = verdict {
+            return Err(DaemonError::Policy(format!("GRANT_DENIED: {rule_id}")));
+        }
+        if verdict != PolicyVerdict::Permit {
+            return Err(DaemonError::Policy("GRANT_DENIED".to_owned()));
+        }
+        let (outcome, updated) = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            let out = db
+                .reserve_scheduled_grant(req.grant_id, &req.request_id, req.reserve_micro_usd, ts)
+                .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+            let row_after = db
+                .get_scheduled_grant(req.grant_id)
+                .map_err(|e| DaemonError::Store(format!("reload scheduled_grant: {e}")))?
+                .ok_or_else(|| DaemonError::Store("reserved grant missing".to_owned()))?;
+            (out, row_after)
+        };
+        self.append_grant_row_audit(
+            "ScheduledGrantRunner",
+            ScheduledGrantEventKind::Reserve,
+            &updated,
+            None,
+            ts,
+        )?;
+        Ok(GrantReserveResp {
+            leg_id: outcome.leg_id,
+            granted: outcome.granted,
+            runs_used: outcome.runs_used,
+            day_utc: outcome.day_utc,
+            revocation_epoch: outcome.revocation_epoch,
+        })
+    }
+
+    /// Handles `CMD_GRANT_SETTLE` (`0x0151`, `Lane::Serial`).
+    pub fn handle_grant_settle(
+        &self,
+        plane: SocketPlane,
+        req: &GrantSettleReq,
+    ) -> Result<EmptyOk, DaemonError> {
+        if !matches!(plane, SocketPlane::Worker | SocketPlane::Admin) {
+            return Err(DaemonError::UnauthorizedPlane(rpc_kind::CMD_GRANT_SETTLE));
+        }
+        let ts = now_ns();
+        let updated = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            let grant_id = db
+                .grant_id_for_leg(&req.leg_id)
+                .map_err(|e| DaemonError::Store(format!("lookup grant leg: {e}")))?
+                .ok_or_else(|| DaemonError::BadRequest("NOT_FOUND".to_owned()))?;
+            db.settle_scheduled_grant(&req.leg_id, req.actual_micro_usd, req.release, ts)
+                .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+            db.get_scheduled_grant(grant_id)
+                .map_err(|e| DaemonError::Store(format!("reload scheduled_grant: {e}")))?
+                .ok_or_else(|| DaemonError::Store("settled grant missing".to_owned()))?
+        };
+        let kind = if req.release {
+            ScheduledGrantEventKind::Release
+        } else {
+            ScheduledGrantEventKind::Settle
+        };
+        self.append_grant_row_audit("ScheduledGrantRunner", kind, &updated, None, ts)?;
         Ok(EmptyOk {})
     }
 
@@ -430,61 +682,13 @@ impl DaemonRuntime {
             deny_reasons.push("budget_or_runs_exhausted".to_owned());
         }
 
-        let policy_ctx = ScheduledGrantPolicyContext {
-            valid: in_window,
-            revoked,
-            budget_ok,
-            airgap_safe,
-        };
-        let policy_req = PolicyRequest {
-            principal_type: "Worker".to_owned(),
-            principal_id: "scheduler".to_owned(),
-            action: "ExecuteScheduledAutomation".to_owned(),
-            resource_type: "Repo".to_owned(),
-            resource_id: hex_id16(&row.workspace_id),
-            context: PolicyContext {
-                session_id: SessionId(row.grant_id),
-                autonomy_mode: AutonomyMode::SupervisedWave,
-                sandbox_tier: row.sandbox_tier,
-                egress_tier: self.axes.egress,
-                agent_mode: AgentMode::Build,
-                tainted_by_untrusted_read: false,
-                action_consumes_tainted_input: false,
-                target_is_pinned_llm_provider: false,
-                source_trust_rank: TrustRank::OperatorSigned,
-                action_risk: ActionRisk::LocalStateWrite,
-                human_approved: true,
-                hardware_biometric_verified: false,
-                voice_confirmed: false,
-                has_verified_tier3_override: false,
-                pinned_allowlist_match: true,
-                room_shared: false,
-                scrubbed_clean: true,
-                surface_kind: SurfaceKind::Cli,
-                peer_role: String::new(),
-                peer_verified: false,
-                peer_revoked: false,
-                target_url_scheme: None,
-                target_url_host: None,
-                target_url_path: None,
-                expected_source_digest: None,
-                declassification: None,
-            },
-        };
-        let decision = {
-            let guard = self
-                .policy
-                .read()
-                .map_err(|_| DaemonError::Policy("policy lock poisoned".to_owned()))?;
-            guard
-                .evaluate_with_scheduled_grant_attrs(&policy_req, &policy_ctx, ts)
-                .map_err(|e| DaemonError::Policy(format!("grant policy eval failed: {e}")))?
-        };
-        let active = if let PolicyVerdict::Forbid { rule_id } = decision.verdict {
+        let verdict =
+            self.eval_scheduled_grant_policy(&row, in_window, revoked, budget_ok, airgap_safe, ts)?;
+        let active = if let PolicyVerdict::Forbid { rule_id } = verdict {
             deny_reasons.push(rule_id);
             false
         } else {
-            decision.verdict == PolicyVerdict::Permit && deny_reasons.is_empty()
+            verdict == PolicyVerdict::Permit && deny_reasons.is_empty()
         };
         Ok(GrantExplainDto {
             grant: row_to_dto(row),

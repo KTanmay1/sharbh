@@ -5,6 +5,7 @@
 
 pub mod bridge;
 pub mod config;
+pub mod edge_ingress;
 pub mod gateway;
 pub mod h3_wt;
 mod pins;
@@ -22,6 +23,12 @@ pub use bridge::{
     MAX_BRIDGE_FRAME_BYTES, UpstreamProxy, parse_host_port, serve_bridge,
 };
 pub use config::{MAX_ALLOWED_CLIENT_HELLO_BYTES, MAX_ALLOWED_HANDSHAKE_TIMEOUT_MS, RelayConfig};
+pub use edge_ingress::{
+    EDGE_INGRESS_CONFIG_FILENAME, EdgeIngressEndpointEntry, EdgeIngressTable,
+    MAX_EDGE_INGRESS_CONFIG_BYTES, MAX_EDGE_INGRESS_ENDPOINTS, MAX_EDGE_WEBHOOK_BODY_BYTES,
+    RELAY_ARRIVAL_DOMAIN, RelayArrivalAttestation, parse_and_authorize_webhook_path,
+    sign_relay_arrival_attestation, verify_relay_arrival_attestation,
+};
 pub use gateway::{
     GatewayConfig, MAX_CONCURRENT_SVG_VALIDATIONS, MAX_P256_NONCES_PER_DEVICE,
     MAX_SSE_HUB_SUBSCRIBER_BYTES, MEDIA_STREAM_SLICE_BYTES, compute_websocket_accept,

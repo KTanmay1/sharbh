@@ -591,7 +591,7 @@ fn protocols_status_and_check_all_workers_live() -> Result<(), String> {
     );
     let bl_json: Value = serde_json::from_slice(&bl_out.stdout).map_err(|e| e.to_string())?;
     assert_eq!(bl_json["status"], "ok");
-    assert_eq!(bl_json["schema_version"], 1);
+    assert_eq!(bl_json["schema_version"], 2);
     assert_eq!(bl_json["tofu_auto_pinned"], true);
     assert_eq!(bl_json["repo_blocked"], true);
     assert_eq!(bl_json["drift_blocked"], true);

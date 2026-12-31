@@ -15,28 +15,28 @@ use crate::ddl::{
     KERNEL_V19_USER_VERSION, KERNEL_V20_DDL, KERNEL_V20_USER_VERSION, KERNEL_V21_DDL,
     KERNEL_V21_TABLE_COUNT, KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_TABLE_COUNT,
     KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
-    apply_pragmas, is_invisible_format, open_db_nofollow,
-    open_db_read_only_nofollow, prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
+    apply_pragmas, is_invisible_format, open_db_nofollow, open_db_read_only_nofollow,
+    prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use srx_kernel::{
     AuditCategory, AuditOutboxEntry, BOOTSTRAP_ORG_SCOPE, BootstrapExtV1, ByteOffset,
-    CONTRACT_EXT_SCHEMA_VER, CampaignId, ChangeId,
-    CheckpointCoordinator, CheckpointId, CheckpointPhase, ConfigLayer, ConflictPolicy,
-    ContentDigest, ContractExtV1, DagEdge, DagNode, DagStore, EdgeKind, EffectClass, GcReport,
-    Generation, HAVO_EXT_SCHEMA_VER, HavoExtKind, HavoExtV1, HolisticCheckpoint, IdempotencyKey,
-    IdempotencyOutcome, KernelError, LeaseId, LeaseOrigin, LeaseRecord, LeaseState,
-    MAX_SYNC_QUEUE_LIST_LIMIT, MicroUsd, NodeKind, NodeState, Oid, OutboxSeq, PluginFaultRecord,
-    PortLease, PortLeaseRegistry, PressureLevel, REVIEW_PROOF_EXT_SCHEMA_VER, RepoHashAlgo,
-    ResourceGrant, ResourceLeaseBroker, ResourcePriority, ResourceRequest, ReviewProofExtV1,
-    ReworkPolicy, Sha256Digest, SilentCheckPredicate, SlotDecision, StepFenceState,
-    SyncQueueEnqueueOutcome, SyncQueueEntry, SyncQueueState, SyncQueueStore, TWIN_EXT_SCHEMA_VER,
-    TaskId, TaskLeaseStore, TaskSubmission, TwinExtV1, WORKER_ID_UI_EFFECTS, WorkerHealth,
-    WorkerId, WorkerState, advance_loop_generation, apply_plugin_fault, apply_worker_crash,
-    compute_step_fence_blake3, conflict_policy_as_str, has_cycle, parse_conflict_policy, to_jcs,
-    validate_plugin_transition, validate_sync_queue_entry, validate_workspace_env_ref,
+    CONTRACT_EXT_SCHEMA_VER, CampaignId, ChangeId, CheckpointCoordinator, CheckpointId,
+    CheckpointPhase, ConfigLayer, ConflictPolicy, ContentDigest, ContractExtV1, DagEdge, DagNode,
+    DagStore, EdgeKind, EffectClass, GcReport, Generation, HAVO_EXT_SCHEMA_VER, HavoExtKind,
+    HavoExtV1, HolisticCheckpoint, IdempotencyKey, IdempotencyOutcome, KernelError, LeaseId,
+    LeaseOrigin, LeaseRecord, LeaseState, MAX_SYNC_QUEUE_LIST_LIMIT, MicroUsd, NodeKind, NodeState,
+    Oid, OutboxSeq, PluginFaultRecord, PortLease, PortLeaseRegistry, PressureLevel,
+    REVIEW_PROOF_EXT_SCHEMA_VER, RepoHashAlgo, ResourceGrant, ResourceLeaseBroker,
+    ResourcePriority, ResourceRequest, ReviewProofExtV1, ReworkPolicy, Sha256Digest,
+    SilentCheckPredicate, SlotDecision, StepFenceState, SyncQueueEnqueueOutcome, SyncQueueEntry,
+    SyncQueueState, SyncQueueStore, TWIN_EXT_SCHEMA_VER, TaskId, TaskLeaseStore, TaskSubmission,
+    TwinExtV1, WORKER_ID_UI_EFFECTS, WorkerHealth, WorkerId, WorkerState, advance_loop_generation,
+    apply_plugin_fault, apply_worker_crash, compute_step_fence_blake3, conflict_policy_as_str,
+    has_cycle, parse_conflict_policy, to_jcs, validate_plugin_transition,
+    validate_sync_queue_entry, validate_workspace_env_ref,
 };
 use srx_kernel::{LinearSecretMatcher, SecretMatcher};
 use srx_proto::{
@@ -15405,7 +15405,9 @@ impl KernelStore {
         let mut conn = self.lock()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| KernelError::Storage(format!("begin reap_stale_runtime_twin_leases: {e}")))?;
+            .map_err(|e| {
+                KernelError::Storage(format!("begin reap_stale_runtime_twin_leases: {e}"))
+            })?;
         for (lease_id, worktree_path, twin_id_opt) in to_reap {
             let updated = tx
                 .execute(
@@ -15427,8 +15429,9 @@ impl KernelStore {
                 report.reaped_paths.push(worktree_path);
             }
         }
-        tx.commit()
-            .map_err(|e| KernelError::Storage(format!("commit reap_stale_runtime_twin_leases: {e}")))?;
+        tx.commit().map_err(|e| {
+            KernelError::Storage(format!("commit reap_stale_runtime_twin_leases: {e}"))
+        })?;
         Ok(report)
     }
 }
@@ -16941,9 +16944,9 @@ impl KernelStore {
                 .optional()
                 .map_err(|e| KernelError::Storage(format!("read grant epoch: {e}")))?;
             let cur_epoch = cur_raw.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-            let new_epoch = cur_epoch
-                .checked_add(1)
-                .ok_or_else(|| KernelError::Storage("grant revocation epoch overflow".to_owned()))?;
+            let new_epoch = cur_epoch.checked_add(1).ok_or_else(|| {
+                KernelError::Storage("grant revocation epoch overflow".to_owned())
+            })?;
             let new_epoch_i64 = i64::try_from(new_epoch)
                 .map_err(|_| KernelError::Storage("grant revocation epoch overflow".to_owned()))?;
             let changed = conn
@@ -16963,9 +16966,8 @@ impl KernelStore {
         })();
         match inner {
             Ok(out) => {
-                conn.execute_batch("COMMIT;").map_err(|e| {
-                    KernelError::Storage(format!("revoke_all commit failed: {e}"))
-                })?;
+                conn.execute_batch("COMMIT;")
+                    .map_err(|e| KernelError::Storage(format!("revoke_all commit failed: {e}")))?;
                 Ok(out)
             }
             Err(e) => {
@@ -17059,10 +17061,9 @@ impl KernelStore {
                     "GRANT_DENIED: outside validity window".to_owned(),
                 ));
             }
-            let next_runs = row
-                .runs_used
-                .checked_add(1)
-                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: runs overflow".to_owned()))?;
+            let next_runs = row.runs_used.checked_add(1).ok_or_else(|| {
+                KernelError::Storage("BUDGET_EXHAUSTED: runs overflow".to_owned())
+            })?;
             if next_runs > row.max_runs {
                 return Err(KernelError::Storage(
                     "GRANT_DENIED: max_runs exhausted".to_owned(),
@@ -17082,11 +17083,15 @@ impl KernelStore {
             let next_day_reserved = u64::try_from(day_reserved)
                 .unwrap_or(u64::MAX)
                 .checked_add(reserve_micro_usd)
-                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: daily overflow".to_owned()))?;
+                .ok_or_else(|| {
+                    KernelError::Storage("BUDGET_EXHAUSTED: daily overflow".to_owned())
+                })?;
             let day_total = u64::try_from(day_spent)
                 .unwrap_or(u64::MAX)
                 .checked_add(next_day_reserved)
-                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: daily overflow".to_owned()))?;
+                .ok_or_else(|| {
+                    KernelError::Storage("BUDGET_EXHAUSTED: daily overflow".to_owned())
+                })?;
             if day_total > row.max_usd_per_day_micro_usd {
                 return Err(KernelError::Storage(
                     "BUDGET_EXHAUSTED: daily cap exceeded".to_owned(),
@@ -17105,7 +17110,9 @@ impl KernelStore {
                 .spent_micro_usd
                 .checked_add(u64::try_from(active_total_reserved).unwrap_or(u64::MAX))
                 .and_then(|v| v.checked_add(reserve_micro_usd))
-                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: total overflow".to_owned()))?;
+                .ok_or_else(|| {
+                    KernelError::Storage("BUDGET_EXHAUSTED: total overflow".to_owned())
+                })?;
             if projected_total > row.max_usd_total_micro_usd {
                 return Err(KernelError::Storage(
                     "BUDGET_EXHAUSTED: total cap exceeded".to_owned(),
@@ -17168,6 +17175,29 @@ impl KernelStore {
         }
     }
 
+    /// Returns the `grant_id` associated with a `'grant'` row in `spend_reservations`.
+    pub fn grant_id_for_leg(&self, leg_id: &str) -> Result<Option<[u8; 16]>, KernelError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
+        let raw: Option<Option<Vec<u8>>> = conn
+            .query_row(
+                "SELECT grant_id FROM spend_reservations WHERE leg_id = ?1 AND reservation_kind = 'grant'",
+                params![leg_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| KernelError::Storage(format!("lookup grant leg: {e}")))?;
+        let Some(Some(bytes)) = raw else {
+            return Ok(None);
+        };
+        let id: [u8; 16] = bytes.try_into().map_err(|_| {
+            KernelError::Storage("corrupt grant_id length on reservation".to_owned())
+        })?;
+        Ok(Some(id))
+    }
+
     /// Settles or releases a previously reserved `'grant'` leg inside `BEGIN IMMEDIATE`.
     pub fn settle_scheduled_grant(
         &self,
@@ -17225,8 +17255,9 @@ impl KernelStore {
                 )
                 .map_err(|e| KernelError::Storage(format!("release daily spend: {e}")))?;
             } else {
-                let actual_i64 = i64::try_from(actual_micro_usd)
-                    .map_err(|_| KernelError::InvalidInput("actual_micro_usd overflow".to_owned()))?;
+                let actual_i64 = i64::try_from(actual_micro_usd).map_err(|_| {
+                    KernelError::InvalidInput("actual_micro_usd overflow".to_owned())
+                })?;
                 conn.execute(
                     "UPDATE spend_reservations SET state = 'settled', settled_micro_usd = ?1, updated_ns = ?2 WHERE leg_id = ?3",
                     params![actual_i64, now_ns, leg_id],
@@ -17242,7 +17273,12 @@ impl KernelStore {
                      SET reserved_micro_usd = MAX(0, reserved_micro_usd - ?1),
                          spent_micro_usd = spent_micro_usd + ?2
                      WHERE grant_id = ?3 AND day_utc = ?4",
-                    params![reserved_i64, actual_i64, grant_id_bytes.as_slice(), day_utc_i64],
+                    params![
+                        reserved_i64,
+                        actual_i64,
+                        grant_id_bytes.as_slice(),
+                        day_utc_i64
+                    ],
                 )
                 .map_err(|e| KernelError::Storage(format!("settle daily spend: {e}")))?;
             }
@@ -18538,7 +18574,8 @@ mod local_automation_tests {
     }
 
     #[test]
-    fn bootstrap_audit_drains_to_audit_v1_and_freeze_helper_reads_scope() -> Result<(), KernelError> {
+    fn bootstrap_audit_drains_to_audit_v1_and_freeze_helper_reads_scope() -> Result<(), KernelError>
+    {
         use srx_kernel::{BreakerConfig, OutboxRelay as _};
 
         let dir = std::env::temp_dir().join(format!(

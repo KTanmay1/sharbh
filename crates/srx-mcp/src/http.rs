@@ -283,6 +283,68 @@ pub struct VerifiedMcpCapToken {
     pub jti: [u8; 16],
 }
 
+fn decode_b64url_val(b: u8) -> Result<u8, McpError> {
+    match b {
+        b'A'..=b'Z' => Ok(b - b'A'),
+        b'a'..=b'z' => Ok(b - b'a' + 26),
+        b'0'..=b'9' => Ok(b - b'0' + 52),
+        b'-' => Ok(62),
+        b'_' => Ok(63),
+        _ => Err(McpError::PolicyDenied {
+            reason: "invalid base64url byte in MCP capability token".to_owned(),
+        }),
+    }
+}
+
+fn decode_base64url_strict(input: &str) -> Result<Vec<u8>, McpError> {
+    if input.is_empty() {
+        return Err(McpError::PolicyDenied {
+            reason: "empty MCP capability token".to_owned(),
+        });
+    }
+    let raw = input.as_bytes();
+    let trimmed = raw
+        .strip_suffix(b"==")
+        .or_else(|| raw.strip_suffix(b"="))
+        .unwrap_or(raw);
+    if trimmed.contains(&b'=') || trimmed.len() % 4 == 1 {
+        return Err(McpError::PolicyDenied {
+            reason: "invalid base64url padding in MCP capability token".to_owned(),
+        });
+    }
+    if raw.len() != trimmed.len() && !raw.len().is_multiple_of(4) {
+        return Err(McpError::PolicyDenied {
+            reason: "invalid base64url padded length in MCP capability token".to_owned(),
+        });
+    }
+    let mut out = Vec::with_capacity((trimmed.len() * 3) / 4);
+    let mut idx = 0usize;
+    while idx < trimmed.len() {
+        let rem = trimmed.len() - idx;
+        let a = decode_b64url_val(trimmed[idx])?;
+        let b = decode_b64url_val(trimmed[idx + 1])?;
+        out.push((a << 2) | (b >> 4));
+        if rem >= 3 {
+            let c = decode_b64url_val(trimmed[idx + 2])?;
+            out.push(((b & 0x0F) << 4) | (c >> 2));
+            if rem >= 4 {
+                let d = decode_b64url_val(trimmed[idx + 3])?;
+                out.push(((c & 0x03) << 6) | d);
+            } else if (c & 0x03) != 0 {
+                return Err(McpError::PolicyDenied {
+                    reason: "non-zero trailing base64url bits in MCP capability token".to_owned(),
+                });
+            }
+        } else if (b & 0x0F) != 0 {
+            return Err(McpError::PolicyDenied {
+                reason: "non-zero trailing base64url bits in MCP capability token".to_owned(),
+            });
+        }
+        idx += 4;
+    }
+    Ok(out)
+}
+
 /// Verifies an offline Ed25519 MCP capability token `base64url_nopad(payload || sig_64)`.
 pub fn verify_offline_mcp_cap_token(
     token: &str,
@@ -303,11 +365,7 @@ pub fn verify_offline_mcp_cap_token(
             reason: "weak small-order MCP cap token pubkey rejected".to_owned(),
         });
     }
-    let raw = srx_sandbox::proxy_server::decode_base64url_strict(token).map_err(|_| {
-        McpError::PolicyDenied {
-            reason: "invalid base64url MCP capability token".to_owned(),
-        }
-    })?;
+    let raw = decode_base64url_strict(token)?;
     if raw.len() < MCP_CAP_TOKEN_DOMAIN.len() + 2 + 2 + 8 + 16 + 64 {
         return Err(McpError::PolicyDenied {
             reason: "MCP capability token truncated".to_owned(),
@@ -392,13 +450,11 @@ pub fn verify_offline_mcp_cap_token(
             reason: "cap token trailing bytes or missing exp/jti".to_owned(),
         });
     }
-    let expires_ns = i64::from_le_bytes(
-        payload[pos..pos + 8]
-            .try_into()
-            .map_err(|_| McpError::PolicyDenied {
-                reason: "cap token expires_ns truncated".to_owned(),
-            })?,
-    );
+    let expires_ns = i64::from_le_bytes(payload[pos..pos + 8].try_into().map_err(|_| {
+        McpError::PolicyDenied {
+            reason: "cap token expires_ns truncated".to_owned(),
+        }
+    })?);
     pos += 8;
     let jti: [u8; 16] = payload[pos..pos + 16]
         .try_into()
@@ -870,7 +926,8 @@ impl LoopbackHttpServer {
             && head.target == OAUTH_PROTECTED_RESOURCE_PATH
             && let Some(ref oauth) = self.oauth
         {
-            if oauth.active_metadata_conns.fetch_add(1, Ordering::SeqCst) >= MAX_METADATA_CONNECTIONS
+            if oauth.active_metadata_conns.fetch_add(1, Ordering::SeqCst)
+                >= MAX_METADATA_CONNECTIONS
             {
                 oauth.active_metadata_conns.fetch_sub(1, Ordering::SeqCst);
                 return Reply::status(503);
@@ -1027,8 +1084,8 @@ impl LoopbackHttpServer {
                 return Ok(Some(allowed_tools));
             }
             if let Some(ref cap_pk) = oauth.cap_pubkey {
-                let now_ns = i64::try_from(now_secs.saturating_mul(1_000_000_000))
-                    .unwrap_or(i64::MAX);
+                let now_ns =
+                    i64::try_from(now_secs.saturating_mul(1_000_000_000)).unwrap_or(i64::MAX);
                 if let Ok(cap) = verify_offline_mcp_cap_token(raw_token, cap_pk, now_ns) {
                     if !valid_auds
                         .iter()

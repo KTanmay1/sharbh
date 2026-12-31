@@ -5699,6 +5699,16 @@ impl DaemonRuntime {
                 let req: srx_proto::GrantExplainReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_grant_explain(&req)?)
             }
+            rpc_kind::CMD_GRANT_RESERVE => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::GrantReserveReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_grant_reserve(plane, &req)?)
+            }
+            rpc_kind::CMD_GRANT_SETTLE => {
+                ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
+                let req: srx_proto::GrantSettleReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_grant_settle(plane, &req)?)
+            }
             rpc_kind::CMD_EDGE_ENDPOINT_UPSERT => {
                 ingress::require_edge_ingress_cap(negotiated_ext_caps)?;
                 let req: srx_proto::EdgeEndpointUpsertReq = decode_json(&env.body_bytes)?;

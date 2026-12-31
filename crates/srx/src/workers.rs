@@ -3138,7 +3138,7 @@ mod tests {
     fn bin_locks_in_process_check_passes() -> Result<(), String> {
         let bl = run_bin_locks_check()?;
         assert_eq!(bl["status"], "ok");
-        assert_eq!(bl["schema_version"], 1);
+        assert_eq!(bl["schema_version"], srx_sandbox::BIN_LOCKS_SCHEMA_VERSION);
         assert_eq!(bl["tofu_auto_pinned"], true);
         assert_eq!(bl["repo_blocked"], true);
         assert_eq!(bl["drift_blocked"], true);

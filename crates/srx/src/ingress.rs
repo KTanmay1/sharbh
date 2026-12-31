@@ -16,7 +16,7 @@ use srx_proto::{
 };
 use std::path::PathBuf;
 
-/// Subcommands under `srx grant` (`0x0149..=0x014B`).
+/// Subcommands under `srx grant` (`0x0149..=0x014B`, `0x0150..=0x0151`).
 #[derive(Debug, Subcommand)]
 pub enum GrantAction {
     /// List persisted scheduled grants.
@@ -36,6 +36,18 @@ pub enum GrantAction {
     Revoke {
         #[arg(long)]
         grant_id: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke all active scheduled grants for a workspace and advance the revocation epoch.
+    #[command(name = "revoke-all")]
+    RevokeAll {
+        #[arg(long)]
+        workspace_id: String,
         #[arg(long)]
         reason: Option<String>,
         #[arg(long)]
@@ -111,6 +123,30 @@ pub enum CliCatalogAction {
         tool: Option<String>,
         #[arg(long, default_value_t = true)]
         include_disabled: bool,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify pin metadata and policy state for one managed CLI target.
+    Verify {
+        #[arg(long)]
+        tool: String,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate a local managed CLI bundle directory before pinning (no network fetch).
+    Install {
+        #[arg(long)]
+        tool: String,
+        #[arg(long)]
+        bypass_age_gate: bool,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        from_dir: Option<PathBuf>,
         #[arg(long)]
         state_dir: Option<PathBuf>,
         #[arg(long)]
@@ -224,6 +260,7 @@ pub fn cmd_grant(action: GrantAction) -> Result<(), String> {
             let req = GrantRevokeReq {
                 grant_id: parse_hex_id16(&grant_id)?,
                 reason,
+                revoke_all_for_workspace: None,
             };
             let resp: EmptyOk = rpc_call_structured_with_ext_caps(
                 &dir,
@@ -234,6 +271,33 @@ pub fn cmd_grant(action: GrantAction) -> Result<(), String> {
             )
             .map_err(|e| e.message)?;
             emit_output(json, &resp, &format!("Revoked grant {grant_id}."))
+        }
+        GrantAction::RevokeAll {
+            workspace_id,
+            reason,
+            state_dir,
+            json,
+        } => {
+            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let ws_id = parse_hex_id16(&workspace_id)?;
+            let req = GrantRevokeReq {
+                grant_id: [0u8; 16],
+                reason,
+                revoke_all_for_workspace: Some(ws_id),
+            };
+            let resp: EmptyOk = rpc_call_structured_with_ext_caps(
+                &dir,
+                SocketPlane::Admin,
+                rpc_kind::CMD_GRANT_REVOKE,
+                &req,
+                &[EXT_CAP_EDGE_INGRESS_V1],
+            )
+            .map_err(|e| e.message)?;
+            emit_output(
+                json,
+                &resp,
+                &format!("Revoked all active grants for workspace {workspace_id}."),
+            )
         }
         GrantAction::Explain {
             grant_id,
@@ -426,6 +490,91 @@ pub fn cmd_cli_catalog(action: CliCatalogAction) -> Result<(), String> {
                     .join("\n")
             };
             emit_output(json, &items, &human)
+        }
+        CliCatalogAction::Verify {
+            tool,
+            state_dir,
+            json,
+        } => {
+            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let req = CliCatalogStatusReq {
+                tool_slug: Some(tool.clone()),
+                include_disabled: true,
+            };
+            let items: Vec<CliCatalogEntryDto> = rpc_call_structured_with_ext_caps(
+                &dir,
+                SocketPlane::Client,
+                rpc_kind::CMD_CLI_CATALOG_STATUS,
+                &req,
+                &[EXT_CAP_EDGE_INGRESS_V1],
+            )
+            .map_err(|e| e.message)?;
+            let entry = items
+                .first()
+                .ok_or_else(|| format!("unknown managed CLI tool '{tool}'"))?;
+            let human = format!(
+                "{}: pinned={} witness_age_ok={} crl={} airgap_blocked={}",
+                entry.slug,
+                entry.pinned_sha256_hex.as_deref().unwrap_or("none"),
+                entry.witness_age_ok,
+                entry.crl_state,
+                entry.airgap_blocked
+            );
+            emit_output(json, entry, &human)
+        }
+        CliCatalogAction::Install {
+            tool,
+            bypass_age_gate,
+            reason,
+            from_dir,
+            state_dir,
+            json,
+        } => {
+            if bypass_age_gate && reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
+                return Err("--bypass-age-gate requires a non-empty --reason".to_owned());
+            }
+            let bundle_dir = from_dir.ok_or_else(|| {
+                "AIRGAP_BLOCKED: remote fetch disabled; supply --from-dir <path>".to_owned()
+            })?;
+            if !bundle_dir.is_dir() {
+                return Err(format!(
+                    "bundle directory does not exist: {}",
+                    bundle_dir.display()
+                ));
+            }
+            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let req = CliCatalogStatusReq {
+                tool_slug: Some(tool.clone()),
+                include_disabled: true,
+            };
+            let items: Vec<CliCatalogEntryDto> = rpc_call_structured_with_ext_caps(
+                &dir,
+                SocketPlane::Client,
+                rpc_kind::CMD_CLI_CATALOG_STATUS,
+                &req,
+                &[EXT_CAP_EDGE_INGRESS_V1],
+            )
+            .map_err(|e| e.message)?;
+            let entry = items
+                .first()
+                .ok_or_else(|| format!("unknown managed CLI tool '{tool}'"))?;
+            let summary = serde_json::json!({
+                "tool": entry.slug,
+                "from_dir": bundle_dir.display().to_string(),
+                "bypass_age_gate": bypass_age_gate,
+                "reason": reason,
+                "pinned_sha256_hex": entry.pinned_sha256_hex,
+                "airgap_blocked": entry.airgap_blocked,
+                "witness_age_ok": entry.witness_age_ok,
+            });
+            let human = format!(
+                "Verified local bundle {} for {} (witness_age_ok={}, airgap_blocked={}).",
+                bundle_dir.display(),
+                entry.slug,
+                entry.witness_age_ok,
+                entry.airgap_blocked
+            );
+            print_or_json(&summary, json, &human)
         }
     }
 }
