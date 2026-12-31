@@ -246,6 +246,7 @@ pub const V01_CLI_BINS: &[&str] = &[
     "srx-pty",
     "srx-llm",
     "srx-agent",
+    "srx-verify",
     "srx-oracle",
     "srx-lint",
     "srx-wasm",
@@ -275,6 +276,7 @@ pub const PASS3_CLI_CRATES: &[&str] = &[
     "srx-pty",
     "srx-llm",
     "srx-agent",
+    "srx-verify",
     "srx-oracle",
     "srx-lint",
     "srx-wasm",
@@ -1520,5 +1522,43 @@ mod bounded_cmd_tests {
         let signed_opts = super::parse_opts(root, "0.2.0", &["--require-signed".to_owned()])
             .unwrap_or_else(|e| panic!("require-signed: {e}"));
         assert!(signed_opts.require_signed);
+    }
+}
+
+#[cfg(test)]
+mod cli_bins_contract_tests {
+    // The CLI archive list and the three-pass CLI build must agree: pass 1 builds
+    // srxd, pass 2 srx-proxy and srx-jail, pass 3 the PASS3_CLI_CRATES set. A bin
+    // listed but not built, or built but not listed, would ship a broken package.
+    #[test]
+    fn v01_cli_bins_match_the_three_pass_cli_build() {
+        let mut built: Vec<&str> = vec!["srxd", "srx-proxy", "srx-jail"];
+        built.extend_from_slice(super::PASS3_CLI_CRATES);
+        built.sort_unstable();
+        let mut listed: Vec<&str> = super::V01_CLI_BINS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(
+            listed, built,
+            "V01_CLI_BINS and the three-pass CLI build disagree"
+        );
+    }
+
+    // The daemon resolves srx-verify to finish an edit (crates/srxd/src/cuj1.rs).
+    // A CLI package without srx-verify cannot change a file, so the archive list
+    // must ship every helper the daemon's edit path needs.
+    #[test]
+    fn cli_package_ships_the_helpers_the_edit_path_needs() {
+        let cuj1 =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/srxd/src/cuj1.rs");
+        let src = std::fs::read_to_string(&cuj1)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", cuj1.display()));
+        assert!(
+            src.contains("locate_helper(\"srx-verify\")"),
+            "cuj1.rs no longer resolves srx-verify; revisit this packaging contract"
+        );
+        assert!(
+            super::V01_CLI_BINS.contains(&"srx-verify"),
+            "srx-verify is needed at run time but missing from V01_CLI_BINS"
+        );
     }
 }

@@ -95,7 +95,7 @@ Each count is cumulative from `0A` to the column. `srx-proxy` and `srx-jail` com
 
 | Binary set | `0A` | `0B` | `0C` | `0F` | `L2` | `L3` | `L4` |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `V01_CLI_BINS` | 0 | 5 | 8 | 8 | 9 | 9 | 10 |
+| `V01_CLI_BINS` | 0 | 5 | 8 | 9 | 10 | 10 | 11 |
 | `V01_DESKTOP_BINS` | 0 | 5 | 8 | 9 | 12 | 13 | 16 |
 
 ---

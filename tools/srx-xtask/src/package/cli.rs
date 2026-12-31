@@ -1,6 +1,6 @@
 use super::{
-    BuildScope, CargoBuilder, PackageOpts, SUPPORTED_TRIPLES, V01_CLI_BINS, copy_file,
-    create_tar_gz, create_tar_zst, create_zip, ensure_runtime_crate, host_triple,
+    BuildScope, CargoBuilder, PASS3_CLI_CRATES, PackageOpts, SUPPORTED_TRIPLES, V01_CLI_BINS,
+    copy_file, create_tar_gz, create_tar_zst, create_zip, ensure_runtime_crate, host_triple,
     installed_rustup_targets, is_musl_triple, manifests, reset_dir, run_cmd_bounded,
     run_three_pass_build, select_cargo_builder, set_executable_if_unix, target_bin_dir,
 };
@@ -171,6 +171,11 @@ pub fn package_triple(
 
 pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), String> {
     let bins_list = V01_CLI_BINS.join(" ");
+    let pass3_plan = PASS3_CLI_CRATES
+        .iter()
+        .map(|c| format!("-p {c}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     if opts.dry_run {
         println!(
             "[cli v{version}] Dry-run plan ({} binaries across 3 isolated Cargo passes, profile={}):",
@@ -197,9 +202,7 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
             println!(
                 "      Pass 2: cargo build {profile_flag} --target {t} -p srx-sandbox --bins --features proxy,jail"
             );
-            println!(
-                "      Pass 3: cargo build {profile_flag} --target {t} -p srx-pty -p srx-llm -p srx-agent -p srx-oracle -p srx-lint -p srx"
-            );
+            println!("      Pass 3: cargo build {profile_flag} --target {t} {pass3_plan}");
             let ext = if t.contains("windows") {
                 "zip"
             } else {
