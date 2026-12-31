@@ -42,7 +42,8 @@ pub use ddl::{
     KERNEL_V18_USER_VERSION, KERNEL_V19_DDL, KERNEL_V19_TABLE_COUNT, KERNEL_V19_USER_VERSION,
     KERNEL_V20_DDL, KERNEL_V20_TABLE_COUNT, KERNEL_V20_USER_VERSION, KERNEL_V21_DDL,
     KERNEL_V21_TABLE_COUNT, KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_TABLE_COUNT,
-    KERNEL_V22_USER_VERSION, open_db_nofollow, prepare_db_and_sidecars_0600,
+    KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
+    open_db_nofollow, prepare_db_and_sidecars_0600,
     store_custody_fence_contention_total, verify_sidecars_0600_lstat,
 };
 pub use identity_db::{
@@ -56,7 +57,8 @@ pub use kernel_db::{
     BotMemoryIndexRecord, BotTriggerRecord, CAS_OWNER_RUNTIME_TWIN, CONTRACT_BATCH_CAS_OWNER_KIND, CacheLedgerRecord,
     CloudLeaseRecord, CohortSoakRow, ConsumedReceiptRecord, ContractBatchRepoRow, ContractBatchRow,
     DebugHypothesisRecord, DebugProbeRecord, DiffAnnotationRow, EVAL_RUN_CAS_OWNER_KIND,
-    EvalRunRow, FileEditIntentRecord, HYPERPLAN_CAS_PIN_TTL_NS, HavoSummaryRows, HubTapSyncReport,
+    EvalRunRow, FileEditIntentRecord, GRANT_REVOCATION_EPOCH_META_KEY, GrantReserveOutcome,
+    HYPERPLAN_CAS_PIN_TTL_NS, HavoSummaryRows, HubTapSyncReport,
     ImportedTranscriptManifestRecord, IncidentReproducerInsert, IncidentReproducerRow, KernelStore,
     LlmAccountQuotaRow, LlmAccountRefRow, LlmPoolHydrationRow, LocalAutomationExplain,
     LocalAutomationRecord, LocalUsageEventRecord, LocalUsageTotals, MAX_MEMORY_FACT_BYTES,

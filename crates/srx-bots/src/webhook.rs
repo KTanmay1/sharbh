@@ -1352,6 +1352,9 @@ fn is_transient_drain_error(err: &BotError) -> bool {
     matches!(err, BotError::Storage(_) | BotError::RateLimited(_))
 }
 
+/// Domain-separation prefix for strict Ed25519 webhook signatures (`ADR-0046`).
+pub const ED25519_WEBHOOK_DOMAIN: &[u8] = b"srx.webhook.ed25519.v1\0";
+
 /// Configuration for [`Ed25519WebhookVerifier`] (`ADR-0046`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ed25519WebhookConfig {
@@ -1420,16 +1423,40 @@ impl Ed25519WebhookVerifier {
         })
     }
 
-    /// Builds the canonical signed message `timestamp || "." || nonce || "." || body`.
+    /// Builds the domain-separated canonical signed message `domain || timestamp || "." || nonce || "." || body`.
     pub fn canonical_signed_message(timestamp_secs: i64, nonce: &str, body: &[u8]) -> Vec<u8> {
         let ts = timestamp_secs.to_string();
-        let mut msg = Vec::with_capacity(ts.len() + 1 + nonce.len() + 1 + body.len());
+        let mut msg = Vec::with_capacity(
+            ED25519_WEBHOOK_DOMAIN.len() + ts.len() + 1 + nonce.len() + 1 + body.len(),
+        );
+        msg.extend_from_slice(ED25519_WEBHOOK_DOMAIN);
         msg.extend_from_slice(ts.as_bytes());
         msg.push(b'.');
         msg.extend_from_slice(nonce.as_bytes());
         msg.push(b'.');
         msg.extend_from_slice(body);
         msg
+    }
+
+    /// Verifies an Ed25519 webhook against a relay-attested arrival timestamp (`ADR-0046`),
+    /// allowing `14 d` sleep delays while enforcing provider skew at relay arrival.
+    pub fn verify_with_arrival_secs(
+        &mut self,
+        provider: WebhookProviderProfile,
+        timestamp_secs: i64,
+        nonce: &str,
+        sig_hex: &str,
+        body: &[u8],
+        relay_arrival_secs: i64,
+    ) -> Result<VerifiedWebhook, BotError> {
+        self.verify_for_provider(
+            provider,
+            timestamp_secs,
+            nonce,
+            sig_hex,
+            body,
+            relay_arrival_secs,
+        )
     }
 
     fn record_dlq_best_effort(

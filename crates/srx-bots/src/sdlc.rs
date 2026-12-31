@@ -242,12 +242,9 @@ impl SdlcIngestEngine {
         }
         match self
             .state_store
-            .get_sdlc_cursor(meta.provider, meta.external_id)
+            .find_sdlc_cursor_by_origin_trace(&meta.origin_trace_id)
         {
-            Ok(Some(existing))
-                if existing.origin_trace_id == meta.origin_trace_id
-                    && existing.hop_count >= MAX_SDLC_HOP_COUNT =>
-            {
+            Ok(Some(existing)) if existing.hop_count >= MAX_SDLC_HOP_COUNT => {
                 let err = BotError::PolicyDenied(
                     "LoopDetected: origin_trace_id already reached max hop_count 2".to_owned(),
                 );

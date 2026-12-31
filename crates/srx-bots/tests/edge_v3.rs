@@ -69,8 +69,8 @@ fn migrates_v2_to_v3_with_backup_and_edge_crud() -> TestResult {
 
     let store = BotStateStore::open(&db_path)?;
     assert_eq!(store.schema_version()?, BOT_STATE_SCHEMA_VERSION);
-    assert_eq!(BOT_STATE_SCHEMA_VERSION, 3);
-    assert!(dir.0.join("srx-bots.db.pre-v3.bak").is_file());
+    assert_eq!(BOT_STATE_SCHEMA_VERSION, 4);
+    assert!(dir.0.join("srx-bots.db.pre-v4.bak").is_file());
 
     // Endpoint CRUD + bounds validation.
     let ep = BotEdgeEndpointRow {
@@ -90,6 +90,30 @@ fn migrates_v2_to_v3_with_backup_and_edge_crud() -> TestResult {
         store.list_edge_endpoints(Some(WebhookProviderProfile::GitHub), true)?,
         vec![ep.clone()]
     );
+    // Reject silent ed25519 -> hmac_sha256 downgrade on update.
+    let mut downgrade = ep.clone();
+    downgrade.auth_scheme = EdgeAuthScheme::HmacSha256;
+    assert!(store.upsert_edge_endpoint(&downgrade).is_err());
+    // Signed trigger rule CRUD (author_trust_rank >= 3, spend_cap >= 1).
+    let rule = srx_bots::BotTriggerRuleRow {
+        rule_id: "rule-pr-check".to_owned(),
+        profile_slug: "default".to_owned(),
+        provider: WebhookProviderProfile::GitHub,
+        author_trust_rank: 3,
+        author_pubkey: [0x44; 32],
+        author_signature: [0x55; 64],
+        allowed_events_json: r#"["pull_request"]"#.to_owned(),
+        allowed_senders_json: r#"["octocat"]"#.to_owned(),
+        action_template_id: "tpl-review".to_owned(),
+        max_fires_per_hour: 10,
+        spend_cap_micro_usd: 500_000,
+        created_ns: 1_000,
+    };
+    store.upsert_trigger_rule(&rule)?;
+    assert_eq!(store.get_trigger_rule("rule-pr-check")?, Some(rule.clone()));
+    let mut bad_rule = rule;
+    bad_rule.author_trust_rank = 2;
+    assert!(store.upsert_trigger_rule(&bad_rule).is_err());
     let mut bad_secret = ep.clone();
     bad_secret.key_ref = "sk-proj-1234567890abcdefghijklmnop".to_owned();
     assert!(store.upsert_edge_endpoint(&bad_secret).is_err());

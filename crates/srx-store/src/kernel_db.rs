@@ -14,7 +14,8 @@ use crate::ddl::{
     KERNEL_V17_USER_VERSION, KERNEL_V18_DDL, KERNEL_V18_USER_VERSION, KERNEL_V19_DDL,
     KERNEL_V19_USER_VERSION, KERNEL_V20_DDL, KERNEL_V20_USER_VERSION, KERNEL_V21_DDL,
     KERNEL_V21_TABLE_COUNT, KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_TABLE_COUNT,
-    KERNEL_V22_USER_VERSION, apply_pragmas, is_invisible_format, open_db_nofollow,
+    KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
+    apply_pragmas, is_invisible_format, open_db_nofollow,
     open_db_read_only_nofollow, prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -1993,6 +1994,11 @@ impl KernelStore {
             }
             if current_ver < KERNEL_V22_USER_VERSION
                 && let Err(e) = apply_v22_migration(&conn, backup_path_created.as_deref(), now_ns)
+            {
+                return restore_backup(conn, backup_path_created, e);
+            }
+            if current_ver < KERNEL_V23_USER_VERSION
+                && let Err(e) = apply_v23_migration(&conn, backup_path_created.as_deref(), now_ns)
             {
                 return restore_backup(conn, backup_path_created, e);
             }
@@ -16404,6 +16410,100 @@ fn apply_v22_migration(
     }
 }
 
+/// `schema_meta` key tracking the monotonic workspace/global grant revocation epoch floor (`ADR-0046`).
+pub const GRANT_REVOCATION_EPOCH_META_KEY: &str = "srx.grant_revocation_epoch";
+
+/// UTC day duration in nanoseconds used for daily scheduled grant caps (`ADR-0046`).
+const NS_PER_UTC_DAY: i64 = 86_400_000_000_000;
+
+/// Result of an atomic `reserve_scheduled_grant` call (`KERNEL_V23`, `ADR-0046`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantReserveOutcome {
+    pub leg_id: String,
+    pub granted: bool,
+    pub runs_used: u64,
+    pub day_utc: u64,
+    pub revocation_epoch: u64,
+}
+
+/// Runs the `v22 -> v23` migration (`scheduled_grant_daily_spend`, monotonic trigger,
+/// additive `scheduled_grants` columns, and `spend_reservations` table-swap).
+fn apply_v23_migration(
+    conn: &Connection,
+    backup_path: Option<&Path>,
+    now_ns: i64,
+) -> Result<(), KernelError> {
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|e| KernelError::Storage(format!("kernel v22->v23 fk off failed: {e}")))?;
+    let tx_res = (|| -> Result<(), KernelError> {
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| KernelError::Storage(format!("kernel v22->v23 begin failed: {e}")))?;
+        let inner = (|| -> Result<(), KernelError> {
+            let live_ver: u32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(|e| KernelError::Storage(format!("read user_version failed: {e}")))?;
+            if live_ver > KERNEL_SCHEMA_VERSION {
+                return Err(KernelError::Storage(format!(
+                    "unsupported future user_version {live_ver} (max {KERNEL_SCHEMA_VERSION})"
+                )));
+            }
+            if live_ver == KERNEL_V22_USER_VERSION {
+                conn.execute_batch(KERNEL_V23_DDL).map_err(|e| {
+                    KernelError::Storage(format!("kernel v22->v23 ddl failed: {e}"))
+                })?;
+                conn.execute_batch(&format!("PRAGMA user_version = {KERNEL_V23_USER_VERSION};"))
+                    .map_err(|e| {
+                        KernelError::Storage(format!("kernel v22->v23 set user_version: {e}"))
+                    })?;
+                let live_tables: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| KernelError::Storage(format!("kernel v22->v23 table count: {e}")))?;
+                if usize::try_from(live_tables).ok() != Some(KERNEL_V23_TABLE_COUNT) {
+                    return Err(KernelError::Storage(format!(
+                        "kernel v22->v23 expected {KERNEL_V23_TABLE_COUNT} tables, found {live_tables}"
+                    )));
+                }
+                if let Some(bpath) = backup_path {
+                    let bstr = bpath.to_string_lossy().into_owned();
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)",
+                        params![MIGRATION_BACKUP_PATH_KEY, bstr],
+                    )
+                    .map_err(|e| {
+                        KernelError::Storage(format!("store migration backup path: {e}"))
+                    })?;
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)",
+                        params![MIGRATION_COMPLETED_NS_KEY, now_ns.to_string()],
+                    )
+                    .map_err(|e| {
+                        KernelError::Storage(format!("store migration completed_ns: {e}"))
+                    })?;
+                }
+            }
+            Ok(())
+        })();
+        match inner {
+            Ok(()) => conn
+                .execute_batch("COMMIT;")
+                .map_err(|e| KernelError::Storage(format!("kernel v22->v23 commit failed: {e}"))),
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
+    })();
+    let fk_res = conn
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| KernelError::Storage(format!("kernel v22->v23 fk on failed: {e}")));
+    tx_res?;
+    fk_res
+}
+
 /// Persisted `scheduled_grants` row (`KERNEL_V22_DDL`, `ADR-0046`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledGrantRow {
@@ -16556,33 +16656,55 @@ impl KernelStore {
         let max_total = i64::try_from(signed.grant.max_usd_total_micro_usd).map_err(|_| {
             KernelError::InvalidInput("max_usd_total_micro_usd overflow".to_owned())
         })?;
+        let grant_bytes = signed.grant.canonical_signing_bytes()?;
+        let endpoints_hex: Vec<String> = signed
+            .grant
+            .allowed_endpoint_ids
+            .iter()
+            .map(|id| hex_encode_lower(id))
+            .collect();
+        let endpoints_json = serde_json::to_string(&endpoints_hex)
+            .map_err(|e| KernelError::Storage(format!("serialize allowed_endpoint_ids: {e}")))?;
+        let models_json = serde_json::to_string(&signed.grant.model_allowlist)
+            .map_err(|e| KernelError::Storage(format!("serialize model_allowlist: {e}")))?;
         let conn = self
             .conn
             .lock()
             .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
         conn.execute(
             "INSERT INTO scheduled_grants (
-                grant_id, automation_id, workspace_id, dep_class, repo_head_oid,
-                allow_head_drift, prompt_blake3, allowed_tools_blake3, issuer_pubkey,
-                signature, revocation_epoch, revoked_ns, max_runs, runs_used,
-                max_usd_per_day_micro, max_usd_total_micro, spent_micro_usd,
-                sandbox_tier, egress_tier, not_before_ns, expires_ns, created_ns
+                grant_id, automation_id, workspace_id, grant_kind, dep_class,
+                repo_root_blake3, repo_head_oid, scoped_paths_blake3,
+                allow_head_drift, prompt_blake3, allowed_tools_blake3,
+                allowed_endpoint_ids_json, model_allowlist_json, max_action_risk,
+                grant_bytes, issuer_pubkey, signature, revocation_epoch, revoked_ns,
+                max_runs, runs_used, max_usd_per_day_micro, max_usd_total_micro,
+                spent_micro_usd, sandbox_tier, egress_tier, not_before_ns, expires_ns, created_ns
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8, ?9,
-                ?10, ?11, NULL, ?12, 0,
-                ?13, ?14, 0,
-                ?15, ?16, ?17, ?18, ?19
+                ?6, ?7, ?8,
+                ?9, ?10, ?11,
+                ?12, ?13, ?14,
+                ?15, ?16, ?17, ?18, NULL,
+                ?19, 0, ?20, ?21,
+                0, ?22, ?23, ?24, ?25, ?26
             )",
             params![
                 signed.grant.grant_id.as_slice(),
                 signed.grant.automation_id.as_slice(),
                 signed.grant.workspace_id.as_slice(),
+                signed.grant.grant_kind.as_str(),
                 signed.grant.dep_class.as_str(),
+                signed.grant.repo_root_blake3.as_slice(),
                 signed.grant.repo_head_oid.as_slice(),
+                signed.grant.scoped_paths_blake3.as_slice(),
                 i64::from(signed.grant.allow_head_drift),
                 signed.grant.prompt_blake3.as_slice(),
                 signed.grant.allowed_tools_blake3.as_slice(),
+                endpoints_json,
+                models_json,
+                i64::from(signed.grant.max_action_risk),
+                grant_bytes.as_slice(),
                 signed.issuer_pubkey.as_slice(),
                 signed.signature.as_slice(),
                 rev_epoch,
@@ -16738,6 +16860,368 @@ impl KernelStore {
             )
             .map_err(|e| KernelError::Storage(format!("revoke scheduled_grant failed: {e}")))?;
         Ok(changed > 0)
+    }
+
+    /// Reads the monotonic grant revocation epoch floor from `schema_meta`.
+    pub fn grant_revocation_epoch(&self) -> Result<u64, KernelError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = ?1",
+                params![GRANT_REVOCATION_EPOCH_META_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| KernelError::Storage(format!("read grant revocation epoch: {e}")))?;
+        Ok(raw.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0))
+    }
+
+    /// Revokes all active grants for `workspace_id` and advances `srx.grant_revocation_epoch`.
+    ///
+    /// Returns `(revoked_count, new_epoch)`.
+    pub fn revoke_all_workspace_grants(
+        &self,
+        workspace_id: [u8; 16],
+        revoked_ns: i64,
+    ) -> Result<(u64, u64), KernelError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| KernelError::Storage(format!("revoke_all begin failed: {e}")))?;
+        let inner = (|| -> Result<(u64, u64), KernelError> {
+            let cur_raw: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM schema_meta WHERE key = ?1",
+                    params![GRANT_REVOCATION_EPOCH_META_KEY],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| KernelError::Storage(format!("read grant epoch: {e}")))?;
+            let cur_epoch = cur_raw.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            let new_epoch = cur_epoch
+                .checked_add(1)
+                .ok_or_else(|| KernelError::Storage("grant revocation epoch overflow".to_owned()))?;
+            let new_epoch_i64 = i64::try_from(new_epoch)
+                .map_err(|_| KernelError::Storage("grant revocation epoch overflow".to_owned()))?;
+            let changed = conn
+                .execute(
+                    "UPDATE scheduled_grants
+                     SET revoked_ns = ?1, revocation_epoch = ?2
+                     WHERE workspace_id = ?3 AND revoked_ns IS NULL",
+                    params![revoked_ns, new_epoch_i64, workspace_id.as_slice()],
+                )
+                .map_err(|e| KernelError::Storage(format!("revoke workspace grants: {e}")))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)",
+                params![GRANT_REVOCATION_EPOCH_META_KEY, new_epoch.to_string()],
+            )
+            .map_err(|e| KernelError::Storage(format!("update grant revocation epoch: {e}")))?;
+            Ok((changed as u64, new_epoch))
+        })();
+        match inner {
+            Ok(out) => {
+                conn.execute_batch("COMMIT;").map_err(|e| {
+                    KernelError::Storage(format!("revoke_all commit failed: {e}"))
+                })?;
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
+    }
+
+    /// Atomically reserves a scheduled grant run and worst-case `MicroUsd` inside `BEGIN IMMEDIATE`.
+    ///
+    /// Idempotent on `(grant_id, request_id)` via `spend_reservations`. Uses authoritative
+    /// host `authoritative_now_ns` and UTC day buckets.
+    pub fn reserve_scheduled_grant(
+        &self,
+        grant_id: [u8; 16],
+        request_id: &str,
+        reserve_micro_usd: u64,
+        authoritative_now_ns: i64,
+    ) -> Result<GrantReserveOutcome, KernelError> {
+        if request_id.is_empty() || request_id.len() > 128 {
+            return Err(KernelError::InvalidInput(
+                "reserve request_id must be 1..=128 bytes".to_owned(),
+            ));
+        }
+        if authoritative_now_ns < 0 {
+            return Err(KernelError::InvalidInput(
+                "authoritative_now_ns must be non-negative".to_owned(),
+            ));
+        }
+        let day_utc_i64 = authoritative_now_ns / NS_PER_UTC_DAY;
+        let day_utc = u64::try_from(day_utc_i64)
+            .map_err(|_| KernelError::Storage("day_utc overflow".to_owned()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| KernelError::Storage(format!("reserve grant begin failed: {e}")))?;
+        let inner = (|| -> Result<GrantReserveOutcome, KernelError> {
+            let row = conn
+                .query_row(
+                    "SELECT grant_id, automation_id, workspace_id, dep_class, repo_head_oid,
+                            allow_head_drift, prompt_blake3, allowed_tools_blake3, issuer_pubkey,
+                            signature, revocation_epoch, revoked_ns, max_runs, runs_used,
+                            max_usd_per_day_micro, max_usd_total_micro, spent_micro_usd,
+                            sandbox_tier, egress_tier, not_before_ns, expires_ns, created_ns
+                     FROM scheduled_grants WHERE grant_id = ?1",
+                    params![grant_id.as_slice()],
+                    read_scheduled_grant_row,
+                )
+                .optional()
+                .map_err(|e| KernelError::Storage(format!("read grant for reserve: {e}")))?
+                .ok_or_else(|| KernelError::Storage("GRANT_DENIED: grant not found".to_owned()))?;
+
+            // Idempotent replay on (grant_id, request_id).
+            if let Some(existing_leg) = conn
+                .query_row(
+                    "SELECT leg_id FROM spend_reservations
+                     WHERE grant_id = ?1 AND request_id = ?2",
+                    params![grant_id.as_slice(), request_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| KernelError::Storage(format!("check existing grant leg: {e}")))?
+            {
+                return Ok(GrantReserveOutcome {
+                    leg_id: existing_leg,
+                    granted: true,
+                    runs_used: row.runs_used,
+                    day_utc,
+                    revocation_epoch: row.revocation_epoch,
+                });
+            }
+
+            let epoch_floor: u64 = conn
+                .query_row(
+                    "SELECT value FROM schema_meta WHERE key = ?1",
+                    params![GRANT_REVOCATION_EPOCH_META_KEY],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| KernelError::Storage(format!("read grant epoch floor: {e}")))?
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            if row.revoked_ns.is_some() || row.revocation_epoch < epoch_floor {
+                return Err(KernelError::Storage("GRANT_REVOKED".to_owned()));
+            }
+            if authoritative_now_ns < row.not_before_ns || authoritative_now_ns >= row.expires_ns {
+                return Err(KernelError::Storage(
+                    "GRANT_DENIED: outside validity window".to_owned(),
+                ));
+            }
+            let next_runs = row
+                .runs_used
+                .checked_add(1)
+                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: runs overflow".to_owned()))?;
+            if next_runs > row.max_runs {
+                return Err(KernelError::Storage(
+                    "GRANT_DENIED: max_runs exhausted".to_owned(),
+                ));
+            }
+            let (day_spent, day_reserved): (i64, i64) = conn
+                .query_row(
+                    "SELECT spent_micro_usd, reserved_micro_usd
+                     FROM scheduled_grant_daily_spend
+                     WHERE grant_id = ?1 AND day_utc = ?2",
+                    params![grant_id.as_slice(), day_utc_i64],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| KernelError::Storage(format!("read daily grant spend: {e}")))?
+                .unwrap_or((0, 0));
+            let next_day_reserved = u64::try_from(day_reserved)
+                .unwrap_or(u64::MAX)
+                .checked_add(reserve_micro_usd)
+                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: daily overflow".to_owned()))?;
+            let day_total = u64::try_from(day_spent)
+                .unwrap_or(u64::MAX)
+                .checked_add(next_day_reserved)
+                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: daily overflow".to_owned()))?;
+            if day_total > row.max_usd_per_day_micro_usd {
+                return Err(KernelError::Storage(
+                    "BUDGET_EXHAUSTED: daily cap exceeded".to_owned(),
+                ));
+            }
+            let active_total_reserved: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(reserved_micro_usd), 0)
+                     FROM spend_reservations
+                     WHERE grant_id = ?1 AND state = 'reserved'",
+                    params![grant_id.as_slice()],
+                    |r| r.get(0),
+                )
+                .map_err(|e| KernelError::Storage(format!("sum reserved grant spend: {e}")))?;
+            let projected_total = row
+                .spent_micro_usd
+                .checked_add(u64::try_from(active_total_reserved).unwrap_or(u64::MAX))
+                .and_then(|v| v.checked_add(reserve_micro_usd))
+                .ok_or_else(|| KernelError::Storage("BUDGET_EXHAUSTED: total overflow".to_owned()))?;
+            if projected_total > row.max_usd_total_micro_usd {
+                return Err(KernelError::Storage(
+                    "BUDGET_EXHAUSTED: total cap exceeded".to_owned(),
+                ));
+            }
+            let leg_id = Uuid::now_v7().to_string();
+            let reserve_i64 = i64::try_from(reserve_micro_usd)
+                .map_err(|_| KernelError::InvalidInput("reserve_micro_usd overflow".to_owned()))?;
+            let next_runs_i64 = i64::try_from(next_runs)
+                .map_err(|_| KernelError::Storage("runs_used overflow".to_owned()))?;
+            conn.execute(
+                "INSERT INTO spend_reservations (
+                    leg_id, reservation_kind, grant_id, request_id, target_id,
+                    reserved_micro_usd, settled_micro_usd, settled_estimated,
+                    state, expires_ns, created_ns, updated_ns
+                 ) VALUES (?1, 'grant', ?2, ?3, ?4, ?5, NULL, 0, 'reserved', ?6, ?7, ?7)",
+                params![
+                    leg_id,
+                    grant_id.as_slice(),
+                    request_id,
+                    hex_encode_lower(&grant_id),
+                    reserve_i64,
+                    row.expires_ns,
+                    authoritative_now_ns,
+                ],
+            )
+            .map_err(|e| KernelError::Storage(format!("insert grant reservation: {e}")))?;
+            conn.execute(
+                "UPDATE scheduled_grants SET runs_used = ?1 WHERE grant_id = ?2",
+                params![next_runs_i64, grant_id.as_slice()],
+            )
+            .map_err(|e| KernelError::Storage(format!("increment grant runs_used: {e}")))?;
+            conn.execute(
+                "INSERT INTO scheduled_grant_daily_spend (grant_id, day_utc, spent_micro_usd, reserved_micro_usd)
+                 VALUES (?1, ?2, 0, ?3)
+                 ON CONFLICT(grant_id, day_utc) DO UPDATE SET
+                     reserved_micro_usd = reserved_micro_usd + excluded.reserved_micro_usd",
+                params![grant_id.as_slice(), day_utc_i64, reserve_i64],
+            )
+            .map_err(|e| KernelError::Storage(format!("upsert daily grant spend: {e}")))?;
+            Ok(GrantReserveOutcome {
+                leg_id,
+                granted: true,
+                runs_used: next_runs,
+                day_utc,
+                revocation_epoch: row.revocation_epoch,
+            })
+        })();
+        match inner {
+            Ok(out) => {
+                conn.execute_batch("COMMIT;").map_err(|e| {
+                    KernelError::Storage(format!("reserve grant commit failed: {e}"))
+                })?;
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
+    }
+
+    /// Settles or releases a previously reserved `'grant'` leg inside `BEGIN IMMEDIATE`.
+    pub fn settle_scheduled_grant(
+        &self,
+        leg_id: &str,
+        actual_micro_usd: u64,
+        release: bool,
+        now_ns: i64,
+    ) -> Result<(), KernelError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| KernelError::Storage(format!("settle grant begin failed: {e}")))?;
+        let inner = (|| -> Result<(), KernelError> {
+            let row = conn
+                .query_row(
+                    "SELECT grant_id, reserved_micro_usd, state, created_ns
+                     FROM spend_reservations
+                     WHERE leg_id = ?1 AND reservation_kind = 'grant'",
+                    params![leg_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<Vec<u8>>>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| KernelError::Storage(format!("query grant leg: {e}")))?
+                .ok_or_else(|| KernelError::Storage("NOT_FOUND: grant leg missing".to_owned()))?;
+            let (grant_id_opt, reserved_i64, state, created_ns) = row;
+            if state != "reserved" {
+                return Err(KernelError::Storage(
+                    "ALREADY_SETTLED: grant leg already finalized".to_owned(),
+                ));
+            }
+            let grant_id_bytes = grant_id_opt.ok_or_else(|| {
+                KernelError::Storage("corrupt grant reservation missing grant_id".to_owned())
+            })?;
+            let day_utc_i64 = created_ns / NS_PER_UTC_DAY;
+            if release {
+                conn.execute(
+                    "UPDATE spend_reservations SET state = 'released', settled_micro_usd = 0, updated_ns = ?1 WHERE leg_id = ?2",
+                    params![now_ns, leg_id],
+                )
+                .map_err(|e| KernelError::Storage(format!("release grant leg: {e}")))?;
+                conn.execute(
+                    "UPDATE scheduled_grant_daily_spend
+                     SET reserved_micro_usd = MAX(0, reserved_micro_usd - ?1)
+                     WHERE grant_id = ?2 AND day_utc = ?3",
+                    params![reserved_i64, grant_id_bytes.as_slice(), day_utc_i64],
+                )
+                .map_err(|e| KernelError::Storage(format!("release daily spend: {e}")))?;
+            } else {
+                let actual_i64 = i64::try_from(actual_micro_usd)
+                    .map_err(|_| KernelError::InvalidInput("actual_micro_usd overflow".to_owned()))?;
+                conn.execute(
+                    "UPDATE spend_reservations SET state = 'settled', settled_micro_usd = ?1, updated_ns = ?2 WHERE leg_id = ?3",
+                    params![actual_i64, now_ns, leg_id],
+                )
+                .map_err(|e| KernelError::Storage(format!("settle grant leg: {e}")))?;
+                conn.execute(
+                    "UPDATE scheduled_grants SET spent_micro_usd = spent_micro_usd + ?1 WHERE grant_id = ?2",
+                    params![actual_i64, grant_id_bytes.as_slice()],
+                )
+                .map_err(|e| KernelError::Storage(format!("add grant spent_micro_usd: {e}")))?;
+                conn.execute(
+                    "UPDATE scheduled_grant_daily_spend
+                     SET reserved_micro_usd = MAX(0, reserved_micro_usd - ?1),
+                         spent_micro_usd = spent_micro_usd + ?2
+                     WHERE grant_id = ?3 AND day_utc = ?4",
+                    params![reserved_i64, actual_i64, grant_id_bytes.as_slice(), day_utc_i64],
+                )
+                .map_err(|e| KernelError::Storage(format!("settle daily spend: {e}")))?;
+            }
+            Ok(())
+        })();
+        match inner {
+            Ok(()) => {
+                conn.execute_batch("COMMIT;").map_err(|e| {
+                    KernelError::Storage(format!("settle grant commit failed: {e}"))
+                })?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
     }
 
     /// Atomically validates bounds and records one run + spend delta on a `scheduled_grants` row.

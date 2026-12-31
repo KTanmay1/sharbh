@@ -77,7 +77,7 @@ fn v1_to_v2_migration_backs_up_rebuilds_check_and_preserves_rows()
     let store = BotStateStore::open(&db_path)?;
     assert_eq!(store.schema_version()?, BOT_STATE_SCHEMA_VERSION);
 
-    let bak_path = db_path.with_file_name("srx-bots.db.pre-v2.bak");
+    let bak_path = db_path.with_file_name("srx-bots.db.pre-v4.bak");
     assert!(bak_path.is_file());
     #[cfg(unix)]
     {

@@ -2973,6 +2973,14 @@ impl AuditLedger for AuditStore {
             {
                 merged = havo_ext.merge_into_ext_jcs(&merged)?;
             }
+            if map.contains_key(srx_kernel::SCHEDULED_GRANT_EXT_JCS_KEY)
+                && let Some(grant_ext) =
+                    srx_kernel::ScheduledGrantReceiptExtV1::extract_from_ext_jcs(
+                        &entry.payload_jcs,
+                    )?
+            {
+                merged = grant_ext.merge_into_ext_jcs(&merged)?;
+            }
         }
         self.append_event_with_ext(entry, &merged)
     }

@@ -446,8 +446,11 @@ pub const KERNEL_V21_USER_VERSION: u32 = 21;
 /// `srx-kernel.db` schema version for edge ingress scheduled grants (`ADR-0046`, `design/ingress.md`).
 pub const KERNEL_V22_USER_VERSION: u32 = 22;
 
-/// Active `srx-kernel.db` schema version (`user_version = 22`).
-pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V22_USER_VERSION;
+/// `srx-kernel.db` schema version for converged scheduled grant ledger (`ADR-0046`, `design/ingress.md`).
+pub const KERNEL_V23_USER_VERSION: u32 = 23;
+
+/// Active `srx-kernel.db` schema version (`user_version = 23`).
+pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V23_USER_VERSION;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 2` (`46 + 6`).
 pub const KERNEL_V2_TABLE_COUNT: usize = 52;
@@ -511,6 +514,9 @@ pub const KERNEL_V21_TABLE_COUNT: usize = 94;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 22` (`94 + 1`).
 pub const KERNEL_V22_TABLE_COUNT: usize = 95;
+
+/// Expected total user table count in `srx-kernel.db` at `user_version = 23` (`95 + 1`).
+pub const KERNEL_V23_TABLE_COUNT: usize = 96;
 
 /// `v1 -> v2` `ALTER TABLE` statements and additive `v0.2.0` `STRICT` tables.
 pub const KERNEL_V2_DDL: &str = r#"
@@ -1451,6 +1457,77 @@ CREATE TABLE scheduled_grants (
 ) STRICT;
 
 CREATE INDEX idx_scheduled_grants_auto ON scheduled_grants (automation_id, revoked_ns);
+"#;
+
+/// Converged `v22 -> v23` DDL (`ADR-0046`): daily spend table, scope columns, monotonic trigger,
+/// and `spend_reservations` table-swap adding `'grant'` kind and `grant_id`.
+/// Callers must execute `PRAGMA foreign_keys = OFF` outside `BEGIN IMMEDIATE` before applying.
+pub const KERNEL_V23_DDL: &str = r#"
+ALTER TABLE scheduled_grants ADD COLUMN grant_kind TEXT NOT NULL DEFAULT 'Timer' CHECK (grant_kind IN ('Timer','Webhook'));
+ALTER TABLE scheduled_grants ADD COLUMN repo_root_blake3 BLOB NOT NULL DEFAULT X'0000000000000000000000000000000000000000000000000000000000000000';
+ALTER TABLE scheduled_grants ADD COLUMN scoped_paths_blake3 BLOB NOT NULL DEFAULT X'0000000000000000000000000000000000000000000000000000000000000000';
+ALTER TABLE scheduled_grants ADD COLUMN allowed_endpoint_ids_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE scheduled_grants ADD COLUMN model_allowlist_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE scheduled_grants ADD COLUMN max_action_risk INTEGER NOT NULL DEFAULT 0 CHECK (max_action_risk BETWEEN 0 AND 4);
+ALTER TABLE scheduled_grants ADD COLUMN grant_bytes BLOB NOT NULL DEFAULT X'00';
+
+CREATE TABLE scheduled_grant_daily_spend (
+    grant_id           BLOB NOT NULL CHECK (length(grant_id) = 16) REFERENCES scheduled_grants(grant_id),
+    day_utc            INTEGER NOT NULL CHECK (day_utc >= 0),
+    spent_micro_usd    INTEGER NOT NULL DEFAULT 0 CHECK (spent_micro_usd >= 0),
+    reserved_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK (reserved_micro_usd >= 0),
+    PRIMARY KEY (grant_id, day_utc)
+) STRICT;
+
+CREATE TABLE spend_reservations_v23 (
+    leg_id             TEXT PRIMARY KEY,
+    reservation_kind   TEXT NOT NULL CHECK (reservation_kind IN ('llm','compute','grant')),
+    grant_id           BLOB NULL CHECK (grant_id IS NULL OR length(grant_id) = 16),
+    campaign_id        BLOB NULL CHECK (campaign_id IS NULL OR length(campaign_id) = 16),
+    task_id            BLOB NULL CHECK (task_id IS NULL OR length(task_id) = 16),
+    session_id         BLOB NULL CHECK (session_id IS NULL OR length(session_id) = 16),
+    request_id         TEXT NOT NULL,
+    target_id          TEXT NOT NULL,
+    reserved_micro_usd INTEGER NOT NULL CHECK (reserved_micro_usd >= 0),
+    settled_micro_usd  INTEGER NULL,
+    settled_estimated  INTEGER NOT NULL DEFAULT 0 CHECK (settled_estimated IN (0, 1)),
+    state              TEXT NOT NULL CHECK (state IN ('reserved', 'settled', 'released')),
+    expires_ns         INTEGER NOT NULL,
+    created_ns         INTEGER NOT NULL,
+    updated_ns         INTEGER NOT NULL,
+    CHECK (reservation_kind != 'grant' OR grant_id IS NOT NULL)
+) STRICT;
+
+INSERT INTO spend_reservations_v23 (
+    leg_id, reservation_kind, grant_id, campaign_id, task_id, session_id,
+    request_id, target_id, reserved_micro_usd, settled_micro_usd, settled_estimated,
+    state, expires_ns, created_ns, updated_ns
+)
+SELECT
+    leg_id, reservation_kind, NULL, campaign_id, task_id, session_id,
+    request_id, target_id, reserved_micro_usd, settled_micro_usd, settled_estimated,
+    state, expires_ns, created_ns, updated_ns
+FROM spend_reservations;
+
+DROP TABLE spend_reservations;
+ALTER TABLE spend_reservations_v23 RENAME TO spend_reservations;
+
+CREATE UNIQUE INDEX uq_spend_res_grant_req
+    ON spend_reservations (grant_id, request_id)
+    WHERE grant_id IS NOT NULL;
+
+CREATE TRIGGER trg_scheduled_grants_monotonic
+BEFORE UPDATE ON scheduled_grants
+BEGIN
+    SELECT RAISE(ABORT, 'scheduled_grants revoked_ns cannot clear')
+    WHERE OLD.revoked_ns IS NOT NULL AND NEW.revoked_ns IS NULL;
+    SELECT RAISE(ABORT, 'scheduled_grants runs_used cannot decrease')
+    WHERE NEW.runs_used < OLD.runs_used;
+    SELECT RAISE(ABORT, 'scheduled_grants spent_micro_usd cannot decrease')
+    WHERE NEW.spent_micro_usd < OLD.spent_micro_usd;
+    SELECT RAISE(ABORT, 'scheduled_grants revocation_epoch cannot decrease')
+    WHERE NEW.revocation_epoch < OLD.revocation_epoch;
+END;
 "#;
 
 /// Opens connection pragmas mandated by `specs/kernel.md` Section 3.1.

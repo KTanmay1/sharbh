@@ -137,7 +137,7 @@ pub use importer::{
     RefusedImportFile, import_bot_dir, scrub_bot_secrets, validate_import_file,
 };
 /// Current schema version for `srx-bots.db` (`ADR-0046`).
-pub const BOT_STATE_SCHEMA_VERSION: i64 = 3;
+pub const BOT_STATE_SCHEMA_VERSION: i64 = 4;
 /// Canonical nine-provider webhook allowlist enforced by `srx-bots.db` v2/v3 `CHECK` constraints.
 pub const ALLOWED_WEBHOOK_PROVIDERS: [&str; 9] = [
     "srx", "github", "slack", "stripe", "linear", "jira", "ci", "sentry", "datadog",
@@ -170,6 +170,51 @@ CREATE TABLE bot_grant_consumption (
 CREATE INDEX idx_bot_edge_endpoints_provider ON bot_edge_endpoints (provider, enabled);
 CREATE INDEX idx_bot_grant_consumption_grant ON bot_grant_consumption (grant_id);
 "#;
+
+/// Additive `srx-bots.db` v3 -> v4 DDL (`ADR-0046`): signed `bot_trigger_rules` and extended
+/// `bot_edge_endpoints` columns. Retains `bot_profile_spend` unchanged; `srx-kernel.db` is the
+/// sole scheduled grant ledger.
+const BOT_STATE_V4_DDL: &str = r#"
+CREATE TABLE bot_trigger_rules (
+    rule_id               TEXT PRIMARY KEY CHECK (length(rule_id) BETWEEN 1 AND 128),
+    profile_slug          TEXT NOT NULL CHECK (length(profile_slug) BETWEEN 1 AND 64),
+    provider              TEXT NOT NULL CHECK (provider IN ('srx','github','slack','stripe','linear','jira','ci','sentry','datadog')),
+    author_trust_rank     INTEGER NOT NULL CHECK (author_trust_rank >= 3),
+    author_pubkey         BLOB NOT NULL CHECK (length(author_pubkey) = 32),
+    author_signature      BLOB NOT NULL CHECK (length(author_signature) = 64),
+    allowed_events_json   TEXT NOT NULL,
+    allowed_senders_json  TEXT NOT NULL,
+    action_template_id    TEXT NOT NULL CHECK (length(action_template_id) BETWEEN 1 AND 128),
+    max_fires_per_hour    INTEGER NOT NULL CHECK (max_fires_per_hour BETWEEN 1 AND 1000),
+    spend_cap_micro_usd   INTEGER NOT NULL CHECK (spend_cap_micro_usd >= 1),
+    created_ns            INTEGER NOT NULL
+) STRICT;
+
+ALTER TABLE bot_edge_endpoints ADD COLUMN profile_slug TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE bot_edge_endpoints ADD COLUMN route_slug TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE bot_edge_endpoints ADD COLUMN ed25519_pubkey BLOB NULL CHECK (ed25519_pubkey IS NULL OR length(ed25519_pubkey) = 32);
+ALTER TABLE bot_edge_endpoints ADD COLUMN grant_id BLOB NULL CHECK (grant_id IS NULL OR length(grant_id) = 16);
+ALTER TABLE bot_edge_endpoints ADD COLUMN max_future_skew_s INTEGER NOT NULL DEFAULT 60 CHECK (max_future_skew_s BETWEEN 0 AND 300);
+
+CREATE INDEX idx_bot_edge_endpoints_active ON bot_edge_endpoints (provider, route_slug, enabled);
+"#;
+
+/// Signed trigger rule row inside `bot_trigger_rules` (`srx-bots.db` v4, `ADR-0046`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotTriggerRuleRow {
+    pub rule_id: String,
+    pub profile_slug: String,
+    pub provider: WebhookProviderProfile,
+    pub author_trust_rank: u8,
+    pub author_pubkey: [u8; 32],
+    pub author_signature: [u8; 64],
+    pub allowed_events_json: String,
+    pub allowed_senders_json: String,
+    pub action_template_id: String,
+    pub max_fires_per_hour: u32,
+    pub spend_cap_micro_usd: u64,
+    pub created_ns: i64,
+}
 
 const BOT_STATE_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS bot_webhook_seen (
@@ -344,49 +389,29 @@ fn validate_provider_name(provider: &str) -> Result<(), BotError> {
     }
 }
 
-fn create_pre_v2_backup(db_path: &Path) -> Result<(), BotError> {
-    let bak_path = sqlite_sidecar_path(db_path, ".pre-v2.bak");
+fn create_pre_version_backup(
+    conn: &Connection,
+    db_path: &Path,
+    suffix: &str,
+) -> Result<(), BotError> {
+    let bak_path = sqlite_sidecar_path(db_path, suffix);
     reject_symlink_if_exists(&bak_path)?;
     if bak_path.exists() {
         set_owner_only_file_mode(&bak_path)?;
         return Ok(());
     }
-    let mut src_file = srx_sys::open_regular_read_nofollow(db_path)
-        .map_err(|e| BotError::Io(format!("open {} for pre-v2 backup: {e}", db_path.display())))?;
-    let mut src_bytes = Vec::new();
-    std::io::Read::read_to_end(&mut src_file, &mut src_bytes)
-        .map_err(|e| BotError::Io(format!("read {} for pre-v2 backup: {e}", db_path.display())))?;
-    let mut bak_file = srx_sys::open_new_private_file(&bak_path, "bots-pre-v2-backup")
-        .map_err(|e| BotError::Io(format!("create {}: {e}", bak_path.display())))?;
-    std::io::Write::write_all(&mut bak_file, &src_bytes)
-        .map_err(|e| BotError::Io(format!("write {}: {e}", bak_path.display())))?;
-    bak_file
-        .sync_all()
-        .map_err(|e| BotError::Io(format!("sync {}: {e}", bak_path.display())))?;
-    drop(bak_file);
-    set_owner_only_file_mode(&bak_path)?;
-    Ok(())
-}
-
-fn create_pre_v3_backup(conn: &Connection, db_path: &Path) -> Result<(), BotError> {
-    let bak_path = sqlite_sidecar_path(db_path, ".pre-v3.bak");
-    reject_symlink_if_exists(&bak_path)?;
-    if bak_path.exists() {
-        set_owner_only_file_mode(&bak_path)?;
-        return Ok(());
-    }
-    let tmp_file = srx_sys::open_new_private_file(&bak_path, "bots-pre-v3-backup")
+    let tmp_file = srx_sys::open_new_private_file(&bak_path, "bots-pre-migration-backup")
         .map_err(|e| BotError::Io(format!("create {}: {e}", bak_path.display())))?;
     drop(tmp_file);
     let mut dst = Connection::open(&bak_path).map_err(|e| {
-        BotError::Storage(format!("open pre-v3 backup {}: {e}", bak_path.display()))
+        BotError::Storage(format!("open backup {}: {e}", bak_path.display()))
     })?;
     {
         let backup = rusqlite::backup::Backup::new(conn, &mut dst)
-            .map_err(|e| BotError::Storage(format!("init pre-v3 backup: {e}")))?;
+            .map_err(|e| BotError::Storage(format!("init backup {suffix}: {e}")))?;
         backup
             .run_to_completion(32, std::time::Duration::from_millis(5), None)
-            .map_err(|e| BotError::Storage(format!("run pre-v3 backup: {e}")))?;
+            .map_err(|e| BotError::Storage(format!("run backup {suffix}: {e}")))?;
     }
     drop(dst);
     set_owner_only_file_mode(&bak_path)?;
@@ -558,17 +583,17 @@ impl BotStateStore {
         match user_version {
             0 => {
                 conn.execute_batch(&format!(
-                    "{BOT_STATE_DDL}\n{BOT_STATE_V3_DDL}\nPRAGMA user_version = {BOT_STATE_SCHEMA_VERSION};"
+                    "{BOT_STATE_DDL}\n{BOT_STATE_V3_DDL}\n{BOT_STATE_V4_DDL}\nPRAGMA user_version = {BOT_STATE_SCHEMA_VERSION};"
                 ))
-                .map_err(|e| BotError::Storage(format!("init bot state schema v3: {e}")))?;
+                .map_err(|e| BotError::Storage(format!("init bot state schema v4: {e}")))?;
             }
             1 => {
                 if let Some(path) = db_path {
-                    create_pre_v2_backup(path)?;
+                    create_pre_version_backup(&conn, path, ".pre-v4.bak")?;
                 }
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|e| BotError::Storage(format!("begin v1->v3 migration tx: {e}")))?;
+                    .map_err(|e| BotError::Storage(format!("begin v1->v4 migration tx: {e}")))?;
                 tx.execute_batch(&format!(
                     "CREATE TABLE bot_webhook_seen_v2 (\n\
                          provider TEXT NOT NULL CHECK (provider IN ('srx','github','slack','stripe','linear','jira','ci','sentry','datadog')),\n\
@@ -594,39 +619,54 @@ impl BotStateStore {
                      ALTER TABLE bot_webhook_dlq_v2 RENAME TO bot_webhook_dlq;\n\
                      {BOT_STATE_DDL}\n\
                      {BOT_STATE_V3_DDL}\n\
+                     {BOT_STATE_V4_DDL}\n\
                      PRAGMA user_version = {BOT_STATE_SCHEMA_VERSION};"
                 ))
-                .map_err(|e| BotError::Storage(format!("migrate srx-bots.db v1->v3: {e}")))?;
+                .map_err(|e| BotError::Storage(format!("migrate srx-bots.db v1->v4: {e}")))?;
                 tx.commit()
-                    .map_err(|e| BotError::Storage(format!("commit v1->v3 migration tx: {e}")))?;
+                    .map_err(|e| BotError::Storage(format!("commit v1->v4 migration tx: {e}")))?;
             }
             2 => {
                 if let Some(path) = db_path {
-                    create_pre_v3_backup(&conn, path)?;
+                    create_pre_version_backup(&conn, path, ".pre-v4.bak")?;
                 }
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|e| BotError::Storage(format!("begin v2->v3 migration tx: {e}")))?;
+                    .map_err(|e| BotError::Storage(format!("begin v2->v4 migration tx: {e}")))?;
                 tx.execute_batch(&format!(
-                    "{BOT_STATE_V3_DDL}\nPRAGMA user_version = {BOT_STATE_SCHEMA_VERSION};"
+                    "{BOT_STATE_V3_DDL}\n{BOT_STATE_V4_DDL}\nPRAGMA user_version = {BOT_STATE_SCHEMA_VERSION};"
                 ))
-                .map_err(|e| BotError::Storage(format!("migrate srx-bots.db v2->v3: {e}")))?;
+                .map_err(|e| BotError::Storage(format!("migrate srx-bots.db v2->v4: {e}")))?;
                 tx.commit()
-                    .map_err(|e| BotError::Storage(format!("commit v2->v3 migration tx: {e}")))?;
+                    .map_err(|e| BotError::Storage(format!("commit v2->v4 migration tx: {e}")))?;
+            }
+            3 => {
+                if let Some(path) = db_path {
+                    create_pre_version_backup(&conn, path, ".pre-v4.bak")?;
+                }
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| BotError::Storage(format!("begin v3->v4 migration tx: {e}")))?;
+                tx.execute_batch(&format!(
+                    "{BOT_STATE_V4_DDL}\nPRAGMA user_version = {BOT_STATE_SCHEMA_VERSION};"
+                ))
+                .map_err(|e| BotError::Storage(format!("migrate srx-bots.db v3->v4: {e}")))?;
+                tx.commit()
+                    .map_err(|e| BotError::Storage(format!("commit v3->v4 migration tx: {e}")))?;
             }
             BOT_STATE_SCHEMA_VERSION => {
                 conn.execute_batch(BOT_STATE_DDL)
                     .map_err(|e| BotError::Storage(format!("verify bot state schema v2: {e}")))?;
-                let v3_tables: i64 = conn
+                let v4_tables: i64 = conn
                     .query_row(
-                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('bot_edge_endpoints','bot_grant_consumption')",
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('bot_edge_endpoints','bot_grant_consumption','bot_trigger_rules')",
                         [],
                         |row| row.get(0),
                     )
-                    .map_err(|e| BotError::Storage(format!("verify bot state schema v3: {e}")))?;
-                if v3_tables != 2 {
+                    .map_err(|e| BotError::Storage(format!("verify bot state schema v4: {e}")))?;
+                if v4_tables != 3 {
                     return Err(BotError::Storage(format!(
-                        "srx-bots.db v3 missing required edge tables (found {v3_tables}/2)"
+                        "srx-bots.db v4 missing required edge tables (found {v4_tables}/3)"
                     )));
                 }
             }
@@ -687,6 +727,23 @@ impl BotStateStore {
         let provider = row.provider.as_str();
         validate_provider_name(provider)?;
         self.with_conn_mut(|conn| {
+            // Forbid silent ed25519 -> hmac_sha256 downgrade on update.
+            let existing_scheme: Option<String> = conn
+                .query_row(
+                    "SELECT auth_scheme FROM bot_edge_endpoints WHERE endpoint_id = ?1",
+                    params![row.endpoint_id.as_slice()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| BotError::Storage(format!("check existing edge scheme: {e}")))?;
+            if existing_scheme.as_deref() == Some("ed25519")
+                && row.auth_scheme == srx_proto::EdgeAuthScheme::HmacSha256
+            {
+                return Err(BotError::PolicyDenied(
+                    "cannot downgrade edge endpoint auth_scheme from ed25519 to hmac_sha256"
+                        .to_owned(),
+                ));
+            }
             conn.execute(
                 "INSERT INTO bot_edge_endpoints (
                     endpoint_id, provider, auth_scheme, key_ref, rule_id,
@@ -817,6 +874,127 @@ impl BotStateStore {
                 }
             }
             Ok(out)
+        })
+    }
+
+    /// Inserts or updates a signed `bot_trigger_rules` row (`srx-bots.db` v4, `ADR-0046`).
+    pub fn upsert_trigger_rule(&self, row: &BotTriggerRuleRow) -> Result<(), BotError> {
+        validate_ident("rule_id", &row.rule_id, 128)?;
+        validate_ident("profile_slug", &row.profile_slug, 64)?;
+        validate_ident("action_template_id", &row.action_template_id, 128)?;
+        if row.author_trust_rank < 3 {
+            return Err(BotError::InvalidInput(
+                "trigger rule author_trust_rank must be >= 3 (VerifiedArtifact)".to_owned(),
+            ));
+        }
+        if !(1..=1_000).contains(&row.max_fires_per_hour) {
+            return Err(BotError::InvalidInput(
+                "trigger rule max_fires_per_hour must be within 1..=1000".to_owned(),
+            ));
+        }
+        if row.spend_cap_micro_usd < 1 {
+            return Err(BotError::InvalidInput(
+                "trigger rule spend_cap_micro_usd must be >= 1".to_owned(),
+            ));
+        }
+        let spend_i64 = i64::try_from(row.spend_cap_micro_usd)
+            .map_err(|_| BotError::InvalidInput("spend_cap_micro_usd overflow".to_owned()))?;
+        let provider = row.provider.as_str();
+        validate_provider_name(provider)?;
+        self.with_conn_mut(|conn| {
+            conn.execute(
+                "INSERT INTO bot_trigger_rules (
+                    rule_id, profile_slug, provider, author_trust_rank, author_pubkey,
+                    author_signature, allowed_events_json, allowed_senders_json,
+                    action_template_id, max_fires_per_hour, spend_cap_micro_usd, created_ns
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                ON CONFLICT(rule_id) DO UPDATE SET
+                    profile_slug = excluded.profile_slug,
+                    provider = excluded.provider,
+                    author_trust_rank = excluded.author_trust_rank,
+                    author_pubkey = excluded.author_pubkey,
+                    author_signature = excluded.author_signature,
+                    allowed_events_json = excluded.allowed_events_json,
+                    allowed_senders_json = excluded.allowed_senders_json,
+                    action_template_id = excluded.action_template_id,
+                    max_fires_per_hour = excluded.max_fires_per_hour,
+                    spend_cap_micro_usd = excluded.spend_cap_micro_usd",
+                params![
+                    row.rule_id,
+                    row.profile_slug,
+                    provider,
+                    i64::from(row.author_trust_rank),
+                    row.author_pubkey.as_slice(),
+                    row.author_signature.as_slice(),
+                    row.allowed_events_json,
+                    row.allowed_senders_json,
+                    row.action_template_id,
+                    i64::from(row.max_fires_per_hour),
+                    spend_i64,
+                    row.created_ns,
+                ],
+            )
+            .map_err(|e| BotError::Storage(format!("upsert trigger rule: {e}")))?;
+            Ok(())
+        })
+    }
+
+    /// Reads one `bot_trigger_rules` row by `rule_id`.
+    pub fn get_trigger_rule(&self, rule_id: &str) -> Result<Option<BotTriggerRuleRow>, BotError> {
+        self.with_conn_mut(|conn| {
+            conn.query_row(
+                "SELECT rule_id, profile_slug, provider, author_trust_rank, author_pubkey,
+                        author_signature, allowed_events_json, allowed_senders_json,
+                        action_template_id, max_fires_per_hour, spend_cap_micro_usd, created_ns
+                 FROM bot_trigger_rules WHERE rule_id = ?1",
+                params![rule_id],
+                |row| {
+                    let provider_str: String = row.get(2)?;
+                    let provider =
+                        WebhookProviderProfile::parse_str(&provider_str).ok_or_else(|| {
+                            rusqlite::Error::InvalidColumnType(
+                                2,
+                                "provider".to_owned(),
+                                rusqlite::types::Type::Text,
+                            )
+                        })?;
+                    let rank_i64: i64 = row.get(3)?;
+                    let pk_vec: Vec<u8> = row.get(4)?;
+                    let pk: [u8; 32] = pk_vec.try_into().map_err(|_| {
+                        rusqlite::Error::InvalidColumnType(
+                            4,
+                            "author_pubkey".to_owned(),
+                            rusqlite::types::Type::Blob,
+                        )
+                    })?;
+                    let sig_vec: Vec<u8> = row.get(5)?;
+                    let sig: [u8; 64] = sig_vec.try_into().map_err(|_| {
+                        rusqlite::Error::InvalidColumnType(
+                            5,
+                            "author_signature".to_owned(),
+                            rusqlite::types::Type::Blob,
+                        )
+                    })?;
+                    let max_fires_i64: i64 = row.get(9)?;
+                    let spend_i64: i64 = row.get(10)?;
+                    Ok(BotTriggerRuleRow {
+                        rule_id: row.get(0)?,
+                        profile_slug: row.get(1)?,
+                        provider,
+                        author_trust_rank: u8::try_from(rank_i64).unwrap_or(0),
+                        author_pubkey: pk,
+                        author_signature: sig,
+                        allowed_events_json: row.get(6)?,
+                        allowed_senders_json: row.get(7)?,
+                        action_template_id: row.get(8)?,
+                        max_fires_per_hour: u32::try_from(max_fires_i64).unwrap_or(0),
+                        spend_cap_micro_usd: u64::try_from(spend_i64).unwrap_or(0),
+                        created_ns: row.get(11)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| BotError::Storage(format!("get trigger rule: {e}")))
         })
     }
 
@@ -961,7 +1139,7 @@ impl BotStateStore {
         })
     }
 
-    /// Returns the most recently updated cursor matching `origin_trace_id`, if any.
+    /// Returns the cursor with the highest `hop_count` matching `origin_trace_id`, if any.
     pub fn find_sdlc_cursor_by_origin_trace(
         &self,
         origin_trace_id: &[u8; 16],
@@ -969,7 +1147,7 @@ impl BotStateStore {
         self.with_conn_mut(|conn| {
             conn.query_row(
                 "SELECT provider, external_id, correlation_id, origin_trace_id, hop_count, last_event_sha256, updated_ns \
-                 FROM bot_sdlc_cursors WHERE origin_trace_id = ?1 ORDER BY updated_ns DESC LIMIT 1",
+                 FROM bot_sdlc_cursors WHERE origin_trace_id = ?1 ORDER BY hop_count DESC, updated_ns DESC LIMIT 1",
                 params![origin_trace_id.as_slice()],
                 read_sdlc_cursor_row,
             )
