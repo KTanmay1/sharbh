@@ -358,18 +358,20 @@ impl Cuj1ApprovalBridge {
     }
 
     fn poll(&mut self, runtime: &DaemonRuntime, session_id: &str, turn_id: &str) {
+        const ALLOW_FOR_SESSION_APPROVAL_NOTE: &str = "allow_for_session";
         if let Some((seq, approval_id)) = self.in_flight.clone() {
-            let Ok(list) = runtime.orch.approval_list() else {
+            let Ok(row) = runtime.orch.approval_status_and_note(&approval_id) else {
                 return;
             };
-            match list
-                .iter()
-                .find(|rec| rec.id == approval_id)
-                .map(|rec| rec.status.as_str())
-            {
-                Some("pending") => {}
-                Some("allowed") => {
-                    self.write_decision(seq, "allow_once");
+            match row {
+                Some((status, _)) if status == "pending" => {}
+                Some((status, note)) if status == "allowed" => {
+                    let decision = if note.as_deref() == Some(ALLOW_FOR_SESSION_APPROVAL_NOTE) {
+                        "allow_for_session"
+                    } else {
+                        "allow_once"
+                    };
+                    self.write_decision(seq, decision);
                     self.in_flight = None;
                 }
                 Some(_) | None => {
@@ -999,8 +1001,9 @@ fn read_cloud_credential_for_turn(
         return read_keyring_credential_for_turn(runtime, session_id, model_id, consume_one_shot)
             .or_else(|| read_vault_credential_for_model(&runtime.config.state_dir, model_id));
     }
-    read_vault_credential_for_model(&runtime.config.state_dir, model_id)
-        .or_else(|| read_keyring_credential_for_turn(runtime, session_id, model_id, consume_one_shot))
+    read_vault_credential_for_model(&runtime.config.state_dir, model_id).or_else(|| {
+        read_keyring_credential_for_turn(runtime, session_id, model_id, consume_one_shot)
+    })
 }
 
 struct CloudProxyGuard {
@@ -4783,7 +4786,7 @@ mod tests {
         let _ = fs::remove_file(&req2);
 
         // 3. cleanup_pending marks lingering request denied in orch and writes res-3.json.
-        let _req3 = write_req(3, "echo lingering");
+        let req3 = write_req(3, "echo lingering");
         bridge.poll(&rt, "sess-1", "turn-1");
         let list = rt
             .orch
@@ -4807,6 +4810,37 @@ mod tests {
         let res3 = fs::read_to_string(bridge.dir().join("res-3.json"))
             .unwrap_or_else(|e| panic!("read res-3: {e}"));
         assert!(res3.contains("\"deny\""), "unexpected res-3: {res3}");
+        let _ = fs::remove_file(&req3);
+
+        // 4. allow_for_session note propagates to res-4.json.
+        let req4 = write_req(4, "echo scoped");
+        bridge.poll(&rt, "sess-1", "turn-1");
+        let list = rt
+            .orch
+            .approval_list()
+            .unwrap_or_else(|e| panic!("list: {e}"));
+        let rec4 = list
+            .iter()
+            .find(|r| r.status == "pending")
+            .cloned()
+            .unwrap_or_else(|| panic!("missing pending rec4"));
+        rt.orch
+            .approval_decide(&srx_proto::ApprovalDecideReq {
+                approval_id: rec4.id.clone(),
+                allow: true,
+                actor: "tester".to_owned(),
+                note: Some("allow_for_session".to_owned()),
+                payload_blake3: rec4.payload_blake3,
+            })
+            .unwrap_or_else(|e| panic!("decide allow_for_session: {e}"));
+        bridge.poll(&rt, "sess-1", "turn-1");
+        let res4 = fs::read_to_string(bridge.dir().join("res-4.json"))
+            .unwrap_or_else(|e| panic!("read res-4: {e}"));
+        assert!(
+            res4.contains("\"allow_for_session\""),
+            "unexpected res-4: {res4}"
+        );
+        let _ = fs::remove_file(&req4);
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -5058,7 +5092,12 @@ mod tests {
             db.set_llm_account_draining(anth_id, true, now_ns)
                 .unwrap_or_else(|e| panic!("drain anth: {e}"));
         }
-        rt.set_session_account_override("sess-pin".to_owned(), "anthropic".to_owned(), anth_fp.clone(), false);
+        rt.set_session_account_override(
+            "sess-pin".to_owned(),
+            "anthropic".to_owned(),
+            anth_fp.clone(),
+            false,
+        );
         for _ in 0..2 {
             let pinned = super::read_cloud_credential_for_turn(&rt, "sess-pin", "gpt-5", true)
                 .unwrap_or_else(|| panic!("expected pinned draining anthropic"));
@@ -5067,7 +5106,12 @@ mod tests {
         }
 
         // next_turn applies once when consume_one_shot=true, then reverts to model/global ranking.
-        rt.set_session_account_override("sess-once".to_owned(), "anthropic".to_owned(), anth_fp, true);
+        rt.set_session_account_override(
+            "sess-once".to_owned(),
+            "anthropic".to_owned(),
+            anth_fp,
+            true,
+        );
         let first_turn = super::read_cloud_credential_for_turn(&rt, "sess-once", "gpt-5", true)
             .unwrap_or_else(|| panic!("expected one-shot anthropic"));
         assert_eq!(first_turn.protocol, "anthropic");

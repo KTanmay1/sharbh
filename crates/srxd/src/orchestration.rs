@@ -2056,6 +2056,21 @@ impl OrchestrationStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(store_err)
     }
 
+    /// Returns `(status, note)` for a single approval row by ID.
+    pub fn approval_status_and_note(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, DaemonError> {
+        let conn = self.conn.lock().map_err(|_| lock_err())?;
+        conn.query_row(
+            "SELECT status, note FROM approvals WHERE id = ?1",
+            params![approval_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()
+        .map_err(store_err)
+    }
+
     pub fn approval_decide(
         &self,
         req: &ApprovalDecideReq,
