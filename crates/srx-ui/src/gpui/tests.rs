@@ -17251,27 +17251,36 @@ fn zed_phase45_antigravity_internal_tools_processes_output_plugins_workspace_pro
     let mut view = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
 
     // Processes: protect daemon PIDs, validate input, terminate workers.
-    view.shell.subsystems_mut().processes.upsert(UiProcessEntry {
-        pid: 100,
-        name: "srxd".to_owned(),
-        kind: "daemon".to_owned(),
-        protected_daemon: true,
-        rss_kib: 12_000,
-    })?;
-    view.shell.subsystems_mut().processes.upsert(UiProcessEntry {
-        pid: 200,
-        name: "worker-1".to_owned(),
-        kind: "worker".to_owned(),
-        protected_daemon: false,
-        rss_kib: 4_000,
-    })?;
+    view.shell
+        .subsystems_mut()
+        .processes
+        .upsert(UiProcessEntry {
+            pid: 100,
+            name: "srxd".to_owned(),
+            kind: "daemon".to_owned(),
+            protected_daemon: true,
+            rss_kib: 12_000,
+        })?;
+    view.shell
+        .subsystems_mut()
+        .processes
+        .upsert(UiProcessEntry {
+            pid: 200,
+            name: "worker-1".to_owned(),
+            kind: "worker".to_owned(),
+            protected_daemon: false,
+            rss_kib: 4_000,
+        })?;
     for bad in [
         "processes: terminate:100",
         "processes: terminate:0",
         "processes: terminate:abc",
         "processes: terminate:999",
     ] {
-        assert!(view.execute_palette_action(bad).is_err(), "expected err: {bad}");
+        assert!(
+            view.execute_palette_action(bad).is_err(),
+            "expected err: {bad}"
+        );
     }
     view.execute_palette_action("processes: terminate:200")?;
     let pids: Vec<u32> = view
@@ -17299,7 +17308,10 @@ fn zed_phase45_antigravity_internal_tools_processes_output_plugins_workspace_pro
         .append("LSP", OutputLogLevel::Info, "lsp ready");
     view.execute_palette_action("output: select:LSP")?;
     assert_eq!(view.shell.subsystems().output.active_channel, "LSP");
-    assert!(view.execute_palette_action("output: select:Missing").is_err());
+    assert!(
+        view.execute_palette_action("output: select:Missing")
+            .is_err()
+    );
     for expected in [
         OutputLogLevel::Info,
         OutputLogLevel::Warn,
@@ -17329,28 +17341,34 @@ fn zed_phase45_antigravity_internal_tools_processes_output_plugins_workspace_pro
     );
 
     // Plugins: require signature verification before install/enable; toggle/uninstall.
-    view.shell.subsystems_mut().plugins.register(PluginListEntry {
-        plugin_id: "acme.lint".to_owned(),
-        display_name: "Acme Lint".to_owned(),
-        version: "1.0.0".to_owned(),
-        signature_verified: true,
-        installed: false,
-        enabled: false,
-        capabilities: vec!["fs.read".to_owned()],
-        max_fuel: 1_000_000,
-        max_memory_bytes: 8 * 1024 * 1024,
-    })?;
-    view.shell.subsystems_mut().plugins.register(PluginListEntry {
-        plugin_id: "evil.unsigned".to_owned(),
-        display_name: "Unsigned".to_owned(),
-        version: "0.1.0".to_owned(),
-        signature_verified: false,
-        installed: false,
-        enabled: false,
-        capabilities: vec![],
-        max_fuel: 100_000,
-        max_memory_bytes: 1024 * 1024,
-    })?;
+    view.shell
+        .subsystems_mut()
+        .plugins
+        .register(PluginListEntry {
+            plugin_id: "acme.lint".to_owned(),
+            display_name: "Acme Lint".to_owned(),
+            version: "1.0.0".to_owned(),
+            signature_verified: true,
+            installed: false,
+            enabled: false,
+            capabilities: vec!["fs.read".to_owned()],
+            max_fuel: 1_000_000,
+            max_memory_bytes: 8 * 1024 * 1024,
+        })?;
+    view.shell
+        .subsystems_mut()
+        .plugins
+        .register(PluginListEntry {
+            plugin_id: "evil.unsigned".to_owned(),
+            display_name: "Unsigned".to_owned(),
+            version: "0.1.0".to_owned(),
+            signature_verified: false,
+            installed: false,
+            enabled: false,
+            capabilities: vec![],
+            max_fuel: 100_000,
+            max_memory_bytes: 1024 * 1024,
+        })?;
     assert!(
         view.execute_palette_action("plugins: install:evil.unsigned")
             .is_err()
@@ -17400,7 +17418,10 @@ fn zed_phase45_antigravity_internal_tools_processes_output_plugins_workspace_pro
             .roots
             .contains(&"crates/srx-ui".to_owned())
     );
-    assert!(view.execute_palette_action("workspace: add root:../etc").is_err());
+    assert!(
+        view.execute_palette_action("workspace: add root:../etc")
+            .is_err()
+    );
     assert!(view.execute_palette_action("workspace: add root:").is_err());
 
     view.execute_palette_action("profile: switch:Review")?;

@@ -7581,12 +7581,7 @@ impl SharbhDesktopView {
                 } else if let Some(raw_chan) = action_id.strip_prefix("output: select:") {
                     let chan = raw_chan.trim();
                     if chan.is_empty()
-                        || !self
-                            .shell
-                            .subsystems()
-                            .output
-                            .channels
-                            .contains_key(chan)
+                        || !self.shell.subsystems().output.channels.contains_key(chan)
                     {
                         return Err(SurfaceError::Platform(format!(
                             "output channel not found: {chan}"
