@@ -173,6 +173,76 @@ fn validate_self_hosted_relay_url(relay_url: &str) -> Result<String, String> {
     Ok(validated.canonical_url)
 }
 
+fn validate_delta_preview_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty()
+        || url.len() > 2048
+        || url.contains('\\')
+        || url
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c) || c.is_whitespace())
+    {
+        return Err("preview URL blocked: invalid characters or length".to_owned());
+    }
+    let lower = url.to_ascii_lowercase();
+    let after_scheme = if let Some(rest) = lower.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        rest
+    } else {
+        return Err("preview URL blocked: scheme must be http:// or https://".to_owned());
+    };
+    let path = after_scheme.find('/').map_or("", |idx| &after_scheme[idx..]);
+    if path.split('/').any(|seg| seg == "..")
+        || path
+            .split('/')
+            .any(|seg| seg.replace("%2e", ".") == "..")
+        || ["%2f", "%5c"].iter().any(|tok| lower.contains(tok))
+    {
+        return Err("preview URL blocked: path traversal denied".to_owned());
+    }
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("preview URL blocked: userinfo denied".to_owned());
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port_str)) => {
+            if port_str.is_empty()
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+                || port_str.parse::<u16>().ok().is_none_or(|p| p == 0)
+            {
+                return Err("preview URL blocked: invalid port".to_owned());
+            }
+            h
+        }
+        None => authority,
+    };
+    if host.is_empty()
+        || host == "127.0.0.1"
+        || host == "0.0.0.0"
+        || host == "localhost"
+        || host == "169.254.169.254"
+        || host.starts_with('[')
+    {
+        return Err("preview URL blocked: raw loopback or metadata host denied".to_owned());
+    }
+    let Some(sub) = host.strip_suffix(".localhost") else {
+        return Err("preview URL blocked: host must match <branch>-<hash>.localhost".to_owned());
+    };
+    let valid_label = !sub.is_empty()
+        && sub.len() <= 63
+        && !sub.starts_with('-')
+        && !sub.ends_with('-')
+        && sub.contains('-')
+        && sub
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !valid_label {
+        return Err("preview URL blocked: invalid worktree preview subdomain".to_owned());
+    }
+    Ok(url.to_owned())
+}
+
 fn is_safe_import_dir(dir: &Path) -> bool {
     !dir.as_os_str().is_empty()
         && !dir.components().any(|c| matches!(c, Component::ParentDir))
@@ -242,6 +312,7 @@ pub struct TuiZedDeltaState {
     pub active_thread_id: String,
     pub active_worktree_id: String,
     pub last_share_link: Option<String>,
+    pub embedded_preview_url: Option<String>,
     next_op_id: u64,
     next_vwt_seq: u64,
     next_comment_id: u64,
@@ -275,6 +346,7 @@ impl Default for TuiZedDeltaState {
             active_thread_id: "thread-main".to_owned(),
             active_worktree_id: "vwt-main".to_owned(),
             last_share_link: None,
+            embedded_preview_url: None,
             next_op_id: 1,
             next_vwt_seq: 1,
             next_comment_id: 1,
@@ -610,6 +682,18 @@ impl TuiZedDeltaState {
                     .ok_or_else(|| "usage: /zed tab-size <1..=16>".to_owned())?;
                 self.settings.tab_size = size;
                 Ok(format!("[zed] tab_size={size}"))
+            }
+            "font-size" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                let pt: u16 = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|n| (8..=36).contains(n))
+                    .ok_or_else(|| "usage: /zed font-size <8..=36>".to_owned())?;
+                self.settings.buffer_font_size = pt;
+                Ok(format!("[zed] buffer_font_size={pt}"))
             }
             "cursor" => {
                 if kiosk {
@@ -1108,6 +1192,21 @@ impl TuiZedDeltaState {
                 self.last_share_link = Some(link.clone());
                 Ok(format!("[delta] share {link}"))
             }
+            "preview" => {
+                if kiosk {
+                    return Err("TV kiosk is read-only".to_owned());
+                }
+                let raw = parts
+                    .next()
+                    .ok_or_else(|| "usage: /delta preview <url|off>".to_owned())?;
+                if raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("close") {
+                    self.embedded_preview_url = None;
+                    return Ok("[delta] preview closed".to_owned());
+                }
+                let url = validate_delta_preview_url(raw)?;
+                self.embedded_preview_url = Some(url.clone());
+                Ok(format!("[delta] preview {url}"))
+            }
             other => Err(format!(
                 "unknown /delta subcommand: {}",
                 scrub_text(other, 64)
@@ -1537,6 +1636,52 @@ mod tests {
                 "expected kiosk refusal for {cmd}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tui_zed_phase45_font_size_and_delta_preview() -> Result<(), String> {
+        let mut st = TuiZedDeltaState::default();
+
+        assert_eq!(
+            st.run_zed_command("font-size 16", false)?,
+            "[zed] buffer_font_size=16"
+        );
+        assert_eq!(st.settings.buffer_font_size, 16);
+        for bad in ["font-size", "font-size 7", "font-size 37", "font-size abc"] {
+            assert!(st.run_zed_command(bad, false).is_err(), "expected err: {bad}");
+        }
+        assert!(st.run_zed_command("font-size 16", true).is_err());
+
+        let ok_url = "http://feat-a1b2c3.localhost:3000";
+        assert_eq!(
+            st.run_delta_command(&format!("preview {ok_url}"), false)?,
+            format!("[delta] preview {ok_url}")
+        );
+        assert_eq!(st.embedded_preview_url.as_deref(), Some(ok_url));
+        assert_eq!(
+            st.run_delta_command("preview off", false)?,
+            "[delta] preview closed"
+        );
+        assert_eq!(st.embedded_preview_url, None);
+
+        for bad in [
+            "preview",
+            "preview http://127.0.0.1:3000",
+            "preview https://example.com",
+            "preview javascript:alert(1)",
+            "preview http://169.254.169.254/latest",
+            "preview http://feat-a1b2c3.localhost:3000/../etc",
+        ] {
+            assert!(
+                st.run_delta_command(bad, false).is_err(),
+                "expected err: {bad}"
+            );
+        }
+        assert!(
+            st.run_delta_command(&format!("preview {ok_url}"), true)
+                .is_err()
+        );
         Ok(())
     }
 }
