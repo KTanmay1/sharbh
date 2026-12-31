@@ -12,15 +12,17 @@ jobs:
   mutants-lane2:
     name: mutants-lane2 (${{ matrix.crate }} ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         # Per-crate shard counts calibrated from live runs 52516463947 (46/48;
-        # srx-policy 8/12 and srxd 12/14 hit the 60 min timeout) and 52741825778
+        # srx-policy 8/12 and srxd 12/14 hit the 60 min timeout), 52741825778
         # (48/48; srx-sandbox max 44m, srx-proto max 58m, srx-policy max 59m,
-        # srxd max 51m). Matrix expands to 60 shards (10/16/16/18) to keep every
-        # shard under 45 min.
+        # srxd max 51m), and 52960389627 (59/60; srx-sandbox 15-54m,
+        # srx-proto 16-59m with 7/16 hitting 60m, srx-policy 24-57m,
+        # srxd 31-48m). Raise timeout-minutes to 90 and expand srx-proto from
+        # 16 to 20 shards (64 shards total: 10/20/16/18).
         # srx-sandbox enables proxy,jail,oci-fetch (10 shards; 10/10 passed in 13-44m).
         # srxd scopes -f to 8 security-boundary files (10,315 LOC across 18 shards),
         # passes --cargo-arg to skip unrelated integration binaries, and passes
@@ -37,22 +39,26 @@ jobs:
           - { crate: srx-sandbox, shard: 7, shards: 10, features: "proxy,jail,oci-fetch" }
           - { crate: srx-sandbox, shard: 8, shards: 10, features: "proxy,jail,oci-fetch" }
           - { crate: srx-sandbox, shard: 9, shards: 10, features: "proxy,jail,oci-fetch" }
-          - { crate: srx-proto, shard: 0, shards: 16 }
-          - { crate: srx-proto, shard: 1, shards: 16 }
-          - { crate: srx-proto, shard: 2, shards: 16 }
-          - { crate: srx-proto, shard: 3, shards: 16 }
-          - { crate: srx-proto, shard: 4, shards: 16 }
-          - { crate: srx-proto, shard: 5, shards: 16 }
-          - { crate: srx-proto, shard: 6, shards: 16 }
-          - { crate: srx-proto, shard: 7, shards: 16 }
-          - { crate: srx-proto, shard: 8, shards: 16 }
-          - { crate: srx-proto, shard: 9, shards: 16 }
-          - { crate: srx-proto, shard: 10, shards: 16 }
-          - { crate: srx-proto, shard: 11, shards: 16 }
-          - { crate: srx-proto, shard: 12, shards: 16 }
-          - { crate: srx-proto, shard: 13, shards: 16 }
-          - { crate: srx-proto, shard: 14, shards: 16 }
-          - { crate: srx-proto, shard: 15, shards: 16 }
+          - { crate: srx-proto, shard: 0, shards: 20 }
+          - { crate: srx-proto, shard: 1, shards: 20 }
+          - { crate: srx-proto, shard: 2, shards: 20 }
+          - { crate: srx-proto, shard: 3, shards: 20 }
+          - { crate: srx-proto, shard: 4, shards: 20 }
+          - { crate: srx-proto, shard: 5, shards: 20 }
+          - { crate: srx-proto, shard: 6, shards: 20 }
+          - { crate: srx-proto, shard: 7, shards: 20 }
+          - { crate: srx-proto, shard: 8, shards: 20 }
+          - { crate: srx-proto, shard: 9, shards: 20 }
+          - { crate: srx-proto, shard: 10, shards: 20 }
+          - { crate: srx-proto, shard: 11, shards: 20 }
+          - { crate: srx-proto, shard: 12, shards: 20 }
+          - { crate: srx-proto, shard: 13, shards: 20 }
+          - { crate: srx-proto, shard: 14, shards: 20 }
+          - { crate: srx-proto, shard: 15, shards: 20 }
+          - { crate: srx-proto, shard: 16, shards: 20 }
+          - { crate: srx-proto, shard: 17, shards: 20 }
+          - { crate: srx-proto, shard: 18, shards: 20 }
+          - { crate: srx-proto, shard: 19, shards: 20 }
           - { crate: srx-policy, shard: 0, shards: 16 }
           - { crate: srx-policy, shard: 1, shards: 16 }
           - { crate: srx-policy, shard: 2, shards: 16 }

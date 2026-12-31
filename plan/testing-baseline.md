@@ -69,7 +69,7 @@ These Phase 0A items remain open until executed on an `ubuntu-latest` GitHub Act
 * `CiTier 1` runner-minute delta and GitHub `10 GB` cache usage baseline.
 * Exact Clippy `disallowed_methods` count per crate after Phase 1 adds root `clippy.toml`.
 
-## 5. Live CI, Burn-Down, and Phase 3 Cutover Updates (2026-12-26 to 2026-12-30)
+## 5. Live CI, Burn-Down, and Phase 3 Cutover Updates (2026-12-26 to 2026-12-31)
 
 These measured values update pending Phase 0A items from live CI runs and local checks.
 
@@ -103,8 +103,14 @@ These measured values update pending Phase 0A items from live CI runs and local 
 | `audit-main.yml` and `tdd-replay` post-cutover enforcement (`2026-12-30`) | Pass | `audit-main.yml` passed `9/9` completed runs (`52825939916..52832474974`); `ci.yml` `52823982309` `tdd-replay` (`163517739841`) passed in `enforce` mode |
 | `cargo-mutants` `48`-shard run (`52741825778`, `62f3df607`) | Pass | `48/48` passed (`srx-sandbox` `13–44 min`, `srx-proto` `8–58 min`, `srx-policy` `25–59 min`, `srxd` `31–51 min`) |
 | `nightly-mutants.yml` shard expansion (`48 -> 60` shards) | Applied | Expanded `srx-proto` (`16`), `srx-policy` (`16`), and `srxd` (`18`) to keep each shard under `45 min` |
+| `srx-store` `aes-gcm` migration (`632522a39`) and `srx` `online-update` gate | Partial | Cleared `K-INV-15` in `srx` and `srx-store`; upstream `46a567e1d` added `3` `K-INV-15` errors in `srx-llm` (`cedar-policy`, `srx-store`, `rusqlite`) |
+| `clippy-ratchet` Wave 1–3 burn-down (`f575e6928`, `dfdfc59b0`, `37ae9acd3`) | Pass | Cleared `44/44` crates (`live=639`, `baseline=695`, `headroom=56`) before upstream drift on `32c911e79` |
+| `cargo xtask tdd clippy-ratchet --offline` (`32c911e79`) | Warn | `66` excess call sites across `7` crates (`srx` `+20`, `srxd` `+20`, `srx-sys` `+14`, `srx-sandbox` `+7`, `srx-store` `+2`, `srx-llm` `+2`, `srx-tui` `+1`) |
+| `cargo-mutants` `60`-shard run (`52960389627`, `78656ed41`) | Partial | `59/60` passed (`srx-sandbox` `15–54 min`, `srx-proto` `16–59 min` with `7/16` at `60 min`, `srx-policy` `24–57 min`, `srxd` `31–48 min`) |
+| `nightly-mutants.yml` shard and timeout update (`60 -> 64` shards, `90 min`) | Applied | Expanded `srx-proto` from `16` to `20` shards and raised `timeout-minutes` from `60` to `90` |
 
 Workflow `nightly-mutants.yml` passed `48/48` shards in run `52386113669` with `0` timeouts and `0` baseline failures.
 Linux `gpui-headless` Step `34` stayed skipped in `ci.yml` runs `52413227986` and `52444863535` because upstream Step `5` formatting failed.
-Gate `CLIPPY_RATCHET_MODE` stays `warn` until newly merged `srx` and `srxd` upstream drift is cleared.
-Gate `MUTATION_GATE_MODE` stays `warn` until one `60`-shard `nightly-mutants.yml` validation run completes.
+Gate `CLIPPY_RATCHET_MODE` stays `warn` until the `7`-crate upstream drift on `32c911e79` clears.
+Check `K-INV-15` fails until `srx-llm` removes `srx-kernel` (`cedar-policy`) and `srx-store` (`rusqlite`).
+Gate `MUTATION_GATE_MODE` stays `warn` until one `64`-shard `nightly-mutants.yml` validation run passes `64/64`.
