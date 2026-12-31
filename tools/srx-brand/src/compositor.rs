@@ -374,20 +374,37 @@ pub fn build_card_with_overlay(
     focal_rect: [f32; 4],
     layout: CardLayout,
 ) -> RgbImage {
-    let mut canvas = composite_plate_onto_canvas(plate, focal_rect, layout.w, layout.h, layout.bg, layout.rim, 0.70);
+    let mut canvas = render_vignette_canvas(layout.w, layout.h, layout.bg, layout.rim);
     if layout.hairlines {
         for x in 0..layout.w {
             canvas.put_pixel(x, 0, Rgb([layout.rim.0, layout.rim.1, layout.rim.2]));
             canvas.put_pixel(x, layout.h - 1, Rgb([layout.rim.0, layout.rim.1, layout.rim.2]));
         }
     }
-    let max_ow = (layout.w as f32 * 0.78).max(1.0);
-    let max_oh = (layout.h as f32 * 0.34).max(1.0);
-    let scale = (max_ow / overlay.width().max(1) as f32).min(max_oh / overlay.height().max(1) as f32);
-    let ow = ((overlay.width() as f32 * scale).round().max(1.0) as u32).min(layout.w);
-    let oh = ((overlay.height() as f32 * scale).round().max(1.0) as u32).min(layout.h);
-    let scaled = resize(overlay, ow, oh, FilterType::Lanczos3);
-    composite_rgba_over(&mut canvas, &scaled, ((layout.w - ow) / 2) as i32, ((layout.h - oh) / 2) as i32);
+    let focal = crop_focal_rgba(plate, focal_rect);
+    let overlay_aspect = overlay.width().max(1) as f32 / overlay.height().max(1) as f32;
+    let margin_x = (layout.w as f32 * 0.065).round();
+    let gap = (layout.w as f32 * 0.035).round();
+    let (max_pw, max_ph, max_oh) = if overlay_aspect >= 4.2 {
+        (layout.w as f32 * 0.18, layout.h as f32 * 0.72, layout.h as f32 * 0.44)
+    } else {
+        (layout.w as f32 * 0.29, layout.h as f32 * 0.78, layout.h as f32 * 0.46)
+    };
+    let p_scale = (max_pw / focal.width().max(1) as f32).min(max_ph / focal.height().max(1) as f32);
+    let pw = ((focal.width() as f32 * p_scale).round().max(1.0) as u32).min(layout.w);
+    let ph = ((focal.height() as f32 * p_scale).round().max(1.0) as u32).min(layout.h);
+    let p_scaled = resize(&focal, pw, ph, FilterType::Lanczos3);
+    let px = margin_x.round() as i32 + ((max_pw as i32 - pw as i32).max(0) / 2);
+    let py = ((layout.h - ph) / 2) as i32;
+    composite_rgba_over(&mut canvas, &p_scaled, px, py);
+
+    let ox = (margin_x + max_pw + gap).round() as i32;
+    let max_ow = (layout.w as f32 - ox as f32 - margin_x).max(1.0);
+    let o_scale = (max_ow / overlay.width().max(1) as f32).min(max_oh / overlay.height().max(1) as f32);
+    let ow = ((overlay.width() as f32 * o_scale).round().max(1.0) as u32).min(layout.w);
+    let oh = ((overlay.height() as f32 * o_scale).round().max(1.0) as u32).min(layout.h);
+    let o_scaled = resize(overlay, ow, oh, FilterType::Lanczos3);
+    composite_rgba_over(&mut canvas, &o_scaled, ox, ((layout.h - oh) / 2) as i32);
     canvas
 }
 
@@ -483,20 +500,20 @@ pub fn build_hero_from_plate(plate: &RgbaImage, spec: &BrandSpec, palette: &Them
 }
 
 pub fn build_social_preview_from_plate(
-    plate: &RgbaImage,
+    _plate: &RgbaImage,
     icon_512: &RgbImage,
     overlay: &RgbaImage,
     spec: &BrandSpec,
     palette: &ThemePalette,
 ) -> RgbImage {
     let rim = (spec.rim_rgb[0], spec.rim_rgb[1], spec.rim_rgb[2]);
-    let mut canvas = resize(&build_hero_from_plate(plate, spec, palette), 1280, 640, FilterType::Lanczos3);
-    composite_squircle_icon(&mut canvas, icon_512, 96, 176, 288, 64.0, rim);
-    let scale = (720.0_f32 / overlay.width().max(1) as f32).min(220.0_f32 / overlay.height().max(1) as f32);
-    let ow = ((overlay.width() as f32 * scale).round().max(1.0) as u32).min(780);
-    let oh = ((overlay.height() as f32 * scale).round().max(1.0) as u32).min(260);
+    let mut canvas = render_vignette_canvas(1280, 640, palette.bg_recessed, rim);
+    composite_squircle_icon(&mut canvas, icon_512, 108, 168, 304, 66.0, rim);
+    let scale = (712.0_f32 / overlay.width().max(1) as f32).min(240.0_f32 / overlay.height().max(1) as f32);
+    let ow = ((overlay.width() as f32 * scale).round().max(1.0) as u32).min(716);
+    let oh = ((overlay.height() as f32 * scale).round().max(1.0) as u32).min(256);
     let scaled = resize(overlay, ow, oh, FilterType::Lanczos3);
-    composite_rgba_over(&mut canvas, &scaled, 440, ((640 - oh) / 2) as i32);
+    composite_rgba_over(&mut canvas, &scaled, 468, ((640 - oh) / 2) as i32);
     canvas
 }
 
@@ -507,12 +524,18 @@ pub fn build_youtube_banner_from_plate(
     palette: &ThemePalette,
 ) -> RgbImage {
     let rim = (spec.rim_rgb[0], spec.rim_rgb[1], spec.rim_rgb[2]);
-    let mut canvas = composite_plate_onto_canvas(plate, spec.master.focal_rect, 2560, 1440, palette.bg_recessed, rim, 0.28);
-    let scale = (1480.0_f32 / overlay.width().max(1) as f32).min(380.0_f32 / overlay.height().max(1) as f32);
-    let ow = ((overlay.width() as f32 * scale).round().max(1.0) as u32).min(1546);
-    let oh = ((overlay.height() as f32 * scale).round().max(1.0) as u32).min(423);
-    let scaled = resize(overlay, ow, oh, FilterType::Lanczos3);
-    composite_rgba_over(&mut canvas, &scaled, ((2560 - ow) / 2) as i32, ((1440 - oh) / 2) as i32);
+    let mut canvas = render_vignette_canvas(2560, 1440, palette.bg_recessed, rim);
+    let focal = crop_focal_rgba(plate, spec.master.focal_rect);
+    let p_scale = (340.0_f32 / focal.width().max(1) as f32).min(340.0_f32 / focal.height().max(1) as f32);
+    let pw = ((focal.width() as f32 * p_scale).round().max(1.0) as u32).min(340);
+    let ph = ((focal.height() as f32 * p_scale).round().max(1.0) as u32).min(340);
+    let p_scaled = resize(&focal, pw, ph, FilterType::Lanczos3);
+    composite_rgba_over(&mut canvas, &p_scaled, 540 + ((340 - pw as i32) / 2), ((1440 - ph) / 2) as i32);
+    let o_scale = (1060.0_f32 / overlay.width().max(1) as f32).min(280.0_f32 / overlay.height().max(1) as f32);
+    let ow = ((overlay.width() as f32 * o_scale).round().max(1.0) as u32).min(1060);
+    let oh = ((overlay.height() as f32 * o_scale).round().max(1.0) as u32).min(280);
+    let o_scaled = resize(overlay, ow, oh, FilterType::Lanczos3);
+    composite_rgba_over(&mut canvas, &o_scaled, 940, ((1440 - oh) / 2) as i32);
     canvas
 }
 
