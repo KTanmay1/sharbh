@@ -6234,18 +6234,40 @@ mod tests {
             signature_hex: hex_encode(&valid_sig),
             biometric_verified: false,
         })?;
-        assert_eq!(ok.approval.status, "approved");
+        assert_eq!(ok.approval.status, "allowed");
 
-        // Replaying the consumed nonce MUST fail with "replayed approval nonce".
-        let replay_err = rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+        // Resubmitting a decided approval fails before the nonce is read.
+        let repeat_err = rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
             approval_id: appr.id,
+            allow: true,
+            actor: "ios".to_owned(),
+            device_id: device_uuid.to_string(),
+            nonce: nonce.clone(),
+            key_alg: "ed25519".to_owned(),
+            pubkey_hex: pk_hex.clone(),
+            signature_hex: hex_encode(&valid_sig),
+            biometric_verified: false,
+        });
+        match repeat_err {
+            Err(DaemonError::BadRequest(msg)) => {
+                assert!(msg.contains("pending approval not found"), "got: {msg}");
+            }
+            other => panic!("expected pending approval error, got {other:?}"),
+        }
+
+        // Reusing the consumed nonce on a second approval, correctly signed, MUST
+        // fail with "replayed approval nonce".
+        let next = rt.orch.approval_create(None, "Check again", "read")?;
+        let next_msg = canonical_approval_bytes(&next.id, true, &device_uuid.to_string(), &nonce);
+        let replay_err = rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+            approval_id: next.id,
             allow: true,
             actor: "ios".to_owned(),
             device_id: device_uuid.to_string(),
             nonce,
             key_alg: "ed25519".to_owned(),
             pubkey_hex: pk_hex,
-            signature_hex: hex_encode(&valid_sig),
+            signature_hex: hex_encode(&sk.sign(&next_msg).to_bytes()),
             biometric_verified: false,
         });
         match replay_err {
