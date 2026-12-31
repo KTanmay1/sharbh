@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2026-12-28
 * **Version:** `0.0.1`
-* **Status:** Implemented (All Stages Complete; 931 Verified SharbhLabs Snapshots Across All 16 Tracks; 309 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
+* **Status:** Implemented (All Stages Complete; 931 Verified SharbhLabs Snapshots Across All 16 Tracks; 313 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Sovereignty Defense](./sovereignty.md) | [P-01 Clean-Room](../principles/cleanroom.md) | [ADR-0019](../adr/0019-licensing.md) | [ADR-0023](../adr/0023-benchmarks.md) | [ADR-0033](../adr/0033-mandrh.md) | [Dossier Catalog](../dossiers/README.md) | [Workspace Rules](../AGENTS.md)
 
@@ -396,6 +396,10 @@ Execution runs in two stages: Stage `1` locks down `SharbhLabs`, builds `SharbhL
   * Expanded `SharbhLabs/corpus` (`5d26cad`) with all `7/7` active Wave 117 `Interop` dossiers (`flamegraph`, `maturin`, `cargo-expand`, `nickel`, `insta`, `cargo-generate`, `cargo-release`; `mdbook` excluded `Disqualified`; `0` skipped; `0` failed; `931` total). Mid-repo HTTP 403 handler slept `384s` until reset automatically.
   * Verified all `7/7` Wave 117 snapshots via `labs-sync sync --all --offset 924 --verify --wait-rate-limit --json` (`"ok":true,"count":7`).
   * Archived all `7/7` Wave 117 snapshots (`--offset 924 --min-free-gib 20`, `"ok":true`) and `10` Wave 1 `Interop` snapshots (`a2a` through `argo-workflows`, `--offset 282 --limit 173 --min-free-gib 20`), then halted cleanly before `artemis` when free disk reached `16 GiB` (`"ok":true,"halted_low_disk":true,"halted_at":"artemis"`, `309` total `.bundle` + `309` `.bundle.sha256` sidecars, `45G` total, `17G` free afterward).
+* **Resumed Wave 1 `Interop` bundle archival (Partial; halted by disk guard):**
+  * Resumed Wave 1 `Interop` bundle archival (`--offset 292 --limit 163 --min-free-gib 20`) and archived `4` snapshots: `artemis`, `authelia`, `axolotl`, and `baku` (`219.6 MB` total).
+  * The run halted cleanly before `bazel` when free disk reached `18 GiB` (`"ok":true,"halted_low_disk":true,"halted_at":"bazel","failed":[]`).
+  * Local storage holds `313` `.bundle` files and `313` `.bundle.sha256` sidecars (`45G` total, `14G` free afterward); `159` Wave 1 `Interop` entries remain from offset `296`.
 
 ---
 
