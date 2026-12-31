@@ -42,6 +42,7 @@ pub mod sdlc;
 pub mod server;
 mod shell;
 pub mod spaces;
+pub mod speculate;
 mod spend;
 pub mod sup;
 pub mod twin;
@@ -1245,6 +1246,9 @@ pub struct DaemonRuntime {
     pub(crate) sdlc_state: Mutex<sdlc::SdlcRuntimeState>,
     pub(crate) twin_provider: Arc<dyn srx_sandbox::RuntimeTwinProvider>,
     pub(crate) twin_registry: twin::TwinRegistry,
+    pub(crate) speculate_frozen: std::sync::atomic::AtomicBool,
+    pub(crate) speculative_evictions_total: AtomicU64,
+    pub(crate) ac_power_skips_total: AtomicU64,
     pub(crate) workflow_parity: workflow_parity::WorkflowParityState,
     liveness_cache: Mutex<LivenessCache>,
     pub(crate) restore_keys: Arc<dyn srx_store::CheckpointKeyStore>,
@@ -1850,12 +1854,24 @@ impl DaemonRuntime {
             sdlc_state: Mutex::new(sdlc::SdlcRuntimeState::default()),
             twin_provider: Arc::new(srx_sandbox::Tier1RuntimeTwinProvider::unconfigured()),
             twin_registry: twin::TwinRegistry::default(),
+            speculate_frozen: std::sync::atomic::AtomicBool::new(false),
+            speculative_evictions_total: AtomicU64::new(0),
+            ac_power_skips_total: AtomicU64::new(0),
             workflow_parity: workflow_parity::WorkflowParityState::default(),
             liveness_cache: Mutex::new(LivenessCache::default()),
             restore_keys: restore::os_restore_keys(),
         };
         cuj1::reap_worktree_leases(&runtime);
         twin::reap_stale_runtime_twins(&runtime);
+        let init_spec_frozen = runtime
+            .kernel_db
+            .lock()
+            .ok()
+            .and_then(|db| db.is_speculate_drafts_frozen().ok())
+            .unwrap_or(false);
+        runtime
+            .speculate_frozen
+            .store(init_spec_frozen, Ordering::SeqCst);
         Ok(runtime)
     }
 
@@ -2603,6 +2619,7 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_REPRO_V1,
         srx_proto::EXT_CAP_HAVO_V1,
         srx_proto::EXT_CAP_TWIN_V1,
+        srx_proto::EXT_CAP_SPECULATE_V1,
         srx_proto::EXT_CAP_EDGE_INGRESS_V1,
     ];
 
@@ -5654,6 +5671,26 @@ impl DaemonRuntime {
                 twin::require_twin_cap(negotiated_ext_caps)?;
                 let req: srx_proto::TwinTeardownReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_twin_teardown(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_SPECULATE_DRAFT_LIST => {
+                speculate::require_speculate_cap(negotiated_ext_caps)?;
+                let req: srx_proto::SpeculateDraftListReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_speculate_draft_list(plane, &req)?)
+            }
+            rpc_kind::CMD_SPECULATE_DRAFT_OPEN => {
+                speculate::require_speculate_cap(negotiated_ext_caps)?;
+                let req: srx_proto::SpeculateDraftOpenReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_speculate_draft_open(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_SPECULATE_DRAFT_DISCARD => {
+                speculate::require_speculate_cap(negotiated_ext_caps)?;
+                let req: srx_proto::SpeculateDraftDiscardReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_speculate_draft_discard(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_SPECULATE_FREEZE => {
+                speculate::require_speculate_cap(negotiated_ext_caps)?;
+                let req: srx_proto::SpeculateFreezeReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_speculate_freeze(plane, "operator", &req)?)
             }
             rpc_kind::CMD_HAVO_SUMMARY_GET => {
                 let req: srx_proto::HavoSummaryReq = decode_json(&env.body_bytes)?;
