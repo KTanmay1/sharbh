@@ -184,8 +184,8 @@ mod unix_tui_opencode_tests {
         assert!(log.contains("[clear-revert]"), "{log}");
         assert!(log.contains("[undo]"), "{log}");
         assert!(
-            log.contains("[redo] redone") && log.contains("turns=1"),
-            "expected live redo to restore 1 turn: {log}"
+            log.contains("[redo] redo_chat_only") && log.contains("turns=1"),
+            "expected live redo to move the chat forward 1 turn: {log}"
         );
         assert!(log.contains("[compact]"), "{log}");
 

@@ -642,10 +642,21 @@ fn run_chat_restore(
             serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
         );
     } else {
-        println!(
-            "Restore Point {} -> {} (affected_turns={})",
-            resp.phase, resp.status, resp.affected_turns
-        );
+        match resp.status.as_str() {
+            "undo_chat_only" => println!(
+                "Undo: chat went back {} turn(s). No file changed, because no Restore Point exists for them.",
+                resp.affected_turns
+            ),
+            "redo_chat_only" => println!(
+                "Redo: chat moved forward {} turn(s). No file changed, because no Restore Point exists for them.",
+                resp.affected_turns
+            ),
+            "redo_noop" => println!("Nothing to redo."),
+            _ => println!(
+                "Restore Point {} -> {} (affected_turns={})",
+                resp.phase, resp.status, resp.affected_turns
+            ),
+        }
     }
     Ok(())
 }
@@ -897,10 +908,21 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                     expected_worktree_digest: None,
                 },
             )?;
-            println!(
-                "Revert {} -> {} (affected_turns={})",
-                resp.phase, resp.status, resp.affected_turns
-            );
+            match resp.status.as_str() {
+                "undo_chat_only" => println!(
+                    "Undo: chat went back {} turn(s). No file changed, because no Restore Point exists for them.",
+                    resp.affected_turns
+                ),
+                "redo_chat_only" => println!(
+                    "Redo: chat moved forward {} turn(s). No file changed, because no Restore Point exists for them.",
+                    resp.affected_turns
+                ),
+                "redo_noop" => println!("Nothing to redo."),
+                _ => println!(
+                    "Revert {} -> {} (affected_turns={})",
+                    resp.phase, resp.status, resp.affected_turns
+                ),
+            }
         }
         SessionsAction::Compact {
             session_id,
