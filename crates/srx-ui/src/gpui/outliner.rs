@@ -908,17 +908,103 @@ impl DesktopOutlinerState {
             return summary.rel_path.clone();
         }
         let candidates = Self::slug_to_candidate_rel_paths(&norm, self.vault_root.as_deref());
-        if let Some(root) = self.vault_root.as_deref()
-            && let Some(hit) = candidates.iter().find(|cand| {
+        if let Some(root) = self.vault_root.as_deref() {
+            if let Some(hit) = candidates.iter().find(|cand| {
                 std::fs::symlink_metadata(root.join(cand)).is_ok_and(|m| m.file_type().is_file())
-            })
-        {
-            return hit.clone();
+            }) {
+                return hit.clone();
+            }
+            let notes = Self::read_local_vault_notes_for_aliases(root);
+            if let Some(canonical) =
+                srx_editor::outliner::build_vault_alias_index(&notes).get(&norm)
+            {
+                return canonical.clone();
+            }
         }
         candidates
             .into_iter()
             .next()
             .unwrap_or_else(|| format!("pages/{}.md", norm.replace('/', "___")))
+    }
+
+    fn read_local_vault_notes_for_aliases(root: &std::path::Path) -> BTreeMap<String, String> {
+        let mut vault_notes = BTreeMap::new();
+        let mut scanned = 0usize;
+        for dir_name in ["pages", "journals"] {
+            let dir = root.join(dir_name);
+            let Ok(dmeta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if dmeta.file_type().is_symlink() || !dmeta.file_type().is_dir() {
+                continue;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                if scanned >= 256 {
+                    break;
+                }
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if !(name.ends_with(".md") || name.ends_with(".org")) || name.starts_with('.') {
+                    continue;
+                }
+                let full = entry.path();
+                let Ok(fmeta) = std::fs::symlink_metadata(&full) else {
+                    continue;
+                };
+                if fmeta.file_type().is_symlink()
+                    || !fmeta.file_type().is_file()
+                    || fmeta.len() > srx_editor::outliner::MAX_OUTLINER_BYTES as u64
+                {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&full) else {
+                    continue;
+                };
+                if bytes.len() > srx_editor::outliner::MAX_OUTLINER_BYTES {
+                    continue;
+                }
+                let Ok(text) = String::from_utf8(bytes) else {
+                    continue;
+                };
+                vault_notes.insert(format!("{dir_name}/{name}"), text);
+                scanned += 1;
+            }
+        }
+        vault_notes
+    }
+
+    /// Returns deduplicated page aliases declared on the active outliner document.
+    pub fn active_page_aliases(&self) -> Vec<String> {
+        srx_editor::outliner::extract_page_aliases(&self.block_tree)
+    }
+
+    /// Finds unlinked plain-word mentions of the active page's aliases across the local vault.
+    pub fn find_unlinked_alias_mentions_in_vault(
+        &self,
+    ) -> Vec<srx_editor::outliner::UnlinkedAliasMention> {
+        let aliases = self.active_page_aliases();
+        if aliases.is_empty() {
+            return Vec::new();
+        }
+        let Some(root) = self.vault_root.as_deref() else {
+            return Vec::new();
+        };
+        let notes = Self::read_local_vault_notes_for_aliases(root);
+        srx_editor::outliner::find_unlinked_alias_mentions(
+            &notes,
+            &self.active_rel_path,
+            &aliases,
+            |s| {
+                matches!(
+                    LinearSecretMatcher::default().scan(s.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                )
+            },
+        )
     }
 
     /// Scans the active buffer and configured `pages_dir` (`<= 128` files) for unique template names.
@@ -6007,5 +6093,36 @@ favorites = ["Architecture", "../escape", "Roadmap"]
             .unwrap_or_else(|| panic!("expected state query table projection"));
         assert_eq!(toggled.headers, vec!["Page", "Task"]);
         assert_eq!(toggled.rows[0].slug, "z");
+    }
+
+    #[test]
+    fn gpui_alias_navigation_and_unlinked_alias_discovery_skip_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-gpui-alias-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let canon = "alias:: gpui-alias\n- Canonical\n";
+        let _ = std::fs::write(pages.join("canon.md"), canon);
+        let _ = std::fs::write(pages.join("mention.md"), "- Mentions gpui-alias here\n");
+        let _ = std::fs::write(
+            pages.join("secret.md"),
+            "- gpui-alias ghp_123456789012345678901234567890123456\n",
+        );
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
+        assert_eq!(st.resolve_slug_rel_path("gpui-alias"), "pages/canon.md");
+        st.load_document_from_disk("pages/canon.md", canon, true);
+        assert_eq!(st.active_page_aliases(), vec!["gpui-alias".to_owned()]);
+        let hits = st.find_unlinked_alias_mentions_in_vault();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].src_rel_path, "pages/mention.md");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

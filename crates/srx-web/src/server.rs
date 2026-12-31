@@ -1567,7 +1567,7 @@ fn slug_from_rel_path(rel_path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn resolve_vault_slug_rel_path(workspace_dir: &Path, slug: &str) -> String {
+fn resolve_vault_slug_or_alias(workspace_dir: &Path, slug: &str) -> (String, bool) {
     let settings = crate::outliner::read_web_vault_settings(workspace_dir);
     let lower = slug.to_ascii_lowercase();
     let encoded_ns = lower.replace('/', "___");
@@ -1594,15 +1594,18 @@ fn resolve_vault_slug_rel_path(workspace_dir: &Path, slug: &str) -> String {
     };
     for candidate in &candidates {
         if let Ok(Some(_)) = crate::outliner::safe_read_vault_note(workspace_dir, candidate) {
-            return candidate.clone();
+            return (candidate.clone(), false);
         }
+    }
+    if let Some(canonical) = crate::outliner::resolve_web_vault_alias(workspace_dir, slug) {
+        return (canonical, true);
     }
     let ext = if settings.preferred_format == "org" {
         "org"
     } else {
         "md"
     };
-    format!("{}/{encoded_ns}.{ext}", settings.pages_dir)
+    (format!("{}/{encoded_ns}.{ext}", settings.pages_dir), false)
 }
 
 fn read_redacted_vault_note(
@@ -2122,7 +2125,8 @@ fn dispatch(
                     if let Some((state_dir, workspace_dir, vault_root, role, token)) =
                         authenticated_outliner_role_ctx(req, cfg, auth, now_ns)
                     {
-                        let rel_path = resolve_vault_slug_rel_path(workspace_dir, safe_slug);
+                        let (rel_path, via_alias) =
+                            resolve_vault_slug_or_alias(workspace_dir, safe_slug);
                         let markdown = match read_redacted_vault_note(workspace_dir, &rel_path) {
                             Ok((text, digest, _)) => {
                                 // A missing note has a zero digest. Do not show it as a blank page.
@@ -2162,20 +2166,28 @@ fn dispatch(
                             &rel_path,
                             &markdown,
                         );
+                        let alias_notice = via_alias
+                            .then(|| format!("Resolved alias '{safe_slug}' -> {rel_path}"));
+                        let alias_mentions = crate::outliner::find_web_unlinked_alias_mentions(
+                            workspace_dir,
+                            &rel_path,
+                            &markdown,
+                        );
                         HttpResponse::html(
                             200,
-                            crate::outliner::render_journal_page_full_with_transclusions(
+                            crate::outliner::render_journal_page_full_with_aliases(
                                 &rel_path,
                                 &markdown,
                                 backlinks.as_ref(),
                                 Some(&token),
-                                None,
+                                alias_notice.as_deref(),
                                 role == "Operator",
                                 &templates,
                                 is_fav,
                                 &web_settings.macros,
                                 zoom_block,
                                 &transclusions,
+                                &alias_mentions,
                             ),
                         )
                     } else {

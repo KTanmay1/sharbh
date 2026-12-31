@@ -3119,6 +3119,37 @@ mod unix_web_outliner_live_e2e {
         assert_strict_zero_js_csp(&agenda_auth, "GET /agenda table auth");
         assert!(agenda_auth.body.contains("<table class=\"query-table\">"));
         assert!(agenda_auth.body.contains("sort=priority"));
+
+        // Wave 41: page alias resolution and unlinked alias discovery on /notes/<alias>.
+        fs::write(
+            vault.0.join("pages/alias_canon.md"),
+            "alias:: wave41-alias\n- CanonicalBody\n",
+        )
+        .unwrap_or_else(|e| panic!("write alias_canon: {e}"));
+        fs::write(
+            vault.0.join("pages/alias_mention.md"),
+            "- Plain mention of wave41-alias here\n",
+        )
+        .unwrap_or_else(|e| panic!("write alias_mention: {e}"));
+        fs::write(
+            vault.0.join("pages/alias_secret.md"),
+            "- wave41-alias ghp_555555555555555555555555555555555555\n",
+        )
+        .unwrap_or_else(|e| panic!("write alias_secret: {e}"));
+        let alias_ssr = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/notes/wave41-alias",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&alias_ssr, "GET /notes/wave41-alias");
+        assert!(alias_ssr.body.contains("CanonicalBody"));
+        assert!(alias_ssr.body.contains("Resolved alias"));
+        assert!(alias_ssr.body.contains("Unlinked Alias Mentions"));
+        assert!(alias_ssr.body.contains("alias_mention"));
+        assert!(!alias_ssr.body.contains("ghp_555555"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

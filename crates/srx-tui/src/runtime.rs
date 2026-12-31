@@ -3532,6 +3532,60 @@ pub fn dispatch_submitted_line(
             }
             return TuiLoopAction::Continue;
         }
+        "/aliases" => {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                let aliases = app.outliner.active_page_aliases();
+                if aliases.is_empty() {
+                    app.push_chat_line("[aliases] none");
+                } else {
+                    app.push_chat_line(&format!(
+                        "[aliases] {}",
+                        crate::outliner::scrub_tui_text(&aliases.join(", "))
+                    ));
+                }
+            } else if let Some(target) = arg.strip_prefix("resolve ") {
+                let Some(root) = workspace_root else {
+                    app.push_chat_line("[aliases] no workspace root");
+                    return TuiLoopAction::Continue;
+                };
+                match app.outliner.open_slug(root, target.trim()) {
+                    Ok(rel) => app.push_chat_line(&format!(
+                        "[aliases] opened {}",
+                        crate::outliner::scrub_tui_text(&rel)
+                    )),
+                    Err(err) => app.push_chat_line(&format!(
+                        "[aliases] {}",
+                        crate::outliner::scrub_tui_text(&err)
+                    )),
+                }
+            } else if arg.eq_ignore_ascii_case("unlinked") {
+                let hits = app.outliner.find_unlinked_alias_mentions();
+                if hits.is_empty() {
+                    app.push_chat_line("[aliases] no unlinked alias mentions");
+                } else {
+                    let lines: Vec<String> = hits
+                        .iter()
+                        .take(32)
+                        .map(|h| {
+                            format!(
+                                "[aliases] {}#{} ({}): {}",
+                                crate::outliner::scrub_tui_text(&h.src_rel_path),
+                                h.block_idx,
+                                crate::outliner::scrub_tui_text(&h.alias),
+                                crate::outliner::scrub_tui_text(&h.snippet)
+                            )
+                        })
+                        .collect();
+                    for line in lines {
+                        app.push_chat_line(&line);
+                    }
+                }
+            } else {
+                app.push_chat_line("[aliases] usage: /aliases [resolve <name>|unlinked]");
+            }
+            return TuiLoopAction::Continue;
+        }
         "/favorite" => {
             if let Some(root) = workspace_root {
                 match app.outliner.toggle_favorite_active_page(root) {

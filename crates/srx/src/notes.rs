@@ -274,6 +274,19 @@ pub enum NotesAction {
         #[arg(long)]
         json: bool,
     },
+    /// List vault page aliases, resolve an alias to its canonical page, or find unlinked alias mentions.
+    Aliases {
+        /// Resolve one alias or page slug to its canonical vault-relative path.
+        #[arg(long)]
+        resolve: Option<String>,
+        /// Find unlinked mentions of all aliases declared on this page slug or alias.
+        #[arg(long)]
+        unlinked: Option<String>,
+        #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Load, mutate, or passively import YAML whiteboards (`0x081C..=0x081D`).
     Whiteboard {
         #[command(subcommand)]
@@ -2232,6 +2245,70 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
                 "transclusions": entries,
             });
             print_or_json(&payload, json || global_json, &human)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        NotesAction::Aliases {
+            resolve,
+            unlinked,
+            vault,
+            json,
+        } => {
+            let root = resolve_vault_root(vault)?;
+            if let Some(target) = resolve {
+                let resolved = resolve_cli_vault_alias(&root, &target);
+                let payload = serde_json::json!({
+                    "query": target,
+                    "resolved": resolved,
+                });
+                let human = match &resolved {
+                    Some(rel) => format!("{target} -> {rel}\n"),
+                    None => format!("No page or alias found for '{target}'.\n"),
+                };
+                print_or_json(&payload, json || global_json, &human)?;
+            } else if let Some(target) = unlinked {
+                let hits = find_cli_unlinked_alias_mentions(&root, &target)?;
+                let entries: Vec<serde_json::Value> = hits
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({
+                            "src_rel_path": h.src_rel_path,
+                            "block_idx": h.block_idx,
+                            "alias": h.alias,
+                            "snippet": h.snippet,
+                        })
+                    })
+                    .collect();
+                let human = if hits.is_empty() {
+                    "No unlinked alias mentions found.\n".to_owned()
+                } else {
+                    let mut buf = String::new();
+                    for h in &hits {
+                        buf.push_str(&format!(
+                            "{}#{} ({}): {}\n",
+                            h.src_rel_path, h.block_idx, h.alias, h.snippet
+                        ));
+                    }
+                    buf
+                };
+                let payload = serde_json::json!({
+                    "target": target,
+                    "mentions": entries,
+                });
+                print_or_json(&payload, json || global_json, &human)?;
+            } else {
+                let aliases = list_cli_vault_aliases(&root);
+                let human = if aliases.is_empty() {
+                    "No page aliases found.\n".to_owned()
+                } else {
+                    let mut buf = String::new();
+                    for (a, rel) in &aliases {
+                        buf.push_str(&format!("{a} -> {rel}\n"));
+                    }
+                    buf
+                };
+                let payload = serde_json::json!({ "aliases": aliases });
+                print_or_json(&payload, json || global_json, &human)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         NotesAction::Whiteboard { action } => match action {
@@ -4745,6 +4822,38 @@ mod tests {
         let b_pos = md.find("| beta |").unwrap_or(0);
         assert!(a_pos < b_pos);
     }
+
+    #[test]
+    fn cli_aliases_resolve_and_find_unlinked_mentions_skipping_secrets_and_code() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-aliases-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("canon.md"), "alias:: cli-alias\n- Canon\n");
+        let _ = std::fs::write(
+            pages.join("note.md"),
+            "- Mention cli-alias here\n- Skip `cli-alias` and [[cli-alias]]\n",
+        );
+        let _ = std::fs::write(
+            pages.join("sec.md"),
+            "- cli-alias ghp_123456789012345678901234567890123456\n",
+        );
+        assert_eq!(
+            resolve_cli_vault_alias(&dir, "CLI-ALIAS"),
+            Some("pages/canon.md".to_owned())
+        );
+        let hits = find_cli_unlinked_alias_mentions(&dir, "cli-alias")
+            .unwrap_or_else(|e| panic!("cli aliases unlinked: {e}"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].src_rel_path, "pages/note.md");
+        assert_eq!(hits[0].alias, "cli-alias");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 fn export_cli_clean_note(
@@ -5676,4 +5785,250 @@ fn format_cli_query_table(
         out.push_str(&format!("| {} |\n", cells.join(" | ")));
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliAliasMention {
+    src_rel_path: String,
+    block_idx: usize,
+    alias: String,
+    snippet: String,
+}
+
+fn load_cli_vault_notes(vault_root: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut scanned = 0usize;
+    for dir_name in ["pages", "journals"] {
+        let dir = vault_root.join(dir_name);
+        let Ok(dmeta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if dmeta.file_type().is_symlink() || !dmeta.file_type().is_dir() {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if scanned >= 256 {
+                break;
+            }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !(name.ends_with(".md") || name.ends_with(".org")) || name.starts_with('.') {
+                continue;
+            }
+            let full = entry.path();
+            let Ok(fmeta) = std::fs::symlink_metadata(&full) else {
+                continue;
+            };
+            if fmeta.file_type().is_symlink() || !fmeta.file_type().is_file() {
+                continue;
+            }
+            let rel = format!("{dir_name}/{name}");
+            let Ok(bytes) = read_regular_capped(&full, MAX_OUTLINER_FILE_BYTES, &rel) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            out.insert(rel, text);
+            scanned += 1;
+        }
+    }
+    out
+}
+
+fn extract_cli_header_aliases(text: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("- ") || (trimmed.starts_with('*') && trimmed.contains("* ")) {
+            break;
+        }
+        let val = if let Some((k, v)) = trimmed.split_once("::") {
+            let kl = k.trim().to_ascii_lowercase();
+            (kl == "alias" || kl == "aliases").then_some(v)
+        } else {
+            trimmed
+                .strip_prefix("#+ALIAS:")
+                .or_else(|| trimmed.strip_prefix("#+alias:"))
+        };
+        if let Some(v) = val {
+            for raw in v.split(',') {
+                let a = raw.trim();
+                if !a.is_empty()
+                    && !a.chars().any(srx_proto::is_invisible_or_control)
+                    && !aliases.iter().any(|e: &String| e.eq_ignore_ascii_case(a))
+                    && aliases.len() < 32
+                {
+                    aliases.push(a.to_owned());
+                }
+            }
+        }
+    }
+    aliases
+}
+
+fn list_cli_vault_aliases(vault_root: &Path) -> std::collections::BTreeMap<String, String> {
+    let notes = load_cli_vault_notes(vault_root);
+    let mut index = std::collections::BTreeMap::new();
+    for (rel, text) in &notes {
+        for alias in extract_cli_header_aliases(text) {
+            index
+                .entry(alias.to_ascii_lowercase())
+                .or_insert_with(|| rel.clone());
+        }
+    }
+    index
+}
+
+fn resolve_cli_vault_alias(vault_root: &Path, slug_or_alias: &str) -> Option<String> {
+    let needle = slug_or_alias.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let notes = load_cli_vault_notes(vault_root);
+    for rel in notes.keys() {
+        if cli_slug_keys(rel).iter().any(|k| k == &needle) {
+            return Some(rel.clone());
+        }
+    }
+    let mut index = std::collections::BTreeMap::new();
+    for (rel, text) in &notes {
+        for alias in extract_cli_header_aliases(text) {
+            index
+                .entry(alias.to_ascii_lowercase())
+                .or_insert_with(|| rel.clone());
+        }
+    }
+    index.get(&needle).cloned()
+}
+
+fn cli_has_unlinked_plain_mention(line: &str, needle: &str) -> bool {
+    let lower_line = line.to_ascii_lowercase();
+    let lower_needle = needle.to_ascii_lowercase();
+    if lower_needle.is_empty() {
+        return false;
+    }
+    let bytes = lower_line.as_bytes();
+    let mut masked = vec![false; bytes.len()];
+    let mut in_code = false;
+    let mut in_link = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'`') {
+            in_code = !in_code;
+            masked[i] = true;
+            i += 1;
+            continue;
+        }
+        if !in_code && bytes.get(i) == Some(&b'[') && bytes.get(i + 1) == Some(&b'[') {
+            in_link = true;
+            masked[i] = true;
+            masked[i + 1] = true;
+            i += 2;
+            continue;
+        }
+        if in_link && bytes.get(i) == Some(&b']') && bytes.get(i + 1) == Some(&b']') {
+            masked[i] = true;
+            masked[i + 1] = true;
+            in_link = false;
+            i += 2;
+            continue;
+        }
+        if in_code || in_link {
+            masked[i] = true;
+        }
+        i += 1;
+    }
+    let mut from = 0usize;
+    while let Some(rel) = lower_line[from..].find(&lower_needle) {
+        let start = from + rel;
+        let end = start + lower_needle.len();
+        let is_masked = masked[start..end].iter().any(|&v| v);
+        let left_ok = start == 0
+            || lower_line[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let right_ok = end >= lower_line.len()
+            || lower_line[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if !is_masked && left_ok && right_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+fn find_cli_unlinked_alias_mentions(
+    vault_root: &Path,
+    page_or_alias: &str,
+) -> Result<Vec<CliAliasMention>, String> {
+    let notes = load_cli_vault_notes(vault_root);
+    let needle = page_or_alias.trim().to_ascii_lowercase();
+    let canon_rel = notes
+        .keys()
+        .find(|rel| cli_slug_keys(rel).iter().any(|k| k == &needle))
+        .cloned()
+        .or_else(|| {
+            notes.iter().find_map(|(rel, text)| {
+                extract_cli_header_aliases(text)
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&needle))
+                    .then(|| rel.clone())
+            })
+        })
+        .ok_or_else(|| format!("page or alias not found: {page_or_alias}"))?;
+    let canon_text = notes.get(&canon_rel).map(String::as_str).unwrap_or("");
+    let aliases = extract_cli_header_aliases(canon_text);
+    if aliases.is_empty() {
+        return Ok(Vec::new());
+    }
+    let matcher = srx_policy::LinearSecretMatcher::default();
+    let mut hits = Vec::new();
+    for (rel, text) in &notes {
+        if hits.len() >= 64 {
+            break;
+        }
+        if rel == &canon_rel
+            || matches!(
+                srx_policy::SecretMatcher::scan(&matcher, text.as_bytes()),
+                srx_policy::ScrubStatus::SecretFound { .. }
+            )
+        {
+            continue;
+        }
+        let mut block_idx = 0usize;
+        for line in text.lines() {
+            if hits.len() >= 64 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.starts_with("- ") || (trimmed.starts_with('*') && trimmed.contains("* ")) {
+                let body = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+                for alias in &aliases {
+                    if hits.len() >= 64 {
+                        break;
+                    }
+                    if cli_has_unlinked_plain_mention(body, alias) {
+                        let snippet: String = body.chars().take(160).collect();
+                        hits.push(CliAliasMention {
+                            src_rel_path: rel.clone(),
+                            block_idx,
+                            alias: alias.clone(),
+                            snippet,
+                        });
+                    }
+                }
+                block_idx += 1;
+            }
+        }
+    }
+    Ok(hits)
 }

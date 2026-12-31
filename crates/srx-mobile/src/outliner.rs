@@ -684,6 +684,75 @@ impl MobileOutlinerStore {
         })
     }
 
+    /// Resolves a page slug or declared alias to its canonical cached slug.
+    pub fn resolve_alias_slug(&self, slug_or_alias: &str) -> Option<String> {
+        self.find_mobile_page_or_alias(slug_or_alias)
+            .map(|(slug, _)| slug)
+    }
+
+    /// Finds unlinked plain-word mentions of aliases declared on `canonical_slug`.
+    ///
+    /// Skips `[[...]]`, inline code spans, property lines (`::`), and secret pages fail-closed.
+    pub fn find_unlinked_alias_mentions(
+        &self,
+        canonical_slug: &str,
+    ) -> Vec<(String, usize, String, String)> {
+        let canon = canonical_slug.trim().to_ascii_lowercase();
+        let Some(canon_page) = self.pages.get(&canon) else {
+            return Vec::new();
+        };
+        let mut aliases: Vec<String> = Vec::new();
+        for key in ["alias", "aliases"] {
+            if let Some(val) = canon_page.page_properties.get(key) {
+                for raw in val.split(',') {
+                    let a = raw.trim();
+                    if !a.is_empty()
+                        && !aliases
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(a))
+                    {
+                        aliases.push(a.to_owned());
+                    }
+                }
+            }
+        }
+        if aliases.is_empty() {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for (src_slug, page) in &self.pages {
+            if hits.len() >= 64 {
+                break;
+            }
+            if src_slug == &canon || self.mobile_page_has_secret(page) {
+                continue;
+            }
+            for (idx, line) in page.blocks.iter().enumerate() {
+                if hits.len() >= 64 {
+                    break;
+                }
+                let trimmed = line.trim();
+                if trimmed.contains("::") {
+                    continue;
+                }
+                for alias in &aliases {
+                    if hits.len() >= 64 {
+                        break;
+                    }
+                    if has_unlinked_plain_mention(trimmed, alias) {
+                        hits.push((
+                            src_slug.clone(),
+                            idx,
+                            alias.clone(),
+                            truncate_mobile_preview(trimmed, 160),
+                        ));
+                    }
+                }
+            }
+        }
+        hits
+    }
+
     fn find_mobile_page_or_alias(&self, query: &str) -> Option<(String, &MobileOutlinerPage)> {
         let lower = query.trim().to_ascii_lowercase();
         if let Some(p) = self.pages.get(&lower) {
@@ -1684,9 +1753,17 @@ impl MobileOutlinerStore {
                     .target
                     .or_else(|| self.active_rel_path.clone())
                     .unwrap_or_else(|| "pages/index.md".to_owned());
-                let slug = self.ensure_page(&rel)?;
+                let req_slug = slug_from_rel_path(&rel).to_ascii_lowercase();
+                let (slug, resolved_rel) = if !self.pages.contains_key(&req_slug)
+                    && let Some((canon_slug, canon_page)) =
+                        self.find_mobile_page_or_alias(&req_slug)
+                {
+                    (canon_slug, canon_page.rel_path.clone())
+                } else {
+                    (self.ensure_page(&rel)?, rel)
+                };
                 self.active_slug = Some(slug.clone());
-                self.active_rel_path = Some(rel);
+                self.active_rel_path = Some(resolved_rel);
                 self.zoomed_block = None;
                 let diag = is_tv.then(|| "read-only tv kiosk".to_owned());
                 Ok(self.summary_for_slug(&slug, diag))
@@ -2734,6 +2811,138 @@ mod tests {
         assert!(!tbl.rows[1].block.contains("ghp_"));
         assert_eq!(tbl.rows[2].priority, "[#C]");
     }
+
+    #[test]
+    fn mobile_alias_navigation_and_unlinked_mentions_skip_secrets_and_links() {
+        let mut store = MobileOutlinerStore::new();
+        for rel in ["pages/canon.md", "pages/note.md", "pages/sec.md"] {
+            let _ = store.handle_frame(
+                OutlinerFrameRequest {
+                    vault_root: "/vault".to_owned(),
+                    action: OutlinerFrameAction::OpenPage,
+                    target: Some(rel.to_owned()),
+                    query_expr: None,
+                    include_unlinked: false,
+                    depth: 1,
+                    limit: 16,
+                },
+                SurfaceKind::Mobile,
+            );
+        }
+        if let Some(p) = store.pages.get_mut("canon") {
+            p.page_properties
+                .insert("alias".to_owned(), "mob-alias".to_owned());
+            p.blocks = vec!["- Canonical".to_owned()];
+        }
+        if let Some(p) = store.pages.get_mut("note") {
+            p.blocks = vec![
+                "- Mention mob-alias here".to_owned(),
+                "- Skip `mob-alias` and [[mob-alias]]".to_owned(),
+            ];
+        }
+        if let Some(p) = store.pages.get_mut("sec") {
+            p.blocks = vec!["- mob-alias ghp_123456789012345678901234567890123456".to_owned()];
+        }
+        let opened = store
+            .handle_frame(
+                OutlinerFrameRequest {
+                    vault_root: "/vault".to_owned(),
+                    action: OutlinerFrameAction::OpenPage,
+                    target: Some("pages/mob-alias.md".to_owned()),
+                    query_expr: None,
+                    include_unlinked: false,
+                    depth: 1,
+                    limit: 16,
+                },
+                SurfaceKind::Mobile,
+            )
+            .unwrap_or_else(|e| panic!("mobile open alias: {e}"));
+        assert_eq!(opened.active_slug.as_deref(), Some("canon"));
+        assert_eq!(
+            store.resolve_alias_slug("MOB-ALIAS").as_deref(),
+            Some("canon")
+        );
+        let hits = store.find_unlinked_alias_mentions("canon");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "note");
+        assert_eq!(hits[0].1, 0);
+        assert_eq!(hits[0].2, "mob-alias");
+    }
+}
+
+fn has_unlinked_plain_mention(line: &str, needle: &str) -> bool {
+    let lower_line = line.to_ascii_lowercase();
+    let lower_needle = needle.to_ascii_lowercase();
+    if lower_needle.is_empty() {
+        return false;
+    }
+    let mut masked = vec![false; lower_line.len()];
+    let mut in_code = false;
+    let mut in_link = false;
+    let bytes = lower_line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'`') {
+            in_code = !in_code;
+            if let Some(slot) = masked.get_mut(i) {
+                *slot = true;
+            }
+            i += 1;
+            continue;
+        }
+        if !in_code && bytes.get(i) == Some(&b'[') && bytes.get(i + 1) == Some(&b'[') {
+            in_link = true;
+            if let Some(slot) = masked.get_mut(i) {
+                *slot = true;
+            }
+            if let Some(slot) = masked.get_mut(i + 1) {
+                *slot = true;
+            }
+            i += 2;
+            continue;
+        }
+        if in_link && bytes.get(i) == Some(&b']') && bytes.get(i + 1) == Some(&b']') {
+            if let Some(slot) = masked.get_mut(i) {
+                *slot = true;
+            }
+            if let Some(slot) = masked.get_mut(i + 1) {
+                *slot = true;
+            }
+            in_link = false;
+            i += 2;
+            continue;
+        }
+        if (in_code || in_link)
+            && let Some(slot) = masked.get_mut(i)
+        {
+            *slot = true;
+        }
+        i += 1;
+    }
+    let mut search_from = 0usize;
+    while let Some(rel) = lower_line
+        .get(search_from..)
+        .and_then(|s| s.find(&lower_needle))
+    {
+        let start = search_from.saturating_add(rel);
+        let end = start.saturating_add(lower_needle.len());
+        let is_masked = masked.get(start..end).is_some_and(|m| m.iter().any(|&v| v));
+        let left_ok = start == 0
+            || lower_line
+                .get(..start)
+                .and_then(|s| s.chars().next_back())
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let right_ok = end >= lower_line.len()
+            || lower_line
+                .get(end..)
+                .and_then(|s| s.chars().next())
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if !is_masked && left_ok && right_ok {
+            return true;
+        }
+        search_from = start.saturating_add(1);
+    }
+    false
 }
 
 /// One row projected by [`MobileOutlinerStore::query_table`].

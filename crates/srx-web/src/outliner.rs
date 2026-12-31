@@ -2165,6 +2165,38 @@ pub fn render_journal_page_full_with_transclusions(
     zoom_block: Option<usize>,
     transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
 ) -> String {
+    render_journal_page_full_with_aliases(
+        rel_path,
+        markdown,
+        backlinks,
+        session_token,
+        notice,
+        is_operator,
+        templates,
+        is_favorite,
+        macros,
+        zoom_block,
+        transclusions,
+        &[],
+    )
+}
+
+/// Renders the `0 B JS` SSR `/journal` or `/notes/:slug` view with transclusions and alias mentions.
+#[allow(clippy::too_many_arguments)]
+pub fn render_journal_page_full_with_aliases(
+    rel_path: &str,
+    markdown: &str,
+    backlinks: Option<&GraphBacklinksResp>,
+    session_token: Option<&str>,
+    notice: Option<&str>,
+    is_operator: bool,
+    templates: &[String],
+    is_favorite: bool,
+    macros: &std::collections::BTreeMap<String, String>,
+    zoom_block: Option<usize>,
+    transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
+    alias_mentions: &[srx_editor::outliner::UnlinkedAliasMention],
+) -> String {
     let digest = srx_editor::compute_streamed_blake3(&srx_editor::RopeBuffer::from_str(markdown));
     let blake3_hex = bytes_to_hex(&digest);
     let mut body = format!("<h1>{}</h1>", html_escape(rel_path));
@@ -2318,6 +2350,42 @@ pub fn render_journal_page_full_with_transclusions(
                     html_escape(&hit.src_rel_path),
                     hit.ord,
                     html_escape(&slug),
+                    html_escape(rel_path)
+                ));
+            }
+            body.push_str("</li>");
+        }
+        body.push_str("</ul></section>");
+    }
+    if !alias_mentions.is_empty() {
+        body.push_str(&format!(
+            "<section class=\"alias-mentions\"><h2>Unlinked Alias Mentions ({})</h2><ul>",
+            alias_mentions.len()
+        ));
+        for hit in alias_mentions {
+            let src_slug = slug_from_note_rel_path(&hit.src_rel_path);
+            body.push_str(&format!(
+                "<li><a href=\"{}\"><strong>{}</strong></a> [alias: {}]: {}",
+                note_href(&src_slug),
+                html_escape(&src_slug),
+                html_escape(&hit.alias),
+                html_escape(&hit.snippet)
+            ));
+            if let Some(tok) = session_token
+                && is_operator
+            {
+                body.push_str(&format!(
+                    " <form method=\"post\" action=\"/outliner/mention/link\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{}\">\
+<input type=\"hidden\" name=\"src_rel_path\" value=\"{}\">\
+<input type=\"hidden\" name=\"block_idx\" value=\"{}\">\
+<input type=\"hidden\" name=\"target\" value=\"{}\">\
+<input type=\"hidden\" name=\"return_path\" value=\"{}\">\
+<button type=\"submit\">Link</button></form>",
+                    html_escape(tok),
+                    html_escape(&hit.src_rel_path),
+                    hit.block_idx,
+                    html_escape(&hit.alias),
                     html_escape(rel_path)
                 ));
             }
@@ -3040,21 +3108,14 @@ pub fn safe_read_vault_asset(
     Ok(Some((mime, bytes)))
 }
 
-/// Resolves secret-safe transclusions for an authenticated SSR outliner page.
-///
-/// Skips disk scanning entirely when the active note contains no `((uuid))` or `{{embed ...}}` spans.
-/// Confines reads strictly to regular `.md`/`.org` files under `pages/` and `journals/`.
-pub fn resolve_web_vault_transclusions(
+fn load_web_vault_notes(
     vault_root: &std::path::Path,
-    active_rel_path: &str,
-    active_markdown: &str,
-) -> std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget> {
-    let tree = srx_editor::outliner::parse_outliner(active_rel_path, true, active_markdown);
-    if !srx_editor::outliner::tree_has_transclusions(&tree) {
-        return std::collections::BTreeMap::new();
-    }
+    active_override: Option<(&str, &str)>,
+) -> std::collections::BTreeMap<String, String> {
     let mut vault_notes = std::collections::BTreeMap::new();
-    vault_notes.insert(active_rel_path.to_owned(), active_markdown.to_owned());
+    if let Some((rel, text)) = active_override {
+        vault_notes.insert(rel.to_owned(), text.to_owned());
+    }
     let mut scanned = 0usize;
     for dir_name in ["pages", "journals"] {
         let dir = vault_root.join(dir_name);
@@ -3091,7 +3152,7 @@ pub fn resolve_web_vault_transclusions(
             let Ok(bytes) = srx_sys::read_regular_file_capped(
                 &full,
                 srx_editor::outliner::MAX_OUTLINER_BYTES as u64,
-                "vault transclusion note",
+                "vault note",
             ) else {
                 continue;
             };
@@ -3102,6 +3163,55 @@ pub fn resolve_web_vault_transclusions(
             scanned += 1;
         }
     }
+    vault_notes
+}
+
+/// Resolves an alias string to its canonical vault-relative path, if declared.
+pub fn resolve_web_vault_alias(vault_root: &std::path::Path, slug: &str) -> Option<String> {
+    let notes = load_web_vault_notes(vault_root, None);
+    let idx = srx_editor::outliner::build_vault_alias_index(&notes);
+    idx.get(&slug.trim().to_ascii_lowercase()).cloned()
+}
+
+/// Finds unlinked plain-word mentions of aliases declared on `canonical_rel_path`.
+///
+/// Skips disk scanning entirely when the page declares no aliases. Skips secret notes fail-closed.
+pub fn find_web_unlinked_alias_mentions(
+    vault_root: &std::path::Path,
+    canonical_rel_path: &str,
+    active_markdown: &str,
+) -> Vec<srx_editor::outliner::UnlinkedAliasMention> {
+    let tree = srx_editor::outliner::parse_outliner(canonical_rel_path, true, active_markdown);
+    let aliases = srx_editor::outliner::extract_page_aliases(&tree);
+    if aliases.is_empty() {
+        return Vec::new();
+    }
+    let notes = load_web_vault_notes(vault_root, Some((canonical_rel_path, active_markdown)));
+    srx_editor::outliner::find_unlinked_alias_mentions(&notes, canonical_rel_path, &aliases, |s| {
+        matches!(
+            srx_policy::SecretMatcher::scan(
+                &srx_policy::LinearSecretMatcher::default(),
+                s.as_bytes()
+            ),
+            srx_policy::ScrubStatus::SecretFound { .. }
+        )
+    })
+}
+
+/// Resolves secret-safe transclusions for an authenticated SSR outliner page.
+///
+/// Skips disk scanning entirely when the active note contains no `((uuid))` or `{{embed ...}}` spans.
+/// Confines reads strictly to regular `.md`/`.org` files under `pages/` and `journals/`.
+pub fn resolve_web_vault_transclusions(
+    vault_root: &std::path::Path,
+    active_rel_path: &str,
+    active_markdown: &str,
+) -> std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget> {
+    let tree = srx_editor::outliner::parse_outliner(active_rel_path, true, active_markdown);
+    if !srx_editor::outliner::tree_has_transclusions(&tree) {
+        return std::collections::BTreeMap::new();
+    }
+    let vault_notes = load_web_vault_notes(vault_root, Some((active_rel_path, active_markdown)));
     srx_editor::outliner::resolve_vault_transclusions(
         &tree,
         active_rel_path,
@@ -4341,5 +4451,59 @@ mod tests {
         );
         assert!(page.contains("view=table&sort=priority"));
         assert!(page.contains("query (table)"));
+    }
+
+    #[test]
+    fn web_alias_resolution_and_unlinked_mentions_emit_zero_js_and_skip_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-web-alias-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let canon = "alias:: web-alias\n- Canonical page\n";
+        let _ = std::fs::write(pages.join("canon.md"), canon);
+        let _ = std::fs::write(
+            pages.join("other.md"),
+            "- Mention web-alias <script>alert(1)</script> here\n",
+        );
+        let _ = std::fs::write(
+            pages.join("secret.md"),
+            "- web-alias ghp_123456789012345678901234567890123456\n",
+        );
+        assert_eq!(
+            resolve_web_vault_alias(&dir, "WEB-ALIAS"),
+            Some("pages/canon.md".to_owned())
+        );
+        let mentions = find_web_unlinked_alias_mentions(&dir, "pages/canon.md", canon);
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].src_rel_path, "pages/other.md");
+        let empty = std::collections::BTreeMap::new();
+        let empty_trans = std::collections::BTreeMap::new();
+        let html = render_journal_page_full_with_aliases(
+            "pages/canon.md",
+            canon,
+            None,
+            Some("op-tok"),
+            Some("Resolved alias 'web-alias' -> pages/canon.md"),
+            true,
+            &[],
+            false,
+            &empty,
+            None,
+            &empty_trans,
+            &mentions,
+        );
+        assert_zero_js_zero_storage(&html);
+        assert!(html.contains("Resolved alias"));
+        assert!(html.contains("Unlinked Alias Mentions (1)"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(!html.contains("ghp_"));
+        assert!(html.contains("name=\"target\" value=\"web-alias\""));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

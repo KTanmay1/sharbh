@@ -2731,6 +2731,146 @@ pub fn format_query_table_markdown(proj: &QueryTableProjection) -> String {
     out
 }
 
+/// Maximum number of aliases extracted from one page's header properties.
+pub const MAX_PAGE_ALIASES: usize = 32;
+/// Maximum number of alias mappings held in a vault alias index.
+pub const MAX_VAULT_ALIAS_ENTRIES: usize = 512;
+/// Maximum number of unlinked alias mentions returned by one scan.
+pub const MAX_UNLINKED_ALIAS_HITS: usize = 64;
+
+/// One plain-word unlinked mention of a page's declared `alias::` or `#+ALIAS:` value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnlinkedAliasMention {
+    pub src_rel_path: String,
+    pub block_idx: usize,
+    pub alias: String,
+    pub snippet: String,
+}
+
+/// Extracts deduplicated, safe `alias::`, `aliases::`, or `#+ALIAS:` values from page properties.
+pub fn extract_page_aliases(tree: &BlockTree) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for prop in &tree.page_properties {
+        let key = prop.key.trim().to_ascii_lowercase();
+        if key != "alias" && key != "aliases" {
+            continue;
+        }
+        for raw in prop.value.split(',') {
+            if out.len() >= MAX_PAGE_ALIASES {
+                return out;
+            }
+            let alias = raw.trim();
+            if alias.is_empty()
+                || alias.len() > 120
+                || alias.chars().any(srx_proto::is_invisible_or_control)
+                || alias.contains('[')
+                || alias.contains(']')
+            {
+                continue;
+            }
+            if !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(alias))
+            {
+                out.push(alias.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Builds a deterministic lowercase-alias -> canonical-`rel_path` index across vault notes.
+pub fn build_vault_alias_index(
+    vault_notes: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut index = std::collections::BTreeMap::new();
+    for (rel_path, text) in vault_notes.iter().take(MAX_VAULT_ALIAS_ENTRIES) {
+        if text.len() > MAX_OUTLINER_BYTES {
+            continue;
+        }
+        let tree = parse_outliner(rel_path, true, text);
+        for alias in extract_page_aliases(&tree) {
+            if index.len() >= MAX_VAULT_ALIAS_ENTRIES {
+                return index;
+            }
+            index
+                .entry(alias.to_ascii_lowercase())
+                .or_insert_with(|| rel_path.clone());
+        }
+    }
+    index
+}
+
+/// Resolves a slug or alias against `vault_notes`, returning `(rel_path, resolved_via_alias)`.
+///
+/// Exact canonical slug matches always take priority over alias matches.
+pub fn resolve_page_or_alias(
+    slug_or_alias: &str,
+    vault_notes: &std::collections::BTreeMap<String, String>,
+) -> Option<(String, bool)> {
+    let needle = slug_or_alias.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    for rel_path in vault_notes.keys().take(MAX_VAULT_ALIAS_ENTRIES) {
+        if slug_keys_for_rel_path(rel_path)
+            .iter()
+            .any(|k| k == &needle)
+        {
+            return Some((rel_path.clone(), false));
+        }
+    }
+    let aliases = build_vault_alias_index(vault_notes);
+    aliases.get(&needle).cloned().map(|rel| (rel, true))
+}
+
+/// Scans vault notes for plain-word unlinked mentions of `aliases`, skipping code, links, and secrets.
+pub fn find_unlinked_alias_mentions<F>(
+    vault_notes: &std::collections::BTreeMap<String, String>,
+    canonical_rel_path: &str,
+    aliases: &[String],
+    is_secret: F,
+) -> Vec<UnlinkedAliasMention>
+where
+    F: Fn(&str) -> bool,
+{
+    if aliases.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for (rel_path, text) in vault_notes.iter().take(MAX_VAULT_ALIAS_ENTRIES) {
+        if hits.len() >= MAX_UNLINKED_ALIAS_HITS {
+            break;
+        }
+        if rel_path == canonical_rel_path || text.len() > MAX_OUTLINER_BYTES || is_secret(text) {
+            continue;
+        }
+        let tree = parse_outliner(rel_path, true, text);
+        for (block_idx, block) in tree.blocks.iter().enumerate() {
+            if hits.len() >= MAX_UNLINKED_ALIAS_HITS {
+                break;
+            }
+            for alias in aliases {
+                if hits.len() >= MAX_UNLINKED_ALIAS_HITS {
+                    break;
+                }
+                if link_unlinked_mention_in_block_edit(text, &tree, block_idx, alias).is_some() {
+                    let s = (block.content_range.start.0 as usize).min(text.len());
+                    let e = (block.content_range.end.0 as usize).min(text.len());
+                    let snippet = sanitize_table_cell(text.get(s..e).unwrap_or(""));
+                    hits.push(UnlinkedAliasMention {
+                        src_rel_path: rel_path.clone(),
+                        block_idx,
+                        alias: alias.clone(),
+                        snippet,
+                    });
+                }
+            }
+        }
+    }
+    hits
+}
+
 /// Splits a focused bullet or Org headline body at `split_body_byte` into two siblings.
 pub fn split_block_edit(
     text: &str,
@@ -6500,5 +6640,48 @@ mod tests {
         let desc = project_query_table(&rows, &desc_cfg);
         assert_eq!(desc.rows[0].slug, "beta");
         assert_eq!(desc.rows[2].slug, "alpha");
+    }
+
+    #[test]
+    fn vault_alias_resolution_and_unlinked_alias_mentions_skip_code_links_and_secrets() {
+        let mut vault = std::collections::BTreeMap::new();
+        vault.insert(
+            "pages/arch.md".to_owned(),
+            "alias:: mvp, arch-v1\n- Core architecture\n".to_owned(),
+        );
+        vault.insert(
+            "pages/spec.org".to_owned(),
+            "#+ALIAS: org-alias\n* Org Spec\n".to_owned(),
+        );
+        vault.insert(
+            "pages/notes.md".to_owned(),
+            "- Plain mvp mention here\n- Skip `mvp` and [[mvp]]\n".to_owned(),
+        );
+        vault.insert(
+            "pages/secret.md".to_owned(),
+            "- mvp ghp_123456789012345678901234567890123456\n".to_owned(),
+        );
+        assert_eq!(
+            resolve_page_or_alias("arch", &vault),
+            Some(("pages/arch.md".to_owned(), false))
+        );
+        assert_eq!(
+            resolve_page_or_alias("MVP", &vault),
+            Some(("pages/arch.md".to_owned(), true))
+        );
+        assert_eq!(
+            resolve_page_or_alias("org-alias", &vault),
+            Some(("pages/spec.org".to_owned(), true))
+        );
+        let hits = find_unlinked_alias_mentions(
+            &vault,
+            "pages/arch.md",
+            &["mvp".to_owned(), "arch-v1".to_owned()],
+            |s| s.contains("ghp_"),
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].src_rel_path, "pages/notes.md");
+        assert_eq!(hits[0].block_idx, 0);
+        assert_eq!(hits[0].alias, "mvp");
     }
 }
