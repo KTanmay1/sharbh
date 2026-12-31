@@ -50,6 +50,69 @@ fn canonical_tui_repo_id(workspace_root: Option<&Path>) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Profile string for the per-workspace hot-exit journal of the TUI editor.
+fn tui_editor_hot_exit_profile(workspace_root: Option<&Path>) -> String {
+    match canonical_tui_repo_id(workspace_root) {
+        Some(repo) => format!("tui-editor:{repo}"),
+        None => "tui-editor:default".to_owned(),
+    }
+}
+
+/// Per-workspace hot-exit directory for the TUI editor under the daemon state dir.
+///
+/// The directory isolates each workspace, because `restore_hot_exit` reads the
+/// first journal entry without matching the profile hash. Two projects must not
+/// share one directory.
+fn tui_editor_hot_exit_dir(state_dir: &Path, workspace_root: Option<&Path>) -> PathBuf {
+    let bucket = srx_kit::profile_hash_8hex(&tui_editor_hot_exit_profile(workspace_root));
+    state_dir.join("hotexit").join("tui-editor").join(bucket)
+}
+
+/// Persists a dirty TUI editor buffer to its hot-exit journal on quit.
+///
+/// A clean buffer, or a buffer that holds a secret, writes nothing. It drops the
+/// journal only when the bytes are still those that this app read at start
+/// (`seen_at_start`), because a second app in the same project can have saved its
+/// own draft in the meantime. Returns `true` only when a draft is written.
+fn persist_tui_editor_hot_exit(
+    editor: &crate::editor::TuiEditorState,
+    hot_exit_dir: &Path,
+    profile: &str,
+    now_unix_ms: u64,
+    seen_at_start: Option<&[u8]>,
+) -> bool {
+    match editor.save_hot_exit(hot_exit_dir, profile, now_unix_ms) {
+        Ok(true) => return true,
+        Ok(false) => {}
+        // A failed write keeps the last good journal.
+        Err(_) => return false,
+    }
+    if seen_at_start.is_some() && read_tui_editor_journal(hot_exit_dir).as_deref() == seen_at_start
+    {
+        let _ = std::fs::remove_dir_all(hot_exit_dir);
+    }
+    false
+}
+
+/// Reads the raw hot-exit journal, to see later whether another app replaced it.
+fn read_tui_editor_journal(hot_exit_dir: &Path) -> Option<Vec<u8>> {
+    std::fs::read(hot_exit_dir.join("manifest.bin")).ok()
+}
+
 fn start_live_chat(
     app: &mut TuiApp,
     bridge: &DaemonBridge,
@@ -8801,6 +8864,20 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     if let Some(b) = bridge.as_mut() {
         let _ = b.sync_into(&mut app);
     }
+    // Recover a dirty editor draft saved by the previous quit, once at start, and keep
+    // the journal on disk until the next quit writes or clears it (design/sublime.md
+    // FF-176). A later /editor then never clobbers edits made in this session.
+    let mut editor_journal_at_start = None;
+    if let Some(b) = bridge.as_ref() {
+        let dir = tui_editor_hot_exit_dir(b.state_dir(), workspace_root.as_deref());
+        editor_journal_at_start = read_tui_editor_journal(&dir);
+        if let Ok(true) = app.editor.restore_hot_exit(&dir, now_unix_secs()) {
+            app.push_chat_line(&format!(
+                "[editor] recovered unsaved draft {} from hot-exit",
+                app.editor.rel_path
+            ));
+        }
+    }
     let mut last_sync = Instant::now();
     let mut dirty = true;
 
@@ -8851,6 +8928,18 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
                         bridge.as_ref(),
                     ) == TuiLoopAction::Quit
                     {
+                        if let Some(b) = bridge.as_ref() {
+                            let dir =
+                                tui_editor_hot_exit_dir(b.state_dir(), workspace_root.as_deref());
+                            let profile = tui_editor_hot_exit_profile(workspace_root.as_deref());
+                            let _ = persist_tui_editor_hot_exit(
+                                &app.editor,
+                                &dir,
+                                &profile,
+                                now_unix_ms(),
+                                editor_journal_at_start.as_deref(),
+                            );
+                        }
                         break;
                     }
                 }
@@ -10559,6 +10648,89 @@ mod sublime_runtime_tests {
         );
         assert_eq!(unshown_suffix("ans.", "ans."), "");
         assert_eq!(unshown_suffix("[call]", "Apply failed."), "Apply failed.");
+    }
+
+    #[test]
+    fn tui_editor_hot_exit_persists_dirty_and_restores_round_trip() {
+        let dir = std::env::temp_dir().join(format!("srx-tui-rt-hotexit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ed = crate::editor::TuiEditorState::open_text("note.txt", "hello");
+        assert!(ed.insert_char('!').is_ok());
+        assert!(ed.dirty);
+        assert!(persist_tui_editor_hot_exit(
+            &ed,
+            &dir,
+            "tui-editor:test",
+            1_700_000_000_000,
+            None
+        ));
+        assert!(dir.join("manifest.bin").exists());
+        let mut fresh = crate::editor::TuiEditorState::new_scratch();
+        assert!(fresh.restore_hot_exit(&dir, 1_700_000_000).unwrap_or(false));
+        assert_eq!(fresh.rel_path, "note.txt");
+        assert_eq!(fresh.text(), "!hello");
+        // Restore keeps the CAS base hash the draft was saved with, not the
+        // hash of the dirty delta, so a later save detects real on-disk drift.
+        assert_eq!(
+            fresh.session.expected_blake3, ed.session.expected_blake3,
+            "restore must preserve the saved base_blake3 baseline"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_editor_hot_exit_clean_buffer_clears_stale_journal() {
+        let dir =
+            std::env::temp_dir().join(format!("srx-tui-rt-hotexit-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut dirty = crate::editor::TuiEditorState::open_text("old.txt", "x");
+        assert!(dirty.insert_char('y').is_ok());
+        assert!(persist_tui_editor_hot_exit(
+            &dirty,
+            &dir,
+            "tui-editor:test",
+            1_700_000_000_000,
+            None
+        ));
+        assert!(dir.join("manifest.bin").exists());
+        let clean = crate::editor::TuiEditorState::open_text("note.txt", "clean");
+        assert!(!clean.dirty);
+        let seen = read_tui_editor_journal(&dir);
+        // An app that did not see this journal at start must not delete it.
+        for other in [None, Some(b"older draft".as_slice())] {
+            assert!(!persist_tui_editor_hot_exit(
+                &clean,
+                &dir,
+                "tui-editor:test",
+                1_700_000_000_001,
+                other
+            ));
+            assert!(dir.join("manifest.bin").exists());
+        }
+        assert!(!persist_tui_editor_hot_exit(
+            &clean,
+            &dir,
+            "tui-editor:test",
+            1_700_000_000_001,
+            seen.as_deref()
+        ));
+        assert!(!dir.join("manifest.bin").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_editor_hot_exit_dir_isolates_workspaces() {
+        let state = std::env::temp_dir().join("srx-tui-rt-state");
+        let a = std::env::temp_dir().join(format!("srx-ws-a-{}", std::process::id()));
+        let b = std::env::temp_dir().join(format!("srx-ws-b-{}", std::process::id()));
+        std::fs::create_dir_all(&a).unwrap_or_else(|e| panic!("mkdir a: {e}"));
+        std::fs::create_dir_all(&b).unwrap_or_else(|e| panic!("mkdir b: {e}"));
+        let da = tui_editor_hot_exit_dir(&state, Some(&a));
+        let db = tui_editor_hot_exit_dir(&state, Some(&b));
+        assert_ne!(da, db);
+        assert!(da.starts_with(state.join("hotexit").join("tui-editor")));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     #[test]
