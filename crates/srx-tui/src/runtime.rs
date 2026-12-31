@@ -242,6 +242,19 @@ pub fn apply_kkp_attach<W: io::Write>(writer: &mut W, enable: bool) -> bool {
     }
 }
 
+/// Enables or disables terminal bracketed paste on `writer` (best-effort).
+///
+/// With bracketed paste on, crossterm delivers a paste as one `Event::Paste`.
+/// The composer then inserts it without a submit. The terminal guard disables
+/// it again, so a quit, an error, or a panic restores the terminal.
+pub fn apply_bracketed_paste<W: io::Write>(writer: &mut W, enable: bool) -> bool {
+    if enable {
+        execute!(writer, crossterm::event::EnableBracketedPaste).is_ok()
+    } else {
+        execute!(writer, crossterm::event::DisableBracketedPaste).is_ok()
+    }
+}
+
 /// Control action returned by [`handle_key_event`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TuiLoopAction {
@@ -256,6 +269,7 @@ impl Drop for RawTerminalGuard {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
         let _ = apply_kkp_attach(&mut stdout, false);
+        let _ = apply_bracketed_paste(&mut stdout, false);
         let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
     }
 }
@@ -1490,14 +1504,44 @@ pub fn read_masked_secret_line(prompt: &str) -> Result<String, String> {
     }
 }
 
-/// Inserts pasted text into the composer without opening the `/` slash popup.
+/// Inserts a bracketed paste into the focused surface, the way a typed character goes.
+///
+/// Before bracketed paste was enabled this never ran, so a paste arrived as
+/// keystrokes routed by `handle_key_event`. The routing here matches that
+/// order: the picker query, then the outliner, then the editor, then the chat
+/// composer. A paste never submits; the composer keeps the text for the user.
 pub fn handle_paste_event(app: &mut TuiApp, raw: &str) {
-    if app.has_open_approval() || app.report_modal.is_some() || app.picker.is_some() {
+    if app.has_open_approval() || app.report_modal.is_some() {
         return;
     }
-    let clean = app.scrub_text(raw);
-    app.composer
-        .insert_pasted_text(&clean, MAX_COMPOSER_BUF_BYTES);
+    // A terminal sends each line break of a paste as a carriage return.
+    let clean = app.scrub_text(&raw.replace("\r\n", "\n").replace('\r', "\n"));
+    if let Some(p) = app.picker.as_mut() {
+        // The picker query is a single-line fuzzy filter.
+        for ch in clean.chars() {
+            if ch != '\n' && ch != '\t' {
+                p.query.push(ch);
+            }
+        }
+        p.selected = 0;
+        return;
+    }
+    let composer_free = app.composer.buffer.is_empty() && !app.leader_hud.active;
+    if composer_free && app.outliner.active && app.overlay == crate::app::TuiOverlay::None {
+        // A newline starts a new block, as `Enter` does in the outliner.
+        for ch in clean.chars() {
+            if ch == '\n' {
+                let _ = app.outliner.split_or_insert_block();
+            } else {
+                let _ = app.outliner.insert_char_in_focused_block(ch);
+            }
+        }
+    } else if composer_free && app.active_pane == crate::app::TuiPane::Editor {
+        let _ = app.editor.paste_at_cursors(&clean);
+    } else {
+        app.composer
+            .insert_pasted_text(&clean, MAX_COMPOSER_BUF_BYTES);
+    }
 }
 
 fn handle_picker_modal_key(
@@ -8183,6 +8227,7 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     let _guard = RawTerminalGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
+    let _ = apply_bracketed_paste(&mut stdout, true);
     let kkp_enabled = apply_kkp_attach(&mut stdout, opts.enable_kkp);
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
@@ -9927,6 +9972,80 @@ mod sublime_runtime_tests {
                 ..srx_proto::MarketSearchReq::default()
             })
         );
+    }
+
+    #[test]
+    fn bracketed_paste_emits_dec_2004_enable_and_disable() {
+        let mut on = Vec::new();
+        assert!(apply_bracketed_paste(&mut on, true));
+        assert_eq!(on, b"\x1b[?2004h");
+        let mut off = Vec::new();
+        assert!(apply_bracketed_paste(&mut off, false));
+        assert_eq!(off, b"\x1b[?2004l");
+    }
+
+    #[test]
+    fn paste_routes_multiline_into_chat_composer_without_submit() {
+        let mut app = TuiApp::new();
+        handle_paste_event(&mut app, "one\ntwo\nthree");
+        assert_eq!(app.composer.buffer, "one\ntwo\nthree");
+        assert!(!app.editor.text().contains("one"));
+    }
+
+    #[test]
+    fn paste_keeps_line_breaks_sent_as_carriage_returns() {
+        for raw in ["one\rtwo\rthree", "one\r\ntwo\r\nthree"] {
+            let mut app = TuiApp::new();
+            handle_paste_event(&mut app, raw);
+            assert_eq!(app.composer.buffer, "one\ntwo\nthree");
+        }
+    }
+
+    #[test]
+    fn paste_routes_into_editor_when_editor_pane_focused() {
+        let mut app = TuiApp::new();
+        app.active_pane = crate::app::TuiPane::Editor;
+        assert!(app.composer.buffer.is_empty());
+        handle_paste_event(&mut app, "pasted-into-editor");
+        assert!(
+            app.editor.text().contains("pasted-into-editor"),
+            "editor text was {:?}",
+            app.editor.text()
+        );
+        assert!(app.composer.buffer.is_empty());
+    }
+
+    #[test]
+    fn paste_routes_into_picker_query_not_composer() {
+        let mut app = TuiApp::new();
+        app.picker = Some(crate::opencode::PickerModal::open(
+            crate::opencode::PickerKind::CommandPalette,
+            &app.sessions,
+        ));
+        handle_paste_event(&mut app, "theme");
+        let query = app
+            .picker
+            .as_ref()
+            .map(|p| p.query.clone())
+            .unwrap_or_default();
+        assert!(query.contains("theme"), "picker query was {query:?}");
+        assert!(app.composer.buffer.is_empty());
+    }
+
+    #[test]
+    fn paste_routes_into_outliner_block_when_active() {
+        let mut app = TuiApp::new();
+        app.outliner
+            .load_document_from_disk("notes/a.md", "- seed\n");
+        app.outliner.active = true;
+        app.outliner.editing_mode = true;
+        handle_paste_event(&mut app, "alpha\nbeta");
+        assert!(
+            app.outliner.source_text.contains("alpha") && app.outliner.source_text.contains("beta"),
+            "outliner text was {:?}",
+            app.outliner.source_text
+        );
+        assert!(app.composer.buffer.is_empty());
     }
 
     #[test]
