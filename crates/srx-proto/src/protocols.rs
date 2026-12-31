@@ -126,23 +126,35 @@ pub struct ProtocolSurfaceState {
 
 impl ProtocolSurfaceState {
     /// Sanitizes, trust-clamps to `UntrustedExternal`, and upserts an A2A task summary.
-    pub fn apply_a2a_task(&mut self, mut task: A2aTaskSummary) {
+    pub fn apply_a2a_task(&mut self, task: A2aTaskSummary) {
+        let _ = self.apply_a2a_task_counted(task);
+    }
+
+    /// Upserts an A2A task summary and returns `true` if an older task was evicted.
+    pub fn apply_a2a_task_counted(&mut self, mut task: A2aTaskSummary) -> bool {
         task.id = sanitize_protocol_text(&task.id, 128);
         task.context_id = sanitize_protocol_text(&task.context_id, 128);
         task.summary = sanitize_protocol_text(&task.summary, MAX_PROTOCOL_TEXT_BYTES);
         task.trust_rank = TrustRank::UntrustedExternal;
         if let Some(existing) = self.a2a_tasks.iter_mut().find(|t| t.id == task.id) {
             *existing = task;
-            return;
+            return false;
         }
-        if self.a2a_tasks.len() >= MAX_SURFACE_A2A_TASKS {
+        let evicted = self.a2a_tasks.len() >= MAX_SURFACE_A2A_TASKS;
+        if evicted {
             self.a2a_tasks.remove(0);
         }
         self.a2a_tasks.push(task);
+        evicted
     }
 
     /// Sanitizes and appends an AG-UI surface event within [`MAX_SURFACE_AG_UI_EVENTS`].
     pub fn apply_ag_ui_event(&mut self, event: AgUiSurfaceEvent) {
+        let _ = self.apply_ag_ui_event_counted(event);
+    }
+
+    /// Appends an AG-UI surface event and returns `true` if an older event was evicted.
+    pub fn apply_ag_ui_event_counted(&mut self, event: AgUiSurfaceEvent) -> bool {
         let clean = match event {
             AgUiSurfaceEvent::RunStarted { thread_id, run_id } => AgUiSurfaceEvent::RunStarted {
                 thread_id: sanitize_protocol_text(&thread_id, 128),
@@ -171,22 +183,31 @@ impl ProtocolSurfaceState {
                 tool_call_id: sanitize_protocol_text(&tool_call_id, 128),
             },
         };
-        if self.ag_ui_events.len() >= MAX_SURFACE_AG_UI_EVENTS {
+        let evicted = self.ag_ui_events.len() >= MAX_SURFACE_AG_UI_EVENTS;
+        if evicted {
             self.ag_ui_events.remove(0);
         }
         self.ag_ui_events.push(clean);
+        evicted
     }
 
     /// Sanitizes and appends an LSP diagnostic within [`MAX_SURFACE_LSP_DIAGS`].
-    pub fn apply_lsp_diag(&mut self, mut diag: LspDiagSummary) {
+    pub fn apply_lsp_diag(&mut self, diag: LspDiagSummary) {
+        let _ = self.apply_lsp_diag_counted(diag);
+    }
+
+    /// Appends an LSP diagnostic and returns `true` if an older diagnostic was evicted.
+    pub fn apply_lsp_diag_counted(&mut self, mut diag: LspDiagSummary) -> bool {
         diag.uri = sanitize_protocol_text(&diag.uri, MAX_PROTOCOL_TEXT_BYTES);
         diag.severity = diag.severity.clamp(1, 4);
         diag.code = diag.code.map(|c| sanitize_protocol_text(&c, 64));
         diag.message = sanitize_protocol_text(&diag.message, MAX_PROTOCOL_TEXT_BYTES);
-        if self.lsp_diags.len() >= MAX_SURFACE_LSP_DIAGS {
+        let evicted = self.lsp_diags.len() >= MAX_SURFACE_LSP_DIAGS;
+        if evicted {
             self.lsp_diags.remove(0);
         }
         self.lsp_diags.push(diag);
+        evicted
     }
 
     /// Removes all projected LSP diagnostics matching `uri`.
@@ -361,5 +382,51 @@ mod tests {
             .ok(),
             Some(resp)
         );
+    }
+
+    #[test]
+    fn eviction_flags_report_ring_overflows() {
+        let mut state = ProtocolSurfaceState::default();
+        let mut a2a_evicted = 0usize;
+        for i in 0..=MAX_SURFACE_A2A_TASKS {
+            if state.apply_a2a_task_counted(A2aTaskSummary {
+                id: alloc::format!("t-{i}"),
+                context_id: "c".to_string(),
+                status: A2aTaskStatus::Submitted,
+                trust_rank: TrustRank::UntrustedExternal,
+                summary: "s".to_string(),
+            }) {
+                a2a_evicted += 1;
+            }
+        }
+        assert_eq!(a2a_evicted, 1);
+        assert_eq!(state.a2a_tasks.len(), MAX_SURFACE_A2A_TASKS);
+
+        let mut ag_ui_evicted = 0usize;
+        for i in 0..=MAX_SURFACE_AG_UI_EVENTS {
+            if state.apply_ag_ui_event_counted(AgUiSurfaceEvent::ToolCallEnd {
+                tool_call_id: alloc::format!("tc-{i}"),
+            }) {
+                ag_ui_evicted += 1;
+            }
+        }
+        assert_eq!(ag_ui_evicted, 1);
+        assert_eq!(state.ag_ui_events.len(), MAX_SURFACE_AG_UI_EVENTS);
+
+        let mut lsp_evicted = 0usize;
+        for i in 0..=MAX_SURFACE_LSP_DIAGS {
+            if state.apply_lsp_diag_counted(LspDiagSummary {
+                uri: alloc::format!("file:///{i}.rs"),
+                line: 0,
+                character: 0,
+                severity: 2,
+                code: None,
+                message: "m".to_string(),
+            }) {
+                lsp_evicted += 1;
+            }
+        }
+        assert_eq!(lsp_evicted, 1);
+        assert_eq!(state.lsp_diags.len(), MAX_SURFACE_LSP_DIAGS);
     }
 }

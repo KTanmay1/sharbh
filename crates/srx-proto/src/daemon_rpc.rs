@@ -2244,6 +2244,15 @@ pub struct AuditExportResp {
     pub truncated: bool,
 }
 
+/// Per-protocol connection, queue-depth, and drop counters inside [`DiagBundleDto`] (`ADR-0035`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolLaneCountersDto {
+    pub connections_total: u64,
+    pub queue_depth: u64,
+    pub dropped_total: u64,
+}
+
 /// Strict-allowlist diagnostic bundle returned by `CMD_DIAG_BUNDLE` (`0x0077`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2284,6 +2293,8 @@ pub struct DiagBundleDto {
     pub kernel_db_lock_wait_us: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webview_worker_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_counters: Option<BTreeMap<String, ProtocolLaneCountersDto>>,
 }
 
 // ============================================================================

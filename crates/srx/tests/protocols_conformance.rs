@@ -2388,6 +2388,31 @@ fn live_srxd_projects_a2a_lsp_acp_and_serves_mcp_http_and_cli() -> Result<(), St
     assert!(!call_resp.contains(&fake_secret));
     drop(mcp_http);
 
+    // 5b. CMD_DIAG_BUNDLE on real srxd reports per-protocol connection, queue-depth, and drop counters.
+    let mut rpc = srx_proto::LocalRpcClient::connect(&sock, srx_proto::SocketPlane::Client)
+        .map_err(|e| format!("connect client.sock for diag bundle: {e}"))?;
+    let diag_bytes = rpc
+        .call_raw(srx_proto::CMD_DIAG_BUNDLE, Vec::new())
+        .map_err(|e| format!("CMD_DIAG_BUNDLE failed: {e}"))?;
+    let diag: srx_proto::DiagBundleDto =
+        serde_json::from_slice(&diag_bytes).map_err(|e| format!("decode DiagBundleDto: {e}"))?;
+    let counters = diag
+        .protocol_counters
+        .ok_or_else(|| "missing protocol_counters in CMD_DIAG_BUNDLE".to_owned())?;
+    for key in ["mcp", "lsp", "dap", "acp", "a2a", "ag_ui"] {
+        assert!(
+            counters.contains_key(key),
+            "missing protocol counter '{key}' in {counters:?}"
+        );
+    }
+    assert!(counters["a2a"].connections_total >= 1);
+    assert!(counters["a2a"].queue_depth >= 1);
+    assert!(counters["lsp"].connections_total >= 1);
+    assert!(counters["lsp"].queue_depth >= 1);
+    assert!(counters["ag_ui"].connections_total >= 2);
+    assert!(counters["ag_ui"].queue_depth >= 2);
+    assert!(counters["acp"].connections_total >= 1);
+
     // 6. Clear LSP diagnostics on real srxd and confirm empty list.
     let clear_out = Command::new(srx_bin())
         .args([

@@ -173,8 +173,9 @@ pub use srx_proto::{
     InlineEditStartResp, MAX_ACTIVE_WAIT_FDS, MAX_EDITOR_OPEN_PATH_BYTES, MAX_EDITOR_OPEN_PATHS,
     MAX_INLINE_EDIT_CHUNK_BYTES, MAX_INLINE_EDIT_CONTEXT_BYTES, MAX_INLINE_EDIT_PROMPT_BYTES,
     MAX_INLINE_EDIT_SESSIONS, OrgFreezeClearReq, OrgFreezeStatusResp, OrgMdmEnvelopeV2,
-    OrgQuorumRotateReq, ProtectedSaveAuditRequest, ProtectedSaveAuditResponse, RelayProbeResp,
-    RelayStatusResp, VerifySelfTestResp, VerifyStatusResp, WAIT_ATTACH_TIMEOUT_MS, WaitHandleId,
+    OrgQuorumRotateReq, ProtectedSaveAuditRequest, ProtectedSaveAuditResponse,
+    ProtocolLaneCountersDto, RelayProbeResp, RelayStatusResp, VerifySelfTestResp, VerifyStatusResp,
+    WAIT_ATTACH_TIMEOUT_MS, WaitHandleId,
 };
 use srx_sandbox::{DoctorReport, LocalSandboxProvider, run_doctor_probes};
 use srx_store::{
@@ -1212,6 +1213,12 @@ pub struct DaemonRuntime {
     pub(crate) collab_state: Mutex<collab::CollabDaemonState>,
     pub(crate) dap_state: Mutex<dap::DapDaemonState>,
     pub(crate) protocol_surface: Mutex<srx_proto::ProtocolSurfaceState>,
+    protocol_a2a_ingests_total: AtomicU64,
+    protocol_a2a_dropped_total: AtomicU64,
+    protocol_ag_ui_ingests_total: AtomicU64,
+    protocol_ag_ui_dropped_total: AtomicU64,
+    protocol_lsp_ingests_total: AtomicU64,
+    protocol_lsp_dropped_total: AtomicU64,
     pub(crate) bot_proxies: Mutex<bots::LazyProfileProxyPool>,
     pub(crate) routine_workers: Mutex<bots::RoutineWorkerPool>,
     wait_broker: Mutex<WaitHandleBroker>,
@@ -1759,6 +1766,12 @@ impl DaemonRuntime {
             collab_state: Mutex::new(collab::CollabDaemonState::default()),
             dap_state: Mutex::new(dap::DapDaemonState::default()),
             protocol_surface: Mutex::new(srx_proto::ProtocolSurfaceState::default()),
+            protocol_a2a_ingests_total: AtomicU64::new(0),
+            protocol_a2a_dropped_total: AtomicU64::new(0),
+            protocol_ag_ui_ingests_total: AtomicU64::new(0),
+            protocol_ag_ui_dropped_total: AtomicU64::new(0),
+            protocol_lsp_ingests_total: AtomicU64::new(0),
+            protocol_lsp_dropped_total: AtomicU64::new(0),
             bot_proxies: Mutex::new(bots::LazyProfileProxyPool::new()),
             routine_workers: Mutex::new(bots::RoutineWorkerPool::new()),
             axes,
@@ -2696,6 +2709,8 @@ impl DaemonRuntime {
         env: &RpcEnvelope,
         negotiated_ext_caps: &[String],
     ) -> Result<(Vec<u8>, bool), DaemonError> {
+        self.rpc_lanes
+            .record_dispatch(rpc_lanes::Lane::for_kind(env.kind));
         match env.kind {
             CMD_PING => {
                 let status = self.status()?;
@@ -3420,13 +3435,31 @@ impl DaemonRuntime {
                     .lock()
                     .map_err(|_| DaemonError::Io("protocol surface lock poisoned".to_owned()))?;
                 if let Some(task) = req.a2a_task {
-                    st.apply_a2a_task(task);
+                    let evicted = st.apply_a2a_task_counted(task);
+                    self.protocol_a2a_ingests_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    if evicted {
+                        self.protocol_a2a_dropped_total
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 if let Some(event) = req.ag_ui_event {
-                    st.apply_ag_ui_event(event);
+                    let evicted = st.apply_ag_ui_event_counted(event);
+                    self.protocol_ag_ui_ingests_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    if evicted {
+                        self.protocol_ag_ui_dropped_total
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 if let Some(diag) = req.lsp_diag {
-                    st.apply_lsp_diag(diag);
+                    let evicted = st.apply_lsp_diag_counted(diag);
+                    self.protocol_lsp_ingests_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    if evicted {
+                        self.protocol_lsp_dropped_total
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 encode_json(&srx_proto::ProtocolSurfaceSnapshotResp { state: st.clone() })
             }
@@ -12482,7 +12515,46 @@ impl DaemonRuntime {
                     .map(|mut s| s.state_label(Instant::now()).to_owned())
                     .unwrap_or_else(|_| "dormant".to_owned()),
             ),
+            protocol_counters: Some(self.collect_protocol_counters()),
         })
+    }
+
+    fn collect_protocol_counters(&self) -> BTreeMap<String, ProtocolLaneCountersDto> {
+        let mut out = self.rpc_lanes.protocol_lane_snapshot();
+        let (a2a_depth, ag_ui_depth, lsp_depth) = self
+            .protocol_surface
+            .lock()
+            .map(|st| {
+                (
+                    st.a2a_tasks.len() as u64,
+                    st.ag_ui_events.len() as u64,
+                    st.lsp_diags.len() as u64,
+                )
+            })
+            .unwrap_or((0, 0, 0));
+        let lsp_ingests = self.protocol_lsp_ingests_total.load(Ordering::Relaxed);
+        let lsp_dropped = self.protocol_lsp_dropped_total.load(Ordering::Relaxed);
+        let lsp = out.entry("lsp".to_owned()).or_default();
+        lsp.connections_total = lsp.connections_total.saturating_add(lsp_ingests);
+        lsp.queue_depth = lsp.queue_depth.saturating_add(lsp_depth);
+        lsp.dropped_total = lsp.dropped_total.saturating_add(lsp_dropped);
+        out.insert(
+            "a2a".to_owned(),
+            ProtocolLaneCountersDto {
+                connections_total: self.protocol_a2a_ingests_total.load(Ordering::Relaxed),
+                queue_depth: a2a_depth,
+                dropped_total: self.protocol_a2a_dropped_total.load(Ordering::Relaxed),
+            },
+        );
+        out.insert(
+            "ag_ui".to_owned(),
+            ProtocolLaneCountersDto {
+                connections_total: self.protocol_ag_ui_ingests_total.load(Ordering::Relaxed),
+                queue_depth: ag_ui_depth,
+                dropped_total: self.protocol_ag_ui_dropped_total.load(Ordering::Relaxed),
+            },
+        );
+        out
     }
 
     /// Loads `plan/tasks/*.md` through root-confined `ConfinedDir` and renders Mermaid.
@@ -15689,6 +15761,89 @@ mod inline_edit_tests {
             serde_json::from_slice(&clear_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
         assert!(cleared.state.lsp_diags.is_empty());
         assert_eq!(cleared.state.a2a_tasks.len(), 1);
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn diag_bundle_reports_per_protocol_counters_and_evictions() -> Result<(), DaemonError> {
+        let root = std::env::temp_dir().join(format!(
+            "srxd-diag-proto-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let state = root.join("state");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(&vault).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state, vault))?;
+
+        for i in 0..=srx_proto::MAX_SURFACE_A2A_TASKS {
+            let env = RpcEnvelope {
+                proto_version: DAEMON_PROTO_VERSION,
+                kind: CMD_PROTOCOL_SURFACE_INGEST,
+                body_bytes: serde_json::to_vec(&srx_proto::ProtocolSurfaceIngestReq {
+                    a2a_task: Some(srx_proto::A2aTaskSummary {
+                        id: format!("a2a-{i}"),
+                        context_id: "ctx".to_owned(),
+                        status: srx_proto::A2aTaskStatus::Working,
+                        trust_rank: srx_proto::TrustRank::UntrustedExternal,
+                        summary: "ok".to_owned(),
+                    }),
+                    ag_ui_event: (i == 0).then(|| srx_proto::AgUiSurfaceEvent::RunStarted {
+                        thread_id: "t".to_owned(),
+                        run_id: "r".to_owned(),
+                    }),
+                    lsp_diag: (i == 0).then(|| srx_proto::LspDiagSummary {
+                        uri: "file:///c.rs".to_owned(),
+                        line: 1,
+                        character: 0,
+                        severity: 2,
+                        code: None,
+                        message: "warn".to_owned(),
+                    }),
+                })
+                .map_err(|e| DaemonError::Io(e.to_string()))?,
+                ext_bytes: Vec::new(),
+            };
+            let (_, is_err) = rt.handle_rpc(SocketPlane::Client, &env)?;
+            assert!(!is_err);
+        }
+
+        let diag_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_DIAG_BUNDLE,
+            body_bytes: Vec::new(),
+            ext_bytes: Vec::new(),
+        };
+        let (diag_bytes, is_err) = rt.handle_rpc(SocketPlane::Client, &diag_env)?;
+        assert!(!is_err);
+        let dto: DiagBundleDto =
+            serde_json::from_slice(&diag_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let counters = dto
+            .protocol_counters
+            .ok_or_else(|| DaemonError::Io("missing protocol_counters".to_owned()))?;
+        for key in ["mcp", "lsp", "dap", "acp", "a2a", "ag_ui"] {
+            assert!(counters.contains_key(key), "missing counter key {key}");
+        }
+        assert_eq!(
+            counters["a2a"].connections_total,
+            (srx_proto::MAX_SURFACE_A2A_TASKS + 1) as u64
+        );
+        assert_eq!(
+            counters["a2a"].queue_depth,
+            srx_proto::MAX_SURFACE_A2A_TASKS as u64
+        );
+        assert_eq!(counters["a2a"].dropped_total, 1);
+        assert_eq!(counters["ag_ui"].connections_total, 1);
+        assert_eq!(counters["ag_ui"].queue_depth, 1);
+        assert_eq!(counters["lsp"].connections_total, 1);
+        assert_eq!(counters["lsp"].queue_depth, 1);
+        assert!(counters["acp"].connections_total >= 1);
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);

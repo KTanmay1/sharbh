@@ -820,8 +820,7 @@ async fn handle_client_admin_connection(
                     }
                 }
                 let refs: Vec<&str> = negotiated.iter().map(String::as_str).collect();
-                let val = encode_cap_ext_v2(&refs)
-                    .map_err(|e| DaemonError::Io(e.to_string()))?;
+                let val = encode_cap_ext_v2(&refs).map_err(|e| DaemonError::Io(e.to_string()))?;
                 let ext = encode_ext_tlv(&[ExtTlvEntry {
                     tag: EXT_TAG_CAP_EXT_V2,
                     flags: 0,
@@ -2470,10 +2469,12 @@ async fn run_sync_rpc(
         .await;
         return;
     }
-    let Ok(permit) = Arc::clone(runtime.rpc_lanes.semaphore(Lane::for_kind(kind)))
+    let lane = Lane::for_kind(kind);
+    let Ok(permit) = Arc::clone(runtime.rpc_lanes.semaphore(lane))
         .acquire_owned()
         .await
     else {
+        runtime.rpc_lanes.record_drop(lane);
         send_err(
             out_tx,
             proto_ver,

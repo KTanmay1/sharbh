@@ -35,7 +35,9 @@ use srx_proto::{
     CMD_WAKEUP_EXPLAIN, CMD_WAKEUP_LIST, CMD_WAKEUP_UPSERT, CMD_WORKTREE_DIFF,
     CMD_WORKTREE_DIFF_FILE, CMD_WORKTREE_DIFF_SUMMARY, CMD_WORKTREE_STATUS,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(unix, test))]
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -248,6 +250,18 @@ pub struct RpcLanes {
     safety: Arc<Semaphore>,
     chat: Arc<Semaphore>,
     ui_ingress: Arc<Semaphore>,
+    protocol_dispatches: [AtomicU64; 4],
+    protocol_drops: [AtomicU64; 4],
+}
+
+fn protocol_lane_index(lane: Lane) -> Option<usize> {
+    match lane {
+        Lane::Mcp => Some(0),
+        Lane::Lsp => Some(1),
+        Lane::Debug => Some(2),
+        Lane::Agent => Some(3),
+        _ => None,
+    }
 }
 
 impl Default for RpcLanes {
@@ -278,7 +292,46 @@ impl RpcLanes {
             safety: Arc::new(Semaphore::new(usize::from(SAFETY_LANE_PERMITS))),
             chat: Arc::new(Semaphore::new(usize::from(CHAT_LANE_PERMITS))),
             ui_ingress: Arc::new(Semaphore::new(usize::from(UI_INGRESS_LANE_PERMITS))),
+            protocol_dispatches: std::array::from_fn(|_| AtomicU64::new(0)),
+            protocol_drops: std::array::from_fn(|_| AtomicU64::new(0)),
         }
+    }
+
+    /// Increments the dispatch counter when `lane` is one of the four protocol lanes.
+    pub fn record_dispatch(&self, lane: Lane) {
+        if let Some(idx) = protocol_lane_index(lane) {
+            self.protocol_dispatches[idx].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Increments the dropped counter when `lane` is one of the four protocol lanes.
+    pub fn record_drop(&self, lane: Lane) {
+        if let Some(idx) = protocol_lane_index(lane) {
+            self.protocol_drops[idx].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns live dispatch, active permit depth, and drop counters for `mcp`, `lsp`, `dap`, and `acp`.
+    pub fn protocol_lane_snapshot(&self) -> BTreeMap<String, srx_proto::ProtocolLaneCountersDto> {
+        let mut out = BTreeMap::new();
+        for (idx, key, lane, max_permits) in [
+            (0usize, "mcp", Lane::Mcp, MCP_LANE_PERMITS),
+            (1usize, "lsp", Lane::Lsp, LSP_LANE_PERMITS),
+            (2usize, "dap", Lane::Debug, DEBUG_LANE_PERMITS),
+            (3usize, "acp", Lane::Agent, AGENT_LANE_PERMITS),
+        ] {
+            let avail = self.semaphore(lane).available_permits() as u64;
+            let queue_depth = u64::from(max_permits).saturating_sub(avail);
+            out.insert(
+                key.to_owned(),
+                srx_proto::ProtocolLaneCountersDto {
+                    connections_total: self.protocol_dispatches[idx].load(Ordering::Relaxed),
+                    queue_depth,
+                    dropped_total: self.protocol_drops[idx].load(Ordering::Relaxed),
+                },
+            );
+        }
+        out
     }
 
     pub const fn semaphore(&self, lane: Lane) -> &Arc<Semaphore> {
@@ -631,5 +684,31 @@ mod tests {
         assert!(lanes.semaphore(Lane::Serial).is_closed());
         assert!(lanes.semaphore(Lane::Chat).is_closed());
         assert!(lanes.semaphore(Lane::Control).is_closed());
+    }
+
+    #[test]
+    fn protocol_lane_snapshot_tracks_dispatch_depth_and_drops() {
+        let lanes = RpcLanes::new();
+        lanes.record_dispatch(Lane::Mcp);
+        lanes.record_dispatch(Lane::Lsp);
+        lanes.record_dispatch(Lane::Debug);
+        lanes.record_dispatch(Lane::Agent);
+        lanes.record_dispatch(Lane::Serial);
+        lanes.record_drop(Lane::Debug);
+        lanes.record_drop(Lane::Control);
+
+        let held_lsp = lanes
+            .semaphore(Lane::Lsp)
+            .try_acquire()
+            .unwrap_or_else(|e| panic!("acquire lsp permit: {e}"));
+        let snap = lanes.protocol_lane_snapshot();
+        assert_eq!(snap.len(), 4);
+        assert_eq!(snap["mcp"].connections_total, 1);
+        assert_eq!(snap["mcp"].dropped_total, 0);
+        assert_eq!(snap["lsp"].queue_depth, 1);
+        assert_eq!(snap["dap"].connections_total, 1);
+        assert_eq!(snap["dap"].dropped_total, 1);
+        assert_eq!(snap["acp"].connections_total, 1);
+        drop(held_lsp);
     }
 }
