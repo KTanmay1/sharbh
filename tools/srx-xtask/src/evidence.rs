@@ -119,7 +119,7 @@ const ALPHA_EVIDENCE: &[EvidenceItem] = &[
     test(
         "0B",
         "srxd",
-        "daemon",
+        "boot",
         "daemon_cold_start_and_zero_config_rpc_roundtrip",
     ),
     test(
