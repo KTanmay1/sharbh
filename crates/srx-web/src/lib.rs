@@ -4,6 +4,7 @@
 
 //! Origin-isolated pure-Rust web workspace shell and loopback HTTP server (`app.sharbh.dev`).
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod contract;
 pub mod csp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,6 +17,7 @@ pub mod highlight;
 pub mod market;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod outliner;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod repro;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod review;
@@ -51,6 +53,7 @@ pub mod widgets_batch9;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workspace;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use contract::{
     ContractDetailPageModel, ContractListPageModel, render_contract_detail_page,
     render_contract_list_page,

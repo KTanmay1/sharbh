@@ -56,6 +56,7 @@ pub mod ptc_trace;
 pub mod ref_uri;
 pub mod roam;
 mod secret_compat;
+pub use secret_compat::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
 pub mod shell;
 #[cfg(all(not(target_arch = "wasm32"), feature = "editor"))]
 pub mod sublime;

@@ -1363,9 +1363,9 @@ impl WebEditorIsland {
         if count == 0 {
             return Ok(String::new());
         }
-        let matcher = srx_policy::LinearSecretMatcher::default();
-        if let srx_policy::ScrubStatus::SecretFound { .. } =
-            srx_policy::SecretMatcher::scan(&matcher, text.as_bytes())
+        let matcher = srx_kit::LinearSecretMatcher::default();
+        if let srx_kit::ScrubStatus::SecretFound { .. } =
+            srx_kit::SecretMatcher::scan(&matcher, text.as_bytes())
         {
             return Err(WebError::BadRequest(
                 "Cut blocked: secret token detected.".to_owned(),
