@@ -113,6 +113,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "afmoe"
             | "smallthinker"
             | "cohere2moe"
+            | "aion"
+            | "flint"
+            | "maion-coder"
     )
 }
 
@@ -1670,6 +1673,9 @@ fn load_weights_on_device(
         "afmoe" => Some("afmoe"),
         "smallthinker" => Some("smallthinker"),
         "cohere2moe" => Some("cohere2moe"),
+        "aion" => Some("aion"),
+        "flint" => Some("flint"),
+        "maion-coder" => Some("maion-coder"),
         _ => None,
     };
     let n_expert = prefix
@@ -1738,6 +1744,9 @@ fn load_weights_on_device(
                     | "afmoe"
                     | "smallthinker"
                     | "cohere2moe"
+                    | "aion"
+                    | "flint"
+                    | "maion-coder"
             )
             || n_expert > 1)
     {

@@ -130,6 +130,8 @@ pub struct GgufHeaderSummary {
     pub sliding_window: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sliding_window_pattern: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sliding_window_layers: Option<Vec<bool>>,
 }
 
 /// Memory-budget fit verdict for a model at a target context length.
@@ -2114,6 +2116,7 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
     let mut name: Option<String> = None;
     let mut file_type: Option<u32> = None;
     let mut arch_fields: Vec<(String, u32)> = Vec::new();
+    let mut arch_bool_arrays: Vec<(String, Vec<bool>)> = Vec::new();
 
     for _ in 0..kv_count {
         let key = read_string(&mut reader, MAX_KEY_BYTES, "gguf metadata key")?;
@@ -2129,6 +2132,10 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
                 file_type = Some(ft);
             } else {
                 skip_value(&mut reader, vtype, 0)?;
+            }
+        } else if key.ends_with(".attention.sliding_window_pattern") && vtype == 9 {
+            if let Some(arr) = read_bool_array_if_bool(&mut reader)? {
+                arch_bool_arrays.push((key, arr));
             }
         } else if is_interesting_arch_suffix(&key) {
             if let Some(n) = read_int_as_u32(&mut reader, vtype)? {
@@ -2168,6 +2175,17 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
     let sliding_window_pattern = find_arch_u32("attention.sliding_window_pattern")
         .or_else(|| find_arch_u32("attention.sliding_window_type"))
         .filter(|&v| v > 0);
+    let swa_bool_full = format!("{arch}.attention.sliding_window_pattern");
+    let sliding_window_layers = arch_bool_arrays
+        .iter()
+        .find(|(k, _)| *k == swa_bool_full)
+        .map(|(_, v)| v.clone())
+        .or_else(|| {
+            arch_bool_arrays
+                .iter()
+                .find(|(k, _)| k.ends_with(".attention.sliding_window_pattern"))
+                .map(|(_, v)| v.clone())
+        });
 
     let q_label = file_type.map_or("unknown", quant_label).to_owned();
     Ok(GgufHeaderSummary {
@@ -2188,6 +2206,7 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
         expert_used_count,
         sliding_window,
         sliding_window_pattern,
+        sliding_window_layers,
     })
 }
 
@@ -2513,6 +2532,20 @@ pub fn effective_kv_layer_tokens_for_range(
         return 0;
     }
     if let Some(w) = summary.sliding_window.filter(|&v| v > 0) {
+        let swa_cap = w
+            .saturating_add(SWA_RING_SLACK_TOKENS as u32)
+            .min(ctx_tokens);
+        if let Some(ref layers) = summary.sliding_window_layers
+            && !layers.is_empty()
+        {
+            let mut total = 0u128;
+            for layer_idx in start_layer..end_layer {
+                let is_sliding = layers.get(layer_idx as usize).copied().unwrap_or(false);
+                total =
+                    total.saturating_add(u128::from(if is_sliding { swa_cap } else { ctx_tokens }));
+            }
+            return total;
+        }
         let pattern = summary
             .sliding_window_pattern
             .filter(|&p| p > 0)
@@ -2535,9 +2568,6 @@ pub fn effective_kv_layer_tokens_for_range(
             .or_else(|| (summary.architecture == "gpt-oss").then_some(2))
             .or_else(|| (summary.architecture == "plamo3").then_some(8));
         let dense_first = matches!(summary.architecture.as_str(), "smallthinker" | "cohere2moe");
-        let swa_cap = w
-            .saturating_add(SWA_RING_SLACK_TOKENS as u32)
-            .min(ctx_tokens);
         let mut total = 0u128;
         for layer_idx in start_layer..end_layer {
             let is_sliding = pattern.is_none_or(|p| {
@@ -2696,6 +2726,38 @@ fn read_int_as_u32<R: Read>(r: &mut R, vtype: u32) -> Result<Option<u32>, LlmErr
     }
 }
 
+fn read_bool_array_if_bool<R: Read + Seek>(r: &mut R) -> Result<Option<Vec<bool>>, LlmError> {
+    const MAX_SWA_PATTERN_LEN: u64 = 4_096;
+    let elem_type = read_u32(r, "array elem type")?;
+    let count = read_u64(r, "array count")?;
+    if count > MAX_ARRAY_LEN {
+        return Err(LlmError::TransportFailed {
+            detail: format!("gguf array length {count} exceeds cap {MAX_ARRAY_LEN}"),
+        });
+    }
+    if elem_type == 7 && count > 0 && count <= MAX_SWA_PATTERN_LEN {
+        let len = usize::try_from(count).map_err(|_| LlmError::TransportFailed {
+            detail: "gguf bool array length overflow".to_owned(),
+        })?;
+        let mut raw = vec![0u8; len];
+        read_exact_err(r, &mut raw, "bool array")?;
+        return Ok(Some(raw.into_iter().map(|b| b != 0).collect()));
+    }
+    if let Some(sz) = fixed_scalar_bytes(elem_type) {
+        let total = count
+            .checked_mul(sz)
+            .ok_or_else(|| LlmError::TransportFailed {
+                detail: "gguf array byte length overflow".to_owned(),
+            })?;
+        skip_bytes(r, total, "array")?;
+        return Ok(None);
+    }
+    for _ in 0..count {
+        skip_value(r, elem_type, 1)?;
+    }
+    Ok(None)
+}
+
 fn fixed_scalar_bytes(vtype: u32) -> Option<u64> {
     match vtype {
         0 | 1 | 7 => Some(1), // u8, i8, bool
@@ -2815,6 +2877,16 @@ mod tests {
         }
     }
 
+    fn push_kv_bool_array(out: &mut Vec<u8>, k: &str, vals: &[bool]) {
+        push_str(out, k);
+        out.extend_from_slice(&9u32.to_le_bytes());
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(&(vals.len() as u64).to_le_bytes());
+        for &v in vals {
+            out.push(u8::from(v));
+        }
+    }
+
     fn write_synthetic_gguf(
         path: &PathBuf,
         version: u32,
@@ -2831,6 +2903,7 @@ mod tests {
                 KvVal::Str(s) => push_kv_str(&mut buf, k, s),
                 KvVal::U32(n) => push_kv_u32(&mut buf, k, *n),
                 KvVal::StrArr(arr) => push_kv_str_array(&mut buf, k, arr),
+                KvVal::BoolArr(arr) => push_kv_bool_array(&mut buf, k, arr),
             }
         }
         std::fs::write(path, &buf).unwrap_or_else(|e| panic!("write gguf: {e}"));
@@ -2840,6 +2913,7 @@ mod tests {
         Str(&'a str),
         U32(u32),
         StrArr(&'a [&'a str]),
+        BoolArr(&'a [bool]),
     }
 
     #[test]
@@ -2942,6 +3016,7 @@ mod tests {
             expert_used_count: None,
             sliding_window: None,
             sliding_window_pattern: None,
+            sliding_window_layers: None,
         };
         let mut moe = dense.clone();
         moe.architecture = "qwen2moe".to_owned();
@@ -3452,6 +3527,7 @@ mod tests {
             expert_used_count: None,
             sliding_window: None,
             sliding_window_pattern: None,
+            sliding_window_layers: None,
         };
         let f16 = predict_fit_from_summary_with_kv_quant(&summary, 16_384, 4_500, KvQuantMode::F16);
         let q8 = predict_fit_from_summary_with_kv_quant(&summary, 16_384, 4_500, KvQuantMode::Q8_0);
@@ -3879,6 +3955,45 @@ mod tests {
                 "{arch} range 2..4 should be 2 SWA"
             );
         }
+
+        let aion_path = tmp_path("aion-swa-bool-array");
+        let aion_pattern = [true, false, true, true];
+        write_synthetic_gguf(
+            &aion_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("aion")),
+                ("aion.block_count", KvVal::U32(4)),
+                ("aion.embedding_length", KvVal::U32(1_024)),
+                ("aion.attention.head_count", KvVal::U32(8)),
+                ("aion.attention.head_count_kv", KvVal::U32(2)),
+                ("aion.attention.sliding_window", KvVal::U32(1_024)),
+                (
+                    "aion.attention.sliding_window_pattern",
+                    KvVal::BoolArr(&aion_pattern),
+                ),
+            ],
+        );
+        let aion_summary =
+            parse_gguf_header(&aion_path).unwrap_or_else(|e| panic!("parse aion header: {e}"));
+        let _ = std::fs::remove_file(&aion_path);
+        assert_eq!(
+            aion_summary.sliding_window_layers.as_deref(),
+            Some(&aion_pattern[..])
+        );
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&aion_summary, 0, 2, 16_384),
+            swa_cap_1024 + 16_384
+        );
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&aion_summary, 2, 4, 16_384),
+            2 * swa_cap_1024
+        );
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&aion_summary, 0, 4, 16_384),
+            3 * swa_cap_1024 + 16_384
+        );
     }
 
     #[test]

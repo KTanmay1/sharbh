@@ -3167,6 +3167,7 @@ fn fleet_pipeline_planner_splits_by_capacity_and_enforces_wired_gates() -> Resul
         context_length: Some(32_768),
         sliding_window: None,
         sliding_window_pattern: None,
+        sliding_window_layers: None,
         expert_count: Some(32),
         expert_used_count: Some(4),
     };
@@ -3668,6 +3669,7 @@ fn fleet_pipeline_planner_sizes_hybrid_swa_stages_by_layer_range() -> Result<(),
         context_length: Some(32_768),
         sliding_window: Some(1024),
         sliding_window_pattern: Some(6),
+        sliding_window_layers: None,
         expert_count: None,
         expert_used_count: None,
     };

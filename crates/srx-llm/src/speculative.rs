@@ -697,6 +697,7 @@ mod tests {
             expert_used_count: None,
             sliding_window: None,
             sliding_window_pattern: None,
+            sliding_window_layers: None,
         }
     }
 
