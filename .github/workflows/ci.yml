@@ -44,7 +44,20 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check formatting
+        if: matrix.os != 'windows-latest'
         run: cargo fmt --all -- --check
+
+      # `cargo fmt --all` passes every target to one rustfmt process, which exceeds the Windows
+      # command-line limit (os error 206), so check one package at a time there. `tools/srx-font`
+      # is a path dependency that `--all` also covers.
+      - name: Check formatting on Windows
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for manifest in crates/*/Cargo.toml tools/srx-font/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" -- --check
+          done
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
