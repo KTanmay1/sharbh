@@ -431,3 +431,254 @@ fn ocpatch_rejects_encoded_traversal_protocol_relative_oversized_and_sanitizes_e
         other => panic!("expected ProxyRequired, got {other:?}"),
     }
 }
+
+#[test]
+fn offline_mode_and_tuf_pinned_keys_enforce_invariants() {
+    let (_policy, manifest, base, patch, target) = build_signed_fixture();
+    let sk = SigningKey::from_bytes(&[0x33u8; 32]);
+    let pk = sk.verifying_key().to_bytes();
+
+    // Empty, zero, weak, and oversized key sets fail closed.
+    assert!(matches!(
+        UpdaterPolicy::from_verified_tuf_keys(true, "http://127.0.0.1:43123", &[]),
+        Err(OcpatchError::InvalidSignature)
+    ));
+    assert!(matches!(
+        UpdaterPolicy::from_verified_tuf_keys(true, "http://127.0.0.1:43123", &[[0u8; 32]]),
+        Err(OcpatchError::InvalidSignature)
+    ));
+    let mut weak_pk = [0u8; 32];
+    weak_pk[0] = 1;
+    assert!(matches!(
+        UpdaterPolicy::from_verified_tuf_keys(true, "http://127.0.0.1:43123", &[weak_pk]),
+        Err(OcpatchError::InvalidSignature)
+    ));
+    let too_many = vec![pk; srx_sandbox::MAX_PINNED_UPDATER_KEYS + 1];
+    assert!(matches!(
+        UpdaterPolicy::from_verified_tuf_keys(true, "http://127.0.0.1:43123", &too_many),
+        Err(OcpatchError::InvalidSignature)
+    ));
+
+    // Duplicate valid keys deduplicate preserving order.
+    let policy = UpdaterPolicy::from_verified_tuf_keys(true, "http://127.0.0.1:1", &[pk, pk])
+        .unwrap_or_else(|e| panic!("valid tuf keys failed: {e}"));
+    assert_eq!(policy.pinned_verifying_keys, vec![pk]);
+
+    // OfflineFromDir bypasses proxy URL requirement but still checks opt-in and signature.
+    let disabled = UpdaterPolicy::from_verified_tuf_keys(false, "http://127.0.0.1:1", &[pk])
+        .unwrap_or_else(|e| panic!("disabled policy: {e}"));
+    assert!(matches!(
+        srx_sandbox::apply_ocpatch_v1_with_mode(
+            &disabled,
+            &manifest,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+            &base,
+            &patch,
+            &IdentityDecompressor,
+        ),
+        Err(OcpatchError::UpdaterDisabled)
+    ));
+
+    let out = srx_sandbox::apply_ocpatch_v1_with_mode(
+        &policy,
+        &manifest,
+        srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+        &base,
+        &patch,
+        &IdentityDecompressor,
+    )
+    .unwrap_or_else(|e| panic!("offline apply failed: {e}"));
+    assert_eq!(out, target);
+
+    let mut bad_sig = manifest;
+    bad_sig.ed25519_sig[0] ^= 0x01;
+    assert!(matches!(
+        srx_sandbox::verify_ocpatch_manifest_with_mode(
+            &policy,
+            &bad_sig,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+        ),
+        Err(OcpatchError::InvalidSignature)
+    ));
+}
+
+#[test]
+fn ocpatch_bundle_patches_multiple_binaries_and_rejects_hazards() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root =
+        std::env::temp_dir().join(format!("srx-ocpatch-bundle-{}-{nanos}", std::process::id()));
+    let base_root = root.join("base");
+    let patch_dir = root.join("patches");
+    let stage_root = root.join("stage");
+    fs::create_dir_all(base_root.join("bin")).unwrap_or_else(|e| panic!("mkdir bin: {e}"));
+    fs::create_dir_all(base_root.join("libexec/sharbh"))
+        .unwrap_or_else(|e| panic!("mkdir libexec: {e}"));
+    fs::create_dir_all(&patch_dir).unwrap_or_else(|e| panic!("mkdir patches: {e}"));
+    fs::create_dir_all(&stage_root).unwrap_or_else(|e| panic!("mkdir stage: {e}"));
+
+    let sk = SigningKey::from_bytes(&[0x55u8; 32]);
+    let policy = UpdaterPolicy::from_verified_tuf_keys(
+        true,
+        "http://127.0.0.1:1",
+        &[sk.verifying_key().to_bytes()],
+    )
+    .unwrap_or_else(|e| panic!("policy: {e}"));
+
+    let mk_entry = |rel: &str, patch_file: &str, base: &[u8], tgt: &[u8]| {
+        fs::write(base_root.join(rel), base).unwrap_or_else(|e| panic!("write base: {e}"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(base_root.join(rel), fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|e| panic!("chmod base: {e}"));
+        }
+        let patch = encode_ocpatch_v1(&[DeltaOp::Insert(tgt.to_vec())])
+            .unwrap_or_else(|e| panic!("encode: {e}"));
+        fs::write(patch_dir.join(patch_file), &patch)
+            .unwrap_or_else(|e| panic!("write patch: {e}"));
+        let mut manifest = OcpatchManifest {
+            version: "9.1.0".to_owned(),
+            base_sha256: sha256_bytes(base),
+            target_sha256: sha256_bytes(tgt),
+            patch_sha256: sha256_bytes(&patch),
+            target_len: tgt.len() as u64,
+            compression: OcpatchCompression::Identity,
+            ed25519_sig: [0u8; 64],
+        };
+        sign_ocpatch_manifest(&mut manifest, &sk);
+        srx_sandbox::OcpatchBinaryEntry {
+            rel_path: rel.to_owned(),
+            patch_filename: patch_file.to_owned(),
+            manifest,
+        }
+    };
+
+    let e1 = mk_entry("bin/srx", "srx.ocpatch", b"srx-v1", b"srx-v2");
+    let e2 = mk_entry(
+        "libexec/sharbh/srxd",
+        "srxd.ocpatch",
+        b"srxd-v1",
+        b"srxd-v2",
+    );
+    let bundle = srx_sandbox::OcpatchBundleManifest {
+        schema_version: srx_sandbox::OCPATCH_BUNDLE_SCHEMA_VERSION,
+        version: "9.1.0".to_owned(),
+        target: "aarch64-apple-darwin".to_owned(),
+        entries: vec![e1.clone(), e2.clone()],
+    };
+
+    // Valid roundtrip preserves executable mode on Unix.
+    let written = srx_sandbox::apply_ocpatch_bundle_v1(
+        &policy,
+        &bundle,
+        srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+        &base_root,
+        &patch_dir,
+        &stage_root,
+        &IdentityDecompressor,
+    )
+    .unwrap_or_else(|e| panic!("bundle apply failed: {e}"));
+    assert_eq!(written, vec!["bin/srx", "libexec/sharbh/srxd"]);
+    assert_eq!(
+        fs::read(stage_root.join("bin/srx")).unwrap_or_else(|e| panic!("read srx: {e}")),
+        b"srx-v2"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(stage_root.join("bin/srx"))
+            .unwrap_or_else(|e| panic!("stat srx: {e}"))
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o755);
+    }
+
+    // Reject path traversal.
+    let mut bad_trav = bundle.clone();
+    bad_trav.entries[0].rel_path = "../escape".to_owned();
+    assert!(
+        srx_sandbox::validate_ocpatch_bundle(
+            &policy,
+            &bad_trav,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir
+        )
+        .is_err()
+    );
+
+    // Reject case-insensitive target collision.
+    let mut bad_col = bundle.clone();
+    bad_col.entries[1].rel_path = "bin/Srx".to_owned();
+    assert!(
+        srx_sandbox::validate_ocpatch_bundle(
+            &policy,
+            &bad_col,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir
+        )
+        .is_err()
+    );
+
+    // Reject version mismatch between bundle and entry manifest.
+    let mut bad_ver = bundle.clone();
+    bad_ver.version = "9.2.0".to_owned();
+    assert!(
+        srx_sandbox::validate_ocpatch_bundle(
+            &policy,
+            &bad_ver,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir
+        )
+        .is_err()
+    );
+
+    // Reject aggregate target cap overflow.
+    let mut big_entry = e1.clone();
+    big_entry.manifest.target_len = srx_sandbox::MAX_OCPATCH_TARGET_BYTES as u64;
+    sign_ocpatch_manifest(&mut big_entry.manifest, &sk);
+    let mut entries = Vec::new();
+    for i in 0..5 {
+        let mut clone = big_entry.clone();
+        clone.rel_path = format!("bin/b{i}");
+        clone.patch_filename = format!("b{i}.ocpatch");
+        entries.push(clone);
+    }
+    let bad_cap = srx_sandbox::OcpatchBundleManifest {
+        schema_version: srx_sandbox::OCPATCH_BUNDLE_SCHEMA_VERSION,
+        version: "9.1.0".to_owned(),
+        target: "aarch64-apple-darwin".to_owned(),
+        entries,
+    };
+    assert!(matches!(
+        srx_sandbox::validate_ocpatch_bundle(
+            &policy,
+            &bad_cap,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir
+        ),
+        Err(OcpatchError::TargetTooLarge { .. })
+    ));
+
+    // Reject tampered patch digest.
+    let stage_tamper = root.join("stage-tamper");
+    fs::create_dir_all(&stage_tamper).unwrap_or_else(|e| panic!("mkdir stage_tamper: {e}"));
+    fs::write(patch_dir.join("srx.ocpatch"), b"tampered")
+        .unwrap_or_else(|e| panic!("write tamper: {e}"));
+    assert!(matches!(
+        srx_sandbox::apply_ocpatch_bundle_v1(
+            &policy,
+            &bundle,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+            &base_root,
+            &patch_dir,
+            &stage_tamper,
+            &IdentityDecompressor,
+        ),
+        Err(OcpatchError::PatchDigestMismatch)
+    ));
+
+    let _ = fs::remove_dir_all(&root);
+}

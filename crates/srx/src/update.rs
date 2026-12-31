@@ -27,6 +27,10 @@ use srx_proto::{
 use srx_sandbox::{
     HubDownloadPolicy, HubFetchTarget, PinnedAllowRule, download_hub_artifact_blocking,
 };
+use srx_sandbox::{
+    IdentityDecompressor, OcpatchBundleManifest, OcpatchFetchMode, UpdaterPolicy,
+    apply_ocpatch_bundle_v1,
+};
 use srx_store::{
     AuditStore, KERNEL_SCHEMA_VERSION, migration_backup_path_for,
     rollback_kernel_db_with_security_replay,
@@ -51,6 +55,7 @@ sarvex@sharbh,sarvex.jatasra@gmail.com namespaces=\"file,git\" ssh-ed25519 AAAAC
 pub const DEFAULT_PRINCIPAL: &str = "sarvex@sharbh";
 pub const DEFAULT_NAMESPACE: &str = "file";
 pub const RELEASE_TRUST_BUNDLE_FILENAME: &str = "ReleaseTrustBundle.json";
+pub const OCPATCH_BUNDLE_FILENAME: &str = "ocpatch-bundle.json";
 
 const ALLOWED_DOWNLOAD_PREFIX: &str = "https://github.com/Tantrh/sharbh/releases/download/";
 #[cfg(feature = "online-update")]
@@ -284,6 +289,9 @@ pub struct UpdateArgs {
     /// Verify offline Sigstore/Rekor build provenance bundle (`<archive>.sigstore.json`).
     #[arg(long)]
     pub verify_provenance: bool,
+    /// Opt in to applying signed `ocpatch-v1` per-binary deltas from `--from-dir`.
+    #[arg(long)]
+    pub delta: bool,
     /// Apply the verified update on standalone installs (without --yes, runs check/plan only).
     #[arg(long)]
     pub yes: bool,
@@ -1844,6 +1852,42 @@ fn should_promote_prev_slot(existing: Option<&UpdateState>) -> bool {
     }
 }
 
+enum StageSource<'a> {
+    FullArchive {
+        archive: &'a Path,
+        expected_sha256: &'a str,
+    },
+    OcpatchDelta {
+        bundle: &'a OcpatchBundleManifest,
+        patch_dir: &'a Path,
+        policy: &'a UpdaterPolicy,
+    },
+}
+
+fn extract_tuf_targets_ed25519_keys(active_root_json: &str) -> Result<Vec<[u8; 32]>, String> {
+    let root: TufRootMetadata = serde_json::from_str(active_root_json)
+        .map_err(|e| format!("invalid verified active_root_json: {e}"))?;
+    let class = release_artifact_class();
+    let role = root
+        .targets
+        .get(&class)
+        .ok_or_else(|| "verified TUF root is missing os_release targets delegation".to_owned())?;
+    if role.key_ids.is_empty() {
+        return Err("verified TUF os_release targets role has no key_ids".to_owned());
+    }
+    let mut out = Vec::with_capacity(role.key_ids.len());
+    for key_id in &role.key_ids {
+        let hex = root
+            .keys
+            .get(key_id)
+            .ok_or_else(|| format!("TUF targets key_id '{key_id}' missing from root.keys"))?;
+        let pk = decode_hex_seed_32(hex)
+            .map_err(|_| format!("invalid hex Ed25519 key for TUF key_id '{key_id}'"))?;
+        out.push(pk);
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_standalone_archive(
     archive: &Path,
@@ -1855,11 +1899,41 @@ fn apply_standalone_archive(
     verified_bundle: &VerifiedReleaseBundle,
     effective_floor: Option<String>,
 ) -> Result<(), String> {
-    let actual_sha = sha256_hex_file(archive)?;
-    if !ct_eq_hex(&actual_sha, expected_sha256) {
-        return Err(format!(
-            "archive SHA-256 verification failed: expected {expected_sha256}, got {actual_sha}"
-        ));
+    apply_standalone_stage(
+        StageSource::FullArchive {
+            archive,
+            expected_sha256,
+        },
+        native_sig_kind,
+        prefix,
+        unix_libexec,
+        new_version,
+        verified_bundle,
+        effective_floor,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_standalone_stage(
+    source: StageSource<'_>,
+    native_sig_kind: &str,
+    prefix: &Path,
+    unix_libexec: bool,
+    new_version: &str,
+    verified_bundle: &VerifiedReleaseBundle,
+    effective_floor: Option<String>,
+) -> Result<(), String> {
+    if let StageSource::FullArchive {
+        archive,
+        expected_sha256,
+    } = source
+    {
+        let actual_sha = sha256_hex_file(archive)?;
+        if !ct_eq_hex(&actual_sha, expected_sha256) {
+            return Err(format!(
+                "archive SHA-256 verification failed: expected {expected_sha256}, got {actual_sha}"
+            ));
+        }
     }
     if let Ok(meta) = fs::symlink_metadata(prefix)
         && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
@@ -1886,7 +1960,27 @@ fn apply_standalone_archive(
     create_private_dir_exclusive(&staging, "staging")?;
 
     let res = (|| -> Result<(), String> {
-        extract_archive(archive, &staging)?;
+        match source {
+            StageSource::FullArchive { archive, .. } => {
+                extract_archive(archive, &staging)?;
+            }
+            StageSource::OcpatchDelta {
+                bundle,
+                patch_dir,
+                policy,
+            } => {
+                let _ = apply_ocpatch_bundle_v1(
+                    policy,
+                    bundle,
+                    OcpatchFetchMode::OfflineFromDir,
+                    prefix,
+                    patch_dir,
+                    &staging,
+                    &IdentityDecompressor,
+                )
+                .map_err(|e| format!("ocpatch-v1 delta apply failed: {e}"))?;
+            }
+        }
         verify_staged_tree_safe(&staging)?;
         let staged_srx = if unix_libexec || staging.join("bin/srx").is_file() {
             staging.join("bin/srx")
@@ -2737,6 +2831,11 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
     if org_mdm_active && args.release_root.is_some() {
         return Err("--release-root override is forbidden when OrgMdm policy is active".to_owned());
     }
+    if args.delta && args.from_dir.is_none() {
+        return Err(format!(
+            "--delta requires --from-dir <dir> with signed {OCPATCH_BUNDLE_FILENAME}"
+        ));
+    }
 
     let current_raw = env!("CARGO_PKG_VERSION");
     let current_ver = SemVer::parse(current_raw)?;
@@ -3020,34 +3119,77 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
                 unix_libexec,
             } = origin
         {
-            let archive_path = if args.from_dir.is_some() {
-                work_dir.join(&artifact.filename)
-            } else {
-                let dst = work_dir.join(&artifact.filename);
-                download_https_file(
-                    &artifact.url,
-                    &dst,
-                    MAX_ARCHIVE_BYTES,
-                    Some(artifact.sha256.clone()),
-                    args.allow_update_egress,
+            if args.delta {
+                let delta_manifest_path = work_dir.join(OCPATCH_BUNDLE_FILENAME);
+                if !delta_manifest_path.is_file() {
+                    return Err(format!(
+                        "--delta requires '{}' inside --from-dir '{}'",
+                        OCPATCH_BUNDLE_FILENAME,
+                        work_dir.display()
+                    ));
+                }
+                let raw_bundle = read_regular_capped(&delta_manifest_path, MAX_MANIFEST_BYTES)?;
+                let delta_bundle: OcpatchBundleManifest = serde_json::from_slice(&raw_bundle)
+                    .map_err(|e| format!("invalid {OCPATCH_BUNDLE_FILENAME}: {e}"))?;
+                if delta_bundle.version != latest_raw {
+                    return Err(format!(
+                        "{OCPATCH_BUNDLE_FILENAME} version '{}' does not match release '{latest_raw}'",
+                        delta_bundle.version
+                    ));
+                }
+                if delta_bundle.target != target {
+                    return Err(format!(
+                        "{OCPATCH_BUNDLE_FILENAME} target '{}' does not match host '{target}'",
+                        delta_bundle.target
+                    ));
+                }
+                let tuf_keys = extract_tuf_targets_ed25519_keys(&verified_bundle.active_root_json)?;
+                let delta_policy =
+                    UpdaterPolicy::from_verified_tuf_keys(true, "http://127.0.0.1:1", &tuf_keys)
+                        .map_err(|e| format!("invalid TUF targets key set for ocpatch-v1: {e}"))?;
+                apply_standalone_stage(
+                    StageSource::OcpatchDelta {
+                        bundle: &delta_bundle,
+                        patch_dir: &work_dir,
+                        policy: &delta_policy,
+                    },
+                    &bundle_meta.native_sig_kind,
+                    prefix,
+                    unix_libexec,
+                    &latest_raw,
+                    &verified_bundle,
+                    effective_floor,
                 )?;
-                dst
-            };
-            verify_optional_sigstore_provenance(
-                &archive_path,
-                &artifact.sha256,
-                args.verify_provenance || org_mdm_active,
-            )?;
-            apply_standalone_archive(
-                &archive_path,
-                &artifact.sha256,
-                &bundle_meta.native_sig_kind,
-                prefix,
-                unix_libexec,
-                &latest_raw,
-                &verified_bundle,
-                effective_floor,
-            )?;
+            } else {
+                let archive_path = if args.from_dir.is_some() {
+                    work_dir.join(&artifact.filename)
+                } else {
+                    let dst = work_dir.join(&artifact.filename);
+                    download_https_file(
+                        &artifact.url,
+                        &dst,
+                        MAX_ARCHIVE_BYTES,
+                        Some(artifact.sha256.clone()),
+                        args.allow_update_egress,
+                    )?;
+                    dst
+                };
+                verify_optional_sigstore_provenance(
+                    &archive_path,
+                    &artifact.sha256,
+                    args.verify_provenance || org_mdm_active,
+                )?;
+                apply_standalone_archive(
+                    &archive_path,
+                    &artifact.sha256,
+                    &bundle_meta.native_sig_kind,
+                    prefix,
+                    unix_libexec,
+                    &latest_raw,
+                    &verified_bundle,
+                    effective_floor,
+                )?;
+            }
             applied = true;
         }
 
@@ -3526,6 +3668,7 @@ mod tests {
             state_dir: Some(state_dir.clone()),
             allow_update_egress: false,
             verify_provenance: false,
+            delta: false,
             yes: true,
             json: false,
         })
@@ -3571,6 +3714,7 @@ mod tests {
             state_dir: None,
             allow_update_egress: false,
             verify_provenance: false,
+            delta: false,
             yes: false,
             json: false,
         })

@@ -1232,3 +1232,193 @@ fn update_check_airgap_default_hints_from_dir_and_allow_egress() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn offline_delta_update_applies_ocpatch_bundle_and_rolls_back() {
+    use srx_sandbox::{
+        DeltaOp, OCPATCH_BUNDLE_SCHEMA_VERSION, OcpatchBinaryEntry, OcpatchBundleManifest,
+        OcpatchCompression, OcpatchManifest, encode_ocpatch_v1, sha256_bytes,
+        sign_ocpatch_manifest,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tmp_dir("delta-e2e");
+    let home = dir.join("home");
+    let prefix = dir.join("prefix");
+    let state_dir = dir.join("state");
+    let rel_dir = dir.join("rel");
+    fs::create_dir_all(&home).unwrap_or_else(|e| panic!("mkdir home: {e}"));
+    fs::create_dir_all(prefix.join("bin")).unwrap_or_else(|e| panic!("mkdir bin: {e}"));
+    fs::create_dir_all(prefix.join("libexec/sharbh"))
+        .unwrap_or_else(|e| panic!("mkdir libexec: {e}"));
+    fs::create_dir_all(&state_dir).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    fs::create_dir_all(&rel_dir).unwrap_or_else(|e| panic!("mkdir rel: {e}"));
+
+    // Seed v1.0.0 installed binaries.
+    let srx_v1 = b"#!/bin/sh\necho 'srx 1.0.0'\n".to_vec();
+    let srxd_v1 = b"#!/bin/sh\necho 'srxd 1.0.0'\n".to_vec();
+    fs::write(prefix.join("bin/srx"), &srx_v1).unwrap_or_else(|e| panic!("write srx v1: {e}"));
+    fs::write(prefix.join("libexec/sharbh/srxd"), &srxd_v1)
+        .unwrap_or_else(|e| panic!("write srxd v1: {e}"));
+    fs::set_permissions(prefix.join("bin/srx"), fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|e| panic!("chmod srx v1: {e}"));
+    fs::set_permissions(
+        prefix.join("libexec/sharbh/srxd"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap_or_else(|e| panic!("chmod srxd v1: {e}"));
+
+    let keys = TestKeys::from_offset(42);
+    let now = system_utc_secs();
+    let root = keys.root(1, now + 365 * 24 * 3600);
+    let root_path = dir.join("release-root.json");
+    fs::write(
+        &root_path,
+        serde_json::to_vec(&root).unwrap_or_else(|e| panic!("ser root: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write root: {e}"));
+
+    let ssh_key = dir.join("id_ed25519");
+    let keygen = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&ssh_key)
+        .status()
+        .unwrap_or_else(|e| panic!("ssh-keygen: {e}"));
+    assert!(keygen.success());
+    let pub_line = fs::read_to_string(dir.join("id_ed25519.pub"))
+        .unwrap_or_else(|e| panic!("read pub: {e}"))
+        .trim()
+        .to_owned();
+    let signers_path = dir.join("allowed_signers");
+    fs::write(
+        &signers_path,
+        format!("sarvex@sharbh namespaces=\"file,git\" {pub_line}\n"),
+    )
+    .unwrap_or_else(|e| panic!("write signers: {e}"));
+    let b64_part = pub_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("bad pub line"));
+    let blob = srx_policy::decode_base64_bounded(b64_part, 256)
+        .unwrap_or_else(|e| panic!("decode pub blob: {e}"));
+    let raw_pk = &blob[blob.len() - 32..];
+    let ssh_pub_sha = sha256_hex(raw_pk);
+
+    let new_ver = "9.8.0";
+    write_signed_release_dir(
+        &rel_dir,
+        new_ver,
+        &keys,
+        &root,
+        &ssh_key,
+        &ssh_pub_sha,
+        1,
+        false,
+    );
+
+    // Build signed ocpatch-bundle.json signed by the verified TUF targets key.
+    let srx_v2 = format!("#!/bin/sh\necho 'srx {new_ver}'\n").into_bytes();
+    let srxd_v2 = format!("#!/bin/sh\necho 'srxd {new_ver}'\n").into_bytes();
+    let mk_delta = |rel: &str, patch_name: &str, base: &[u8], tgt: &[u8]| {
+        let patch = encode_ocpatch_v1(&[DeltaOp::Insert(tgt.to_vec())])
+            .unwrap_or_else(|e| panic!("encode delta: {e}"));
+        fs::write(rel_dir.join(patch_name), &patch).unwrap_or_else(|e| panic!("write patch: {e}"));
+        let mut manifest = OcpatchManifest {
+            version: new_ver.to_owned(),
+            base_sha256: sha256_bytes(base),
+            target_sha256: sha256_bytes(tgt),
+            patch_sha256: sha256_bytes(&patch),
+            target_len: tgt.len() as u64,
+            compression: OcpatchCompression::Identity,
+            ed25519_sig: [0u8; 64],
+        };
+        sign_ocpatch_manifest(&mut manifest, &keys.tg);
+        OcpatchBinaryEntry {
+            rel_path: rel.to_owned(),
+            patch_filename: patch_name.to_owned(),
+            manifest,
+        }
+    };
+    let delta_bundle = OcpatchBundleManifest {
+        schema_version: OCPATCH_BUNDLE_SCHEMA_VERSION,
+        version: new_ver.to_owned(),
+        target: current_target_triple().to_owned(),
+        entries: vec![
+            mk_delta("bin/srx", "srx.ocpatch", &srx_v1, &srx_v2),
+            mk_delta("libexec/sharbh/srxd", "srxd.ocpatch", &srxd_v1, &srxd_v2),
+        ],
+    };
+    fs::write(
+        rel_dir.join("ocpatch-bundle.json"),
+        serde_json::to_vec(&delta_bundle).unwrap_or_else(|e| panic!("ser delta: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write delta bundle: {e}"));
+
+    // Fail closed if --delta is passed without --from-dir.
+    let missing_dir = Command::new(env!("CARGO_BIN_EXE_srx"))
+        .args(["update", "--delta", "--state-dir"])
+        .arg(&state_dir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .output()
+        .unwrap_or_else(|e| panic!("run --delta without from-dir: {e}"));
+    assert!(!missing_dir.status.success());
+
+    // Apply signed offline delta bundle.
+    let apply = Command::new(env!("CARGO_BIN_EXE_srx"))
+        .args(["update", "--from-dir"])
+        .arg(&rel_dir)
+        .args(["--signers"])
+        .arg(&signers_path)
+        .args(["--release-root"])
+        .arg(&root_path)
+        .args(["--install-prefix"])
+        .arg(&prefix)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .args(["--delta", "--yes"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .output()
+        .unwrap_or_else(|e| panic!("run srx update --delta --yes: {e}"));
+    assert!(
+        apply.status.success(),
+        "delta update failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&apply.stdout),
+        String::from_utf8_lossy(&apply.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(prefix.join("bin/srx")).unwrap_or_else(|e| panic!("read srx: {e}")),
+        format!("#!/bin/sh\necho 'srx {new_ver}'\n")
+    );
+    assert_eq!(
+        fs::read_to_string(prefix.join("bin/srx.prev"))
+            .unwrap_or_else(|e| panic!("read srx.prev: {e}")),
+        "#!/bin/sh\necho 'srx 1.0.0'\n"
+    );
+
+    // Rollback restores v1.0.0 cleanly.
+    let rb = Command::new(env!("CARGO_BIN_EXE_srx"))
+        .args(["update", "rollback", "--install-prefix"])
+        .arg(&prefix)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .output()
+        .unwrap_or_else(|e| panic!("run rollback: {e}"));
+    assert!(
+        rb.status.success(),
+        "rollback failed: stderr={}",
+        String::from_utf8_lossy(&rb.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(prefix.join("bin/srx")).unwrap_or_else(|e| panic!("read restored: {e}")),
+        "#!/bin/sh\necho 'srx 1.0.0'\n"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

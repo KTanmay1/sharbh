@@ -5,7 +5,12 @@
 //! base/patch/target SHA-256 digests, and constant-time hash verification.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -21,6 +26,22 @@ pub const MAX_OCPATCH_TARGET_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_OCPATCH_OPS: usize = 65_536;
 /// Maximum number of pinned Ed25519 verifying keys allowed in [`UpdaterPolicy`].
 pub const MAX_PINNED_UPDATER_KEYS: usize = 64;
+/// Schema version for multi-binary [`OcpatchBundleManifest`] files.
+pub const OCPATCH_BUNDLE_SCHEMA_VERSION: u32 = 1;
+/// Maximum number of binary patch targets inside one [`OcpatchBundleManifest`].
+pub const MAX_OCPATCH_BUNDLE_ENTRIES: usize = 64;
+/// Maximum aggregate reconstructed byte size across all entries in one bundle (`512 MiB`).
+pub const MAX_OCPATCH_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_OCPATCH_BUNDLE_DEPTH: usize = 16;
+
+/// Verification mode for `ocpatch-v1` manifest and payload ingestion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcpatchFetchMode<'a> {
+    /// Fetch must route through the loopback `srx-proxy` endpoint configured on [`UpdaterPolicy`].
+    LoopbackProxy(&'a str),
+    /// Air-gapped offline patch bundle loaded from `--from-dir` (skips proxy URL check).
+    OfflineFromDir,
+}
 
 /// Fail-closed updater configuration (`enabled_by_opt_in = false` by default).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,8 +61,102 @@ impl Default for UpdaterPolicy {
     }
 }
 
+impl UpdaterPolicy {
+    /// Builds an ephemeral [`UpdaterPolicy`] pinned strictly to verified `TUF` Ed25519 keys.
+    ///
+    /// Rejects empty, oversized, all-zero, malformed, or small-order weak keys, and
+    /// deduplicates valid keys while preserving input order.
+    pub fn from_verified_tuf_keys(
+        enabled_by_opt_in: bool,
+        proxy_endpoint: impl Into<String>,
+        tuf_ed25519_keys: &[[u8; 32]],
+    ) -> Result<Self, OcpatchError> {
+        if tuf_ed25519_keys.is_empty() || tuf_ed25519_keys.len() > MAX_PINNED_UPDATER_KEYS {
+            return Err(OcpatchError::InvalidSignature);
+        }
+        let mut pinned = Vec::with_capacity(tuf_ed25519_keys.len());
+        let mut seen = BTreeSet::new();
+        for key_bytes in tuf_ed25519_keys {
+            if *key_bytes == [0u8; 32] {
+                return Err(OcpatchError::InvalidSignature);
+            }
+            let vk =
+                VerifyingKey::from_bytes(key_bytes).map_err(|_| OcpatchError::InvalidSignature)?;
+            if vk.is_weak() {
+                return Err(OcpatchError::InvalidSignature);
+            }
+            if seen.insert(*key_bytes) {
+                pinned.push(*key_bytes);
+            }
+        }
+        Ok(Self {
+            enabled_by_opt_in,
+            proxy_endpoint: proxy_endpoint.into(),
+            pinned_verifying_keys: pinned,
+        })
+    }
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn decode_hex_fixed<const N: usize>(raw: &str) -> Result<[u8; N], String> {
+    if raw.len() != N * 2 {
+        return Err(format!("expected {} hex chars, got {}", N * 2, raw.len()));
+    }
+    let mut out = [0u8; N];
+    let bytes = raw.as_bytes();
+    for i in 0..N {
+        let hi = hex_nibble(bytes[i * 2]).ok_or_else(|| "invalid hex digit".to_owned())?;
+        let lo = hex_nibble(bytes[i * 2 + 1]).ok_or_else(|| "invalid hex digit".to_owned())?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+mod hex_32 {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(val: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&encode_hex_lower(val))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+        let raw = String::deserialize(d)?;
+        decode_hex_fixed::<32>(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+mod hex_64 {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(val: &[u8; 64], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&encode_hex_lower(val))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 64], D::Error> {
+        let raw = String::deserialize(d)?;
+        decode_hex_fixed::<64>(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Transport compression applied to an `ocpatch-v1` payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum OcpatchCompression {
     Identity = 0,
@@ -49,15 +164,39 @@ pub enum OcpatchCompression {
 }
 
 /// Signed release delta manifest verified before any base/patch bytes are applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OcpatchManifest {
     pub version: String,
+    #[serde(with = "hex_32")]
     pub base_sha256: [u8; 32],
+    #[serde(with = "hex_32")]
     pub target_sha256: [u8; 32],
+    #[serde(with = "hex_32")]
     pub patch_sha256: [u8; 32],
     pub target_len: u64,
     pub compression: OcpatchCompression,
+    #[serde(with = "hex_64")]
     pub ed25519_sig: [u8; 64],
+}
+
+/// One target binary entry inside an [`OcpatchBundleManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OcpatchBinaryEntry {
+    pub rel_path: String,
+    pub patch_filename: String,
+    pub manifest: OcpatchManifest,
+}
+
+/// Multi-binary `ocpatch-v1` delta manifest mapping relative install paths to patch files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OcpatchBundleManifest {
+    pub schema_version: u32,
+    pub version: String,
+    pub target: String,
+    pub entries: Vec<OcpatchBinaryEntry>,
 }
 
 /// One deterministic instruction inside an `OCPATCH1` delta stream.
@@ -248,13 +387,31 @@ pub fn verify_ocpatch_manifest(
     manifest: &OcpatchManifest,
     fetch_via_proxy_url: &str,
 ) -> Result<(), OcpatchError> {
+    verify_ocpatch_manifest_with_mode(
+        policy,
+        manifest,
+        OcpatchFetchMode::LoopbackProxy(fetch_via_proxy_url),
+    )
+}
+
+/// Verifies opt-in flag, fetch mode constraints, and pinned Ed25519 signature.
+pub fn verify_ocpatch_manifest_with_mode(
+    policy: &UpdaterPolicy,
+    manifest: &OcpatchManifest,
+    mode: OcpatchFetchMode<'_>,
+) -> Result<(), OcpatchError> {
     if !policy.enabled_by_opt_in {
         return Err(OcpatchError::UpdaterDisabled);
     }
-    if !is_loopback_proxy_url(fetch_via_proxy_url, &policy.proxy_endpoint) {
-        return Err(OcpatchError::ProxyRequired {
-            url: sanitize_url_for_error(fetch_via_proxy_url),
-        });
+    match mode {
+        OcpatchFetchMode::LoopbackProxy(fetch_via_proxy_url) => {
+            if !is_loopback_proxy_url(fetch_via_proxy_url, &policy.proxy_endpoint) {
+                return Err(OcpatchError::ProxyRequired {
+                    url: sanitize_url_for_error(fetch_via_proxy_url),
+                });
+            }
+        }
+        OcpatchFetchMode::OfflineFromDir => {}
     }
     if manifest.version.is_empty()
         || manifest.version.len() > MAX_OCPATCH_VERSION_BYTES
@@ -354,7 +511,26 @@ pub fn apply_ocpatch_v1(
     patch_bytes: &[u8],
     decompressor: &dyn DeltaDecompressor,
 ) -> Result<Vec<u8>, OcpatchError> {
-    verify_ocpatch_manifest(policy, manifest, fetch_via_proxy_url)?;
+    apply_ocpatch_v1_with_mode(
+        policy,
+        manifest,
+        OcpatchFetchMode::LoopbackProxy(fetch_via_proxy_url),
+        base_bytes,
+        patch_bytes,
+        decompressor,
+    )
+}
+
+/// Verifies manifest under `mode`, checks digests, and applies an `OCPATCH1` delta stream.
+pub fn apply_ocpatch_v1_with_mode(
+    policy: &UpdaterPolicy,
+    manifest: &OcpatchManifest,
+    mode: OcpatchFetchMode<'_>,
+    base_bytes: &[u8],
+    patch_bytes: &[u8],
+    decompressor: &dyn DeltaDecompressor,
+) -> Result<Vec<u8>, OcpatchError> {
+    verify_ocpatch_manifest_with_mode(policy, manifest, mode)?;
     if patch_bytes.len() > MAX_OCPATCH_TARGET_BYTES {
         return Err(OcpatchError::InvalidPatch {
             detail: format!("patch exceeds cap {MAX_OCPATCH_TARGET_BYTES}"),
@@ -506,6 +682,408 @@ pub fn apply_ocpatch_v1(
         return Err(OcpatchError::TargetDigestMismatch);
     }
     Ok(target)
+}
+
+fn is_windows_reserved_segment(seg: &str) -> bool {
+    let base = seg.split('.').next().unwrap_or(seg);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_printable_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_OCPATCH_VERSION_BYTES
+        && !s.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || crate::broker::is_bidi_or_invisible_control(c)
+        })
+}
+
+fn validate_bundle_rel_path(rel_path: &str) -> Result<String, OcpatchError> {
+    if rel_path.is_empty()
+        || rel_path.len() > 512
+        || rel_path.starts_with('/')
+        || rel_path.starts_with('\\')
+        || rel_path.ends_with('/')
+        || rel_path.contains('\\')
+        || rel_path.contains(':')
+        || rel_path
+            .chars()
+            .any(|c| c.is_control() || crate::broker::is_bidi_or_invisible_control(c))
+    {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!("unsafe bundle target path '{rel_path}'"),
+        });
+    }
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() > MAX_OCPATCH_BUNDLE_DEPTH {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!("bundle target path exceeds depth {MAX_OCPATCH_BUNDLE_DEPTH}"),
+        });
+    }
+    for seg in &parts {
+        if seg.is_empty()
+            || *seg == "."
+            || *seg == ".."
+            || seg.starts_with(' ')
+            || seg.ends_with(' ')
+            || seg.ends_with('.')
+            || is_windows_reserved_segment(seg)
+        {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("unsafe segment '{seg}' in bundle target path '{rel_path}'"),
+            });
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+fn validate_bundle_patch_filename(filename: &str) -> Result<(), OcpatchError> {
+    if filename.is_empty()
+        || filename.len() > 255
+        || filename == "."
+        || filename == ".."
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains(':')
+        || filename.starts_with(' ')
+        || filename.ends_with(' ')
+        || filename.ends_with('.')
+        || filename
+            .chars()
+            .any(|c| c.is_control() || crate::broker::is_bidi_or_invisible_control(c))
+        || is_windows_reserved_segment(filename)
+    {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!("unsafe bundle patch filename '{filename}'"),
+        });
+    }
+    Ok(())
+}
+
+/// Validates every metadata entry, signature, path, and aggregate size ceiling of a delta bundle.
+///
+/// Returns the aggregate reconstructed target byte count on success.
+pub fn validate_ocpatch_bundle(
+    policy: &UpdaterPolicy,
+    bundle: &OcpatchBundleManifest,
+    mode: OcpatchFetchMode<'_>,
+) -> Result<u64, OcpatchError> {
+    if !policy.enabled_by_opt_in {
+        return Err(OcpatchError::UpdaterDisabled);
+    }
+    if bundle.schema_version != OCPATCH_BUNDLE_SCHEMA_VERSION {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!(
+                "unsupported ocpatch bundle schema_version {} (expected {OCPATCH_BUNDLE_SCHEMA_VERSION})",
+                bundle.schema_version
+            ),
+        });
+    }
+    if !is_printable_token(&bundle.version) || !is_printable_token(&bundle.target) {
+        return Err(OcpatchError::InvalidPatch {
+            detail: "bundle version and target must be 1..=128 printable non-whitespace bytes"
+                .to_owned(),
+        });
+    }
+    if bundle.entries.is_empty() || bundle.entries.len() > MAX_OCPATCH_BUNDLE_ENTRIES {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!(
+                "bundle entry count {} must be within 1..={MAX_OCPATCH_BUNDLE_ENTRIES}",
+                bundle.entries.len()
+            ),
+        });
+    }
+
+    let mut seen_rel = BTreeSet::new();
+    let mut dir_prefixes = BTreeSet::new();
+    let mut seen_patches = BTreeSet::new();
+    let mut total_target_bytes = 0u64;
+
+    for entry in &bundle.entries {
+        let rel = validate_bundle_rel_path(&entry.rel_path)?;
+        validate_bundle_patch_filename(&entry.patch_filename)?;
+        let folded_rel = rel.to_ascii_lowercase();
+        if !seen_rel.insert(folded_rel.clone()) {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("duplicate or case-colliding bundle target '{rel}'"),
+            });
+        }
+        let mut prefix = String::new();
+        let parts: Vec<&str> = folded_rel.split('/').collect();
+        for (idx, seg) in parts.iter().enumerate() {
+            if idx > 0 {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+            if idx + 1 < parts.len() {
+                if seen_rel.contains(&prefix) {
+                    return Err(OcpatchError::InvalidPatch {
+                        detail: format!("bundle target '{rel}' conflicts with file '{prefix}'"),
+                    });
+                }
+                dir_prefixes.insert(prefix.clone());
+            }
+        }
+        if dir_prefixes.contains(&folded_rel) {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("bundle target '{rel}' conflicts with directory prefix"),
+            });
+        }
+        let folded_patch = entry.patch_filename.to_ascii_lowercase();
+        if !seen_patches.insert(folded_patch) {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("duplicate patch filename '{}'", entry.patch_filename),
+            });
+        }
+        if entry.manifest.version != bundle.version {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!(
+                    "entry '{rel}' version '{}' does not match bundle version '{}'",
+                    entry.manifest.version, bundle.version
+                ),
+            });
+        }
+        verify_ocpatch_manifest_with_mode(policy, &entry.manifest, mode)?;
+        total_target_bytes = total_target_bytes
+            .checked_add(entry.manifest.target_len)
+            .ok_or(OcpatchError::TargetTooLarge {
+                actual: u64::MAX,
+                max: MAX_OCPATCH_BUNDLE_BYTES as usize,
+            })?;
+        if total_target_bytes > MAX_OCPATCH_BUNDLE_BYTES {
+            return Err(OcpatchError::TargetTooLarge {
+                actual: total_target_bytes,
+                max: MAX_OCPATCH_BUNDLE_BYTES as usize,
+            });
+        }
+    }
+    Ok(total_target_bytes)
+}
+
+fn read_regular_file_nofollow_capped(
+    root: &Path,
+    rel_path: &str,
+    max_bytes: usize,
+    label: &str,
+) -> Result<(Vec<u8>, bool), OcpatchError> {
+    let mut cur = root.to_path_buf();
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    for (idx, seg) in parts.iter().enumerate() {
+        cur.push(seg);
+        let meta = fs::symlink_metadata(&cur).map_err(|e| OcpatchError::InvalidPatch {
+            detail: format!("cannot stat {label} '{rel_path}': {e}"),
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("refusing to follow symlink for {label} '{rel_path}'"),
+            });
+        }
+        if idx + 1 < parts.len() {
+            if !meta.file_type().is_dir() {
+                return Err(OcpatchError::InvalidPatch {
+                    detail: format!("non-directory ancestor for {label} '{rel_path}'"),
+                });
+            }
+        } else {
+            if !meta.file_type().is_file() {
+                return Err(OcpatchError::InvalidPatch {
+                    detail: format!("{label} '{rel_path}' must be a regular file"),
+                });
+            }
+            if meta.len() > max_bytes as u64 {
+                return Err(OcpatchError::TargetTooLarge {
+                    actual: meta.len(),
+                    max: max_bytes,
+                });
+            }
+        }
+    }
+    let meta = fs::symlink_metadata(&cur).map_err(|e| OcpatchError::InvalidPatch {
+        detail: format!("cannot stat {label} '{rel_path}': {e}"),
+    })?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(&cur).map_err(|e| OcpatchError::InvalidPatch {
+        detail: format!("cannot open {label} '{rel_path}': {e}"),
+    })?;
+    let opened_meta = file.metadata().map_err(|e| OcpatchError::InvalidPatch {
+        detail: format!("cannot stat opened {label} '{rel_path}': {e}"),
+    })?;
+    if !opened_meta.file_type().is_file() {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!("{label} '{rel_path}' must be a regular file"),
+        });
+    }
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("{label} '{rel_path}' changed during open"),
+            });
+        }
+        (opened_meta.permissions().mode() & 0o100) != 0
+    };
+    #[cfg(not(unix))]
+    let executable = {
+        let _ = meta;
+        false
+    };
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| OcpatchError::InvalidPatch {
+            detail: format!("cannot read {label} '{rel_path}': {e}"),
+        })?;
+    if buf.len() > max_bytes {
+        return Err(OcpatchError::TargetTooLarge {
+            actual: buf.len() as u64,
+            max: max_bytes,
+        });
+    }
+    Ok((buf, executable))
+}
+
+fn ensure_safe_stage_dirs(root: &Path, rel_dir: &str) -> Result<PathBuf, OcpatchError> {
+    let mut cur = root.to_path_buf();
+    for seg in rel_dir.split('/') {
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(OcpatchError::InvalidPatch {
+                        detail: format!("refusing symlink or non-dir in stage path '{rel_dir}'"),
+                    });
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt as _;
+                    builder.mode(0o755);
+                }
+                builder
+                    .create(&cur)
+                    .map_err(|err| OcpatchError::InvalidPatch {
+                        detail: format!("cannot create staging dir '{rel_dir}': {err}"),
+                    })?;
+            }
+            Err(e) => {
+                return Err(OcpatchError::InvalidPatch {
+                    detail: format!("cannot stat staging dir '{rel_dir}': {e}"),
+                });
+            }
+        }
+    }
+    Ok(cur)
+}
+
+fn write_staged_delta_file(
+    staging_root: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+    executable: bool,
+) -> Result<(), OcpatchError> {
+    let parent_dir = match rel_path.rsplit_once('/') {
+        Some((parent, _)) => ensure_safe_stage_dirs(staging_root, parent)?,
+        None => staging_root.to_path_buf(),
+    };
+    let name = rel_path
+        .rsplit_once('/')
+        .map(|(_, f)| f)
+        .unwrap_or(rel_path);
+    let dst = parent_dir.join(name);
+    if fs::symlink_metadata(&dst).is_ok() {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!("refusing to overwrite existing staged target '{rel_path}'"),
+        });
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mode = if executable { 0o755 } else { 0o644 };
+        opts.mode(mode).custom_flags(srx_sys::UNIX_O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    let mut file = opts.open(&dst).map_err(|e| OcpatchError::InvalidPatch {
+        detail: format!("cannot create staged target '{rel_path}': {e}"),
+    })?;
+    file.write_all(bytes)
+        .map_err(|e| OcpatchError::InvalidPatch {
+            detail: format!("cannot write staged target '{rel_path}': {e}"),
+        })
+}
+
+/// Validates and applies every binary delta in `bundle` one file at a time into `staging_root`.
+pub fn apply_ocpatch_bundle_v1(
+    policy: &UpdaterPolicy,
+    bundle: &OcpatchBundleManifest,
+    mode: OcpatchFetchMode<'_>,
+    base_root: &Path,
+    patch_dir: &Path,
+    staging_root: &Path,
+    decompressor: &dyn DeltaDecompressor,
+) -> Result<Vec<String>, OcpatchError> {
+    let _ = validate_ocpatch_bundle(policy, bundle, mode)?;
+    let mut written = Vec::with_capacity(bundle.entries.len());
+    for entry in &bundle.entries {
+        let rel = validate_bundle_rel_path(&entry.rel_path)?;
+        let (base_bytes, base_exec) = read_regular_file_nofollow_capped(
+            base_root,
+            &rel,
+            MAX_OCPATCH_TARGET_BYTES,
+            "base binary",
+        )?;
+        let (patch_bytes, _) = read_regular_file_nofollow_capped(
+            patch_dir,
+            &entry.patch_filename,
+            MAX_OCPATCH_TARGET_BYTES,
+            "patch file",
+        )?;
+        let target_bytes = apply_ocpatch_v1_with_mode(
+            policy,
+            &entry.manifest,
+            mode,
+            &base_bytes,
+            &patch_bytes,
+            decompressor,
+        )?;
+        write_staged_delta_file(staging_root, &rel, &target_bytes, base_exec)?;
+        written.push(rel);
+    }
+    Ok(written)
 }
 
 #[cfg(test)]

@@ -318,8 +318,8 @@ All changes stay inside the frozen `44` active Track A crates and `17` excluded 
 ### Wave C (`v0.2.0` Release Signing Binary + `v0.2.x` Pure-Rust Extraction + `v0.3.0` Deltas)
 
 10. **`Modify` [crates/srx/src/update.rs](../crates/srx/src/update.rs) (`v0.2.0`)** — Add `srx update sign-release` (invoked by `release.yml`, keeping `tools/srx-xtask` zero-dep) to emit `ReleaseTrustBundle.json` using `srx-policy::hub`. Update `scan_artifacts` / `classify_artifact` in [manifests.rs](../tools/srx-xtask/src/package/manifests.rs) so `ReleaseTrustBundle.json` is listed outside `SHA256SUMS` self-cycles.
-11. **`v0.2.x` Pure-Rust Archive Extraction** — Replace external `tar` and `unzip` in [crates/srx/src/update.rs](../crates/srx/src/update.rs) with license-vetted pure-Rust archive crates after `deny.toml` review.
-12. **`v0.3.0` `ocpatch-v1` Delta Integration** — Add pure-Rust `zstd` `DeltaDecompressor` in [crates/srx-sandbox/src/updater.rs](../crates/srx-sandbox/src/updater.rs), an explicit `OfflineFromDir` verification mode, per-binary patch target maps (noting `512 MiB` peak heap or streaming), and ephemeral `UpdaterPolicy::pinned_verifying_keys` populated from verified `TUF` keys.
+11. **`v0.2.x` Pure-Rust Archive Extraction (Implemented)** — [crates/srx/src/archive.rs](../crates/srx/src/archive.rs) replaces external `tar` and `unzip` calls in [crates/srx/src/update.rs](../crates/srx/src/update.rs) with already-locked pure-Rust `flate2` (`rust_backend`) and `zip` (`deflate-flate2`). `.tar.zst` archives fail closed until a pure-Rust Zstd crate enters `Cargo.lock`.
+12. **`v0.3.0` `ocpatch-v1` Delta Integration (Partial — `Zstd` Pending)** — [crates/srx-sandbox/src/updater.rs](../crates/srx-sandbox/src/updater.rs) implements `OcpatchFetchMode::OfflineFromDir`, per-binary `OcpatchBundleManifest` (`512 MiB` aggregate cap), and `UpdaterPolicy::from_verified_tuf_keys`. `srx update --from-dir <dir> --delta --yes` applies signed `ocpatch-bundle.json` updates. `Zstd` decompression stays fail-closed behind `DeltaDecompressor` until pure-Rust `ruzstd` passes `deny.toml` review.
 
 ### Wave D (`v0.2.0` GA Tag Gate): Mandatory Native Code Signatures
 
