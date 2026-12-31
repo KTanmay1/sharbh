@@ -647,6 +647,64 @@ fn format_roam_docs_human(resp: &RoamDocsResp) -> String {
     lines.join("\n")
 }
 
+fn sanitize_roam_slug(raw: &str, max_len: usize) -> String {
+    let filtered: String = raw
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = filtered.trim_matches('-');
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in trimmed.chars() {
+        if ch == '-' {
+            if prev_dash {
+                continue;
+            }
+            prev_dash = true;
+        } else {
+            prev_dash = false;
+        }
+        if out.len() >= max_len {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim_matches('-').to_owned()
+}
+
+fn default_roam_place_id(title: Option<&str>) -> String {
+    if let Some(t) = title {
+        let slug = sanitize_roam_slug(t, 48);
+        if !slug.is_empty() {
+            return format!("place-{slug}");
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("place-{nanos:x}")
+}
+
+fn default_roam_thing_id(place_id: &str, kind: RoamThingKind, title: &str) -> String {
+    let p_slug = {
+        let s = sanitize_roam_slug(place_id, 32);
+        if s.is_empty() { "global".to_owned() } else { s }
+    };
+    let t_slug = {
+        let s = sanitize_roam_slug(title, 48);
+        if s.is_empty() { "item".to_owned() } else { s }
+    };
+    format!("thing-{p_slug}-{}-{t_slug}", kind as u8)
+}
+
 fn format_roam_invites_human(invites: &[RoamInviteDto], now_ns: i64) -> String {
     let mut lines = vec![format!("{} invite(s)", invites.len())];
     for inv in invites {
@@ -797,7 +855,7 @@ pub fn cmd_roam(action: RoamAction, global_json: bool) -> Result<(), String> {
             match op.as_str() {
                 "create" => {
                     let dto = RoamPlaceDto {
-                        place_id: id.unwrap_or_else(|| "project-1".to_owned()),
+                        place_id: id.unwrap_or_else(|| default_roam_place_id(title.as_deref())),
                         parent_id: Some(parent.unwrap_or_else(|| "global".to_owned())),
                         kind: RoamPlaceKind::Project,
                         title: title.unwrap_or_else(|| "Untitled Place".to_owned()),
@@ -1171,14 +1229,7 @@ pub fn cmd_roam(action: RoamAction, global_json: bool) -> Result<(), String> {
                     ));
                 }
             };
-            let thing_id = id.unwrap_or_else(|| {
-                let slug: String = title
-                    .to_ascii_lowercase()
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                    .collect();
-                format!("thing-{}", if slug.is_empty() { "item" } else { &slug })
-            });
+            let thing_id = id.unwrap_or_else(|| default_roam_thing_id(&place, parsed_kind, &title));
             let saved: RoamThingDto = rpc_call(
                 &sd,
                 SocketPlane::Client,
@@ -1474,7 +1525,7 @@ pub fn cmd_roam(action: RoamAction, global_json: bool) -> Result<(), String> {
                     Some(r) => Some(parse_role(r)?),
                     None => None,
                 };
-                let resp: Option<RoamInboxItemDto> = rpc_call(
+                let resp: RoamInboxItemDto = rpc_call(
                     &sd,
                     SocketPlane::Client,
                     CMD_ROAM_INBOX_RESPOND,
@@ -1584,13 +1635,71 @@ pub fn validate_roam_plugin_dir(
     let manifest_path = root.join("plugin.json");
     let raw = read_regular_file_bounded(&manifest_path, srx_proto::ROAM_MANIFEST_MAX_BYTES)?;
     let policy = srx_proto::RoamPluginDevicePolicyDto::default();
-    srx_policy::validate_roam_plugin_manifest(raw.as_bytes(), false, &policy)
-        .map_err(|e| format!("Invalid plugin manifest {}: {e}", manifest_path.display()))
+    let (manifest, mut warnings) =
+        srx_policy::validate_roam_plugin_manifest(raw.as_bytes(), false, &policy)
+            .map_err(|e| format!("Invalid plugin manifest {}: {e}", manifest_path.display()))?;
+    let readme = root.join("README.md");
+    match std::fs::symlink_metadata(&readme) {
+        Ok(_) => {
+            let _ = read_regular_file_bounded(&readme, srx_proto::MAX_ROAM_INLINE_BYTES)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed inspecting {}: {e}", readme.display())),
+    }
+    let docs_dir = root.join("docs");
+    match std::fs::symlink_metadata(&docs_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!(
+                    "Refusing non-directory or symlinked docs dir {}",
+                    docs_dir.display()
+                ));
+            }
+            let mut md_entries: Vec<(String, PathBuf)> = std::fs::read_dir(&docs_dir)
+                .map_err(|e| format!("Failed reading {}: {e}", docs_dir.display()))?
+                .filter_map(|res| {
+                    let e = res.ok()?;
+                    let path = e.path();
+                    let name = path.file_name()?.to_str()?;
+                    if name.ends_with(".md") {
+                        Some((name.to_owned(), path))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            md_entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (file_name, entry_path) in md_entries {
+                let _ = read_regular_file_bounded(&entry_path, srx_proto::MAX_ROAM_INLINE_BYTES)?;
+                let stem = file_name.strip_suffix(".md").unwrap_or("");
+                let stem_valid = !stem.is_empty()
+                    && stem.len() <= 64
+                    && stem.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                    });
+                if !stem_valid {
+                    warnings.push(format!(
+                        "docs/{file_name} has invalid subdoc stem and will be skipped by srxd"
+                    ));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed inspecting {}: {e}", docs_dir.display())),
+    }
+    Ok((manifest, warnings))
 }
 
 /// Scaffolds a clean-room `Apache-2.0` Roam plugin directory with zero script execution.
 pub fn scaffold_roam_plugin(root: &Path, name: &str) -> Result<(), String> {
     validate_roam_plugin_name(name, false).map_err(|e| e.to_string())?;
+    let existing_manifest = root.join("plugin.json");
+    if std::fs::symlink_metadata(&existing_manifest).is_ok() {
+        return Err(format!(
+            "Refusing to overwrite existing plugin manifest at {}",
+            existing_manifest.display()
+        ));
+    }
     let confined = srx_sys::ensure_clean_dir(root, "roam-plugin-root")
         .map_err(|e| format!("Failed creating plugin root dir: {e}"))?;
     let manifest = serde_json::json!({
@@ -2225,5 +2334,61 @@ mod roam_cli_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn default_roam_ids_scope_things_by_place_and_kind_and_slugify_places() {
+        assert_ne!(
+            default_roam_thing_id("global", RoamThingKind::Instructions, "Rules"),
+            default_roam_thing_id("p1", RoamThingKind::Instructions, "Rules")
+        );
+        assert_ne!(
+            default_roam_thing_id("global", RoamThingKind::Document, "Rules"),
+            default_roam_thing_id("global", RoamThingKind::Instructions, "Rules")
+        );
+        assert_eq!(
+            default_roam_place_id(Some("Frontend App")),
+            "place-frontend-app"
+        );
+    }
+
+    #[test]
+    fn scaffold_refuses_overwrite_and_validate_checks_readme_and_docs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("srx-plugin-wave37-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        scaffold_roam_plugin(&dir, "acme.wave37")?;
+        assert!(scaffold_roam_plugin(&dir, "acme.wave37").is_err());
+
+        let bad_doc = dir.join("docs/Bad Name.md");
+        std::fs::write(&bad_doc, "# Bad\n")?;
+        let (_, warnings) = validate_roam_plugin_dir(&dir)?;
+        assert!(
+            warnings.iter().any(|w| w.contains("Bad Name.md")),
+            "expected warning for Bad Name.md, got: {warnings:?}"
+        );
+        std::fs::remove_file(&bad_doc)?;
+
+        let huge_doc = dir.join("docs/huge.md");
+        std::fs::write(&huge_doc, vec![b'x'; srx_proto::MAX_ROAM_INLINE_BYTES + 16])?;
+        assert!(validate_roam_plugin_dir(&dir).is_err());
+        std::fs::remove_file(&huge_doc)?;
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("outside.md");
+            std::fs::write(&target, "# Target\n")?;
+            let readme = dir.join("README.md");
+            std::fs::remove_file(&readme)?;
+            std::os::unix::fs::symlink(&target, &readme)?;
+            assert!(validate_roam_plugin_dir(&dir).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

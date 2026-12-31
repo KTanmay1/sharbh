@@ -6843,8 +6843,18 @@ pub fn dispatch_submitted_line(
                                 )),
                                 Err(e) => app.push_chat_line(&format!("[roam] error: {e}")),
                             },
+                            Some("apply") => match b.roam_plugin_apply() {
+                                Ok(resp) => app.push_chat_line(&format!(
+                                    "[roam] plugins reloaded: active={} off={} shadowed={} refused={}",
+                                    resp.active_count,
+                                    resp.off_count,
+                                    resp.shadowed_count,
+                                    resp.refused_count
+                                )),
+                                Err(e) => app.push_chat_line(&format!("[roam] error: {e}")),
+                            },
                             Some(_) => app.push_chat_line(
-                                "[roam] usage: /plugins [list|info <name>|on <name>|off <name>]",
+                                "[roam] usage: /plugins [list|info <name>|on <name>|off <name>|apply]",
                             ),
                         },
                         "/docs" => {
@@ -7463,17 +7473,8 @@ pub fn dispatch_submitted_line(
                                     } else {
                                         match parse_roam_thing_create_args(kind_s, mode_s) {
                                             Ok((kind, inherit_mode)) => {
-                                                let slug: String = title
-                                                    .to_ascii_lowercase()
-                                                    .chars()
-                                                    .filter(|c| {
-                                                        c.is_ascii_alphanumeric() || *c == '-'
-                                                    })
-                                                    .collect();
-                                                let thing_id = format!(
-                                                    "thing-{}",
-                                                    if slug.is_empty() { "item" } else { &slug }
-                                                );
+                                                let thing_id =
+                                                    tui_roam_thing_id(place_id, kind, &title);
                                                 match b.roam_thing_upsert(&srx_proto::RoamThingDto {
                                                     thing_id,
                                                     place_id: place_id.to_owned(),
@@ -9748,6 +9749,48 @@ fn parse_roam_docs_args(rest: &str) -> (Option<String>, bool, Option<String>) {
         Some(trimmed.to_owned())
     };
     (doc, outline, section)
+}
+
+fn tui_roam_thing_id(place_id: &str, kind: srx_proto::RoamThingKind, title: &str) -> String {
+    let clean = |raw: &str, max_len: usize, fallback: &str| -> String {
+        let filtered: String = raw
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let trimmed = filtered.trim_matches('-');
+        let mut out = String::new();
+        let mut prev_dash = false;
+        for ch in trimmed.chars() {
+            if ch == '-' {
+                if prev_dash {
+                    continue;
+                }
+                prev_dash = true;
+            } else {
+                prev_dash = false;
+            }
+            if out.len() >= max_len {
+                break;
+            }
+            out.push(ch);
+        }
+        let s = out.trim_matches('-');
+        if s.is_empty() {
+            fallback.to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    let p_slug = clean(place_id, 32, "global");
+    let t_slug = clean(title, 48, "item");
+    format!("thing-{p_slug}-{}-{t_slug}", kind as u8)
 }
 
 fn parse_roam_place_create_args(rest: &str) -> Option<(String, String, bool)> {
@@ -12101,6 +12144,25 @@ mod sublime_runtime_tests {
         assert!(!sanitized_pqc.contains('\u{202E}'));
         assert!(!sanitized_pqc.to_ascii_lowercase().contains("srx-pqc-sk1:"));
         assert!(sanitized_pqc.contains("[REDACTED:SRX]"));
+    }
+
+    #[test]
+    fn tui_roam_thing_id_isolates_by_place_and_kind() {
+        assert_ne!(
+            tui_roam_thing_id("global", srx_proto::RoamThingKind::Instructions, "Rules"),
+            tui_roam_thing_id("p1", srx_proto::RoamThingKind::Instructions, "Rules")
+        );
+        assert_ne!(
+            tui_roam_thing_id("global", srx_proto::RoamThingKind::Document, "Rules"),
+            tui_roam_thing_id("global", srx_proto::RoamThingKind::Instructions, "Rules")
+        );
+        assert_eq!(
+            tui_roam_thing_id("P1", srx_proto::RoamThingKind::Instructions, "Team Rules!"),
+            format!(
+                "thing-p1-{}-team-rules",
+                srx_proto::RoamThingKind::Instructions as u8
+            )
+        );
     }
 
     #[test]
