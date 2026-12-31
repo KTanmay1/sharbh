@@ -693,6 +693,42 @@ async fn write_len_prefixed_frame(
     Ok(())
 }
 
+/// Frames one Client or Admin reply for the writer task.
+///
+/// A reply above `INLINE_PAYLOAD_CAP` cannot ship on the Client plane. This returns a
+/// small bounded `reply_too_large` error frame for the same kind and request id instead.
+/// The connection stays usable, and the client sees a clear error, not a dropped socket.
+/// The error body holds only fixed text and two integers, so it always fits the cap.
+#[cfg(unix)]
+fn encode_client_reply_frame(
+    plane: SocketPlane,
+    item: &OutboundFrame,
+    seq_id: u64,
+) -> Result<Vec<u8>, srx_proto::ProtoError> {
+    match encode_frame(plane, item.flags, seq_id, &item.env, false) {
+        Err(srx_proto::ProtoError::InlineCapExceeded { len, cap }) => {
+            let err_env = RpcEnvelope {
+                proto_version: item.env.proto_version,
+                kind: item.env.kind,
+                body_bytes: serde_json::to_vec(&ErrorPayload {
+                    code: "reply_too_large".to_owned(),
+                    message: format!("reply {len} bytes exceeds client inline cap {cap} bytes"),
+                })
+                .unwrap_or_default(),
+                ext_bytes: item.env.ext_bytes.clone(),
+            };
+            encode_frame(
+                plane,
+                FrameFlags::RESPONSE | FrameFlags::ERROR,
+                seq_id,
+                &err_env,
+                false,
+            )
+        }
+        other => other,
+    }
+}
+
 #[cfg(unix)]
 async fn read_handshake_msg_async<T: serde::de::DeserializeOwned>(
     reader: &mut OwnedReadHalf,
@@ -835,7 +871,7 @@ async fn handle_client_admin_connection(
     let writer_task = tokio::spawn(async move {
         let mut send_seq = 1u64;
         while let Some(item) = out_rx.recv().await {
-            let Ok(frame) = encode_frame(plane, item.flags, send_seq, &item.env, false) else {
+            let Ok(frame) = encode_client_reply_frame(plane, &item, send_seq) else {
                 break;
             };
             if write_len_prefixed_frame(&mut writer, &frame).await.is_err() {
@@ -3887,5 +3923,64 @@ mod named_pipe_spec_tests {
         assert!(validate_socket_path(Path::new("/tmp/a/../srxd.sock")).is_err());
         assert!(validate_socket_path(Path::new("/tmp/srxd\u{E0061}.sock")).is_err());
         assert!(validate_socket_path(Path::new("/tmp/srxd.sock")).is_ok());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod reply_cap_guard_tests {
+    use super::*;
+    use srx_proto::{CMD_CHAT_SESSION_GET, INLINE_PAYLOAD_CAP};
+
+    #[test]
+    fn oversize_client_reply_frames_a_bounded_error_not_a_dropped_socket() {
+        // A reply larger than the inline cap must not break the writer loop or close the
+        // socket. The guard returns a bounded error frame for the same kind and request id.
+        let big = serde_json::to_vec(
+            &serde_json::json!({ "blob": "x".repeat(INLINE_PAYLOAD_CAP + 8192) }),
+        )
+        .unwrap();
+        assert!(big.len() > INLINE_PAYLOAD_CAP);
+        let req_id = encode_opt_req_id(Some(7));
+        let item = OutboundFrame {
+            flags: FrameFlags::RESPONSE,
+            env: RpcEnvelope {
+                proto_version: ProtoVersion::CURRENT,
+                kind: CMD_CHAT_SESSION_GET,
+                body_bytes: big,
+                ext_bytes: req_id.clone(),
+            },
+        };
+        let frame = encode_client_reply_frame(SocketPlane::Client, &item, 0)
+            .expect("guard always returns a frame");
+        assert!(
+            frame.len() <= INLINE_PAYLOAD_CAP,
+            "error frame itself must fit the cap, got {} bytes",
+            frame.len()
+        );
+        let mut seq = StreamSeqTracker::new();
+        let (hdr, env) = decode_frame(&frame, false, &mut seq).expect("error frame decodes");
+        assert!(hdr.flags.contains(FrameFlags::ERROR));
+        assert_eq!(env.kind, CMD_CHAT_SESSION_GET);
+        assert_eq!(env.ext_bytes, req_id, "request id correlation preserved");
+        let payload: ErrorPayload = serde_json::from_slice(&env.body_bytes).unwrap();
+        assert_eq!(payload.code, "reply_too_large");
+    }
+
+    #[test]
+    fn normal_client_reply_is_byte_identical_to_the_unguarded_encode() {
+        let env = RpcEnvelope {
+            proto_version: ProtoVersion::CURRENT,
+            kind: CMD_CHAT_SESSION_GET,
+            body_bytes: br#"{"ok":true}"#.to_vec(),
+            ext_bytes: Vec::new(),
+        };
+        let item = OutboundFrame {
+            flags: FrameFlags::RESPONSE,
+            env: env.clone(),
+        };
+        let guarded = encode_client_reply_frame(SocketPlane::Client, &item, 0).unwrap();
+        let direct =
+            encode_frame(SocketPlane::Client, FrameFlags::RESPONSE, 0, &env, false).unwrap();
+        assert_eq!(guarded, direct);
     }
 }
