@@ -2224,10 +2224,10 @@ pub fn dispatch_submitted_line(
                         crate::outliner::TuiOutlinerState::today_journal_rel_path(Some(root));
                     if let Err(err) = app.outliner.open_page_by_rel_path(root, &today_rel) {
                         app.push_chat_line(&format!("[outliner] {err}"));
-                        app.outliner.ensure_default_document();
+                        app.outliner.ensure_default_document(workspace_root);
                     }
                 } else {
-                    app.outliner.ensure_default_document();
+                    app.outliner.ensure_default_document(workspace_root);
                 }
                 refresh_tui_outliner_context(app, workspace_root, bridge);
                 app.push_chat_line(&format!(

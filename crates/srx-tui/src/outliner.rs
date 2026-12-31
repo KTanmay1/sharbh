@@ -680,12 +680,36 @@ impl TuiOutlinerState {
     }
 
     /// Loads a starter daily journal buffer when opening `/journal` on an empty state.
-    pub fn ensure_default_document(&mut self) {
-        if self.active_rel_path.is_empty() {
-            self.load_document_from_disk(
-                "journals/today.md",
-                "- TODO Review daily notes #journal\n  - [[Architecture]]\n  owner:: dev\n",
-            );
+    /// Loads today's local-dated journal as the default document on a clean CAS baseline.
+    ///
+    /// The file on disk sets the baseline when present. An absent file drafts an
+    /// empty-baseline buffer (`blake3("")`, length `0`), so the first `save_to_daemon`
+    /// matches the `srxd` view of the file and does not raise a false `SAVE CONFLICT`.
+    /// This mirrors the `/journal today` open path and uses the dated journal name,
+    /// not a fixed `journals/today.md`.
+    pub fn ensure_default_document(&mut self, vault_root: Option<&Path>) {
+        if !self.active_rel_path.is_empty() {
+            return;
+        }
+        let target_rel = Self::today_journal_rel_path(vault_root);
+        let starter = if target_rel.ends_with(".org") {
+            "* Today\n"
+        } else {
+            "- Today\n"
+        };
+        match vault_root {
+            Some(root) => {
+                self.vault_root = Some(root.to_path_buf());
+                match Self::safe_read_vault_file(root, &target_rel) {
+                    Ok(Some(text)) => self.load_document_from_disk(&target_rel, text),
+                    Ok(None) => self.draft_new_document(&target_rel, starter),
+                    Err(err) => {
+                        self.draft_new_document(&target_rel, starter);
+                        self.status_banner = Some(format!("Default journal read warning: {err}"));
+                    }
+                }
+            }
+            None => self.draft_new_document(&target_rel, starter),
         }
     }
 
@@ -1259,7 +1283,8 @@ impl TuiOutlinerState {
     pub fn enter_edit_mode(&mut self) {
         if self.block_tree.blocks.is_empty() {
             if self.active_rel_path.is_empty() {
-                self.ensure_default_document();
+                let vault_root = self.vault_root.clone();
+                self.ensure_default_document(vault_root.as_deref());
             } else {
                 let rel = self.active_rel_path.clone();
                 let _ = self.apply_text_edit(TextEdit {
@@ -2878,6 +2903,47 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use srx_editor::ByteOffset;
+
+    #[test]
+    fn ensure_default_document_drafts_absent_journal_on_empty_cas_baseline() {
+        let mut st = TuiOutlinerState::default();
+        st.ensure_default_document(None);
+        // Dated local journal name, not a fixed `journals/today.md`.
+        assert!(
+            st.active_rel_path.starts_with("journals/") && st.active_rel_path.ends_with(".md"),
+            "unexpected rel path: {}",
+            st.active_rel_path
+        );
+        assert_ne!(st.active_rel_path, "journals/today.md");
+        assert!(TuiOutlinerState::parse_journal_ymd(&st.active_rel_path).is_some());
+        // Absent-file CAS baseline, so the first `save_to_daemon` does not conflict.
+        assert_eq!(st.persisted_text_len, 0);
+        assert_eq!(st.persisted_blake3, hash_text_blake3(""));
+        // The starter text is an unsaved edit above the baseline.
+        assert!(!st.source_text.is_empty());
+        assert_ne!(st.source_blake3, st.persisted_blake3);
+    }
+
+    #[test]
+    fn ensure_default_document_loads_existing_journal_from_disk() {
+        let dir = std::env::temp_dir().join(format!("srx-tui-ensure-exist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let today = TuiOutlinerState::today_journal_rel_path(Some(&dir));
+        let on_disk = "- Existing journal line\n";
+        std::fs::create_dir_all(dir.join("journals"))
+            .unwrap_or_else(|e| panic!("mkdir journals: {e}"));
+        std::fs::write(dir.join(&today), on_disk).unwrap_or_else(|e| panic!("write journal: {e}"));
+
+        let mut st = TuiOutlinerState::default();
+        st.ensure_default_document(Some(&dir));
+        assert_eq!(st.active_rel_path, today);
+        assert_eq!(st.source_text, on_disk);
+        // Baseline equals the disk file, so a save without edits does not conflict.
+        assert_eq!(st.persisted_blake3, hash_text_blake3(on_disk));
+        assert_eq!(st.persisted_text_len, on_disk.len() as u64);
+        assert!(!st.dirty);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn local_today_ymd_follows_the_user_local_calendar_day() {
