@@ -787,7 +787,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                             .parent_session_id
                             .as_deref()
                             .filter(|p| !p.is_empty())
-                            .map(|p| format!("  parent={}", &p[..p.len().min(8)]))
+                            .map(|p| format!("  parent={}", prefix_chars(p, 8)))
                             .unwrap_or_default();
                         let arch_tag = if r.archived { "  [archived]" } else { "" };
                         let title_tag = if r.title.is_empty() {
@@ -844,7 +844,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                     .parent_session_id
                     .as_deref()
                     .filter(|p| !p.is_empty())
-                    .map(|p| format!(" parent={}", &p[..p.len().min(8)]))
+                    .map(|p| format!(" parent={}", prefix_chars(p, 8)))
                     .unwrap_or_default();
                 println!(
                     "Session {} [{}]{} ({} node(s), {} queued)",
@@ -2976,14 +2976,59 @@ fn strip_jsonc_comments(input: &str) -> String {
     out
 }
 
+fn prefix_chars(raw: &str, max_chars: usize) -> String {
+    raw.chars().take(max_chars).collect()
+}
+
 fn is_weakening_allow_rule(action: &str, resource: &str, effect: &str) -> bool {
     if !effect.eq_ignore_ascii_case("allow") {
         return false;
     }
     let act = action.trim().to_ascii_lowercase();
     let res = resource.trim().to_ascii_lowercase();
-    if act.contains('*') || res == "*" {
+    if act.is_empty()
+        || res.is_empty()
+        || act.contains('*')
+        || res == "*"
+        || res == "**"
+        || res == "/*"
+        || res.starts_with('*')
+        || res.starts_with('?')
+    {
         return true;
+    }
+    let mut ws = res.split_whitespace();
+    if let Some(first_tok) = ws.next() {
+        let cmd_base = first_tok.rsplit('/').next().unwrap_or(first_tok);
+        if cmd_base.ends_with('*') || cmd_base.ends_with('?') {
+            return true;
+        }
+        if matches!(
+            cmd_base,
+            "git"
+                | "docker"
+                | "kubectl"
+                | "ssh"
+                | "scp"
+                | "rsync"
+                | "aws"
+                | "gcloud"
+                | "az"
+                | "terraform"
+                | "gh"
+                | "npm"
+                | "pip"
+                | "env"
+                | "find"
+                | "xargs"
+                | "sh"
+                | "cmd"
+                | "powershell"
+                | "pwsh"
+        ) && matches!(ws.next(), Some("*" | "**"))
+        {
+            return true;
+        }
     }
     const BLOCKED_SUBSTRINGS: &[&str] = &[
         "push",
@@ -2994,6 +3039,11 @@ fn is_weakening_allow_rule(action: &str, resource: &str, effect: &str) -> bool {
         "wget ",
         "git reset",
         "git clean",
+        "git remote",
+        "git config",
+        "git filter",
+        "--force",
+        "-rf",
         "sh -c",
     ];
     if BLOCKED_SUBSTRINGS.iter().any(|pat| res.contains(pat)) {
@@ -3005,18 +3055,40 @@ fn is_weakening_allow_rule(action: &str, resource: &str, effect: &str) -> bool {
                 tok,
                 "rm" | "eval"
                     | "exec"
+                    | "sh"
                     | "bash"
+                    | "dash"
+                    | "fish"
                     | "zsh"
+                    | "cmd"
+                    | "cmd.exe"
+                    | "powershell"
+                    | "pwsh"
                     | "python"
                     | "python3"
                     | "perl"
                     | "ruby"
                     | "node"
+                    | "env"
+                    | "xargs"
+                    | "find"
+                    | "su"
+                    | "doas"
+                    | "ssh"
+                    | "scp"
+                    | "rsync"
                     | "mkfs"
                     | "dd"
                     | "kill"
                     | "pkill"
                     | "nc"
+                    | "ncat"
+                    | "socat"
+                    | "mount"
+                    | "umount"
+                    | "systemctl"
+                    | "launchctl"
+                    | "crontab"
                     | "curl"
                     | "wget"
             )
@@ -4716,5 +4788,38 @@ mod tests {
             super::build_machine_oauth_check_args("127.0.0.1:48080", "--inject", None, false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn issue394_prefix_chars_pair_surface_and_weakening_rules() {
+        assert_eq!(super::prefix_chars("αβγδεζηθικ", 8), "αβγδεζηθ");
+        assert_eq!(super::prefix_chars("a🦀b", 8), "a🦀b");
+
+        assert!(super::validate_cli_pair_surface("mobile").is_ok());
+        for bad in ["desktop&x=1", "mobile?a=1", "web#frag", "a\nb"] {
+            assert!(
+                super::validate_cli_pair_surface(bad).is_err(),
+                "expected rejection for pair surface {bad:?}"
+            );
+        }
+
+        for bad_res in [
+            "**",
+            "/*",
+            "*status",
+            "git *",
+            "bash*",
+            "ssh *",
+            "sh",
+            "powershell",
+            "xargs rm",
+            "git config user.name x",
+        ] {
+            assert!(
+                is_weakening_allow_rule("shell", bad_res, "allow"),
+                "expected weakening rejection for {bad_res:?}"
+            );
+        }
+        assert!(!is_weakening_allow_rule("shell", "git status *", "allow"));
     }
 }

@@ -122,7 +122,57 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
 }
 
 pub(crate) fn is_unsafe_path_char(c: char) -> bool {
-    c.is_control() || srx_policy::is_invisible_format(c)
+    c.is_control()
+        || srx_policy::is_invisible_format(c)
+        || matches!(c, '\u{2028}'..='\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{E0000}'..='\u{E007F}')
+}
+
+fn validate_export_bounds(
+    since_seq: u64,
+    until_seq: Option<u64>,
+    change_id: Option<&str>,
+    key_id: Option<&str>,
+) -> Result<(), String> {
+    if since_seq == 0 {
+        return Err("--since-seq must be >= 1".to_owned());
+    }
+    if let Some(u) = until_seq
+        && u < since_seq
+    {
+        return Err("--until-seq must be >= --since-seq".to_owned());
+    }
+    if let Some(cid) = change_id
+        && !is_lower_hex(cid, 32)
+    {
+        return Err("--change-id must be 32 lowercase hexadecimal characters".to_owned());
+    }
+    if let Some(kid) = key_id
+        && (kid.trim().is_empty()
+            || kid != kid.trim()
+            || kid.len() > 128
+            || kid.chars().any(is_unsafe_path_char))
+    {
+        return Err("--key-id must be 1..=128 trimmed safe characters".to_owned());
+    }
+    Ok(())
+}
+
+fn sign_dsse_with_key_file(
+    key_path: &Path,
+    payload_type: &str,
+    payload: &[u8],
+    key_id: &str,
+    label: &str,
+) -> Result<(HubDsseEnvelope, String), String> {
+    let mut key_bytes = read_bounded_nofollow(key_path, MAX_SIGNING_KEY_BYTES, true, label)?;
+    let seed_res = decode_signing_seed(&key_bytes);
+    key_bytes.fill(0);
+    std::hint::black_box(&key_bytes);
+    let mut seed = seed_res?;
+    let sign_res = sign_dsse_envelope_from_seed(payload_type, payload, key_id, &seed);
+    seed.fill(0);
+    std::hint::black_box(&seed);
+    sign_res.map_err(|e| e.to_string())
 }
 
 pub(crate) fn check_optional_state_dir(dir: &Path) -> Result<bool, String> {
@@ -673,27 +723,14 @@ fn cmd_audit_pr_receipt(args: AuditPrReceiptArgs) -> Result<(), String> {
     let statement_val = serde_json::to_value(&statement).map_err(|e| e.to_string())?;
     let statement_jcs = to_jcs(&statement_val).map_err(|e| e.to_string())?;
 
-    let mut key_bytes = read_bounded_nofollow(
+    let (envelope, verifying_key_hex) = sign_dsse_with_key_file(
         &args.signing_key,
-        MAX_SIGNING_KEY_BYTES,
-        true,
-        "--signing-key",
-    )?;
-    let seed_res = decode_signing_seed(&key_bytes);
-    key_bytes.fill(0);
-    std::hint::black_box(&key_bytes);
-    let mut seed = seed_res?;
-
-    let sign_res = sign_dsse_envelope_from_seed(
         IN_TOTO_DSSE_PAYLOAD_TYPE,
         statement_jcs.as_bytes(),
         &args.key_id,
-        &seed,
-    );
-    seed.fill(0);
-    std::hint::black_box(&seed);
-    let (envelope, verifying_key_hex) =
-        sign_res.map_err(|e| format!("failed to sign DSSE PR receipt: {e}"))?;
+        "--signing-key",
+    )
+    .map_err(|e| format!("failed to sign DSSE PR receipt: {e}"))?;
 
     let bundle = AuditProofBundleV1 {
         schema_version: 1,
@@ -833,7 +870,7 @@ pub fn cmd_verify_pr_receipt(args: VerifyPrReceiptArgs) -> Result<ExitCode, Stri
     });
     let human = format!(
         "OK: V-INV-21 PR receipt verified (key_id={} pinned={} commit={} verdict={} sha256={})",
-        bundle.key_id,
+        sanitize_terminal_text(&bundle.key_id),
         pinned_key_verified,
         statement.predicate.commit_oid,
         statement.predicate.oracle_verdict,
@@ -1395,12 +1432,6 @@ fn cmd_audit_roi(args: AuditRoiArgs) -> Result<(), String> {
     }
 
     let rendered_doc = if let Some(key_path) = args.signing_key.as_deref() {
-        let mut key_bytes =
-            read_bounded_nofollow(key_path, MAX_SIGNING_KEY_BYTES, true, "--signing-key")?;
-        let mut seed = decode_signing_seed(&key_bytes)?;
-        key_bytes.fill(0);
-        std::hint::black_box(&key_bytes);
-
         let receipt_jcs = to_jcs(&receipt).map_err(|e| e.to_string())?;
         let receipt_sha256 = sha256_hex_lower(receipt_jcs.as_bytes());
         let statement = json!({
@@ -1413,16 +1444,14 @@ fn cmd_audit_roi(args: AuditRoiArgs) -> Result<(), String> {
             "predicate": receipt,
         });
         let statement_jcs = to_jcs(&statement).map_err(|e| e.to_string())?;
-        let sign_res = sign_dsse_envelope_from_seed(
+        let (envelope, verifying_key_hex) = sign_dsse_with_key_file(
+            key_path,
             IN_TOTO_DSSE_PAYLOAD_TYPE,
             statement_jcs.as_bytes(),
             &args.key_id,
-            &seed,
-        );
-        seed.fill(0);
-        std::hint::black_box(&seed);
-        let (envelope, verifying_key_hex) =
-            sign_res.map_err(|e| format!("failed to sign DSSE ROI receipt: {e}"))?;
+            "--signing-key",
+        )
+        .map_err(|e| format!("failed to sign DSSE ROI receipt: {e}"))?;
         let bundle = AuditProofBundleV1 {
             schema_version: 1,
             offline_only: true,
@@ -1503,9 +1532,7 @@ pub(crate) fn export_dsse_bundle_with_mdm_override(
     out: &Path,
     mdm_jcs_override: Option<&str>,
 ) -> Result<(), String> {
-    if since_seq == 0 {
-        return Err("--since-seq must be >= 1".to_owned());
-    }
+    validate_export_bounds(since_seq, until_seq, change_id, Some(key_id))?;
     if limit == 0 {
         return Err("--limit must be >= 1".to_owned());
     }
@@ -1526,8 +1553,6 @@ pub(crate) fn export_dsse_bundle_with_mdm_override(
     for row in &mut rows_val {
         redact_json_value(row, &matcher, 0)?;
     }
-    let key_bytes = read_bounded_nofollow(signing_key, MAX_SIGNING_KEY_BYTES, true, "signing key")?;
-    let seed = decode_signing_seed(&key_bytes)?;
     let rows_jcs = to_jcs(&Value::Array(rows_val.clone())).map_err(|e| e.to_string())?;
     let rows_sha256 = sha256_hex_lower(rows_jcs.as_bytes());
     let (policy_bundle_sha256, org_mdm_sha256, advisory_db_sha256) =
@@ -1555,11 +1580,12 @@ pub(crate) fn export_dsse_bundle_with_mdm_override(
         }
     });
     let statement_jcs = to_jcs(&statement).map_err(|e| e.to_string())?;
-    let (envelope, verifying_key_hex) = sign_dsse_envelope_from_seed(
+    let (envelope, verifying_key_hex) = sign_dsse_with_key_file(
+        signing_key,
         IN_TOTO_DSSE_PAYLOAD_TYPE,
         statement_jcs.as_bytes(),
         key_id,
-        &seed,
+        "signing key",
     )
     .map_err(|e| format!("failed to sign DSSE bundle: {e}"))?;
     let bundle = AuditProofBundleV1 {
@@ -2036,7 +2062,9 @@ pub(crate) fn sanitize_terminal_text(raw: &str) -> String {
             }
             continue;
         }
-        if srx_proto::is_invisible_format(ch) {
+        if srx_proto::is_invisible_format(ch)
+            || matches!(ch, '\u{2028}'..='\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{E0000}'..='\u{E007F}')
+        {
             continue;
         }
         match ch {
@@ -2175,9 +2203,6 @@ pub fn cmd_audit(action: AuditAction) -> Result<(), String> {
             key_id,
             out,
         } => {
-            if since_seq == 0 {
-                return Err("--since-seq must be >= 1".to_owned());
-            }
             if limit == 0 {
                 return Err("--limit must be >= 1".to_owned());
             }
@@ -2193,6 +2218,16 @@ pub fn cmd_audit(action: AuditAction) -> Result<(), String> {
                     "unsupported --format '{format}'; expected 'jsonl', 'json', or 'dsse-bundle'"
                 ));
             }
+            validate_export_bounds(
+                since_seq,
+                until_seq,
+                change_id.as_deref(),
+                if fmt == "dsse-bundle" {
+                    Some(&key_id)
+                } else {
+                    None
+                },
+            )?;
             for raw in &tables {
                 let _ = AuditTable::parse(raw).map_err(|e| e.to_string())?;
             }
@@ -2246,9 +2281,6 @@ pub fn cmd_audit(action: AuditAction) -> Result<(), String> {
                         None,
                     );
                 }
-                let key_bytes =
-                    read_bounded_nofollow(key_path, MAX_SIGNING_KEY_BYTES, true, "signing key")?;
-                let seed = decode_signing_seed(&key_bytes)?;
                 let rows_jcs =
                     to_jcs(&Value::Array(rows_val.clone())).map_err(|e| e.to_string())?;
                 let rows_sha256 = sha256_hex_lower(rows_jcs.as_bytes());
@@ -2277,11 +2309,12 @@ pub fn cmd_audit(action: AuditAction) -> Result<(), String> {
                     }
                 });
                 let statement_jcs = to_jcs(&statement).map_err(|e| e.to_string())?;
-                let (envelope, verifying_key_hex) = sign_dsse_envelope_from_seed(
+                let (envelope, verifying_key_hex) = sign_dsse_with_key_file(
+                    key_path,
                     IN_TOTO_DSSE_PAYLOAD_TYPE,
                     statement_jcs.as_bytes(),
                     &key_id,
-                    &seed,
+                    "signing key",
                 )
                 .map_err(|e| format!("failed to sign DSSE bundle: {e}"))?;
                 let bundle = AuditProofBundleV1 {
@@ -2353,11 +2386,14 @@ pub fn cmd_audit(action: AuditAction) -> Result<(), String> {
                 return Err("unexpected in-toto statement _type".to_owned());
             }
             let predicate_type = statement.get("predicateType").and_then(Value::as_str);
-            let subject = statement
+            let subjects = statement
                 .get("subject")
                 .and_then(Value::as_array)
-                .and_then(|a| a.first())
                 .ok_or_else(|| "in-toto statement missing subject entry".to_owned())?;
+            if subjects.len() != 1 {
+                return Err("in-toto statement must contain exactly one subject entry".to_owned());
+            }
+            let subject = &subjects[0];
             let subject_name = subject
                 .get("name")
                 .and_then(Value::as_str)
@@ -2418,9 +2454,9 @@ pub fn cmd_audit(action: AuditAction) -> Result<(), String> {
                         .unwrap_or_default();
                     let human = format!(
                         "OK: audit proof bundle verified (key_id={} pinned={} subject={} rows={} sha256={}{cas_human})",
-                        bundle.key_id,
+                        sanitize_terminal_text(&bundle.key_id),
                         pinned_key_verified,
-                        subject_name,
+                        sanitize_terminal_text(subject_name),
                         exported_row_count,
                         actual_sha256
                     );
@@ -2521,7 +2557,7 @@ pub fn cmd_audit(action: AuditAction) -> Result<(), String> {
                     }
                     let human = format!(
                         "OK: FinOps ROI proof bundle verified (key_id={} pinned={} rows={} actual_micro_usd={} avoided_micro_usd={} sha256={})",
-                        bundle.key_id,
+                        sanitize_terminal_text(&bundle.key_id),
                         pinned_key_verified,
                         rows,
                         actual_cost,
@@ -2732,5 +2768,76 @@ mod tests {
     fn sanitize_terminal_text_strips_canonical_invisibles_and_collapses_whitespace() {
         let dirty = "a\u{034F}\u{180E}\u{3164}\u{FFA0}\u{FFF9}\u{E0001}\n\tb";
         assert_eq!(sanitize_terminal_text(dirty), "a  b");
+    }
+
+    #[test]
+    fn issue406_audit_bounds_invisibles_and_multi_subject_rejection() {
+        for ch in [
+            '\u{2028}',
+            '\u{2029}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{E0000}',
+            '\u{E0061}',
+            '\u{E007F}',
+        ] {
+            assert!(
+                is_unsafe_path_char(ch),
+                "is_unsafe_path_char missed U+{:04X}",
+                ch as u32
+            );
+            assert_eq!(sanitize_terminal_text(&format!("x{ch}y")), "xy");
+        }
+
+        assert!(validate_export_bounds(5, Some(4), None, None).is_err());
+        assert!(validate_export_bounds(1, Some(2), Some("not-hex"), None).is_err());
+        assert!(validate_export_bounds(1, Some(2), None, Some("")).is_err());
+        assert!(validate_export_bounds(1, Some(2), None, Some(" key ")).is_err());
+        assert!(validate_export_bounds(1, Some(2), None, Some("k\u{E0061}")).is_err());
+        assert!(validate_export_bounds(1, Some(2), Some(&"a".repeat(32)), Some("key-1")).is_ok());
+
+        let dir = std::env::temp_dir().join(format!("srx-audit-406-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let statement = json!({
+            "_type": IN_TOTO_STATEMENT_V1,
+            "subject": [
+                { "name": "a", "digest": { "sha256": "0".repeat(64) } },
+                { "name": "b", "digest": { "sha256": "0".repeat(64) } }
+            ],
+            "predicateType": SHARBH_AUDIT_EXPORT_PREDICATE_V1,
+            "predicate": { "rows": [] }
+        });
+        let statement_jcs = to_jcs(&statement).unwrap_or_else(|e| panic!("jcs: {e}"));
+        let (envelope, verifying_key_hex) = sign_dsse_envelope_from_seed(
+            IN_TOTO_DSSE_PAYLOAD_TYPE,
+            statement_jcs.as_bytes(),
+            "test-key",
+            &[0x42; 32],
+        )
+        .unwrap_or_else(|e| panic!("sign: {e}"));
+        let bundle = AuditProofBundleV1 {
+            schema_version: 1,
+            offline_only: true,
+            key_id: "test-key".to_owned(),
+            verifying_key_hex,
+            envelope,
+        };
+        let bundle_path = dir.join("multi-subject.json");
+        fs::write(
+            &bundle_path,
+            serde_json::to_vec(&bundle).unwrap_or_else(|e| panic!("json: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("write: {e}"));
+        let err = cmd_audit(AuditAction::VerifyBundle {
+            path: bundle_path,
+            verifying_key_hex: None,
+            cas_dir: None,
+            json: false,
+            markdown: false,
+        })
+        .err()
+        .unwrap_or_else(|| panic!("expected multi-subject rejection"));
+        assert!(err.contains("exactly one subject"), "got: {err}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
