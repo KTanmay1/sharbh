@@ -1,6 +1,6 @@
 //! Bounded live MCP stdio server discovery, pinning, session grants, Cedar gating, and `tools/call` for `srxd`.
 
-use crate::{DaemonError, DaemonRuntime, check_regular_non_symlink};
+use crate::{DaemonError, DaemonRuntime};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use srx_kernel::mcp_wire::{
@@ -59,7 +59,7 @@ const FORBIDDEN_MCP_ENV_KEYS: &[&str] = &[
 ];
 
 #[cfg(unix)]
-use srx_sys::UNIX_O_NOFOLLOW;
+use srx_sys::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
 
 /// Owner-only JSON entry read from `<state_dir>/mcp-servers.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -394,15 +394,28 @@ fn prune_expired_grants(
 
 fn load_mcp_entries(state_dir: &std::path::Path) -> Result<Vec<McpServerConfigEntry>, DaemonError> {
     let path = state_dir.join(MCP_CONFIG_FILENAME);
-    if !check_regular_non_symlink(&path, MCP_CONFIG_FILENAME)? {
-        return Ok(Vec::new());
-    }
+    let pre_meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(DaemonError::BadRequest(format!(
+                    "{MCP_CONFIG_FILENAME} path cannot be a symlink or non-file"
+                )));
+            }
+            meta
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(DaemonError::Io(format!(
+                "stat {MCP_CONFIG_FILENAME}: {err}"
+            )));
+        }
+    };
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let mut file = opts
         .open(&path)
@@ -417,13 +430,20 @@ fn load_mcp_entries(state_dir: &std::path::Path) -> Result<Vec<McpServerConfigEn
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.dev(), meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return Err(DaemonError::BadRequest(format!(
+                "{MCP_CONFIG_FILENAME} changed between stat and open"
+            )));
+        }
         if (meta.permissions().mode() & 0o022) != 0 {
             return Err(DaemonError::BadRequest(format!(
                 "{MCP_CONFIG_FILENAME} must not be group- or world-writable"
             )));
         }
     }
+    #[cfg(not(unix))]
+    let _ = &pre_meta;
     let mut buf = Vec::new();
     let limit = u64::try_from(MAX_MCP_CONFIG_BYTES + 1).unwrap_or(u64::MAX);
     file.by_ref()
@@ -1773,5 +1793,54 @@ mod worker_ipc_tests {
             strip_terminal_controls("a\u{180E}\u{3164}\u{FFA0}\u{202E}\u{E0061}\n\tb", true),
             "a\n\tb"
         );
+    }
+
+    #[test]
+    fn load_mcp_entries_hardens_regular_file_checks() {
+        let dir = std::env::temp_dir().join(format!("srxd-mcp-load-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        // Missing file returns empty list.
+        let empty = load_mcp_entries(&dir).unwrap_or_else(|e| panic!("missing config: {e}"));
+        assert!(empty.is_empty());
+
+        // Valid owner-only regular JSON file loads cleanly.
+        let cfg = dir.join(MCP_CONFIG_FILENAME);
+        std::fs::write(&cfg, "[]").unwrap_or_else(|e| panic!("write: {e}"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600))
+                .unwrap_or_else(|e| panic!("chmod 0600: {e}"));
+        }
+        let loaded = load_mcp_entries(&dir).unwrap_or_else(|e| panic!("valid config: {e}"));
+        assert!(loaded.is_empty());
+
+        // Group-writable regular file is rejected on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o620))
+                .unwrap_or_else(|e| panic!("chmod 0620: {e}"));
+            assert!(load_mcp_entries(&dir).is_err());
+        }
+
+        // Symlink config is rejected on Unix.
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&cfg);
+            let target = dir.join("real-mcp.json");
+            std::fs::write(&target, "[]").unwrap_or_else(|e| panic!("write target: {e}"));
+            std::os::unix::fs::symlink(&target, &cfg).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(load_mcp_entries(&dir).is_err());
+            let _ = std::fs::remove_file(&cfg);
+        }
+
+        // Directory at config path is rejected.
+        let _ = std::fs::remove_file(&cfg);
+        std::fs::create_dir_all(&cfg).unwrap_or_else(|e| panic!("mkdir cfg: {e}"));
+        assert!(load_mcp_entries(&dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

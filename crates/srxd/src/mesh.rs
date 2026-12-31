@@ -71,6 +71,112 @@ pub const MESH_HEARTBEAT_TTL_NS: i64 = 15_000_000_000;
 
 const BLOB_HASH_BUF_BYTES: usize = 64 * 1024;
 const MAX_JOB_ID_BYTES: usize = 128;
+const MAX_HOST_PROBE_OUTPUT_BYTES: usize = 8 * 1024;
+const MAX_HOST_PROBE_FILE_BYTES: usize = 8 * 1024;
+const MAX_SYSFS_POWER_SUPPLY_ENTRIES: usize = 64;
+const HOST_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn read_bounded_sys_file(path: &Path, max_bytes: usize) -> Option<String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(srx_sys::UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(limit).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn probe_linux_power_supply_dir(dir: &Path) -> Option<bool> {
+    if let Some(online) =
+        read_bounded_sys_file(&dir.join("AC").join("online"), MAX_HOST_PROBE_FILE_BYTES)
+    {
+        return Some(online.trim() == "0");
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.take(MAX_SYSFS_POWER_SUPPLY_ENTRIES).flatten() {
+        let entry_path = entry.path();
+        let Some(kind) = read_bounded_sys_file(&entry_path.join("type"), 64) else {
+            continue;
+        };
+        if kind.trim() == "Mains" {
+            let online =
+                read_bounded_sys_file(&entry_path.join("online"), MAX_HOST_PROBE_FILE_BYTES)?;
+            return Some(online.trim() == "0");
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn run_bounded_host_probe(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let reader = std::thread::spawn(move || {
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut buf = Vec::new();
+        let res = stdout.take(limit).read_to_end(&mut buf);
+        res.ok().map(|_| buf)
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let buf_opt = reader.join().ok().flatten();
+    let status = status?;
+    if !status.success() {
+        return None;
+    }
+    let buf = buf_opt?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
 
 /// Safe-Rust snapshot of donor host battery, thermal, and memory pressure headroom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,37 +194,34 @@ pub fn probe_donor_health() -> DonorHostHealth {
         .map(|b| b / (1024 * 1024));
     #[cfg(target_os = "linux")]
     let (on_battery, memory_pressure_elevated) = {
-        let on_batt = fs::read_to_string("/sys/class/power_supply/AC/online")
-            .ok()
-            .map(|s| s.trim() == "0");
-        let psi_high = fs::read_to_string("/proc/pressure/memory")
-            .ok()
-            .is_some_and(|s| s.contains("some avg10=") && !s.contains("avg10=0.00"));
+        let on_batt = probe_linux_power_supply_dir(Path::new("/sys/class/power_supply"));
+        let psi_high = read_bounded_sys_file(
+            Path::new("/proc/pressure/memory"),
+            MAX_HOST_PROBE_FILE_BYTES,
+        )
+        .is_some_and(|s| s.contains("some avg10=") && !s.contains("avg10=0.00"));
         (on_batt, psi_high)
     };
     #[cfg(target_os = "macos")]
     let total_ram_mib = total_ram_mib.or_else(|| {
-        std::process::Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-            })
-            .map(|b| b / (1024 * 1024))
+        run_bounded_host_probe(
+            "sysctl",
+            &["-n", "hw.memsize"],
+            HOST_PROBE_TIMEOUT,
+            MAX_HOST_PROBE_OUTPUT_BYTES,
+        )
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|b| b / (1024 * 1024))
     });
     #[cfg(target_os = "macos")]
     let (on_battery, memory_pressure_elevated) = {
-        let on_batt = std::process::Command::new("pmset")
-            .args(["-g", "batt"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power"));
+        let on_batt = run_bounded_host_probe(
+            "pmset",
+            &["-g", "batt"],
+            HOST_PROBE_TIMEOUT,
+            MAX_HOST_PROBE_OUTPUT_BYTES,
+        )
+        .map(|s| s.contains("Battery Power"));
         (on_batt, false)
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2009,5 +2112,58 @@ mod mesh_decouple_tests {
             );
         }
         assert!(!is_invisible_or_control('a'));
+    }
+
+    #[test]
+    fn read_bounded_sys_file_enforces_byte_cap_and_reads_valid_file() {
+        let dir = std::env::temp_dir().join(format!("srxd-mesh-sys-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let small = dir.join("online");
+        fs::write(&small, "1\n").unwrap_or_else(|e| panic!("write small: {e}"));
+        assert_eq!(read_bounded_sys_file(&small, 8).as_deref(), Some("1\n"));
+
+        let big = dir.join("big");
+        fs::write(&big, "0123456789").unwrap_or_else(|e| panic!("write big: {e}"));
+        assert_eq!(read_bounded_sys_file(&big, 4), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_linux_power_supply_dir_handles_ac_mains_and_entry_cap() {
+        let dir = std::env::temp_dir().join(format!("srxd-mesh-ps-{}", uuid::Uuid::now_v7()));
+        let ac = dir.join("AC");
+        fs::create_dir_all(&ac).unwrap_or_else(|e| panic!("mkdir ac: {e}"));
+        fs::write(ac.join("online"), "0\n").unwrap_or_else(|e| panic!("write ac: {e}"));
+        assert_eq!(probe_linux_power_supply_dir(&dir), Some(true));
+
+        let _ = fs::remove_dir_all(&ac);
+        let mains = dir.join("ADP1");
+        fs::create_dir_all(&mains).unwrap_or_else(|e| panic!("mkdir mains: {e}"));
+        fs::write(mains.join("type"), "Mains\n").unwrap_or_else(|e| panic!("write type: {e}"));
+        fs::write(mains.join("online"), "1\n").unwrap_or_else(|e| panic!("write online: {e}"));
+        assert_eq!(probe_linux_power_supply_dir(&dir), Some(false));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_bounded_host_probe_enforces_timeout_and_output_cap() {
+        let ok =
+            run_bounded_host_probe("/bin/sh", &["-c", "printf ok"], Duration::from_secs(2), 16);
+        assert_eq!(ok.as_deref(), Some("ok"));
+
+        let over = run_bounded_host_probe(
+            "/bin/sh",
+            &["-c", "printf '0123456789'"],
+            Duration::from_secs(2),
+            4,
+        );
+        assert_eq!(over, None);
+
+        let timed_out =
+            run_bounded_host_probe("/bin/sh", &["-c", "sleep 5"], Duration::from_millis(80), 64);
+        assert_eq!(timed_out, None);
     }
 }

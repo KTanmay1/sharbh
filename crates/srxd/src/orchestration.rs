@@ -699,6 +699,7 @@ impl OrchestrationStore {
         &self,
         req: &WorktreeStatusReq,
     ) -> Result<WorktreeStatusResp, DaemonError> {
+        reject_if_symlink_or_nondir(&self.worktrees_dir)?;
         let record = self.find_worktree(&req.id)?;
         let path = Path::new(&record.path);
         if path.parent() != Some(self.worktrees_dir.as_path()) {
@@ -706,21 +707,16 @@ impl OrchestrationStore {
                 "worktree path escapes state directory".to_owned(),
             ));
         }
-        let exists = match std::fs::symlink_metadata(path) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(DaemonError::BadRequest(format!(
-                        "refusing symlink or non-directory worktree: {}",
-                        path.display()
-                    )));
-                }
-                true
-            }
-            Err(_) => false,
+        let verified_dir = match std::fs::symlink_metadata(path) {
+            Ok(_) => Some(self.verified_worktree_dir(&record)?),
+            Err(_) => None,
         };
-        let (dirty_files, head_oid) = if exists && path.join(".git").exists() {
+        let exists = verified_dir.is_some();
+        let (dirty_files, head_oid) = if let Some(ref verified) = verified_dir
+            && verified.join(".git").exists()
+        {
             // Status runs beside serial-lane git writers; skip the optional index refresh lock.
-            let mut status_cmd = hardened_git_command(path);
+            let mut status_cmd = hardened_git_command(verified);
             status_cmd
                 .arg("--no-optional-locks")
                 .arg("status")
@@ -742,7 +738,7 @@ impl OrchestrationStore {
                     .count() as u32
             })
             .unwrap_or(0);
-            let mut head_cmd = hardened_git_command(path);
+            let mut head_cmd = hardened_git_command(verified);
             head_cmd.arg("rev-parse").arg("HEAD");
             let head = run_command_bounded(
                 &mut head_cmd,
@@ -768,21 +764,16 @@ impl OrchestrationStore {
     }
 
     pub fn worktree_diff(&self, req: &WorktreeDiffReq) -> Result<WorktreeDiffResp, DaemonError> {
+        reject_if_symlink_or_nondir(&self.worktrees_dir)?;
         let record = self.find_worktree(&req.id)?;
-        let path = Path::new(&record.path);
-        if path.parent() != Some(self.worktrees_dir.as_path()) {
+        let raw_path = Path::new(&record.path);
+        if raw_path.parent() != Some(self.worktrees_dir.as_path()) {
             return Err(DaemonError::BadRequest(
                 "worktree path escapes state directory".to_owned(),
             ));
         }
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
-                return Err(DaemonError::BadRequest(format!(
-                    "refusing symlink or non-directory worktree: {}",
-                    path.display()
-                )));
-            }
-            Ok(_) => {}
+        let path = match std::fs::symlink_metadata(raw_path) {
+            Ok(_) => self.verified_worktree_dir(&record)?,
             Err(_) => {
                 return Ok(WorktreeDiffResp {
                     worktree_id: record.id,
@@ -790,7 +781,7 @@ impl OrchestrationStore {
                     truncated: false,
                 });
             }
-        }
+        };
         if !path.join(".git").exists() {
             return Ok(WorktreeDiffResp {
                 worktree_id: record.id,
@@ -798,7 +789,7 @@ impl OrchestrationStore {
                 truncated: false,
             });
         }
-        let mut cmd = hardened_git_command(path);
+        let mut cmd = hardened_git_command(&path);
         // Diff runs beside serial-lane git writers; skip the optional index refresh lock.
         cmd.args([
             "-c",
@@ -863,27 +854,13 @@ impl OrchestrationStore {
                 }
             }
         }
-        let path = Path::new(&record.path);
-        if path.parent() != Some(self.worktrees_dir.as_path()) {
-            return Err(DaemonError::BadRequest(
-                "worktree path escapes state directory".to_owned(),
-            ));
-        }
-        let meta = std::fs::symlink_metadata(path).map_err(|e| {
-            DaemonError::BadRequest(format!("cannot stat worktree {}: {e}", path.display()))
-        })?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err(DaemonError::BadRequest(format!(
-                "refusing symlink or non-directory worktree: {}",
-                path.display()
-            )));
-        }
+        let path = self.verified_worktree_dir(&record)?;
         if !path.join(".git").exists() {
             return Err(DaemonError::BadRequest(
                 "worktree is not a git repository".to_owned(),
             ));
         }
-        let mut cmd = hardened_git_command(path);
+        let mut cmd = hardened_git_command(&path);
         cmd.args(["apply", "--unidiff-zero"]);
         if req.cached {
             cmd.arg("--cached");
@@ -971,21 +948,17 @@ impl OrchestrationStore {
                 path.display()
             )));
         }
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(DaemonError::BadRequest(format!(
-                    "refusing to remove symlink or non-directory: {}",
-                    path.display()
-                )));
-            }
-            let is_git_wt = self.workspace_root.join(".git").exists() && path.join(".git").exists();
+        if std::fs::symlink_metadata(path).is_ok() {
+            let verified = self.verified_worktree_dir(&rec)?;
+            let is_git_wt =
+                self.workspace_root.join(".git").exists() && verified.join(".git").exists();
             if is_git_wt {
                 let mut cmd = hardened_git_command(&self.workspace_root);
                 cmd.arg("worktree").arg("remove");
                 if req.force {
                     cmd.arg("--force");
                 }
-                cmd.arg("--").arg(path);
+                cmd.arg("--").arg(&verified);
                 let output = run_command_bounded(
                     &mut cmd,
                     "git worktree remove",
@@ -999,8 +972,8 @@ impl OrchestrationStore {
                     return Err(DaemonError::Io(format!("git worktree remove: {stderr}")));
                 }
             }
-            if path.exists() {
-                srx_sys::remove_dir_all_nofollow(path, "worktree-delete")
+            if verified.exists() {
+                srx_sys::remove_dir_all_nofollow(&verified, "worktree-delete")
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
                 if is_git_wt {
                     let mut prune_cmd = hardened_git_command(&self.workspace_root);
@@ -2998,7 +2971,7 @@ impl OrchestrationStore {
         }
         reject_secret("message", msg)?;
         let wt = self.find_worktree(&req.worktree_id)?;
-        let cwd = PathBuf::from(&wt.path);
+        let cwd = self.verified_worktree_dir(&wt)?;
         if req.stage_all {
             let mut add_cmd = hardened_git_command(&cwd);
             add_cmd.args(["add", "-A"]);
@@ -3074,7 +3047,8 @@ impl OrchestrationStore {
         let remote = req.remote.as_deref().unwrap_or("origin").trim();
         validate_git_ref(remote, "remote")?;
         let wt = self.find_worktree(&req.worktree_id)?;
-        let cwd = PathBuf::from(&wt.path);
+        validate_git_ref(&wt.branch, "branch")?;
+        let cwd = self.verified_worktree_dir(&wt)?;
         let mut cmd = hardened_git_command(&cwd);
         cmd.arg("push");
         if req.set_upstream {
@@ -3110,7 +3084,7 @@ impl OrchestrationStore {
         req: &WorktreePrDraftReq,
     ) -> Result<WorktreePrDraftResp, DaemonError> {
         let wt = self.find_worktree(&req.worktree_id)?;
-        let cwd = PathBuf::from(&wt.path);
+        let cwd = self.verified_worktree_dir(&wt)?;
         let base_branch = req
             .base_branch
             .as_deref()
@@ -3174,10 +3148,40 @@ impl OrchestrationStore {
     fn thread_git_dir(&self, thread: &ThreadRecord) -> Result<PathBuf, DaemonError> {
         if let Some(wt_id) = thread.worktree_id.as_deref() {
             let wt = self.find_worktree(wt_id)?;
-            Ok(PathBuf::from(wt.path))
+            self.verified_worktree_dir(&wt)
         } else {
             Ok(self.workspace_root.clone())
         }
+    }
+
+    fn verified_worktree_dir(&self, wt: &WorktreeRecord) -> Result<PathBuf, DaemonError> {
+        reject_if_symlink_or_nondir(&self.worktrees_dir)?;
+        let path = PathBuf::from(&wt.path);
+        if path.parent() != Some(self.worktrees_dir.as_path()) {
+            return Err(DaemonError::BadRequest(
+                "worktree path escapes state directory".to_owned(),
+            ));
+        }
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| DaemonError::BadRequest(format!("worktree directory missing: {e}")))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(DaemonError::BadRequest(format!(
+                "refusing symlink or non-directory worktree: {}",
+                path.display()
+            )));
+        }
+        let canon_parent = std::fs::canonicalize(&self.worktrees_dir).map_err(|e| {
+            DaemonError::BadRequest(format!("cannot canonicalize worktrees dir: {e}"))
+        })?;
+        let canon_path = std::fs::canonicalize(&path).map_err(|e| {
+            DaemonError::BadRequest(format!("cannot canonicalize worktree dir: {e}"))
+        })?;
+        if !canon_path.starts_with(&canon_parent) || canon_path == canon_parent {
+            return Err(DaemonError::BadRequest(
+                "worktree path escapes state directory".to_owned(),
+            ));
+        }
+        Ok(canon_path)
     }
 
     pub fn pair_revoke(&self, req: &PairRevokeReq) -> Result<(), DaemonError> {
@@ -3393,24 +3397,39 @@ fn store_err(err: rusqlite::Error) -> DaemonError {
     DaemonError::Store(err.to_string())
 }
 
-fn validate_patch_path(raw: &str) -> Result<(), DaemonError> {
-    let trimmed = raw.trim();
-    if trimmed == "/dev/null" || trimmed.is_empty() {
+fn validate_patch_path(raw: &str, allow_dev_null: bool) -> Result<(), DaemonError> {
+    let trimmed = raw.trim_end_matches('\r').trim();
+    if allow_dev_null && trimmed == "/dev/null" {
         return Ok(());
+    }
+    if trimmed.is_empty() {
+        return Err(DaemonError::BadRequest(
+            "patch path cannot be empty".to_owned(),
+        ));
+    }
+    if trimmed.contains('"') || trimmed.contains('\\') || trimmed.contains(':') {
+        return Err(DaemonError::BadRequest(format!(
+            "patch path contains forbidden quote, escape, or colon: {raw}"
+        )));
     }
     let stripped = trimmed
         .strip_prefix("a/")
         .or_else(|| trimmed.strip_prefix("b/"))
         .unwrap_or(trimmed);
-    if stripped.starts_with('/') || stripped.starts_with('\\') {
+    if stripped.is_empty() || stripped.starts_with('/') {
         return Err(DaemonError::BadRequest(format!(
             "patch path must be relative: {raw}"
         )));
     }
-    for comp in stripped.split(['/', '\\']) {
-        if comp == ".." {
+    for comp in stripped.split('/') {
+        if comp.is_empty()
+            || comp == "."
+            || comp == ".."
+            || comp.ends_with('.')
+            || comp.ends_with(' ')
+        {
             return Err(DaemonError::BadRequest(format!(
-                "patch path contains traversal: {raw}"
+                "patch path contains invalid component: {raw}"
             )));
         }
         let lower = comp.to_ascii_lowercase();
@@ -3447,17 +3466,52 @@ fn validate_patch_payload(patch: &str) -> Result<(), DaemonError> {
             "patch contains forbidden BiDi override character".to_owned(),
         ));
     }
-    for line in patch.lines() {
+    for raw_line in patch.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        for prefix in [
+            "new file mode ",
+            "old mode ",
+            "new mode ",
+            "deleted file mode ",
+        ] {
+            if let Some(mode) = line.strip_prefix(prefix)
+                && mode.trim().starts_with("120")
+            {
+                return Err(DaemonError::BadRequest(format!(
+                    "patch contains forbidden symlink mode: {line}"
+                )));
+            }
+        }
+        if let Some(rest) = line.strip_prefix("index ")
+            && let Some(mode) = rest.split_whitespace().nth(1)
+            && mode.starts_with("120")
+        {
+            return Err(DaemonError::BadRequest(format!(
+                "patch contains forbidden symlink mode: {line}"
+            )));
+        }
         if let Some(rest) = line.strip_prefix("diff --git ") {
+            if rest.contains('"') || rest.contains('\\') {
+                return Err(DaemonError::BadRequest(format!(
+                    "patch header contains forbidden quote or escape: {line}"
+                )));
+            }
             for token in rest.split_whitespace() {
-                validate_patch_path(token)?;
+                validate_patch_path(token, false)?;
             }
         } else if let Some(rest) = line.strip_prefix("--- ") {
             let path_part = rest.split('\t').next().unwrap_or(rest);
-            validate_patch_path(path_part)?;
+            validate_patch_path(path_part, true)?;
         } else if let Some(rest) = line.strip_prefix("+++ ") {
             let path_part = rest.split('\t').next().unwrap_or(rest);
-            validate_patch_path(path_part)?;
+            validate_patch_path(path_part, true)?;
+        } else if let Some(rest) = line
+            .strip_prefix("rename from ")
+            .or_else(|| line.strip_prefix("rename to "))
+            .or_else(|| line.strip_prefix("copy from "))
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            validate_patch_path(rest, false)?;
         }
     }
     Ok(())
@@ -3901,6 +3955,17 @@ fn capture_tree_oid(cwd: &Path) -> Result<String, DaemonError> {
     Ok(oid)
 }
 
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
 fn capture_diff_stat(cwd: &Path) -> Result<String, DaemonError> {
     let mut stat = run_git_stdout(cwd, &["diff", "--shortstat"]).unwrap_or_default();
     if stat.is_empty() {
@@ -3909,10 +3974,7 @@ fn capture_diff_stat(cwd: &Path) -> Result<String, DaemonError> {
     if stat.is_empty() {
         stat = "clean working tree".to_owned();
     }
-    if stat.len() > 256 {
-        stat.truncate(256);
-    }
-    Ok(stat)
+    Ok(truncate_utf8_bytes(&stat, 256))
 }
 
 const fn is_invisible_format_char(c: char) -> bool {
@@ -6438,5 +6500,84 @@ mod tests {
         assert_eq!(d2.status, "dispatched");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_patch_payload_rejects_symlinks_renames_quotes_colons_and_trailing_dots() {
+        for bad in [
+            "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+            "diff --git a/f b/f\nold mode 120000\nnew mode 100644\n",
+            "diff --git a/f b/f\nold mode 100644\nnew mode 120000\n",
+            "diff --git a/f b/f\nindex 0000000..1111111 120000\n",
+            "diff --git a/ok.txt b/ok.txt\nrename from ok.txt\nrename to .git/config\n",
+            "diff --git a/ok.txt b/ok.txt\nrename from ../escape\nrename to ok.txt\n",
+            "diff --git a/ok.txt b/ok.txt\ncopy from ok.txt\ncopy to .githooks/pre-commit\n",
+            "diff --git a/ok.txt b/ok.txt\ncopy from .git/HEAD\ncopy to ok.txt\n",
+            "diff --git \"a/foo\" \"b/foo\"\n--- \"a/foo\"\n+++ \"b/foo\"\n",
+            "diff --git a/foo\\bar b/foo\\bar\n--- a/foo\\bar\n+++ b/foo\\bar\n",
+            "--- a/C:foo.txt\n+++ b/C:foo.txt\n",
+            "--- a/foo./bar.txt\n+++ b/foo./bar.txt\n",
+            "--- a/file.\n+++ b/file.\n",
+        ] {
+            assert!(
+                validate_patch_payload(bad).is_err(),
+                "expected rejection for patch: {bad:?}"
+            );
+        }
+        assert!(
+            validate_patch_payload(
+                "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn verified_worktree_dir_rejects_escape_and_symlink() {
+        let base = std::env::temp_dir().join(format!("srxd-wt-verify-{}", uuid::Uuid::now_v7()));
+        let ws = base.join("ws");
+        let state = base.join("state");
+        std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+        std::fs::create_dir_all(&state).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+        let store =
+            OrchestrationStore::open(&state, ws.clone()).unwrap_or_else(|e| panic!("open: {e}"));
+
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("mkdir outside: {e}"));
+        let escaped = WorktreeRecord {
+            id: "wt-esc".to_owned(),
+            slug: "esc".to_owned(),
+            branch: "task/esc".to_owned(),
+            path: outside.to_string_lossy().into_owned(),
+            base_ref: "HEAD".to_owned(),
+            card_state: WorktreeCardState::Todo,
+            created_ns: 0,
+            updated_ns: 0,
+        };
+        assert!(store.verified_worktree_dir(&escaped).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_path = store.worktrees_dir.join("sym-wt");
+            std::os::unix::fs::symlink(&outside, &link_path)
+                .unwrap_or_else(|e| panic!("symlink: {e}"));
+            let sym_rec = WorktreeRecord {
+                path: link_path.to_string_lossy().into_owned(),
+                ..escaped.clone()
+            };
+            assert!(store.verified_worktree_dir(&sym_rec).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn truncate_utf8_bytes_respects_char_boundaries() {
+        let mut s = "a".repeat(255);
+        s.push('é'); // 2 bytes spanning indices 255..257
+        let truncated = truncate_utf8_bytes(&s, 256);
+        assert_eq!(truncated.len(), 255);
+        assert!(truncated.bytes().all(|b| b == b'a'));
+        assert_eq!(truncate_utf8_bytes("short", 256), "short");
     }
 }
