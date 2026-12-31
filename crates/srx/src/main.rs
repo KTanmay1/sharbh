@@ -3871,9 +3871,10 @@ fn cmd_swarm_slash(
 
     if let Some(dir) = state_dir {
         if slash == "/map" {
+            let map_depth: u8 = 4;
             let req = srx_proto::MapRpcRequest {
                 query: env.args.topic.clone(),
-                max_depth: 4,
+                max_depth: map_depth,
             };
             let resp: srx_proto::MapRpcResponse = client::rpc_call(
                 &dir,
@@ -3894,6 +3895,11 @@ fn cmd_swarm_slash(
                 );
                 for node in &resp.nodes {
                     println!("  - {} ({})", node.file_path, node.kind);
+                }
+                if let Some(notice) =
+                    srx_proto::map_partial_notice(resp.total_scanned, resp.nodes.len(), map_depth)
+                {
+                    eprintln!("{notice}");
                 }
             }
             return Ok(ExitCode::SUCCESS);

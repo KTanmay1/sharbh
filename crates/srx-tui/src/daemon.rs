@@ -2985,9 +2985,10 @@ impl DaemonBridge {
     ) -> Result<String, String> {
         match env.command {
             SwarmSlashCommand::Map | SwarmSlashCommand::Scout => {
+                let map_depth: u8 = 4;
                 let resp = self.query_map(&MapRpcRequest {
                     query: env.args.topic.clone(),
-                    max_depth: 4,
+                    max_depth: map_depth,
                 })?;
                 let summary = format!(
                     "[srxd] map completeness={} offline={} scanned={} nodes={}",
@@ -3002,6 +3003,11 @@ impl DaemonBridge {
                         break;
                     }
                     app.dag_lines.push(app.scrub_text(&node.file_path));
+                }
+                if let Some(notice) =
+                    srx_proto::map_partial_notice(resp.total_scanned, resp.nodes.len(), map_depth)
+                {
+                    app.push_chat_line(&notice);
                 }
                 Ok(summary)
             }

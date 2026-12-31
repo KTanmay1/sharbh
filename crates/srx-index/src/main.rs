@@ -10,7 +10,11 @@ use srx_index::{
     SqliteSearchIndex, detect_language,
 };
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
-use srx_proto::{MapRpcNode, MapRpcResponse, Oid, RepoHashAlgo, TrustRank};
+use srx_proto::{
+    MAP_NODE_LIMIT as MAX_MAP_NODES, MAP_SCAN_LIMIT as MAX_MAP_SCAN,
+    MAP_SYMBOL_FILE_LIMIT as MAX_INDEX_FILES, MapRpcNode, MapRpcResponse, Oid, RepoHashAlgo,
+    TrustRank,
+};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -18,12 +22,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_MAP_SCAN: u32 = 2_048;
 const MAX_MAP_DIRS: usize = 8_192;
 const MAX_MAP_ENTRIES: usize = 65_536;
-const MAX_INDEX_FILES: usize = 128;
 const MAX_INDEX_FILE_BYTES: u64 = 64 * 1024;
-const MAX_MAP_NODES: usize = 64;
 // Over-fetch search hits so stale entries dropped from the result do not starve
 // live hits before the MAX_MAP_NODES cap.
 const MAX_MAP_SEARCH_HITS: usize = 256;
