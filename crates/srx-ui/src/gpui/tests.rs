@@ -16115,3 +16115,146 @@ fn zed_phase42_editor_settings_cycles_and_targeted_task_debug_palette()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn zed_phase43_remaining_editor_settings_and_targeted_local_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    use srx_editor::TextBuffer as _;
+    use srx_kit::{ZedCursorShape, ZedLineHeight};
+
+    let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p43-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("src/main.rs"), "fn main() { println!(\"v1\"); }\n")?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/main.rs")?;
+
+    // Cursor shape and line height cycles return to defaults.
+    for expected in [
+        ZedCursorShape::Block,
+        ZedCursorShape::Underline,
+        ZedCursorShape::Hollow,
+        ZedCursorShape::Bar,
+    ] {
+        assert!(
+            view.execute_palette_action("zed: cycle cursor shape")
+                .is_ok()
+        );
+        assert_eq!(view.zed_delta.settings.cursor_shape, expected);
+    }
+    for expected in [
+        ZedLineHeight::Standard,
+        ZedLineHeight::CustomHundredths(180),
+        ZedLineHeight::Comfortable,
+    ] {
+        assert!(
+            view.execute_palette_action("zed: cycle line height")
+                .is_ok()
+        );
+        assert_eq!(view.zed_delta.settings.buffer_line_height, expected);
+    }
+
+    // Boolean editor toggles flip cleanly.
+    let hard_tabs0 = view.zed_delta.settings.hard_tabs;
+    assert!(view.execute_palette_action("zed: toggle hard tabs").is_ok());
+    assert_eq!(view.zed_delta.settings.hard_tabs, !hard_tabs0);
+
+    let gutter0 = view.zed_delta.settings.git_gutter;
+    assert!(
+        view.execute_palette_action("zed: toggle git gutter")
+            .is_ok()
+    );
+    assert_eq!(view.zed_delta.settings.git_gutter, !gutter0);
+
+    let guides0 = view.zed_delta.settings.indent_guides_enabled;
+    assert!(
+        view.execute_palette_action("zed: toggle indent guides")
+            .is_ok()
+    );
+    assert_eq!(view.zed_delta.settings.indent_guides_enabled, !guides0);
+
+    let hints0 = view.zed_delta.settings.inlay_hints_enabled;
+    assert!(
+        view.execute_palette_action("zed: toggle inlay hints")
+            .is_ok()
+    );
+    assert_eq!(view.zed_delta.settings.inlay_hints_enabled, !hints0);
+
+    // Font size validates range 8..=36.
+    assert!(view.execute_palette_action("zed: font size:16").is_ok());
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 16);
+    assert!(view.execute_palette_action("zed: font size:7").is_err());
+    assert!(view.execute_palette_action("zed: font size:37").is_err());
+    assert!(view.execute_palette_action("zed: font size:abc").is_err());
+
+    // Local history named snapshot + targeted restore round-trips buffer text.
+    assert!(
+        view.execute_palette_action("history: snapshot:baseline")
+            .is_ok()
+    );
+    let snap_id = view
+        .shell
+        .ide()
+        .buffers
+        .get("src/main.rs")
+        .and_then(|b| b.local_history.list().last().map(|s| s.id))
+        .ok_or("missing local history snapshot")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.buffer = srx_editor::RopeBuffer::from_str("fn main() { /* edited */ }\n");
+        doc.refresh_derived();
+    }
+    assert!(
+        view.execute_palette_action(&format!("history: restore:{snap_id}"))
+            .is_ok()
+    );
+    let restored = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        })
+        .unwrap_or_default();
+    assert_eq!(restored, "fn main() { println!(\"v1\"); }\n");
+    assert!(view.execute_palette_action("history: restore:999999").is_err());
+    assert!(view.execute_palette_action("history: restore:nope").is_err());
+
+    // TV kiosk denies all 9 new mutating Slice 43A actions.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/main.rs")?;
+    for cmd in [
+        "zed: cycle cursor shape",
+        "zed: cycle line height",
+        "zed: toggle hard tabs",
+        "zed: toggle git gutter",
+        "zed: toggle indent guides",
+        "zed: toggle inlay hints",
+        "zed: font size:16",
+        "history: snapshot:kiosk",
+        "history: restore:1",
+    ] {
+        assert_eq!(
+            kiosk.execute_palette_action(cmd),
+            Err(SurfaceError::TvKioskReadOnly),
+            "expected kiosk refusal for {cmd}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

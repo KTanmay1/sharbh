@@ -3703,6 +3703,17 @@ fn render_agents_body(
                 let save_label = format!("Save: {:?}", view.zed_delta.settings.autosave);
                 let fmt_label = format!("Fmt: {:?}", view.zed_delta.settings.format_on_save);
                 let ws_label = format!("WS: {:?}", view.zed_delta.settings.show_whitespaces);
+                let cursor_label = format!("Cursor: {:?}", view.zed_delta.settings.cursor_shape);
+                let tabs_label = if view.zed_delta.settings.hard_tabs {
+                    "Tabs: Hard"
+                } else {
+                    "Tabs: Spaces"
+                };
+                let hints_label = if view.zed_delta.settings.inlay_hints_enabled {
+                    "Hints: On"
+                } else {
+                    "Hints: Off"
+                };
                 el.child(
                     div()
                         .flex()
@@ -3771,6 +3782,53 @@ fn render_agents_body(
                                     cx.notify();
                                 }))
                                 .child(ws_label),
+                        )
+                        .child(
+                            div()
+                                .id("insp-zed-cursor-shape")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res =
+                                        this.execute_palette_action("zed: cycle cursor shape");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(cursor_label),
+                        )
+                        .child(
+                            div()
+                                .id("insp-zed-hard-tabs")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.execute_palette_action("zed: toggle hard tabs");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(tabs_label),
+                        )
+                        .child(
+                            div()
+                                .id("insp-zed-inlay-hints")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res =
+                                        this.execute_palette_action("zed: toggle inlay hints");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(hints_label),
                         ),
                 )
             })

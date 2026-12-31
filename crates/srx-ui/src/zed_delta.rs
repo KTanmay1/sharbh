@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use srx_editor::JsoncDocument;
 use srx_kit::{
-    ImportedZedThemeFamily, SettingScope, SurfaceError, ZedAutosave, ZedBaseKeymap, ZedDebugConfig,
-    ZedFormatOnSave, ZedKeymapBinding, ZedLayoutStyle, ZedSettings, ZedShowWhitespaces,
-    ZedSnippetCatalog, ZedSoftWrap, ZedThemeMode, import_zed_debug_jsonc, import_zed_keymap_jsonc,
-    import_zed_settings_jsonc, import_zed_snippets_jsonc, merge_zed_settings,
+    ImportedZedThemeFamily, SettingScope, SurfaceError, ZedAutosave, ZedBaseKeymap, ZedCursorShape,
+    ZedDebugConfig, ZedFormatOnSave, ZedKeymapBinding, ZedLayoutStyle, ZedLineHeight, ZedSettings,
+    ZedShowWhitespaces, ZedSnippetCatalog, ZedSoftWrap, ZedThemeMode, import_zed_debug_jsonc,
+    import_zed_keymap_jsonc, import_zed_settings_jsonc, import_zed_snippets_jsonc,
+    merge_zed_settings,
 };
 use srx_policy::{
     LinearSecretMatcher, SecretMatcher, is_invisible_format, validate_relay_authority,
@@ -573,6 +574,83 @@ impl ZedDeltaWorkbench {
         }
         self.settings.tab_size = tab_size;
         Ok(tab_size)
+    }
+
+    /// Cycles the active editor cursor shape (blocked in TV kiosk mode).
+    pub fn cycle_cursor_shape(&mut self, kiosk_tv: bool) -> Result<ZedCursorShape, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.settings.cursor_shape = match self.settings.cursor_shape {
+            ZedCursorShape::Bar => ZedCursorShape::Block,
+            ZedCursorShape::Block => ZedCursorShape::Underline,
+            ZedCursorShape::Underline => ZedCursorShape::Hollow,
+            ZedCursorShape::Hollow => ZedCursorShape::Bar,
+        };
+        Ok(self.settings.cursor_shape)
+    }
+
+    /// Cycles the active editor line height (blocked in TV kiosk mode).
+    pub fn cycle_line_height(&mut self, kiosk_tv: bool) -> Result<ZedLineHeight, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.settings.buffer_line_height = match self.settings.buffer_line_height {
+            ZedLineHeight::Comfortable => ZedLineHeight::Standard,
+            ZedLineHeight::Standard => ZedLineHeight::CustomHundredths(180),
+            ZedLineHeight::CustomHundredths(_) => ZedLineHeight::Comfortable,
+        };
+        Ok(self.settings.buffer_line_height)
+    }
+
+    /// Toggles hard tabs (blocked in TV kiosk mode).
+    pub fn toggle_hard_tabs(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.settings.hard_tabs = !self.settings.hard_tabs;
+        Ok(self.settings.hard_tabs)
+    }
+
+    /// Toggles git gutter indicators (blocked in TV kiosk mode).
+    pub fn toggle_git_gutter(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.settings.git_gutter = !self.settings.git_gutter;
+        Ok(self.settings.git_gutter)
+    }
+
+    /// Toggles indent guides (blocked in TV kiosk mode).
+    pub fn toggle_indent_guides(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.settings.indent_guides_enabled = !self.settings.indent_guides_enabled;
+        Ok(self.settings.indent_guides_enabled)
+    }
+
+    /// Toggles inlay hints (blocked in TV kiosk mode).
+    pub fn toggle_inlay_hints(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.settings.inlay_hints_enabled = !self.settings.inlay_hints_enabled;
+        Ok(self.settings.inlay_hints_enabled)
+    }
+
+    /// Sets the active editor `buffer_font_size` within `8..=36` (blocked in TV kiosk mode).
+    pub fn set_buffer_font_size(&mut self, pt: u16, kiosk_tv: bool) -> Result<u16, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !(8..=36).contains(&pt) {
+            return Err(SurfaceError::Platform(
+                "buffer_font_size must be between 8 and 36".to_owned(),
+            ));
+        }
+        self.settings.buffer_font_size = pt;
+        Ok(pt)
     }
 
     /// Records an immutable edit operation, advances the active virtual worktree,

@@ -664,6 +664,12 @@ impl SharbhDesktopView {
             ("Zed: Cycle Autosave", "Config", "settings"),
             ("Zed: Cycle Format on Save", "Style", "check"),
             ("Zed: Cycle Show Whitespaces", "Style", "list"),
+            ("Zed: Cycle Cursor Shape", "Style", "code"),
+            ("Zed: Cycle Line Height", "Style", "list"),
+            ("Zed: Toggle Hard Tabs", "Style", "code"),
+            ("Zed: Toggle Git Gutter", "Git", "git-branch"),
+            ("Zed: Toggle Indent Guides", "Style", "list"),
+            ("Zed: Toggle Inlay Hints", "Style", "code"),
             ("Task: Spawn", "Task", "play"),
             ("Task: Rerun Last", "Task", "refresh"),
             ("Debugger: Start (F4)", "Debug", "alert"),
@@ -2810,6 +2816,30 @@ impl SharbhDesktopView {
             }
             "Zed: Cycle Show Whitespaces" => {
                 let res = self.execute_palette_action("zed: cycle show whitespaces");
+                self.apply_action_status(res);
+            }
+            "Zed: Cycle Cursor Shape" => {
+                let res = self.execute_palette_action("zed: cycle cursor shape");
+                self.apply_action_status(res);
+            }
+            "Zed: Cycle Line Height" => {
+                let res = self.execute_palette_action("zed: cycle line height");
+                self.apply_action_status(res);
+            }
+            "Zed: Toggle Hard Tabs" => {
+                let res = self.execute_palette_action("zed: toggle hard tabs");
+                self.apply_action_status(res);
+            }
+            "Zed: Toggle Git Gutter" => {
+                let res = self.execute_palette_action("zed: toggle git gutter");
+                self.apply_action_status(res);
+            }
+            "Zed: Toggle Indent Guides" => {
+                let res = self.execute_palette_action("zed: toggle indent guides");
+                self.apply_action_status(res);
+            }
+            "Zed: Toggle Inlay Hints" => {
+                let res = self.execute_palette_action("zed: toggle inlay hints");
                 self.apply_action_status(res);
             }
             "Task: Spawn" => {
@@ -5275,6 +5305,46 @@ impl SharbhDesktopView {
                 let mode = self.zed_delta.cycle_show_whitespaces(kiosk)?;
                 self.status_message = format!("Show whitespaces: {mode:?}.");
             }
+            "zed: cycle cursor shape" => {
+                let shape = self.zed_delta.cycle_cursor_shape(kiosk)?;
+                self.status_message = format!("Cursor shape: {shape:?}.");
+            }
+            "zed: cycle line height" => {
+                let lh = self.zed_delta.cycle_line_height(kiosk)?;
+                self.status_message = format!("Line height: {lh:?}.");
+            }
+            "zed: toggle hard tabs" => {
+                let on = self.zed_delta.toggle_hard_tabs(kiosk)?;
+                self.status_message = if on {
+                    "Hard tabs enabled.".to_owned()
+                } else {
+                    "Hard tabs disabled (spaces).".to_owned()
+                };
+            }
+            "zed: toggle git gutter" => {
+                let on = self.zed_delta.toggle_git_gutter(kiosk)?;
+                self.status_message = if on {
+                    "Git gutter enabled.".to_owned()
+                } else {
+                    "Git gutter disabled.".to_owned()
+                };
+            }
+            "zed: toggle indent guides" => {
+                let on = self.zed_delta.toggle_indent_guides(kiosk)?;
+                self.status_message = if on {
+                    "Indent guides enabled.".to_owned()
+                } else {
+                    "Indent guides disabled.".to_owned()
+                };
+            }
+            "zed: toggle inlay hints" => {
+                let on = self.zed_delta.toggle_inlay_hints(kiosk)?;
+                self.status_message = if on {
+                    "Inlay hints enabled.".to_owned()
+                } else {
+                    "Inlay hints disabled.".to_owned()
+                };
+            }
             "zed: import workspace config" => {
                 let Some(root) = self.workspace.root.clone() else {
                     return Err(SurfaceError::Platform(
@@ -7184,6 +7254,25 @@ impl SharbhDesktopView {
                     self.run_zed_task_by_label(label.trim())?;
                 } else if let Some(label) = action_id.strip_prefix("debugger: start:") {
                     self.start_zed_debug_by_label(label.trim())?;
+                } else if let Some(raw) = action_id.strip_prefix("zed: font size:") {
+                    let pt = raw.trim().parse::<u16>().map_err(|_| {
+                        SurfaceError::Platform(format!(
+                            "invalid font size '{}': expected integer 8..=36",
+                            raw.trim()
+                        ))
+                    })?;
+                    let applied = self.zed_delta.set_buffer_font_size(pt, kiosk)?;
+                    self.status_message = format!("Buffer font size: {applied}pt.");
+                } else if let Some(label) = action_id.strip_prefix("history: snapshot:") {
+                    let _ = self.record_local_history_snapshot(Some(label.trim()))?;
+                } else if let Some(raw_id) = action_id.strip_prefix("history: restore:") {
+                    let snap_id = raw_id.trim().parse::<u64>().map_err(|_| {
+                        SurfaceError::Platform(format!(
+                            "invalid local history snapshot id '{}'",
+                            raw_id.trim()
+                        ))
+                    })?;
+                    self.restore_local_history_snapshot(snap_id)?;
                 } else {
                     return Err(SurfaceError::Platform(format!(
                         "unknown palette action: {action_id}"
