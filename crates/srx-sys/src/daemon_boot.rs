@@ -583,9 +583,9 @@ mod tests {
         assert!(!cleaned.contains('\u{202E}'));
         assert!(cleaned.len() <= MAX_DAEMON_LOG_LINE_BYTES);
 
-        let log = RotatingPrivateLog::new(dir.join("srxd.log"), 4096, 2);
         #[cfg(unix)]
         {
+            let log = RotatingPrivateLog::new(dir.join("srxd.log"), 4096, 2);
             use std::os::unix::fs::PermissionsExt;
             assert!(fs::write(log.path(), "old\n").is_ok());
             assert!(fs::set_permissions(log.path(), fs::Permissions::from_mode(0o644)).is_ok());

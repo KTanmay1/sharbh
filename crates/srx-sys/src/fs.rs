@@ -515,13 +515,15 @@ pub fn validate_clean_dir_path(path: &Path, label: &str) -> Result<(), SysError>
     Ok(())
 }
 
-#[cfg(unix)]
 pub(crate) fn check_parent_dir_not_symlink(path: &Path) -> Result<PathBuf, SysError> {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
+    #[cfg(unix)]
     let parent = resolve_parent_dir(parent)?;
+    #[cfg(not(unix))]
+    let parent = parent.to_path_buf();
     let parent_meta = std::fs::symlink_metadata(&parent)
         .map_err(|e| SysError::Io(format!("stat parent `{}` failed: {e}", parent.display())))?;
     if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
@@ -1574,6 +1576,7 @@ mod fs_atomic_tests {
             .unwrap_or_else(|e| panic!("ensure_clean_dir: {e}"));
         let db = confined.as_path().join("test.db");
         let wal = confined.as_path().join("test.db-wal");
+        #[cfg(unix)]
         let shm = confined.as_path().join("test.db-shm");
         fs::write(&db, b"db").unwrap_or_else(|e| panic!("write db: {e}"));
         fs::write(&wal, b"wal").unwrap_or_else(|e| panic!("write wal: {e}"));

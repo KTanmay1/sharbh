@@ -69,12 +69,9 @@ pub fn is_safe_helper_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink()
-        || !meta.file_type().is_file()
-        || !is_safe_executable_meta(&meta)
-    {
-        return false;
-    }
+    let plain_executable = !meta.file_type().is_symlink()
+        && meta.file_type().is_file()
+        && is_safe_executable_meta(&meta);
     #[cfg(unix)]
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && let Ok(pmeta) = fs::symlink_metadata(parent)
@@ -82,7 +79,7 @@ pub fn is_safe_helper_file(path: &Path) -> bool {
     {
         return false;
     }
-    true
+    plain_executable
 }
 
 fn has_unsafe_path_chars_or_parent_dir(path: &Path) -> bool {

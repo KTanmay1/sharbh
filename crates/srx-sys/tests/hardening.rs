@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(rust_2018_idioms)]
 
-#[cfg(unix)]
 use srx_sys::{AdvisoryFileLock, FileLock};
 use srx_sys::{CowClone, DeterministicTarArchive, NativeCowClone, SysError, TarArchive};
 use std::fs;
@@ -570,14 +569,13 @@ fn deep_sys_libexec_fs_tar_lock_and_coalesce_hardening() {
 
 #[test]
 fn sys_pass2_ancestors_openat_libexec_desktop_tar_and_lock_hardening() {
-    use srx_sys::{
-        ensure_clean_dir, is_denied_ro_path, is_safe_helper_file, open_new_private_file,
-    };
+    use srx_sys::{is_denied_ro_path, is_safe_helper_file, open_new_private_file};
     use std::path::Path;
 
     // 1. ensure_clean_dir rejects creating nested dirs through a symlinked ancestor.
     #[cfg(unix)]
     {
+        use srx_sys::ensure_clean_dir;
         let root = unique_dir("ens-sym");
         let real_outside = root.join("outside");
         let sym_mid = root.join("sym-mid");
