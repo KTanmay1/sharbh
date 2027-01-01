@@ -408,6 +408,51 @@ pub enum MachineAction {
         #[arg(long)]
         json: bool,
     },
+    /// Verify federated --on <host> dispatch and Cargo offload rules via srx-remote.
+    DispatchCheck {
+        #[arg(long)]
+        host_id: String,
+        #[arg(long)]
+        transport: String,
+        #[arg(long)]
+        host_egress: Option<String>,
+        #[arg(long)]
+        required_egress: Option<String>,
+        #[arg(long)]
+        unhealthy: bool,
+        #[arg(long, allow_hyphen_values = true)]
+        cargo_arg: Vec<String>,
+        #[arg(long)]
+        isolated_target_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pack a directory into a deterministic POSIX ustar/PAX archive via srx-remote.
+    ArchivePack {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        max_archive_bytes: Option<u64>,
+        #[arg(long)]
+        max_file_count: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a deterministic POSIX ustar/PAX archive and optional SHA-256 via srx-remote.
+    ArchiveVerify {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        expected_sha256: Option<String>,
+        #[arg(long)]
+        max_archive_bytes: Option<u64>,
+        #[arg(long)]
+        max_file_count: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Subcommands for `srx skill` (read-only discovery and verification).
@@ -2163,6 +2208,139 @@ fn build_machine_cloud_reap_args(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_machine_dispatch_check_args(
+    host_id: &str,
+    transport: &str,
+    host_egress: Option<&str>,
+    required_egress: Option<&str>,
+    unhealthy: bool,
+    cargo_args: &[String],
+    isolated_target_dir: Option<&Path>,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    validate_clean_machine_token(host_id, "--host-id")?;
+    validate_clean_machine_token(transport, "--transport")?;
+    if cargo_args.len() > 64 {
+        return Err("too many --cargo-arg values (max 64)".to_owned());
+    }
+    if !cargo_args.is_empty() ^ isolated_target_dir.is_some() {
+        return Err("--cargo-arg and --isolated-target-dir must be provided together".to_owned());
+    }
+    let mut out = vec![
+        "dispatch-check".to_owned(),
+        "--host-id".to_owned(),
+        host_id.to_owned(),
+        "--transport".to_owned(),
+        transport.to_owned(),
+    ];
+    if let Some(eg) = host_egress {
+        if !matches!(eg, "airgap" | "lan" | "internet") {
+            return Err(format!("invalid --host-egress '{eg}'"));
+        }
+        out.push("--host-egress".to_owned());
+        out.push(eg.to_owned());
+    }
+    if let Some(eg) = required_egress {
+        if !matches!(eg, "airgap" | "lan" | "internet") {
+            return Err(format!("invalid --required-egress '{eg}'"));
+        }
+        out.push("--required-egress".to_owned());
+        out.push(eg.to_owned());
+    }
+    if unhealthy {
+        out.push("--unhealthy".to_owned());
+    }
+    for arg in cargo_args {
+        if arg.is_empty() || arg.chars().any(srx_proto::is_invisible_or_control) {
+            return Err("invalid --cargo-arg value".to_owned());
+        }
+        out.push("--cargo-arg".to_owned());
+        out.push(arg.clone());
+    }
+    if let Some(dir) = isolated_target_dir {
+        let dir_str = validate_clean_machine_path(dir, "--isolated-target-dir")?;
+        out.push("--isolated-target-dir".to_owned());
+        out.push(dir_str);
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
+fn build_machine_archive_pack_args(
+    dir: &Path,
+    out_path: &Path,
+    max_archive_bytes: Option<u64>,
+    max_file_count: Option<u32>,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    let dir_str = validate_clean_machine_path(dir, "--dir")?;
+    let out_str = validate_clean_machine_path(out_path, "--out")?;
+    let mut out = vec![
+        "archive-pack".to_owned(),
+        "--dir".to_owned(),
+        dir_str,
+        "--out".to_owned(),
+        out_str,
+    ];
+    if let Some(limit) = max_archive_bytes {
+        if limit == 0 {
+            return Err("invalid --max-archive-bytes: must be > 0".to_owned());
+        }
+        out.push("--max-archive-bytes".to_owned());
+        out.push(limit.to_string());
+    }
+    if let Some(limit) = max_file_count {
+        if limit == 0 {
+            return Err("invalid --max-file-count: must be > 0".to_owned());
+        }
+        out.push("--max-file-count".to_owned());
+        out.push(limit.to_string());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
+fn build_machine_archive_verify_args(
+    file: &Path,
+    expected_sha256: Option<&str>,
+    max_archive_bytes: Option<u64>,
+    max_file_count: Option<u32>,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    let file_str = validate_clean_machine_path(file, "--file")?;
+    let mut out = vec!["archive-verify".to_owned(), "--file".to_owned(), file_str];
+    if let Some(hex) = expected_sha256 {
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid --expected-sha256: expected 64 ASCII hex chars".to_owned());
+        }
+        out.push("--expected-sha256".to_owned());
+        out.push(hex.to_owned());
+    }
+    if let Some(limit) = max_archive_bytes {
+        if limit == 0 {
+            return Err("invalid --max-archive-bytes: must be > 0".to_owned());
+        }
+        out.push("--max-archive-bytes".to_owned());
+        out.push(limit.to_string());
+    }
+    if let Some(limit) = max_file_count {
+        if limit == 0 {
+            return Err("invalid --max-file-count: must be > 0".to_owned());
+        }
+        out.push("--max-file-count".to_owned());
+        out.push(limit.to_string());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
 fn run_remote_helper(args: &[String]) -> Result<(), String> {
     let bin = srx_sys::resolve_helper_bin("srx-remote")
         .ok_or_else(|| "helper binary 'srx-remote' not found next to srx".to_owned())?;
@@ -2431,6 +2609,60 @@ pub fn run_machine(action: MachineAction) -> Result<(), String> {
             json,
         } => {
             let args = build_machine_cloud_reap_args(&state_dir, now_ns, json)?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::DispatchCheck {
+            host_id,
+            transport,
+            host_egress,
+            required_egress,
+            unhealthy,
+            cargo_arg,
+            isolated_target_dir,
+            json,
+        } => {
+            let args = build_machine_dispatch_check_args(
+                &host_id,
+                &transport,
+                host_egress.as_deref(),
+                required_egress.as_deref(),
+                unhealthy,
+                &cargo_arg,
+                isolated_target_dir.as_deref(),
+                json,
+            )?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::ArchivePack {
+            dir,
+            out,
+            max_archive_bytes,
+            max_file_count,
+            json,
+        } => {
+            let args = build_machine_archive_pack_args(
+                &dir,
+                &out,
+                max_archive_bytes,
+                max_file_count,
+                json,
+            )?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::ArchiveVerify {
+            file,
+            expected_sha256,
+            max_archive_bytes,
+            max_file_count,
+            json,
+        } => {
+            let args = build_machine_archive_verify_args(
+                &file,
+                expected_sha256.as_deref(),
+                max_archive_bytes,
+                max_file_count,
+                json,
+            )?;
             run_remote_helper(&args)?;
         }
     }
@@ -5228,6 +5460,125 @@ mod tests {
             super::build_machine_cloud_reap_args(
                 std::path::Path::new("/tmp/state"),
                 Some(-1),
+                false,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn machine_dispatch_and_archive_arg_builders_fail_closed() {
+        let cargo = vec!["test".to_owned(), "--release".to_owned()];
+        let ok_disp = super::build_machine_dispatch_check_args(
+            "build-eu",
+            "iroh",
+            Some("lan"),
+            Some("lan"),
+            false,
+            &cargo,
+            Some(std::path::Path::new("/var/cache/srx/target")),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid dispatch args failed: {e}"));
+        assert_eq!(ok_disp[0], "dispatch-check");
+        assert!(ok_disp.contains(&"--release".to_owned()));
+
+        assert!(
+            super::build_machine_dispatch_check_args(
+                "--inject",
+                "iroh",
+                None,
+                None,
+                false,
+                &[],
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_dispatch_check_args(
+                "build-eu",
+                "iroh",
+                Some("bogus"),
+                None,
+                false,
+                &[],
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_dispatch_check_args(
+                "build-eu",
+                "iroh",
+                Some("lan"),
+                None,
+                false,
+                &cargo,
+                None,
+                false,
+            )
+            .is_err()
+        );
+
+        let ok_pack = super::build_machine_archive_pack_args(
+            std::path::Path::new("/tmp/src"),
+            std::path::Path::new("/tmp/out.tar"),
+            Some(4096),
+            Some(10),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid archive-pack args failed: {e}"));
+        assert_eq!(ok_pack[0], "archive-pack");
+        assert!(
+            super::build_machine_archive_pack_args(
+                std::path::Path::new("../bad"),
+                std::path::Path::new("/tmp/out.tar"),
+                None,
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_archive_pack_args(
+                std::path::Path::new("/tmp/src"),
+                std::path::Path::new("/tmp/out.tar"),
+                Some(0),
+                None,
+                false,
+            )
+            .is_err()
+        );
+
+        let sha = "a".repeat(64);
+        let ok_ver = super::build_machine_archive_verify_args(
+            std::path::Path::new("/tmp/out.tar"),
+            Some(&sha),
+            Some(4096),
+            Some(10),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid archive-verify args failed: {e}"));
+        assert_eq!(ok_ver[0], "archive-verify");
+        assert!(
+            super::build_machine_archive_verify_args(
+                std::path::Path::new("/tmp/out.tar"),
+                Some("bad-sha"),
+                None,
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_archive_verify_args(
+                std::path::Path::new("/tmp/out.tar"),
+                None,
+                None,
+                Some(0),
                 false,
             )
             .is_err()

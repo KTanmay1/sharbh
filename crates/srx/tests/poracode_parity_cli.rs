@@ -2256,3 +2256,164 @@ max_spend_micro_usd = 250000
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn srx_machine_dispatch_check_and_archive_enforce_ff122_mesh_rules()
+-> Result<(), Box<dyn std::error::Error>> {
+    if find_sibling_bin("srx-remote").is_none() {
+        eprintln!(
+            "skipping dispatch/archive E2E test: sibling srx-remote binary not yet built"
+        );
+        return Ok(());
+    }
+
+    let raw_dir = temp_dir("disp-arch")?;
+    let dir = std::fs::canonicalize(&raw_dir)?;
+
+    // FF-122: live `srx machine dispatch-check` -> `srx-remote`.
+    let ok_disp = run_srx(&[
+        "machine",
+        "dispatch-check",
+        "--host-id",
+        "build-eu",
+        "--transport",
+        "iroh",
+        "--host-egress",
+        "lan",
+        "--required-egress",
+        "lan",
+        "--cargo-arg",
+        "test",
+        "--cargo-arg",
+        "--release",
+        "--isolated-target-dir",
+        "/var/cache/srx/target",
+        "--json",
+    ])?;
+    assert!(
+        ok_disp.status.success(),
+        "srx machine dispatch-check failed: {}",
+        String::from_utf8_lossy(&ok_disp.stderr)
+    );
+    let dj: Value = serde_json::from_slice(&ok_disp.stdout)?;
+    assert_eq!(dj["verified"].as_bool(), Some(true));
+    assert_eq!(dj["cargo_offload_validated"].as_bool(), Some(true));
+
+    for bad in [
+        vec!["machine", "dispatch-check", "--host-id", "build-eu", "--transport", "iroh"],
+        vec![
+            "machine",
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--unhealthy",
+        ],
+        vec![
+            "machine",
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--cargo-arg=-Z",
+            "--isolated-target-dir",
+            "/var/cache/srx/target",
+        ],
+    ] {
+        assert!(
+            !run_srx(&bad)?.status.success(),
+            "expected failure for {bad:?}"
+        );
+    }
+
+    // Deterministic archive pack/verify through live `srx` -> `srx-remote`.
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("nested"))?;
+    std::fs::write(src.join("one.txt"), "one\n")?;
+    std::fs::write(src.join("nested/two.txt"), "two\n")?;
+    let tar1 = dir.join("a.tar");
+    let tar2 = dir.join("b.tar");
+
+    let p1 = run_srx(&[
+        "machine",
+        "archive-pack",
+        "--dir",
+        src.to_string_lossy().as_ref(),
+        "--out",
+        tar1.to_string_lossy().as_ref(),
+        "--json",
+    ])?;
+    assert!(
+        p1.status.success(),
+        "srx machine archive-pack 1 failed: {}",
+        String::from_utf8_lossy(&p1.stderr)
+    );
+    let p2 = run_srx(&[
+        "machine",
+        "archive-pack",
+        "--dir",
+        src.to_string_lossy().as_ref(),
+        "--out",
+        tar2.to_string_lossy().as_ref(),
+        "--json",
+    ])?;
+    assert!(p2.status.success());
+    let pj1: Value = serde_json::from_slice(&p1.stdout)?;
+    let pj2: Value = serde_json::from_slice(&p2.stdout)?;
+    let sha = pj1["sha256"].as_str().ok_or("missing sha256")?.to_owned();
+    assert_eq!(Some(sha.as_str()), pj2["sha256"].as_str());
+
+    let ok_ver = run_srx(&[
+        "machine",
+        "archive-verify",
+        "--file",
+        tar1.to_string_lossy().as_ref(),
+        "--expected-sha256",
+        &sha,
+        "--json",
+    ])?;
+    assert!(
+        ok_ver.status.success(),
+        "srx machine archive-verify failed: {}",
+        String::from_utf8_lossy(&ok_ver.stderr)
+    );
+    let vj: Value = serde_json::from_slice(&ok_ver.stdout)?;
+    assert_eq!(vj["valid"].as_bool(), Some(true));
+    assert_eq!(vj["digest_verified"].as_bool(), Some(true));
+    assert_eq!(vj["file_count"].as_u64(), Some(2));
+
+    let wrong_sha = "e".repeat(64);
+    assert!(
+        !run_srx(&[
+            "machine",
+            "archive-verify",
+            "--file",
+            tar1.to_string_lossy().as_ref(),
+            "--expected-sha256",
+            &wrong_sha,
+        ])?
+        .status
+        .success()
+    );
+    assert!(
+        !run_srx(&[
+            "machine",
+            "archive-verify",
+            "--file",
+            tar1.to_string_lossy().as_ref(),
+            "--max-file-count",
+            "1",
+        ])?
+        .status
+        .success()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
