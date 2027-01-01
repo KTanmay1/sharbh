@@ -11,9 +11,43 @@ description = "Persistent workspace-group terminal multiplexer, bounded OSC pars
 [[bin]]
 name = "srx-pty"
 path = "src/main.rs"
+required-features = ["mux"]
+
+[[test]]
+name = "handover"
+required-features = ["mux"]
+
+[[test]]
+name = "hardening"
+required-features = ["mux"]
+
+[[test]]
+name = "pty"
+required-features = ["mux"]
+
+[[test]]
+name = "rscode_w4"
+required-features = ["mux"]
+
+[[test]]
+name = "server_ipc"
+required-features = ["mux"]
 
 [features]
-default = []
+default = ["mux"]
+# Layer 1 persistent multiplexer daemon, IPC, and ADE protocol bridges.
+mux = [
+    "dep:srx-proto",
+    "dep:srx-pty-sys",
+    "dep:srx-policy",
+    "dep:serde_json",
+    "dep:postcard",
+    "dep:sha2",
+    "dep:hmac",
+    "dep:subtle",
+    "dep:zeroize",
+    "dep:getrandom",
+]
 # Opt-in libghostty-vt backend adapter seam (`FF-066`). Default remains `alacritty_terminal`.
 ghostty-vt = []
 
@@ -21,17 +55,20 @@ ghostty-vt = []
 workspace = true
 
 [dependencies]
-srx-proto = { workspace = true, features = ["std"] }
-srx-pty-sys.workspace = true
-srx-policy.workspace = true
-alacritty_terminal = "0.26"
 vte = "0.15"
 serde = { workspace = true, features = ["std"] }
-serde_json.workspace = true
-postcard.workspace = true
-sha2 = { workspace = true, features = ["std"] }
-hmac = { workspace = true, features = ["std"] }
-subtle.workspace = true
-zeroize.workspace = true
 thiserror = { workspace = true, features = ["std"] }
-getrandom.workspace = true
+
+srx-proto = { workspace = true, features = ["std"], optional = true }
+srx-pty-sys = { workspace = true, optional = true }
+srx-policy = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+postcard = { workspace = true, optional = true }
+sha2 = { workspace = true, features = ["std"], optional = true }
+hmac = { workspace = true, features = ["std"], optional = true }
+subtle = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+alacritty_terminal = "0.26"

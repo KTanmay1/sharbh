@@ -4,12 +4,17 @@
 //! Clean-room OS PTY, `flock` socket claim, and process-group supervision leaf crate.
 
 mod batch;
+pub mod shm;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
 pub use batch::validate_windows_batch_args;
+pub use shm::{
+    DirectSurfaceSlot, FrameBuf, MAX_SEQLOCK_RETRIES, MAX_SHM_SLOT_BYTES, SHM_HEADER_BYTES,
+    SHM_MAGIC, SHM_VERSION, total_region_bytes,
+};
 use std::collections::BTreeMap;
 #[cfg(unix)]
 pub use unix::{

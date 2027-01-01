@@ -1,12 +1,15 @@
 //! Bounded `4,096`-byte OSC parser, `OSC 8` anti-spoof guard, and escape-sequence hardening.
 
-use crate::{
-    AgentState, ByteOffset, DA_DSR_REPLY_CAP_BYTES, MAX_OSC_PAYLOAD_BYTES, Osc133Mark, OscEvent,
-    SeqId,
-};
+#[cfg(feature = "mux")]
+use crate::{AgentState, ByteOffset, Osc133Mark, OscEvent, SeqId};
+use crate::{DA_DSR_REPLY_CAP_BYTES, MAX_OSC_PAYLOAD_BYTES};
+#[cfg(feature = "mux")]
 use hmac::{Hmac, Mac};
+#[cfg(feature = "mux")]
 use sha2::Sha256;
+#[cfg(feature = "mux")]
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
+#[cfg(feature = "mux")]
 use subtle::ConstantTimeEq;
 
 /// Checks an `OSC 8` hyperlink against scheme, Bidi, and visible-host spoofing rules.
@@ -23,6 +26,7 @@ pub enum Osc8Verdict {
 /// Maximum byte length accepted for an `OSC 8` hyperlink URI.
 const MAX_OSC8_URI_BYTES: usize = 4_096;
 /// Maximum byte length accepted for an `OSC 7577` resume identifier.
+#[cfg(feature = "mux")]
 const MAX_OSC7577_RESUME_ID_BYTES: usize = 256;
 
 /// Validates an `OSC 8` hyperlink target URI and visible label.
@@ -109,6 +113,7 @@ fn contains_bidi_control(text: &str) -> bool {
     text.chars().any(crate::is_invisible_format)
 }
 
+#[cfg(feature = "mux")]
 fn sanitize_osc_text(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
@@ -274,6 +279,7 @@ impl EscapeGuard {
 }
 
 /// Pure-Rust OSC parser enforcing `MAX_OSC_PAYLOAD_BYTES` (`4,096 B`) before UTF-8 decode.
+#[cfg(feature = "mux")]
 pub struct BoundedOscParser {
     session_cookie: [u8; 16],
     hmac_key: [u8; 32],
@@ -283,6 +289,7 @@ pub struct BoundedOscParser {
     pub dropped_unauth_7501: u64,
 }
 
+#[cfg(feature = "mux")]
 impl BoundedOscParser {
     /// Creates a bounded parser bound to one session cookie and `OSC 7577` HMAC key.
     pub fn new(session_cookie: [u8; 16], hmac_key: [u8; 32]) -> Self {
@@ -486,6 +493,7 @@ fn has_blocked_csi_t_query(seq: &str) -> bool {
     false
 }
 
+#[cfg(feature = "mux")]
 fn parse_osc133(body: &str, seq_id: SeqId, command_offset: ByteOffset) -> Option<OscEvent> {
     let mark = match body.as_bytes().first()? {
         b'A' => Osc133Mark::PromptStart,
@@ -507,6 +515,7 @@ fn parse_osc133(body: &str, seq_id: SeqId, command_offset: ByteOffset) -> Option
     })
 }
 
+#[cfg(feature = "mux")]
 fn parse_osc7(body: &str, seq_id: SeqId) -> Option<OscEvent> {
     if body.is_empty()
         || body.len() > 1024
@@ -549,6 +558,7 @@ fn parse_osc7(body: &str, seq_id: SeqId) -> Option<OscEvent> {
     })
 }
 
+#[cfg(feature = "mux")]
 fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_owned();
@@ -560,6 +570,7 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     s[..end].to_owned()
 }
 
+#[cfg(feature = "mux")]
 fn decode_hex_16(hex: &str) -> Option<[u8; 16]> {
     if hex.len() != 32 {
         return None;
@@ -572,6 +583,7 @@ fn decode_hex_16(hex: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
+#[cfg(feature = "mux")]
 fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 {
         return None;
@@ -584,6 +596,7 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+#[cfg(feature = "mux")]
 const fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -619,7 +632,10 @@ mod osc_hardening_tests {
             validate_osc8_link("https://[::1]:8443/path", "open"),
             Osc8Verdict::Allow
         );
-        assert!(parse_osc7("file:///tmp/dir%0d%0a", SeqId(1)).is_none());
-        assert!(parse_osc7("file:///tmp/clean", SeqId(1)).is_some());
+        #[cfg(feature = "mux")]
+        {
+            assert!(parse_osc7("file:///tmp/dir%0d%0a", SeqId(1)).is_none());
+            assert!(parse_osc7("file:///tmp/clean", SeqId(1)).is_some());
+        }
     }
 }

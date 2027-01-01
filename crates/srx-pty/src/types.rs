@@ -1,11 +1,13 @@
 //! Normative `srx-pty` types, constants, and `CMD_*` opcodes aligned with `specs/pty.md`.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "mux")]
 pub use srx_proto::{
     ByteOffset, ChildExitStatus, ContentDigest, IdempotencyKey, PackedCell, PackedViewportFrameV1,
     ProtoVersion, SeqId, SessionId, SessionManifest, Sha384Digest, SocketOwnershipProbe,
     VtBackendKind, WorkspaceGroupId,
 };
+#[cfg(feature = "mux")]
 use thiserror::Error;
 
 /// Hard byte cap for one OSC payload before UTF-8 decode.
@@ -42,17 +44,29 @@ pub const MAX_GRID_ROWS: u16 = 256;
 pub const MAX_VT_ADVANCE_BYTES: usize = 64 * 1024;
 
 /// Normative `srx-pty` RPC command kinds (`RpcEnvelope::kind`).
+#[cfg(feature = "mux")]
 pub const CMD_HELLO: u16 = 0x0001;
+#[cfg(feature = "mux")]
 pub const CMD_LIST_MANIFESTS: u16 = 0x0002;
+#[cfg(feature = "mux")]
 pub const CMD_ATTACH: u16 = 0x0003;
+#[cfg(feature = "mux")]
 pub const CMD_FENCED_WRITE: u16 = 0x0004;
+#[cfg(feature = "mux")]
 pub const CMD_PREPARE_HANDOVER: u16 = 0x0005;
+#[cfg(feature = "mux")]
 pub const CMD_COMMIT_HANDOVER: u16 = 0x0006;
+#[cfg(feature = "mux")]
 pub const CMD_ABORT_HANDOVER: u16 = 0x0007;
+#[cfg(feature = "mux")]
 pub const CMD_RESIZE: u16 = 0x0008;
+#[cfg(feature = "mux")]
 pub const CMD_KILL_GROUP: u16 = 0x0009;
+#[cfg(feature = "mux")]
 pub const CMD_OPEN_VIEWPORT_SHM: u16 = 0x000A;
+#[cfg(feature = "mux")]
 pub const CMD_REBIND_VIEWPORT_SHM: u16 = 0x000B;
+#[cfg(feature = "mux")]
 pub const CMD_ADOPT_HANDOVER: u16 = 0x000C;
 
 /// Terminal grid dimensions in cells and optional pixels.
@@ -77,6 +91,7 @@ impl Default for GridSize {
 }
 
 /// Owned screen snapshot safe to send across threads and `AccessKit` buffers.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VtSnapshot {
@@ -90,6 +105,7 @@ pub struct VtSnapshot {
 }
 
 /// Result of feeding one bounded slice of PTY bytes into a VT engine.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseOutcome {
     pub bytes_consumed: usize,
@@ -101,6 +117,7 @@ pub struct ParseOutcome {
 }
 
 /// Semantic prompt and command boundary markers (`OSC 133` / `OSC 633`).
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mark", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Osc133Mark {
@@ -111,6 +128,7 @@ pub enum Osc133Mark {
 }
 
 /// Agent lifecycle state emitted via `OSC 7501` or hook receiver.
+#[cfg(feature = "mux")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
@@ -124,6 +142,7 @@ pub enum AgentState {
 }
 
 /// Parsed, length-capped OSC event emitted by the VT actor.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OscEvent {
@@ -154,6 +173,7 @@ pub enum OscEvent {
 }
 
 /// Live shim binary upgrade payload sent during `prepareHandover`.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandoverFrame {
@@ -167,6 +187,7 @@ pub struct HandoverFrame {
 }
 
 /// Foreground-pgid fenced write request (`CMD_FENCED_WRITE`).
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FencedWriteRequest {
@@ -178,6 +199,7 @@ pub struct FencedWriteRequest {
 }
 
 /// Outcome of a `CMD_FENCED_WRITE` operation.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FencedWriteOutcome {
@@ -196,6 +218,7 @@ pub enum FencedWriteOutcome {
 }
 
 /// Platform-specific PTY creation and supervised child reaping trait.
+#[cfg(feature = "mux")]
 pub trait PtySupervisor: Send + Sync + 'static {
     fn probe_socket_ownership(&self, probe: &SocketOwnershipProbe) -> Result<(), PtyError>;
     fn terminate_group(
@@ -207,6 +230,7 @@ pub trait PtySupervisor: Send + Sync + 'static {
 }
 
 /// Remote SSH context passed when splitting a pane or opening a tab.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshSplitContext {
@@ -217,6 +241,7 @@ pub struct SshSplitContext {
 }
 
 /// Backing store for a read-only scrollback-to-editor handoff.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScrollbackBacking {
@@ -225,6 +250,7 @@ pub enum ScrollbackBacking {
 }
 
 /// Read-only scrollback snapshot opened inside `srx-editor`.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScrollbackEditorHandoff {
@@ -239,6 +265,7 @@ pub struct ScrollbackEditorHandoff {
 }
 
 /// Source signal for interactive stdin prompt detection.
+#[cfg(feature = "mux")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StdinWaitSource {
@@ -247,6 +274,7 @@ pub enum StdinWaitSource {
 }
 
 /// Structured card payload for a stalled interactive stdin prompt.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StdinWaitPrompt {
@@ -286,6 +314,7 @@ impl Default for ImageStorageConfig {
 }
 
 /// Summary row displayed by `srx ps`.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionSummary {
@@ -317,6 +346,7 @@ impl FlowControlState {
 }
 
 /// Structured error codes returned across `srx-pty` IPC.
+#[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Error)]
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PtyError {

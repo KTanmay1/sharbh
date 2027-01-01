@@ -105,6 +105,7 @@ srx-store = { path = "crates/srx-store", version = "0.0.1" }
 srx-sandbox-sys = { path = "crates/srx-sandbox-sys", version = "0.0.1" }
 srx-sandbox = { path = "crates/srx-sandbox", version = "0.0.1", default-features = false }
 srx-pty-sys = { path = "crates/srx-pty-sys", version = "0.0.1" }
+srx-pty = { path = "crates/srx-pty", version = "0.0.1", default-features = false }
 srx-icons = { path = "crates/srx-icons", version = "0.0.1", default-features = false }
 srx-editor = { path = "crates/srx-editor", version = "0.0.1", default-features = false }
 srx-lint = { path = "crates/srx-lint", version = "0.0.1" }

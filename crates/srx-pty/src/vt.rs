@@ -26,8 +26,8 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config as TermConfig, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 
 /// Actor-owned VT backend trait (intentionally not `Send`; lives on one actor thread).
@@ -119,12 +119,25 @@ impl VtBackend for AlacrittyVtBackend {
         let cap = max_bytes.min(crate::MAX_VT_ADVANCE_BYTES);
         let slice = &input[..input.len().min(cap)];
         self.processor.advance(&mut self.term, slice);
+        let dirty_rows: Vec<u16> = match self.term.damage() {
+            TermDamage::Full => (0..self.size.rows).collect(),
+            TermDamage::Partial(iter) => {
+                let mut rows: Vec<u16> = iter
+                    .filter_map(|bounds| u16::try_from(bounds.line).ok())
+                    .filter(|&row| row < self.size.rows)
+                    .collect();
+                rows.sort_unstable();
+                rows.dedup();
+                rows
+            }
+        };
+        self.term.reset_damage();
         self.seq_id = SeqId(self.seq_id.0.saturating_add(1));
         let osc_events = self.osc.scan_stream(slice, self.seq_id, self.offset);
         self.offset = ByteOffset(self.offset.0.saturating_add(slice.len() as u64));
         Ok(ParseOutcome {
             bytes_consumed: slice.len(),
-            dirty_rows: Vec::new(),
+            dirty_rows,
             sync_frame_active: false,
             osc_events,
             title_update: None,
@@ -171,12 +184,13 @@ impl VtBackend for AlacrittyVtBackend {
             lines.push(trimmed);
         }
         let cursor = grid.cursor.point;
+        let alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
         Ok(VtSnapshot {
             seq_id,
             size: self.size,
             cursor_col: u16::try_from(cursor.column.0).unwrap_or(0),
             cursor_row: u16::try_from(cursor.line.0.max(0)).unwrap_or(0),
-            alt_screen: false,
+            alt_screen,
             visible_lines: lines,
             truncated_before: None,
         })
