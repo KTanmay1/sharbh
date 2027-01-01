@@ -638,8 +638,8 @@ fn build_server_dto(
     }
 }
 
-fn collect_bounded_tools(
-    entries: &[McpServerConfigEntry],
+fn collect_bounded_tools<'a>(
+    entries: impl IntoIterator<Item = &'a McpServerConfigEntry>,
     cache: &BTreeMap<String, CachedServerDiag>,
 ) -> Vec<McpToolStubDto> {
     let mut tools = Vec::new();
@@ -1042,8 +1042,11 @@ impl DaemonRuntime {
                 revoke_drifted_grants(&mut guard.grants, &server_id, &diag);
                 guard.servers.insert(server_id, diag);
             }
-            let servers: Vec<McpServerStatusDto> = entries
+            // A targeted probe reports only the named servers, so the health and
+            // tool counts describe the probed set, not the whole fleet.
+            let servers: Vec<McpServerStatusDto> = targets
                 .iter()
+                .copied()
                 .map(|e| build_server_dto(e, guard.servers.get(&e.server_id)))
                 .collect();
             let probed_ok = targets
@@ -1062,7 +1065,7 @@ impl DaemonRuntime {
                     .count(),
             )
             .unwrap_or(u32::MAX);
-            let tools = collect_bounded_tools(&entries, &guard.servers);
+            let tools = collect_bounded_tools(targets.iter().copied(), &guard.servers);
             let ok = if targets.is_empty() {
                 true
             } else {
