@@ -76,6 +76,8 @@ flowchart TD
 | Collision Pair | Structural Mechanism | Accepted Secondary Cost |
 | :--- | :--- | :--- |
 | **`P-01` vs. `P-02`** | Four-artifact-class wall: linked Cargo code obeys `P-01`; copyleft OS/microVM tools run out-of-process as `Interop`. | IPC hop and external image verification (`srx doctor`). |
+| **`P-01` vs. `P-06`** | SPDX, license, and `unsafe` breaches veto unconditionally; rewrite timing defers to `P-06` triggers and 5-part swap gates (`ADR-0054`). | Existing `Engine` crates stay until triggered. |
+| **`P-01` vs. `P-07`** | Composite Surface Ratchet splits offline `[static_graph]` checks from release/nightly `[dynamic_artifact]` budgets (`ADR-0054`). | Binary size and RSS gates run outside PR `validate`. |
 | **`P-02` vs. `P-14`** | Safe-basin zero-config utility plus explicit `BestEffort` disclosure and actionable denial cards. | One explicit `srx auth login` step for cloud keys. |
 | **`P-02` vs. `P-04`** | Two-phase build isolation: pinned fetch via `DeclassificationReceipt`, then offline verification. | Explicit fetch step before airgapped build/verify. |
 | **`P-02` vs. `P-05`** | Pre-hash-chain `SecretMatcher` scrubbing plus indirect `ContentDigest` pointers in `srx-audit.db`. | Extra indirection when inspecting archived payloads. |
@@ -84,7 +86,7 @@ flowchart TD
 | **`P-06` vs. `P-09`** | Contract-pinned `plan/` dispatch, mechanized `Refinery` gates, and `RollingCleanRate` wave throttle. | Upfront task-contract authoring overhead. |
 | **`P-09` vs. `P-10`** | Cold-context review mandatory only at merge/trust boundaries, sharing read-only `CAS` digests. | Bounded extra token spend at merge gates. |
 | **`P-11` vs. `P-01` and `P-06`** | Stable Rust host; verified external languages out-of-process behind `VerificationEnvelope` cache; excluded Track B `srx-sn` gate (`ADR-0009`). | IPC/version tracking; transitive cache invalidation. |
-| **`P-12` vs. `P-01` and `P-07`** | `unsafe`-free `srx-kit` `StranglerSeam`; four-step ladder (`gpui` -> fork -> IME spike -> ADR); native Web DOM + direct WebGPU. | Dual Desktop/Web adapters; vendored `scene.h` upkeep. |
+| **`P-12` vs. `P-01` and `P-07`** | `unsafe`-free `srx-kit` `StranglerSeam`; `vendor/gpui_platform_apple` and `vendor/zed-font-kit` frozen under `ExitClass::DisposableShim`; four-step ladder (`gpui` -> fork -> IME spike -> ADR). | Dual Desktop/Web adapters; vendored `scene.h` upkeep. |
 | **`P-13` vs. `P-02`, `P-04`, `P-07`** | Pure-compute workers; Two-Tier Residency on 16 GB; `llguidance` syntax-only post-decode `Cedar` gate; `Bucket D` eval-gated LoRA. | Slot-swap wake latency; more offline escalations. |
 | **`P-12` and `P-13` (UMA)** | `ResourceLeaseBroker` priority (`Interactive > Foreground > Batch`) plus `0 Hz` dormant UI pacing. | Background tuning pauses during active editing. |
 | **`P-11` and `P-13` (Synergy)** | Sub-`200 ms` `VerifyLane 0` and `Interop` counterexamples guide local repair loops without overriding `Bucket D`. | Bounded local retry cycles on failing proofs. |
@@ -120,6 +122,10 @@ flowchart LR
 | `Bucket D` / `Bucket N` | Deterministic checks (compilers, tests, SMT) vs. probabilistic LLM judgments (`Bucket N` never overrides `Bucket D`). |
 | `CAS` | Content-Addressable Storage (`BLAKE3`-hashed immutable blobs; not compare-and-swap). |
 | `ConfigLayer` | Precedence lattice: `BuiltIn (0) < UserGlobal (1) < TrustedRepoHead (2) < Cli (3) < OrgMdm (4)`. |
+| `ExitClass` | Dependency lifecycle lane (`RoiRewrite`, `DisposableShim`, `Engine`, `Custody`, `OsAbi`) under `ADR-0054`. |
+| `Substrate-K` | Planned native hypervisor substrate in `Mandrh` (`MN-3`). |
+| `Vyuha` | Four architectural repositories: `Sharbh`, `Shulni`, `Prangri`, and `Mandrh`. |
+| `Wycheproof` | Public cryptographic test-vector suite for edge-case signature, AEAD, and key-exchange checks. |
 | `PRISMA-S` | Systematic-review search reporting standard logged as append-only receipts in `research/receipts.jsonl`. |
 | `Refinery` | Local merge queue that re-verifies candidate branches before integration. |
 | `StranglerSeam` | Renderer-agnostic trait boundary inside `srx-kit` decoupling domain logic from UI hosts. |

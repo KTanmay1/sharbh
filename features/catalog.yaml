@@ -2389,3 +2389,6 @@ non_product_adrs:
   - id: ADR-0047
     category: external_track
     reason: "Website WebGL2 game narratives and build-time reference validation."
+  - id: ADR-0054
+    category: governance
+    reason: "Clean-room Zone 2 code ban, ExitClass taxonomy, and Composite Surface Ratchet."

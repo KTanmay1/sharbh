@@ -301,6 +301,14 @@ technical_names = [
   "Lane 2",
   "Web 0 B JS",
   "Track B",
+  "Composite Surface Ratchet",
+  "DisposableShim",
+  "ExitClass",
+  "OsAbi",
+  "RoiRewrite",
+  "Substrate-K",
+  "Vyuha",
+  "Wycheproof",
 ]
 
 technical_verbs = [

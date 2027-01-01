@@ -19,6 +19,7 @@ Sharbh ships core software under a single permissive license (`Apache-2.0`) and 
 * **Four-artifact-class boundary:** Separate (1) linked Cargo graphs, (2) native C-ABI and shared libraries, (3) external binaries, weights, and dictionaries, and (4) out-of-process `Interop` targets. Never bundle copyleft (`GPL`, `AGPL`, `LGPL`, `MPL`, `EPL`), source-available (`SUL-1.0`, `FSL`, `BSL`, `ELv2`), or proprietary code.
 * **Memory-safety wall:** Pure-Rust core crates set `#![forbid(unsafe_code)]`. Restrict `#![deny(unsafe_code)]` to audited OS and FFI leaf crates with documented `SAFETY:` contracts.
 * **Trait-wrapped foundations:** Wrap every reused permissive crate (`Foundation`) behind a first-party Sharbh trait so replacements never rewrite caller crates.
+* **`Zone 2` code ban (`ADR-0054`):** Block net-new copied or vendored third-party executable code across all Vyuha repositories. SPDX, license, and `unsafe` breaches still veto unconditionally; only rewrite timing defers to `P-06` and `P-12`.
 
 ## 2. Mechanism and Current Bindings
 
@@ -38,6 +39,7 @@ Sharbh ships core software under a single permissive license (`Apache-2.0`) and 
 | Non-Cargo SBOM and symbol audit | Live | `crates/srx-verify/tests/sbom.rs` and `srx-verify --self-test` (`CycloneDX 1.6`, [specs/verify.md](../specs/verify.md)) |
 | Workspace `CycloneDX 1.6` SBOM, `about.toml` SPDX audit, and offline `DSSE` release attestation | Live | `about.toml`, `cargo xtask release attest`, `srx-verify attest`, and `crates/srx-verify/tests/sbom.rs` |
 | Clean-room `Apache-2.0` Nerd Font compiler and opt-in PUA profile gate (`ADR-0012`) | Live | `tools/srx-font/`, `cargo xtask font check`, and [adr/0012-font.md](../adr/0012-font.md) |
+| Composite Surface Ratchet and `Zone 2` ban (`ADR-0054`) | Live | `.srx/ratchet.toml`, `cargo xtask ratchet check`, and `cargo xtask validate` |
 
 ## 4. Refused Anti-Patterns
 
@@ -69,4 +71,4 @@ Sharbh ships core software under a single permissive license (`Apache-2.0`) and 
 
 ## 7. Cross-References
 
-* [Principles Index](./README.md) · [Design Brief](../design/principles.md) · [AGENTS.md](../AGENTS.md) · [adr/README.md](../adr/README.md) · [adr/0009-shulini.md](../adr/0009-shulini.md) · [adr/0010-pqc.md](../adr/0010-pqc.md) · [specs/README.md](../specs/README.md) · [features/freeze.md](../features/freeze.md)
+* [Principles Index](./README.md) · [Design Brief](../design/principles.md) · [Rewrite Design](../design/rewrite.md) · [AGENTS.md](../AGENTS.md) · [adr/README.md](../adr/README.md) · [adr/0009-shulini.md](../adr/0009-shulini.md) · [adr/0010-pqc.md](../adr/0010-pqc.md) · [adr/0054-rewrite.md](../adr/0054-rewrite.md) · [specs/README.md](../specs/README.md) · [features/freeze.md](../features/freeze.md)
