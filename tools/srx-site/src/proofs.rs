@@ -1609,6 +1609,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Wires Zed-native direct inline canvas click, selection, multi-cursor, carets, and indent guides (90572c021, abed37409), persists worktree_id session bindings with live ThreadFirst terminal splits and confined PTY task panes (8f8e493ff, f1c4c4f05, 6a768c877, d602503dd), and ships Logseq sidebar, slash commands, wikilink autocomplete, and bullet zoom across desktop, web, and TUI (bf63219cb, 942aa9de7).",
         local_cmd: "cargo test -p srx-ui --lib",
     },
+    Act1ProofAnchor {
+        title: "Wave 38 Cyber Disc (176 Games), 1,231 Dossiers, & nx.css v3.4 Borderless Tables",
+        commit_ref: "008796859",
+        anchor_rel: "dossiers/README.md",
+        boundary: "Ships Wave 38 Cyber Disc Kata 44 (2bd471a64, 176-game quartet parity), upgrades nx.css to v3.4 borderless tables and diptychs (008796859), adds clean-room LispM dossier (552124b1b, 1,231 dossiers), marks graphics.md ADR-0055 implemented and indexes ADR-0053..0055 (59e89e9f9, 22ba59215), and caps HudSnapshot JSON prealloc at 4 KiB (c17bccc5d).",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "Stage 4 Cross-OS Window Controls (Windows 11, Linux CSD, macOS Fullscreen)",
+        commit_ref: "99ad915bf",
+        anchor_rel: "crates/srx-ui/src/gpui/chrome.rs",
+        boundary: "Implements Stage 4 cross-OS window controls across srx-sys, srx-kit, and srx-ui for Windows 11, Linux CSD, and macOS fullscreen (99ad915bf), marks design/canvas.md Stage 4 implemented (3df6a49b5), and hardens GPUI Batches 7-9 widget presenters against ANSI/BiDi and unbounded items (2b886a6e0, 9965f236a).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
+    Act1ProofAnchor {
+        title: "srxd PTY Test Runner, Worktree/Session Fixes, & TUI /clear and /export",
+        commit_ref: "80fb727a0",
+        anchor_rel: "crates/srxd/src/orchestration.rs",
+        boundary: "Runs, reruns, and filters Rust tests via srxd PTY (6927cfd06), cleans up failed worktree branches, persists forked chat sessions, validates workspace_root dirs (6fc499f8a, 2835baa0e), creates fresh sessions on /clear and writes snapshots on /export in srx-tui (80fb727a0), and fixes helper, timeout, bullet, loop, verify, and sys edge cases (7c365ff92..22cc13b9d).",
+        local_cmd: "cargo test -p srx-tui --lib",
+    },
+    Act1ProofAnchor {
+        title: "Atomic Nofollow Hardening Across Hub, Flow, Pitch, Blob, & Mesh Workers",
+        commit_ref: "0c016b99a",
+        anchor_rel: "design/canvas.md",
+        boundary: "Rejects symlink ancestors and padded paths in Hub reads and cwasm cache validation (ac41048e5), hardens srx-flow and pitch writes with atomic nofollow I/O (69f5c69ba), rejects blank, dash-prefixed, and Windows reserved paths in srxd and srx-collab blob and mesh workers (642ac95e9, 0c016b99a), and advances prangri submodule to M41 (ec7f68760).",
+        local_cmd: "cargo test -p srx-collab --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1655,7 +1683,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 228);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 232);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -1944,6 +1972,10 @@ mod tests {
             "ADR-0054",
             "ADR-0055",
             "headless Chromium Web CDP",
+            "Cyber Disc",
+            "nx.css to v3.4",
+            "Stage 4 cross-OS window controls",
+            "LispM dossier",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
