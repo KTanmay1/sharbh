@@ -795,3 +795,308 @@ fn cli_ssh_check_and_oauth_check_enforce_ff111_and_ff118() -> Result<(), Box<dyn
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn cli_devcontainer_check_and_cloud_leases_enforce_ff162_and_ff112()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-remote");
+    let raw_dir =
+        std::env::temp_dir().join(format!("srx-remote-devc-cloud-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&raw_dir)?;
+    let dir = std::fs::canonicalize(&raw_dir)?;
+
+    // FF-162 / FF-164: DevContainer JSONC without hooks passes without trust grant.
+    let no_hook_path = dir.join("devcontainer-plain.jsonc");
+    std::fs::write(
+        &no_hook_path,
+        r#"{
+            // line comment
+            "name": "sharbh-dev",
+            /* block comment */
+            "image": "mcr.microsoft.com/devcontainers/rust:1",
+            "forwardPorts": [3000, 8080],
+            "workspaceFolder": "/workspaces/sharbh"
+        }"#,
+    )?;
+    let no_hook_str = no_hook_path.to_string_lossy().into_owned();
+    let ok_plain = Command::new(bin)
+        .args(["devcontainer-check", "--file", &no_hook_str, "--json"])
+        .output()?;
+    assert!(
+        ok_plain.status.success(),
+        "plain devcontainer-check failed: {}",
+        String::from_utf8_lossy(&ok_plain.stderr)
+    );
+    let pj: serde_json::Value = serde_json::from_slice(&ok_plain.stdout)?;
+    assert_eq!(pj["valid"].as_bool(), Some(true));
+    assert_eq!(pj["approved_hook_count"].as_u64(), Some(0));
+    assert_eq!(pj["hooks_allowed"].as_bool(), Some(false));
+
+    // Lifecycle hook requires explicit --trust-grant with approver and digest.
+    let hook_path = dir.join("devcontainer-hook.jsonc");
+    std::fs::write(
+        &hook_path,
+        r#"{
+            "name": "sharbh-hooks",
+            "image": "mcr.microsoft.com/devcontainers/rust:1",
+            "postCreateCommand": ["cargo", "--version"]
+        }"#,
+    )?;
+    let hook_str = hook_path.to_string_lossy().into_owned();
+    for bad_dc in [
+        vec!["devcontainer-check", "--file", &hook_str],
+        vec![
+            "devcontainer-check",
+            "--file",
+            &hook_str,
+            "--approved-by",
+            "sarvex",
+        ],
+    ] {
+        let out = Command::new(bin).args(&bad_dc).output()?;
+        assert!(
+            !out.status.success(),
+            "expected devcontainer-check failure for {bad_dc:?}"
+        );
+    }
+
+    let ok_hook = Command::new(bin)
+        .args([
+            "devcontainer-check",
+            "--file",
+            &hook_str,
+            "--trust-grant",
+            "--approved-by",
+            "sarvex",
+            "--workspace-digest",
+            "sha256:abcd",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        ok_hook.status.success(),
+        "trusted devcontainer-check failed: {}",
+        String::from_utf8_lossy(&ok_hook.stderr)
+    );
+    let hj: serde_json::Value = serde_json::from_slice(&ok_hook.stdout)?;
+    assert_eq!(hj["approved_hook_count"].as_u64(), Some(1));
+    assert_eq!(hj["hooks_allowed"].as_bool(), Some(true));
+
+    // Dangerous mount (docker.sock) and --privileged must fail closed.
+    let bad_mount = dir.join("devcontainer-sock.json");
+    std::fs::write(
+        &bad_mount,
+        r#"{
+            "image": "mcr.microsoft.com/devcontainers/rust:1",
+            "mounts": ["/var/run/docker.sock:/var/run/docker.sock"]
+        }"#,
+    )?;
+    assert!(
+        !Command::new(bin)
+            .args([
+                "devcontainer-check",
+                "--file",
+                bad_mount.to_string_lossy().as_ref(),
+            ])
+            .output()?
+            .status
+            .success()
+    );
+    let bad_priv = dir.join("devcontainer-priv.json");
+    std::fs::write(
+        &bad_priv,
+        r#"{
+            "image": "mcr.microsoft.com/devcontainers/rust:1",
+            "runArgs": ["--privileged"]
+        }"#,
+    )?;
+    assert!(
+        !Command::new(bin)
+            .args([
+                "devcontainer-check",
+                "--file",
+                bad_priv.to_string_lossy().as_ref(),
+            ])
+            .output()?
+            .status
+            .success()
+    );
+
+    // FF-112: Ephemeral cloud VM recipes & persistent SQLite cloud_leases lifecycle.
+    let recipes_path = dir.join("recipes.toml");
+    std::fs::write(
+        &recipes_path,
+        r#"[environment_recipes.dev]
+provider = "hetzner"
+region = "eu-central"
+image = "ubuntu-24.04"
+cpu_cores = 4
+memory_mib = 8192
+default_ttl_secs = 60
+max_spend_micro_usd = 500000
+"#,
+    )?;
+    let recipes_str = recipes_path.to_string_lossy().into_owned();
+    let state_dir = dir.join("cloud-state");
+    let state_str = state_dir.to_string_lossy().into_owned();
+
+    // Fail-closed guards: untrusted layer, missing opt-in, cost cap, TTL.
+    for bad_cloud in [
+        vec![
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "dev",
+            "--layer",
+            "user-global",
+            "--user-global-opt-in",
+            "--approved-cost-micro-usd",
+            "500000",
+            "--approved-ttl-secs",
+            "60",
+        ],
+        vec![
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "dev",
+            "--approved-cost-micro-usd",
+            "500000",
+            "--approved-ttl-secs",
+            "60",
+        ],
+        vec![
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "dev",
+            "--user-global-opt-in",
+            "--approved-cost-micro-usd",
+            "499999",
+            "--approved-ttl-secs",
+            "60",
+        ],
+        vec![
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "dev",
+            "--user-global-opt-in",
+            "--approved-cost-micro-usd",
+            "500000",
+            "--approved-ttl-secs",
+            "59",
+        ],
+    ] {
+        let out = Command::new(bin).args(&bad_cloud).output()?;
+        assert!(
+            !out.status.success(),
+            "expected cloud-provision failure for {bad_cloud:?}"
+        );
+    }
+
+    let start_ns: i64 = 1_000_000_000_000;
+    let expiry_ns: i64 = start_ns + 60 * 1_000_000_000;
+    let prov = Command::new(bin)
+        .args([
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "dev",
+            "--user-global-opt-in",
+            "--approved-cost-micro-usd",
+            "500000",
+            "--approved-ttl-secs",
+            "120",
+            "--client-token",
+            "secret-tok-123",
+            "--activate-instance",
+            "vm-42",
+            "--state-dir",
+            &state_str,
+            "--now-ns",
+            &start_ns.to_string(),
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        prov.status.success(),
+        "cloud-provision failed: {}",
+        String::from_utf8_lossy(&prov.stderr)
+    );
+    let prov_stdout = String::from_utf8_lossy(&prov.stdout);
+    assert!(
+        !prov_stdout.contains("secret-tok-123"),
+        "cloud-provision leaked client_token: {prov_stdout}"
+    );
+    let pv: serde_json::Value = serde_json::from_str(&prov_stdout)?;
+    let lease_id = pv["lease_id"].as_str().ok_or("missing lease_id")?.to_owned();
+    assert_eq!(pv["state"].as_str(), Some("active"));
+    assert_eq!(pv["instance_id"].as_str(), Some("vm-42"));
+    assert_eq!(pv["persisted"].as_bool(), Some(true));
+
+    let list1 = Command::new(bin)
+        .args(["cloud-list", "--state-dir", &state_str, "--json"])
+        .output()?;
+    assert!(
+        list1.status.success(),
+        "cloud-list failed: {}",
+        String::from_utf8_lossy(&list1.stderr)
+    );
+    let list1_stdout = String::from_utf8_lossy(&list1.stdout);
+    assert!(
+        !list1_stdout.contains("secret-tok-123"),
+        "cloud-list leaked client_token: {list1_stdout}"
+    );
+    let lv1: serde_json::Value = serde_json::from_str(&list1_stdout)?;
+    assert_eq!(lv1["count"].as_u64(), Some(1));
+    assert_eq!(lv1["leases"][0]["lease_id"].as_str(), Some(lease_id.as_str()));
+    assert_eq!(lv1["leases"][0]["state"].as_str(), Some("active"));
+    assert_eq!(lv1["leases"][0]["instance_id"].as_str(), Some("vm-42"));
+
+    let reap_early = Command::new(bin)
+        .args([
+            "cloud-reap",
+            "--state-dir",
+            &state_str,
+            "--now-ns",
+            &(expiry_ns - 1).to_string(),
+            "--json",
+        ])
+        .output()?;
+    assert!(reap_early.status.success());
+    let re1: serde_json::Value = serde_json::from_slice(&reap_early.stdout)?;
+    assert_eq!(re1["count"].as_u64(), Some(0));
+
+    let reap_due = Command::new(bin)
+        .args([
+            "cloud-reap",
+            "--state-dir",
+            &state_str,
+            "--now-ns",
+            &expiry_ns.to_string(),
+            "--json",
+        ])
+        .output()?;
+    assert!(reap_due.status.success());
+    let re2: serde_json::Value = serde_json::from_slice(&reap_due.stdout)?;
+    assert_eq!(re2["count"].as_u64(), Some(1));
+    assert_eq!(re2["reaped"][0].as_str(), Some(lease_id.as_str()));
+
+    let list2 = Command::new(bin)
+        .args(["cloud-list", "--state-dir", &state_str, "--json"])
+        .output()?;
+    assert!(list2.status.success());
+    let lv2: serde_json::Value = serde_json::from_slice(&list2.stdout)?;
+    assert_eq!(lv2["count"].as_u64(), Some(0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

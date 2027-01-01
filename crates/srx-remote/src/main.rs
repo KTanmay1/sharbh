@@ -3,7 +3,10 @@
 
 //! Lazy pure-Rust `srx-remote` worker binary (`0 MB` idle RSS) exposing
 //! `env-sync`, `FF-003` `forward-check`, `FF-110` `wsl-check`, `FF-111` `ssh-check`,
-//! `FF-113` `layout-check`, and `FF-118` `oauth-check`.
+//! `FF-112` cloud leases, `FF-113` `layout-check`, `FF-118` `oauth-check`, and
+//! `FF-162`/`FF-164` `devcontainer-check`.
+
+mod cli;
 
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
@@ -52,18 +55,30 @@ fn print_help() {
     println!(
         "  srx-remote oauth-check --bind <SocketAddr> --provider-host <host> [--ttl-secs <i64>] [--json]"
     );
+    println!(
+        "  srx-remote devcontainer-check --file <path> [--trust-grant --approved-by <id> --workspace-digest <digest>] [--json]"
+    );
+    println!(
+        "  srx-remote cloud-provision --recipes <path> --recipe <name> --approved-cost-micro-usd <u64> --approved-ttl-secs <u64> [--layer <layer>] [--user-global-opt-in] [--client-token <id>] [--activate-instance <id>] [--state-dir <path>] [--now-ns <i64>] [--json]"
+    );
+    println!("  srx-remote cloud-list --state-dir <path> [--json]");
+    println!("  srx-remote cloud-reap --state-dir <path> [--now-ns <i64>] [--json]");
     println!("  srx-remote --help");
     println!("  srx-remote --version");
 }
 
-fn next_flag<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
+pub(crate) fn next_flag<'a>(
+    args: &'a [String],
+    i: &mut usize,
+    flag: &str,
+) -> Result<&'a str, String> {
     *i += 1;
     args.get(*i)
         .map(String::as_str)
         .ok_or_else(|| format!("missing value for {flag}"))
 }
 
-fn set_once<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), String> {
+pub(crate) fn set_once<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), String> {
     if slot.is_some() {
         return Err(format!("duplicate flag {flag}"));
     }
@@ -96,7 +111,7 @@ fn parse_hex_32(raw: &str, label: &str) -> Result<[u8; 32], String> {
     Ok(out)
 }
 
-fn now_unix_ns() -> i64 {
+pub(crate) fn now_unix_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -622,7 +637,7 @@ fn cmd_env_clear(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn parse_clean_path_flag(raw: &str, flag: &str) -> Result<PathBuf, String> {
+pub(crate) fn parse_clean_path_flag(raw: &str, flag: &str) -> Result<PathBuf, String> {
     if raw.trim().is_empty()
         || raw != raw.trim()
         || raw.starts_with('-')
@@ -1091,8 +1106,12 @@ fn main() -> ExitCode {
         Some("layout-check") => cmd_layout_check(&args[1..]),
         Some("ssh-check") => cmd_ssh_check(&args[1..]),
         Some("oauth-check") => cmd_oauth_check(&args[1..]),
+        Some("devcontainer-check") => cli::cmd_devcontainer_check(&args[1..]),
+        Some("cloud-provision") => cli::cmd_cloud_provision(&args[1..]),
+        Some("cloud-list") => cli::cmd_cloud_list(&args[1..]),
+        Some("cloud-reap") => cli::cmd_cloud_reap(&args[1..]),
         Some(other) => Err(format!(
-            "unknown subcommand '{other}'; expected env-sync, env-list, env-clear, forward-check, forward-list, forward-revoke, wsl-check, layout-check, ssh-check, or oauth-check"
+            "unknown subcommand '{other}'; expected env-sync, env-list, env-clear, forward-check, forward-list, forward-revoke, wsl-check, layout-check, ssh-check, oauth-check, devcontainer-check, cloud-provision, cloud-list, or cloud-reap"
         )),
     };
     match res {
