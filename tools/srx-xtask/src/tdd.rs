@@ -1231,14 +1231,24 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<u8, String> {
             }
             crate::ratchet::run_clippy_ratchet(repo_root, offline)
         }
+        Some("cdp") => {
+            let mut offline = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--offline" => offline = true,
+                    other => return Err(format!("Unknown tdd cdp argument '{other}'.")),
+                }
+            }
+            crate::cdp::run_cdp_gate(repo_root, offline)
+        }
         Some("-h" | "--help" | "help") | None => {
             println!(
-                "Usage: cargo xtask tdd <verify-range --base <sha> [--offline] | clippy-ratchet [--offline]>"
+                "Usage: cargo xtask tdd <verify-range --base <sha> [--offline] | clippy-ratchet [--offline] | cdp [--offline]>"
             );
             Ok(EXIT_PASS)
         }
         Some(other) => Err(format!(
-            "Unknown tdd subcommand '{other}'. Use verify-range or clippy-ratchet."
+            "Unknown tdd subcommand '{other}'. Use verify-range, clippy-ratchet, or cdp."
         )),
     }
 }

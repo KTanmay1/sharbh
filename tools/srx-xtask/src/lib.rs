@@ -4,6 +4,7 @@ pub mod arch;
 pub mod attest;
 pub mod backlog;
 pub mod bench;
+pub mod cdp;
 pub mod claims;
 pub mod cuj1;
 pub mod dispatch;
