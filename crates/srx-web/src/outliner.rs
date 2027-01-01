@@ -1010,6 +1010,38 @@ fn percent_encode_query_value(input: &str) -> String {
 }
 
 fn ssr_shell(title: &str, body: &str) -> String {
+    ssr_shell_with_sidebar(title, body, &[], &[])
+}
+
+fn ssr_shell_with_sidebar(
+    title: &str,
+    body: &str,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
+) -> String {
+    let mut sb_extra = String::new();
+    if !sidebar_favorites.is_empty() {
+        sb_extra.push_str("<div class=\"logseq-sb-sec\"><strong>Favorites</strong>");
+        for fav in sidebar_favorites.iter().take(8) {
+            sb_extra.push_str(&format!(
+                "<a href=\"{}\">★ {}</a>",
+                note_href(fav),
+                html_escape(fav)
+            ));
+        }
+        sb_extra.push_str("</div>");
+    }
+    if !sidebar_pages.is_empty() {
+        sb_extra.push_str("<div class=\"logseq-sb-sec\"><strong>Pages</strong>");
+        for slug in sidebar_pages.iter().take(12) {
+            sb_extra.push_str(&format!(
+                "<a href=\"{}\">{}</a>",
+                note_href(slug),
+                html_escape(slug)
+            ));
+        }
+        sb_extra.push_str("</div>");
+    }
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -1051,12 +1083,14 @@ fn ssr_shell(title: &str, body: &str) -> String {
 <a href=\"/neighbors\">Neighbors</a>\
 <a href=\"/outliner\">Raw Editor</a>\
 <a href=\"/outliner/settings\">Settings</a>\
+{}\
 </aside>\
 <main class=\"wrap srx-prose\">{}</main>\
 </div>\
 <footer class=\"footer\">Sharbh Outliner &middot; Apache-2.0 &middot; 0 Cookies &middot; 0 Web Storage &middot; 0 B JS</footer>\
 </body></html>",
         html_escape(title),
+        sb_extra,
         body
     )
 }
@@ -2233,6 +2267,23 @@ pub fn render_journal_page_full_with_aliases(
     )
 }
 
+/// Lists up to 12 normalized non-journal page slugs for the authenticated web sidebar.
+pub fn list_web_sidebar_pages(vault_root: &std::path::Path) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for rel in list_web_vault_page_rel_paths(vault_root) {
+        if out.len() >= 12 {
+            break;
+        }
+        if let Some(slug) = srx_editor::outliner::namespace_slug_from_rel_path(&rel)
+            && seen.insert(slug.clone())
+        {
+            out.push(slug);
+        }
+    }
+    out
+}
+
 /// Renders the `0 B JS` SSR `/journal` or `/notes/:slug` view with namespace breadcrumbs and hierarchy.
 #[allow(clippy::too_many_arguments)]
 pub fn render_journal_page_full_with_hierarchy(
@@ -2249,6 +2300,44 @@ pub fn render_journal_page_full_with_hierarchy(
     transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
     alias_mentions: &[srx_editor::outliner::UnlinkedAliasMention],
     hierarchy: Option<&srx_editor::outliner::NamespaceHierarchy>,
+) -> String {
+    render_journal_page_full_with_sidebar(
+        rel_path,
+        markdown,
+        backlinks,
+        session_token,
+        notice,
+        is_operator,
+        templates,
+        is_favorite,
+        macros,
+        zoom_block,
+        transclusions,
+        alias_mentions,
+        hierarchy,
+        &[],
+        &[],
+    )
+}
+
+/// Renders the `0 B JS` SSR `/journal` or `/notes/:slug` view with authenticated sidebar Favorites/Pages.
+#[allow(clippy::too_many_arguments)]
+pub fn render_journal_page_full_with_sidebar(
+    rel_path: &str,
+    markdown: &str,
+    backlinks: Option<&GraphBacklinksResp>,
+    session_token: Option<&str>,
+    notice: Option<&str>,
+    is_operator: bool,
+    templates: &[String],
+    is_favorite: bool,
+    macros: &std::collections::BTreeMap<String, String>,
+    zoom_block: Option<usize>,
+    transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
+    alias_mentions: &[srx_editor::outliner::UnlinkedAliasMention],
+    hierarchy: Option<&srx_editor::outliner::NamespaceHierarchy>,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
 ) -> String {
     let digest = srx_editor::compute_streamed_blake3(&srx_editor::RopeBuffer::from_str(markdown));
     let blake3_hex = bytes_to_hex(&digest);
@@ -2485,7 +2574,7 @@ pub fn render_journal_page_full_with_hierarchy(
         }
         body.push_str("</ul></section>");
     }
-    ssr_shell(rel_path, &body)
+    ssr_shell_with_sidebar(rel_path, &body, sidebar_favorites, sidebar_pages)
 }
 
 /// Renders the `0 B JS` SSR `/agenda` flat query view (`DOCUMENT_CSP`).
@@ -4786,5 +4875,24 @@ mod tests {
         assert!(css.contains(".outliner-blocks li[data-depth=\"1\"]"));
         assert!(css.contains(".bullet-zoom"));
         assert!(css.contains(".outliner-blocks li form"));
+    }
+
+    #[test]
+    fn web_logseq_sidebar_renders_authenticated_favorites_and_pages_zero_js() {
+        let unauth = ssr_shell("Notes", "<p>Body</p>");
+        assert_zero_js_zero_storage(&unauth);
+        assert!(!unauth.contains("logseq-sb-sec"));
+        let authed = ssr_shell_with_sidebar(
+            "Notes",
+            "<p>Body</p>",
+            &["fav<one>".to_owned()],
+            &["arch/net".to_owned()],
+        );
+        assert_zero_js_zero_storage(&authed);
+        assert!(authed.contains("<div class=\"logseq-sb-sec\"><strong>Favorites</strong>"));
+        assert!(authed.contains("★ fav&lt;one&gt;"));
+        assert!(!authed.contains("fav<one>"));
+        assert!(authed.contains("<strong>Pages</strong>"));
+        assert!(authed.contains("href=\"/notes/arch/net\""));
     }
 }

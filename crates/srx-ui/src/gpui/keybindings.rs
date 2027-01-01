@@ -1218,6 +1218,15 @@ impl SharbhDesktopView {
                         && let Some(first) = cands.first()
                     {
                         let _ = self.outliner.apply_wikilink_completion(first);
+                    } else if let Some((_pos, _q, refs)) =
+                        self.outliner.active_block_ref_suggestions()
+                        && let Some(first) = refs.first()
+                    {
+                        let _ = self.outliner.apply_block_ref_completion(&first.uuid);
+                    } else if let Some((_pos, _q, tags)) = self.outliner.active_tag_suggestions()
+                        && let Some(first) = tags.first()
+                    {
+                        let _ = self.outliner.apply_tag_completion(first);
                     } else {
                         let _ = self.outliner.split_or_insert_block();
                     }

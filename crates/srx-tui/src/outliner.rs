@@ -940,6 +940,17 @@ impl TuiOutlinerState {
         self.open_slug(vault_root, &parent).map(Some)
     }
 
+    /// Opens a vault-relative note path if safe (or creates a clean starter buffer if absent).
+    pub fn open_rel_path_or_starter(
+        &mut self,
+        vault_root: &Path,
+        rel_path: &str,
+    ) -> Result<String, String> {
+        let text = Self::safe_read_vault_file(vault_root, rel_path)?;
+        self.open_resolved_page(vault_root, rel_path, text);
+        Ok(rel_path.to_owned())
+    }
+
     /// Opens a resolved page as a clean CAS baseline (an absent file gives an empty buffer).
     fn open_resolved_page(&mut self, vault_root: &Path, rel: &str, text: Option<String>) {
         self.vault_root = Some(vault_root.to_path_buf());
@@ -1779,6 +1790,22 @@ impl TuiOutlinerState {
     pub fn insert_sibling_and_edit(&mut self) -> bool {
         if let Some(edit) =
             insert_sibling_block_edit(&self.source_text, &self.block_tree, self.focused_block, "")
+        {
+            let next_idx = subtree_end_idx(&self.block_tree, self.focused_block);
+            if self.apply_text_edit(edit).is_ok() {
+                self.focused_block = next_idx.min(self.block_tree.blocks.len().saturating_sub(1));
+                self.edit_cursor_byte = 0;
+                self.editing_mode = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Inserts a new child block at the end of the focused subtree and enters edit mode.
+    pub fn insert_child_and_edit(&mut self) -> bool {
+        if let Some(edit) =
+            insert_child_block_edit(&self.source_text, &self.block_tree, self.focused_block, "")
         {
             let next_idx = subtree_end_idx(&self.block_tree, self.focused_block);
             if self.apply_text_edit(edit).is_ok() {
@@ -3263,7 +3290,7 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let footer = if state.editing_mode {
         "EDIT: type text | Enter:Split Bksp:Del/Merge Tab/S-Tab:Indent Esc:Done+Save"
     } else {
-        "j/k:Move i:Edit o:New w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
+        "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom [/]:Day H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
     };
     lines.push(Line::from(footer));
 
@@ -4843,6 +4870,45 @@ favorites = ["Arch", "Roadmap"]
         assert!(rendered.contains("[ ]"));
         assert!(rendered.contains("Favorites"));
         assert!(rendered.contains("Hierarchy"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_single_key_logseq_actions_clock_uuid_child_and_parent() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-w44-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("arch.md"), "- Root\n");
+        let _ = std::fs::write(pages.join("arch___net.md"), "- Parent\n");
+        let mut st = TuiOutlinerState::default();
+        st.open_rel_path_or_starter(&dir, "pages/arch___net.md")
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        assert!(st.insert_block_with_text(true, "Sub").is_ok());
+        assert!(st.source_text.contains("  - Sub"));
+        assert!(st.insert_child_and_edit());
+        assert!(st.editing_mode);
+        st.editing_mode = false;
+        st.focused_block = 0;
+        let uuid_ref = st
+            .ensure_focused_block_uuid()
+            .unwrap_or_else(|e| panic!("uuid: {e}"));
+        assert!(uuid_ref.starts_with("((") && uuid_ref.ends_with("))"));
+        assert_eq!(
+            st.toggle_focused_block_clock(1_700_000_000).ok(),
+            Some(true)
+        );
+        assert!(st.source_text.contains(":LOGBOOK:"));
+        assert_eq!(st.toggle_favorite_active_page(&dir).ok(), Some(true));
+        assert_eq!(
+            st.open_namespace_parent(&dir).ok(),
+            Some(Some("pages/arch.md".to_owned()))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

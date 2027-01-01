@@ -2467,6 +2467,210 @@ impl DesktopOutlinerState {
         Ok(false)
     }
 
+    /// Returns active `((...` block-reference autocomplete candidates (skipping secret notes).
+    pub fn active_block_ref_suggestions(&self) -> Option<(usize, String, Vec<BlockRefCandidate>)> {
+        let body = self.focused_block_content()?;
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let open_pos = prefix.rfind("((")?;
+        let query = &prefix[open_pos + 2..];
+        if query.contains("))") || query.contains('\n') {
+            return None;
+        }
+        let lower = query.trim().to_ascii_lowercase();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        let matcher = LinearSecretMatcher::default();
+        let push_block = |out: &mut Vec<BlockRefCandidate>,
+                          seen: &mut BTreeSet<String>,
+                          src_slug: &str,
+                          text: &str,
+                          block: &srx_editor::outliner::OutlinerBlock| {
+            if out.len() >= 8 {
+                return;
+            }
+            let Some(uuid) = block.explicit_uuid.as_deref() else {
+                return;
+            };
+            let key = uuid.to_ascii_lowercase();
+            let s = (block.content_range.start.0 as usize).min(text.len());
+            let e = (block.content_range.end.0 as usize).min(text.len());
+            let raw = text
+                .get(s..e)
+                .and_then(|sl| sl.split('\n').next())
+                .unwrap_or("")
+                .trim();
+            let label: String = raw.chars().take(48).collect();
+            let matches = lower.is_empty()
+                || key.contains(&lower)
+                || label.to_ascii_lowercase().contains(&lower);
+            if matches && seen.insert(key) {
+                out.push(BlockRefCandidate {
+                    uuid: uuid.to_owned(),
+                    label: if label.is_empty() {
+                        uuid.to_owned()
+                    } else {
+                        label
+                    },
+                    src_slug: src_slug.to_owned(),
+                });
+            }
+        };
+        let active_slug = if self.active_slug.is_empty() {
+            page_slug_from_rel_path(&self.active_rel_path)
+        } else {
+            self.active_slug.clone()
+        };
+        for block in &self.block_tree.blocks {
+            push_block(&mut out, &mut seen, &active_slug, &self.source_text, block);
+        }
+        if out.len() < 8
+            && let Some(root) = self.vault_root.as_deref()
+        {
+            for (rel, text) in Self::read_local_vault_notes_for_aliases(root)
+                .into_iter()
+                .take(64)
+            {
+                if out.len() >= 8 {
+                    break;
+                }
+                if rel == self.active_rel_path
+                    || matches!(
+                        matcher.scan(text.as_bytes()),
+                        ScrubStatus::SecretFound { .. }
+                    )
+                {
+                    continue;
+                }
+                let tree = parse_outliner(&rel, true, &text);
+                let slug = page_slug_from_rel_path(&rel);
+                for block in &tree.blocks {
+                    push_block(&mut out, &mut seen, &slug, &text, block);
+                }
+            }
+        }
+        (!out.is_empty()).then(|| (open_pos, query.to_owned(), out))
+    }
+
+    /// Replaces the active unclosed `((...` fragment through the caret with `((uuid))`.
+    pub fn apply_block_ref_completion(&mut self, uuid: &str) -> Result<bool, String> {
+        let Some(body) = self.focused_block_content().map(str::to_owned) else {
+            return Ok(false);
+        };
+        let Some((open_pos, _q, _)) = self.active_block_ref_suggestions() else {
+            return Ok(false);
+        };
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let inserted = format!("(({uuid}))");
+        let mut updated = String::with_capacity(body.len() + inserted.len());
+        updated.push_str(&body[..open_pos]);
+        updated.push_str(&inserted);
+        updated.push_str(&body[cur..]);
+        let new_cur = open_pos + inserted.len();
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block_idx,
+            &updated,
+        ) {
+            self.apply_outliner_edit(edit)?;
+            self.cursor_byte_in_block = new_cur;
+            self.hydrate_local_vault_transclusions();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Returns active `#tag` autocomplete suggestions at the caret (`<= 8` items).
+    pub fn active_tag_suggestions(&self) -> Option<(usize, String, Vec<String>)> {
+        let body = self.focused_block_content()?;
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let hash_pos = prefix.rfind('#')?;
+        if hash_pos > 0
+            && !prefix[..hash_pos]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace)
+        {
+            return None;
+        }
+        let filter = &prefix[hash_pos + 1..];
+        if filter.starts_with('#') || filter.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let lower = filter.to_ascii_lowercase();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        let mut push_tag = |raw: &str| {
+            let t = raw.trim().trim_start_matches('#');
+            if t.is_empty() || out.len() >= 8 {
+                return;
+            }
+            let key = t.to_ascii_lowercase();
+            if (lower.is_empty() || key.starts_with(&lower)) && seen.insert(key) {
+                out.push(t.to_owned());
+            }
+        };
+        for builtin in ["card", "todo", "note"] {
+            push_tag(builtin);
+        }
+        for prop in &self.block_tree.page_properties {
+            if prop.key.eq_ignore_ascii_case("tags") || prop.key.eq_ignore_ascii_case("tag") {
+                for raw in prop.value.split(',') {
+                    push_tag(raw);
+                }
+            }
+        }
+        for block in &self.block_tree.blocks {
+            for span in &block.spans {
+                if let InlineSpan::Tag(t) = span {
+                    push_tag(t);
+                }
+            }
+        }
+        (!out.is_empty()).then(|| (hash_pos, filter.to_owned(), out))
+    }
+
+    /// Replaces the active `#...` fragment through the caret with `#tag `.
+    pub fn apply_tag_completion(&mut self, tag: &str) -> Result<bool, String> {
+        let Some(body) = self.focused_block_content().map(str::to_owned) else {
+            return Ok(false);
+        };
+        let Some((hash_pos, _q, _)) = self.active_tag_suggestions() else {
+            return Ok(false);
+        };
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let clean = tag.trim().trim_start_matches('#');
+        let inserted = format!("#{clean} ");
+        let mut updated = String::with_capacity(body.len() + inserted.len());
+        updated.push_str(&body[..hash_pos]);
+        updated.push_str(&inserted);
+        updated.push_str(&body[cur..]);
+        let new_cur = hash_pos + inserted.len();
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block_idx,
+            &updated,
+        ) {
+            self.apply_outliner_edit(edit)?;
+            self.cursor_byte_in_block = new_cur;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn indent_focused_subtree(&mut self) -> Result<(), String> {
         if let Some(e) =
             indent_subtree_edit(&self.source_text, &self.block_tree, self.focused_block_idx)
@@ -4562,6 +4766,70 @@ pub fn render_outliner_stage(
                                     cx.notify();
                                 }))
                                 .child(format!("[[{cand}]]")),
+                        );
+                    }
+                    row = row.child(menu);
+                } else if let Some((_pos, _q, refs)) = state.active_block_ref_suggestions() {
+                    let mut menu = div()
+                        .id("outliner-blockref-menu")
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .pl_4()
+                        .py_1();
+                    for (cidx, r) in refs.into_iter().take(8).enumerate() {
+                        let uuid = r.uuid.clone();
+                        menu = menu.child(
+                            div()
+                                .id(SharedString::from(format!("outliner-bref-{cidx}")))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(chrome.accent_primary))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.outliner.apply_block_ref_completion(&uuid);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }))
+                                .child(format!("(({})) {}", r.uuid, r.label)),
+                        );
+                    }
+                    row = row.child(menu);
+                } else if let Some((_pos, _q, tags)) = state.active_tag_suggestions() {
+                    let mut menu = div()
+                        .id("outliner-tag-menu")
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .pl_4()
+                        .py_1();
+                    for (cidx, tag) in tags.into_iter().take(8).enumerate() {
+                        let t = tag.clone();
+                        menu = menu.child(
+                            div()
+                                .id(SharedString::from(format!("outliner-tag-{cidx}")))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(chrome.accent_primary))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.outliner.apply_tag_completion(&t);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }))
+                                .child(format!("#{tag}")),
                         );
                     }
                     row = row.child(menu);
@@ -6906,6 +7174,65 @@ favorites = ["Architecture", "../escape", "Roadmap"]
             .unwrap_or_else(|e| panic!("empty enter outdent: {e}"));
         assert_eq!(st.block_tree.blocks[1].depth, 0);
     }
+
+    #[test]
+    fn gpui_logseq_block_ref_and_tag_autocomplete_skip_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-gpui-w44-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(
+            pages.join("source.md"),
+            "- Safe target block\n  id:: blk-safe-44\n",
+        );
+        let _ = std::fs::write(
+            pages.join("secret.md"),
+            "- ghp_123456789012345678901234567890123456\n  id:: blk-secret-44\n",
+        );
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
+        st.load_document_from_disk("pages/cur.md", "- Ref ((blk\n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = st.focused_block_content().map_or(0, str::len);
+        let (_pos, _q, refs) = st
+            .active_block_ref_suggestions()
+            .unwrap_or_else(|| panic!("expected block ref suggestions"));
+        assert!(refs.iter().any(|r| r.uuid == "blk-safe-44"));
+        assert!(!refs.iter().any(|r| r.uuid == "blk-secret-44"));
+        assert_eq!(
+            st.apply_block_ref_completion("blk-safe-44").ok(),
+            Some(true)
+        );
+        assert!(st.source_text.contains("((blk-safe-44))"));
+        assert!(st.resolved_embeds.contains_key("((blk-safe-44))"));
+
+        st.load_document_from_disk("pages/cur.md", "- #rust #ca\n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = st.focused_block_content().map_or(0, str::len);
+        let (_tpos, tq, tags) = st
+            .active_tag_suggestions()
+            .unwrap_or_else(|| panic!("expected tag suggestions"));
+        assert_eq!(tq, "ca");
+        assert!(tags.iter().any(|t| t == "card"));
+        assert_eq!(st.apply_tag_completion("card").ok(), Some(true));
+        assert!(st.source_text.contains("#card "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// One autocomplete candidate for an active `((` block reference in the desktop outliner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockRefCandidate {
+    pub uuid: String,
+    pub label: String,
+    pub src_slug: String,
 }
 
 /// One built-in Logseq `/` slash command surfaced inside the desktop outliner.

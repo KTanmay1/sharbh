@@ -3195,6 +3195,16 @@ mod unix_web_outliner_live_e2e {
                 .body
                 .contains(".outliner-blocks li[data-depth=\"1\"]")
         );
+        assert!(
+            ns_root
+                .body
+                .contains("<div class=\"logseq-sb-sec\"><strong>Favorites</strong>")
+        );
+        assert!(ns_root.body.contains("★ arch"));
+        assert!(ns_root.body.contains("<strong>Pages</strong>"));
+        let ns_unauth = call_one_shot(&server, addr, "GET", "/notes/arch", &[], "");
+        assert_strict_zero_js_csp(&ns_unauth, "GET /notes/arch unauth sidebar");
+        assert!(!ns_unauth.body.contains("logseq-sb-sec"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

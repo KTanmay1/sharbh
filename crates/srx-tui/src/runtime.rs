@@ -1226,6 +1226,96 @@ pub fn handle_key_event(
                     app.outliner.toggle_block_stack_modal();
                     return TuiLoopAction::Continue;
                 }
+                KeyCode::Char('[') => {
+                    if let Some(root) = workspace_root {
+                        let target = app.outliner.journal_rel_path_shifted(Some(root), -1);
+                        let _ = app.outliner.open_rel_path_or_starter(root, &target);
+                        refresh_tui_outliner_context(app, workspace_root, bridge);
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char(']') => {
+                    if let Some(root) = workspace_root {
+                        let target = app.outliner.journal_rel_path_shifted(Some(root), 1);
+                        let _ = app.outliner.open_rel_path_or_starter(root, &target);
+                        refresh_tui_outliner_context(app, workspace_root, bridge);
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('H') => {
+                    if let Some(root) = workspace_root {
+                        match app.outliner.open_namespace_parent(root) {
+                            Ok(Some(_)) => {
+                                refresh_tui_outliner_context(app, workspace_root, bridge);
+                            }
+                            Ok(None) => {
+                                app.outliner.status_banner = Some("No parent namespace".to_owned());
+                            }
+                            Err(err) => {
+                                app.outliner.status_banner =
+                                    Some(crate::outliner::scrub_tui_text(&err));
+                            }
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('f') => {
+                    if let Some(root) = workspace_root {
+                        match app.outliner.toggle_favorite_active_page(root) {
+                            Ok(added) => {
+                                app.outliner.status_banner = Some(if added {
+                                    "Added to favorites".to_owned()
+                                } else {
+                                    "Removed from favorites".to_owned()
+                                });
+                            }
+                            Err(err) => {
+                                app.outliner.status_banner =
+                                    Some(crate::outliner::scrub_tui_text(&err));
+                            }
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('a') => {
+                    let _ = app.outliner.insert_child_and_edit();
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('c') => {
+                    let now_secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+                        .unwrap_or(0);
+                    match app.outliner.toggle_focused_block_clock(now_secs) {
+                        Ok(running) => {
+                            app.outliner.status_banner = Some(if running {
+                                "Clock started".to_owned()
+                            } else {
+                                "Clock stopped".to_owned()
+                            });
+                        }
+                        Err(err) => {
+                            app.outliner.status_banner =
+                                Some(crate::outliner::scrub_tui_text(&err));
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('y') => {
+                    match app.outliner.ensure_focused_block_uuid() {
+                        Ok(ref_str) => {
+                            app.outliner.status_banner = Some(format!(
+                                "Block ref {}",
+                                crate::outliner::scrub_tui_text(&ref_str)
+                            ));
+                        }
+                        Err(err) => {
+                            app.outliner.status_banner =
+                                Some(crate::outliner::scrub_tui_text(&err));
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
                 KeyCode::Esc => {
                     if app.outliner.block_stack_modal_open {
                         app.outliner.block_stack_modal_open = false;

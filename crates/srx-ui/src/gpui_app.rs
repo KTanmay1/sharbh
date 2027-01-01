@@ -890,6 +890,12 @@ impl SharbhDesktopView {
         {
             let _ = view.hydrate_session_headers_from_path(&dir.join(SESSION_HEADERS_FILENAME));
         }
+        if let Some(ws_root) = view.workspace.root.clone()
+            && crate::gpui::outliner::DesktopOutlinerState::is_marked_vault(&ws_root)
+        {
+            view.outliner.vault_root = Some(ws_root);
+            view.outliner.sync_vault_settings();
+        }
         view
     }
 }

@@ -2408,9 +2408,10 @@ fn dispatch(
                             safe_path,
                             &markdown,
                         );
+                        let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
                         HttpResponse::html(
                             200,
-                            crate::outliner::render_journal_page_full_with_transclusions(
+                            crate::outliner::render_journal_page_full_with_sidebar(
                                 safe_path,
                                 &markdown,
                                 backlinks.as_ref(),
@@ -2422,6 +2423,10 @@ fn dispatch(
                                 &web_settings.macros,
                                 zoom_block,
                                 &transclusions,
+                                &[],
+                                None,
+                                &web_settings.favorites,
+                                &sidebar_pages,
                             ),
                         )
                     } else {
@@ -2498,9 +2503,10 @@ fn dispatch(
                             workspace_dir,
                             &rel_path,
                         );
+                        let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
                         HttpResponse::html(
                             200,
-                            crate::outliner::render_journal_page_full_with_hierarchy(
+                            crate::outliner::render_journal_page_full_with_sidebar(
                                 &rel_path,
                                 &markdown,
                                 backlinks.as_ref(),
@@ -2514,6 +2520,8 @@ fn dispatch(
                                 &transclusions,
                                 &alias_mentions,
                                 Some(&ns_hierarchy),
+                                &web_settings.favorites,
+                                &sidebar_pages,
                             ),
                         )
                     } else {
