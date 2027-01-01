@@ -532,6 +532,59 @@ pub(crate) fn unshown_suffix<'a>(streamed: &str, full: &'a str) -> &'a str {
     &full[overlap..]
 }
 
+/// True when `stream.txt` shows this turn's write: the file appeared, vanished,
+/// changed length, or has a later modified time than the baseline recorded before
+/// the turn. The daemon rewrites the file at a turn's start. When two writes share
+/// a modified time and a length this stays false, and the final reply then shows
+/// the complete text. This matches the terminal app's new-turn detection, so a
+/// resumed turn never re-shows the previous turn's stream text.
+pub(crate) fn turn_write_seen(
+    baseline: Option<(std::time::SystemTime, u64)>,
+    current: Option<(std::time::SystemTime, u64)>,
+) -> bool {
+    match (baseline, current) {
+        (None, Some(_)) | (Some(_), None) => true,
+        (None, None) => false,
+        (Some((bt, bl)), Some((ct, cl))) => ct != bt || cl != bl,
+    }
+}
+
+/// Builds the final text-mode output of a finished headless turn.
+///
+/// The live stream is a preview. Until this turn rewrites `stream.txt` the file still
+/// holds the previous turn's text, so when `turn_started` is false the stream is ignored
+/// and the authoritative `assistant_text` is shown whole. Otherwise the stream prefix
+/// already shown is skipped and only the unshown suffix of `assistant_text` follows, with
+/// a separating newline when the preview diverged from the final text.
+pub(crate) fn finish_headless_text(
+    turn_started: bool,
+    streamed: &str,
+    already_shown: usize,
+    assistant_text: &str,
+) -> String {
+    let streamed = if turn_started { streamed } else { "" };
+    let mut shown = if turn_started { already_shown } else { 0 };
+    let mut out = String::new();
+    if streamed.len() > shown && streamed.is_char_boundary(shown) {
+        out.push_str(&streamed[shown..]);
+        shown = streamed.len();
+    }
+    if shown == 0 {
+        out.push_str(assistant_text);
+        out.push('\n');
+    } else {
+        let tail = unshown_suffix(streamed, assistant_text);
+        // A zero overlap means the preview diverged from the final text; separate
+        // the authoritative text onto its own line.
+        if tail.len() == assistant_text.len() && !tail.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(tail);
+        out.push('\n');
+    }
+    out
+}
+
 /// Dispatches a chat prompt turn and polls until it ends, handling interrupt
 /// signals in one place for `srx chat` and headless `srx -p`. `emit` flushes any
 /// new preview text each poll. On the first signal it asks `srxd` to stop the
@@ -634,6 +687,13 @@ pub(crate) fn run_turn_with_interrupt(
     Ok((resp, graceful_signal))
 }
 
+/// Returns the chat session that `--continue` selects, or `None` when no chat exists.
+pub(crate) fn newest_chat_session_id(dir: &Path) -> Result<Option<String>, String> {
+    let list: Vec<ChatSessionRecord> =
+        client::rpc_call_empty(dir, SocketPlane::Client, CMD_CHAT_SESSION_LIST)?;
+    Ok(list.into_iter().next().map(|row| row.session_id))
+}
+
 /// Dispatches `srx chat` / `srx -p` live turn execution against `srxd`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_chat_prompt(
@@ -662,10 +722,8 @@ pub fn run_chat_prompt(
     let sid = match validated_sid {
         Some(id) => id,
         None if continue_last => {
-            let list: Vec<ChatSessionRecord> =
-                client::rpc_call_empty(&dir, SocketPlane::Client, CMD_CHAT_SESSION_LIST)?;
-            if let Some(first) = list.first() {
-                first.session_id.clone()
+            if let Some(newest) = newest_chat_session_id(&dir)? {
+                newest
             } else {
                 let created: ChatSessionRecord = client::rpc_call(
                     &dir,
@@ -5906,5 +5964,49 @@ mod tests {
         assert_eq!(delta.len(), 1);
         assert_eq!(delta[0].1.env_key, "DEEPSEEK_API_KEY");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod headless_resume_tests {
+    use super::{finish_headless_text, turn_write_seen};
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn turn_write_seen_detects_this_turns_write() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let t1 = t0 + Duration::from_secs(1);
+        assert!(turn_write_seen(None, Some((t0, 5)))); // file appeared
+        assert!(turn_write_seen(Some((t0, 5)), None)); // file vanished
+        assert!(turn_write_seen(Some((t0, 5)), Some((t1, 5)))); // later write, same length
+        assert!(turn_write_seen(Some((t0, 5)), Some((t0, 9)))); // same time, new length
+        assert!(!turn_write_seen(Some((t0, 5)), Some((t0, 5)))); // unchanged
+        assert!(!turn_write_seen(None, None)); // never written
+    }
+
+    #[test]
+    fn resumed_turn_without_its_own_write_shows_assistant_text_not_stale_stream() {
+        // The stream file still holds the previous turn's text and this turn's write
+        // was not seen, so the authoritative answer must win over the stale preview.
+        let out = finish_headless_text(false, "PPPP", 0, "QQQQ");
+        assert_eq!(out, "QQQQ\n");
+    }
+
+    #[test]
+    fn streamed_turn_appends_only_the_unshown_suffix() {
+        let out = finish_headless_text(true, "CURRANS", 4, "CURRANS");
+        assert_eq!(out, "ANS\n");
+    }
+
+    #[test]
+    fn fully_streamed_answer_adds_no_duplicate() {
+        let out = finish_headless_text(true, "DONE", 4, "DONE");
+        assert_eq!(out, "\n");
+    }
+
+    #[test]
+    fn diverged_preview_puts_final_text_on_its_own_line() {
+        let out = finish_headless_text(true, "XX", 2, "FINAL");
+        assert_eq!(out, "\nFINAL\n");
     }
 }
