@@ -300,6 +300,8 @@ pub struct SharbhDesktopView {
     pub pending_secret_override: bool,
     pub tab_overflow_open: bool,
     pub approval_beacon_popover_open: bool,
+    pub caption_zone_hovered: bool,
+    pub win_chrome_fallback: srx_sys::hardware::WindowsChromeFallback,
     pub dynamic_type_scale: f32,
     pub(crate) terminal_prior_input: InputTarget,
     pub(crate) monotonic_origin: std::time::Instant,
@@ -312,6 +314,39 @@ pub struct SharbhDesktopView {
 }
 
 impl SharbhDesktopView {
+    /// Resolves Stage 4 cross-OS window controls (`design/canvas.md` Item 21).
+    #[must_use]
+    pub fn resolved_window_controls(
+        &self,
+        platform: srx_kit::WindowChromePlatform,
+        decorations: srx_kit::WindowDecorationMode,
+        is_fullscreen: bool,
+        chrome_pinned_or_revealed: bool,
+    ) -> srx_kit::ResolvedWindowControls {
+        srx_kit::resolve_window_controls(srx_kit::WindowControlsInput {
+            platform,
+            decorations,
+            is_fullscreen,
+            kiosk_tv: self.shell.is_kiosk_tv(),
+            caption_zone_hovered: self.caption_zone_hovered,
+            win_slate_mode: self.win_chrome_fallback.slate_mode,
+            high_contrast: self.win_chrome_fallback.high_contrast
+                || self.shell.theme_ref().is_high_contrast(),
+            chrome_pinned_or_revealed,
+        })
+    }
+
+    /// Handles the clickable macOS fullscreen top-left reveal anchor (`design/canvas.md` Stage 4).
+    pub fn toggle_fullscreen_reveal_anchor(&mut self) {
+        if self.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide {
+            let _ = self
+                .tab_strip
+                .toggle_reveal(srx_kit::TabStripRevealTrigger::Keyboard);
+        } else {
+            self.open_morph_popover();
+        }
+    }
+
     /// Creates a native desktop view and runs one non-fatal daemon sync when `state_dir` is set.
     pub fn new(
         state_dir: Option<PathBuf>,
@@ -832,6 +867,8 @@ impl SharbhDesktopView {
             pending_secret_override: false,
             tab_overflow_open: false,
             approval_beacon_popover_open: false,
+            caption_zone_hovered: false,
+            win_chrome_fallback: srx_sys::hardware::detect_windows_chrome_fallback(),
             dynamic_type_scale: 1.0,
             terminal_prior_input: InputTarget::None,
             monotonic_origin: std::time::Instant::now(),
@@ -1157,6 +1194,7 @@ impl Render for SharbhDesktopView {
 
         self.sync_tab_strip_guards();
         let chrome_policy = self.resolved_chrome_policy();
+        let win_chrome = crate::gpui::chrome::WindowChromeState::from_window(window);
         let raw_lock_active =
             (chrome_policy.pin_reasons & srx_kit::Zone0PinReason::PtyRawLockActive.bit()) != 0;
         let show_top_chrome = !self.distraction_free;
@@ -1168,7 +1206,7 @@ impl Render for SharbhDesktopView {
             {
                 root = root.child(crate::gpui::chrome::render_canvas_drag_strip(
                     self,
-                    window.is_fullscreen(),
+                    win_chrome,
                     viewport_w_f32,
                     &chrome_policy,
                     cx,
@@ -1178,7 +1216,7 @@ impl Render for SharbhDesktopView {
                 root = root.child(crate::gpui::tabs::render_integrated_top_bar(
                     self,
                     viewport_w_f32,
-                    window.is_fullscreen(),
+                    win_chrome,
                     self.tab_strip.orientation,
                     &tabs,
                     active_idx,
@@ -1187,7 +1225,7 @@ impl Render for SharbhDesktopView {
             } else {
                 root = root.child(crate::gpui::chrome::render_titlebar(
                     self,
-                    window.is_fullscreen(),
+                    win_chrome,
                     viewport_w_f32,
                     cx,
                 ));

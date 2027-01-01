@@ -5479,8 +5479,14 @@ fn quota_rotation_divider_exhaustion_summary_and_override_scope() {
     kiosk_view.oc.active_session_id = Some("sess-kiosk".to_owned());
     kiosk_view.run_quota_pool_unpin("openai", "fp1111111111");
     assert!(
-        kiosk_view.status_message.to_ascii_lowercase().contains("kiosk")
-            || kiosk_view.status_message.to_ascii_lowercase().contains("read-only"),
+        kiosk_view
+            .status_message
+            .to_ascii_lowercase()
+            .contains("kiosk")
+            || kiosk_view
+                .status_message
+                .to_ascii_lowercase()
+                .contains("read-only"),
         "got: {}",
         kiosk_view.status_message
     );
@@ -18249,10 +18255,7 @@ fn zed_phase48_inline_editor_canvas_click_selection_and_multicursor()
     let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p48a-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src"))?;
-    std::fs::write(
-        dir.join("src/main.rs"),
-        "fn alpha() {}\nfn beta() {}\n",
-    )?;
+    std::fs::write(dir.join("src/main.rs"), "fn alpha() {}\nfn beta() {}\n")?;
 
     let mut view = SharbhDesktopView::with_workspace(
         None,
@@ -18267,7 +18270,10 @@ fn zed_phase48_inline_editor_canvas_click_selection_and_multicursor()
     view.click_editor_canvas(0, 3, 1, false, false)?;
     assert_eq!(view.active_input, InputTarget::EditorCanvas);
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| (d.cursor_line, d.cursor_col)),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| (d.cursor_line, d.cursor_col)),
         Some((0, 3))
     );
     assert!(view.handle_key_input_full("x", Some("x"), false, false, false, false));
@@ -18454,4 +18460,94 @@ fn zed_phase48_inline_caret_selection_highlights_whitespace_and_metrics() {
     assert_eq!(leading_indent_guide_cols("        let x = 1;", 4), vec![4]);
     assert_eq!(leading_indent_guide_cols("\t\t\tfoo", 4), vec![4, 8]);
     assert!(leading_indent_guide_cols("  let x = 1;", 4).is_empty());
+}
+
+#[test]
+fn stage4_cross_os_window_controls_and_fullscreen_anchor() {
+    use srx_kit::{WindowChromePlatform, WindowDecorationMode};
+
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    view.win_chrome_fallback = srx_sys::hardware::WindowsChromeFallback::default();
+
+    // macOS windowed reserves native traffic lights; fullscreen renders reveal anchor.
+    let mac_win = view.resolved_window_controls(
+        WindowChromePlatform::MacOs,
+        WindowDecorationMode::Server,
+        false,
+        false,
+    );
+    assert!(mac_win.reserve_macos_traffic_lights);
+    assert!(!mac_win.show_macos_fullscreen_reveal_anchor);
+    let mac_fs = view.resolved_window_controls(
+        WindowChromePlatform::MacOs,
+        WindowDecorationMode::Server,
+        true,
+        false,
+    );
+    assert!(!mac_fs.reserve_macos_traffic_lights);
+    assert!(mac_fs.show_macos_fullscreen_reveal_anchor);
+
+    // Clicking the macOS fullscreen reveal anchor reveals AutoHide strip or opens MorphPopover.
+    view.tab_strip.visibility = srx_kit::TabStripVisibility::AutoHide;
+    view.tab_strip.revealed = false;
+    view.toggle_fullscreen_reveal_anchor();
+    assert!(view.tab_strip.revealed);
+    view.toggle_fullscreen_reveal_anchor();
+    assert!(!view.tab_strip.revealed);
+
+    // Windows resting keeps visible low-chroma Max (HTMAXBUTTON); hover/slate/HC wake Min/Close.
+    let win_rest = view.resolved_window_controls(
+        WindowChromePlatform::Windows,
+        WindowDecorationMode::Server,
+        false,
+        false,
+    );
+    assert!(win_rest.show_max_button && win_rest.windows_resting_low_chroma_max);
+    assert!(!win_rest.show_min_button && !win_rest.show_close_button);
+
+    view.caption_zone_hovered = true;
+    let win_hover = view.resolved_window_controls(
+        WindowChromePlatform::Windows,
+        WindowDecorationMode::Server,
+        false,
+        false,
+    );
+    assert!(win_hover.show_min_button && win_hover.show_max_button && win_hover.show_close_button);
+    assert!(!win_hover.windows_resting_low_chroma_max);
+    view.caption_zone_hovered = false;
+
+    view.win_chrome_fallback.slate_mode = true;
+    let win_slate = view.resolved_window_controls(
+        WindowChromePlatform::Windows,
+        WindowDecorationMode::Server,
+        false,
+        false,
+    );
+    assert!(win_slate.show_min_button && win_slate.show_close_button);
+    view.win_chrome_fallback.slate_mode = false;
+
+    view.win_chrome_fallback.high_contrast = true;
+    let win_hc = view.resolved_window_controls(
+        WindowChromePlatform::Windows,
+        WindowDecorationMode::Server,
+        false,
+        false,
+    );
+    assert!(win_hc.show_min_button && win_hc.show_close_button);
+
+    // Linux renders CSD caption widgets only under Decorations::Client.
+    let linux_srv = view.resolved_window_controls(
+        WindowChromePlatform::Linux,
+        WindowDecorationMode::Server,
+        false,
+        false,
+    );
+    assert!(!linux_srv.show_min_button && !linux_srv.show_max_button);
+    let linux_csd = view.resolved_window_controls(
+        WindowChromePlatform::Linux,
+        WindowDecorationMode::Client,
+        false,
+        false,
+    );
+    assert!(linux_csd.show_min_button && linux_csd.show_max_button && linux_csd.show_close_button);
 }

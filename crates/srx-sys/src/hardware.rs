@@ -718,6 +718,74 @@ pub fn detect_host_probes_fast() -> RawHostProbes {
     }
 }
 
+/// Windows fallback flags for Stage 4 caption controls (`SM_CONVERTIBLESLATEMODE`, `SPI_GETHIGHCONTRAST`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowsChromeFallback {
+    pub slate_mode: bool,
+    pub high_contrast: bool,
+}
+
+/// Parses `ConvertibleSlateMode` registry output (`0` / `0x0` means tablet slate mode).
+pub fn parse_windows_convertible_slate_mode(raw: &str) -> Option<bool> {
+    parse_windows_reg_dword_bool(raw, "ConvertibleSlateMode").map(|enabled| !enabled)
+}
+
+/// Parses Windows `HighContrast` `Flags` registry output (`HCF_HIGHCONTRASTON` = bit `0`).
+pub fn parse_windows_high_contrast_flags(raw: &str) -> Option<bool> {
+    let val = parse_windows_reg_value(raw, "Flags")?;
+    let parsed = if let Some(hex) = val.strip_prefix("0x").or_else(|| val.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()?
+    } else {
+        val.parse::<u64>().ok()?
+    };
+    Some((parsed & 1) != 0)
+}
+
+/// Queries Windows slate and high-contrast fallback flags via bounded `reg.exe` calls (`#![forbid(unsafe_code)]`).
+pub fn detect_windows_chrome_fallback() -> WindowsChromeFallback {
+    #[cfg(target_os = "windows")]
+    {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let reg_bin = format!(r"{sys_root}\System32\reg.exe");
+        let timeout = std::time::Duration::from_secs(3);
+        let max_bytes = 256 * 1024;
+        let slate_mode = run_cmd_stdout_bounded(
+            &reg_bin,
+            &[
+                "query",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl",
+                "/v",
+                "ConvertibleSlateMode",
+            ],
+            timeout,
+            max_bytes,
+        )
+        .and_then(|out| parse_windows_convertible_slate_mode(&out))
+        .unwrap_or(false);
+        let high_contrast = run_cmd_stdout_bounded(
+            &reg_bin,
+            &[
+                "query",
+                r"HKCU\Control Panel\Accessibility\HighContrast",
+                "/v",
+                "Flags",
+            ],
+            timeout,
+            max_bytes,
+        )
+        .and_then(|out| parse_windows_high_contrast_flags(&out))
+        .unwrap_or(false);
+        WindowsChromeFallback {
+            slate_mode,
+            high_contrast,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        WindowsChromeFallback::default()
+    }
+}
+
 /// Returns `true` only when host power state admits `RFC-H1B` speculative drafts.
 ///
 /// Admits `(RawPowerState::Ac, RawProbeStatus::Live)` by default. Headless mains-only servers
@@ -1725,5 +1793,27 @@ Pages purgeable:                                 240.
             RawProbeStatus::Unsupported,
             true
         ));
+    }
+
+    #[test]
+    fn windows_chrome_fallback_parsers_match_slate_and_high_contrast_bits() {
+        let slate_on = "    ConvertibleSlateMode    REG_DWORD    0x0\n";
+        let slate_off = "    ConvertibleSlateMode    REG_DWORD    0x1\n";
+        assert_eq!(parse_windows_convertible_slate_mode(slate_on), Some(true));
+        assert_eq!(parse_windows_convertible_slate_mode(slate_off), Some(false));
+        assert_eq!(parse_windows_convertible_slate_mode("garbage"), None);
+
+        let hc_on_dec = "    Flags    REG_SZ    127\n";
+        let hc_on_hex = "    Flags    REG_DWORD    0x1\n";
+        let hc_off_dec = "    Flags    REG_SZ    126\n";
+        let hc_off_hex = "    Flags    REG_DWORD    0x0\n";
+        assert_eq!(parse_windows_high_contrast_flags(hc_on_dec), Some(true));
+        assert_eq!(parse_windows_high_contrast_flags(hc_on_hex), Some(true));
+        assert_eq!(parse_windows_high_contrast_flags(hc_off_dec), Some(false));
+        assert_eq!(parse_windows_high_contrast_flags(hc_off_hex), Some(false));
+        assert_eq!(
+            parse_windows_high_contrast_flags("    Flags    REG_SZ    bad\n"),
+            None
+        );
     }
 }

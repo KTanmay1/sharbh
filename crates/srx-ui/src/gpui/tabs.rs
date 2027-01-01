@@ -168,7 +168,7 @@ pub fn build_top_bar_tabs(
 pub fn render_integrated_top_bar(
     view: &SharbhDesktopView,
     viewport_width_px: f32,
-    is_fullscreen: bool,
+    win_chrome: crate::gpui::chrome::WindowChromeState,
     orientation: TabStripOrientation,
     tabs: &[(String, String)],
     active_idx: usize,
@@ -182,12 +182,13 @@ pub fn render_integrated_top_bar(
     let pending = live
         .pending_approval_count
         .saturating_add(live.open_gate_count);
+    let is_fullscreen = win_chrome.is_fullscreen;
     let layout = ChromeLayoutSolver::solve(ChromeLayoutInput {
         viewport_width_px,
         rail_width_px: view.rail_width_px,
         fixed_right_chrome_px: APPROVAL_BEACON_SLOT_PX + 420.0,
         dynamic_type_scale: view.dynamic_type_scale.clamp(1.0, 2.0),
-        is_macos: cfg!(target_os = "macos"),
+        is_macos: matches!(win_chrome.platform, srx_kit::WindowChromePlatform::MacOs),
         is_fullscreen,
         main_stage_is_split: false,
         tab_count: tabs.len(),
@@ -195,6 +196,22 @@ pub fn render_integrated_top_bar(
         visibility: view.tab_strip.visibility,
     });
     let kiosk = view.shell.is_kiosk_tv();
+    let win_controls = view.resolved_window_controls(
+        win_chrome.platform,
+        win_chrome.decorations,
+        win_chrome.is_fullscreen,
+        true,
+    );
+    let top_bar_h = layout.top_bar_height_px.max(BASE_TOP_BAR_HEIGHT_PX);
+    let macos_fs_anchor =
+        crate::gpui::chrome::render_macos_fullscreen_reveal_anchor(view, &win_controls, cx);
+    let platform_win_controls = crate::gpui::chrome::render_platform_window_controls(
+        view,
+        &win_controls,
+        win_chrome.is_maximized,
+        top_bar_h,
+        cx,
+    );
 
     let mut tabs_row = div().flex().flex_row().items_center().gap_1().min_w_0();
     if orientation == TabStripOrientation::Horizontal
@@ -632,16 +649,17 @@ pub fn render_integrated_top_bar(
         .flex_row()
         .items_center()
         .gap_2()
-        .h(px(layout.top_bar_height_px.max(BASE_TOP_BAR_HEIGHT_PX)))
+        .h(px(top_bar_h))
         .w_full()
         .pl(px(layout.left_inset_px))
-        .pr_3()
+        .when(platform_win_controls.is_none(), |el| el.pr_3())
         .bg(morph_chrome_bg_palette(
             &spec,
             view.shell.active_effect_intent(),
         ))
         .border_b_1()
         .border_color(rgba8(border))
+        .when_some(macos_fs_anchor, |el, anchor| el.child(anchor))
         .child(tabs_row)
         // Dedicated draggable titlebar spacer corridor (`>= 80 px`).
         .child(
@@ -654,6 +672,7 @@ pub fn render_integrated_top_bar(
         )
         .child(beacon_slot)
         .child(drawer_toggles)
+        .when_some(platform_win_controls, |el, ctrls| el.child(ctrls))
 }
 
 #[cfg(not(any(test, feature = "gpui-headless")))]

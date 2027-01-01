@@ -10,18 +10,200 @@ use crate::gpui::tokens::{
 use crate::gpui::widgets::{OverflowBarEntry, render_overflow_bar};
 use crate::gpui_app::{ReviewSubTab, SettingsSection, SharbhDesktopView, native_backend_label};
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, WindowControlArea, div, prelude::FluentBuilder, px,
+    AnyElement, Context, Decorations, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
 };
 use srx_editor::ModalEngine;
 use srx_icons::IconStyle;
-use srx_kit::WorkspaceMode;
+use srx_kit::{ResolvedWindowControls, WindowChromePlatform, WindowDecorationMode, WorkspaceMode};
 use std::path::Path;
+
+/// Live platform window-chrome snapshot captured during `Render::render` (`design/canvas.md` Stage 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowChromeState {
+    pub platform: WindowChromePlatform,
+    pub decorations: WindowDecorationMode,
+    pub is_fullscreen: bool,
+    pub is_maximized: bool,
+}
+
+impl WindowChromeState {
+    /// Returns the compile-time target platform family.
+    #[must_use]
+    pub const fn current_platform() -> WindowChromePlatform {
+        if cfg!(target_os = "macos") {
+            WindowChromePlatform::MacOs
+        } else if cfg!(target_os = "windows") {
+            WindowChromePlatform::Windows
+        } else if cfg!(target_os = "linux") {
+            WindowChromePlatform::Linux
+        } else {
+            WindowChromePlatform::Other
+        }
+    }
+
+    /// Maps GPUI's [`Decorations`] enum to `srx_kit`'s platform-independent mode.
+    #[must_use]
+    pub const fn map_gpui_decorations(decorations: Decorations) -> WindowDecorationMode {
+        match decorations {
+            Decorations::Server => WindowDecorationMode::Server,
+            Decorations::Client { .. } => WindowDecorationMode::Client,
+        }
+    }
+
+    /// Captures live chrome metadata from the active GPUI [`Window`].
+    #[must_use]
+    pub fn from_window(window: &Window) -> Self {
+        Self {
+            platform: Self::current_platform(),
+            decorations: Self::map_gpui_decorations(window.window_decorations()),
+            is_fullscreen: window.is_fullscreen(),
+            is_maximized: window.is_maximized(),
+        }
+    }
+}
+
+/// Renders the clickable macOS fullscreen top-left reveal anchor (`design/canvas.md` Stage 4).
+pub fn render_macos_fullscreen_reveal_anchor(
+    view: &SharbhDesktopView,
+    controls: &ResolvedWindowControls,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> Option<AnyElement> {
+    if !controls.show_macos_fullscreen_reveal_anchor {
+        return None;
+    }
+    let spec = view.shell.active_palette();
+    let chrome = spec.chrome();
+    Some(
+        div()
+            .id("btn-macos-fullscreen-reveal")
+            .debug_selector(|| "btn-macos-fullscreen-reveal".to_owned())
+            .flex_shrink_0()
+            .w(px(28.0))
+            .h(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_fullscreen_reveal_anchor();
+                cx.notify();
+            }))
+            .child(icon("chevron-down", 13.0, chrome.fg_secondary))
+            .into_any_element(),
+    )
+}
+
+/// Renders Windows 11 (`Max` always visible, `0 ms` `Min`/`Close` wake) and Linux CSD caption buttons.
+///
+/// Returns `None` on macOS, kiosk TV, and Linux tiling WMs (`Decorations::Server`).
+pub fn render_platform_window_controls(
+    view: &SharbhDesktopView,
+    controls: &ResolvedWindowControls,
+    is_maximized: bool,
+    height_px: f32,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> Option<AnyElement> {
+    if !controls.show_min_button && !controls.show_max_button && !controls.show_close_button {
+        return None;
+    }
+    let spec = view.shell.active_palette();
+    let chrome = spec.chrome();
+    let max_fg = if controls.windows_resting_low_chroma_max {
+        chrome.fg_secondary
+    } else {
+        chrome.fg_primary
+    };
+    let mut row = div()
+        .id("window-caption-controls")
+        .debug_selector(|| "window-caption-controls".to_owned())
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .h(px(height_px))
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if this.caption_zone_hovered != *hovered {
+                this.caption_zone_hovered = *hovered;
+                cx.notify();
+            }
+        }));
+    if controls.show_min_button {
+        row = row.child(
+            div()
+                .id("btn-window-min")
+                .debug_selector(|| "btn-window-min".to_owned())
+                .w(px(36.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(rgba8(chrome.fg_secondary))
+                .hover(|s| {
+                    s.bg(rgba8(chrome.bg_hover))
+                        .text_color(rgba8(chrome.fg_primary))
+                })
+                .cursor_pointer()
+                .window_control_area(WindowControlArea::Min)
+                .on_click(|_, window, _| {
+                    window.minimize_window();
+                })
+                .child("−"),
+        );
+    }
+    if controls.show_max_button {
+        row = row.child(
+            div()
+                .id("btn-window-max")
+                .debug_selector(|| "btn-window-max".to_owned())
+                .w(px(36.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgba8(max_fg))
+                .hover(|s| {
+                    s.bg(rgba8(chrome.bg_hover))
+                        .text_color(rgba8(chrome.fg_primary))
+                })
+                .cursor_pointer()
+                .window_control_area(WindowControlArea::Max)
+                .on_click(|_, window, _| {
+                    window.zoom_window();
+                })
+                .child(if is_maximized { "❐" } else { "□" }),
+        );
+    }
+    if controls.show_close_button {
+        row = row.child(
+            div()
+                .id("btn-window-close")
+                .debug_selector(|| "btn-window-close".to_owned())
+                .w(px(36.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(rgba8(chrome.status_fail)))
+                .cursor_pointer()
+                .window_control_area(WindowControlArea::Close)
+                .on_click(|_, window, _| {
+                    window.remove_window();
+                })
+                .child(icon("x", 12.0, chrome.fg_primary)),
+        );
+    }
+    Some(row.into_any_element())
+}
 
 /// Renders the minimal 40 px unified titlebar with progressive disclosure.
 pub fn render_titlebar(
     view: &SharbhDesktopView,
-    is_fullscreen: bool,
+    win_chrome: WindowChromeState,
     viewport_w: f32,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
@@ -67,11 +249,25 @@ pub fn render_titlebar(
         .map(|w| w.branch.as_str())
         .unwrap_or("main");
     let branch_label = truncate_titlebar_label(branch, 14);
-    let left_pad = if cfg!(target_os = "macos") && !is_fullscreen {
+    let win_controls = view.resolved_window_controls(
+        win_chrome.platform,
+        win_chrome.decorations,
+        win_chrome.is_fullscreen,
+        true,
+    );
+    let left_pad = if win_controls.reserve_macos_traffic_lights {
         MACOS_TRAFFIC_LIGHT_INSET
     } else {
         12.0
     };
+    let macos_fs_anchor = render_macos_fullscreen_reveal_anchor(view, &win_controls, cx);
+    let platform_win_controls = render_platform_window_controls(
+        view,
+        &win_controls,
+        win_chrome.is_maximized,
+        TITLEBAR_H,
+        cx,
+    );
     let split_icon = if view.terminal_drawer_open
         && !view.terminal_maximized
         && view.terminal_split_axis == srx_kit::PaneSplitAxis::Vertical
@@ -93,12 +289,13 @@ pub fn render_titlebar(
         .min_w_0()
         .overflow_hidden()
         .pl(px(left_pad))
-        .pr_3()
+        .when(platform_win_controls.is_none(), |el| el.pr_3())
         .bg(morph_chrome_bg_palette(spec, intent))
         .when(theme_id.is_high_contrast(), |el| {
             el.border_b_1()
                 .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
         })
+        .when_some(macos_fs_anchor, |el, anchor| el.child(anchor))
         .child(
             div()
                 .flex()
@@ -655,6 +852,7 @@ pub fn render_titlebar(
                     }),
                 )),
         )
+        .when_some(platform_win_controls, |el, ctrls| el.child(ctrls))
 }
 
 fn truncate_titlebar_label(raw: &str, max_chars: usize) -> String {
@@ -1405,7 +1603,7 @@ pub(crate) fn resolve_status_quota_and_alert(
 /// `AccessKit`), and a width-isolated `Zone-0` beacon whenever `policy.zone0_pierced` is `true`.
 pub fn render_canvas_drag_strip(
     view: &SharbhDesktopView,
-    is_fullscreen: bool,
+    win_chrome: WindowChromeState,
     viewport_w: f32,
     policy: &srx_kit::ResolvedChromePolicy,
     cx: &mut Context<'_, SharbhDesktopView>,
@@ -1415,11 +1613,20 @@ pub fn render_canvas_drag_strip(
     let chrome = spec.chrome();
     let border = surface_divider_ref(theme_id, chrome);
     let kiosk = view.shell.is_kiosk_tv();
-    let left_pad = if cfg!(target_os = "macos") && !is_fullscreen {
+    let win_controls = view.resolved_window_controls(
+        win_chrome.platform,
+        win_chrome.decorations,
+        win_chrome.is_fullscreen,
+        false,
+    );
+    let left_pad = if win_controls.reserve_macos_traffic_lights {
         MACOS_TRAFFIC_LIGHT_INSET
     } else {
         12.0
     };
+    let macos_fs_anchor = render_macos_fullscreen_reveal_anchor(view, &win_controls, cx);
+    let platform_win_controls =
+        render_platform_window_controls(view, &win_controls, win_chrome.is_maximized, 28.0, cx);
     let live = view.shell.live_state();
     let pending = live
         .pending_approval_count
@@ -1657,7 +1864,7 @@ pub fn render_canvas_drag_strip(
         .w_full()
         .h(px(28.0))
         .pl(px(left_pad))
-        .pr_3()
+        .when(platform_win_controls.is_none(), |el| el.pr_3())
         .flex()
         .flex_row()
         .items_center()
@@ -1665,6 +1872,7 @@ pub fn render_canvas_drag_strip(
         .when(policy.restore_hc_hairlines, |el| {
             el.border_b_1().border_color(rgba8(border))
         })
+        .when_some(macos_fs_anchor, |el, anchor| el.child(anchor))
         .child(
             div()
                 .flex_1()
@@ -1675,6 +1883,7 @@ pub fn render_canvas_drag_strip(
         )
         .child(beacon_slot)
         .child(anchors)
+        .when_some(platform_win_controls, |el, ctrls| el.child(ctrls))
 }
 
 /// Renders the calm matte turn-0 discoverability hint chip (`design/minimal.md` FMEA mitigation).

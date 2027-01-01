@@ -733,6 +733,112 @@ pub const fn effective_touch_target_android_dp(
     if row_h >= floor { row_h } else { floor }
 }
 
+/// Target platform family for Stage 4 cross-OS window controls (`design/canvas.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowChromePlatform {
+    MacOs,
+    Windows,
+    Linux,
+    Other,
+}
+
+/// Platform window decoration mode mapped from GPUI `Decorations`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowDecorationMode {
+    Server,
+    Client,
+}
+
+/// Pure-data input to [`resolve_window_controls`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowControlsInput {
+    pub platform: WindowChromePlatform,
+    pub decorations: WindowDecorationMode,
+    pub is_fullscreen: bool,
+    pub kiosk_tv: bool,
+    pub caption_zone_hovered: bool,
+    pub win_slate_mode: bool,
+    pub high_contrast: bool,
+    pub chrome_pinned_or_revealed: bool,
+}
+
+/// Resolved Stage 4 cross-OS caption-control visibility and macOS insets (`design/canvas.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedWindowControls {
+    pub reserve_macos_traffic_lights: bool,
+    pub show_macos_fullscreen_reveal_anchor: bool,
+    pub show_min_button: bool,
+    pub show_max_button: bool,
+    pub show_close_button: bool,
+    pub windows_zero_ms_caption_wake: bool,
+    pub windows_resting_low_chroma_max: bool,
+}
+
+/// Resolves cross-OS window controls without invisible `HTCLOSE` click traps (`design/canvas.md`).
+#[must_use]
+pub const fn resolve_window_controls(input: WindowControlsInput) -> ResolvedWindowControls {
+    if input.kiosk_tv {
+        return ResolvedWindowControls {
+            reserve_macos_traffic_lights: false,
+            show_macos_fullscreen_reveal_anchor: false,
+            show_min_button: false,
+            show_max_button: false,
+            show_close_button: false,
+            windows_zero_ms_caption_wake: false,
+            windows_resting_low_chroma_max: false,
+        };
+    }
+    match input.platform {
+        WindowChromePlatform::MacOs => ResolvedWindowControls {
+            reserve_macos_traffic_lights: !input.is_fullscreen,
+            show_macos_fullscreen_reveal_anchor: input.is_fullscreen,
+            show_min_button: false,
+            show_max_button: false,
+            show_close_button: false,
+            windows_zero_ms_caption_wake: false,
+            windows_resting_low_chroma_max: false,
+        },
+        WindowChromePlatform::Windows => {
+            let wake_all = input.caption_zone_hovered
+                || input.win_slate_mode
+                || input.high_contrast
+                || input.chrome_pinned_or_revealed;
+            ResolvedWindowControls {
+                reserve_macos_traffic_lights: false,
+                show_macos_fullscreen_reveal_anchor: false,
+                show_min_button: wake_all,
+                show_max_button: true,
+                show_close_button: wake_all,
+                windows_zero_ms_caption_wake: true,
+                windows_resting_low_chroma_max: !wake_all,
+            }
+        }
+        WindowChromePlatform::Linux => {
+            let csd = matches!(input.decorations, WindowDecorationMode::Client);
+            ResolvedWindowControls {
+                reserve_macos_traffic_lights: false,
+                show_macos_fullscreen_reveal_anchor: false,
+                show_min_button: csd,
+                show_max_button: csd,
+                show_close_button: csd,
+                windows_zero_ms_caption_wake: false,
+                windows_resting_low_chroma_max: false,
+            }
+        }
+        WindowChromePlatform::Other => ResolvedWindowControls {
+            reserve_macos_traffic_lights: false,
+            show_macos_fullscreen_reveal_anchor: false,
+            show_min_button: false,
+            show_max_button: false,
+            show_close_button: false,
+            windows_zero_ms_caption_wake: false,
+            windows_resting_low_chroma_max: false,
+        },
+    }
+}
+
 /// Configuration layer that supplied the requested [`UiDensity`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1663,5 +1769,101 @@ mod tests {
                 morph_control_radius_px(profile)
             );
         }
+    }
+
+    #[test]
+    fn resolve_window_controls_enforces_cross_os_stage4_rules() {
+        let base = WindowControlsInput {
+            platform: WindowChromePlatform::MacOs,
+            decorations: WindowDecorationMode::Server,
+            is_fullscreen: false,
+            kiosk_tv: false,
+            caption_zone_hovered: false,
+            win_slate_mode: false,
+            high_contrast: false,
+            chrome_pinned_or_revealed: false,
+        };
+
+        // Kiosk disables all caption controls and anchors.
+        let kiosk = resolve_window_controls(WindowControlsInput {
+            kiosk_tv: true,
+            ..base
+        });
+        assert!(!kiosk.reserve_macos_traffic_lights);
+        assert!(!kiosk.show_macos_fullscreen_reveal_anchor);
+        assert!(!kiosk.show_min_button && !kiosk.show_max_button && !kiosk.show_close_button);
+
+        // macOS windowed reserves traffic lights; fullscreen shows reveal anchor.
+        let mac_win = resolve_window_controls(base);
+        assert!(mac_win.reserve_macos_traffic_lights);
+        assert!(!mac_win.show_macos_fullscreen_reveal_anchor);
+        assert!(!mac_win.show_max_button);
+        let mac_fs = resolve_window_controls(WindowControlsInput {
+            is_fullscreen: true,
+            ..base
+        });
+        assert!(!mac_fs.reserve_macos_traffic_lights);
+        assert!(mac_fs.show_macos_fullscreen_reveal_anchor);
+
+        // Windows resting keeps visible low-chroma Max (HTMAXBUTTON) and hides Min/Close.
+        let win_rest = resolve_window_controls(WindowControlsInput {
+            platform: WindowChromePlatform::Windows,
+            ..base
+        });
+        assert!(win_rest.show_max_button);
+        assert!(!win_rest.show_min_button && !win_rest.show_close_button);
+        assert!(win_rest.windows_zero_ms_caption_wake && win_rest.windows_resting_low_chroma_max);
+
+        // Hover, slate mode, high contrast, or pinned chrome wake Min/Close immediately.
+        for woken in [
+            WindowControlsInput {
+                platform: WindowChromePlatform::Windows,
+                caption_zone_hovered: true,
+                ..base
+            },
+            WindowControlsInput {
+                platform: WindowChromePlatform::Windows,
+                win_slate_mode: true,
+                ..base
+            },
+            WindowControlsInput {
+                platform: WindowChromePlatform::Windows,
+                high_contrast: true,
+                ..base
+            },
+            WindowControlsInput {
+                platform: WindowChromePlatform::Windows,
+                chrome_pinned_or_revealed: true,
+                ..base
+            },
+        ] {
+            let res = resolve_window_controls(woken);
+            assert!(res.show_min_button && res.show_max_button && res.show_close_button);
+            assert!(!res.windows_resting_low_chroma_max);
+        }
+
+        // Linux shows CSD buttons only under Decorations::Client.
+        let linux_server = resolve_window_controls(WindowControlsInput {
+            platform: WindowChromePlatform::Linux,
+            decorations: WindowDecorationMode::Server,
+            ..base
+        });
+        assert!(!linux_server.show_min_button && !linux_server.show_max_button);
+        assert!(!linux_server.show_close_button);
+
+        let linux_client = resolve_window_controls(WindowControlsInput {
+            platform: WindowChromePlatform::Linux,
+            decorations: WindowDecorationMode::Client,
+            ..base
+        });
+        assert!(linux_client.show_min_button && linux_client.show_max_button);
+        assert!(linux_client.show_close_button);
+
+        // Other hides all controls.
+        let other = resolve_window_controls(WindowControlsInput {
+            platform: WindowChromePlatform::Other,
+            ..base
+        });
+        assert!(!other.show_min_button && !other.show_max_button && !other.show_close_button);
     }
 }

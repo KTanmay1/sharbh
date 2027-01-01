@@ -219,13 +219,14 @@ pub use density::{
     ChromePolicySurface, ChromePosture, ChromeRevealTrigger, DENSITY_UNIT_PX, DensityClampReason,
     DensityMetrics, DensityResolution, DensitySource, DensityTransitionRecord,
     EphemeralSurfaceMask, MAX_DENSITY_TRANSITION_RECORDS, MinimalShellState, PillPaddingMetrics,
-    ResolvedChromePolicy, ShellDrawerIntent, SurfaceDefaults, ThemePolarityMode, TuiDensitySpacing,
-    UiDensity, Zone0PinReason, canonical_density_vectors_yaml,
+    ResolvedChromePolicy, ResolvedWindowControls, ShellDrawerIntent, SurfaceDefaults,
+    ThemePolarityMode, TuiDensitySpacing, UiDensity, WindowChromePlatform, WindowControlsInput,
+    WindowDecorationMode, Zone0PinReason, canonical_density_vectors_yaml,
     canonical_minimal_chrome_vectors_yaml, density_metrics, effective_touch_target_android_dp,
     effective_touch_target_pt, effective_tui_density, effective_tui_density_for_layout,
     morph_badge_radius_px, morph_card_radius_px, morph_control_radius_px, morph_inner_radius_px,
     morph_pill_radius_px, pill_padding_metrics, resolve_chrome_policy, resolve_effective_density,
-    resolve_sharbh_theme_slug,
+    resolve_sharbh_theme_slug, resolve_window_controls,
 };
 pub use eval::{
     EvalCaseSummary, EvalGateStatus, EvalGateView, MAX_EVAL_CASES, MAX_EVAL_LABEL_BYTES,
