@@ -14,7 +14,19 @@ pub const ALLOWED_INFERENCE_PATHS: &[&str] = &[
 ];
 
 /// Exfiltration-prone API prefixes denied unconditionally on the BYOK socket.
-pub const BLOCKED_EXFIL_PREFIXES: &[&str] = &["/v1/files", "/v1/uploads", "/v1/batches"];
+pub const BLOCKED_EXFIL_PREFIXES: &[&str] = &[
+    "/v1/files",
+    "/v1/uploads",
+    "/v1/batches",
+    "/api/v1/files",
+    "/api/v1/uploads",
+    "/api/v1/batches",
+    "/v1beta/openai/files",
+    "/v1beta/openai/uploads",
+    "/v1beta/openai/batches",
+    "/v1beta/files",
+    "/upload/v1beta/files",
+];
 
 /// Maximum suspended connections allowed while coalescing Denial-to-Cedar requests.
 pub const MAX_COALESCED_DENIAL_WAITS: usize = 8;
@@ -53,12 +65,14 @@ pub fn validate_byok_inference_route(method: &str, raw_path: &str) -> ByokRouteD
     if raw_path.is_empty()
         || raw_path.contains('?')
         || raw_path.contains('#')
+        || raw_path.contains(';')
         || raw_path.contains('\\')
         || raw_path.contains("..")
+        || raw_path.contains("//")
         || raw_path.contains('%')
-        || raw_path
-            .chars()
-            .any(|c| c.is_control() || is_bidi_override(c) || is_invisible_format(c))
+        || raw_path.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || is_bidi_override(c) || is_invisible_format(c)
+        })
     {
         return ByokRouteDecision::Deny {
             reason: "malformed or smuggled inference path".to_owned(),
@@ -117,11 +131,49 @@ pub fn validate_registry_mount_path(
     read_only: bool,
     lockfile_filtered: bool,
 ) -> RegistryMountDecision {
+    if host_path.is_empty()
+        || host_path
+            .chars()
+            .any(|c| c.is_control() || is_bidi_override(c) || is_invisible_format(c))
+    {
+        return RegistryMountDecision::Deny {
+            reason: "malformed registry mount path".to_owned(),
+        };
+    }
     let normalized = host_path.replace('\\', "/").to_ascii_lowercase();
+    let trimmed_root = if let Some(rest) = normalized.strip_prefix('/') {
+        rest
+    } else {
+        let bytes = normalized.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/'
+        {
+            &normalized[3..]
+        } else {
+            return RegistryMountDecision::Deny {
+                reason: "registry mount path must be canonical without traversal or empty segments"
+                    .to_owned(),
+            };
+        }
+    };
+    if trimmed_root.is_empty()
+        || trimmed_root
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return RegistryMountDecision::Deny {
+            reason: "registry mount path must be canonical without traversal or empty segments"
+                .to_owned(),
+        };
+    }
     if normalized.contains(".cargo/registry")
+        || normalized.contains(".cargo/git")
         || normalized.contains("/.npm")
         || normalized.ends_with(".npm")
         || normalized.contains(".cache/uv")
+        || normalized.contains(".cache/pip")
     {
         return RegistryMountDecision::Deny {
             reason: "raw host package cache mount is forbidden".to_owned(),

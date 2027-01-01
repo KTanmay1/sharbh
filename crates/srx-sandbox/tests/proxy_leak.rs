@@ -44,7 +44,17 @@ fn byok_route_guard_allows_only_inference_post_and_blocks_files_uploads_batches(
         ("POST", "/v1/messages\u{202E}"),
         ("POST", "/v1/models"),
         ("POST", "/api/v1/models"),
+        ("POST", "/api/v1/files"),
+        ("POST", "/api/v1/uploads"),
+        ("POST", "/api/v1/batches"),
         ("POST", "/v1beta/openai/files"),
+        ("POST", "/v1beta/openai/uploads"),
+        ("POST", "/v1beta/openai/batches"),
+        ("POST", "/v1beta/files"),
+        ("POST", "/upload/v1beta/files"),
+        ("POST", "/v1/messages;v=1"),
+        ("POST", "/v1//messages"),
+        ("POST", "/v1/messages "),
     ] {
         assert!(
             matches!(
@@ -53,6 +63,17 @@ fn byok_route_guard_allows_only_inference_post_and_blocks_files_uploads_batches(
             ),
             "expected Deny for ({method}, {path})"
         );
+    }
+    for exfil in [
+        "/api/v1/files",
+        "/v1beta/openai/files",
+        "/v1beta/files",
+        "/upload/v1beta/files",
+    ] {
+        assert!(matches!(
+            validate_byok_inference_route("POST", exfil),
+            ByokRouteDecision::Deny { ref reason } if reason == "blocked exfiltration endpoint"
+        ));
     }
 }
 
@@ -109,6 +130,15 @@ fn tool_child_env_and_scrubber_expose_zero_secret_bytes() {
 #[test]
 fn registry_mount_guard_blocks_raw_caches_and_requires_readonly_lockfile_subset() {
     for raw in [
+        "",
+        "relative/subset",
+        "/home/dev/../subset",
+        "/home/dev/.cargo//registry",
+        "/home/dev/.cargo/./registry",
+        "/home/dev/.cargo/\u{200B}registry",
+        "/home/dev/.cargo/git/checkouts",
+        "/home/dev/.cache//uv",
+        "/home/dev/.cache/pip",
         "/home/dev/.cargo/registry",
         "/home/dev/.cargo/registry/cache",
         "/home/dev/.npm/_cacache",
