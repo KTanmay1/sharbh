@@ -550,7 +550,7 @@ pub(crate) fn save_encrypted_restore_point(
     head: &str,
     now_ns: i64,
     rel_paths: &[String],
-    diff: &str,
+    diff: &[u8],
     keys: &dyn CheckpointKeyStore,
 ) -> Result<(), DaemonError> {
     let (key_id, key) = load_or_create_key(state_dir, keys)?;
@@ -614,11 +614,7 @@ pub(crate) fn save_encrypted_restore_point(
         body.as_bytes(),
         "restore manifest",
     )?;
-    write_private_atomic(
-        &rp_dir.join(format!("{stem}.diff")),
-        diff.as_bytes(),
-        "restore diff",
-    )?;
+    write_private_atomic(&rp_dir.join(format!("{stem}.diff")), diff, "restore diff")?;
     Ok(())
 }
 
@@ -1114,7 +1110,7 @@ mod tests {
             "deadbeef",
             10,
             &["src/env.bin".to_owned(), "new.txt".to_owned()],
-            diff,
+            diff.as_bytes(),
             &keys,
         )?;
 
@@ -1167,7 +1163,7 @@ mod tests {
             "abc",
             1,
             &["a.txt".to_owned()],
-            "--- a/a.txt\n+++ b/a.txt\n",
+            b"--- a/a.txt\n+++ b/a.txt\n",
             &UnavailableKeys,
         );
         assert!(err.is_err());
@@ -1186,7 +1182,7 @@ mod tests {
             "abc",
             2,
             &["a.txt".to_owned()],
-            "--- a/a.txt\n+++ b/a.txt\n",
+            b"--- a/a.txt\n+++ b/a.txt\n",
             &live_keys,
         )?;
         fs::write(ws.join("a.txt"), b"after-turn\n")?;
@@ -1222,7 +1218,7 @@ mod tests {
             "h",
             7,
             &["a.txt".to_owned(), "b.txt".to_owned()],
-            "",
+            b"",
             &keys,
         )?;
         fs::write(ws.join("a.txt"), b"changed-a")?;
@@ -1371,7 +1367,7 @@ mod tests {
             "deadbeef",
             1,
             &["sub/file.txt".to_owned()],
-            "",
+            b"",
             &keys,
         )?;
         let manifest = read_manifest_json(&state.join("restore-points/s-sym-1.json"))?;
@@ -1431,7 +1427,7 @@ mod tests {
             "deadbeef",
             2,
             &["run.sh".to_owned()],
-            "",
+            b"",
             &keys,
         )?;
         let manifest = read_manifest_json(&state.join("restore-points/s-mode-2.json"))?;

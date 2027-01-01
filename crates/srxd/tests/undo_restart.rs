@@ -77,7 +77,7 @@ fn chat_undo_restores_encrypted_pre_images_after_daemon_restart() -> TestResult 
     let secret_before = b"SECRET_TOKEN=before-restart\r\n";
     fs::write(workspace.join("a.txt"), secret_before)?;
     let diff = "--- a/a.txt\n+++ b/a.txt\n--- /dev/null\n+++ b/new.txt\n";
-    first.cuj1_save_restore_point(&session, &workspace, diff)?;
+    first.cuj1_save_restore_point(&session, &workspace, diff.as_bytes())?;
 
     // Record post-turn state matching the simulated applied patch.
     let points = state.join("restore-points");
@@ -166,7 +166,7 @@ fn chat_undo_with_locked_keyring_keeps_transcript_nodes() -> TestResult {
     first.cuj1_save_restore_point(
         &sess.session_id,
         &workspace,
-        "--- a/secret.txt\n+++ b/secret.txt\n",
+        b"--- a/secret.txt\n+++ b/secret.txt\n",
     )?;
     fs::write(workspace.join("secret.txt"), b"v2-after\n")?;
     drop(first);
@@ -222,7 +222,7 @@ fn edit_turn(
     prompt(runtime, session_id, "edit a file")?;
     let known = manifest_stems(state)?;
     let diff = format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-{before}\n+{after}\n");
-    runtime.cuj1_save_restore_point(session_id, workspace, &diff)?;
+    runtime.cuj1_save_restore_point(session_id, workspace, diff.as_bytes())?;
     let stem = manifest_stems(state)?
         .into_iter()
         .find(|stem| !known.contains(stem))

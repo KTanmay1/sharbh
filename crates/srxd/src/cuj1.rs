@@ -1541,6 +1541,26 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
+/// Like `git_output` but returns the raw stdout bytes, so a diff with non-UTF-8
+/// content stays intact. `None` means the git command failed, which the caller
+/// treats as a turn error.
+fn git_output_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(out.stdout)
+}
+
 /// File identity of one turn-worktree path that already differs from `HEAD` right
 /// after the copy-on-write seed, captured before the agent runs.
 ///
@@ -1809,10 +1829,19 @@ fn git_stage_paths(run_root: &Path, paths: &[&str]) -> Option<()> {
 /// kept paths, it keeps the historical `HEAD` comparison, byte for byte. That
 /// comparison can still produce an unapplyable binary patch for a real Git LFS or
 /// binary edit, which the apply-failed note surfaces rather than losing silently.
-fn turn_applied_diff(run_root: &Path, baseline: Option<&BTreeMap<String, SeedSnap>>) -> String {
+fn turn_applied_diff(
+    run_root: &Path,
+    baseline: Option<&BTreeMap<String, SeedSnap>>,
+) -> Option<Vec<u8>> {
+    // The base of the turn diff, kept as one argument in one place.
+    let base = "HEAD";
+    // One place reads the diff as bytes, so a non-UTF-8 diff is not lost in
+    // decoding. `None` means git failed, which the caller treats as a turn error,
+    // not "no change".
+    let diff_cached = |base: &str| git_output_bytes(run_root, &["diff", "--cached", base, "--"]);
     let historical = || {
         let _ = git_output(run_root, &["add", "-A"]);
-        git_output(run_root, &["diff", "--cached", "--"]).unwrap_or_default()
+        diff_cached(base)
     };
     let Some(baseline) = baseline else {
         return historical();
@@ -1838,12 +1867,12 @@ fn turn_applied_diff(run_root: &Path, baseline: Option<&BTreeMap<String, SeedSna
         .filter(|rel| !excluded.contains(rel))
         .collect();
     if keep.is_empty() {
-        return String::new();
+        return Some(Vec::new());
     }
     if git_stage_paths(run_root, &keep).is_none() {
         return historical();
     }
-    git_output(run_root, &["diff", "--cached", "--"]).unwrap_or_default()
+    diff_cached(base)
 }
 
 /// Slug prefix of the temporary worktree that isolates one chat turn.
@@ -2555,8 +2584,28 @@ impl DaemonRuntime {
         }
 
         if isolated {
-            let diff = turn_applied_diff(&run_root, turn_seed_baseline.as_ref());
-            if !diff.trim().is_empty() {
+            let Some(diff) = turn_applied_diff(&run_root, turn_seed_baseline.as_ref()) else {
+                // git could not read the turn as a diff (for example a non-UTF-8
+                // path). Keep the worktree and tell the person, so the edits are
+                // never discarded without a word, and save no Restore Point.
+                let note = format!(
+                    "\nThe turn edits could not be read as a diff. srxd kept the edits in {} and removes that worktree when it next starts. No Restore Point was saved.",
+                    shell_single_quote(&run_root.display().to_string())
+                );
+                assistant.push_str(&note);
+                if streamed_live {
+                    emit_cuj1_text_delta(self, session_id, turn_id, &note);
+                }
+                let _ = self.cuj1_record_spend(session_id, assistant.len() as u64);
+                write_flag(&dir.join("bucket"), "failed")?;
+                return Ok(Cuj1TurnOutput {
+                    assistant_text: assistant,
+                    streamed_live,
+                    ttft_ms,
+                    resolved_model: resolved_model.clone(),
+                });
+            };
+            if diff.iter().any(|b| !b.is_ascii_whitespace()) {
                 if is_read_only_agent_mode(agent_mode) {
                     if ephemeral_btw && primary_turn {
                         remove_turn_worktree(self, &run_root, turn_lease);
@@ -2600,7 +2649,20 @@ impl DaemonRuntime {
                             }
                         }
                         Err(reason) => {
-                            let note = format!("\nQuick Check failed. Apply skipped. {reason}");
+                            let note = if std::str::from_utf8(&diff).is_err() {
+                                let changed = diff_paths(&diff);
+                                let patch_diff = dir.join("patch.diff");
+                                let apply_ok = turn_patch_applies(&workspace, &patch_diff);
+                                non_utf8_apply_skipped_note(
+                                    &changed,
+                                    &run_root,
+                                    &workspace,
+                                    &patch_diff,
+                                    apply_ok,
+                                )
+                            } else {
+                                format!("\nQuick Check failed. Apply skipped. {reason}")
+                            };
                             assistant.push_str(&note);
                             if streamed_live {
                                 emit_cuj1_text_delta(self, session_id, turn_id, &note);
@@ -2690,13 +2752,12 @@ impl DaemonRuntime {
     fn cuj1_verify_worktree(
         &self,
         worktree: &Path,
-        diff: &str,
+        diff: &[u8],
         dir: &Path,
         detect_root: &Path,
     ) -> Result<String, String> {
         let diff_path = dir.join("patch.diff");
-        write_regular_atomic(&diff_path, diff.as_bytes(), "cuj1 patch diff")
-            .map_err(|e| e.to_string())?;
+        write_regular_atomic(&diff_path, diff, "cuj1 patch diff").map_err(|e| e.to_string())?;
         let Some(verify_bin) = locate_helper("srx-verify") else {
             return Err("srx-verify helper is missing".to_owned());
         };
@@ -2770,7 +2831,7 @@ impl DaemonRuntime {
         &self,
         session_id: &str,
         workspace: &Path,
-        diff: &str,
+        diff: &[u8],
     ) -> Result<(), DaemonError> {
         let head =
             git_output(workspace, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
@@ -2856,9 +2917,11 @@ impl DaemonRuntime {
     }
 }
 
-fn diff_paths(diff: &str) -> Vec<String> {
+fn diff_paths(diff: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
-    for line in diff.lines() {
+    for raw_line in diff.split(|&b| b == b'\n') {
+        let cow = String::from_utf8_lossy(raw_line);
+        let line = cow.trim_end_matches('\r');
         let Some(rest) = line
             .strip_prefix("+++ b/")
             .or_else(|| line.strip_prefix("--- a/"))
@@ -2881,6 +2944,68 @@ fn diff_paths(diff: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Returns a string safe to pass as one POSIX shell argument.
+fn shell_single_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Reports whether the saved turn patch still applies to the workspace.
+/// Runs `git apply --check`, which changes no file.
+fn turn_patch_applies(workspace: &Path, patch_diff: &Path) -> bool {
+    let pd = patch_diff.to_string_lossy();
+    git_output_bytes(workspace, &["apply", "--check", &pd]).is_some()
+}
+
+/// Builds the turn note for a diff that is not UTF-8 text. Quick Check cannot
+/// read such a diff, so srxd does not apply the patch. The edits stay in the
+/// turn worktree, which the next daemon start removes (issue 2180), so the
+/// note prints a recovery command when the saved patch still applies.
+fn non_utf8_apply_skipped_note(
+    changed: &[String],
+    worktree: &Path,
+    workspace: &Path,
+    patch_diff: &Path,
+    apply_ok: bool,
+) -> String {
+    let files = match changed.len() {
+        0 => "A file in this turn is not UTF-8 text.".to_owned(),
+        1 => format!("{} is not UTF-8 text.", shell_single_quote(&changed[0])),
+        _ => {
+            let shown: Vec<String> = changed
+                .iter()
+                .take(3)
+                .map(|p| shell_single_quote(p))
+                .collect();
+            format!(
+                "One of these files is not UTF-8 text: {}.",
+                shown.join(", ")
+            )
+        }
+    };
+    let mut note = format!(
+        "\nThe changes were not applied: {files} srxd kept the edits in {} and removes that worktree when it next starts.",
+        shell_single_quote(&worktree.display().to_string())
+    );
+    if apply_ok {
+        note.push_str(&format!(
+            " They were not checked. To apply them by hand before your next message, run: git -C {} apply {}",
+            shell_single_quote(&workspace.display().to_string()),
+            shell_single_quote(&patch_diff.display().to_string()),
+        ));
+    }
+    note
 }
 
 fn remove_created_restore_paths(workspace: &Path, manifest_path: &Path) -> Result<(), DaemonError> {
@@ -2983,7 +3108,9 @@ fn undo_restore_point(
 fn redo_restore_point(state_dir: &Path, workspace: &Path, stem: &str) -> Result<(), DaemonError> {
     let dir = state_dir.join("restore-points");
     let diff_path = dir.join(format!("{stem}.diff"));
-    let diff = read_utf8_capped(&diff_path, MAX_CUJ1_ARTIFACT_BYTES, "restore diff")?;
+    let diff =
+        srx_sys::read_regular_file_capped(&diff_path, MAX_CUJ1_ARTIFACT_BYTES, "restore diff")
+            .map_err(|e| DaemonError::Io(e.to_string()))?;
     apply_diff(workspace, &diff).map_err(DaemonError::Io)?;
     srx_sys::remove_regular_file_nofollow(
         &dir.join(format!("{stem}{UNDONE_SUFFIX}")),
@@ -3217,7 +3344,7 @@ fn collect_changed_targets(
     Ok(())
 }
 
-fn apply_diff(workspace: &Path, diff: &str) -> Result<(), String> {
+fn apply_diff(workspace: &Path, diff: &[u8]) -> Result<(), String> {
     deny_protected_diff(diff)?;
     let mut child = Command::new("git")
         .args(["apply", "--whitespace=nowarn", "-"])
@@ -3231,9 +3358,7 @@ fn apply_diff(workspace: &Path, diff: &str) -> Result<(), String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(diff.as_bytes())
-            .map_err(|e| e.to_string())?;
+        stdin.write_all(diff).map_err(|e| e.to_string())?;
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -3639,7 +3764,7 @@ fn quick_check_worker_reason(stdout: &[u8], stderr: &[u8]) -> String {
     }
 }
 
-fn deny_protected_diff(diff: &str) -> Result<(), String> {
+fn deny_protected_diff(diff: &[u8]) -> Result<(), String> {
     for rel in diff_paths(diff) {
         if is_protected_path(&rel) {
             return Err(format!("protected path: {rel}"));
@@ -3689,7 +3814,7 @@ fn worktree_spawn_env(runtime: &DaemonRuntime, run_root: &Path) -> Vec<(String, 
 fn write_verify_receipt(
     state_dir: &Path,
     worktree: &Path,
-    diff: &str,
+    diff: &[u8],
     command: &str,
     exit_code: i32,
 ) -> Result<(), DaemonError> {
@@ -3967,15 +4092,15 @@ mod tests {
         if let Some((_, port, _)) = endpoint {
             assert_eq!(port, 18080);
         }
-        let paths = diff_paths("+++ b/src/lib.rs\n+++ b/../secret\n+++ b//etc/passwd\n");
+        let paths = diff_paths(b"+++ b/src/lib.rs\n+++ b/../secret\n+++ b//etc/passwd\n");
         assert_eq!(paths, vec!["src/lib.rs".to_owned()]);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn protected_diff_and_session_bucket_fail_closed() {
-        assert!(super::deny_protected_diff("+++ b/Cargo.toml\n").is_err());
-        assert!(super::deny_protected_diff("+++ b/src/lib.rs\n").is_ok());
+        assert!(super::deny_protected_diff(b"+++ b/Cargo.toml\n").is_err());
+        assert!(super::deny_protected_diff(b"+++ b/src/lib.rs\n").is_ok());
         let dir = std::env::temp_dir().join(format!("srxd-cuj1-bucket-{}", uuid::Uuid::now_v7()));
         fs::create_dir_all(dir.join("cuj1").join("sess-a")).ok();
         fs::write(dir.join("cuj1").join("sess-a").join("bucket"), "failed\n").ok();
@@ -4035,7 +4160,7 @@ mod tests {
             rels.push((*rel).to_owned());
         }
         crate::restore::save_encrypted_restore_point(
-            state, ws, session, "deadbeef", 100, &rels, "", keys,
+            state, ws, session, "deadbeef", 100, &rels, b"", keys,
         )
         .unwrap_or_else(|e| panic!("seed encrypted restore point: {e}"));
     }
@@ -4344,7 +4469,7 @@ mod tests {
 --- a/../escape.txt
 +++ /dev/null
 ";
-        let paths = diff_paths(diff);
+        let paths = diff_paths(diff.as_bytes());
         assert_eq!(
             paths,
             vec![
@@ -4364,7 +4489,14 @@ mod tests {
 
         let keys = test_restore_keys();
         crate::restore::save_encrypted_restore_point(
-            &state, &ws, "sess-u", "deadbeef", 42, &paths, diff, &keys,
+            &state,
+            &ws,
+            "sess-u",
+            "deadbeef",
+            42,
+            &paths,
+            diff.as_bytes(),
+            &keys,
         )
         .unwrap_or_else(|e| panic!("save encrypted restore point: {e}"));
 
@@ -4391,6 +4523,108 @@ mod tests {
             "keep"
         );
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn non_utf8_note_names_files_and_keeps_worktree() {
+        // A non-UTF-8 turn must surface a true, actionable note, not the raw
+        // srx-verify read error. It names the changed files, keeps the worktree
+        // and, only when the saved patch still applies, prints a recovery line.
+        let changed = vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()];
+        let wt = std::path::Path::new("/state/worktrees/cuj1-abc");
+        let ws = std::path::Path::new("/home/user/proj");
+        let pd = std::path::Path::new("/state/cuj1/sess/patch.diff");
+        let with = super::non_utf8_apply_skipped_note(&changed, wt, ws, pd, true);
+        assert!(with.contains("The changes were not applied"));
+        assert!(with.contains("'src/a.rs'") && with.contains("'src/b.rs'"));
+        assert!(with.contains("removes that worktree when it next starts"));
+        assert!(with.contains("They were not checked."));
+        assert!(with.contains("git -C '/home/user/proj' apply '/state/cuj1/sess/patch.diff'"));
+        assert!(!with.contains("invalid utf-8") && !with.contains("read --diff"));
+        let without = super::non_utf8_apply_skipped_note(&changed, wt, ws, pd, false);
+        assert!(!without.contains("git -C"));
+        assert!(without.contains("'/state/worktrees/cuj1-abc'"));
+        let one = super::non_utf8_apply_skipped_note(&["latin.txt".to_owned()], wt, ws, pd, false);
+        assert!(one.contains("'latin.txt' is not UTF-8 text."));
+    }
+
+    #[test]
+    fn diff_paths_reads_bytes_the_same_as_text() {
+        // diff_paths now takes bytes. For the diffs it used to read as text it must
+        // return the same paths: a multi-file diff, CRLF line ends, a /dev/null
+        // side, and the same rejection of an empty, absolute, or dot-dot path.
+        let diff = b"--- a/src/a.rs\r\n+++ b/src/a.rs\r\n@@ -1 +1 @@\r\n-x\r\n+y\r\n\
+--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1 @@\n+z\n\
+--- a/../escape\n+++ /dev/null\n";
+        assert_eq!(
+            super::diff_paths(diff),
+            vec!["src/a.rs".to_owned(), "src/new.rs".to_owned()]
+        );
+    }
+
+    #[test]
+    fn non_utf8_text_turn_applies_byte_exact() {
+        // A turn that edits a file whose bytes are not UTF-8 (Latin-1) must produce
+        // a diff that srxd keeps and applies, reproducing the exact bytes. Old code
+        // read the diff as text, so git output that was not UTF-8 dropped the whole
+        // turn and saved nothing.
+        let base = std::env::temp_dir().join(format!("srxd-latin1-{}", uuid::Uuid::now_v7()));
+        let work = base.join("work");
+        let fresh = base.join("fresh");
+        fs::create_dir_all(&work).ok();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&work, &["init", "-q"]) {
+            let _ = fs::remove_dir_all(&base);
+            return; // git is not available; skip
+        }
+        git(&work, &["config", "user.email", "t@e.x"]);
+        git(&work, &["config", "user.name", "t"]);
+        git(&work, &["config", "commit.gpgsign", "false"]);
+        // "caf", 0xE9 (Latin-1 e-acute, not valid UTF-8), " one\n".
+        let before = [0x63u8, 0x61, 0x66, 0xE9, 0x20, 0x6F, 0x6E, 0x65, 0x0A];
+        let after = [0x63u8, 0x61, 0x66, 0xE9, 0x20, 0x74, 0x77, 0x6F, 0x0A];
+        fs::write(work.join("latin.txt"), before).ok();
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-qm", "base"]);
+        fs::write(work.join("latin.txt"), after).ok();
+        let diff = super::turn_applied_diff(&work, None)
+            .unwrap_or_else(|| panic!("the turn diff must be produced, not dropped"));
+        assert!(
+            diff.iter().any(|b| !b.is_ascii_whitespace()),
+            "the diff must not be empty"
+        );
+        assert!(
+            super::diff_paths(&diff).iter().any(|p| p == "latin.txt"),
+            "the changed path must be seen"
+        );
+        if !git(
+            &base,
+            &[
+                "clone",
+                "-q",
+                work.to_string_lossy().as_ref(),
+                fresh.to_string_lossy().as_ref(),
+            ],
+        ) {
+            let _ = fs::remove_dir_all(&base);
+            panic!("local clone failed");
+        }
+        super::apply_diff(&fresh, &diff).unwrap_or_else(|e| panic!("apply must succeed: {e}"));
+        assert_eq!(
+            fs::read(fresh.join("latin.txt")).unwrap_or_default(),
+            after,
+            "the applied bytes must match exactly"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -4703,7 +4937,7 @@ mod tests {
         assert_eq!(rt.resolve_session_workspace(&sess.session_id), ws_b_canon);
 
         let diff = "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-v1\n+v2\n";
-        rt.cuj1_save_restore_point(&sess.session_id, &ws_b_canon, diff)
+        rt.cuj1_save_restore_point(&sess.session_id, &ws_b_canon, diff.as_bytes())
             .unwrap_or_else(|e| panic!("save restore point: {e}"));
         fs::write(ws_b.join("file.txt"), "v2\n").ok();
         let points = rt.cuj1_restore_points_since(&sess.session_id, None);
@@ -4856,14 +5090,19 @@ mod tests {
         fs::write(base.join("notes.txt"), "one\ntwo\n    a + b\n").ok();
         // Historical behaviour (stage all, diff vs HEAD) leaks the untouched binary.
         git(&["read-tree", "HEAD"]);
-        let old = super::turn_applied_diff(&base, None);
+        let old =
+            String::from_utf8_lossy(&super::turn_applied_diff(&base, None).unwrap_or_default())
+                .into_owned();
         assert!(
             old.contains("art/p.bin"),
             "pre-fix diff should include the untouched smudged file: {old}"
         );
         // Fixed behaviour excludes the untouched file and keeps the real edit.
         git(&["read-tree", "HEAD"]);
-        let new = super::turn_applied_diff(&base, Some(&baseline));
+        let new = String::from_utf8_lossy(
+            &super::turn_applied_diff(&base, Some(&baseline)).unwrap_or_default(),
+        )
+        .into_owned();
         assert!(
             !new.contains("art/p.bin"),
             "fixed diff must not include the untouched file: {new}"
@@ -4926,7 +5165,7 @@ mod tests {
             git(&["read-tree", "HEAD"]);
             let diff = super::turn_applied_diff(&base, Some(&baseline));
             let _ = fs::remove_dir_all(&base);
-            Some(diff)
+            diff.map(|d| String::from_utf8_lossy(&d).into_owned())
         };
         // Content change with a different size.
         if let Some(diff) = scenario("content", &|p| {
@@ -5017,7 +5256,8 @@ mod tests {
         // The agent changes only the bracket name, with a different size.
         fs::write(base.join("br[ack].bin"), vec![0x22u8; 250_000]).ok();
         git(&["read-tree", "HEAD"]);
-        let diff = super::turn_applied_diff(&base, Some(&baseline));
+        let diff = super::turn_applied_diff(&base, Some(&baseline)).unwrap_or_default();
+        let diff = String::from_utf8_lossy(&diff);
         assert!(
             diff.contains("br[ack"),
             "the changed bracket name must be staged literally and kept: {diff}"
@@ -5083,9 +5323,14 @@ mod tests {
             let _ = fs::set_permissions(base.join("mode.sh"), fs::Permissions::from_mode(0o755));
         }
         git(&["read-tree", "HEAD"]);
-        let historical = super::turn_applied_diff(&base, None);
+        let historical =
+            String::from_utf8_lossy(&super::turn_applied_diff(&base, None).unwrap_or_default())
+                .into_owned();
         git(&["read-tree", "HEAD"]);
-        let fixed = super::turn_applied_diff(&base, Some(&baseline));
+        let fixed = String::from_utf8_lossy(
+            &super::turn_applied_diff(&base, Some(&baseline)).unwrap_or_default(),
+        )
+        .into_owned();
         let sections = |diff: &str| -> std::collections::BTreeMap<String, String> {
             let mut map = std::collections::BTreeMap::new();
             let mut key: Option<String> = None;

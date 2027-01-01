@@ -4795,7 +4795,7 @@ mod tests {
 -fn main() {}
 +fn main() { work(); }
 ";
-        rt.cuj1_save_restore_point(&sess.session_id, &ws, diff)?;
+        rt.cuj1_save_restore_point(&sess.session_id, &ws, diff.as_bytes())?;
         let rp = st.join("restore-points");
         let prefix = format!("{}-", sess.session_id);
         let stem = fs::read_dir(&rp)?
