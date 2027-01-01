@@ -973,6 +973,18 @@ impl OrchestrationStore {
                     MAX_GIT_STDOUT_BYTES,
                     MAX_GIT_STDERR_BYTES,
                 )?;
+                // A locked worktree is a deliberate act, and Git needs `-f -f`
+                // on purpose. Refuse it, even with force, and keep the folder
+                // and the registration. Name the exact recovery step.
+                if !output.status.success()
+                    && String::from_utf8_lossy(&output.stderr).contains("locked working tree")
+                {
+                    return Err(DaemonError::BadRequest(format!(
+                        "worktree {} is locked; unlock it first with `git worktree unlock {}`, then remove it again",
+                        rec.id,
+                        verified.display()
+                    )));
+                }
                 if !output.status.success() && !req.force {
                     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
                     return Err(DaemonError::Io(format!("git worktree remove: {stderr}")));
@@ -994,6 +1006,19 @@ impl OrchestrationStore {
                     );
                 }
             }
+        } else if self.workspace_root.join(".git").exists() {
+            // The worktree directory is already gone, for example deleted by
+            // hand. Prune the stale Git registration so it does not linger.
+            let mut prune_cmd = hardened_git_command(&self.workspace_root);
+            prune_cmd.arg("worktree").arg("prune");
+            let _ = run_command_bounded(
+                &mut prune_cmd,
+                "git worktree prune",
+                None,
+                GIT_WRITE_TIMEOUT,
+                MAX_GIT_STDOUT_BYTES,
+                MAX_GIT_STDERR_BYTES,
+            );
         }
         let conn = self.conn.lock().map_err(|_| lock_err())?;
         conn.execute("DELETE FROM worktrees WHERE id = ?1", params![rec.id])
@@ -6689,5 +6714,153 @@ mod tests {
             "worktree_pr_draft",
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn worktree_remove_prunes_stale_registration_after_hand_delete() {
+        let dir = std::env::temp_dir().join(format!("srxd-wtst-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("f"), "x\n").unwrap_or_else(|e| panic!("write f: {e}"));
+        git(&["add", "f"]);
+        git(&["commit", "-m", "init"]);
+
+        let store = OrchestrationStore::open(&dir.join("state"), repo.clone())
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "gone".to_owned(),
+                branch: Some("task/gone".to_owned()),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+        let wt_path = wt.path.clone();
+
+        // The user deletes the worktree directory by hand.
+        std::fs::remove_dir_all(&wt_path).unwrap_or_else(|e| panic!("hand delete: {e}"));
+
+        store
+            .worktree_remove(&WorktreeRemoveReq {
+                id: wt.id,
+                force: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_remove: {e}"));
+
+        // The stale Git worktree registration must be pruned, not left dangling.
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap_or_else(|e| panic!("git worktree list: {e}"));
+        let listing = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !listing.contains(wt_path.as_str()),
+            "stale worktree registration must be pruned, got: {listing}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_remove_refuses_locked_worktree_and_keeps_state() {
+        let dir = std::env::temp_dir().join(format!("srxd-wtlk-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("f"), "x\n").unwrap_or_else(|e| panic!("write f: {e}"));
+        git(&["add", "f"]);
+        git(&["commit", "-m", "init"]);
+
+        let store = OrchestrationStore::open(&dir.join("state"), repo.clone())
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "locked".to_owned(),
+                branch: Some("task/locked".to_owned()),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+        let wt_path = wt.path.clone();
+
+        // The user deliberately locks the worktree.
+        git(&["worktree", "lock", wt_path.as_str()]);
+
+        // Even a forced remove must refuse and name the lock plus the next step.
+        let result = store.worktree_remove(&WorktreeRemoveReq {
+            id: wt.id.clone(),
+            force: true,
+        });
+        let Err(err) = result else {
+            panic!("remove of a locked worktree must refuse, even with force");
+        };
+        let msg = format!("{err}");
+        assert!(msg.contains("locked"), "error must name the lock: {msg}");
+        assert!(
+            msg.contains("git worktree unlock"),
+            "error must give the unlock step: {msg}"
+        );
+
+        // The folder must survive.
+        assert!(
+            std::path::Path::new(&wt_path).exists(),
+            "locked worktree folder must survive a refused remove"
+        );
+        // The Git registration must survive.
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap_or_else(|e| panic!("git worktree list: {e}"));
+        let listing = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            listing.contains(wt_path.as_str()),
+            "locked worktree registration must survive, got: {listing}"
+        );
+
+        // The suggested recovery works literally: unlock, then remove again.
+        git(&["worktree", "unlock", wt_path.as_str()]);
+        store
+            .worktree_remove(&WorktreeRemoveReq {
+                id: wt.id,
+                force: true,
+            })
+            .unwrap_or_else(|e| panic!("remove after unlock: {e}"));
+        assert!(
+            !std::path::Path::new(&wt_path).exists(),
+            "an unlocked worktree must remove cleanly"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
