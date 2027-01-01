@@ -361,6 +361,12 @@ fn write_atomic_with_mode(
     let write_res = (|| -> Result<(), String> {
         let mut file = srx_sys::open_new_file_nofollow(&tmp_path, target_mode, label)
             .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(target_mode))
+                .map_err(|e| e.to_string())?;
+        }
         file.write_all(bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         Ok(())
@@ -379,10 +385,6 @@ fn write_atomic_with_mode(
 
 fn write_private_atomic(path: &Path, bytes: &[u8], label: &str) -> Result<(), DaemonError> {
     write_atomic_with_mode(path, bytes, Some(0o600), label)
-}
-
-fn write_workspace_atomic(path: &Path, bytes: &[u8], label: &str) -> Result<(), DaemonError> {
-    write_atomic_with_mode(path, bytes, None, label)
 }
 
 fn read_manifest_json(path: &Path) -> Result<serde_json::Value, DaemonError> {
@@ -562,6 +564,7 @@ pub(crate) fn save_encrypted_restore_point(
     let stem = format!("{session_id}-{now_ns}");
     let mut pre_blobs = BTreeMap::new();
     let mut pre_digests_sealed = BTreeMap::new();
+    let mut pre_modes: BTreeMap<String, u32> = BTreeMap::new();
     let mut created_paths: Vec<String> = Vec::new();
     for rel in rel_paths {
         if is_unsafe_rel(rel) {
@@ -579,6 +582,11 @@ pub(crate) fn save_encrypted_restore_point(
                         seal_pre_image_entry(&cas_dir, &key, &stem, rel, &bytes)?;
                     pre_blobs.insert(rel.clone(), cipher_hex);
                     pre_digests_sealed.insert(rel.clone(), sealed_digest_hex);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        pre_modes.insert(rel.clone(), meta.permissions().mode() & 0o777);
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -587,6 +595,8 @@ pub(crate) fn save_encrypted_restore_point(
             _ => {}
         }
     }
+    #[cfg(not(unix))]
+    let _ = &mut pre_modes;
     let body = serde_json::json!({
         "schema": RESTORE_POINT_SCHEMA_V2,
         "session_id": session_id,
@@ -595,6 +605,7 @@ pub(crate) fn save_encrypted_restore_point(
         "key_id": key_id,
         "pre_blobs": pre_blobs,
         "pre_digests_sealed": pre_digests_sealed,
+        "pre_modes": pre_modes,
         "created_paths": created_paths,
     })
     .to_string();
@@ -712,8 +723,12 @@ pub(crate) fn restore_encrypted_pre_images(
         ));
     }
 
+    let pre_modes = manifest
+        .get("pre_modes")
+        .and_then(serde_json::Value::as_object);
     let cas_dir = state_dir.join("restore-cas");
-    let mut verified: Vec<(PathBuf, Zeroizing<Vec<u8>>)> = Vec::with_capacity(pre_blobs.len());
+    let mut verified: Vec<(PathBuf, Zeroizing<Vec<u8>>, Option<u32>)> =
+        Vec::with_capacity(pre_blobs.len());
     for (rel, cipher_val) in pre_blobs {
         if is_unsafe_rel(rel) {
             return Err(DaemonError::BadRequest(
@@ -775,11 +790,16 @@ pub(crate) fn restore_encrypted_pre_images(
                 "Undo refused. Decrypted Restore Point digest mismatch.".to_owned(),
             ));
         }
-        verified.push((workspace.join(rel), plain));
+        let saved_mode = pre_modes
+            .and_then(|m| m.get(rel))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&m| m <= 0o777);
+        verified.push((workspace.join(rel), plain, saved_mode));
     }
 
-    for (dest, plain) in verified {
-        write_workspace_atomic(&dest, &plain, "restore workspace file")?;
+    for (dest, plain, saved_mode) in verified {
+        write_atomic_with_mode(&dest, &plain, saved_mode, "restore workspace file")?;
     }
     Ok(())
 }
@@ -1384,6 +1404,49 @@ mod tests {
         let _ = fs::remove_file(sym_state.join("restore-points"));
         symlink(&outside, sym_state.join("restore-cas"))?;
         assert!(purge_plaintext_restore_points(&sym_state).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_deleted_file_preserves_original_unix_mode() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = temp_base("preserve-mode");
+        let state = base.join("state");
+        let ws = base.join("ws");
+        fs::create_dir_all(&ws)?;
+        let script = ws.join("run.sh");
+        fs::write(&script, b"#!/bin/sh\necho ok\n")?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        let keys = KeychainRestoreKeys::new(InMemoryKeychainStore::new());
+
+        save_encrypted_restore_point(
+            &state,
+            &ws,
+            "s-mode",
+            "deadbeef",
+            2,
+            &["run.sh".to_owned()],
+            "",
+            &keys,
+        )?;
+        let manifest = read_manifest_json(&state.join("restore-points/s-mode-2.json"))?;
+        assert_eq!(
+            manifest
+                .get("pre_modes")
+                .and_then(|m| m.get("run.sh"))
+                .and_then(serde_json::Value::as_u64),
+            Some(0o755)
+        );
+        fs::remove_file(&script)?;
+        restore_encrypted_pre_images(&state, &ws, "s-mode-2", &manifest, &keys)?;
+        assert_eq!(fs::read(&script)?, b"#!/bin/sh\necho ok\n");
+        let restored_mode = fs::metadata(&script)?.permissions().mode() & 0o777;
+        assert_eq!(restored_mode, 0o755);
 
         let _ = fs::remove_dir_all(&base);
         Ok(())

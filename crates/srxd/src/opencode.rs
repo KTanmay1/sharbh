@@ -2762,39 +2762,50 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 let provider = req
                     .provider_id
                     .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .ok_or_else(|| DaemonError::BadRequest("provider_id required".to_owned()))?;
-                let label = req.account_label.as_deref().unwrap_or("default");
-                let aid = srx_proto::canonical_account_id(provider.trim(), label.trim());
-                let safe_label = srx_proto::scrub_handle_label(label.trim(), aid);
-                let removed = db
-                    .remove_llm_account_ref(provider.trim(), label.trim())
+                let label = req.account_label.as_deref().unwrap_or("default").trim();
+                let aid = srx_proto::canonical_account_id(provider, label);
+                let safe_label = srx_proto::scrub_handle_label(label, aid);
+                let mut removed = db
+                    .remove_llm_account_ref(provider, label)
                     .map_err(|e| DaemonError::Store(e.to_string()))?;
-                if !removed && safe_label != label.trim() {
-                    let _ = db
-                        .remove_llm_account_ref(provider.trim(), &safe_label)
+                if !removed && safe_label != label {
+                    removed = db
+                        .remove_llm_account_ref(provider, &safe_label)
                         .map_err(|e| DaemonError::Store(e.to_string()))?;
                 }
-                removed_account = Some((
-                    provider.trim().to_owned(),
-                    srx_proto::account_fingerprint(aid),
-                ));
+                if !removed {
+                    return Err(DaemonError::BadRequest(format!(
+                        "no such account '{label}' for provider '{provider}'"
+                    )));
+                }
+                removed_account = Some((provider.to_owned(), srx_proto::account_fingerprint(aid)));
                 "removed"
             }
             "switch" => {
                 let provider = req
                     .provider_id
                     .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .ok_or_else(|| DaemonError::BadRequest("provider_id required".to_owned()))?;
-                let label = req.account_label.as_deref().unwrap_or("default");
-                let aid = srx_proto::canonical_account_id(provider.trim(), label.trim());
-                let safe_label = srx_proto::scrub_handle_label(label.trim(), aid);
-                let switched = db
-                    .set_active_llm_account(provider.trim(), label.trim(), now_ns)
+                let label = req.account_label.as_deref().unwrap_or("default").trim();
+                let aid = srx_proto::canonical_account_id(provider, label);
+                let safe_label = srx_proto::scrub_handle_label(label, aid);
+                let mut switched = db
+                    .set_active_llm_account(provider, label, now_ns)
                     .map_err(|e| DaemonError::Store(e.to_string()))?;
-                if !switched && safe_label != label.trim() {
-                    let _ = db
-                        .set_active_llm_account(provider.trim(), &safe_label, now_ns)
+                if !switched && safe_label != label {
+                    switched = db
+                        .set_active_llm_account(provider, &safe_label, now_ns)
                         .map_err(|e| DaemonError::Store(e.to_string()))?;
+                }
+                if !switched {
+                    return Err(DaemonError::BadRequest(format!(
+                        "no such account '{label}' for provider '{provider}'"
+                    )));
                 }
                 mutated_aid = Some(aid);
                 "switched"
@@ -6308,6 +6319,70 @@ mod tests {
             keyring_ref: Some("keychain:sharbh/openai-default".to_owned()),
         })?;
         assert_eq!(clean.status, "stored_ref");
+
+        // Missing accounts fail switch and logout without removing existing rows.
+        let switch_missing = rt.handle_auth_provider(&AuthProviderReq {
+            action: "switch".to_owned(),
+            provider_id: Some("openai".to_owned()),
+            account_label: Some("ghost".to_owned()),
+            keyring_ref: None,
+        });
+        match switch_missing {
+            Err(DaemonError::BadRequest(msg)) => {
+                assert!(msg.contains("no such account"), "got: {msg}");
+            }
+            other => panic!("expected no such account error on switch, got {other:?}"),
+        }
+        let logout_missing = rt.handle_auth_provider(&AuthProviderReq {
+            action: "logout".to_owned(),
+            provider_id: Some("openai".to_owned()),
+            account_label: Some("ghost".to_owned()),
+            keyring_ref: None,
+        });
+        match logout_missing {
+            Err(DaemonError::BadRequest(msg)) => {
+                assert!(msg.contains("no such account"), "got: {msg}");
+            }
+            other => panic!("expected no such account error on logout, got {other:?}"),
+        }
+        let still_there = rt.handle_auth_provider(&AuthProviderReq {
+            action: "list".to_owned(),
+            provider_id: None,
+            account_label: None,
+            keyring_ref: None,
+        })?;
+        assert_eq!(still_there.accounts.len(), 1);
+
+        // Existing account switch and logout succeed.
+        let switched = rt.handle_auth_provider(&AuthProviderReq {
+            action: "switch".to_owned(),
+            provider_id: Some("openai".to_owned()),
+            account_label: Some("default".to_owned()),
+            keyring_ref: None,
+        })?;
+        assert_eq!(switched.status, "switched");
+        let removed = rt.handle_auth_provider(&AuthProviderReq {
+            action: "logout".to_owned(),
+            provider_id: Some("openai".to_owned()),
+            account_label: Some("default".to_owned()),
+            keyring_ref: None,
+        })?;
+        assert_eq!(removed.status, "removed");
+        assert!(removed.accounts.is_empty());
+
+        // Export and import round-trip preserves absolute workspace repo_id.
+        let created = rt.handle_chat_session_create(&ChatSessionCreateReq {
+            repo_id: Some("/Users/dev/workspace/sharbh".to_owned()),
+            title: Some("Abs repo round-trip".to_owned()),
+            agent_mode: Some("Build".to_owned()),
+            ..ChatSessionCreateReq::default()
+        })?;
+        let exported = rt.handle_chat_session_export(&ChatSessionIdReq {
+            session_id: created.session_id.clone(),
+        })?;
+        assert_eq!(exported.session.repo_id, "/Users/dev/workspace/sharbh");
+        let imported = rt.handle_chat_session_import(&exported)?;
+        assert_eq!(imported.repo_id, "/Users/dev/workspace/sharbh");
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
