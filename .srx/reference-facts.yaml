@@ -25,7 +25,8 @@ cmd: srx|audit tail|srx-audit-tail|shipped|--category,--json,--limit,--state-dir
 cmd: srx|audit verify|srx-audit-verify|shipped|--from-seq,--json,--state-dir,--to-seq|Verify schema tables, abort triggers, and all seven hash chains
 cmd: srx|audit verify-bundle|srx-audit-verify-bundle|shipped|--cas-dir,--json,--markdown,--verifying-key-hex|Verify an offline in-toto v1 + DSSE Ed25519 audit proof bundle
 cmd: srx|auth|srx-auth|shipped||Manage OS-keychain-backed provider account references (never plaintext secrets)
-cmd: srx|auth list|srx-auth-list|shipped|--json,--state-dir|List configured OS-keychain provider references
+cmd: srx|auth activate|srx-auth-activate|shipped|--billing,--json,--proxy-bin,--ring,--state-dir|Seal a shell-local API key into OS Keychain (`keychain://srx/<provider>-<fp>`) and register it with `srxd`
+cmd: srx|auth list|srx-auth-list|shipped|--json,--rescan,--state-dir|List configured OS-keychain provider references and offline-detected host accounts
 cmd: srx|auth login|srx-auth-login|shipped|--keyring-ref,--label,--proxy-bin,--secret-stdin,--state-dir,--store-secret|Store an OS-keychain reference (`keychain://<service>/<account>`) and optionally save its secret via `srx-proxy`
 cmd: srx|auth logout|srx-auth-logout|shipped|--state-dir|Remove a stored provider reference
 cmd: srx|auth switch|srx-auth-switch|shipped|--state-dir|Switch the active account label for a provider
@@ -157,7 +158,7 @@ cmd: srx|diff-comments|srx-diff-comments|shipped||List or add hash-anchored inli
 cmd: srx|diff-comments add|srx-diff-comments-add|shipped|--author,--body,--content-hash,--file,--json,--line-end,--line-start,--state-dir|Add a hash-anchored inline diff comment
 cmd: srx|diff-comments list|srx-diff-comments-list|shipped|--file,--json,--state-dir|List persisted inline diff comments
 cmd: srx|diff-comments resolve|srx-diff-comments-resolve|shipped|--json,--reopen,--state-dir|Mark a hash-anchored inline diff comment resolved or reopened
-cmd: srx|doctor|srx-doctor|shipped|--advisory,--airgap,--assurance,--bots,--bundle,--identity,--json,--out,--protocols,--redact,--sarif,--state-dir,--verify-local|Run non-destructive host sandbox and policy diagnostics
+cmd: srx|doctor|srx-doctor|shipped|--advisory,--airgap,--assurance,--bots,--bundle,--identity,--json,--out,--protocols,--redact,--rescan,--sarif,--state-dir,--verify-local|Run non-destructive host sandbox and policy diagnostics
 cmd: srx|edge|srx-edge|shipped||Manage edge webhook endpoints in `srx-bots.db` v3 (`ADR-0046`)
 cmd: srx|edge delete|srx-edge-delete|shipped|--endpoint-id,--json,--state-dir|Delete an edge webhook endpoint by ID
 cmd: srx|edge list|srx-edge-list|shipped|--json,--only-enabled,--provider,--state-dir|List configured edge webhook endpoints
@@ -177,6 +178,13 @@ cmd: srx|eval|srx-eval|shipped||Run and compare deterministic replay evaluation 
 cmd: srx|eval compare|srx-eval-compare|shipped|--baseline-run-id,--candidate-run-id,--json,--state-dir|Compare a candidate evaluation run against a baseline run
 cmd: srx|eval start|srx-eval-start|shipped|--cap-usd-micros,--eval-run-id,--exec-mode,--json,--model,--rules-sha256,--state-dir,--suite,--wasm-verifier-blake3|Start a deterministic replay evaluation run
 cmd: srx|eval status|srx-eval-status|shipped|--eval-run-id,--json,--state-dir|Query status and spend usage for one evaluation run
+cmd: srx|evolution|srx-evolution|shipped||Manage off-box GPU LoRA jobs, evolution candidates, and freeze state (`0x0BE4..=0x0BE9`)
+cmd: srx|evolution freeze|srx-evolution-freeze|shipped|--clear,--json,--reason,--state-dir|Freeze or unfreeze `'evolution:global'` on `Lane::Control`
+cmd: srx|evolution list|srx-evolution-list|shipped|--json,--limit,--state,--state-dir,--workspace|List `evolution_candidates` rows
+cmd: srx|evolution lora-list|srx-evolution-lora-list|shipped|--json,--limit,--state,--state-dir,--workspace|List `lora_adapters` rows and `'evolution:global'` freeze state
+cmd: srx|evolution lora-promote|srx-evolution-lora-promote|shipped|--canaries-tested,--eval-pass3-delta-bp,--json,--leaks-found,--reason,--receipt-blake3,--state-dir|Promote a canary-clean, `>= +5 pp` LoRA adapter with human receipt
+cmd: srx|evolution lora-submit|srx-evolution-lora-submit|shipped|--adapter-id,--airgap-local,--base-model-sha256,--json,--min-host-vram-gib,--reason,--state-dir,--training-manifest-blake3,--transport,--weights-blake3,--workspace|Submit an off-box `>= 64 GiB` GPU LoRA training job
+cmd: srx|evolution promote|srx-evolution-promote|shipped|--expected-zone01-hash-sha256,--has-cedar-smt-proof,--json,--reason,--state-dir|Promote a verified evolution candidate with intact `Zone 0/1` hash
 cmd: srx|font|srx-font|shipped||Inspect, verify, preview, or install Sharbh Apache-2.0 Nerd Fonts
 cmd: srx|font check|srx-font-check|shipped|--dir,--json,--profile|Verify clean-room Apache-2.0 license, checksums, and SHA-256 parity
 cmd: srx|font install|srx-font-install|shipped|--from,--to|Verify and install all 14 Sharbh Apache-2.0 Nerd Fonts locally
@@ -612,7 +620,7 @@ cmd: srx|session spawn|srx-session-spawn|shipped|--cwd,--json,--program,--state-
 cmd: srx|sessions|srx-sessions|shipped||Manage durable chat sessions (list, show, delete, move, export, import, revert, compact)
 cmd: srx|sessions cancel-inbox|srx-sessions-cancel-inbox|shipped|--json,--state-dir|Cancel a pending `session_inbox` entry
 cmd: srx|sessions compact|srx-sessions-compact|shipped|--ratio-pct,--state-dir|Compact older turns inside a chat session
-cmd: srx|sessions delete|srx-sessions-delete|shipped|--state-dir|Archive or delete a chat session
+cmd: srx|sessions delete|srx-sessions-delete|shipped|--state-dir|Archive a chat session. This hides it from the list and keeps its text
 cmd: srx|sessions export|srx-sessions-export|shipped|--out,--sanitize,--state-dir|Export a secret-sanitized JSON snapshot of a chat session
 cmd: srx|sessions fork|srx-sessions-fork|shipped|--agent-mode,--json,--state-dir|Fork a chat session, cloning all parent transcript nodes
 cmd: srx|sessions import|srx-sessions-import|shipped|--state-dir|Import a previously exported chat session snapshot (trust_rank = 0)
