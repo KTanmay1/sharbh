@@ -95,6 +95,134 @@ pub struct DiagBundleV1 {
     pub kdf_min_memory_kib: u32,
 }
 
+/// Scrubbed Track A `Gfx-M1` graphics summary emitted by `srx doctor --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GraphicsDoctorSummary {
+    pub requested_chrome_opacity_pct: Option<u8>,
+    pub effective_chrome_opacity_pct: u8,
+    pub clamp_reason: Option<String>,
+    pub safe_graphics: bool,
+    pub morph_clamp: Option<String>,
+}
+
+const MAX_DIAG_LINE_BYTES: usize = 4_096;
+
+fn strip_ansi_control_and_invisible(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_DIAG_LINE_BYTES));
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if c.is_control() || srx_proto::is_invisible_format(c) {
+            continue;
+        }
+        if out.len() + c.len_utf8() > MAX_DIAG_LINE_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn normalize_home_prefix(raw: &str) -> Option<String> {
+    let clean = strip_ansi_control_and_invisible(raw);
+    let trimmed = clean.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Skip drive roots such as "C:" after trimming trailing separators.
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return haystack.to_owned();
+    }
+    let hay_bytes = haystack.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut i = 0;
+    while i < hay_bytes.len() {
+        if i + needle_bytes.len() <= hay_bytes.len()
+            && hay_bytes[i..i + needle_bytes.len()].eq_ignore_ascii_case(needle_bytes)
+        {
+            out.push_str(replacement);
+            i += needle_bytes.len();
+        } else {
+            let ch = haystack[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn scrub_and_redact_diag_line(raw: &str) -> String {
+    use srx_policy::SecretMatcher as _;
+    let stripped = strip_ansi_control_and_invisible(raw);
+    let matcher = srx_policy::LinearSecretMatcher::new();
+    let (mut out, _) = matcher.redact(&stripped);
+    if let Some(home) = std::env::var_os("HOME")
+        .and_then(|h| h.into_string().ok())
+        .and_then(|h| normalize_home_prefix(&h))
+    {
+        out = out.replace(&home, "<HOME>");
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE")
+        .and_then(|h| h.into_string().ok())
+        .and_then(|h| normalize_home_prefix(&h))
+    {
+        out = replace_ascii_case_insensitive(&out, &profile, "<HOME>");
+    }
+    out
+}
+
+/// Builds a `K-INV-12`-scrubbed, `<HOME>`-redacted (`INV-SURF-25`) graphics summary for `srx doctor --json`.
+#[must_use]
+pub fn collect_graphics_doctor_summary(
+    requested_chrome_opacity_pct: Option<u8>,
+    effective_chrome_opacity_pct: u8,
+    clamp_reason: Option<&str>,
+    safe_graphics: bool,
+    raw_morph_clamp: Option<&str>,
+) -> GraphicsDoctorSummary {
+    GraphicsDoctorSummary {
+        requested_chrome_opacity_pct,
+        effective_chrome_opacity_pct: effective_chrome_opacity_pct.min(100),
+        clamp_reason: clamp_reason.map(scrub_and_redact_diag_line),
+        safe_graphics,
+        morph_clamp: raw_morph_clamp.map(scrub_and_redact_diag_line),
+    }
+}
+
 /// Non-secret diagnostic summary printed by `srx doctor --identity`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -918,6 +1046,31 @@ mod assurance_tests {
 #[cfg(test)]
 mod diag_hardening_tests {
     use super::*;
+
+    #[test]
+    fn graphics_doctor_summary_strips_ansi_invisible_and_redacts_home_safely() {
+        assert_eq!(normalize_home_prefix("/"), None);
+        assert_eq!(normalize_home_prefix("\\\\"), None);
+        assert_eq!(normalize_home_prefix("C:\\"), None);
+        assert_eq!(
+            normalize_home_prefix("/Users/alice///"),
+            Some("/Users/alice".to_owned())
+        );
+        assert_eq!(
+            replace_ascii_case_insensitive("c:\\users\\alice\\repo", "C:\\Users\\Alice", "<HOME>"),
+            "<HOME>\\repo"
+        );
+        let dirty = "\x1b[31merr\x1b[0m\u{202E} ghp_1234567890abcdef".to_owned()
+            + &"x".repeat(MAX_DIAG_LINE_BYTES);
+        let summary =
+            collect_graphics_doctor_summary(Some(80), 90, Some("org_mdm"), false, Some(&dirty));
+        let line = summary.morph_clamp.unwrap_or_default();
+        assert!(!line.contains('\x1b'));
+        assert!(!line.contains('\u{202E}'));
+        assert!(!line.contains("ghp_1234567890abcdef"));
+        assert!(line.len() <= MAX_DIAG_LINE_BYTES + 64);
+        assert_eq!(summary.effective_chrome_opacity_pct, 90);
+    }
 
     #[test]
     fn validate_out_path_rejects_trailing_sep_reserved_names_and_unicode_tags() {

@@ -5268,18 +5268,63 @@ fn cmd_doctor(
             } else {
                 srx_kit::MorphSliderState::default()
             };
+            let max_platform_tier = if cfg!(target_os = "macos") {
+                srx_proto::FidelityProfile::Optical
+            } else {
+                srx_proto::FidelityProfile::Balanced
+            };
             let mut morph_engine = srx_kit::MorphPolicyEngine::new(srx_kit::TierRange::new(
                 srx_proto::FidelityProfile::Flat,
-                srx_proto::FidelityProfile::Optical,
+                max_platform_tier,
             ));
             let morph_intent = morph_engine.evaluate(&morph_snap, &morph_slider, &[], 0);
             let morph_diag = morph_engine.diagnostics_snapshot(&morph_snap, &morph_slider, 0);
+            let user_surface_toml = srx_kit::user_global_surface_config_path()
+                .and_then(|p| {
+                    srx_sys::read_regular_file_capped(&p, 64 * 1024, "user-global surface config")
+                        .ok()
+                })
+                .and_then(|b| String::from_utf8(b).ok());
+            // Explicit OS-loader seam: OrgMdm TOML loader is supplied as `None` until host MDM wiring lands.
+            let org_mdm_toml: Option<&str> = None;
+            let surface_cfg = srx_kernel::resolve_surface_config_layers(
+                org_mdm_toml,
+                false,
+                user_surface_toml.as_deref(),
+                None,
+            );
+            let mut diag_ring = srx_kit::SrxCapRing::default();
+            diag_ring.update_morph_clamp_diagnostic(srx_kit::MorphClampDiagnostic {
+                active_profile: morph_intent.profile,
+                requested_ceiling: morph_slider.user_ceiling(),
+                clamp_reason: morph_diag.clamp_reason,
+                probe_health_mask: srx_kit::probe_health_mask(&morph_snap.health),
+                timestamp_ms: 0,
+            });
+            let raw_morph_clamp = diag_ring
+                .export_lines()
+                .ok()
+                .and_then(|lines| lines.into_iter().find(|l| l.starts_with("[morph_clamp]")));
+            let gfx_summary = diag::collect_graphics_doctor_summary(
+                surface_cfg.chrome_opacity_pct,
+                surface_cfg.effective_chrome_opacity_pct,
+                surface_cfg
+                    .chrome_opacity_clamp_reason
+                    .as_deref()
+                    .or_else(|| morph_diag.clamp_reason.map(srx_kit::ClampReason::as_str)),
+                surface_cfg.safe_graphics,
+                raw_morph_clamp.as_deref(),
+            );
             obj.insert(
                 "adaptive_fidelity".to_owned(),
                 serde_json::json!({
                     "requested_profile": fidelity_req,
                     "effective_profile": morph_intent.profile.as_str(),
-                    "clamp_reason": morph_diag.clamp_reason.map(srx_kit::ClampReason::as_str),
+                    "clamp_reason": gfx_summary.clamp_reason,
+                    "requested_chrome_opacity_pct": gfx_summary.requested_chrome_opacity_pct,
+                    "chrome_opacity_pct": gfx_summary.effective_chrome_opacity_pct,
+                    "safe_graphics": gfx_summary.safe_graphics,
+                    "morph_clamp": gfx_summary.morph_clamp,
                     "shader_pass": "none",
                     "shader_breaker_tripped": false,
                     "offscreen_targets_allocated": 0,

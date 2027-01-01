@@ -1333,15 +1333,17 @@ pub fn repo_config_toml_to_jcs(raw_toml: &str) -> Result<String, KernelError> {
     let mut map = serde_json::Map::new();
     if let Some(root) = val.as_table() {
         for (k, v) in root {
-            if is_forbidden_repo_confinement_ack_key(k) {
+            let norm_k = normalize_repo_key(k);
+            if is_forbidden_repo_confinement_ack_key(&norm_k) || is_forbidden_repo_surface_key(k) {
                 return Err(KernelError::ConfigWeakenDenied(k.clone()));
             }
             if k == "sandbox"
                 && let Some(tbl) = v.as_table()
             {
                 for sub_k in tbl.keys() {
+                    let norm_sub = normalize_repo_key(sub_k);
                     if matches!(
-                        sub_k.as_str(),
+                        norm_sub.as_str(),
                         "best_effort_acknowledged"
                             | "best_effort_acknowledgment"
                             | "acknowledge_best_effort"
@@ -2708,8 +2710,29 @@ impl ConfigResolver for DefaultConfigResolver {
                 "normal".into(),
                 ConfigLayer::BuiltIn,
             ),
+            (
+                "surface.chrome_opacity_pct".into(),
+                "100".into(),
+                ConfigLayer::BuiltIn,
+            ),
         ]
     }
+}
+
+fn normalize_repo_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn is_forbidden_repo_surface_key(key: &str) -> bool {
+    let norm = normalize_repo_key(key);
+    matches!(norm.as_str(), "surface" | "graphics" | "shader" | "ui")
+        || norm.starts_with("surface.")
+        || norm.starts_with("graphics.")
+        || norm.starts_with("shader.")
+        || norm.starts_with("ui.")
 }
 
 fn is_forbidden_repo_confinement_ack_key(key: &str) -> bool {
@@ -2741,12 +2764,9 @@ fn apply_layer(
         for key in map.keys() {
             if key == "theme"
                 || key == "fonts"
-                || key == "surface"
-                || key == "ui"
                 || key.starts_with("theme.")
                 || key.starts_with("fonts.")
-                || key.starts_with("surface.")
-                || key.starts_with("ui.")
+                || is_forbidden_repo_surface_key(key)
                 || is_forbidden_repo_confinement_ack_key(key)
             {
                 return Err(KernelError::ConfigWeakenDenied(key.clone()));
@@ -3064,7 +3084,8 @@ pub fn parse_style_config_layers(
     cfg
 }
 
-/// Parsed `[surface]` adaptive fidelity and density configuration across `OrgMdm`, `UserGlobal`, and repo layers (`INV-SURF-02`).
+/// Parsed `[surface]` adaptive fidelity, density, and chrome opacity configuration across
+/// `ConfigLayer 0..=4` (`INV-SURF-02`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceConfig {
     pub profile: String,
@@ -3073,9 +3094,15 @@ pub struct SurfaceConfig {
     pub max_refresh_hz: Option<u32>,
     pub density: String,
     pub chrome_posture: String,
+    pub chrome_opacity_pct: Option<u8>,
+    pub effective_chrome_opacity_pct: u8,
+    pub chrome_opacity_clamp_reason: Option<String>,
+    pub safe_graphics: bool,
     pub org_mdm_max_fidelity: Option<String>,
     pub org_mdm_locked_density: Option<String>,
     pub org_mdm_locked_chrome_posture: Option<String>,
+    pub org_mdm_min_opacity_pct: Option<u8>,
+    pub org_mdm_disable_low_contrast_opt_in: Option<bool>,
     pub invalid_user_density_value: Option<String>,
     pub invalid_user_chrome_posture_value: Option<String>,
     pub rejected_repo_surface_keys: Vec<String>,
@@ -3090,9 +3117,15 @@ impl Default for SurfaceConfig {
             max_refresh_hz: None,
             density: "normal".to_owned(),
             chrome_posture: "canvas".to_owned(),
+            chrome_opacity_pct: None,
+            effective_chrome_opacity_pct: 100,
+            chrome_opacity_clamp_reason: None,
+            safe_graphics: false,
             org_mdm_max_fidelity: None,
             org_mdm_locked_density: None,
             org_mdm_locked_chrome_posture: None,
+            org_mdm_min_opacity_pct: None,
+            org_mdm_disable_low_contrast_opt_in: None,
             invalid_user_density_value: None,
             invalid_user_chrome_posture_value: None,
             rejected_repo_surface_keys: Vec::new(),
@@ -3138,65 +3171,74 @@ fn fidelity_rank(s: &str) -> Option<u8> {
     srx_proto::FidelityProfile::parse_str(s).map(srx_proto::FidelityProfile::to_u8)
 }
 
+fn parse_strict_pct_item(item: &toml_edit::Item) -> Option<u8> {
+    let val = item.as_integer()?;
+    if (0..=100).contains(&val) {
+        Some(val as u8)
+    } else {
+        None
+    }
+}
+
 /// Parses `OrgMdm`, `UserGlobal`, and untrusted repo TOML layers into a [`SurfaceConfig`].
 ///
-/// Repo `[surface]` and `[ui]` keys are always rejected and scrubbed with [`LinearSecretMatcher`].
-/// `OrgMdm` `max_fidelity` is tighten-only and never raises a lower concrete user profile.
+/// Repo `[surface]`, `[graphics]`, `[shader]`, and `[ui]` keys are always rejected and scrubbed
+/// with [`LinearSecretMatcher`]. `OrgMdm` is tighten-only and never loosens lower layers.
 pub fn parse_surface_config_layers(
     org_mdm_toml: Option<&str>,
     user_global_toml: Option<&str>,
     repo_toml: Option<&str>,
 ) -> SurfaceConfig {
+    resolve_surface_config_layers(org_mdm_toml, false, user_global_toml, repo_toml)
+}
+
+/// Resolves `[surface]` config across monotonic tighten-only `ConfigLayer 0..=4`:
+/// `BuiltIn(0)` -> `UserGlobal(1)` -> `TrustedRepoHead(2)` -> `Cli(3)` -> `OrgMdm(4)`.
+///
+/// Flat `[surface]` keys are parsed strictly via `toml_edit` outside `PartialConfig`.
+/// `OrgMdm` only tightens opacity floor and locks; it never loosens `Cli(3)` `--safe-graphics`.
+/// Malformed `OrgMdm` TOML or invalid `org_mdm_min_opacity_pct` fails closed to `flat` / `100%`.
+pub fn resolve_surface_config_layers(
+    org_mdm_toml: Option<&str>,
+    cli_safe_graphics: bool,
+    user_global_toml: Option<&str>,
+    repo_toml: Option<&str>,
+) -> SurfaceConfig {
     let mut cfg = SurfaceConfig::default();
 
-    if let Some(raw) = org_mdm_toml
-        && let Ok(val) = toml::from_str::<toml::Value>(raw)
-        && let Some(surf_tbl) = val.get("surface").and_then(toml::Value::as_table)
-    {
-        if let Some(s) = surf_tbl.get("max_fidelity").and_then(toml::Value::as_str) {
-            cfg.org_mdm_max_fidelity = Some(
-                srx_proto::FidelityProfile::parse_str(s)
-                    .unwrap_or(srx_proto::FidelityProfile::Flat)
-                    .as_str()
-                    .to_owned(),
-            );
-        }
-        if let Some(d) = surf_tbl.get("density").and_then(toml::Value::as_str)
-            && let Some(parsed) = srx_proto::UiDensity::parse_str(d)
-        {
-            cfg.org_mdm_locked_density = Some(parsed.as_str().to_owned());
-        }
-        if let Some(cp) = surf_tbl.get("chrome_posture").and_then(toml::Value::as_str)
-            && let Some(parsed) = parse_chrome_posture_str(cp)
-        {
-            cfg.org_mdm_locked_chrome_posture = Some(parsed.to_owned());
-        }
-    }
-
+    // ConfigLayer::UserGlobal(1)
     if let Some(raw) = user_global_toml
-        && let Ok(val) = toml::from_str::<toml::Value>(raw)
-        && let Some(surf_tbl) = val.get("surface").and_then(toml::Value::as_table)
+        && let Ok(doc) = raw.parse::<toml_edit::DocumentMut>()
+        && let Some(surf_tbl) = doc.get("surface").and_then(toml_edit::Item::as_table_like)
     {
-        if let Some(p) = surf_tbl.get("profile").and_then(toml::Value::as_str) {
+        if let Some(p) = surf_tbl.get("profile").and_then(toml_edit::Item::as_str) {
             if p.eq_ignore_ascii_case("auto") {
                 cfg.profile = "auto".to_owned();
             } else if let Some(parsed) = srx_proto::FidelityProfile::parse_str(p) {
                 cfg.profile = parsed.as_str().to_owned();
             }
         }
-        if let Some(pct) = surf_tbl.get("level_pct").and_then(toml::Value::as_integer)
-            && (0..=100).contains(&pct)
+        if let Some(item) = surf_tbl.get("level_pct")
+            && let Some(pct) = parse_strict_pct_item(item)
         {
-            cfg.level_pct = Some(pct as u8);
+            cfg.level_pct = Some(pct);
         }
-        if let Some(bm) = surf_tbl.get("backdrop_mode").and_then(toml::Value::as_str)
+        if let Some(item) = surf_tbl.get("chrome_opacity_pct")
+            && let Some(pct) = parse_strict_pct_item(item)
+        {
+            cfg.chrome_opacity_pct = Some(pct);
+            cfg.effective_chrome_opacity_pct = pct;
+        }
+        if let Some(bm) = surf_tbl
+            .get("backdrop_mode")
+            .and_then(toml_edit::Item::as_str)
             && matches!(bm, "auto" | "vibrancy" | "opaque")
         {
             cfg.backdrop_mode = bm.to_owned();
         }
         if let Some(hz) = surf_tbl
             .get("max_refresh_hz")
-            .and_then(toml::Value::as_integer)
+            .and_then(toml_edit::Item::as_integer)
             && hz > 0
             && let Ok(hz_u32) = u32::try_from(hz)
         {
@@ -3235,6 +3277,118 @@ pub fn parse_surface_config_layers(
         }
     }
 
+    // ConfigLayer::TrustedRepoHead(2) — reject all surface/graphics/shader/ui keys
+    if let Some(raw) = repo_toml {
+        match raw.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => {
+                let scrubber = LinearSecretMatcher::new();
+                let mut push_rejected = |key: &str| {
+                    let (clean, _) = scrubber.redact(key);
+                    if !cfg.rejected_repo_surface_keys.contains(&clean) {
+                        cfg.rejected_repo_surface_keys.push(clean);
+                    }
+                };
+                for (k, v) in doc.iter() {
+                    let norm = normalize_repo_key(k);
+                    if matches!(norm.as_str(), "surface" | "graphics" | "shader" | "ui") {
+                        if let Some(tbl) = v.as_table_like() {
+                            if tbl.is_empty() {
+                                push_rejected(&norm);
+                            } else {
+                                for (sub, _) in tbl.iter() {
+                                    let sub_norm = normalize_repo_key(sub);
+                                    push_rejected(&format!("{norm}.{sub_norm}"));
+                                }
+                            }
+                        } else {
+                            push_rejected(&norm);
+                        }
+                    } else if is_forbidden_repo_surface_key(k) {
+                        push_rejected(&norm);
+                    }
+                }
+            }
+            Err(_) => {
+                cfg.rejected_repo_surface_keys
+                    .push("__repo_toml_parse_error__".to_owned());
+            }
+        }
+    }
+
+    // ConfigLayer::Cli(3) — --safe-graphics kill-switch locks F2 Flat opaque
+    if cli_safe_graphics {
+        cfg.safe_graphics = true;
+        cfg.profile = srx_proto::FidelityProfile::Flat.as_str().to_owned();
+        cfg.backdrop_mode = "opaque".to_owned();
+        cfg.effective_chrome_opacity_pct = 100;
+        cfg.chrome_opacity_clamp_reason = Some("safe_graphics".to_owned());
+    }
+
+    // ConfigLayer::OrgMdm(4) — strictly tighten-only, never loosens Cli(3); fail-closed on parse error.
+    if let Some(raw) = org_mdm_toml {
+        match raw.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => {
+                if let Some(surf_tbl) = doc.get("surface").and_then(toml_edit::Item::as_table_like)
+                {
+                    if let Some(s) = surf_tbl
+                        .get("max_fidelity")
+                        .and_then(toml_edit::Item::as_str)
+                    {
+                        cfg.org_mdm_max_fidelity = Some(
+                            srx_proto::FidelityProfile::parse_str(s)
+                                .unwrap_or(srx_proto::FidelityProfile::Flat)
+                                .as_str()
+                                .to_owned(),
+                        );
+                    }
+                    if let Some(d) = surf_tbl.get("density").and_then(toml_edit::Item::as_str)
+                        && let Some(parsed) = srx_proto::UiDensity::parse_str(d)
+                    {
+                        cfg.org_mdm_locked_density = Some(parsed.as_str().to_owned());
+                    }
+                    if let Some(cp) = surf_tbl
+                        .get("chrome_posture")
+                        .and_then(toml_edit::Item::as_str)
+                        && let Some(parsed) = parse_chrome_posture_str(cp)
+                    {
+                        cfg.org_mdm_locked_chrome_posture = Some(parsed.to_owned());
+                    }
+                    if let Some(item) = surf_tbl.get("org_mdm_min_opacity_pct") {
+                        if let Some(min_pct) = parse_strict_pct_item(item) {
+                            cfg.org_mdm_min_opacity_pct = Some(min_pct);
+                        } else {
+                            cfg.org_mdm_min_opacity_pct = Some(100);
+                            cfg.effective_chrome_opacity_pct = 100;
+                            if cfg.chrome_opacity_clamp_reason.is_none() {
+                                cfg.chrome_opacity_clamp_reason =
+                                    Some("org_mdm_invalid_opacity".to_owned());
+                            }
+                        }
+                    }
+                    if let Some(disable_lc) = surf_tbl
+                        .get("org_mdm_disable_low_contrast_opt_in")
+                        .and_then(toml_edit::Item::as_bool)
+                    {
+                        cfg.org_mdm_disable_low_contrast_opt_in = Some(
+                            cfg.org_mdm_disable_low_contrast_opt_in.unwrap_or(false) || disable_lc,
+                        );
+                    }
+                }
+            }
+            Err(_) => {
+                cfg.profile = srx_proto::FidelityProfile::Flat.as_str().to_owned();
+                cfg.backdrop_mode = "opaque".to_owned();
+                cfg.org_mdm_max_fidelity =
+                    Some(srx_proto::FidelityProfile::Flat.as_str().to_owned());
+                cfg.org_mdm_min_opacity_pct = Some(100);
+                cfg.effective_chrome_opacity_pct = 100;
+                if cfg.chrome_opacity_clamp_reason.is_none() {
+                    cfg.chrome_opacity_clamp_reason = Some("org_mdm_malformed".to_owned());
+                }
+            }
+        }
+    }
+
     if let Some(max_s) = cfg.org_mdm_max_fidelity.as_deref()
         && let Some(max_r) = fidelity_rank(max_s)
         && let Some(cur_r) = fidelity_rank(&cfg.profile)
@@ -3255,33 +3409,12 @@ pub fn parse_surface_config_layers(
         cfg.chrome_posture = locked_cp.to_owned();
     }
 
-    if let Some(raw) = repo_toml
-        && let Ok(val) = toml::from_str::<toml::Value>(raw)
-        && let Some(root_tbl) = val.as_table()
+    if let Some(min_pct) = cfg.org_mdm_min_opacity_pct
+        && cfg.effective_chrome_opacity_pct < min_pct
     {
-        let scrubber = LinearSecretMatcher::new();
-        let mut push_rejected = |key: &str| {
-            let (clean, _) = scrubber.redact(key);
-            if !cfg.rejected_repo_surface_keys.contains(&clean) {
-                cfg.rejected_repo_surface_keys.push(clean);
-            }
-        };
-        for (k, v) in root_tbl {
-            if k == "surface" || k == "ui" {
-                if let Some(tbl) = v.as_table() {
-                    if tbl.is_empty() {
-                        push_rejected(k);
-                    } else {
-                        for sub in tbl.keys() {
-                            push_rejected(&format!("{k}.{sub}"));
-                        }
-                    }
-                } else {
-                    push_rejected(k);
-                }
-            } else if k.starts_with("surface.") || k.starts_with("ui.") {
-                push_rejected(k);
-            }
+        cfg.effective_chrome_opacity_pct = min_pct;
+        if cfg.chrome_opacity_clamp_reason.is_none() {
+            cfg.chrome_opacity_clamp_reason = Some("org_mdm_min_opacity".to_owned());
         }
     }
 

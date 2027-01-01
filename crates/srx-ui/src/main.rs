@@ -77,7 +77,7 @@ fn print_help() {
     println!("srx-ui - Sharbh desktop and TV kiosk shell");
     println!("Usage:");
     println!(
-        "  srx-ui [--window] [--workspace <path>] [--state-dir <path>] [--theme <slug>] [--font-profile <slug>] [--fidelity-profile <auto|f0..f5|plain|solid|flat|balanced|layered|optical>] [--backdrop-mode <auto|vibrancy|opaque>] [--cvd-safe] [--kiosk-tv]"
+        "  srx-ui [--window] [--workspace <path>] [--state-dir <path>] [--theme <slug>] [--font-profile <slug>] [--fidelity-profile <auto|f0..f5|plain|solid|flat|balanced|layered|optical>] [--backdrop-mode <auto|vibrancy|opaque>] [--safe-graphics] [--cvd-safe] [--kiosk-tv]"
     );
     println!(
         "  srx-ui --smoke-render [--kiosk-tv] [--theme <slug>] [--cvd-safe] [--font-profile <slug>] [--fidelity-profile <auto|f0..f5|plain|solid|flat|balanced|layered|optical>] [--backdrop-mode <auto|vibrancy|opaque>] [--state-dir <path>] [--ui-state <path>] [--srxcap-dir <path>]"
@@ -101,15 +101,38 @@ fn print_help() {
 fn resolve_fidelity_and_backdrop(
     cli_fidelity: Option<&str>,
     cli_backdrop: Option<&str>,
+    cli_safe_graphics: bool,
 ) -> Result<
     (
         Option<srx_proto::FidelityProfile>,
         Option<u8>,
         srx_kit::BackdropMode,
+        srx_kernel::SurfaceConfig,
     ),
     String,
 > {
+    let user_toml = srx_kit::user_global_surface_config_path()
+        .and_then(|p| {
+            srx_sys::read_regular_file_capped(&p, 64 * 1024, "user-global surface config").ok()
+        })
+        .and_then(|b| String::from_utf8(b).ok());
+    // Explicit OS-loader seam: OrgMdm TOML loader is supplied as `None` until host MDM wiring lands.
+    let org_mdm_toml: Option<&str> = None;
+    let surface_cfg = srx_kernel::resolve_surface_config_layers(
+        org_mdm_toml,
+        cli_safe_graphics,
+        user_toml.as_deref(),
+        None,
+    );
     let user_cfg = srx_kit::read_user_global_surface_config();
+    if cli_safe_graphics {
+        return Ok((
+            Some(srx_proto::FidelityProfile::Flat),
+            Some(srx_proto::FidelityProfile::Flat.default_level_pct()),
+            srx_kit::BackdropMode::Opaque,
+            surface_cfg,
+        ));
+    }
     let env_profile = std::env::var("SRX_RENDER_PROFILE").ok();
     let explicit_raw_profile = cli_fidelity.or(env_profile.as_deref());
     let (profile, level_pct) = if let Some(raw) = explicit_raw_profile {
@@ -154,7 +177,7 @@ fn resolve_fidelity_and_backdrop(
             .backdrop_mode
             .unwrap_or(srx_kit::BackdropMode::Auto)
     };
-    Ok((profile, level_pct, backdrop))
+    Ok((profile, level_pct, backdrop, surface_cfg))
 }
 
 fn level_pct_for_profile(profile: srx_proto::FidelityProfile) -> u8 {
@@ -183,6 +206,7 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
     let mut cli_font_profile: Option<String> = None;
     let mut cli_fidelity_profile: Option<String> = None;
     let mut cli_backdrop_mode: Option<String> = None;
+    let mut cli_safe_graphics = false;
     let mut cvd_safe = false;
     let mut ui_state_path: Option<PathBuf> = None;
     let mut srxcap_dir: Option<PathBuf> = None;
@@ -280,6 +304,7 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
                 i += 1;
             }
             "--cvd-safe" => cvd_safe = true,
+            "--safe-graphics" => cli_safe_graphics = true,
             "--font-profile" => {
                 let Some(slug) = args.get(i + 1) else {
                     return Err("missing value for --font-profile".to_owned());
@@ -340,10 +365,12 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
     let theme_id = resolved.selection.id;
     let resolved_cvd_safe = resolved.selection.cvd_safe;
 
-    let (requested_profile, requested_level_pct, backdrop_mode) = resolve_fidelity_and_backdrop(
-        cli_fidelity_profile.as_deref(),
-        cli_backdrop_mode.as_deref(),
-    )?;
+    let (requested_profile, requested_level_pct, backdrop_mode, surface_cfg) =
+        resolve_fidelity_and_backdrop(
+            cli_fidelity_profile.as_deref(),
+            cli_backdrop_mode.as_deref(),
+            cli_safe_graphics,
+        )?;
     let requested_font_profile = cli_font_profile.or_else(srx_ui::read_user_global_font_profile);
 
     if native_bench {
@@ -393,7 +420,7 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
         if let (Some(dir), Some(ws_path)) = (state_dir.as_deref(), ws.as_deref()) {
             let _ = srx_ui::ensure_desktop_daemon_running(dir, ws_path);
         }
-        return srx_ui::gpui_app::run_native_window_with_morph_level(
+        return srx_ui::gpui_app::run_native_window_with_surface_config(
             state_dir,
             ws,
             kiosk_tv,
@@ -403,6 +430,9 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
             backdrop_mode,
             requested_profile,
             requested_level_pct,
+            surface_cfg.chrome_opacity_pct,
+            surface_cfg.org_mdm_min_opacity_pct,
+            surface_cfg.safe_graphics,
         );
     }
     #[cfg(not(feature = "gpui-native"))]
@@ -429,6 +459,11 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
         shell
             .set_backdrop_mode(backdrop_mode, 0)
             .map_err(|e| e.to_string())?;
+        let _ = shell.set_chrome_opacity_pct(
+            surface_cfg.chrome_opacity_pct,
+            surface_cfg.org_mdm_min_opacity_pct,
+            surface_cfg.safe_graphics,
+        );
         if let Some(profile) = requested_profile {
             let pct = requested_level_pct.unwrap_or_else(|| level_pct_for_profile(profile));
             shell

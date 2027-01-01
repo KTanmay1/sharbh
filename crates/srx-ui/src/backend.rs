@@ -185,6 +185,48 @@ pub trait SurfaceBackend: Send + Sync {
     }
 }
 
+/// Resolves the Track A `Gfx-M1` [`srx_kit::TierRange`] for `os`.
+///
+/// Windows and Linux fail closed to `<= F3` (`Balanced`) until Prangri OS leaves land.
+#[must_use]
+pub const fn track_a_platform_tier_range(os: &str, kiosk_tv: bool) -> srx_kit::TierRange {
+    if kiosk_tv {
+        srx_kit::TierRange::new(
+            srx_proto::FidelityProfile::Flat,
+            srx_proto::FidelityProfile::Flat,
+        )
+    } else if matches!(os.as_bytes(), b"macos") {
+        srx_kit::TierRange::new(
+            srx_proto::FidelityProfile::Flat,
+            srx_proto::FidelityProfile::Optical,
+        )
+    } else {
+        srx_kit::TierRange::new(
+            srx_proto::FidelityProfile::Flat,
+            srx_proto::FidelityProfile::Balanced,
+        )
+    }
+}
+
+/// Returns `true` only when Track A `Gfx-M1` permits compositor backdrop vibrancy on `os`.
+///
+/// Windows and Linux stay fail-closed opaque (`<= F3`).
+#[must_use]
+pub const fn track_a_supports_backdrop_blur(
+    os: &str,
+    gpu_kind: GpuAdapterKind,
+    remote_session: RemoteKind,
+    os_reduced_transparency: bool,
+) -> bool {
+    matches!(os.as_bytes(), b"macos")
+        && matches!(
+            gpu_kind,
+            GpuAdapterKind::Discrete | GpuAdapterKind::Integrated | GpuAdapterKind::Unified
+        )
+        && matches!(remote_session, RemoteKind::Local)
+        && !os_reduced_transparency
+}
+
 /// Converts pure-Rust `srx-sys` host probes into a policy-engine [`HostCapabilitySnapshot`].
 pub fn host_snapshot_from_sys(
     probes: &RawHostProbes,
@@ -228,11 +270,12 @@ pub fn host_snapshot_from_sys(
         RawGpuKind::Virtual => GpuAdapterKind::Virtual,
         RawGpuKind::Unknown => GpuAdapterKind::Unknown,
     };
-    let supports_verified_backdrop_blur = matches!(
+    let supports_verified_backdrop_blur = track_a_supports_backdrop_blur(
+        std::env::consts::OS,
         gpu_kind,
-        GpuAdapterKind::Discrete | GpuAdapterKind::Integrated | GpuAdapterKind::Unified
-    ) && matches!(remote_session, RemoteKind::Local)
-        && !probes.os_reduced_transparency;
+        remote_session,
+        probes.os_reduced_transparency,
+    );
     HostCapabilitySnapshot {
         display_refresh_mhz,
         vrr_capable: None,

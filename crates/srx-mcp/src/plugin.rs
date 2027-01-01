@@ -170,3 +170,28 @@ pub fn validate_archive_expansion_bounds(
     )
     .map_err(map_err)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PluginManifestToml;
+
+    #[test]
+    fn plugin_manifest_toml_rejects_surface_graphics_and_shader_tables() {
+        for table in ["surface", "graphics", "shader"] {
+            let raw = format!(
+                "schema_version = 1\n\
+                 id = \"acme.demo\"\n\
+                 name = \"Demo\"\n\
+                 version = \"0.1.0\"\n\
+                 spdx_license = \"Apache-2.0\"\n\
+                 [{table}]\n\
+                 enabled = true\n"
+            );
+            let parsed: Result<PluginManifestToml, _> = toml::from_str(&raw);
+            assert!(
+                parsed.is_err(),
+                "PluginManifestToml must reject top-level [{table}]"
+            );
+        }
+    }
+}

@@ -1836,3 +1836,185 @@ fn krn_ff_09_plan_engine_scale_symlink_fifo_reserved_key_header_cap_and_cycle() 
         let _ = std::fs::remove_dir_all(&outside);
     }
 }
+
+#[test]
+fn gfx_m1_inv_surf_02_org_mdm_tighten_only_and_partial_config_downgrade() {
+    use srx_kernel::{
+        ConfigResolver, DefaultConfigResolver, KernelError, parse_repo_plugins_toml,
+        repo_config_toml_to_jcs, resolve_surface_config_layers, toml_to_jcs,
+    };
+
+    // 1. Repo .srx/config.toml rejects [surface], [graphics], and [shader].
+    for bad_repo_toml in [
+        "[surface]\nchrome_opacity_pct = 50\n",
+        "[graphics]\nmode = \"hdr\"\n",
+        "[shader]\npath = \"x.wgsl\"\n",
+        "\"surface.chrome_opacity_pct\" = 40\n",
+        "\"graphics.hdr\" = true\n",
+        "\"shader.custom\" = true\n",
+    ] {
+        assert!(
+            matches!(
+                repo_config_toml_to_jcs(bad_repo_toml),
+                Err(KernelError::ConfigWeakenDenied(_))
+            ),
+            "repo_config_toml_to_jcs must reject: {bad_repo_toml}"
+        );
+        let surf = resolve_surface_config_layers(None, false, None, Some(bad_repo_toml));
+        assert!(
+            !surf.rejected_repo_surface_keys.is_empty(),
+            "resolve_surface_config_layers must record rejection for {bad_repo_toml}"
+        );
+    }
+
+    // apply_layer directly rejects surface/graphics/shader keys (including case/bidi variants).
+    for bad_repo_jcs in [
+        r#"{"surface":{"chrome_opacity_pct":50}}"#,
+        r#"{"graphics":{"mode":"hdr"}}"#,
+        r#"{"shader":{"path":"x.wgsl"}}"#,
+        r#"{"surface.chrome_opacity_pct":40}"#,
+        r#"{"graphics.hdr":true}"#,
+        r#"{"shader.custom":true}"#,
+        r#"{"Graphics":{"mode":"hdr"}}"#,
+        "{\"\u{202E}Shader.custom\":true}",
+    ] {
+        assert!(
+            matches!(
+                DefaultConfigResolver.resolve(None, None, Some(bad_repo_jcs), None, true),
+                Err(KernelError::ConfigWeakenDenied(_))
+            ),
+            "apply_layer must reject repo key in {bad_repo_jcs}"
+        );
+    }
+
+    // 2. Repo .srx/plugins.toml rejects [surface], [graphics], and [shader].
+    for section in ["surface", "graphics", "shader"] {
+        let bad_plugins = format!("schema_version = 1\n[{section}]\nenabled = true\n");
+        assert!(
+            matches!(
+                parse_repo_plugins_toml(&bad_plugins),
+                Err(KernelError::PolicyDenied(msg)) if msg.contains("ConfigWeakenDenied")
+            ),
+            "parse_repo_plugins_toml must reject [{section}]"
+        );
+    }
+
+    // 3. ConfigLayer 0..=4: OrgMdm tightens opacity floor and never loosens Cli(3) --safe-graphics.
+    let user_toml = "[surface]\nprofile = \"optical\"\nchrome_opacity_pct = 60\n";
+    let org_toml =
+        "[surface]\norg_mdm_min_opacity_pct = 90\norg_mdm_disable_low_contrast_opt_in = true\n";
+    let normal = resolve_surface_config_layers(Some(org_toml), false, Some(user_toml), None);
+    assert_eq!(normal.chrome_opacity_pct, Some(60));
+    assert_eq!(normal.effective_chrome_opacity_pct, 90);
+    assert_eq!(
+        normal.chrome_opacity_clamp_reason.as_deref(),
+        Some("org_mdm_min_opacity")
+    );
+    assert_eq!(normal.org_mdm_disable_low_contrast_opt_in, Some(true));
+
+    let safe = resolve_surface_config_layers(Some(org_toml), true, Some(user_toml), None);
+    assert!(safe.safe_graphics);
+    assert_eq!(safe.profile, "flat");
+    assert_eq!(safe.backdrop_mode, "opaque");
+    assert_eq!(safe.effective_chrome_opacity_pct, 100);
+    assert_eq!(
+        safe.chrome_opacity_clamp_reason.as_deref(),
+        Some("safe_graphics")
+    );
+
+    // 4. Flat [surface] parser enforces integer 0..=100 only (ignores floats and out-of-range).
+    for invalid_pct in [
+        "chrome_opacity_pct = 0.5",
+        "chrome_opacity_pct = 101",
+        "chrome_opacity_pct = -1",
+    ] {
+        let parsed = resolve_surface_config_layers(
+            None,
+            false,
+            Some(&format!("[surface]\n{invalid_pct}\n")),
+            None,
+        );
+        assert_eq!(parsed.chrome_opacity_pct, None, "must ignore {invalid_pct}");
+        assert_eq!(parsed.effective_chrome_opacity_pct, 100);
+    }
+
+    // 5. PartialConfig downgrade safety: unknown flat [surface] keys inside [surface]
+    // pass DefaultConfigResolver via UserGlobal without failing.
+    let user_jcs = toml_to_jcs(user_toml).unwrap_or_else(|e| panic!("user toml_to_jcs: {e}"));
+    assert!(
+        DefaultConfigResolver
+            .resolve(None, None, None, Some(&user_jcs), false)
+            .is_ok()
+    );
+
+    // 6. toml_to_jcs does not emit [graphics] or [shader] into PartialConfig JCS.
+    let gfx_jcs = toml_to_jcs("[graphics]\nmode = \"hdr\"\n[shader]\npath = \"x.wgsl\"\n")
+        .unwrap_or_else(|e| panic!("gfx toml_to_jcs: {e}"));
+    assert_eq!(gfx_jcs, "{}");
+
+    // 7. Case-insensitive and invisible/bidi-prefixed repo keys are rejected.
+    for tricky in [
+        "[Surface]\nchrome_opacity_pct = 50\n",
+        "[Graphics]\nmode = \"hdr\"\n",
+        "[Shader]\npath = \"x.wgsl\"\n",
+        "\"\u{202E}Surface.chrome_opacity_pct\" = 40\n",
+    ] {
+        assert!(
+            matches!(
+                repo_config_toml_to_jcs(tricky),
+                Err(KernelError::ConfigWeakenDenied(_))
+            ),
+            "repo_config_toml_to_jcs must reject tricky key: {tricky:?}"
+        );
+        let surf = resolve_surface_config_layers(None, false, None, Some(tricky));
+        assert!(
+            !surf.rejected_repo_surface_keys.is_empty(),
+            "resolve_surface_config_layers must reject tricky key: {tricky:?}"
+        );
+    }
+
+    // 8. Malformed repo_toml records a synthetic rejection marker.
+    let bad_repo = resolve_surface_config_layers(None, false, None, Some("[surface\nbroken"));
+    assert!(
+        bad_repo
+            .rejected_repo_surface_keys
+            .iter()
+            .any(|k| k == "__repo_toml_parse_error__")
+    );
+
+    // 9. Malformed org_mdm_toml and invalid org_mdm_min_opacity_pct fail closed.
+    let bad_org =
+        resolve_surface_config_layers(Some("[surface\nbroken"), false, Some(user_toml), None);
+    assert_eq!(bad_org.profile, "flat");
+    assert_eq!(bad_org.backdrop_mode, "opaque");
+    assert_eq!(bad_org.org_mdm_min_opacity_pct, Some(100));
+    assert_eq!(bad_org.effective_chrome_opacity_pct, 100);
+    assert_eq!(
+        bad_org.chrome_opacity_clamp_reason.as_deref(),
+        Some("org_mdm_malformed")
+    );
+
+    for bad_min in [
+        "org_mdm_min_opacity_pct = 101",
+        "org_mdm_min_opacity_pct = -1",
+        "org_mdm_min_opacity_pct = 0.5",
+        "org_mdm_min_opacity_pct = \"90\"",
+    ] {
+        let org_invalid = resolve_surface_config_layers(
+            Some(&format!("[surface]\n{bad_min}\n")),
+            false,
+            Some(user_toml),
+            None,
+        );
+        assert_eq!(
+            org_invalid.org_mdm_min_opacity_pct,
+            Some(100),
+            "must fail closed for {bad_min}"
+        );
+        assert_eq!(org_invalid.effective_chrome_opacity_pct, 100);
+        assert_eq!(
+            org_invalid.chrome_opacity_clamp_reason.as_deref(),
+            Some("org_mdm_invalid_opacity")
+        );
+    }
+}

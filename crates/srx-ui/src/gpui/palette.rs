@@ -5228,6 +5228,18 @@ pub fn render_morph_popover(
     let phase_b_line = format!(
         "Pass: {pass_label} · Breaker: {breaker_label} · Offscreen: {offscreen_kib} KiB (reclaims: {reclaims})"
     );
+    let requested_opacity = view.shell.chrome_opacity_requested_pct.unwrap_or(100);
+    let effective_opacity = view.shell.chrome_opacity_effective_pct;
+    let opacity_reason = view
+        .shell
+        .chrome_opacity_clamp_reason
+        .as_deref()
+        .unwrap_or("none");
+    let opacity_line = format!(
+        "Chrome opacity: Requested {requested_opacity}% · Effective {effective_opacity}% · Clamp: {opacity_reason}"
+    );
+    let pause_chip_label = view.shell.fx_pause_chip_label();
+    let reopen_required = view.shell.chrome_opacity_reopen_required;
     let optical_on = view.shell.phase_b_optical_enabled;
     let optical_toggle = div()
         .id("morph-phase-b-toggle")
@@ -5321,6 +5333,60 @@ pub fn render_morph_popover(
                         .text_color(rgba8(chrome.fg_secondary))
                         .child(view.shell.morph_summary_line()),
                 )
+                .when_some(pause_chip_label, |el, label| {
+                    el.child(
+                        div()
+                            .id("morph-pop-fx-paused")
+                            .debug_selector(|| "morph-pop-fx-paused".to_owned())
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_elevated))
+                            .border_1()
+                            .border_color(rgba8(chrome.status_warn))
+                            .text_xs()
+                            .text_color(rgba8(chrome.status_warn))
+                            .child(label),
+                    )
+                })
+                .child(
+                    div()
+                        .id("morph-pop-chrome-opacity")
+                        .debug_selector(|| "morph-pop-chrome-opacity".to_owned())
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .child(opacity_line),
+                )
+                .when(reopen_required, |el| {
+                    el.child(
+                        div()
+                            .id("morph-pop-reopen-required")
+                            .debug_selector(|| "morph-pop-reopen-required".to_owned())
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_elevated))
+                            .border_1()
+                            .border_color(rgba8(chrome.status_warn))
+                            .text_xs()
+                            .text_color(rgba8(chrome.status_warn))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                #[cfg(feature = "gpui-native")]
+                                {
+                                    let snap = this.window_reopen_session_snapshot();
+                                    crate::gpui::window::reopen_native_window_preserving_sessions(
+                                        snap, window, cx,
+                                    );
+                                }
+                                #[cfg(not(feature = "gpui-native"))]
+                                {
+                                    let _ = (this, window, cx);
+                                }
+                            }))
+                            .child("Reopen Required — click to reopen and keep sessions"),
+                    )
+                })
                 .child(level_row)
                 .child(backdrop_row)
                 .child(optical_toggle)

@@ -289,10 +289,11 @@ pub use morph::{
     SUSTAINED_MISS_MS, ShaderFaultBreaker, ShaderPassId, SurfaceFidelityBounds, SurfaceProfilePref,
     THEME_COUNT, THEME_SCRIM_MIN_BPS, ThermalLevel, TierCapabilities, TierRange, TumblingHistogram,
     UserSurfaceConfig, VramPressureLevel, VrrTearingMode, WINDOW_MS, YieldSignal,
-    apply_vram_pressure_to_control_state, classify_vram_pressure, evaluate_phase_b_shader_pass,
-    format_golden_vectors_yaml, latch_backdrop_cap, probe_health_mask,
-    read_user_global_surface_config_from_text, resolve_backdrop_vibrancy, resolve_vrr_tearing_mode,
-    target_budget_us, theme_scrim_min_bps, tier_capabilities, update_surface_config_toml,
+    apply_vram_pressure_to_control_state, clamp_chrome_opacity_pct, classify_vram_pressure,
+    evaluate_phase_b_shader_pass, format_golden_vectors_yaml, latch_backdrop_cap,
+    probe_health_mask, read_user_global_surface_config_from_text, resolve_backdrop_vibrancy,
+    resolve_vrr_tearing_mode, target_budget_us, theme_scrim_min_bps, tier_capabilities,
+    update_surface_config_toml,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use morph::{

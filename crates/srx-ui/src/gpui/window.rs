@@ -135,6 +135,151 @@ impl SharbhDesktopView {
     }
 }
 
+/// Live `srxd` session IDs and surface state carried across in-process `cx.open_window(...)` reopen.
+#[derive(Debug, Clone)]
+pub struct WindowReopenSnapshot {
+    pub state_dir: Option<std::path::PathBuf>,
+    pub workspace_root: Option<std::path::PathBuf>,
+    pub selected_worktree: Option<String>,
+    pub selected_run: Option<String>,
+    pub selected_session: Option<String>,
+    pub session_cursors: std::collections::BTreeMap<String, u64>,
+    pub kiosk_tv: bool,
+    pub theme_id: ThemeId,
+    pub cvd_safe: bool,
+    pub backdrop_mode: srx_kit::BackdropMode,
+    pub requested_profile: Option<srx_proto::FidelityProfile>,
+    pub requested_level_pct: Option<u8>,
+    pub chrome_opacity_requested_pct: Option<u8>,
+    pub org_mdm_min_opacity_pct: Option<u8>,
+    pub safe_graphics: bool,
+}
+
+/// Computes the effective backdrop mode for native window open or reopen, refusing `Vibrancy`
+/// whenever `--safe-graphics`, `OrgMdm` `100%` floor, kiosk, high-contrast, `ShunyaDark`, or
+/// non-macOS Track A `Gfx-M1` locks chrome to opaque.
+#[must_use]
+pub fn resolve_reopen_effective_backdrop(
+    snapshot: &WindowReopenSnapshot,
+    os: &str,
+) -> srx_kit::BackdropMode {
+    let locked_opaque = snapshot.safe_graphics
+        || snapshot.kiosk_tv
+        || snapshot.theme_id.is_high_contrast()
+        || snapshot.theme_id == ThemeId::ShunyaDark
+        || !matches!(os.as_bytes(), b"macos")
+        || snapshot.org_mdm_min_opacity_pct.is_some_and(|m| m >= 100);
+    if locked_opaque {
+        return srx_kit::BackdropMode::Opaque;
+    }
+    let effective_opacity = snapshot
+        .chrome_opacity_requested_pct
+        .unwrap_or(100)
+        .max(snapshot.org_mdm_min_opacity_pct.unwrap_or(0));
+    if effective_opacity < 100 {
+        srx_kit::BackdropMode::Vibrancy
+    } else {
+        snapshot.backdrop_mode
+    }
+}
+
+/// Replaces the current native window in-process via `cx.open_window(...)`, preserving `srxd` session IDs.
+///
+/// Only closes `old_window` after the replacement window opens successfully.
+#[cfg(feature = "gpui-native")]
+pub fn reopen_native_window_preserving_sessions(
+    snapshot: WindowReopenSnapshot,
+    old_window: &mut Window,
+    cx: &mut App,
+) {
+    let font_dirs = default_sidecar_font_dirs(std::env::current_exe().ok().as_deref());
+    let bounds = old_window.bounds();
+    let old_handle = old_window.window_handle();
+    #[cfg(target_os = "macos")]
+    let titlebar = Some(TitlebarOptions {
+        title: Some(SharedString::from("Sharbh")),
+        appears_transparent: true,
+        traffic_light_position: Some(point(px(14.0), px(14.0))),
+    });
+    #[cfg(not(target_os = "macos"))]
+    let titlebar = Some(TitlebarOptions {
+        title: Some(SharedString::from("Sharbh")),
+        ..Default::default()
+    });
+    let initial_refresh_mhz = cx
+        .active_display()
+        .or_else(|| cx.primary_display())
+        .and_then(|d| d.refresh_interval())
+        .map(DesktopShell::refresh_mhz_from_interval)
+        .unwrap_or(srx_kit::DEFAULT_REFRESH_MHZ);
+    let effective_backdrop = resolve_reopen_effective_backdrop(&snapshot, std::env::consts::OS);
+    let window_background = resolve_native_window_background(
+        effective_backdrop,
+        initial_refresh_mhz,
+        snapshot.requested_profile,
+        snapshot.kiosk_tv,
+        snapshot.theme_id,
+        cfg!(target_os = "macos"),
+    );
+    let snap = snapshot.clone();
+    let opening = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(880.0), px(560.0))),
+            titlebar,
+            window_background,
+            ..Default::default()
+        },
+        move |window, cx| {
+            cx.new(|cx| {
+                let handle = cx.focus_handle();
+                let mut view = SharbhDesktopView::with_workspace_and_fonts_deferred(
+                    snap.state_dir.clone(),
+                    snap.workspace_root.clone(),
+                    snap.kiosk_tv,
+                    snap.theme_id,
+                    snap.cvd_safe,
+                    None,
+                    &font_dirs,
+                );
+                view.selected_worktree = snap.selected_worktree.clone();
+                view.selected_run = snap.selected_run.clone();
+                view.selected_session = snap.selected_session.clone();
+                view.session_cursors = snap.session_cursors.clone();
+                view.attach_native_platform_probes(window, cx);
+                if !snap.kiosk_tv {
+                    view.set_surface_config_path(srx_kit::user_global_surface_config_path());
+                    let _ = view.shell.set_backdrop_mode(effective_backdrop, 0);
+                    let _ = view.shell.set_chrome_opacity_pct(
+                        snap.chrome_opacity_requested_pct,
+                        snap.org_mdm_min_opacity_pct,
+                        snap.safe_graphics,
+                    );
+                    view.shell.latch_chrome_opacity_on_window_open();
+                    if let Some(profile) = snap.requested_profile {
+                        let pct = snap
+                            .requested_level_pct
+                            .unwrap_or_else(|| profile.default_level_pct());
+                        let _ = view.shell.set_morph_slider(false, pct, Some(profile), 0);
+                    }
+                }
+                view.set_focus_handle(handle.clone());
+                view.bootstrap_interactive_window();
+                window.focus(&handle, cx);
+                view
+            })
+        },
+    );
+    cx.spawn(async move |cx| {
+        if opening.await.is_ok() {
+            let _ = old_handle.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    })
+    .detach();
+}
+
 /// Parameters for [`run_native_bench`] measuring live native GPUI frame latency and RSS.
 #[derive(Debug, Clone, Copy)]
 pub struct NativeBenchOptions {
@@ -233,6 +378,38 @@ pub fn run_native_window_with_morph_level(
     requested_profile: Option<srx_proto::FidelityProfile>,
     requested_level_pct: Option<u8>,
 ) -> Result<(), String> {
+    run_native_window_with_surface_config(
+        state_dir,
+        workspace_root,
+        kiosk_tv,
+        theme_id,
+        cvd_safe,
+        font_profile,
+        backdrop_mode,
+        requested_profile,
+        requested_level_pct,
+        None,
+        None,
+        false,
+    )
+}
+
+#[cfg(feature = "gpui-native")]
+#[allow(clippy::too_many_arguments)]
+pub fn run_native_window_with_surface_config(
+    state_dir: Option<PathBuf>,
+    workspace_root: Option<PathBuf>,
+    kiosk_tv: bool,
+    theme_id: ThemeId,
+    cvd_safe: bool,
+    font_profile: Option<String>,
+    backdrop_mode: srx_kit::BackdropMode,
+    requested_profile: Option<srx_proto::FidelityProfile>,
+    requested_level_pct: Option<u8>,
+    chrome_opacity_pct: Option<u8>,
+    org_mdm_min_opacity_pct: Option<u8>,
+    safe_graphics: bool,
+) -> Result<(), String> {
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
@@ -266,13 +443,32 @@ pub fn run_native_window_with_morph_level(
                 .and_then(|d| d.refresh_interval())
                 .map(DesktopShell::refresh_mhz_from_interval)
                 .unwrap_or(srx_kit::DEFAULT_REFRESH_MHZ);
-            let window_background = resolve_native_window_background(
+            let boot_snapshot = WindowReopenSnapshot {
+                state_dir: state_dir.clone(),
+                workspace_root: workspace_root.clone(),
+                selected_worktree: None,
+                selected_run: None,
+                selected_session: None,
+                session_cursors: std::collections::BTreeMap::new(),
+                kiosk_tv,
+                theme_id,
+                cvd_safe,
                 backdrop_mode,
+                requested_profile,
+                requested_level_pct,
+                chrome_opacity_requested_pct: chrome_opacity_pct,
+                org_mdm_min_opacity_pct,
+                safe_graphics,
+            };
+            let effective_backdrop =
+                resolve_reopen_effective_backdrop(&boot_snapshot, std::env::consts::OS);
+            let window_background = resolve_native_window_background(
+                effective_backdrop,
                 initial_refresh_mhz,
                 requested_profile,
                 kiosk_tv,
                 theme_id,
-                cfg!(any(target_os = "macos", target_os = "windows")),
+                cfg!(target_os = "macos"),
             );
             let opening = cx.open_window(
                 WindowOptions {
@@ -301,7 +497,13 @@ pub fn run_native_window_with_morph_level(
                             view.set_surface_config_path(
                                 srx_kit::user_global_surface_config_path(),
                             );
-                            let _ = view.shell.set_backdrop_mode(backdrop_mode, 0);
+                            let _ = view.shell.set_backdrop_mode(effective_backdrop, 0);
+                            let _ = view.shell.set_chrome_opacity_pct(
+                                chrome_opacity_pct,
+                                org_mdm_min_opacity_pct,
+                                safe_graphics,
+                            );
+                            view.shell.latch_chrome_opacity_on_window_open();
                             if let Some(profile) = requested_profile {
                                 let pct = requested_level_pct
                                     .unwrap_or_else(|| profile.default_level_pct());
@@ -621,7 +823,7 @@ pub fn run_native_bench(
                 requested_profile,
                 kiosk_tv,
                 theme_id,
-                cfg!(any(target_os = "macos", target_os = "windows")),
+                cfg!(target_os = "macos"),
             );
             let window_background_label = match window_background {
                 WindowBackgroundAppearance::Opaque => "opaque",

@@ -205,6 +205,18 @@ pub const SURFACE_CRATES: &[&str] = &["srx-kit", "srx-ui", "srx-web"];
 /// Terminal and multi-surface verification crates governed by [`FORBIDDEN_TUI_CRATES`].
 pub const TUI_SURFACE_CRATES: &[&str] = &["srx-tui", "srx-drive"];
 
+/// Shared `K-INV-15` graphics, shader, and Track B crate ban list enforced across every wall.
+pub const FORBIDDEN_GRAPHICS_AND_TRACK_B_CRATES: &[&str] = &[
+    "wgpu",
+    "naga",
+    "srx-sn",
+    "srx-sbc",
+    "srx-gui",
+    "pn-core",
+    "sn-shader",
+    "pn-backdrop-sys",
+];
+
 /// Crates forbidden anywhere in the transitive dependency tree of `srx-ui --features gpui-native`.
 pub const FORBIDDEN_GPUI_NATIVE_CRATES: &[&str] = &[
     "cbindgen",
@@ -237,6 +249,14 @@ pub const FORBIDDEN_GPUI_NATIVE_CRATES: &[&str] = &[
     "wasmtime",
     "postage",
     "futures-concurrency",
+    "wgpu",
+    "naga",
+    "srx-sn",
+    "srx-sbc",
+    "srx-gui",
+    "pn-core",
+    "sn-shader",
+    "pn-backdrop-sys",
 ];
 
 /// Browser storage tokens forbidden inside `crates/srx-web/src` (`INV-SURF-06`).
@@ -271,6 +291,13 @@ pub const FORBIDDEN_SURFACE_CRATES: &[&str] = &[
     "iced",
     "floem",
     "wgpu",
+    "naga",
+    "srx-sn",
+    "srx-sbc",
+    "srx-gui",
+    "pn-core",
+    "sn-shader",
+    "pn-backdrop-sys",
     "ratatui",
     "wasmtime",
     "openssl-sys",
@@ -303,6 +330,13 @@ pub const FORBIDDEN_TUI_CRATES: &[&str] = &[
     "iced",
     "floem",
     "wgpu",
+    "naga",
+    "srx-sn",
+    "srx-sbc",
+    "srx-gui",
+    "pn-core",
+    "sn-shader",
+    "pn-backdrop-sys",
     "wasmtime",
     "openssl-sys",
     "aws-lc-rs",
@@ -310,7 +344,7 @@ pub const FORBIDDEN_TUI_CRATES: &[&str] = &[
     "onig_sys",
 ];
 
-/// Crates forbidden anywhere in the transitive dependency tree of `srxd`.
+/// Crates forbidden anywhere in the transitive dependency tree of core Track A crates (`K-INV-15`).
 pub const FORBIDDEN_SRXD_CRATES: &[&str] = &[
     "gpui",
     "alacritty_terminal",
@@ -319,7 +353,18 @@ pub const FORBIDDEN_SRXD_CRATES: &[&str] = &[
     "webkit2gtk-sys",
     "webview2-com",
     "srx-llm",
+    "wgpu",
+    "naga",
+    "srx-sn",
+    "srx-sbc",
+    "srx-gui",
+    "pn-core",
+    "sn-shader",
+    "pn-backdrop-sys",
 ];
+
+/// Core Track A crates scanned against [`FORBIDDEN_SRXD_CRATES`] (`K-INV-15`).
+pub const CORE_WALL_CRATES: &[&str] = &["srxd", "srx-kernel", "srx-store", "srx-sys", "srx-web"];
 
 /// Crates that must appear in `deny.toml` `[bans].deny` for GUI/surface hygiene.
 pub const REQUIRED_DENY_BANS: &[&str] = &[
@@ -561,33 +606,35 @@ pub fn run_wall(repo_root: &Path) -> Result<(), String> {
         check_dependency_tree_against(pkg, &tui_stdout, FORBIDDEN_TUI_CRATES)?;
     }
 
-    let mut srxd_cmd = Command::new("cargo");
-    srxd_cmd
-        .args(["tree", "--prefix", "none", "-p", "srxd"])
-        .current_dir(repo_root);
-    let srxd_out = run_command_bounded(
-        &mut srxd_cmd,
-        CARGO_TREE_TIMEOUT,
-        MAX_SUBPROCESS_STDOUT_BYTES,
-        MAX_SUBPROCESS_STDERR_BYTES,
-    )
-    .map_err(|e| format!("Failed running cargo tree for srxd: {e}"))?;
-    if !srxd_out.status.success() {
-        return Err(format!(
-            "cargo tree failed for srxd: {}",
-            String::from_utf8_lossy(&srxd_out.stderr).trim()
-        ));
+    for pkg in CORE_WALL_CRATES {
+        let mut core_cmd = Command::new("cargo");
+        core_cmd
+            .args(["tree", "--prefix", "none", "-p", pkg])
+            .current_dir(repo_root);
+        let core_out = run_command_bounded(
+            &mut core_cmd,
+            CARGO_TREE_TIMEOUT,
+            MAX_SUBPROCESS_STDOUT_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed running cargo tree for {pkg}: {e}"))?;
+        if !core_out.status.success() {
+            return Err(format!(
+                "cargo tree failed for {pkg}: {}",
+                String::from_utf8_lossy(&core_out.stderr).trim()
+            ));
+        }
+        if core_out.stdout_truncated {
+            return Err(format!(
+                "cargo tree output for {pkg} exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes"
+            ));
+        }
+        let core_stdout = String::from_utf8_lossy(&core_out.stdout);
+        check_dependency_tree_against(pkg, &core_stdout, FORBIDDEN_SRXD_CRATES)?;
     }
-    if srxd_out.stdout_truncated {
-        return Err(format!(
-            "cargo tree output for srxd exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes"
-        ));
-    }
-    let srxd_stdout = String::from_utf8_lossy(&srxd_out.stdout);
-    check_dependency_tree_against("srxd", &srxd_stdout, FORBIDDEN_SRXD_CRATES)?;
 
     println!(
-        "OK: K-INV-15 surface dependency wall clean (srx-kit, srx-ui, srx-ui[gpui-native], srx-tui, srx-drive, srx-web, srxd)."
+        "OK: K-INV-15 surface dependency wall clean (srx-kit, srx-ui, srx-ui[gpui-native], srx-tui, srx-drive, srx-web, srxd, srx-kernel, srx-store, srx-sys)."
     );
     Ok(())
 }
@@ -1080,6 +1127,23 @@ pub fn run_workloads(repo_root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_wall_lists_include_shared_graphics_and_track_b_bans() {
+        for (name, list) in [
+            ("FORBIDDEN_SURFACE_CRATES", FORBIDDEN_SURFACE_CRATES),
+            ("FORBIDDEN_TUI_CRATES", FORBIDDEN_TUI_CRATES),
+            ("FORBIDDEN_GPUI_NATIVE_CRATES", FORBIDDEN_GPUI_NATIVE_CRATES),
+            ("FORBIDDEN_SRXD_CRATES", FORBIDDEN_SRXD_CRATES),
+        ] {
+            for required in FORBIDDEN_GRAPHICS_AND_TRACK_B_CRATES {
+                assert!(
+                    list.contains(required),
+                    "{name} missing required K-INV-15 ban '{required}'"
+                );
+            }
+        }
+    }
 
     #[test]
     fn drain_bounded_stream_caps_output_and_flags_truncation() {

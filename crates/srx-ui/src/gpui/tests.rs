@@ -18001,3 +18001,86 @@ fn gpui_sublime_wave6g_ext_desc_colon_double_space_radix_words_split_and_suffixe
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn gfx_m1_pause_chip_and_reopen_required_preserve_session_ids() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    view.selected_session = Some("sess-live-42".to_owned());
+    view.selected_worktree = Some("wt-main".to_owned());
+
+    // ThreadFirst Canvas mode hides StatusBar (0 px) while pause chip stays routable.
+    let policy = view.resolved_chrome_policy();
+    assert!(policy.mask.hide_status_bar);
+    assert_eq!(view.shell.fx_pause_chip_label(), None);
+
+    // LLM yield pressure surfaces explicit "FX: Paused · LLM" label.
+    let _ = view.shell.apply_ui_pressure_push(
+        srx_proto::UiPressurePush {
+            seq: 1,
+            pressure: srx_proto::PressureLevel::Elevated,
+            psi_some_avg10_bps: 700,
+            available_bytes: 2 * 1024 * 1024 * 1024,
+            llm_active: true,
+            vram_budget_bytes: None,
+            vram_usage_bytes: None,
+        },
+        1_000,
+    );
+    assert_eq!(view.shell.fx_pause_chip_label(), Some("FX: Paused · LLM"));
+    assert_eq!(view.shell.morph_status_chip(false), "FX: Paused · LLM");
+
+    // Crossing 100 <-> < 100 marks reopen required on macOS and snapshots live srxd session IDs.
+    view.apply_chrome_opacity_change(Some(85));
+    if cfg!(target_os = "macos") {
+        assert!(view.shell.chrome_opacity_reopen_required);
+        assert_eq!(view.shell.chrome_opacity_effective_pct, 85);
+    } else {
+        assert!(!view.shell.chrome_opacity_reopen_required);
+        assert_eq!(view.shell.chrome_opacity_effective_pct, 100);
+    }
+    let snap = view.window_reopen_session_snapshot();
+    assert_eq!(snap.selected_session.as_deref(), Some("sess-live-42"));
+    assert_eq!(snap.selected_worktree.as_deref(), Some("wt-main"));
+    assert_eq!(snap.chrome_opacity_requested_pct, Some(85));
+
+    // Reopen backdrop resolution enforces safe_graphics, OrgMdm 100%, theme, kiosk, and OS locks.
+    let mut locked = snap.clone();
+    locked.safe_graphics = true;
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&locked, "macos"),
+        srx_kit::BackdropMode::Opaque
+    );
+    let mut mdm_100 = snap.clone();
+    mdm_100.org_mdm_min_opacity_pct = Some(100);
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&mdm_100, "macos"),
+        srx_kit::BackdropMode::Opaque
+    );
+    let mut shunya = snap.clone();
+    shunya.theme_id = ThemeId::ShunyaDark;
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&shunya, "macos"),
+        srx_kit::BackdropMode::Opaque
+    );
+    let mut hc = snap.clone();
+    hc.theme_id = ThemeId::HcDark;
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&hc, "macos"),
+        srx_kit::BackdropMode::Opaque
+    );
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&snap, "linux"),
+        srx_kit::BackdropMode::Opaque
+    );
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&snap, "windows"),
+        srx_kit::BackdropMode::Opaque
+    );
+    let mut mdm_90 = snap;
+    mdm_90.chrome_opacity_requested_pct = Some(60);
+    mdm_90.org_mdm_min_opacity_pct = Some(90);
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&mdm_90, "macos"),
+        srx_kit::BackdropMode::Vibrancy
+    );
+}

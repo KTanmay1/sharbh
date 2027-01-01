@@ -21,9 +21,8 @@ use srx_kit::{
     OverlayDispatcher, PacingTier, PaneId, PaneKind, PartFlushReport, PartRegion, PartViewHost,
     PlanBoardModel, PlanProposalReviewModel, PowerSource, ProbeHealth, RenderBudget, RenderGuard,
     ShaderFaultBreaker, SlashDispatchEnvelope, SrxCapRing, SurfaceError, SwarmSlashCommand,
-    ThermalLevel, ThrottledA11yAdapter, TierRange, TuiFallbackNode, UiIntent, UiStateStore,
-    UiTelemetryEvent, UiTelemetrySink, WebGpuFailoverState, WorkspaceMode, YieldSignal,
-    parse_swarm_slash_command,
+    ThermalLevel, ThrottledA11yAdapter, TuiFallbackNode, UiIntent, UiStateStore, UiTelemetryEvent,
+    UiTelemetrySink, WebGpuFailoverState, WorkspaceMode, YieldSignal, parse_swarm_slash_command,
 };
 use srx_policy::{LinearSecretMatcher, ReportPolicyError, validate_report_draft};
 use srx_proto::{
@@ -31,6 +30,15 @@ use srx_proto::{
     ReportValidationResult, SurfaceKind, UiEffectsYieldAck, UiEffectsYieldRequest, UiPressurePush,
 };
 use std::path::{Path, PathBuf};
+
+/// Track A `Gfx-M1` invariant: Zone 1 (`MainStage`) remains strictly opaque (`alpha = 1.0`).
+pub const ZONE1_MAIN_STAGE_ALPHA: f32 = 1.0;
+
+/// Returns the fixed Zone 1 (`MainStage`) opacity for Track A `Gfx-M1` (`1.0`).
+#[must_use]
+pub const fn zone1_main_stage_alpha() -> f32 {
+    ZONE1_MAIN_STAGE_ALPHA
+}
 
 /// Structured output emitted by `srx-ui --smoke-render`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +109,13 @@ pub struct DesktopShell {
     pub optical_pipeline: crate::optical::OpticalBlurPipeline,
     pub last_ui_pressure: Option<UiPressurePush>,
     ui_pressure_dropped_total: u64,
+    pub chrome_opacity_requested_pct: Option<u8>,
+    pub chrome_opacity_effective_pct: u8,
+    pub chrome_opacity_clamp_reason: Option<String>,
+    pub chrome_opacity_reopen_required: bool,
+    latched_chrome_translucent: bool,
+    pub safe_graphics: bool,
+    pub org_mdm_min_opacity_pct: Option<u8>,
     last_effect_intent: EffectIntent,
     backend: Box<dyn SurfaceBackend>,
     parts: PartViewHost,
@@ -156,11 +171,8 @@ impl DesktopShell {
         let probes = srx_sys::detect_host_probes_fast();
         let host_snapshot =
             host_snapshot_from_sys(&probes, theme_id, BackdropMode::Auto, DEFAULT_REFRESH_MHZ);
-        let tier_range = if kiosk_tv {
-            TierRange::new(FidelityProfile::Flat, FidelityProfile::Flat)
-        } else {
-            TierRange::new(FidelityProfile::Flat, FidelityProfile::Optical)
-        };
+        let tier_range =
+            crate::backend::track_a_platform_tier_range(std::env::consts::OS, kiosk_tv);
         let mut morph_engine = MorphPolicyEngine::new(tier_range);
         let startup_profile = morph_engine.active_profile();
         let startup_hz = (host_snapshot.display_refresh_mhz / 1_000).max(1);
@@ -224,6 +236,13 @@ impl DesktopShell {
             optical_pipeline: crate::optical::OpticalBlurPipeline::new(),
             last_ui_pressure: None,
             ui_pressure_dropped_total: 0,
+            chrome_opacity_requested_pct: None,
+            chrome_opacity_effective_pct: 100,
+            chrome_opacity_clamp_reason: None,
+            chrome_opacity_reopen_required: false,
+            latched_chrome_translucent: false,
+            safe_graphics: false,
+            org_mdm_min_opacity_pct: None,
             last_effect_intent,
             backend,
             parts,
@@ -1286,6 +1305,9 @@ impl DesktopShell {
 
     /// Formats the compact status-bar fidelity chip for wide or narrow desktop viewports.
     pub fn morph_status_chip(&self, narrow_desktop: bool) -> String {
+        if let Some(paused) = self.fx_pause_chip_label() {
+            return paused.to_owned();
+        }
         let profile = self.morph_engine.active_profile();
         if narrow_desktop {
             let tier = profile.short_code();
@@ -1302,6 +1324,76 @@ impl DesktopShell {
                 format!("FX: {label}")
             }
         }
+    }
+
+    /// Returns the explicit pause provenance chip when effects pause for LLM or battery pressure.
+    #[must_use]
+    pub fn fx_pause_chip_label(&self) -> Option<&'static str> {
+        let llm_pressured = self
+            .last_ui_pressure
+            .as_ref()
+            .is_some_and(|p| p.llm_active && p.pressure != srx_proto::PressureLevel::Nominal);
+        if llm_pressured
+            || self.morph_engine.last_clamp_reason() == Some(srx_kit::ClampReason::LlmYield)
+        {
+            Some("FX: Paused · LLM")
+        } else if self.morph_engine.last_clamp_reason() == Some(srx_kit::ClampReason::BatterySaver)
+        {
+            Some("FX: Paused · Battery")
+        } else {
+            None
+        }
+    }
+
+    /// Updates Zone 2 (`Chrome`) opacity (`0..=100` integer), keeping Zone 1 (`MainStage`) opaque.
+    ///
+    /// Enforces monotonic tighten-only precedence: `--safe-graphics` and Win/Linux `<= F3`
+    /// fail-closed lock opacity to `100%`; `OrgMdm` floor only raises opacity, never lowers it.
+    pub fn set_chrome_opacity_pct(
+        &mut self,
+        requested: Option<u8>,
+        org_mdm_min_pct: Option<u8>,
+        safe_graphics: bool,
+    ) -> (u8, Option<&str>, bool) {
+        self.chrome_opacity_requested_pct = requested.map(srx_kit::clamp_chrome_opacity_pct);
+        self.org_mdm_min_opacity_pct = org_mdm_min_pct.map(srx_kit::clamp_chrome_opacity_pct);
+        self.safe_graphics = safe_graphics;
+        let base = self.chrome_opacity_requested_pct.unwrap_or(100);
+        let (effective, reason) = if safe_graphics {
+            (100, Some("safe_graphics".to_owned()))
+        } else if self.kiosk_tv {
+            (100, Some("tv_kiosk_locked".to_owned()))
+        } else if self.theme_id.is_high_contrast() || self.theme_id == ThemeId::ShunyaDark {
+            (100, Some("theme_opaque_locked".to_owned()))
+        } else if !cfg!(target_os = "macos") {
+            (100, Some("platform_fail_closed_f3".to_owned()))
+        } else if let Some(min_pct) = self.org_mdm_min_opacity_pct
+            && base < min_pct
+        {
+            (min_pct, Some("org_mdm_min_opacity".to_owned()))
+        } else {
+            (base, None)
+        };
+        self.chrome_opacity_effective_pct = effective;
+        self.chrome_opacity_clamp_reason = reason;
+        self.chrome_opacity_reopen_required = (effective < 100) != self.latched_chrome_translucent;
+        (
+            effective,
+            self.chrome_opacity_clamp_reason.as_deref(),
+            self.chrome_opacity_reopen_required,
+        )
+    }
+
+    /// Latches current chrome translucency on native window open or in-process reopen.
+    pub fn latch_chrome_opacity_on_window_open(&mut self) {
+        self.latched_chrome_translucent = self.chrome_opacity_effective_pct < 100;
+        self.chrome_opacity_reopen_required = false;
+    }
+
+    /// Returns the Zone 1 (`MainStage`) alpha value (`1.0` strictly opaque in Track A `Gfx-M1`).
+    #[must_use]
+    pub const fn zone1_alpha(&self) -> f32 {
+        zone1_main_stage_alpha()
     }
 
     /// Atomically flushes scrubbed `.srxcap` telemetry to `dir/filename` (`INV-GUI-11`).

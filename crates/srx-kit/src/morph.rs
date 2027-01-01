@@ -1845,6 +1845,13 @@ pub struct UserSurfaceConfig {
     pub status_bar_auto_hide: Option<bool>,
     pub send_on_enter: Option<bool>,
     pub gestures_enabled: Option<bool>,
+    pub chrome_opacity_pct: Option<u8>,
+}
+
+/// Clamps an integer chrome opacity percentage to the valid `0..=100` range.
+#[must_use]
+pub const fn clamp_chrome_opacity_pct(pct: u8) -> u8 {
+    if pct > 100 { 100 } else { pct }
 }
 
 fn parse_bool_strict(raw: &str) -> Option<bool> {
@@ -1912,7 +1919,7 @@ fn strip_toml_quotes(raw: &str) -> &str {
 
 /// Parses `[surface]` keys (`profile`, `level_pct`, `backdrop_mode`, `density`,
 /// `chrome_posture`, `tabs_auto_hide`, `status_bar_auto_hide`, `send_on_enter`,
-/// `gestures_enabled`) from user-global TOML text.
+/// `gestures_enabled`, `chrome_opacity_pct`) from user-global TOML text.
 #[must_use]
 pub fn read_user_global_surface_config_from_text(toml_text: &str) -> UserSurfaceConfig {
     let mut cfg = UserSurfaceConfig::default();
@@ -1985,6 +1992,13 @@ pub fn read_user_global_surface_config_from_text(toml_text: &str) -> UserSurface
                     cfg.gestures_enabled = Some(b);
                 }
             }
+            "chrome_opacity_pct" => {
+                if let Ok(pct) = val.trim().parse::<u8>()
+                    && pct <= 100
+                {
+                    cfg.chrome_opacity_pct = Some(pct);
+                }
+            }
             _ => {}
         }
     }
@@ -2051,6 +2065,13 @@ fn update_surface_config_toml_edit(existing: &str, cfg: UserSurfaceConfig) -> Op
     if let Some(v) = cfg.gestures_enabled {
         set_toml_value_preserving_decor(table, "gestures_enabled", toml_edit::Value::from(v));
     }
+    if let Some(pct) = cfg.chrome_opacity_pct {
+        set_toml_value_preserving_decor(
+            table,
+            "chrome_opacity_pct",
+            toml_edit::Value::from(i64::from(clamp_chrome_opacity_pct(pct))),
+        );
+    }
     let mut out = doc.to_string();
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
@@ -2070,6 +2091,7 @@ pub fn update_surface_config_toml(existing: &str, cfg: UserSurfaceConfig) -> Str
         && cfg.status_bar_auto_hide.is_none()
         && cfg.send_on_enter.is_none()
         && cfg.gestures_enabled.is_none()
+        && cfg.chrome_opacity_pct.is_none()
     {
         return existing.to_owned();
     }
@@ -2082,9 +2104,9 @@ pub fn update_surface_config_toml(existing: &str, cfg: UserSurfaceConfig) -> Str
     let mut out_lines: Vec<String> = Vec::new();
     let mut in_surface = false;
     let mut saw_surface = false;
-    let mut written = [false; 9];
+    let mut written = [false; 10];
 
-    let flush_missing = |lines: &mut Vec<String>, w: &mut [bool; 9]| {
+    let flush_missing = |lines: &mut Vec<String>, w: &mut [bool; 10]| {
         if !w[0]
             && let Some(profile) = cfg.profile
         {
@@ -2138,6 +2160,15 @@ pub fn update_surface_config_toml(existing: &str, cfg: UserSurfaceConfig) -> Str
         {
             lines.push(format!("gestures_enabled = {v}"));
             w[8] = true;
+        }
+        if !w[9]
+            && let Some(pct) = cfg.chrome_opacity_pct
+        {
+            lines.push(format!(
+                "chrome_opacity_pct = {}",
+                clamp_chrome_opacity_pct(pct)
+            ));
+            w[9] = true;
         }
     };
 
@@ -2254,6 +2285,17 @@ pub fn update_surface_config_toml(existing: &str, cfg: UserSurfaceConfig) -> Str
                         if let Some(v) = cfg.gestures_enabled {
                             out_lines.push(format_kv(raw_line, "gestures_enabled", &v.to_string()));
                             written[8] = true;
+                            continue;
+                        }
+                    }
+                    "chrome_opacity_pct" if cfg.chrome_opacity_pct.is_some() => {
+                        if let Some(pct) = cfg.chrome_opacity_pct {
+                            out_lines.push(format_kv(
+                                raw_line,
+                                "chrome_opacity_pct",
+                                &clamp_chrome_opacity_pct(pct).to_string(),
+                            ));
+                            written[9] = true;
                             continue;
                         }
                     }

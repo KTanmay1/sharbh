@@ -2654,7 +2654,10 @@ impl DesktopDaemonClient {
         ))
     }
 
-    /// Reports a Phase-B [`srx_proto::UiEffectsYieldAck`] to `srxd` (`CMD_UI_EFFECTS_YIELD`, `0x032B`).
+    /// Reports a [`srx_proto::UiEffectsYieldAck`] to `srxd` (`CMD_UI_EFFECTS_YIELD`, `0x032B`).
+    ///
+    /// Track A `Gfx-M1` stock GPUI allocates `0 B` of offscreen targets, so live reports send
+    /// `reclaimed_bytes = 0`. Advisory `CMD_UI_PRESSURE_PUSH` (`0x032A`) sends zero `ACK`.
     #[cfg(unix)]
     pub fn report_ui_effects_yield_ack(
         &self,

@@ -2133,3 +2133,71 @@ fn desktop_shell_tracks_viewport_width_and_medium_breakpoint_1301() {
             .is_some_and(|cur| shell.parts().visible_regions().contains(&cur))
     );
 }
+
+#[test]
+fn gfx_m1_zone1_opaque_win_linux_fail_closed_and_honest_zero_yield_ack() {
+    use srx_kit::{GpuAdapterKind, RemoteKind};
+    use srx_proto::{FidelityProfile, UiEffectsYieldRequest};
+    use srx_ui::backend::{track_a_platform_tier_range, track_a_supports_backdrop_blur};
+    use srx_ui::shell::zone1_main_stage_alpha;
+
+    let mut shell = DesktopShell::new(
+        Box::new(HeadlessDesktopBackend::default()),
+        false,
+        ThemeId::SharbhDark,
+    );
+    assert_eq!(zone1_main_stage_alpha(), 1.0);
+    assert_eq!(shell.zone1_alpha(), 1.0);
+
+    // Windows and Linux fail closed to <= F3 Balanced and disable backdrop vibrancy.
+    assert_eq!(
+        track_a_platform_tier_range("windows", false).max,
+        FidelityProfile::Balanced
+    );
+    assert_eq!(
+        track_a_platform_tier_range("linux", false).max,
+        FidelityProfile::Balanced
+    );
+    assert!(!track_a_supports_backdrop_blur(
+        "windows",
+        GpuAdapterKind::Discrete,
+        RemoteKind::Local,
+        false
+    ));
+    assert!(!track_a_supports_backdrop_blur(
+        "linux",
+        GpuAdapterKind::Discrete,
+        RemoteKind::Local,
+        false
+    ));
+
+    // Stock GPUI Track A shell reports reclaimed_bytes == 0 honestly on 0x032B.
+    let ack = shell.handle_ui_effects_yield(
+        &UiEffectsYieldRequest {
+            seq: 42,
+            reclaim_offscreen_targets: true,
+            reason: "llm_pressure".to_owned(),
+        },
+        1_000,
+    );
+    assert_eq!(ack.seq, 42);
+    assert_eq!(ack.reclaimed_bytes, 0);
+    assert!(ack.effects_paused);
+
+    // High-contrast and ShunyaDark lock chrome opacity to 100% without triggering a Reopen loop.
+    for locked_theme in [ThemeId::ShunyaDark, ThemeId::HcDark] {
+        let mut locked = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            locked_theme,
+        );
+        let (effective, reason, reopen_required) =
+            locked.set_chrome_opacity_pct(Some(60), None, false);
+        assert_eq!(effective, 100, "theme {locked_theme:?} must stay opaque");
+        assert_eq!(reason, Some("theme_opaque_locked"));
+        assert!(
+            !reopen_required,
+            "theme {locked_theme:?} must not loop reopen"
+        );
+    }
+}

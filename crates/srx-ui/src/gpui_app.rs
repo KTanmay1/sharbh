@@ -68,8 +68,12 @@ pub use crate::gpui::state::{
 pub use crate::gpui::window::{
     NativeBenchOptions, run_native_bench, run_native_window, run_native_window_with_fonts,
     run_native_window_with_morph, run_native_window_with_morph_level,
+    run_native_window_with_surface_config,
 };
-pub use crate::gpui::window::{native_backend_label, resolve_native_window_background};
+pub use crate::gpui::window::{
+    WindowReopenSnapshot, native_backend_label, resolve_native_window_background,
+    resolve_reopen_effective_backdrop,
+};
 
 pub struct SharbhDesktopView {
     pub shell: DesktopShell,
@@ -1205,6 +1209,39 @@ impl Render for SharbhDesktopView {
                         .bottom(px(8.0))
                         .right(px(12.0))
                         .child(crate::gpui::chrome::render_canvas_turn0_hint_chip(self, cx)),
+                );
+            }
+            if chrome_policy.mask.hide_status_bar
+                && !self.status_bar_peek_open
+                && let Some(pause_label) = self.shell.fx_pause_chip_label()
+            {
+                root = root.child(
+                    div()
+                        .id("transient-fx-pause-toast")
+                        .debug_selector(|| "transient-fx-pause-toast".to_owned())
+                        .absolute()
+                        .bottom(px(36.0))
+                        .right(px(12.0))
+                        .px_2()
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .bg(crate::gpui::tokens::rgba8(
+                            self.shell.active_palette().chrome().bg_elevated,
+                        ))
+                        .border_1()
+                        .border_color(crate::gpui::tokens::rgba8(
+                            self.shell.active_palette().chrome().status_warn,
+                        ))
+                        .text_xs()
+                        .text_color(crate::gpui::tokens::rgba8(
+                            self.shell.active_palette().chrome().status_warn,
+                        ))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_morph_popover();
+                            cx.notify();
+                        }))
+                        .child(pause_label),
                 );
             }
         }

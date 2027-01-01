@@ -100,6 +100,13 @@ impl SharbhDesktopView {
             if let Some(status_auto_hide) = cfg.status_bar_auto_hide {
                 self.workbench_surface_cfg.status_bar_auto_hide = status_auto_hide;
             }
+            if cfg.chrome_opacity_pct.is_some() {
+                let _ = self.shell.set_chrome_opacity_pct(
+                    cfg.chrome_opacity_pct,
+                    self.shell.org_mdm_min_opacity_pct,
+                    self.shell.safe_graphics,
+                );
+            }
         }
     }
 
@@ -517,8 +524,51 @@ impl SharbhDesktopView {
             status_bar_auto_hide: Some(self.workbench_surface_cfg.status_bar_auto_hide),
             send_on_enter: Some(self.workbench_surface_cfg.send_on_enter),
             gestures_enabled: Some(self.workbench_surface_cfg.gestures_enabled),
+            chrome_opacity_pct: self.shell.chrome_opacity_requested_pct,
         };
         let _ = srx_kit::write_user_surface_config(path, cfg);
+    }
+
+    /// Updates Zone 2 (`Chrome`) opacity (`0..=100` integer), persists `[surface]`, and marks chrome dirty.
+    pub fn apply_chrome_opacity_change(&mut self, requested: Option<u8>) {
+        let (_effective, _reason, reopen_required) = self.shell.set_chrome_opacity_pct(
+            requested,
+            self.shell.org_mdm_min_opacity_pct,
+            self.shell.safe_graphics,
+        );
+        self.status_message = if reopen_required {
+            "Chrome opacity updated. Reopen window to apply backdrop.".to_owned()
+        } else {
+            format!(
+                "Chrome opacity: {}%",
+                self.shell.chrome_opacity_effective_pct
+            )
+        };
+        self.persist_surface_preferences();
+        self.mark_region_dirty(PartRegion::TopBar);
+        self.mark_region_dirty(PartRegion::StatusBar);
+    }
+
+    /// Captures live `srxd` session IDs and surface state for in-process window replacement.
+    #[must_use]
+    pub fn window_reopen_session_snapshot(&self) -> crate::gpui::window::WindowReopenSnapshot {
+        crate::gpui::window::WindowReopenSnapshot {
+            state_dir: self.shell.daemon_state_dir(),
+            workspace_root: self.workspace.root.clone(),
+            selected_worktree: self.selected_worktree.clone(),
+            selected_run: self.selected_run.clone(),
+            selected_session: self.selected_session.clone(),
+            session_cursors: self.session_cursors.clone(),
+            kiosk_tv: self.shell.is_kiosk_tv(),
+            theme_id: self.shell.theme_id(),
+            cvd_safe: self.shell.is_cvd_safe(),
+            backdrop_mode: self.shell.host_snapshot.backdrop_mode,
+            requested_profile: self.shell.morph_slider.preferred_profile,
+            requested_level_pct: Some(self.shell.morph_slider.level_pct),
+            chrome_opacity_requested_pct: self.shell.chrome_opacity_requested_pct,
+            org_mdm_min_opacity_pct: self.shell.org_mdm_min_opacity_pct,
+            safe_graphics: self.shell.safe_graphics,
+        }
     }
 
     /// Applies a Morph Level Slider update, updates status text, and persists `[surface]`.

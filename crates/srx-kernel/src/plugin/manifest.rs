@@ -1500,12 +1500,19 @@ pub fn parse_repo_plugins_toml(raw: &str) -> Result<RepoPluginsConfig, KernelErr
     }
     let table: toml::Value =
         toml::from_str(raw).map_err(|e| deny(format!("invalid repo plugins.toml syntax: {e}")))?;
-    if let Some(root) = table.as_table()
-        && (root.contains_key("taps") || root.contains_key("tap"))
-    {
-        return Err(deny(
-            "repo plugins.toml cannot override taps (ConfigWeakenDenied)",
-        ));
+    if let Some(root) = table.as_table() {
+        if root.contains_key("taps") || root.contains_key("tap") {
+            return Err(deny(
+                "repo plugins.toml cannot override taps (ConfigWeakenDenied)",
+            ));
+        }
+        for key in ["surface", "graphics", "shader"] {
+            if root.contains_key(key) {
+                return Err(deny(format!(
+                    "repo plugins.toml cannot override [{key}] (ConfigWeakenDenied)"
+                )));
+            }
+        }
     }
     let cfg: RepoPluginsConfig =
         toml::from_str(raw).map_err(|e| deny(format!("invalid repo plugins.toml schema: {e}")))?;

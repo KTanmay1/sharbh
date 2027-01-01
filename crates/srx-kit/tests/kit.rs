@@ -2165,3 +2165,39 @@ fn srxcap_ring_records_boot_and_shell_perf_telemetry_with_redaction_and_bounds()
             .any(|l| l.starts_with("[shell_perf] memory.pss_kib="))
     );
 }
+
+#[test]
+fn chrome_opacity_pct_enforces_integer_0_to_100_bounds() {
+    use srx_kit::{
+        UserSurfaceConfig, clamp_chrome_opacity_pct, read_user_global_surface_config_from_text,
+        update_surface_config_toml,
+    };
+
+    assert_eq!(clamp_chrome_opacity_pct(0), 0);
+    assert_eq!(clamp_chrome_opacity_pct(75), 75);
+    assert_eq!(clamp_chrome_opacity_pct(100), 100);
+    assert_eq!(clamp_chrome_opacity_pct(150), 100);
+
+    let ok = read_user_global_surface_config_from_text("[surface]\nchrome_opacity_pct = 85\n");
+    assert_eq!(ok.chrome_opacity_pct, Some(85));
+
+    for bad in [
+        "[surface]\nchrome_opacity_pct = 101\n",
+        "[surface]\nchrome_opacity_pct = -5\n",
+        "[surface]\nchrome_opacity_pct = 0.75\n",
+        "[surface]\nchrome_opacity_pct = \"80\u{202E}\"\n",
+    ] {
+        let parsed = read_user_global_surface_config_from_text(bad);
+        assert_eq!(parsed.chrome_opacity_pct, None, "must reject: {bad}");
+    }
+
+    let updated = update_surface_config_toml(
+        "[surface]\nlevel_pct = 60\n",
+        UserSurfaceConfig {
+            chrome_opacity_pct: Some(120),
+            ..Default::default()
+        },
+    );
+    assert!(updated.contains("chrome_opacity_pct = 100"));
+    assert!(updated.contains("level_pct = 60"));
+}
