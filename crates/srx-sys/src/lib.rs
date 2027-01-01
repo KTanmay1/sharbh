@@ -164,6 +164,18 @@ pub trait OsFs: Send + Sync {
         rel_path: &str,
         bytes: &[u8],
     ) -> Result<(), SysError>;
+
+    /// Atomically writes `bytes` to a file strictly beneath `root`, keeping an existing
+    /// regular target's Unix permission bits. A new file keeps the private `0600` creation
+    /// mode. Non-Unix targets have no mode bits. The default forwards to `write_atomic_under`.
+    fn write_atomic_preserving_under(
+        &self,
+        root: &ConfinedDir,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), SysError> {
+        self.write_atomic_under(root, rel_path, bytes)
+    }
 }
 
 /// Process environment reader.

@@ -223,6 +223,29 @@ mod imp {
         write_atomic_under_mode(root, rel_path, bytes, None)
     }
 
+    /// Writes `bytes` atomically beneath `root`, keeping the permission bits of an existing
+    /// regular target. A new file keeps the private `0600` creation mode.
+    pub(super) fn write_atomic_preserving_under(
+        root: &ConfinedDir,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), SysError> {
+        let mode = existing_regular_mode(root, rel_path);
+        write_atomic_under_mode(root, rel_path, bytes, mode)
+    }
+
+    /// Reads the `rwx` bits of an existing regular target beneath `root`. Returns `None` when
+    /// the target is absent, a symlink, or not a regular file, so a new file keeps the private
+    /// `0600` creation mode and a non-regular target still fails closed in the write path.
+    fn existing_regular_mode(root: &ConfinedDir, rel_path: &str) -> Option<u32> {
+        let parts = validate_rel_components(rel_path).ok()?;
+        let (leaf, parents) = parts.split_last()?;
+        let parent_fd = walk_parents(root, parents, false).ok()?;
+        let st = rustix::fs::statat(&parent_fd, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
+            .then(|| u32::from(st.st_mode) & 0o777)
+    }
+
     /// Writes `bytes` atomically beneath `root` and applies the permission bits in `mode`
     /// to the temp file before the rename. `None` keeps the private `0600` creation mode.
     pub(super) fn write_atomic_under_mode(
@@ -401,6 +424,15 @@ mod imp {
         write_atomic_under_mode(root, rel_path, bytes, None)
     }
 
+    /// Windows has no Unix mode bits, so this forwards to `write_atomic_under`.
+    pub(super) fn write_atomic_preserving_under(
+        root: &ConfinedDir,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), SysError> {
+        write_atomic_under(root, rel_path, bytes)
+    }
+
     /// Writes `bytes` atomically beneath `root`. Windows has no Unix mode bits, so `_mode`
     /// is accepted for API parity and ignored.
     pub(super) fn write_atomic_under_mode(
@@ -487,6 +519,15 @@ impl OsFs for NativeFs {
         bytes: &[u8],
     ) -> Result<(), SysError> {
         imp::write_atomic_under(root, rel_path, bytes)
+    }
+
+    fn write_atomic_preserving_under(
+        &self,
+        root: &ConfinedDir,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), SysError> {
+        imp::write_atomic_preserving_under(root, rel_path, bytes)
     }
 }
 
@@ -1838,6 +1879,66 @@ mod fs_atomic_tests {
             NativeFs
                 .write_atomic_under(&root, "sub_dir", b"bad")
                 .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserving_under_keeps_existing_mode_and_defaults_new_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-sys-fs-keepmode-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let root = ConfinedDir::open(&dir).unwrap_or_else(|e| panic!("open root: {e}"));
+
+        // An existing executable or read-only file keeps its mode across the atomic replace.
+        for mode in [0o755u32, 0o444u32] {
+            let rel = format!("script_{mode:o}.sh");
+            assert!(
+                NativeFs
+                    .write_atomic_under(&root, &rel, b"#!/bin/sh\necho one\n")
+                    .is_ok()
+            );
+            fs::set_permissions(dir.join(&rel), fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|e| panic!("set {mode:o}: {e}"));
+            assert!(
+                NativeFs
+                    .write_atomic_preserving_under(&root, &rel, b"#!/bin/sh\necho two\n")
+                    .is_ok()
+            );
+            let got = fs::symlink_metadata(dir.join(&rel))
+                .unwrap_or_else(|e| panic!("stat {rel}: {e}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                got, mode,
+                "preserving write must keep {rel} at {mode:o}, found {got:o}"
+            );
+        }
+
+        // A brand-new file keeps the private 0600 creation mode.
+        assert!(
+            NativeFs
+                .write_atomic_preserving_under(&root, "fresh.txt", b"new\n")
+                .is_ok()
+        );
+        let fresh = fs::symlink_metadata(dir.join("fresh.txt"))
+            .unwrap_or_else(|e| panic!("stat fresh: {e}"))
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            fresh, 0o600,
+            "a new file must default to 0600, found {fresh:o}"
         );
 
         let _ = fs::remove_dir_all(&dir);

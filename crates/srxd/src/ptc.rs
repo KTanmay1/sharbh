@@ -2533,7 +2533,7 @@ fn execute_local_mutation_item(
         other => return Err((format!("unsupported local mutation tool '{other}'"), false)),
     };
 
-    fs.write_atomic_under(&root, rel_path, &new_bytes)
+    fs.write_atomic_preserving_under(&root, rel_path, &new_bytes)
         .map_err(|e| (e.to_string(), false))?;
     let post_digest = sha256_digest(&new_bytes);
     preimage_entries.push(PtcPreimageEntry {
@@ -2596,7 +2596,7 @@ fn rollback_preimages_lifo(
                     && sha256_digest(&bytes) == pre
                     && verify_confined_no_parent_symlink(root.as_path(), &entry.rel_path).is_ok()
                     && fs
-                        .write_atomic_under(&root, &entry.rel_path, &bytes)
+                        .write_atomic_preserving_under(&root, &entry.rel_path, &bytes)
                         .is_ok()
                 {
                     rolled.push(entry.rel_path.clone());
