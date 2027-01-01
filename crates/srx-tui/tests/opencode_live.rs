@@ -215,7 +215,10 @@ mod unix_tui_opencode_tests {
         assert!(w5_log.contains("[review] added"), "{w5_log}");
         assert!(w5_log.contains("Walkthrough Required"), "{w5_log}");
         assert!(w5_log.contains("[voice]"), "{w5_log}");
-        assert!(w5_log.contains("[export] sanitized=true"), "{w5_log}");
+        assert!(
+            w5_log.contains("[export] wrote ") && w5_log.contains("sanitized=true"),
+            "{w5_log}"
+        );
         assert!(w5_log.contains("[pair] sharbh://pair?"), "{w5_log}");
         assert!(w5_log.contains("[auth] status="), "{w5_log}");
         assert!(w5_log.contains("[interrupt] requested for"), "{w5_log}");
