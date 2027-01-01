@@ -1707,6 +1707,22 @@ async fn handle_client(
     }
 
     if req.method == "POST"
+        && req.path.starts_with("/api/v1/design/")
+        && let Err(msg) = validate_gateway_design_body(&req.path, &req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
+        && (req.path == "/api/v1/media/preview" || req.path == "/api/v1/media/open")
+        && let Err(msg) = validate_gateway_media_body(&req.path, &req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
         && req.path == "/api/v1/approvals/decide"
         && let Err(msg) = validate_gateway_approval_decide_body(&req.body)
     {
@@ -7450,6 +7466,104 @@ fn validate_gateway_learn_body(path: &str, body: &[u8]) -> Result<(), &'static s
     Ok(())
 }
 
+fn is_valid_gateway_worktree_id(raw: &str) -> bool {
+    !has_unsafe_gateway_field_char(raw)
+        && raw.len() <= 128
+        && raw.trim() == raw
+        && raw != ".."
+        && !raw.contains(['/', '\\'])
+        && !raw.chars().any(char::is_whitespace)
+}
+
+fn is_valid_gateway_confined_rel_path(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 4_096
+        && raw.trim() == raw
+        && !raw.starts_with(['/', '\\'])
+        && !raw.contains(':')
+        && !has_unsafe_gateway_field_char(raw)
+        && raw.split(['/', '\\']).all(|seg| seg != "..")
+}
+
+fn validate_gateway_design_body(path: &str, body: &[u8]) -> Result<(), &'static str> {
+    match path {
+        "/api/v1/design/overlay" => {
+            let req: srx_proto::DesignOverlayToggleReq =
+                serde_json::from_slice(body).map_err(|_| "invalid design overlay payload")?;
+            if req.toggle_modes.len() > 8 {
+                return Err("toggle_modes exceeds maximum length of 8");
+            }
+            for raw in &req.toggle_modes {
+                if has_unsafe_gateway_field_char(raw)
+                    || !matches!(
+                        raw.trim().to_ascii_lowercase().as_str(),
+                        "a" | "alignment" | "g" | "grid" | "d" | "dimensions"
+                    )
+                {
+                    return Err("design overlay mode is invalid");
+                }
+            }
+            if let Some(cols) = req.grid_columns
+                && !(1..=64).contains(&cols)
+            {
+                return Err("grid_columns must be within 1..=64");
+            }
+            if let Some(baseline) = req.grid_baseline_px
+                && baseline < 1
+            {
+                return Err("grid_baseline_px must be >= 1");
+            }
+        }
+        "/api/v1/design/sourcemap" => {
+            let req: srx_proto::DesignSourcemapResolveReq =
+                serde_json::from_slice(body).map_err(|_| "invalid design sourcemap payload")?;
+            if !is_valid_gateway_worktree_id(&req.worktree_id) {
+                return Err("worktree_id is invalid");
+            }
+            if !is_valid_gateway_confined_rel_path(&req.map_rel_path) {
+                return Err("map_rel_path is invalid");
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_gateway_media_body(path: &str, body: &[u8]) -> Result<(), &'static str> {
+    match path {
+        "/api/v1/media/preview" => {
+            let req: srx_proto::MediaRenderPreviewReq =
+                serde_json::from_slice(body).map_err(|_| "invalid media preview payload")?;
+            if !is_valid_gateway_worktree_id(&req.worktree_id) {
+                return Err("worktree_id is invalid");
+            }
+            if !is_valid_gateway_confined_rel_path(&req.rel_path)
+                || req.rel_path.to_ascii_lowercase().ends_with(".svgz")
+            {
+                return Err("media rel_path is invalid");
+            }
+            if !(1..=2_048).contains(&req.max_width) || !(1..=2_048).contains(&req.max_height) {
+                return Err("preview dimensions must be within 1..=2048");
+            }
+            if req.page_index > 4_096 {
+                return Err("preview page_index must be <= 4096");
+            }
+        }
+        "/api/v1/media/open" => {
+            let req: srx_proto::MediaStatRangeReq =
+                serde_json::from_slice(body).map_err(|_| "invalid media open payload")?;
+            if !is_valid_gateway_worktree_id(&req.worktree_id) {
+                return Err("worktree_id is invalid");
+            }
+            if !is_valid_gateway_confined_rel_path(&req.rel_path) {
+                return Err("media rel_path is invalid");
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod opencode_tests {
     use super::*;
@@ -10664,6 +10778,104 @@ mod opencode_tests {
             ),
         ] {
             assert!(validate_gateway_learn_body(path, bad).is_err());
+        }
+    }
+
+    #[test]
+    fn wave35_gateway_validates_design_and_media_routes_fail_closed() {
+        for (path, ok) in [
+            (
+                "/api/v1/design/overlay",
+                br#"{"toggle_modes":["A","grid"],"reset":false,"grid_columns":12,"grid_baseline_px":4}"#
+                    .as_slice(),
+            ),
+            (
+                "/api/v1/design/sourcemap",
+                br#"{"worktree_id":"","map_rel_path":"dist/app.js.map","generated_line":1,"generated_column":2}"#
+                    .as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_design_body(path, ok).is_ok());
+        }
+        for (path, bad) in [
+            (
+                "/api/v1/design/overlay",
+                br#"{"toggle_modes":["A\u202e"]}"#.as_slice(),
+            ),
+            (
+                "/api/v1/design/overlay",
+                br#"{"toggle_modes":["Z"]}"#.as_slice(),
+            ),
+            (
+                "/api/v1/design/overlay",
+                br#"{"grid_columns":0}"#.as_slice(),
+            ),
+            (
+                "/api/v1/design/overlay",
+                br#"{"grid_columns":65}"#.as_slice(),
+            ),
+            (
+                "/api/v1/design/overlay",
+                br#"{"grid_baseline_px":0}"#.as_slice(),
+            ),
+            (
+                "/api/v1/design/sourcemap",
+                br#"{"worktree_id":"../wt","map_rel_path":"dist/app.js.map","generated_line":0,"generated_column":0}"#
+                    .as_slice(),
+            ),
+            (
+                "/api/v1/design/sourcemap",
+                br#"{"worktree_id":"","map_rel_path":"../secret.map","generated_line":0,"generated_column":0}"#
+                    .as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_design_body(path, bad).is_err());
+        }
+
+        for (path, ok) in [
+            (
+                "/api/v1/media/preview",
+                br#"{"worktree_id":"","rel_path":"assets/logo.png","max_width":512,"max_height":512,"page_index":0}"#
+                    .as_slice(),
+            ),
+            (
+                "/api/v1/media/open",
+                br#"{"worktree_id":"default","rel_path":"docs/spec.pdf"}"#.as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_media_body(path, ok).is_ok());
+        }
+        for (path, bad) in [
+            (
+                "/api/v1/media/preview",
+                br#"{"worktree_id":"","rel_path":"assets/logo.svgz","max_width":512,"max_height":512,"page_index":0}"#
+                    .as_slice(),
+            ),
+            (
+                "/api/v1/media/preview",
+                br#"{"worktree_id":"","rel_path":"assets/logo.png","max_width":0,"max_height":512,"page_index":0}"#
+                    .as_slice(),
+            ),
+            (
+                "/api/v1/media/preview",
+                br#"{"worktree_id":"","rel_path":"assets/logo.png","max_width":2049,"max_height":512,"page_index":0}"#
+                    .as_slice(),
+            ),
+            (
+                "/api/v1/media/preview",
+                br#"{"worktree_id":"","rel_path":"docs/spec.pdf","max_width":512,"max_height":512,"page_index":4097}"#
+                    .as_slice(),
+            ),
+            (
+                "/api/v1/media/open",
+                br#"{"worktree_id":"wt\u202e","rel_path":"docs/spec.pdf"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/media/open",
+                br#"{"worktree_id":"","rel_path":"../etc/passwd"}"#.as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_media_body(path, bad).is_err());
         }
     }
 }

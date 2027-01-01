@@ -16630,21 +16630,8 @@ fn dispatch(
                 serde_json::from_slice(&req.body)
                     .map_err(|e| WebError::BadRequest(format!("Invalid media preview JSON: {e}")));
             let res = parsed.and_then(|body| {
-                let rel_ok = !body.rel_path.is_empty()
-                    && body.rel_path.len() <= 4096
-                    && body.rel_path.trim() == body.rel_path
-                    && !body.rel_path.starts_with(['/', '\\'])
-                    && !body.rel_path.contains(':')
-                    && !body.rel_path.chars().any(is_unsafe_drawer_char)
-                    && body.rel_path.split(['/', '\\']).all(|seg| seg != "..");
-                let wt_ok = body.worktree_id.len() <= 128
-                    && body.worktree_id.trim() == body.worktree_id
-                    && body.worktree_id != ".."
-                    && !body.worktree_id.contains(['/', '\\'])
-                    && !body.worktree_id.chars().any(is_unsafe_drawer_char);
-                if !rel_ok || !wt_ok {
-                    return Err(WebError::BadRequest("Invalid media rel_path.".to_owned()));
-                }
+                validate_web_media_preview(&body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg.state_dir.as_deref().ok_or_else(|| {
                     WebError::BadRequest("Daemon state_dir not configured.".to_owned())
                 })?;
@@ -16705,6 +16692,8 @@ fn dispatch(
                 "/api/v1/browser/resize" => serde_json::from_slice::<BrowserResizeReq>(&req.body)
                     .map_err(|e| WebError::BadRequest(format!("Invalid browser resize JSON: {e}")))
                     .and_then(|body| {
+                        validate_web_browser_resize(&body)
+                            .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                         let sd = cfg.state_dir.as_deref().ok_or_else(|| {
                             WebError::BadRequest("Daemon state_dir not configured.".to_owned())
                         })?;
@@ -16713,6 +16702,8 @@ fn dispatch(
                 "/api/v1/browser/input" => serde_json::from_slice::<BrowserInputReq>(&req.body)
                     .map_err(|e| WebError::BadRequest(format!("Invalid browser input JSON: {e}")))
                     .and_then(|body| {
+                        validate_web_browser_input(&body)
+                            .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                         let sd = cfg.state_dir.as_deref().ok_or_else(|| {
                             WebError::BadRequest("Daemon state_dir not configured.".to_owned())
                         })?;
@@ -16721,6 +16712,8 @@ fn dispatch(
                 "/api/v1/browser/history" => serde_json::from_slice::<BrowserHistoryReq>(&req.body)
                     .map_err(|e| WebError::BadRequest(format!("Invalid browser history JSON: {e}")))
                     .and_then(|body| {
+                        validate_web_browser_history(&body)
+                            .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                         let sd = cfg.state_dir.as_deref().ok_or_else(|| {
                             WebError::BadRequest("Daemon state_dir not configured.".to_owned())
                         })?;
@@ -16729,6 +16722,8 @@ fn dispatch(
                 "/api/v1/browser/close" => serde_json::from_slice::<BrowserCloseReq>(&req.body)
                     .map_err(|e| WebError::BadRequest(format!("Invalid browser close JSON: {e}")))
                     .and_then(|body| {
+                        validate_web_browser_close(&body)
+                            .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                         let sd = cfg.state_dir.as_deref().ok_or_else(|| {
                             WebError::BadRequest("Daemon state_dir not configured.".to_owned())
                         })?;
@@ -16740,6 +16735,8 @@ fn dispatch(
                             WebError::BadRequest(format!("Invalid design overlay JSON: {e}"))
                         })
                         .and_then(|body| {
+                            validate_web_design_overlay(&body)
+                                .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                             let sd = cfg.state_dir.as_deref().ok_or_else(|| {
                                 WebError::BadRequest("Daemon state_dir not configured.".to_owned())
                             })?;
@@ -16752,23 +16749,8 @@ fn dispatch(
                             WebError::BadRequest(format!("Invalid design sourcemap JSON: {e}"))
                         })
                         .and_then(|body| {
-                            let rel_ok = !body.map_rel_path.is_empty()
-                                && body.map_rel_path.len() <= 4096
-                                && body.map_rel_path.trim() == body.map_rel_path
-                                && !body.map_rel_path.starts_with(['/', '\\'])
-                                && !body.map_rel_path.contains(':')
-                                && !body.map_rel_path.chars().any(is_unsafe_drawer_char)
-                                && body.map_rel_path.split(['/', '\\']).all(|seg| seg != "..");
-                            let wt_ok = body.worktree_id.len() <= 128
-                                && body.worktree_id.trim() == body.worktree_id
-                                && body.worktree_id != ".."
-                                && !body.worktree_id.contains(['/', '\\'])
-                                && !body.worktree_id.chars().any(is_unsafe_drawer_char);
-                            if !rel_ok || !wt_ok {
-                                return Err(WebError::BadRequest(
-                                    "Invalid map_rel_path.".to_owned(),
-                                ));
-                            }
+                            validate_web_design_sourcemap(&body)
+                                .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                             let sd = cfg.state_dir.as_deref().ok_or_else(|| {
                                 WebError::BadRequest("Daemon state_dir not configured.".to_owned())
                             })?;
@@ -25834,126 +25816,175 @@ fn dispatch(
                         }
                     }
                     "/workspace/daemon/design/overlay" => {
-                        let toggle_modes = form
-                            .get("toggle_key")
-                            .map(|k| k.trim().to_owned())
-                            .filter(|k| !k.is_empty())
-                            .into_iter()
-                            .collect::<Vec<_>>();
-                        let reset = form.get("reset").is_some_and(|v| v == "1" || v == "true");
-                        let grid_columns = form
-                            .get("grid_columns")
-                            .and_then(|v| v.trim().parse::<u16>().ok());
-                        match design_daemon_overlay_state(
-                            sd,
-                            &DesignOverlayToggleReq {
-                                toggle_modes,
-                                reset,
-                                grid_columns,
-                                ..DesignOverlayToggleReq::default()
-                            },
-                        ) {
-                            Ok(resp) => (
-                                "alert-ok",
-                                format!(
-                                    "Design overlays: A={} G={} D={} ({} col).",
-                                    resp.alignment, resp.grid, resp.dimensions, resp.grid_columns
-                                ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let raw_key = form.get("toggle_key").map(String::as_str).unwrap_or("");
+                        let raw_cols = form.get("grid_columns").map(String::as_str).unwrap_or("");
+                        if has_unsafe_web_form_char(raw_key) || has_unsafe_web_form_char(raw_cols) {
+                            (
+                                "alert-bad",
+                                "Design overlay input contains invalid characters.".to_owned(),
+                            )
+                        } else {
+                            let parsed_cols = if raw_cols.trim().is_empty() {
+                                Ok(None)
+                            } else {
+                                raw_cols
+                                    .trim()
+                                    .parse::<u16>()
+                                    .map(Some)
+                                    .map_err(|_| "Invalid grid_columns.")
+                            };
+                            match parsed_cols {
+                                Err(msg) => ("alert-bad", msg.to_owned()),
+                                Ok(grid_columns) => {
+                                    let toggle_modes = (!raw_key.trim().is_empty())
+                                        .then(|| raw_key.trim().to_owned())
+                                        .into_iter()
+                                        .collect::<Vec<_>>();
+                                    let reset =
+                                        form.get("reset").is_some_and(|v| v == "1" || v == "true");
+                                    let overlay_req = DesignOverlayToggleReq {
+                                        toggle_modes,
+                                        reset,
+                                        grid_columns,
+                                        ..DesignOverlayToggleReq::default()
+                                    };
+                                    if let Err(msg) = validate_web_design_overlay(&overlay_req) {
+                                        ("alert-bad", msg.to_owned())
+                                    } else {
+                                        match design_daemon_overlay_state(sd, &overlay_req) {
+                                            Ok(resp) => (
+                                                "alert-ok",
+                                                format!(
+                                                    "Design overlays: A={} G={} D={} ({} col).",
+                                                    resp.alignment,
+                                                    resp.grid,
+                                                    resp.dimensions,
+                                                    resp.grid_columns
+                                                ),
+                                            ),
+                                            Err(e) => ("alert-bad", e.to_string()),
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     "/workspace/daemon/design/sourcemap" => {
-                        let map_rel_path = form
-                            .get("map_rel_path")
-                            .map(|s| s.trim().to_owned())
-                            .unwrap_or_default();
-                        let rel_ok = !map_rel_path.is_empty()
-                            && map_rel_path.len() <= 4096
-                            && !map_rel_path.starts_with(['/', '\\'])
-                            && !map_rel_path.contains(':')
-                            && !map_rel_path.chars().any(is_unsafe_drawer_char)
-                            && map_rel_path.split(['/', '\\']).all(|seg| seg != "..");
-                        if !rel_ok {
-                            ("alert-bad", "Invalid map_rel_path.".to_owned())
+                        let raw_rel = form.get("map_rel_path").map(String::as_str).unwrap_or("");
+                        let raw_line = form.get("generated_line").map(String::as_str).unwrap_or("");
+                        let raw_col = form
+                            .get("generated_column")
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        if has_unsafe_web_form_char(raw_rel)
+                            || has_unsafe_web_form_char(raw_line)
+                            || has_unsafe_web_form_char(raw_col)
+                        {
+                            ("alert-bad", "Invalid sourcemap form input.".to_owned())
                         } else {
-                            let generated_line = form
-                                .get("generated_line")
-                                .and_then(|v| v.trim().parse::<u32>().ok())
-                                .unwrap_or(0);
-                            let generated_column = form
-                                .get("generated_column")
-                                .and_then(|v| v.trim().parse::<u32>().ok())
-                                .unwrap_or(0);
-                            match design_daemon_sourcemap_resolve(
-                                sd,
-                                &DesignSourcemapResolveReq {
-                                    worktree_id: String::new(),
-                                    map_rel_path,
-                                    generated_line,
-                                    generated_column,
-                                },
-                            ) {
-                                Ok(resp) if resp.found => (
-                                    "alert-ok",
-                                    format!(
-                                        "Sourcemap: {}:{}:{}.",
-                                        resp.relative_path.unwrap_or_default(),
-                                        resp.line.unwrap_or(0),
-                                        resp.column.unwrap_or(0)
-                                    ),
-                                ),
-                                Ok(_) => ("alert-ok", "Sourcemap: no mapping found.".to_owned()),
-                                Err(e) => ("alert-bad", e.to_string()),
+                            let parsed_pos = (|| -> Result<(u32, u32), &'static str> {
+                                let line = if raw_line.trim().is_empty() {
+                                    0
+                                } else {
+                                    raw_line
+                                        .trim()
+                                        .parse::<u32>()
+                                        .map_err(|_| "Invalid generated_line.")?
+                                };
+                                let col = if raw_col.trim().is_empty() {
+                                    0
+                                } else {
+                                    raw_col
+                                        .trim()
+                                        .parse::<u32>()
+                                        .map_err(|_| "Invalid generated_column.")?
+                                };
+                                Ok((line, col))
+                            })();
+                            match parsed_pos {
+                                Err(msg) => ("alert-bad", msg.to_owned()),
+                                Ok((generated_line, generated_column)) => {
+                                    let sm_req = DesignSourcemapResolveReq {
+                                        worktree_id: String::new(),
+                                        map_rel_path: raw_rel.trim().to_owned(),
+                                        generated_line,
+                                        generated_column,
+                                    };
+                                    if let Err(msg) = validate_web_design_sourcemap(&sm_req) {
+                                        ("alert-bad", msg.to_owned())
+                                    } else {
+                                        match design_daemon_sourcemap_resolve(sd, &sm_req) {
+                                            Ok(resp) if resp.found => (
+                                                "alert-ok",
+                                                format!(
+                                                    "Sourcemap: {}:{}:{}.",
+                                                    resp.relative_path.unwrap_or_default(),
+                                                    resp.line.unwrap_or(0),
+                                                    resp.column.unwrap_or(0)
+                                                ),
+                                            ),
+                                            Ok(_) => (
+                                                "alert-ok",
+                                                "Sourcemap: no mapping found.".to_owned(),
+                                            ),
+                                            Err(e) => ("alert-bad", e.to_string()),
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                     "/workspace/daemon/media/preview" => {
-                        let rel_path = form
-                            .get("rel_path")
-                            .map(|s| s.trim().to_owned())
-                            .unwrap_or_default();
-                        let rel_ok = !rel_path.is_empty()
-                            && rel_path.len() <= 4096
-                            && !rel_path.starts_with(['/', '\\'])
-                            && !rel_path.contains(':')
-                            && !rel_path.chars().any(is_unsafe_drawer_char)
-                            && rel_path.split(['/', '\\']).all(|seg| seg != "..");
-                        if !rel_ok {
-                            ("alert-bad", "Invalid media rel_path.".to_owned())
+                        let raw_rel = form.get("rel_path").map(String::as_str).unwrap_or("");
+                        let raw_page = form.get("page").map(String::as_str).unwrap_or("");
+                        if has_unsafe_web_form_char(raw_rel) || has_unsafe_web_form_char(raw_page) {
+                            ("alert-bad", "Invalid media preview form input.".to_owned())
                         } else {
-                            let page_index = form
-                                .get("page")
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                                .filter(|&p| p >= 1)
-                                .map_or(0, |p| p.saturating_sub(1).min(4096));
-                            match render_daemon_media_preview(
-                                sd,
-                                &srx_proto::MediaRenderPreviewReq {
-                                    worktree_id: String::new(),
-                                    rel_path,
-                                    max_width: 512,
-                                    max_height: 512,
-                                    page_index,
-                                },
-                            ) {
-                                Ok(resp) => {
-                                    let short_hash: String =
-                                        resp.blake3_hex.chars().take(12).collect();
-                                    (
-                                        "alert-ok",
-                                        format!(
-                                            "Rendered media {} p{} ({} {}x{}, {} B, blake3:{short_hash}).",
-                                            resp.rel_path,
-                                            page_index + 1,
-                                            resp.format,
-                                            resp.width,
-                                            resp.height,
-                                            resp.png_bytes
-                                        ),
-                                    )
+                            let parsed_page = if raw_page.trim().is_empty() {
+                                Ok(0usize)
+                            } else {
+                                raw_page
+                                    .trim()
+                                    .parse::<usize>()
+                                    .ok()
+                                    .filter(|p| (1..=4097).contains(p))
+                                    .map(|p| p - 1)
+                                    .ok_or("Invalid media page.")
+                            };
+                            match parsed_page {
+                                Err(msg) => ("alert-bad", msg.to_owned()),
+                                Ok(page_index) => {
+                                    let preview_req = srx_proto::MediaRenderPreviewReq {
+                                        worktree_id: String::new(),
+                                        rel_path: raw_rel.trim().to_owned(),
+                                        max_width: 512,
+                                        max_height: 512,
+                                        page_index,
+                                    };
+                                    if let Err(msg) = validate_web_media_preview(&preview_req) {
+                                        ("alert-bad", msg.to_owned())
+                                    } else {
+                                        match render_daemon_media_preview(sd, &preview_req) {
+                                            Ok(resp) => {
+                                                let short_hash: String =
+                                                    resp.blake3_hex.chars().take(12).collect();
+                                                (
+                                                    "alert-ok",
+                                                    format!(
+                                                        "Rendered media {} p{} ({} {}x{}, {} B, blake3:{short_hash}).",
+                                                        resp.rel_path,
+                                                        page_index + 1,
+                                                        resp.format,
+                                                        resp.width,
+                                                        resp.height,
+                                                        resp.png_bytes
+                                                    ),
+                                                )
+                                            }
+                                            Err(e) => ("alert-bad", e.to_string()),
+                                        }
+                                    }
                                 }
-                                Err(e) => ("alert-bad", e.to_string()),
                             }
                         }
                     }
@@ -32409,6 +32440,109 @@ mod editor_web_tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn wave35_web_validates_design_and_media_requests_fail_closed() {
+        assert!(
+            validate_web_design_overlay(&DesignOverlayToggleReq {
+                toggle_modes: vec!["A".to_owned(), "grid".to_owned()],
+                reset: false,
+                grid_columns: Some(12),
+                grid_baseline_px: Some(4),
+                ..DesignOverlayToggleReq::default()
+            })
+            .is_ok()
+        );
+        for bad in [
+            DesignOverlayToggleReq {
+                toggle_modes: vec!["A\u{202E}".to_owned()],
+                ..DesignOverlayToggleReq::default()
+            },
+            DesignOverlayToggleReq {
+                grid_columns: Some(0),
+                ..DesignOverlayToggleReq::default()
+            },
+            DesignOverlayToggleReq {
+                grid_columns: Some(65),
+                ..DesignOverlayToggleReq::default()
+            },
+            DesignOverlayToggleReq {
+                grid_baseline_px: Some(0),
+                ..DesignOverlayToggleReq::default()
+            },
+        ] {
+            assert!(validate_web_design_overlay(&bad).is_err());
+        }
+
+        assert!(
+            validate_web_design_sourcemap(&DesignSourcemapResolveReq {
+                worktree_id: String::new(),
+                map_rel_path: "dist/app.js.map".to_owned(),
+                generated_line: 1,
+                generated_column: 2,
+            })
+            .is_ok()
+        );
+        for (wt, rel) in [
+            ("../wt", "dist/app.js.map"),
+            ("wt\u{202E}", "dist/app.js.map"),
+            ("", "../secret.map"),
+            ("", "C:dist/app.js.map"),
+        ] {
+            assert!(
+                validate_web_design_sourcemap(&DesignSourcemapResolveReq {
+                    worktree_id: wt.to_owned(),
+                    map_rel_path: rel.to_owned(),
+                    generated_line: 0,
+                    generated_column: 0,
+                })
+                .is_err()
+            );
+        }
+
+        assert!(
+            validate_web_media_preview(&srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "assets/logo.png".to_owned(),
+                max_width: 512,
+                max_height: 512,
+                page_index: 0,
+            })
+            .is_ok()
+        );
+        for bad in [
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "assets/logo.svgz".to_owned(),
+                max_width: 512,
+                max_height: 512,
+                page_index: 0,
+            },
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "assets/logo.png".to_owned(),
+                max_width: 0,
+                max_height: 512,
+                page_index: 0,
+            },
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "docs/spec.pdf".to_owned(),
+                max_width: 512,
+                max_height: 512,
+                page_index: 4097,
+            },
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: "wt\u{202E}".to_owned(),
+                rel_path: "assets/logo.png".to_owned(),
+                max_width: 512,
+                max_height: 512,
+                page_index: 0,
+            },
+        ] {
+            assert!(validate_web_media_preview(&bad).is_err());
+        }
+    }
 }
 
 fn extract_outliner_page_title(content: &str, is_org: bool, fallback: &str) -> String {
@@ -33602,6 +33736,80 @@ fn validate_web_learn_apply(req: &LearnApplyReq) -> Result<(), &'static str> {
     let digest = req.confirmed_sha256_hex.trim();
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("confirmed_sha256_hex must be a 64-character hex digest.");
+    }
+    Ok(())
+}
+
+fn is_valid_web_worktree_id(raw: &str) -> bool {
+    !has_unsafe_web_form_char(raw)
+        && raw.len() <= 128
+        && raw.trim() == raw
+        && raw != ".."
+        && !raw.contains(['/', '\\'])
+        && !raw.chars().any(char::is_whitespace)
+}
+
+fn is_valid_web_confined_rel_path(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 4_096
+        && raw.trim() == raw
+        && !raw.starts_with(['/', '\\'])
+        && !raw.contains(':')
+        && !has_unsafe_web_form_char(raw)
+        && raw.split(['/', '\\']).all(|seg| seg != "..")
+}
+
+fn validate_web_design_overlay(req: &DesignOverlayToggleReq) -> Result<(), &'static str> {
+    if req.toggle_modes.len() > 8 {
+        return Err("toggle_modes exceeds maximum length of 8.");
+    }
+    for raw in &req.toggle_modes {
+        if has_unsafe_web_form_char(raw)
+            || !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "a" | "alignment" | "g" | "grid" | "d" | "dimensions"
+            )
+        {
+            return Err("design overlay mode is invalid.");
+        }
+    }
+    if let Some(cols) = req.grid_columns
+        && !(1..=64).contains(&cols)
+    {
+        return Err("grid_columns must be within 1..=64.");
+    }
+    if let Some(baseline) = req.grid_baseline_px
+        && baseline < 1
+    {
+        return Err("grid_baseline_px must be >= 1.");
+    }
+    Ok(())
+}
+
+fn validate_web_design_sourcemap(req: &DesignSourcemapResolveReq) -> Result<(), &'static str> {
+    if !is_valid_web_worktree_id(&req.worktree_id) {
+        return Err("worktree_id is invalid.");
+    }
+    if !is_valid_web_confined_rel_path(&req.map_rel_path) {
+        return Err("map_rel_path is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_media_preview(req: &srx_proto::MediaRenderPreviewReq) -> Result<(), &'static str> {
+    if !is_valid_web_worktree_id(&req.worktree_id) {
+        return Err("worktree_id is invalid.");
+    }
+    if !is_valid_web_confined_rel_path(&req.rel_path)
+        || req.rel_path.to_ascii_lowercase().ends_with(".svgz")
+    {
+        return Err("media rel_path is invalid.");
+    }
+    if !(1..=2_048).contains(&req.max_width) || !(1..=2_048).contains(&req.max_height) {
+        return Err("preview dimensions must be within 1..=2048.");
+    }
+    if req.page_index > 4_096 {
+        return Err("preview page_index must be <= 4096.");
     }
     Ok(())
 }

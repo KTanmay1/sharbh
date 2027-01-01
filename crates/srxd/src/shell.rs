@@ -253,7 +253,19 @@ impl DaemonRuntime {
         &self,
         worktree_id: &str,
     ) -> Result<PathBuf, DaemonError> {
+        if worktree_id.chars().any(is_bidi_or_control) {
+            return Err(DaemonError::BadRequest(
+                "worktree_id contains control or BiDi characters".to_owned(),
+            ));
+        }
         let trimmed = worktree_id.trim();
+        if trimmed.len() > 128
+            || trimmed == ".."
+            || trimmed.contains(['/', '\\'])
+            || trimmed.chars().any(char::is_whitespace)
+        {
+            return Err(DaemonError::BadRequest("worktree_id is invalid".to_owned()));
+        }
         if trimmed.is_empty() || trimmed == "default" {
             return Ok(self.config.workspace_root.clone());
         }
@@ -519,6 +531,11 @@ impl DaemonRuntime {
                 "preview dimensions {}x{} must be in 1..={MAX_PREVIEW_DIM}",
                 req.max_width, req.max_height
             )));
+        }
+        if req.page_index > 4096 {
+            return Err(DaemonError::BadRequest(
+                "preview page_index must be <= 4096".to_owned(),
+            ));
         }
         let root = self.resolve_shell_worktree_root(&req.worktree_id)?;
         let rel_path = validate_safe_rel_path(&req.rel_path, false)?;

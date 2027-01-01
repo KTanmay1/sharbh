@@ -2527,6 +2527,15 @@ impl DaemonRuntime {
         }
         let mut parsed_modes = Vec::with_capacity(req.toggle_modes.len());
         for raw in &req.toggle_modes {
+            if raw
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi(c))
+            {
+                return Err(DaemonError::BadRequest(
+                    "Design overlay mode must not contain control or invisible characters."
+                        .to_owned(),
+                ));
+            }
             let mode = match raw.trim().to_ascii_lowercase().as_str() {
                 "a" | "alignment" => srx_kernel::design::OverlayMode::Alignment,
                 "g" | "grid" => srx_kernel::design::OverlayMode::Grid,
@@ -2600,6 +2609,19 @@ impl DaemonRuntime {
         &self,
         req: &DesignSourcemapResolveReq,
     ) -> Result<DesignSourcemapResolveResp, DaemonError> {
+        let map_rel = &req.map_rel_path;
+        if map_rel.is_empty()
+            || map_rel.len() > 4096
+            || map_rel.trim() != map_rel
+            || map_rel.starts_with(['/', '\\'])
+            || map_rel.contains(':')
+            || map_rel
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi(c))
+            || map_rel.split(['/', '\\']).any(|seg| seg == "..")
+        {
+            return Err(DaemonError::BadRequest("Invalid map_rel_path.".to_owned()));
+        }
         let root = self.resolve_shell_worktree_root(&req.worktree_id)?;
         let resolver = srx_kernel::design::WorkspaceSourceResolver::new(&root)
             .map_err(|e| DaemonError::Policy(e.to_string()))?;
@@ -5867,6 +5889,123 @@ mod tests {
             }),
             Err(DaemonError::Policy(_))
         ));
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn wave35_daemon_design_and_media_rpcs_validate_fail_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::env::temp_dir().join(format!("srxd-wave35-{}", uuid::Uuid::now_v7()));
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws)?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(base.join("state"), ws))?;
+
+        for bad_req in [
+            DesignOverlayToggleReq {
+                toggle_modes: vec!["A\u{202E}".to_owned()],
+                ..DesignOverlayToggleReq::default()
+            },
+            DesignOverlayToggleReq {
+                toggle_modes: vec!["G\n".to_owned()],
+                ..DesignOverlayToggleReq::default()
+            },
+            DesignOverlayToggleReq {
+                grid_columns: Some(0),
+                ..DesignOverlayToggleReq::default()
+            },
+            DesignOverlayToggleReq {
+                grid_columns: Some(65),
+                ..DesignOverlayToggleReq::default()
+            },
+            DesignOverlayToggleReq {
+                grid_baseline_px: Some(0),
+                ..DesignOverlayToggleReq::default()
+            },
+        ] {
+            assert!(matches!(
+                rt.handle_design_overlay_state(&bad_req),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+
+        for (wt, rel) in [
+            ("", "../escape.map"),
+            ("", "/etc/passwd"),
+            ("", "dist/app.js.map\u{202E}"),
+            ("", "C:dist/app.js.map"),
+            ("wt\u{202E}", "dist/app.js.map"),
+            ("../wt", "dist/app.js.map"),
+        ] {
+            assert!(matches!(
+                rt.handle_design_sourcemap_resolve(&DesignSourcemapResolveReq {
+                    worktree_id: wt.to_owned(),
+                    map_rel_path: rel.to_owned(),
+                    generated_line: 0,
+                    generated_column: 0,
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+
+        for (wt, rel) in [
+            ("wt\u{202E}", "img.png"),
+            ("../wt", "img.png"),
+            ("", "../secret.png"),
+            ("", "img\u{202E}.png"),
+        ] {
+            assert!(matches!(
+                rt.handle_media_stat_range(&srx_proto::MediaStatRangeReq {
+                    worktree_id: wt.to_owned(),
+                    rel_path: rel.to_owned(),
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+
+        for req in [
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "img.png".to_owned(),
+                max_width: 0,
+                max_height: 256,
+                page_index: 0,
+            },
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "img.png".to_owned(),
+                max_width: 256,
+                max_height: 2049,
+                page_index: 0,
+            },
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "doc.pdf".to_owned(),
+                max_width: 256,
+                max_height: 256,
+                page_index: 4097,
+            },
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "icon.svgz".to_owned(),
+                max_width: 256,
+                max_height: 256,
+                page_index: 0,
+            },
+            srx_proto::MediaRenderPreviewReq {
+                worktree_id: "wt\u{202E}".to_owned(),
+                rel_path: "img.png".to_owned(),
+                max_width: 256,
+                max_height: 256,
+                page_index: 0,
+            },
+        ] {
+            assert!(matches!(
+                rt.handle_media_render_preview(&req),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
