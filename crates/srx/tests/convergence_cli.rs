@@ -2,6 +2,7 @@ use srx_proto::{
     IntentGroup, IntentSource, ReplayExecMode, ReplayTurnRecordV2, ShadowOutboxEntry,
     ShadowOutboxState,
 };
+#[allow(deprecated)]
 use srx_verify::replay::record_replay_tape_v2;
 use std::fs;
 use std::process::Command;
@@ -91,6 +92,7 @@ fn review_group_clusters_source_and_test_files_deterministically()
 }
 
 #[test]
+#[allow(deprecated)]
 fn replay_verify_validates_v2_tape_and_rejects_tampering() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = temp_dir("replay");
@@ -222,6 +224,11 @@ fn replay_verify_supports_prefix_fork_v2_and_rejects_ambiguous_or_tampered_json(
         fork_turn_seq: 0,
         canonical_env: env,
         airgap_only: true,
+        shadow_outbox: Vec::new(),
+        source_trust_rank: srx_proto::TrustRank::OperatorSigned,
+        workspace_trust: srx_kernel::WorkspaceTrustDecision::Trusted,
+        parent_turn_id: None,
+        crypto_shred_key_id: None,
     };
     let turns = vec![
         RawTurnV2Input {

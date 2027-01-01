@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 use srx_proto::{ReplayExecMode, ReplayTurnRecordV2, ShadowOutboxEntry, ShadowOutboxState};
 use srx_verify::VerifyError;
 use srx_verify::replay::{

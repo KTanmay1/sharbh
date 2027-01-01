@@ -520,6 +520,11 @@ pub fn slice_causal_trace_bundle(
         fork_turn_seq: 0,
         canonical_env: env,
         airgap_only: true,
+        shadow_outbox: Vec::new(),
+        source_trust_rank: srx_proto::TrustRank::UntrustedExternal,
+        workspace_trust: srx_kernel::WorkspaceTrustDecision::Restricted,
+        parent_turn_id: None,
+        crypto_shred_key_id: None,
     };
     let tape = record_replay_tape_v2(
         &meta,

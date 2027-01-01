@@ -10792,6 +10792,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "srx-kernel",
  "srx-lint",
  "srx-policy",
  "srx-proto",

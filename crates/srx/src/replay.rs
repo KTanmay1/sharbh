@@ -80,6 +80,7 @@ fn read_tape_bytes_nofollow(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Executes a `srx replay` subcommand.
+#[allow(deprecated)]
 pub fn cmd_replay(action: ReplayAction, global_json: bool) -> Result<(), String> {
     match action {
         ReplayAction::Verify { tape, airgap, json } => {
@@ -99,8 +100,10 @@ pub fn cmd_replay(action: ReplayAction, global_json: bool) -> Result<(), String>
                 );
             }
             if has_blake3 {
+                #[allow(deprecated)]
                 let parsed: srx_verify::replay::ReplayTapeV2 = serde_json::from_value(raw)
                     .map_err(|e| format!("invalid ReplayTapeV2 JSON: {e}"))?;
+                #[allow(deprecated)]
                 let outcome = srx_verify::replay::verify_replay_tape_v2(&parsed, airgap)
                     .map_err(|e| e.to_string())?;
                 let human = format!(
@@ -118,9 +121,10 @@ pub fn cmd_replay(action: ReplayAction, global_json: bool) -> Result<(), String>
                 let outcome = srx_verify::replay_tape::replay_tape_v2_offline(&parsed, airgap, &[])
                     .map_err(|e| e.to_string())?;
                 let human = format!(
-                    "replay verified (prefix-fork): stub_replayed={} live_re_executed={} live_upstream_calls={}",
+                    "replay verified (prefix-fork): stub_replayed={} live_re_executed={} trapped_outbox={} live_upstream_calls={}",
                     outcome.stub_replayed_seqs.len(),
                     outcome.re_executed_live_seqs.len(),
+                    outcome.trapped_outbox_count,
                     outcome.live_upstream_calls
                 );
                 let val = serde_json::to_value(&outcome).map_err(|e| e.to_string())?;

@@ -1,7 +1,11 @@
 //! `Tier 1` tests for `ReplayTapeV2`, canonical env, and `>= 25` offline `/branch` stub replays (`FRT-CUJ-1`).
 
-use srx_proto::ReplayExecMode;
-use srx_verify::replay_tape::{REPLAY_TAPE_V2_SCHEMA_VERSION, record_replay_tape_v2};
+use proptest::prelude::*;
+use srx_kernel::WorkspaceTrustDecision;
+use srx_proto::{ReplayExecMode, ShadowOutboxEntry, ShadowOutboxState, TrustRank};
+use srx_verify::replay_tape::{
+    REPLAY_TAPE_V2_SCHEMA_VERSION, ReplayTapeV2, record_replay_tape_v2, verify_replay_tape_v2,
+};
 use srx_verify::{
     CANONICAL_LC_ALL, CANONICAL_TZ, REPLAY_TAPE_V2_MAGIC, RawTurnV2Input, ReplayTapeV2Meta,
     VERIFY_CACHE_V2_PREFIX, VerifyError, build_canonical_replay_env,
@@ -19,6 +23,11 @@ fn sample_meta(fork_turn_seq: u64) -> ReplayTapeV2Meta {
         fork_turn_seq,
         canonical_env: env,
         airgap_only: true,
+        shadow_outbox: Vec::new(),
+        source_trust_rank: TrustRank::OperatorSigned,
+        workspace_trust: WorkspaceTrustDecision::Trusted,
+        parent_turn_id: Some([0x44u8; 16]),
+        crypto_shred_key_id: Some("key-2027-01".to_owned()),
     }
 }
 
@@ -274,4 +283,81 @@ fn replay_tape_v2_normalizes_and_appends_reexecuted_live_steps() {
         tape_a.turns[1].normalized_output_sha256,
         tape_b.turns[1].normalized_output_sha256
     );
+}
+
+#[test]
+fn canonical_replay_tape_v2_binds_outbox_trust_parent_and_shred_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut meta = sample_meta(0);
+    meta.shadow_outbox.push(ShadowOutboxEntry {
+        outbox_id: [0x55; 16],
+        session_id: [0x11; 16],
+        branch_id: [0x22; 16],
+        idempotency_key: [0x77; 32],
+        tool_name: "github.post_comment".to_owned(),
+        mcp_read_only_hint_ignored: true,
+        payload_cas_digest: [0x88; 32],
+        payload_blake3: [0x99; 32],
+        state: ShadowOutboxState::Trapped,
+        approval_receipt_id: None,
+        created_ns: 1_766_318_400_000_000_010,
+        updated_ns: 1_766_318_400_000_000_020,
+    });
+    let tape = record_replay_tape_v2(&meta, &sample_turns(1, 0), &[])?;
+    let outcome = verify_replay_tape_v2(&tape, true)?;
+    assert_eq!(outcome.trapped_outbox_count, 1);
+
+    // Tampering with any new Day-1 trajectory field fails verification.
+    let mut bad_rank = tape.clone();
+    bad_rank.source_trust_rank = TrustRank::UntrustedExternal;
+    assert!(verify_replay_tape_v2(&bad_rank, true).is_err());
+
+    let mut bad_ws = tape.clone();
+    bad_ws.workspace_trust = WorkspaceTrustDecision::Untrusted;
+    assert!(verify_replay_tape_v2(&bad_ws, true).is_err());
+
+    let mut bad_parent = tape.clone();
+    bad_parent.parent_turn_id = None;
+    assert!(verify_replay_tape_v2(&bad_parent, true).is_err());
+
+    let mut bad_shred = tape.clone();
+    bad_shred.crypto_shred_key_id = Some("other-key".to_owned());
+    assert!(verify_replay_tape_v2(&bad_shred, true).is_err());
+
+    let mut bad_outbox = tape;
+    bad_outbox.shadow_outbox[0].tool_name = "evil.tool".to_owned();
+    assert!(verify_replay_tape_v2(&bad_outbox, true).is_err());
+
+    // Secret material inside crypto_shred_key_id fails closed.
+    let mut secret_meta = sample_meta(0);
+    secret_meta.crypto_shred_key_id = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());
+    assert!(matches!(
+        record_replay_tape_v2(&secret_meta, &sample_turns(1, 0), &[]),
+        Err(VerifyError::SandboxViolation(_))
+    ));
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn canonical_replay_tape_v2_json_roundtrip_and_tamper_proptest(
+        seed in 0u64..10_000,
+        flip_idx in 0usize..32,
+        exit_code in -10i32..10,
+    ) {
+        let mut meta = sample_meta(0);
+        meta.tape_id = format!("prop-tape-{seed}");
+        let mut turns = sample_turns(1, 0);
+        turns[0].exit_code = exit_code;
+        let tape = record_replay_tape_v2(&meta, &turns, &[])
+            .unwrap_or_else(|e| panic!("record: {e}"));
+        let json = serde_json::to_string(&tape).unwrap_or_else(|e| panic!("ser: {e}"));
+        let decoded: ReplayTapeV2 = serde_json::from_str(&json).unwrap_or_else(|e| panic!("de: {e}"));
+        prop_assert_eq!(&decoded, &tape);
+        prop_assert!(verify_replay_tape_v2(&decoded, true).is_ok());
+
+        let mut tampered = decoded;
+        tampered.tape_sha256[flip_idx] ^= 0x01;
+        prop_assert!(verify_replay_tape_v2(&tampered, true).is_err());
+    }
 }

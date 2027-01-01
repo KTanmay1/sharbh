@@ -3,8 +3,11 @@
 use crate::VerifyError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use srx_kernel::WorkspaceTrustDecision;
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
-use srx_proto::{ReplayExecMode, is_invisible_or_control};
+use srx_proto::{
+    ReplayExecMode, ShadowOutboxEntry, ShadowOutboxState, TrustRank, is_invisible_or_control,
+};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -18,16 +21,121 @@ pub const REPLAY_TAPE_V2_SCHEMA_VERSION: u32 = 2;
 pub const MAX_REPLAY_V2_TURNS: usize = 256;
 /// Maximum stdout or stderr byte length per turn.
 pub const MAX_REPLAY_V2_OUTPUT_BYTES: usize = 256 * 1024;
+/// Maximum number of pre-injection `shadow_outbox` entries accepted inside one [`ReplayTapeV2`].
+pub const MAX_SHADOW_OUTBOX_ENTRIES: usize = 512;
 /// Default deterministic `TZ` value for canonical replay environments.
 pub const CANONICAL_TZ: &str = "UTC";
 /// Default deterministic `LC_ALL` value for canonical replay environments.
 pub const CANONICAL_LC_ALL: &str = "C.UTF-8";
 
 const MAX_TAPE_ID_BYTES: usize = 256;
+const MAX_OUTBOX_TOOL_NAME_BYTES: usize = 256;
+const MAX_CRYPTO_SHRED_KEY_ID_BYTES: usize = 128;
 const MAX_ENV_ENTRIES: usize = 32;
 const MAX_ENV_KEY_BYTES: usize = 128;
 const MAX_ENV_VALUE_BYTES: usize = 4_096;
 const CANARY_REDACTION_TOKEN: &str = "[REDACTED:CANARY]";
+
+const fn default_source_trust_rank() -> TrustRank {
+    TrustRank::RepoUnverified
+}
+
+/// Validates pre-injection `shadow_outbox` records under fail-closed airgap and receipt rules.
+pub fn validate_shadow_outbox_entries(
+    shadow_outbox: &[ShadowOutboxEntry],
+    airgap_local: bool,
+) -> Result<(), VerifyError> {
+    if shadow_outbox.len() > MAX_SHADOW_OUTBOX_ENTRIES {
+        return Err(VerifyError::InvalidInput(format!(
+            "shadow_outbox count {} exceeds {MAX_SHADOW_OUTBOX_ENTRIES}",
+            shadow_outbox.len()
+        )));
+    }
+    let matcher = LinearSecretMatcher::default();
+    for entry in shadow_outbox {
+        if entry.outbox_id == [0u8; 16] {
+            return Err(VerifyError::InvalidInput(
+                "shadow_outbox outbox_id must not be all-zero".to_owned(),
+            ));
+        }
+        if entry.session_id == [0u8; 16] {
+            return Err(VerifyError::InvalidInput(
+                "shadow_outbox session_id must not be all-zero".to_owned(),
+            ));
+        }
+        if entry.tool_name.trim().is_empty()
+            || entry.tool_name.len() > MAX_OUTBOX_TOOL_NAME_BYTES
+            || entry.tool_name.chars().any(is_invisible_or_control)
+        {
+            return Err(VerifyError::InvalidInput(
+                "shadow_outbox tool_name invalid (empty, oversize, or control char)".to_owned(),
+            ));
+        }
+        if matches!(
+            matcher.scan(entry.tool_name.as_bytes()),
+            ScrubStatus::SecretFound { .. }
+        ) {
+            return Err(VerifyError::SandboxViolation(
+                "shadow_outbox tool_name contains secret material".to_owned(),
+            ));
+        }
+        if !entry.mcp_read_only_hint_ignored {
+            return Err(VerifyError::PolicyDenied(
+                "shadow_outbox entry must ignore mcp readOnlyHint".to_owned(),
+            ));
+        }
+        if matches!(
+            entry.state,
+            ShadowOutboxState::Promoted | ShadowOutboxState::Promoting
+        ) {
+            if airgap_local {
+                return Err(VerifyError::PolicyDenied(
+                    "promoted shadow_outbox entry forbidden under AirgapLocal".to_owned(),
+                ));
+            }
+            if entry.approval_receipt_id.is_none() {
+                return Err(VerifyError::PolicyDenied(
+                    "promoted shadow_outbox entry requires approval_receipt_id".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_crypto_shred_key_id(key_id: Option<&str>) -> Result<(), VerifyError> {
+    if let Some(raw) = key_id {
+        validate_safe_text(raw, "crypto_shred_key_id", MAX_CRYPTO_SHRED_KEY_ID_BYTES)?;
+        let matcher = LinearSecretMatcher::default();
+        if matches!(
+            matcher.scan(raw.as_bytes()),
+            ScrubStatus::SecretFound { .. }
+        ) {
+            return Err(VerifyError::SandboxViolation(
+                "replay v2 crypto_shred_key_id contains secret material".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+const fn trust_rank_byte(rank: TrustRank) -> u8 {
+    match rank {
+        TrustRank::UntrustedExternal => 0,
+        TrustRank::RepoUnverified => 1,
+        TrustRank::ToolOutput => 2,
+        TrustRank::VerifiedArtifact => 3,
+        TrustRank::OperatorSigned => 4,
+    }
+}
+
+const fn workspace_trust_byte(trust: WorkspaceTrustDecision) -> u8 {
+    match trust {
+        WorkspaceTrustDecision::Untrusted => 0,
+        WorkspaceTrustDecision::Restricted => 1,
+        WorkspaceTrustDecision::Trusted => 2,
+    }
+}
 
 /// Metadata defining identity, fork boundary, and canonical environment for a [`ReplayTapeV2`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +146,11 @@ pub struct ReplayTapeV2Meta {
     pub fork_turn_seq: u64,
     pub canonical_env: BTreeMap<String, String>,
     pub airgap_only: bool,
+    pub shadow_outbox: Vec<ShadowOutboxEntry>,
+    pub source_trust_rank: TrustRank,
+    pub workspace_trust: WorkspaceTrustDecision,
+    pub parent_turn_id: Option<[u8; 16]>,
+    pub crypto_shred_key_id: Option<String>,
 }
 
 /// Unredacted turn input supplied during [`record_replay_tape_v2`] or live append.
@@ -83,11 +196,21 @@ pub struct ReplayTapeV2 {
     pub canonical_env: BTreeMap<String, String>,
     pub env_canon_sha256: [u8; 32],
     pub airgap_only: bool,
+    #[serde(default)]
+    pub shadow_outbox: Vec<ShadowOutboxEntry>,
+    #[serde(default = "default_source_trust_rank")]
+    pub source_trust_rank: TrustRank,
+    #[serde(default)]
+    pub workspace_trust: WorkspaceTrustDecision,
+    #[serde(default)]
+    pub parent_turn_id: Option<[u8; 16]>,
+    #[serde(default)]
+    pub crypto_shred_key_id: Option<String>,
     pub turns: Vec<ReplayTurnV2>,
     pub tape_sha256: [u8; 32],
 }
 
-/// Outcome returned by [`replay_tape_v2_offline`].
+/// Outcome returned by [`replay_tape_v2_offline`] and [`verify_replay_tape_v2`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayV2Outcome {
@@ -97,6 +220,8 @@ pub struct ReplayV2Outcome {
     pub reproduced_exit_codes: Vec<i32>,
     pub normalized_digests: Vec<[u8; 32]>,
     pub cache_keys: Vec<String>,
+    #[serde(default)]
+    pub trapped_outbox_count: usize,
     pub live_upstream_calls: u32,
     pub canary_matches: u32,
     pub elapsed_ms: u64,
@@ -371,6 +496,47 @@ impl ReplayTapeV2 {
         hasher.update(self.fork_turn_seq.to_be_bytes());
         hasher.update(self.env_canon_sha256);
         hasher.update([u8::from(self.airgap_only)]);
+        hasher.update([trust_rank_byte(self.source_trust_rank)]);
+        hasher.update([workspace_trust_byte(self.workspace_trust)]);
+        match self.parent_turn_id {
+            Some(pid) => {
+                hasher.update([1u8]);
+                hasher.update(pid);
+            }
+            None => hasher.update([0u8]),
+        }
+        match self.crypto_shred_key_id.as_deref() {
+            Some(kid) => {
+                hasher.update([1u8]);
+                hasher.update((kid.len() as u32).to_be_bytes());
+                hasher.update(kid.as_bytes());
+            }
+            None => hasher.update([0u8]),
+        }
+        hasher.update((self.shadow_outbox.len() as u32).to_be_bytes());
+        for entry in &self.shadow_outbox {
+            hasher.update(entry.outbox_id);
+            hasher.update(entry.session_id);
+            hasher.update(entry.branch_id);
+            hasher.update(entry.idempotency_key);
+            hasher.update((entry.tool_name.len() as u32).to_be_bytes());
+            hasher.update(entry.tool_name.as_bytes());
+            hasher.update([u8::from(entry.mcp_read_only_hint_ignored)]);
+            hasher.update(entry.payload_cas_digest);
+            hasher.update(entry.payload_blake3);
+            let state = entry.state.as_str();
+            hasher.update((state.len() as u32).to_be_bytes());
+            hasher.update(state.as_bytes());
+            match entry.approval_receipt_id {
+                Some(aid) => {
+                    hasher.update([1u8]);
+                    hasher.update(aid);
+                }
+                None => hasher.update([0u8]),
+            }
+            hasher.update(entry.created_ns.to_be_bytes());
+            hasher.update(entry.updated_ns.to_be_bytes());
+        }
         hasher.update((self.turns.len() as u32).to_be_bytes());
         for turn in &self.turns {
             hasher.update(turn.turn_seq.to_be_bytes());
@@ -417,6 +583,8 @@ impl ReplayTapeV2 {
         }
         validate_safe_text(&self.tape_id, "tape_id", MAX_TAPE_ID_BYTES)?;
         validate_canonical_replay_env(&self.canonical_env)?;
+        validate_crypto_shred_key_id(self.crypto_shred_key_id.as_deref())?;
+        validate_shadow_outbox_entries(&self.shadow_outbox, self.airgap_only)?;
         let expected_env_digest = compute_env_canon_sha256(&self.canonical_env);
         if !constant_time_eq_32(&expected_env_digest, &self.env_canon_sha256) {
             return Err(VerifyError::InvalidInput(
@@ -494,6 +662,11 @@ impl ReplayTapeV2 {
             canonical_env: self.canonical_env.clone(),
             env_canon_sha256: self.env_canon_sha256,
             airgap_only: self.airgap_only,
+            shadow_outbox: self.shadow_outbox.clone(),
+            source_trust_rank: self.source_trust_rank,
+            workspace_trust: self.workspace_trust,
+            parent_turn_id: self.parent_turn_id,
+            crypto_shred_key_id: self.crypto_shred_key_id.clone(),
             turns,
             tape_sha256: [0u8; 32],
         };
@@ -510,6 +683,8 @@ pub fn record_replay_tape_v2(
 ) -> Result<ReplayTapeV2, VerifyError> {
     validate_safe_text(&meta.tape_id, "tape_id", MAX_TAPE_ID_BYTES)?;
     validate_canonical_replay_env(&meta.canonical_env)?;
+    validate_crypto_shred_key_id(meta.crypto_shred_key_id.as_deref())?;
+    validate_shadow_outbox_entries(&meta.shadow_outbox, meta.airgap_only)?;
     let matcher = LinearSecretMatcher::default();
     let tmp_dir = meta.canonical_env.get("TMPDIR").map(String::as_str);
     let mut redacted_turns = Vec::with_capacity(turns.len());
@@ -534,6 +709,11 @@ pub fn record_replay_tape_v2(
         canonical_env: meta.canonical_env.clone(),
         env_canon_sha256,
         airgap_only: meta.airgap_only,
+        shadow_outbox: meta.shadow_outbox.clone(),
+        source_trust_rank: meta.source_trust_rank,
+        workspace_trust: meta.workspace_trust,
+        parent_turn_id: meta.parent_turn_id,
+        crypto_shred_key_id: meta.crypto_shred_key_id.clone(),
         turns: redacted_turns,
         tape_sha256: [0u8; 32],
     };
@@ -571,11 +751,24 @@ pub fn fork_replay_tape_v2(
         canonical_env: parent.canonical_env.clone(),
         env_canon_sha256: parent.env_canon_sha256,
         airgap_only: parent.airgap_only,
+        shadow_outbox: parent.shadow_outbox.clone(),
+        source_trust_rank: parent.source_trust_rank,
+        workspace_trust: parent.workspace_trust,
+        parent_turn_id: parent.parent_turn_id,
+        crypto_shred_key_id: parent.crypto_shred_key_id.clone(),
         turns: prefix,
         tape_sha256: [0u8; 32],
     };
     forked.tape_sha256 = forked.compute_sha256();
     Ok(forked)
+}
+
+/// Verifies a canonical [`ReplayTapeV2`] offline without planted canary lists.
+pub fn verify_replay_tape_v2(
+    tape: &ReplayTapeV2,
+    airgap_local: bool,
+) -> Result<ReplayV2Outcome, VerifyError> {
+    replay_tape_v2_offline(tape, airgap_local, &[])
 }
 
 /// Replays a [`ReplayTapeV2`] offline with zero upstream calls and canary-leak detection.
@@ -586,6 +779,7 @@ pub fn replay_tape_v2_offline(
 ) -> Result<ReplayV2Outcome, VerifyError> {
     let start = Instant::now();
     tape.verify_integrity()?;
+    validate_shadow_outbox_entries(&tape.shadow_outbox, airgap_local)?;
     if airgap_local && !tape.airgap_only {
         return Err(VerifyError::PolicyDenied(
             "non-airgap ReplayTapeV2 forbidden under AirgapLocal".to_owned(),
@@ -635,6 +829,11 @@ pub fn replay_tape_v2_offline(
         )));
     }
 
+    let trapped_outbox_count = tape
+        .shadow_outbox
+        .iter()
+        .filter(|e| e.state == ShadowOutboxState::Trapped)
+        .count();
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(ReplayV2Outcome {
         stub_replayed_seqs,
@@ -643,6 +842,7 @@ pub fn replay_tape_v2_offline(
         reproduced_exit_codes,
         normalized_digests,
         cache_keys,
+        trapped_outbox_count,
         live_upstream_calls: 0,
         canary_matches: 0,
         elapsed_ms,

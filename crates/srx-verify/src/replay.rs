@@ -332,11 +332,11 @@ pub fn replay_tape_offline(
 /// Current schema version for [`ReplayTapeV2`].
 pub const REPLAY_TAPE_V2_SCHEMA_VERSION: u32 = 2;
 /// Maximum number of pre-injection `shadow_outbox` entries accepted inside one [`ReplayTapeV2`].
-pub const MAX_SHADOW_OUTBOX_ENTRIES: usize = 512;
-const MAX_OUTBOX_TOOL_NAME_BYTES: usize = 256;
+pub use crate::replay_tape::MAX_SHADOW_OUTBOX_ENTRIES;
 
 /// Tamper-evident offline replay tape (`v2`) over [`srx_proto::ReplayTurnRecordV2`] and
 /// pre-injection [`srx_proto::ShadowOutboxEntry`] records (`ADR-0040`).
+#[deprecated(note = "use srx_verify::replay_tape::ReplayTapeV2; scheduled for removal in v0.3.0")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayTapeV2 {
@@ -349,6 +349,9 @@ pub struct ReplayTapeV2 {
 }
 
 /// Verification summary emitted by [`verify_replay_tape_v2`].
+#[deprecated(
+    note = "use srx_verify::replay_tape::ReplayV2Outcome; scheduled for removal in v0.3.0"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayV2Outcome {
@@ -360,11 +363,16 @@ pub struct ReplayV2Outcome {
 }
 
 /// Unambiguous crate-root alias for the `ADR-0040` CAS-digest + `shadow_outbox` ledger tape.
+#[allow(deprecated)]
 pub type ReplayLedgerTapeV2 = ReplayTapeV2;
 /// Unambiguous crate-root alias for [`ReplayV2Outcome`] emitted by [`verify_replay_tape_v2`].
+#[allow(deprecated)]
 pub type ReplayLedgerV2Outcome = ReplayV2Outcome;
 
 /// Computes the domain-separated `BLAKE3` commitment over a [`ReplayTapeV2`].
+#[deprecated(
+    note = "use srx_verify::replay_tape::ReplayTapeV2::compute_sha256; scheduled for removal in v0.3.0"
+)]
 pub fn compute_replay_tape_v2_blake3(
     tape_id: &str,
     airgap_only: bool,
@@ -467,65 +475,14 @@ fn validate_replay_v2_records(
         }
     }
 
-    if shadow_outbox.len() > MAX_SHADOW_OUTBOX_ENTRIES {
-        return Err(VerifyError::InvalidInput(format!(
-            "shadow_outbox count {} exceeds {MAX_SHADOW_OUTBOX_ENTRIES}",
-            shadow_outbox.len()
-        )));
-    }
-    let matcher = LinearSecretMatcher::default();
-    for entry in shadow_outbox {
-        if entry.outbox_id == [0u8; 16] {
-            return Err(VerifyError::InvalidInput(
-                "shadow_outbox outbox_id must not be all-zero".to_owned(),
-            ));
-        }
-        if entry.session_id == [0u8; 16] {
-            return Err(VerifyError::InvalidInput(
-                "shadow_outbox session_id must not be all-zero".to_owned(),
-            ));
-        }
-        if entry.tool_name.trim().is_empty()
-            || entry.tool_name.len() > MAX_OUTBOX_TOOL_NAME_BYTES
-            || entry.tool_name.chars().any(char::is_control)
-        {
-            return Err(VerifyError::InvalidInput(
-                "shadow_outbox tool_name invalid (empty, oversize, or control char)".to_owned(),
-            ));
-        }
-        if matches!(
-            matcher.scan(entry.tool_name.as_bytes()),
-            ScrubStatus::SecretFound { .. }
-        ) {
-            return Err(VerifyError::SandboxViolation(
-                "shadow_outbox tool_name contains secret material".to_owned(),
-            ));
-        }
-        if !entry.mcp_read_only_hint_ignored {
-            return Err(VerifyError::PolicyDenied(
-                "shadow_outbox entry must ignore mcp readOnlyHint".to_owned(),
-            ));
-        }
-        if matches!(
-            entry.state,
-            srx_proto::ShadowOutboxState::Promoted | srx_proto::ShadowOutboxState::Promoting
-        ) {
-            if airgap_local {
-                return Err(VerifyError::PolicyDenied(
-                    "promoted shadow_outbox entry forbidden under AirgapLocal".to_owned(),
-                ));
-            }
-            if entry.approval_receipt_id.is_none() {
-                return Err(VerifyError::PolicyDenied(
-                    "promoted shadow_outbox entry requires approval_receipt_id".to_owned(),
-                ));
-            }
-        }
-    }
-    Ok(())
+    crate::replay_tape::validate_shadow_outbox_entries(shadow_outbox, airgap_local)
 }
 
 /// Records a tamper-evident [`ReplayTapeV2`] after enforcing turn and `shadow_outbox` invariants.
+#[deprecated(
+    note = "use srx_verify::replay_tape::record_replay_tape_v2; scheduled for removal in v0.3.0"
+)]
+#[allow(deprecated)]
 pub fn record_replay_tape_v2(
     tape_id: &str,
     airgap_only: bool,
@@ -546,6 +503,10 @@ pub fn record_replay_tape_v2(
 }
 
 /// Verifies a [`ReplayTapeV2`] digest, turn ordering, airgap posture, and `shadow_outbox` traps.
+#[deprecated(
+    note = "use srx_verify::replay_tape::verify_replay_tape_v2; scheduled for removal in v0.3.0"
+)]
+#[allow(deprecated)]
 pub fn verify_replay_tape_v2(
     tape: &ReplayTapeV2,
     airgap_local: bool,
