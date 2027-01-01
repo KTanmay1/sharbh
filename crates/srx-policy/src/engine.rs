@@ -271,6 +271,10 @@ pub struct UpdateReleasePolicyContext {
     pub update_mirror_origin: String,
     #[serde(default)]
     pub update_from_dir: bool,
+    #[serde(default)]
+    pub update_cohort: String,
+    #[serde(default)]
+    pub update_rollout_held: bool,
 }
 
 /// Sidecar task environment attributes (`ADR-0044`, `design/multica.md`).
@@ -1894,6 +1898,20 @@ impl CedarPolicyEngine {
             (
                 "updateFromDir".to_owned(),
                 RestrictedExpression::new_bool(update_release.is_some_and(|u| u.update_from_dir)),
+            ),
+            (
+                "updateCohort".to_owned(),
+                RestrictedExpression::new_string(
+                    update_release
+                        .map(|u| u.update_cohort.clone())
+                        .unwrap_or_default(),
+                ),
+            ),
+            (
+                "updateRolloutHeld".to_owned(),
+                RestrictedExpression::new_bool(
+                    update_release.is_some_and(|u| u.update_rollout_held),
+                ),
             ),
             (
                 "reproTrustRank".to_owned(),
@@ -3785,6 +3803,8 @@ permit (
             update_channel: "stable".to_owned(),
             update_mirror_origin: "https://github.com/Tantrh/sharbh/releases/download/".to_owned(),
             update_from_dir: false,
+            update_cohort: "default".to_owned(),
+            update_rollout_held: false,
         };
         assert!(matches!(
             engine
@@ -3843,6 +3863,21 @@ permit (
                 )?
                 .verdict,
             PolicyVerdict::Permit
+        ));
+        let rollout_held = UpdateReleasePolicyContext {
+            update_rollout_held: true,
+            ..offline_ok
+        };
+        assert!(matches!(
+            engine
+                .evaluate_with_update_release(
+                    &mk_req("User", EgressTier::AirgapLocal),
+                    &rollout_held,
+                    1_000
+                )?
+                .verdict,
+            PolicyVerdict::Forbid { ref rule_id, .. }
+                if rule_id == "inv-update-4-forbid-rollout-held"
         ));
         assert!(match_approved_mirror_origin(
             "https://mirror.corp.example/sharbh/v0.2.0/app.tar.gz",

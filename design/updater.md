@@ -352,7 +352,7 @@ All changes stay inside the frozen `44` active Track A crates and `17` excluded 
 ## Future Improvements
 
 * **Post-quantum release signatures (`v0.3.0+`):** Add hybrid `Ed25519 + SLH-DSA-SHAKE-192s` or `ML-DSA-65` envelopes over `TUF` `root` and `targets`. Cap verification CPU cost per [`10.3390/electronics15153250`](https://doi.org/10.3390/electronics15153250).
-* **Staged fleet rollouts (`v0.3.0+`):** Add percentage cohort rules for `OrgMdm` enterprise mirrors inside `TUF` `targets`.
+* **Staged fleet rollouts (Implemented):** Signed `RolloutCohortRule` entries live inside `ReleaseTargetMetadata::rollout_cohorts` (`TUF` `targets`), enforced by `inv-update-4-forbid-rollout-held` in `baseline.cedar`, `srx update sign-release --rollout-cohort`, and `srx update --cohort`.
 
 ## Research Evidence Base
 

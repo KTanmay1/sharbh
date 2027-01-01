@@ -59,6 +59,8 @@ namespace Srx {
         updateChannel: String,
         updateMirrorOrigin: String,
         updateFromDir: Bool,
+        updateCohort: String,
+        updateRolloutHeld: Bool,
         reproTrustRank: Long,
         reproHasHeapDump: Bool,
         reproAirgapOnly: Bool,

@@ -101,6 +101,8 @@ pub struct UpdateState {
     pub tuf_targets_version: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cohort_seed: Option<String>,
 }
 
 fn has_unsafe_text(s: &str) -> bool {
@@ -216,6 +218,16 @@ pub fn validate_update_state(state: &UpdateState) -> Result<(), SysError> {
     }
     for rel in &state.replaced_files {
         validate_safe_rel_path(rel, "replaced_files entry")?;
+    }
+    if let Some(ref seed) = state.cohort_seed
+        && (seed.is_empty()
+            || seed.len() > 128
+            || has_unsafe_text(seed)
+            || seed.chars().any(char::is_whitespace))
+    {
+        return Err(SysError::Io(
+            "cohort_seed must be 1..=128 printable non-whitespace bytes".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -739,6 +751,7 @@ mod tests {
             tuf_revocation_epoch: 1,
             tuf_targets_version: 2,
             replaced_files: vec!["bin/srx".to_owned()],
+            cohort_seed: Some("seed-0123456789abcdef".to_owned()),
         };
         save_update_state(&dir, &state).unwrap_or_else(|e| panic!("save: {e}"));
         #[cfg(unix)]

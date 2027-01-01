@@ -16,12 +16,14 @@ use srx_policy::sigstore::{
 };
 use srx_policy::{
     CedarPolicyEngine, PolicyContext, PolicyRequest, PolicyVerdict, ReleaseVerifyMode,
-    ReleaseVerifyOptions, UpdateReleasePolicyContext, VerifiedReleaseBundle,
-    default_release_tuf_root, release_artifact_class, verify_release_trust_bundle,
+    ReleaseVerifyOptions, RolloutEligibility, UpdateReleasePolicyContext, VerifiedReleaseBundle,
+    default_release_tuf_root, evaluate_rollout_cohorts, is_valid_cohort_name,
+    release_artifact_class, verify_release_trust_bundle,
 };
 use srx_proto::{
-    ActionRisk, AgentMode, AutonomyMode, EgressTier, HUB_MAX_SNAPSHOT_BYTES, SandboxTier,
-    SessionId, SurfaceKind, TrustRank, TufClientState, TufRootMetadata,
+    ActionRisk, AgentMode, AutonomyMode, EgressTier, HUB_MAX_SNAPSHOT_BYTES, MAX_ROLLOUT_COHORTS,
+    RolloutCohortRule, SandboxTier, SessionId, SurfaceKind, TrustRank, TufClientState,
+    TufRootMetadata,
 };
 #[cfg(feature = "online-update")]
 use srx_sandbox::{
@@ -229,6 +231,9 @@ pub struct SignReleaseArgs {
     /// Targets role TTL in seconds (default `90 d`).
     #[arg(long, default_value_t = 90 * 24 * 3600)]
     pub targets_ttl_secs: i64,
+    /// Repeatable staged fleet rollout cohort rule (`<cohort>=<0..100>[:<not_before_utc_secs>]`).
+    #[arg(long = "rollout-cohort")]
+    pub rollout_cohorts: Vec<String>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     pub json: bool,
@@ -292,6 +297,12 @@ pub struct UpdateArgs {
     /// Opt in to applying signed `ocpatch-v1` per-binary deltas from `--from-dir`.
     #[arg(long)]
     pub delta: bool,
+    /// Fleet rollout cohort name to evaluate against signed TUF rollout rules.
+    #[arg(long)]
+    pub cohort: Option<String>,
+    /// Optional deterministic rollout cohort seed (forbidden when OrgMdm is active).
+    #[arg(long)]
+    pub cohort_seed: Option<String>,
     /// Apply the verified update on standalone installs (without --yes, runs check/plan only).
     #[arg(long)]
     pub yes: bool,
@@ -332,6 +343,8 @@ struct UpdateReport {
     verified_signer: String,
     managed_hint: Option<String>,
     artifact: ArtifactRef,
+    cohort: String,
+    rollout_percent: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<String>,
 }
@@ -1579,12 +1592,87 @@ fn load_org_mdm_active() -> Result<bool, String> {
         .map_err(|e| format!("OrgMdm loader failed closed: {e}"))
 }
 
+fn format_rollout_denial_detail(eval: &RolloutEligibility) -> String {
+    match eval {
+        RolloutEligibility::Eligible { .. } => String::new(),
+        RolloutEligibility::HeldByPercentage {
+            cohort,
+            bucket,
+            rollout_percent,
+        } => format!(
+            "cohort '{cohort}' bucket {bucket} is outside active rollout ({rollout_percent}%)"
+        ),
+        RolloutEligibility::HeldUntilUtc {
+            cohort,
+            not_before_utc_secs,
+        } => format!("cohort '{cohort}' is held until UTC epoch {not_before_utc_secs}"),
+        RolloutEligibility::CohortNotTargeted { requested_cohort } => {
+            format!("cohort '{requested_cohort}' is not targeted by this release")
+        }
+    }
+}
+
+fn parse_rollout_cohort_specs(specs: &[String]) -> Result<Vec<RolloutCohortRule>, String> {
+    if specs.len() > MAX_ROLLOUT_COHORTS {
+        return Err(format!(
+            "too many --rollout-cohort entries ({} > {MAX_ROLLOUT_COHORTS})",
+            specs.len()
+        ));
+    }
+    let mut rules = Vec::with_capacity(specs.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in specs {
+        let Some((cohort_raw, rest)) = raw.split_once('=') else {
+            return Err(format!(
+                "invalid --rollout-cohort '{raw}' (expected <cohort>=<0..100>[:<not_before_utc_secs>])"
+            ));
+        };
+        let cohort = cohort_raw.trim();
+        if !is_valid_cohort_name(cohort) {
+            return Err(format!("invalid rollout cohort name '{cohort}'"));
+        }
+        let folded = cohort.to_ascii_lowercase();
+        if !seen.insert(folded) {
+            return Err(format!("duplicate --rollout-cohort '{cohort}'"));
+        }
+        let (pct_str, not_before_utc_secs) = match rest.split_once(':') {
+            Some((p, ts)) => {
+                let parsed_ts = ts
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid not_before_utc_secs in '{raw}'"))?;
+                if parsed_ts < 0 {
+                    return Err(format!("negative not_before_utc_secs in '{raw}'"));
+                }
+                (p.trim(), parsed_ts)
+            }
+            None => (rest.trim(), 0i64),
+        };
+        let rollout_percent = pct_str
+            .parse::<u8>()
+            .map_err(|_| format!("invalid rollout percent in '{raw}' (expected 0..=100)"))?;
+        if rollout_percent > 100 {
+            return Err(format!("rollout percent exceeds 100 in '{raw}'"));
+        }
+        rules.push(RolloutCohortRule {
+            cohort: cohort.to_owned(),
+            rollout_percent,
+            not_before_utc_secs,
+        });
+    }
+    Ok(rules)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn evaluate_update_release_policy(
     egress_tier: EgressTier,
     below_min_semver: bool,
     channel: &str,
     mirror_origin: &str,
     from_dir: bool,
+    cohort: &str,
+    rollout_held: bool,
+    rollout_detail: Option<&str>,
 ) -> Result<(), String> {
     let engine = CedarPolicyEngine::new([0u8; 32])
         .map_err(|e| format!("init CedarPolicyEngine failed: {e}"))?;
@@ -1628,6 +1716,8 @@ fn evaluate_update_release_policy(
         update_channel: channel.to_owned(),
         update_mirror_origin: mirror_origin.to_owned(),
         update_from_dir: from_dir,
+        update_cohort: cohort.to_owned(),
+        update_rollout_held: rollout_held,
     };
     let now_ns = system_utc_secs().saturating_mul(1_000_000_000);
     let decision = engine
@@ -1639,6 +1729,11 @@ fn evaluate_update_release_policy(
             if rule_id == "inv-update-3-airgap-requires-from-dir" {
                 Err(format!(
                     "UpdateRelease denied by Cedar policy: {rule_id}. The air-gap default blocks update egress. Pass --from-dir <dir> for an offline bundle, or --allow-update-egress to permit GitHub Releases egress."
+                ))
+            } else if rule_id == "inv-update-4-forbid-rollout-held" {
+                let detail = rollout_detail.unwrap_or("held by staged fleet rollout rules");
+                Err(format!(
+                    "UpdateRelease denied by Cedar policy: {rule_id} ({detail})"
                 ))
             } else {
                 Err(format!("UpdateRelease denied by Cedar policy: {rule_id}"))
@@ -1872,6 +1967,7 @@ fn extract_tuf_targets_ed25519_keys(active_root_json: &str) -> Result<Vec<[u8; 3
     Ok(out)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn apply_standalone_archive(
     archive: &Path,
@@ -1894,6 +1990,7 @@ fn apply_standalone_archive(
         new_version,
         verified_bundle,
         effective_floor,
+        None,
     )
 }
 
@@ -1906,6 +2003,7 @@ fn apply_standalone_stage(
     new_version: &str,
     verified_bundle: &VerifiedReleaseBundle,
     effective_floor: Option<String>,
+    cohort_seed: Option<String>,
 ) -> Result<(), String> {
     if let StageSource::FullArchive {
         archive,
@@ -2041,6 +2139,8 @@ fn apply_standalone_stage(
                 .copied()
                 .unwrap_or(0),
             replaced_files: Vec::new(),
+            cohort_seed: cohort_seed
+                .or_else(|| existing.as_ref().and_then(|s| s.cohort_seed.clone())),
         };
         save_update_state(prefix, &next_state)
             .map_err(|e| format!("persist Swapping update state: {e}"))?;
@@ -2689,6 +2789,7 @@ fn cmd_update_sign_release(args: SignReleaseArgs) -> Result<ExitCode, String> {
                 ));
             }
         }
+        let rollout_cohorts = parse_rollout_cohort_specs(&args.rollout_cohorts)?;
         let sig_kind = args
             .native_sig_kind
             .as_deref()
@@ -2709,6 +2810,7 @@ fn cmd_update_sign_release(args: SignReleaseArgs) -> Result<ExitCode, String> {
                     min_allowed_semver: args.min_allowed_semver.clone(),
                     native_sig_kind: sig_kind,
                     allowed_ssh_key_sha256s: allowed_ssh_key_sha256s.clone(),
+                    rollout_cohorts,
                 }),
             },
         );
@@ -2827,6 +2929,27 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
     if org_mdm_active && args.release_root.is_some() {
         return Err("--release-root override is forbidden when OrgMdm policy is active".to_owned());
     }
+    if org_mdm_active && args.cohort_seed.is_some() {
+        return Err("--cohort-seed override is forbidden when OrgMdm policy is active".to_owned());
+    }
+    let cohort = match args.cohort.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if !is_valid_cohort_name(trimmed) {
+                return Err(format!("invalid --cohort '{raw}'"));
+            }
+            trimmed.to_owned()
+        }
+        None => "default".to_owned(),
+    };
+    if let Some(ref seed) = args.cohort_seed
+        && (seed.is_empty()
+            || seed.len() > 128
+            || has_control_or_bidi(seed)
+            || seed.chars().any(char::is_whitespace))
+    {
+        return Err("--cohort-seed must be 1..=128 printable non-whitespace bytes".to_owned());
+    }
     if args.delta && args.from_dir.is_none() {
         return Err(format!(
             "--delta requires --from-dir <dir> with signed {OCPATCH_BUNDLE_FILENAME}"
@@ -2882,7 +3005,16 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
     };
 
     // Pre-flight Cedar UpdateRelease gate before touching the network.
-    evaluate_update_release_policy(egress_tier, false, &channel, &mirror_origin, from_dir_mode)?;
+    evaluate_update_release_policy(
+        egress_tier,
+        false,
+        &channel,
+        &mirror_origin,
+        from_dir_mode,
+        &cohort,
+        false,
+        None,
+    )?;
 
     let allowed_signers = match args.signers.as_ref() {
         Some(path) => {
@@ -3083,6 +3215,37 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
             );
         }
 
+        let cohort_seed = if let Some(ref explicit) = args.cohort_seed {
+            explicit.clone()
+        } else if let Some(existing_seed) =
+            existing_state.as_ref().and_then(|s| s.cohort_seed.clone())
+        {
+            existing_seed
+        } else {
+            match origin {
+                InstallOrigin::Standalone { ref prefix, .. } => {
+                    let digest = sha256_hex_bytes(
+                        format!("srx.cohort.seed.v1:{}", prefix.display()).as_bytes(),
+                    );
+                    digest[..32].to_owned()
+                }
+                _ => "default-host".to_owned(),
+            }
+        };
+        let rollout_eval = evaluate_rollout_cohorts(
+            &bundle_meta.rollout_cohorts,
+            &cohort,
+            &cohort_seed,
+            &channel,
+            &latest_raw,
+            system_utc_secs(),
+        );
+        let (rollout_held, rollout_percent, rollout_detail) = match &rollout_eval {
+            RolloutEligibility::Eligible {
+                rollout_percent, ..
+            } => (false, *rollout_percent, None),
+            other => (true, 0u8, Some(format_rollout_denial_detail(other))),
+        };
         let effective_floor = max_semver_opt(
             existing_state
                 .as_ref()
@@ -3101,6 +3264,9 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
             &channel,
             &mirror_origin,
             from_dir_mode,
+            &cohort,
+            rollout_held,
+            rollout_detail.as_deref(),
         )?;
 
         let latest_ver = SemVer::parse(&latest_raw)?;
@@ -3155,6 +3321,7 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
                     &latest_raw,
                     &verified_bundle,
                     effective_floor,
+                    Some(cohort_seed.clone()),
                 )?;
             } else {
                 let archive_path = if args.from_dir.is_some() {
@@ -3175,15 +3342,18 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
                     &artifact.sha256,
                     args.verify_provenance || org_mdm_active,
                 )?;
-                apply_standalone_archive(
-                    &archive_path,
-                    &artifact.sha256,
+                apply_standalone_stage(
+                    StageSource::FullArchive {
+                        archive: &archive_path,
+                        expected_sha256: &artifact.sha256,
+                    },
                     &bundle_meta.native_sig_kind,
                     prefix,
                     unix_libexec,
                     &latest_raw,
                     &verified_bundle,
                     effective_floor,
+                    Some(cohort_seed.clone()),
                 )?;
             }
             applied = true;
@@ -3200,6 +3370,8 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
             verified_signer,
             managed_hint: managed_hint.clone(),
             artifact,
+            cohort,
+            rollout_percent,
             warnings: verified_bundle.warnings,
         })
     })();
@@ -3590,6 +3762,7 @@ mod tests {
                     min_allowed_semver: Some("0.0.1".to_owned()),
                     native_sig_kind: "linux_tuf_sigstore".to_owned(),
                     allowed_ssh_key_sha256s: vec![ssh_raw_pk_sha],
+                    rollout_cohorts: Vec::new(),
                 }),
             },
         );
@@ -3665,6 +3838,8 @@ mod tests {
             allow_update_egress: false,
             verify_provenance: false,
             delta: false,
+            cohort: None,
+            cohort_seed: None,
             yes: true,
             json: false,
         })
@@ -3711,6 +3886,8 @@ mod tests {
             allow_update_egress: false,
             verify_provenance: false,
             delta: false,
+            cohort: None,
+            cohort_seed: None,
             yes: false,
             json: false,
         })

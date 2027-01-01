@@ -25,6 +25,10 @@ pub const RELEASE_TARGET_METADATA_SCHEMA_VERSION: u32 = 1;
 pub const MAX_RELEASE_ROOT_CHAIN_LEN: usize = 16;
 /// Maximum SSH signing key SHA-256 digests permitted in [`ReleaseTargetMetadata`].
 pub const MAX_ALLOWED_SSH_KEY_DIGESTS: usize = 16;
+/// Maximum staged fleet rollout cohort rules permitted in [`ReleaseTargetMetadata`].
+pub const MAX_ROLLOUT_COHORTS: usize = 16;
+/// Maximum byte length of a rollout cohort name in [`RolloutCohortRule`].
+pub const MAX_COHORT_NAME_BYTES: usize = 64;
 /// Hard maximum listing rows permitted inside one [`HubDisplayShard`] (`FF-173`).
 pub const HUB_MAX_DISPLAY_SHARD_ROWS: usize = 100;
 /// Hard maximum compressed byte ceiling (`120 KiB`) for one [`HubDisplayShard`] (`FF-173`).
@@ -356,6 +360,20 @@ pub struct TufRevocationMetadata {
     pub revoked_manifest_sha256s: Vec<String>,
 }
 
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+/// Percentage rollout rule targeting one named fleet cohort (`ADR-0043`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolloutCohortRule {
+    pub cohort: String,
+    pub rollout_percent: u8,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub not_before_utc_secs: i64,
+}
+
 /// Release-specific metadata embedded optionally inside [`HubTargetDigest`] (`ADR-0043`).
 ///
 /// Hub catalog snapshots leave [`HubTargetDigest::release`] unset so they stay
@@ -371,6 +389,8 @@ pub struct ReleaseTargetMetadata {
     pub min_allowed_semver: Option<String>,
     pub native_sig_kind: String,
     pub allowed_ssh_key_sha256s: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rollout_cohorts: Vec<RolloutCohortRule>,
 }
 
 /// Signed digest entry binding one manifest ID to its exact payload hash, size, and SPDX ID.
@@ -577,6 +597,11 @@ mod tests {
             min_allowed_semver: Some(String::from("0.1.0")),
             native_sig_kind: String::from("apple_notarized"),
             allowed_ssh_key_sha256s: alloc::vec!["b".repeat(64)],
+            rollout_cohorts: alloc::vec![RolloutCohortRule {
+                cohort: String::from("canary"),
+                rollout_percent: 25,
+                not_before_utc_secs: 1_800_000_000,
+            }],
         };
         let with_release = HubTargetDigest {
             sha256: "a".repeat(64),

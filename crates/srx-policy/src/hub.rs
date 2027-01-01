@@ -15,10 +15,11 @@ use srx_proto::{
     HUB_WASI_HARD_MAX_WALL_TIMEOUT_MS, HUB_WASI_MAX_CAPABILITIES, HUB_WEIGHT_CHUNK_BYTES,
     HubArtifactClass, HubDisplayShard, HubDisplayShardDigest, HubDsseEnvelope, HubDsseSignature,
     HubListingStatus, HubManifest, HubTargetDigest, HubTrustTier, MAX_ALLOWED_SSH_KEY_DIGESTS,
-    MAX_RELEASE_ROOT_CHAIN_LEN, MirrorLocator, RELEASE_TARGET_METADATA_SCHEMA_VERSION,
-    ReleaseTrustBundle, StaticHubSnapshot, TufClientState, TufRevocationMetadata,
-    TufRoleDelegation, TufRootMetadata, TufSnapshotMetadata, TufTargetFileMeta, TufTargetsMetadata,
-    TufTimestampMetadata, UserPinnedWeightRequest, WasiCapabilityProof,
+    MAX_COHORT_NAME_BYTES, MAX_RELEASE_ROOT_CHAIN_LEN, MAX_ROLLOUT_COHORTS, MirrorLocator,
+    RELEASE_TARGET_METADATA_SCHEMA_VERSION, ReleaseTrustBundle, RolloutCohortRule,
+    StaticHubSnapshot, TufClientState, TufRevocationMetadata, TufRoleDelegation, TufRootMetadata,
+    TufSnapshotMetadata, TufTargetFileMeta, TufTargetsMetadata, TufTimestampMetadata,
+    UserPinnedWeightRequest, WasiCapabilityProof,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
@@ -2561,7 +2562,154 @@ fn validate_release_target_metadata(
             });
         }
     }
+    if meta.rollout_cohorts.len() > MAX_ROLLOUT_COHORTS {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "release target '{id}' rollout_cohorts count {} exceeds cap {MAX_ROLLOUT_COHORTS}",
+                meta.rollout_cohorts.len()
+            ),
+        });
+    }
+    let mut seen_cohorts = BTreeSet::new();
+    for rule in &meta.rollout_cohorts {
+        if !is_valid_cohort_name(&rule.cohort) {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!(
+                    "release target '{id}' has invalid rollout cohort '{}'",
+                    rule.cohort
+                ),
+            });
+        }
+        if rule.rollout_percent > 100 {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!(
+                    "release target '{id}' rollout cohort '{}' percent {} exceeds 100",
+                    rule.cohort, rule.rollout_percent
+                ),
+            });
+        }
+        if rule.not_before_utc_secs < 0 {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!(
+                    "release target '{id}' rollout cohort '{}' has negative not_before_utc_secs",
+                    rule.cohort
+                ),
+            });
+        }
+        let folded = rule.cohort.to_ascii_lowercase();
+        if !seen_cohorts.insert(folded) {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!(
+                    "release target '{id}' has duplicate rollout cohort '{}'",
+                    rule.cohort
+                ),
+            });
+        }
+    }
     Ok(())
+}
+
+/// Domain separation prefix for deterministic staged fleet rollout bucketing (`ADR-0043`).
+pub const ROLLOUT_BUCKET_DOMAIN: &[u8] = b"srx.release.rollout.v1\0";
+
+/// Returns `true` when `name` is a valid fleet rollout cohort identifier.
+pub fn is_valid_cohort_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_COHORT_NAME_BYTES
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Outcome of evaluating signed `TUF` staged fleet rollout rules (`ADR-0043`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RolloutEligibility {
+    Eligible {
+        cohort: String,
+        bucket: u8,
+        rollout_percent: u8,
+    },
+    HeldByPercentage {
+        cohort: String,
+        bucket: u8,
+        rollout_percent: u8,
+    },
+    HeldUntilUtc {
+        cohort: String,
+        not_before_utc_secs: i64,
+    },
+    CohortNotTargeted {
+        requested_cohort: String,
+    },
+}
+
+/// Deterministically maps `(cohort_seed, channel, semver, cohort)` to a bucket in `0..=99`.
+pub fn compute_rollout_bucket(cohort_seed: &str, channel: &str, semver: &str, cohort: &str) -> u8 {
+    let mut hasher = Sha256::new();
+    hasher.update(ROLLOUT_BUCKET_DOMAIN);
+    let cohort_folded = cohort.to_ascii_lowercase();
+    for field in [cohort_seed, channel, semver, cohort_folded.as_str()] {
+        hasher.update((field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest[..8]);
+    (u64::from_be_bytes(head) % 100) as u8
+}
+
+/// Evaluates signed `TUF` staged fleet rollout rules for one host cohort and seed.
+pub fn evaluate_rollout_cohorts(
+    rules: &[RolloutCohortRule],
+    requested_cohort: &str,
+    cohort_seed: &str,
+    channel: &str,
+    semver: &str,
+    now_utc_secs: i64,
+) -> RolloutEligibility {
+    if rules.is_empty() {
+        return RolloutEligibility::Eligible {
+            cohort: requested_cohort.to_owned(),
+            bucket: 0,
+            rollout_percent: 100,
+        };
+    }
+    let matched = rules
+        .iter()
+        .find(|r| r.cohort.eq_ignore_ascii_case(requested_cohort))
+        .or_else(|| {
+            rules
+                .iter()
+                .find(|r| r.cohort.eq_ignore_ascii_case("default"))
+        });
+    let Some(rule) = matched else {
+        return RolloutEligibility::CohortNotTargeted {
+            requested_cohort: requested_cohort.to_owned(),
+        };
+    };
+    if rule.not_before_utc_secs > 0 && now_utc_secs < rule.not_before_utc_secs {
+        return RolloutEligibility::HeldUntilUtc {
+            cohort: rule.cohort.clone(),
+            not_before_utc_secs: rule.not_before_utc_secs,
+        };
+    }
+    let bucket = compute_rollout_bucket(cohort_seed, channel, semver, &rule.cohort);
+    if rule.rollout_percent == 0 || bucket >= rule.rollout_percent {
+        RolloutEligibility::HeldByPercentage {
+            cohort: rule.cohort.clone(),
+            bucket,
+            rollout_percent: rule.rollout_percent,
+        }
+    } else {
+        RolloutEligibility::Eligible {
+            cohort: rule.cohort.clone(),
+            bucket,
+            rollout_percent: rule.rollout_percent,
+        }
+    }
 }
 
 /// Verifies a disjoint OS release [`ReleaseTrustBundle`] (`ADR-0043`).
@@ -3486,6 +3634,7 @@ mod dsse_seed_tests {
                     min_allowed_semver: Some("0.1.0".to_owned()),
                     native_sig_kind: "linux_tuf_sigstore".to_owned(),
                     allowed_ssh_key_sha256s: vec![ssh_sha],
+                    rollout_cohorts: Vec::new(),
                 }),
             },
         );
@@ -3898,5 +4047,137 @@ mod dsse_seed_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn rollout_cohorts_validate_and_bucket_deterministically() {
+        let ssh_sha = "b".repeat(64);
+        let mk_digest = |rules: Vec<RolloutCohortRule>| HubTargetDigest {
+            sha256: "c".repeat(64),
+            byte_size: 4096,
+            license_spdx: "Apache-2.0".to_owned(),
+            release: Some(ReleaseTargetMetadata {
+                schema_version: RELEASE_TARGET_METADATA_SCHEMA_VERSION,
+                channel: "stable".to_owned(),
+                semver: "0.3.0".to_owned(),
+                target: "aarch64-apple-darwin".to_owned(),
+                min_allowed_semver: Some("0.1.0".to_owned()),
+                native_sig_kind: "linux_tuf_sigstore".to_owned(),
+                allowed_ssh_key_sha256s: vec![ssh_sha.clone()],
+                rollout_cohorts: rules,
+            }),
+        };
+        let empty = BTreeSet::new();
+
+        // Reject invalid name, percent > 100, negative timestamp, duplicate, and > cap.
+        for bad in [
+            vec![RolloutCohortRule {
+                cohort: "../evil".to_owned(),
+                rollout_percent: 10,
+                not_before_utc_secs: 0,
+            }],
+            vec![RolloutCohortRule {
+                cohort: "canary".to_owned(),
+                rollout_percent: 101,
+                not_before_utc_secs: 0,
+            }],
+            vec![RolloutCohortRule {
+                cohort: "canary".to_owned(),
+                rollout_percent: 10,
+                not_before_utc_secs: -1,
+            }],
+            vec![
+                RolloutCohortRule {
+                    cohort: "canary".to_owned(),
+                    rollout_percent: 10,
+                    not_before_utc_secs: 0,
+                },
+                RolloutCohortRule {
+                    cohort: "CANARY".to_owned(),
+                    rollout_percent: 20,
+                    not_before_utc_secs: 0,
+                },
+            ],
+            (0..=MAX_ROLLOUT_COHORTS)
+                .map(|i| RolloutCohortRule {
+                    cohort: format!("c{i}"),
+                    rollout_percent: 10,
+                    not_before_utc_secs: 0,
+                })
+                .collect(),
+        ] {
+            assert!(
+                validate_release_target_metadata("id", &mk_digest(bad), &empty, &empty).is_err()
+            );
+        }
+
+        // Valid rules evaluate deterministically.
+        let rules = vec![
+            RolloutCohortRule {
+                cohort: "canary".to_owned(),
+                rollout_percent: 100,
+                not_before_utc_secs: 0,
+            },
+            RolloutCohortRule {
+                cohort: "delayed".to_owned(),
+                rollout_percent: 100,
+                not_before_utc_secs: 2_000,
+            },
+            RolloutCohortRule {
+                cohort: "default".to_owned(),
+                rollout_percent: 0,
+                not_before_utc_secs: 0,
+            },
+        ];
+        assert!(
+            validate_release_target_metadata("id", &mk_digest(rules.clone()), &empty, &empty)
+                .is_ok()
+        );
+        assert!(matches!(
+            evaluate_rollout_cohorts(&rules, "canary", "seed-a", "stable", "0.3.0", 1_000),
+            RolloutEligibility::Eligible { .. }
+        ));
+        assert!(matches!(
+            evaluate_rollout_cohorts(&rules, "delayed", "seed-a", "stable", "0.3.0", 1_000),
+            RolloutEligibility::HeldUntilUtc { .. }
+        ));
+        assert!(matches!(
+            evaluate_rollout_cohorts(&rules, "delayed", "seed-a", "stable", "0.3.0", 2_000),
+            RolloutEligibility::Eligible { .. }
+        ));
+        // Unknown falls back to default (0%).
+        assert!(matches!(
+            evaluate_rollout_cohorts(&rules, "unknown", "seed-a", "stable", "0.3.0", 1_000),
+            RolloutEligibility::HeldByPercentage { .. }
+        ));
+        // Without default rule, unknown cohort returns CohortNotTargeted.
+        let no_default = rules[..2].to_vec();
+        assert!(matches!(
+            evaluate_rollout_cohorts(&no_default, "unknown", "seed-a", "stable", "0.3.0", 1_000),
+            RolloutEligibility::CohortNotTargeted { .. }
+        ));
+        // Deterministic bucket threshold split.
+        let b1 = compute_rollout_bucket("seed-xyz", "stable", "0.3.0", "prod");
+        let b2 = compute_rollout_bucket("seed-xyz", "stable", "0.3.0", "PROD");
+        assert_eq!(b1, b2);
+        assert!(b1 < 100);
+        let prod_rule = vec![RolloutCohortRule {
+            cohort: "prod".to_owned(),
+            rollout_percent: b1,
+            not_before_utc_secs: 0,
+        }];
+        assert!(matches!(
+            evaluate_rollout_cohorts(&prod_rule, "prod", "seed-xyz", "stable", "0.3.0", 1_000),
+            RolloutEligibility::HeldByPercentage { .. }
+        ));
+        let prod_pass = vec![RolloutCohortRule {
+            cohort: "prod".to_owned(),
+            rollout_percent: b1 + 1,
+            not_before_utc_secs: 0,
+        }];
+        assert!(matches!(
+            evaluate_rollout_cohorts(&prod_pass, "prod", "seed-xyz", "stable", "0.3.0", 1_000),
+            RolloutEligibility::Eligible { .. }
+        ));
     }
 }

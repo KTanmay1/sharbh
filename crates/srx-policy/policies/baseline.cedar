@@ -964,6 +964,16 @@ forbid (
     context.axes.egressTier == "AirgapLocal" && !context.updateFromDir
 };
 
+// ADR-0043 Invariant 4: Forbid release updates held back by staged fleet rollout cohort rules.
+@id("inv-update-4-forbid-rollout-held")
+forbid (
+    principal,
+    action == Srx::Action::"UpdateRelease",
+    resource
+) when {
+    context.updateRolloutHeld
+};
+
 // RFC-C1 Invariant 1: Forbid raw heap, core, or DB dump ingestion onto developer laptops.
 @id("inv-repro-forbid-raw-dump")
 forbid (

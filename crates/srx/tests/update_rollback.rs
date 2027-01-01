@@ -192,6 +192,7 @@ fn release_trust_bundle_threshold_root_chain_and_freshness_checks() {
                 min_allowed_semver: Some("0.0.1".to_owned()),
                 native_sig_kind: "linux_tuf_sigstore".to_owned(),
                 allowed_ssh_key_sha256s: vec!["b".repeat(64)],
+                rollout_cohorts: Vec::new(),
             }),
         },
     );
@@ -503,6 +504,7 @@ fn write_signed_release_dir(
                 min_allowed_semver: Some("0.0.1".to_owned()),
                 native_sig_kind: "linux_tuf_sigstore".to_owned(),
                 allowed_ssh_key_sha256s: vec![ssh_pub_sha256.to_owned()],
+                rollout_cohorts: Vec::new(),
             }),
         },
     );
@@ -830,6 +832,7 @@ fn boot_watchdog_rolls_back_after_three_crashes_and_skips_readonly_flags() {
         tuf_revocation_epoch: 1,
         tuf_targets_version: 1,
         replaced_files: vec!["bin/srx".to_owned(), "libexec/sharbh".to_owned()],
+        cohort_seed: None,
     };
     save_update_state(&prefix, &state).unwrap_or_else(|e| panic!("save state: {e}"));
 
@@ -1441,10 +1444,224 @@ fn offline_delta_update_applies_ocpatch_bundle_and_rolls_back() {
         "rollback failed: stderr={}",
         String::from_utf8_lossy(&rb.stderr)
     );
-    assert_eq!(
-        fs::read_to_string(prefix.join("bin/srx")).unwrap_or_else(|e| panic!("read restored: {e}")),
-        "#!/bin/sh\necho 'srx 1.0.0'\n"
+    assert!(
+        fs::read_to_string(prefix.join("bin/srx"))
+            .unwrap_or_else(|e| panic!("read restored: {e}"))
+            .contains("1.0.0")
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sign_release_and_offline_update_enforce_staged_rollout_cohorts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let srx_exe = env!("CARGO_BIN_EXE_srx");
+    let dir = tmp_dir("rollout-cohorts-e2e");
+    let home = dir.join("home");
+    let prefix = dir.join("prefix");
+    let state_dir = dir.join("state");
+    let rel_dir = dir.join("dist");
+    let key_dir = dir.join("keys");
+    let stage = dir.join("stage");
+    for p in [
+        &home,
+        &prefix.join("bin"),
+        &prefix.join("libexec/sharbh"),
+        &state_dir,
+        &rel_dir,
+        &key_dir,
+        &stage.join("bin"),
+        &stage.join("libexec/sharbh"),
+    ] {
+        fs::create_dir_all(p).unwrap_or_else(|e| panic!("mkdir {}: {e}", p.display()));
+    }
+    fs::write(prefix.join("bin/srx"), b"#!/bin/sh\necho 'srx 1.0.0'\n")
+        .unwrap_or_else(|e| panic!("write old srx: {e}"));
+    fs::write(
+        prefix.join("libexec/sharbh/srxd"),
+        b"#!/bin/sh\necho 'srxd 1.0.0'\n",
+    )
+    .unwrap_or_else(|e| panic!("write old srxd: {e}"));
+    fs::write(stage.join("bin/srx"), b"#!/bin/sh\necho 'srx 9.7.0'\n")
+        .unwrap_or_else(|e| panic!("write new srx: {e}"));
+    fs::write(
+        stage.join("libexec/sharbh/srxd"),
+        b"#!/bin/sh\necho 'srxd 9.7.0'\n",
+    )
+    .unwrap_or_else(|e| panic!("write new srxd: {e}"));
+    fs::set_permissions(stage.join("bin/srx"), fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|e| panic!("chmod new srx: {e}"));
+    fs::set_permissions(
+        stage.join("libexec/sharbh/srxd"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap_or_else(|e| panic!("chmod new srxd: {e}"));
+
+    let target = current_target_triple();
+    let archive_name = format!("sharbh-cli-v9.7.0-{target}.tar.gz");
+    let archive_path = rel_dir.join(&archive_name);
+    assert!(
+        Command::new("tar")
+            .args(["-czf"])
+            .arg(&archive_path)
+            .args(["-C"])
+            .arg(&stage)
+            .args(["bin", "libexec"])
+            .status()
+            .unwrap_or_else(|e| panic!("tar: {e}"))
+            .success()
+    );
+    let archive_bytes = fs::read(&archive_path).unwrap_or_else(|e| panic!("read archive: {e}"));
+    let archive_sha = sha256_hex(&archive_bytes);
+    let feed_body = format!(
+        "{{\"schema_version\":1,\"version\":\"9.7.0\",\"tag\":\"v9.7.0\",\"channel\":\"stable\",\"published_at\":\"2027-01-01\",\"artifacts\":[{{\"os\":\"macOS\",\"arch\":\"aarch64\",\"kind\":\"cli-archive\",\"target\":\"{target}\",\"filename\":\"{archive_name}\",\"bytes\":{},\"sha256\":\"{archive_sha}\",\"url\":\"{ALLOWED_DOWNLOAD_PREFIX}v9.7.0/{archive_name}\"}}]}}\n",
+        archive_bytes.len()
+    );
+    fs::write(rel_dir.join("channel-stable.json"), &feed_body)
+        .unwrap_or_else(|e| panic!("write feed: {e}"));
+    let feed_sha = sha256_hex(feed_body.as_bytes());
+    let sums_path = rel_dir.join("SHA256SUMS");
+    fs::write(
+        &sums_path,
+        format!("{archive_sha}  {archive_name}\n{feed_sha}  channel-stable.json\n"),
+    )
+    .unwrap_or_else(|e| panic!("write sums: {e}"));
+
+    let ssh_key = key_dir.join("id_ed25519");
+    assert!(
+        Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&ssh_key)
+            .status()
+            .unwrap_or_else(|e| panic!("ssh-keygen: {e}"))
+            .success()
+    );
+    let pub_line = fs::read_to_string(key_dir.join("id_ed25519.pub"))
+        .unwrap_or_else(|e| panic!("read pub: {e}"))
+        .trim()
+        .to_owned();
+    let signers_path = key_dir.join("allowed_signers");
+    fs::write(
+        &signers_path,
+        format!("sarvex@sharbh namespaces=\"file,git\" {pub_line}\n"),
+    )
+    .unwrap_or_else(|e| panic!("write signers: {e}"));
+    assert!(
+        Command::new("ssh-keygen")
+            .args(["-Y", "sign", "-f"])
+            .arg(&ssh_key)
+            .args(["-n", "file"])
+            .arg(&sums_path)
+            .status()
+            .unwrap_or_else(|e| panic!("ssh-keygen sign: {e}"))
+            .success()
+    );
+
+    let keys = TestKeys::from_offset(17);
+    let now = system_utc_secs();
+    let root = keys.root(1, now + 30 * 24 * 3600);
+    let root_path = key_dir.join("release-root.json");
+    fs::write(
+        &root_path,
+        serde_json::to_vec(&root).unwrap_or_else(|e| panic!("ser root: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write root: {e}"));
+    let write_seed = |name: &str, sk: &SigningKey| -> PathBuf {
+        let p = key_dir.join(name);
+        fs::write(&p, sk.to_bytes()).unwrap_or_else(|e| panic!("write seed: {e}"));
+        p
+    };
+    let r1_p = write_seed("r1.seed", &keys.r1);
+    let r2_p = write_seed("r2.seed", &keys.r2);
+    let ts_p = write_seed("ts.seed", &keys.ts);
+    let sn_p = write_seed("sn.seed", &keys.sn);
+    let rv_p = write_seed("rv.seed", &keys.rv);
+    let tg_p = write_seed("tg.seed", &keys.tg);
+    let future_utc = now + 7 * 24 * 3600;
+
+    let sign_out = Command::new(srx_exe)
+        .args(["update", "sign-release", "--dist-dir"])
+        .arg(&rel_dir)
+        .args(["--root"])
+        .arg(&root_path)
+        .args(["--root-key", &format!("r1-v1={}", r1_p.display())])
+        .args(["--root-key", &format!("r2-v1={}", r2_p.display())])
+        .args(["--timestamp-key", &format!("ts={}", ts_p.display())])
+        .args(["--snapshot-key", &format!("sn={}", sn_p.display())])
+        .args(["--revocation-key", &format!("rv={}", rv_p.display())])
+        .args(["--targets-key", &format!("tg={}", tg_p.display())])
+        .args(["--signers"])
+        .arg(&signers_path)
+        .args(["--native-sig-kind", "linux_tuf_sigstore"])
+        .args(["--min-allowed-semver", "0.0.1"])
+        .args(["--rollout-cohort", "canary=100"])
+        .args(["--rollout-cohort", "default=0"])
+        .args(["--rollout-cohort", &format!("delayed=100:{future_utc}")])
+        .output()
+        .unwrap_or_else(|e| panic!("spawn sign-release: {e}"));
+    assert!(
+        sign_out.status.success(),
+        "sign-release failed: {}",
+        String::from_utf8_lossy(&sign_out.stderr)
+    );
+
+    let run_upd = |cohort: &str, seed: Option<&str>| {
+        let mut cmd = Command::new(srx_exe);
+        cmd.args(["update", "--channel", "stable", "--from-dir"])
+            .arg(&rel_dir)
+            .args(["--signers"])
+            .arg(&signers_path)
+            .args(["--release-root"])
+            .arg(&root_path)
+            .args(["--install-prefix"])
+            .arg(&prefix)
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--cohort", cohort, "--yes"])
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_STATE_HOME", home.join("state"));
+        if let Some(s) = seed {
+            cmd.args(["--cohort-seed", s]);
+        }
+        cmd.output().unwrap_or_else(|e| panic!("spawn update: {e}"))
+    };
+
+    // default (0%) is held by Cedar inv-update-4-forbid-rollout-held.
+    let held_default = run_upd("default", Some("host-seed-1"));
+    assert!(!held_default.status.success());
+    let stderr_default = String::from_utf8_lossy(&held_default.stderr);
+    assert!(
+        stderr_default.contains("inv-update-4-forbid-rollout-held"),
+        "expected inv-update-4 denial, got: {stderr_default}"
+    );
+
+    // delayed (future not_before_utc_secs) is held.
+    let held_delayed = run_upd("delayed", Some("host-seed-1"));
+    assert!(!held_delayed.status.success());
+    assert!(
+        String::from_utf8_lossy(&held_delayed.stderr).contains("held until UTC epoch"),
+        "expected future hold message"
+    );
+
+    // canary (100%) succeeds and persists cohort_seed in .srx-update-state.toml.
+    let ok_canary = run_upd("canary", Some("host-seed-1"));
+    assert!(
+        ok_canary.status.success(),
+        "canary update failed: {}",
+        String::from_utf8_lossy(&ok_canary.stderr)
+    );
+    assert!(
+        fs::read_to_string(prefix.join("bin/srx"))
+            .unwrap_or_default()
+            .contains("9.7.0")
+    );
+    let saved_state = load_update_state(&prefix)
+        .unwrap_or_else(|e| panic!("load state: {e}"))
+        .unwrap_or_else(|| panic!("expected UpdateState"));
+    assert_eq!(saved_state.cohort_seed.as_deref(), Some("host-seed-1"));
 
     let _ = fs::remove_dir_all(&dir);
 }

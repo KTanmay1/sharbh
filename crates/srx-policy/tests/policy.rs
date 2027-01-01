@@ -945,6 +945,8 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
             map.insert("updateChannel".to_owned(), serde_json::json!("stable"));
             map.insert("updateMirrorOrigin".to_owned(), serde_json::json!(""));
             map.insert("updateFromDir".to_owned(), serde_json::json!(false));
+            map.insert("updateCohort".to_owned(), serde_json::json!("default"));
+            map.insert("updateRolloutHeld".to_owned(), serde_json::json!(false));
             map.insert("reproTrustRank".to_owned(), serde_json::json!(-1));
             map.insert("reproHasHeapDump".to_owned(), serde_json::json!(false));
             map.insert("reproAirgapOnly".to_owned(), serde_json::json!(true));
