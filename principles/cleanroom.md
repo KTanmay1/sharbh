@@ -22,7 +22,7 @@ Sharbh ships core software under a single permissive license (`Apache-2.0`) and 
 
 ## 2. Mechanism and Current Bindings
 
-* **Owned crates (`>= 2`):** All 30 runtime workspace crates (including `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-pty`, `srx-vcs`, `srx-agent`, `srx-llm`, `srx-mcp`, `srx-lint`, `srx-editor`, `srx-relay`, `srx-mobile`, `srx-kit`, `srx-ui`, `srx-drive`, `srx-verify`, `srx-oracle`, `srx-index`, `srx-onnx`) plus `-sys` FFI leaves (`srx-proto-sys`, `srx-sandbox-sys`, `srx-pty-sys`, `srx-index-sys`).
+* **Owned crates (`>= 2`):** All 44 runtime workspace crates (including `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-pty`, `srx-vcs`, `srx-agent`, `srx-llm`, `srx-mcp`, `srx-lint`, `srx-editor`, `srx-relay`, `srx-mobile`, `srx-kit`, `srx-ui`, `srx-drive`, `srx-verify`, `srx-oracle`, `srx-index`, `srx-onnx`) plus `-sys` FFI leaves (`srx-proto-sys`, `srx-sandbox-sys`, `srx-pty-sys`, `srx-index-sys`).
 * **Verdict taxonomy:** Classify every external tool as `Supersede`, `Foundation`, `Interop`, or `Disqualified` per [AGENTS.md](../AGENTS.md).
 * **Normative anchors:** [specs/README.md](../specs/README.md), [adr/README.md](../adr/README.md), `deny.toml`, and `NOTICE`.
 * **License audit scope:** Block `MPL-2.0` (`UniFFI`, `cbindgen`), `openssl-sys`, `onig`/`onig_sys`, and `option-ext`. Scope `Zlib` strictly to `zlib-rs`, `foldhash`, and `slotmap` via `deny.toml` with `NOTICE` attribution. Excluded `shulni/crates/srx-sn` keeps `Apache-2.0`, `unsafe_code = "forbid"`, and zero external crates ([ADR-0009](../adr/0009-shulini.md)); `shulni/crates/sn-base` uses `Apache-2.0 WITH LLVM-exception` ([ADR-0019](../adr/0019-licensing.md)). Excluded `-fno-lto` `srx-pqc-sys` C-ABI archives wrap `libcrux` and `ring` audited against `deny.toml` while keeping `aws-lc-rs` banned ([ADR-0010](../adr/0010-pqc.md)).
@@ -33,11 +33,11 @@ Sharbh ships core software under a single permissive license (`Apache-2.0`) and 
 | :--- | :--- | :--- |
 | SPDX license and ban allowlist | Live | `deny.toml` via `cargo deny` in `.github/workflows/ci.yml` |
 | `K-INV-15` dependency wall | Live | `cargo tree` checks in `.github/workflows/ci.yml` |
-| `unsafe_code = "forbid"` + 6-crate `deny` allowlist | Live | `Cargo.toml` and `cargo xtask validate` (`srx-proto-sys`, `srx-pty-sys`, `srx-sandbox-sys`, `srx-pqc-sys`, `srx-arcade-sys`, `srx-mobile`) |
+| `unsafe_code = "forbid"` + 9-crate `deny` allowlist | Live | `Cargo.toml` and `cargo xtask validate` (`srx-proto-sys`, `srx-pty-sys`, `srx-sandbox-sys`, `srx-pqc-sys`, `srx-arcade-sys`, `srx-flagship-sys`, `srx-island-sys`, `srx-mobile`, `srx-web`) |
 | `Miri` unsafe-boundary and `SAFETY:` contract checks | Live | `.github/workflows/miri.yml`, `srx-verify miri` (`V-TEST-10`), and `--audit-safety` in `.github/workflows/ci.yml` |
 | Non-Cargo SBOM and symbol audit | Live | `crates/srx-verify/tests/sbom.rs` and `srx-verify --self-test` (`CycloneDX 1.6`, [specs/verify.md](../specs/verify.md)) |
 | Workspace `CycloneDX 1.6` SBOM, `about.toml` SPDX audit, and offline `DSSE` release attestation | Live | `about.toml`, `cargo xtask release attest`, `srx-verify attest`, and `crates/srx-verify/tests/sbom.rs` |
-| Clean-room `Apache-2.0` Nerd Font compiler and opt-in PUA profile gate (`ADR-0012`) | Live | `crates/srx-font/`, `cargo xtask font check`, and [adr/0012-font.md](../adr/0012-font.md) |
+| Clean-room `Apache-2.0` Nerd Font compiler and opt-in PUA profile gate (`ADR-0012`) | Live | `tools/srx-font/`, `cargo xtask font check`, and [adr/0012-font.md](../adr/0012-font.md) |
 
 ## 4. Refused Anti-Patterns
 

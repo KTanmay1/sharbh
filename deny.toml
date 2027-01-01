@@ -111,6 +111,11 @@ deny = [
   { crate = "biscuit-auth", reason = "Excluded by ADR-0034: duplicates Cedar policy engine and pulls prost and rand 0.8." },
   { crate = "difftastic", reason = "Excluded by ADR-0034: tree-sitter 0.26 native-link conflict with workspace 0.25." },
   { crate = "aya-ebpf", reason = "Excluded by ADR-0034: requires nightly Rust, unsafe code, and Linux-only gpl_only helpers." },
+  { crate = "mn-vmm", reason = "Mandrh OS substrate runs out-of-process (Interop); never link inside Sharbh core." },
+  { crate = "mn-init", reason = "Mandrh OS substrate runs out-of-process (Interop); never link inside Sharbh core." },
+  { crate = "mn-sim", reason = "Mandrh OS substrate runs out-of-process (Interop); never link inside Sharbh core." },
+  { crate = "mn-attest", reason = "Mandrh OS substrate runs out-of-process (Interop); never link inside Sharbh core." },
+  { crate = "mn-cli", reason = "Mandrh OS substrate runs out-of-process (Interop); never link inside Sharbh core." },
   { crate = "reqwest", wrappers = ["iroh", "iroh-relay", "n0-dns-resolver"], reason = "Use hyper + rustls + ring; reqwest is banned by P-01 except transitively inside iroh." },
 ]
 

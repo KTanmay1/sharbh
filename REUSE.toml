@@ -130,6 +130,7 @@ precedence = "override"
 SPDX-FileCopyrightText = "2018 The Pathfinder Project Developers and 2026 Sarvex Jatasra"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
 
+# Artifact Class 3 static data assets (20 MIT community palettes; exempt from Zone 2 executable code ban).
 [[annotations]]
 path = "brand/community/ayu.toml"
 precedence = "override"
