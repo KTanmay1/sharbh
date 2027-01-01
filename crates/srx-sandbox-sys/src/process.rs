@@ -1207,6 +1207,9 @@ pub fn spawn_pinned_executable(
         // `command.output()` completes.
         unsafe {
             command.pre_exec(move || {
+                // Bind the whole `PreparedFexecArgs` so Rust 2024 captures the `Send + Sync`
+                // wrapper instead of raw-pointer fields, keeping `_argv_c`/`_env_c` alive.
+                let prepared = &prepared;
                 libc::fexecve(
                     raw_fd,
                     prepared.argv_ptrs.as_ptr(),

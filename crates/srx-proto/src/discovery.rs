@@ -304,10 +304,10 @@ mod tests {
         ];
         for (idx, &src) in ordered.iter().enumerate() {
             assert_eq!(src as u8, idx as u8);
-            let encoded = serde_json::to_string(&src).map_err(|e| e.to_string())?;
+            let encoded = serde_json::to_string(&src).map_err(|e| alloc::format!("{e}"))?;
             assert_eq!(encoded, alloc::format!("{idx}"));
             let decoded: EffectiveConfigSource =
-                serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
+                serde_json::from_str(&encoded).map_err(|e| alloc::format!("{e}"))?;
             assert_eq!(decoded, src);
             assert!(!src.as_label().is_empty());
         }
@@ -404,9 +404,9 @@ mod tests {
             },
         };
         resp.validate_bounds().map_err(String::from)?;
-        let raw = serde_json::to_string(&resp).map_err(|e| e.to_string())?;
+        let raw = serde_json::to_string(&resp).map_err(|e| alloc::format!("{e}"))?;
         let back: HostDiscoveryStatusResp =
-            serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            serde_json::from_str(&raw).map_err(|e| alloc::format!("{e}"))?;
         assert_eq!(back, resp);
         assert!(serde_json::from_str::<HostDiscoveryStatusResp>(r#"{"unknown":true}"#).is_err());
 
@@ -414,9 +414,10 @@ mod tests {
             discovery_epoch: 7,
             probe_stage: ProbeStage::FullReady,
         };
-        let ev_raw = serde_json::to_string(&ev).map_err(|e| e.to_string())?;
+        let ev_raw = serde_json::to_string(&ev).map_err(|e| alloc::format!("{e}"))?;
         assert_eq!(
-            serde_json::from_str::<HostDiscoveryEventPayload>(&ev_raw).map_err(|e| e.to_string())?,
+            serde_json::from_str::<HostDiscoveryEventPayload>(&ev_raw)
+                .map_err(|e| alloc::format!("{e}"))?,
             ev
         );
         assert!(
@@ -437,9 +438,10 @@ mod tests {
                 source: EffectiveConfigSource::HostDetected,
             }],
         };
-        let er_raw = serde_json::to_string(&explain_resp).map_err(|e| e.to_string())?;
+        let er_raw = serde_json::to_string(&explain_resp).map_err(|e| alloc::format!("{e}"))?;
         assert_eq!(
-            serde_json::from_str::<ConfigExplainResp>(&er_raw).map_err(|e| e.to_string())?,
+            serde_json::from_str::<ConfigExplainResp>(&er_raw)
+                .map_err(|e| alloc::format!("{e}"))?,
             explain_resp
         );
         assert!(serde_json::from_str::<ConfigExplainReq>(r#"{"extra":1}"#).is_err());
