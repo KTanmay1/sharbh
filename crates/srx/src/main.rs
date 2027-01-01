@@ -11,6 +11,7 @@ mod audit;
 mod blob;
 mod bots;
 mod browser;
+mod checkers;
 mod client;
 mod confinement_ack;
 mod contract;
@@ -735,6 +736,11 @@ enum AgentCommands {
     Speculate {
         #[command(subcommand)]
         action: speculate::SpeculateAction,
+    },
+    /// Inspect, promote, restore, or retire `Lane 1` `.wasm` checkers and symbol OCC leases (`0x0DF6..=0x0DF8`).
+    Checker {
+        #[command(subcommand)]
+        action: checkers::CheckerAction,
     },
     /// Fork an active or completed session into the same folder or an isolated worktree.
     Fork {
@@ -3009,6 +3015,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             AgentCommands::Speculate { action } => {
                 let use_json = cli.output_format.eq_ignore_ascii_case("json");
                 speculate::cmd_speculate(action, use_json, cli.safe_mode)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::Checker { action } => {
+                let use_json = cli.output_format.eq_ignore_ascii_case("json");
+                checkers::cmd_checker(action, use_json)?;
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Fork {

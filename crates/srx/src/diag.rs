@@ -687,8 +687,9 @@ pub fn cmd_diag(action: DiagAction) -> Result<(), String> {
     match action {
         DiagAction::Top { state_dir, json } => {
             #[cfg(unix)]
+            let sd = validate_state_dir(state_dir)?;
+            #[cfg(unix)]
             let (frozen, evictions, power_skips) = {
-                let sd = validate_state_dir(state_dir)?;
                 let req = srx_proto::SpeculateDraftListReqV1 {
                     workspace_id: None,
                     current_head_oid: None,
@@ -717,13 +718,33 @@ pub fn cmd_diag(action: DiagAction) -> Result<(), String> {
                 let _ = state_dir;
                 (false, 0u64, 0u64)
             };
+            #[cfg(unix)]
+            let (checker_pruned, checker_quarantined) = {
+                match crate::client::rpc_call_structured_with_ext_caps::<
+                    _,
+                    srx_proto::CheckerLibListRespV1,
+                >(
+                    &sd,
+                    srx_proto::SocketPlane::Client,
+                    srx_proto::rpc_kind::CMD_CHECKER_LIB_LIST,
+                    &srx_proto::CheckerLibListReqV1::default(),
+                    &[srx_proto::EXT_CAP_CHECKER_LIB_V1],
+                ) {
+                    Ok(resp) => (resp.pruned_total, resp.quarantined_count),
+                    Err(_) => (0, 0),
+                }
+            };
+            #[cfg(not(unix))]
+            let (checker_pruned, checker_quarantined) = (0u64, 0u64);
             let payload = serde_json::json!({
                 "speculate_frozen": frozen,
                 "speculative_evictions_total": evictions,
                 "ac_power_skips_total": power_skips,
+                "checker_pruned_total": checker_pruned,
+                "checker_quarantined_count": checker_quarantined,
             });
             let human = format!(
-                "speculate_frozen={frozen} speculative_evictions_total={evictions} ac_power_skips_total={power_skips}"
+                "speculate_frozen={frozen} speculative_evictions_total={evictions} ac_power_skips_total={power_skips} checker_pruned_total={checker_pruned} checker_quarantined_count={checker_quarantined}"
             );
             crate::print_or_json(&payload, json, &human)
         }

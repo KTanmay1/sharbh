@@ -7,6 +7,7 @@ pub mod antigravity;
 pub mod blob;
 pub mod bots;
 mod bundle;
+pub mod checkers;
 pub mod collab;
 pub mod contracts;
 pub mod cuj1;
@@ -1237,6 +1238,11 @@ pub struct DaemonRuntime {
     pub(crate) speculate_frozen: std::sync::atomic::AtomicBool,
     pub(crate) speculative_evictions_total: AtomicU64,
     pub(crate) ac_power_skips_total: AtomicU64,
+    pub(crate) checker_pruned_total: AtomicU64,
+    pub occ_leaf_conflicts_in_window: AtomicU64,
+    pub occ_merges_in_window: AtomicU64,
+    pub occ_graph_exact: std::sync::atomic::AtomicBool,
+    pub occ_tier2_fallbacks_total: AtomicU64,
     pub(crate) workflow_parity: workflow_parity::WorkflowParityState,
     liveness_cache: Mutex<LivenessCache>,
     pub(crate) restore_keys: Arc<dyn srx_store::CheckpointKeyStore>,
@@ -1845,6 +1851,11 @@ impl DaemonRuntime {
             speculate_frozen: std::sync::atomic::AtomicBool::new(false),
             speculative_evictions_total: AtomicU64::new(0),
             ac_power_skips_total: AtomicU64::new(0),
+            checker_pruned_total: AtomicU64::new(0),
+            occ_leaf_conflicts_in_window: AtomicU64::new(0),
+            occ_merges_in_window: AtomicU64::new(0),
+            occ_graph_exact: std::sync::atomic::AtomicBool::new(true),
+            occ_tier2_fallbacks_total: AtomicU64::new(0),
             workflow_parity: workflow_parity::WorkflowParityState::default(),
             liveness_cache: Mutex::new(LivenessCache::default()),
             restore_keys: restore::os_restore_keys(),
@@ -2609,6 +2620,7 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_TWIN_V1,
         srx_proto::EXT_CAP_SPECULATE_V1,
         srx_proto::EXT_CAP_EDGE_INGRESS_V1,
+        srx_proto::EXT_CAP_CHECKER_LIB_V1,
     ];
 
     /// Capability bits currently implemented by `srxd`.
@@ -5679,6 +5691,21 @@ impl DaemonRuntime {
                 speculate::require_speculate_cap(negotiated_ext_caps)?;
                 let req: srx_proto::SpeculateFreezeReqV1 = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_speculate_freeze(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_CHECKER_LIB_LIST => {
+                checkers::require_checker_lib_cap(negotiated_ext_caps)?;
+                let req: srx_proto::CheckerLibListReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_checker_lib_list(plane, &req)?)
+            }
+            rpc_kind::CMD_CHECKER_LIB_MUTATE => {
+                checkers::require_checker_lib_cap(negotiated_ext_caps)?;
+                let req: srx_proto::CheckerMutateReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_checker_lib_mutate(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_SYMBOL_LEASE_STATUS => {
+                checkers::require_checker_lib_cap(negotiated_ext_caps)?;
+                let req: srx_proto::SymbolLeaseStatusReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_symbol_lease_status(plane, &req)?)
             }
             rpc_kind::CMD_HAVO_SUMMARY_GET => {
                 let req: srx_proto::HavoSummaryReq = decode_json(&env.body_bytes)?;

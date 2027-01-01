@@ -4,6 +4,7 @@
 //! Local-first Two-Class telemetry ring, rotating JSONL rollups, opt-in `OTLP`
 //! (`semconv-genai-dev`), and scrubbed SARIF `2.1.0` diagnostics (`FF-115`).
 
+pub mod checkers;
 pub mod distill;
 pub mod error;
 pub mod otlp;
@@ -15,6 +16,7 @@ pub mod twin;
 
 pub(crate) use srx_proto::is_invisible_format;
 
+pub use checkers::{CheckerTelemetryCounters, CheckerTelemetrySnapshot};
 pub use distill::{
     DISTILLATION_ALLOWED_LICENSES, MAX_DISTILL_EVIDENCE, MAX_DISTILL_FIELD_BYTES,
     MAX_DISTILL_SPAN_IDS, MAX_DISTILL_TAINT_LABELS, export_clean_distillation_jsonl,

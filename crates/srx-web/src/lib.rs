@@ -5,6 +5,8 @@
 //! Origin-isolated pure-Rust web workspace shell and loopback HTTP server (`app.sharbh.dev`).
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod checkers;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod contract;
 pub mod csp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +56,8 @@ pub mod widgets_batch9;
 pub mod workspace;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use checkers::{CheckersPageModel, render_checkers_page};
+#[cfg(not(target_arch = "wasm32"))]
 pub use contract::{
     ContractDetailPageModel, ContractListPageModel, render_contract_detail_page,
     render_contract_list_page,
@@ -66,28 +70,29 @@ pub use csp::{
 pub use daemon::{
     DaemonSnapshot, MAX_PTY_WRITE_BYTES, MAX_SWARM_EVENTS, apply_daemon_learn, browser_daemon_act,
     browser_daemon_add_to_chat, browser_daemon_logs, browser_daemon_navigate, browser_daemon_open,
-    browser_daemon_snapshot, call_daemon_mcp_tool, create_daemon_pair, create_daemon_run,
-    create_daemon_schedule, create_daemon_worktree, decide_daemon_approval, delete_daemon_schedule,
-    dispatch_daemon_work, draft_daemon_learn, explain_daemon_blob_target, explain_daemon_plugin,
-    fetch_daemon_pool_status, fetch_daemon_quota_summary, fetch_daemon_usage,
-    fetch_daemon_worktree_diff, fork_daemon_session, frontier_daemon_call_json,
-    get_daemon_plan_item, get_daemon_settings, grant_daemon_mcp_tool, kill_daemon_session,
-    kill_daemon_subagent, list_daemon_customizations, list_daemon_gates, list_daemon_graph_pages,
-    list_daemon_marketplace_shards, list_daemon_pairs, list_daemon_plugin_slots,
-    list_daemon_plugins, list_daemon_schedules, list_daemon_subagents, message_daemon_subagent,
-    parse_frontier_hex_16, parse_frontier_hex_32, patch_daemon_outliner_file,
-    query_daemon_blob_surface, query_daemon_graph_backlinks, query_daemon_graph_neighbors,
-    query_daemon_graph_status, query_daemon_mcp_grants, query_daemon_mcp_status,
-    query_daemon_protocol_surface, query_daemon_snapshot, query_daemon_swarm_events,
-    read_daemon_session, read_daemon_session_v2, reindex_daemon_graph_path, remove_daemon_worktree,
-    resolve_daemon_gate, resolve_daemon_graph_ref, revoke_daemon_mcp_tool, revoke_daemon_pair,
-    run_daemon_graph_query, run_daemon_mcp_probe, run_daemon_pool_action, run_daemon_relay_probe,
-    run_daemon_schedule_now, run_daemon_verify_self_test, sanitize_terminal_output,
-    search_daemon_marketplace, space_daemon_approval_edit_confirm, space_daemon_create,
-    space_daemon_dag_append, space_daemon_dag_sync, space_daemon_list, space_daemon_member_remove,
-    space_daemon_role_grant, space_daemon_rotate_epoch, spawn_daemon_session,
-    spawn_daemon_subagent, speculate_draft_discard, speculate_draft_list, speculate_draft_open,
-    speculate_freeze, start_daemon_loop, stop_daemon_blob_transfer, toggle_daemon_schedule,
+    browser_daemon_snapshot, call_daemon_mcp_tool, checker_lib_list, checker_lib_mutate,
+    create_daemon_pair, create_daemon_run, create_daemon_schedule, create_daemon_worktree,
+    decide_daemon_approval, delete_daemon_schedule, dispatch_daemon_work, draft_daemon_learn,
+    explain_daemon_blob_target, explain_daemon_plugin, fetch_daemon_pool_status,
+    fetch_daemon_quota_summary, fetch_daemon_usage, fetch_daemon_worktree_diff,
+    fork_daemon_session, frontier_daemon_call_json, get_daemon_plan_item, get_daemon_settings,
+    grant_daemon_mcp_tool, kill_daemon_session, kill_daemon_subagent, list_daemon_customizations,
+    list_daemon_gates, list_daemon_graph_pages, list_daemon_marketplace_shards, list_daemon_pairs,
+    list_daemon_plugin_slots, list_daemon_plugins, list_daemon_schedules, list_daemon_subagents,
+    message_daemon_subagent, parse_frontier_hex_16, parse_frontier_hex_32,
+    patch_daemon_outliner_file, query_daemon_blob_surface, query_daemon_graph_backlinks,
+    query_daemon_graph_neighbors, query_daemon_graph_status, query_daemon_mcp_grants,
+    query_daemon_mcp_status, query_daemon_protocol_surface, query_daemon_snapshot,
+    query_daemon_swarm_events, read_daemon_session, read_daemon_session_v2,
+    reindex_daemon_graph_path, remove_daemon_worktree, resolve_daemon_gate,
+    resolve_daemon_graph_ref, revoke_daemon_mcp_tool, revoke_daemon_pair, run_daemon_graph_query,
+    run_daemon_mcp_probe, run_daemon_pool_action, run_daemon_relay_probe, run_daemon_schedule_now,
+    run_daemon_verify_self_test, sanitize_terminal_output, search_daemon_marketplace,
+    space_daemon_approval_edit_confirm, space_daemon_create, space_daemon_dag_append,
+    space_daemon_dag_sync, space_daemon_list, space_daemon_member_remove, space_daemon_role_grant,
+    space_daemon_rotate_epoch, spawn_daemon_session, spawn_daemon_subagent,
+    speculate_draft_discard, speculate_draft_list, speculate_draft_open, speculate_freeze,
+    start_daemon_loop, stop_daemon_blob_transfer, symbol_lease_status, toggle_daemon_schedule,
     twin_teardown, update_daemon_run, update_daemon_settings, update_daemon_worktree_card,
     viewport_daemon_close, viewport_daemon_frame_pull, viewport_daemon_input_send,
     viewport_daemon_open, viewport_daemon_resume, viewport_daemon_takeover, write_daemon_session,

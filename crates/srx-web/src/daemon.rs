@@ -7792,6 +7792,84 @@ pub fn speculate_freeze(
     }
 }
 
+/// Calls `CMD_CHECKER_LIB_LIST` (`0x0DF6`) on `srxd` after negotiating `EXT_CAP_CHECKER_LIB_V1`.
+pub fn checker_lib_list(
+    state_dir: &Path,
+    req: &srx_proto::CheckerLibListReqV1,
+) -> Result<srx_proto::CheckerLibListRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("checker list encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_CHECKER_LIB_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_CHECKER_LIB_LIST,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_CHECKER_LIB_MUTATE` (`0x0DF7`) on `srxd` after negotiating `EXT_CAP_CHECKER_LIB_V1`.
+pub fn checker_lib_mutate(
+    state_dir: &Path,
+    req: &srx_proto::CheckerMutateReqV1,
+) -> Result<srx_proto::CheckerMutateRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("checker mutate encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_CHECKER_LIB_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_CHECKER_LIB_MUTATE,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_SYMBOL_LEASE_STATUS` (`0x0DF8`) on `srxd` after negotiating `EXT_CAP_CHECKER_LIB_V1`.
+pub fn symbol_lease_status(
+    state_dir: &Path,
+    req: &srx_proto::SymbolLeaseStatusReqV1,
+) -> Result<srx_proto::SymbolLeaseStatusRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("symbol lease encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_CHECKER_LIB_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_SYMBOL_LEASE_STATUS,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
 /// Calls a HAVO JSON RPC on `srxd` Client plane after negotiating `EXT_CAP_HAVO_V1`.
 fn call_daemon_havo_json<Req, Resp>(state_dir: &Path, cmd: u16, req: &Req) -> Result<Resp, WebError>
 where

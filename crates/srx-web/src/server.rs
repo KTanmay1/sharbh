@@ -1866,6 +1866,31 @@ fn dispatch(
         ("GET", "/twin") => handle_twin_status_get(req, cfg, auth, now_ns),
         ("GET", "/speculate") => handle_speculate_get(req, cfg, auth, now_ns),
         ("POST", "/speculate/freeze") => handle_speculate_freeze_post(req, cfg, auth, now_ns),
+        ("GET", "/checkers") => handle_checkers_get(req, cfg, auth, now_ns),
+        ("POST", path)
+            if path
+                .strip_prefix("/checkers/")
+                .and_then(|s| s.strip_suffix("/restore"))
+                .is_some_and(|s| !s.is_empty() && !s.contains('/')) =>
+        {
+            let id_seg = path
+                .strip_prefix("/checkers/")
+                .and_then(|s| s.strip_suffix("/restore"))
+                .unwrap_or("");
+            handle_checkers_restore_post(id_seg, req, cfg, auth, now_ns)
+        }
+        ("POST", path)
+            if path
+                .strip_prefix("/checkers/")
+                .and_then(|s| s.strip_suffix("/retire"))
+                .is_some_and(|s| !s.is_empty() && !s.contains('/')) =>
+        {
+            let id_seg = path
+                .strip_prefix("/checkers/")
+                .and_then(|s| s.strip_suffix("/retire"))
+                .unwrap_or("");
+            handle_checkers_retire_post(id_seg, req, cfg, auth, now_ns)
+        }
         ("POST", path)
             if path
                 .strip_prefix("/speculate/")
@@ -29376,6 +29401,226 @@ fn handle_twin_stop_post(
         "stop_failed"
     };
     HttpResponse::see_other(format!("/twin?notice={notice}"))
+}
+
+fn allowlisted_checker_notice(raw: Option<&str>) -> Option<String> {
+    match raw {
+        Some("restored") => Some("Checker restored.".to_owned()),
+        Some("restore_failed") => Some("Failed to restore checker.".to_owned()),
+        Some("retired") => Some("Checker retired.".to_owned()),
+        Some("retire_failed") => Some("Failed to retire checker.".to_owned()),
+        _ => None,
+    }
+}
+
+fn parse_checker_hex_32(raw: &str) -> Result<[u8; 32], WebError> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(WebError::BadRequest(
+            "approval_blake3 must be 64 hex characters.".to_owned(),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let pair = &trimmed[idx * 2..idx * 2 + 2];
+        *slot = u8::from_str_radix(pair, 16)
+            .map_err(|_| WebError::BadRequest("Invalid approval_blake3 hex.".to_owned()))?;
+    }
+    Ok(out)
+}
+
+fn handle_checkers_get(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let csrf_token = match auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.mint_review_csrf_token(&token, now_ns))
+    {
+        Ok(tok) => tok,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let (items, quarantined_count, pruned_total, occ_enabled, graph_completeness, fallbacks) =
+        match cfg.state_dir.as_deref() {
+            Some(state_dir) => {
+                let list_resp = crate::daemon::checker_lib_list(
+                    state_dir,
+                    &srx_proto::CheckerLibListReqV1::default(),
+                );
+                let lease_resp = crate::daemon::symbol_lease_status(
+                    state_dir,
+                    &srx_proto::SymbolLeaseStatusReqV1::default(),
+                );
+                let (items, q, p) = match list_resp {
+                    Ok(r) => (r.items, r.quarantined_count, r.pruned_total),
+                    Err(_) => (Vec::new(), 0, 0),
+                };
+                let (occ, comp, fb) = match lease_resp {
+                    Ok(r) => (r.occ_enabled, r.graph_completeness, r.tier2_fallback_count),
+                    Err(_) => (false, srx_proto::GraphCompleteness::Partial, 0),
+                };
+                (items, q, p, occ, comp, fb)
+            }
+            None => (
+                Vec::new(),
+                0,
+                0,
+                false,
+                srx_proto::GraphCompleteness::Partial,
+                0,
+            ),
+        };
+    let html = crate::checkers::render_checkers_page(&crate::checkers::CheckersPageModel {
+        items,
+        quarantined_count,
+        pruned_total,
+        occ_enabled,
+        graph_completeness,
+        tier2_fallback_count: fallbacks,
+        csrf_token,
+        notice: allowlisted_checker_notice(req.query.get("notice").map(String::as_str)),
+        read_only: session.role != "Operator",
+    });
+    let mut headers = document_headers();
+    if used_bearer && let Ok(set_cookie) = crate::security::build_session_set_cookie_header(&token)
+    {
+        headers.push(("Set-Cookie", set_cookie));
+    }
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/html; charset=utf-8",
+        headers,
+        body: html.into_bytes(),
+    }
+}
+
+fn handle_checkers_restore_post(
+    id_seg: &str,
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    if srx_proto::validate_checker_text(id_seg, 128, "checker_id").is_err() {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::BadRequest("Invalid checker_id.".to_owned()),
+        );
+    }
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let payload = srx_proto::CheckerMutateReqV1 {
+        op: srx_proto::CheckerMutateOp::Restore,
+        checker_id: id_seg.to_owned(),
+        wasm_blake3: None,
+        liveness_receipt_blake3: None,
+        retired_approval_blake3: None,
+        source_trust_rank: Some(srx_proto::TrustRank::OperatorSigned),
+        session_tainted: false,
+        liveness_clean_passed: false,
+        liveness_planted_caught: false,
+        reason: Some("web operator restore".to_owned()),
+    };
+    let notice = if crate::daemon::checker_lib_mutate(state_dir, &payload).is_ok() {
+        "restored"
+    } else {
+        "restore_failed"
+    };
+    HttpResponse::see_other(format!("/checkers?notice={notice}"))
+}
+
+fn handle_checkers_retire_post(
+    id_seg: &str,
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    if srx_proto::validate_checker_text(id_seg, 128, "checker_id").is_err() {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::BadRequest("Invalid checker_id.".to_owned()),
+        );
+    }
+    let approval = match parse_checker_hex_32(
+        form.get("approval_blake3")
+            .map(String::as_str)
+            .unwrap_or(""),
+    ) {
+        Ok(d) => d,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let payload = srx_proto::CheckerMutateReqV1 {
+        op: srx_proto::CheckerMutateOp::Retire,
+        checker_id: id_seg.to_owned(),
+        wasm_blake3: None,
+        liveness_receipt_blake3: None,
+        retired_approval_blake3: Some(approval),
+        source_trust_rank: Some(srx_proto::TrustRank::OperatorSigned),
+        session_tainted: false,
+        liveness_clean_passed: false,
+        liveness_planted_caught: false,
+        reason: Some("web operator retire".to_owned()),
+    };
+    let notice = if crate::daemon::checker_lib_mutate(state_dir, &payload).is_ok() {
+        "retired"
+    } else {
+        "retire_failed"
+    };
+    HttpResponse::see_other(format!("/checkers?notice={notice}"))
 }
 
 fn allowlisted_speculate_notice(raw: Option<&str>) -> Option<String> {
