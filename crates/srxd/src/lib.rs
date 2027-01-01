@@ -4959,12 +4959,18 @@ impl DaemonRuntime {
                 encode_json(&self.handle_chat_session_create(&req)?)
             }
             CMD_CHAT_SESSION_LIST => {
-                let req: srx_proto::ChatSessionListReq = if env.body_bytes.is_empty() {
-                    Default::default()
+                if let Ok(page) =
+                    serde_json::from_slice::<srx_proto::ChatSessionListPageReq>(&env.body_bytes)
+                {
+                    encode_json(&self.handle_chat_session_list_page(&page)?)
                 } else {
-                    decode_json(&env.body_bytes)?
-                };
-                encode_json(&self.handle_chat_session_list(req.include_archived)?)
+                    let req: srx_proto::ChatSessionListReq = if env.body_bytes.is_empty() {
+                        Default::default()
+                    } else {
+                        decode_json(&env.body_bytes)?
+                    };
+                    encode_json(&self.handle_chat_session_list(req.include_archived)?)
+                }
             }
             CMD_CHAT_SESSION_UPDATE => {
                 let req: srx_proto::ChatSessionUpdateReq = decode_json(&env.body_bytes)?;
