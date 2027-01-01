@@ -898,14 +898,23 @@ fn validate_frontier_cli_path(path: &Path, reject_parent_dir: bool) -> Result<()
 }
 
 fn validate_clean_path(path: &Path, label: &str) -> Result<(), String> {
-    if path.as_os_str().is_empty() {
+    let lossy = path.to_string_lossy();
+    if path.as_os_str().is_empty() || lossy.trim().is_empty() {
         return Err(format!("{label} must not be empty"));
     }
-    if path.to_string_lossy().chars().any(is_invisible_or_control) {
+    if lossy.chars().any(is_invisible_or_control) {
         return Err(format!("{label} contains control or invisible characters"));
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(format!("{label} must not contain parent traversal"));
+    }
+    if path.components().any(|c| {
+        matches!(
+            c,
+            Component::Normal(seg) if seg.to_str().is_some_and(is_windows_reserved_stem)
+        )
+    }) {
+        return Err(format!("{label} uses a Windows reserved device name"));
     }
     Ok(())
 }
@@ -3339,5 +3348,24 @@ mod tests {
         assert!(validate_frontier_cli_path(Path::new("../escape"), false).is_ok());
         assert!(validate_frontier_cli_path(Path::new("dir/frames.txt"), true).is_ok());
         assert!(validate_frontier_cli_path(Path::new("dir/frames.txt"), false).is_ok());
+    }
+
+    #[test]
+    fn validate_clean_path_rejects_blank_and_windows_reserved_segments() {
+        for bad in [
+            "   ",
+            "CONIN$/out",
+            "CONOUT$",
+            "dir/NUL/x",
+            "com0",
+            "lpt0.txt",
+            "dir/con .txt",
+        ] {
+            assert!(
+                validate_clean_path(Path::new(bad), "test").is_err(),
+                "expected validate_clean_path rejection for {bad:?}"
+            );
+        }
+        assert!(validate_clean_path(Path::new("dir/console-01"), "test").is_ok());
     }
 }
