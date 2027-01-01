@@ -1581,6 +1581,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Frames srx-ui center stages as rounded tonal cards (4caf78af7), hardens xtask validate.rs reads with nofollow capped I/O (534fd3ec5), streams live Miri logs via tee (2d2ec5fcb), backfills ADR-0050..0052 index rows (ce0b353d2), and syncs design/havo.md KERNEL_V26 and Prangri M40 parity (1ac059522, 37655b324).",
         local_cmd: "cargo test -p srx-ui --lib",
     },
+    Act1ProofAnchor {
+        title: "620 Verified Research Papers, 1,230 Dossiers, & Wave 37 Cyber Fort (172 Games)",
+        commit_ref: "d9797aa82",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 12 peer-reviewed T1 counterpoint DOIs (d9797aa82, 620 verified research papers, 408 peer-reviewed, 740 claims, >=48 papers, >=33 peer-reviewed, >=34 recent, >=9 counterpoint per domain; 86d6f78a7), adds Wave 123 ORAS/TUF/FFI/Cargo dossiers (ea5e2295c, 1,230 dossiers), ships Wave 37 Cyber Fort Kata 43 (4063b8089, 172-game quartet parity), and accepts ADR-0047 (fee0c1d83).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "ADR-0054 Rewrite Boundary, ADR-0055 Graphics Policy, & Composite Surface Ratchet",
+        commit_ref: "a8e63bdb6",
+        anchor_rel: "adr/0055-graphics.md",
+        boundary: "Ratifies ADR-0054 rewrite boundary and amends P-01 (d7cd247a8), wires live OrgMdm surface policy, confined shader guard, and ADR-0055 across 55 ADRs (a8e63bdb6, e8bef065d), ships Composite Surface Ratchet with .srx/ratchet.toml (f6b0ed285), and adds native spark2_5, hy_v3, and muse-glimmer GGUF support (b2f3c0d27).",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "Zero-Mock Headless Chromium Web CDP E2E, Schedule MCP, & Cross-Surface Host Discovery",
+        commit_ref: "5cb1f38c3",
+        anchor_rel: ".github/workflows/ci.yml",
+        boundary: "Adds zero-mock headless Chromium Web CDP E2E suite and xtask tdd cdp gated in ci.yml (c91f576a8, 5cb1f38c3), adds schedule lifecycle and subagent delegation app-control MCP tools (6a9fa75c9, 2a212e123), adds --btw and @file workspace rule resolution (ad41641aa, 7253f45ea), and delivers zero-JS web and tail-only mobile host discovery with TUF cli_catalog verification (9c803d69d, 09b90d10b, 6b3ebc4cf).",
+        local_cmd: "cargo test -p srx-web --lib",
+    },
+    Act1ProofAnchor {
+        title: "Zed Inline Canvas Multi-Cursor, Worktree ThreadFirst Split, & Cross-Surface Logseq Outliner",
+        commit_ref: "bf63219cb",
+        anchor_rel: "crates/srx-ui/src/lib.rs",
+        boundary: "Wires Zed-native direct inline canvas click, selection, multi-cursor, carets, and indent guides (90572c021, abed37409), persists worktree_id session bindings with live ThreadFirst terminal splits and confined PTY task panes (8f8e493ff, f1c4c4f05, 6a768c877, d602503dd), and ships Logseq sidebar, slash commands, wikilink autocomplete, and bullet zoom across desktop, web, and TUI (bf63219cb, 942aa9de7).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1627,7 +1655,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 224);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 228);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -1912,6 +1940,10 @@ mod tests {
             "ADR-0053",
             "KERNEL_V27_DDL",
             "zero-mock live srxd",
+            "620 verified research papers",
+            "ADR-0054",
+            "ADR-0055",
+            "headless Chromium Web CDP",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
