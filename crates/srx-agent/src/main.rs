@@ -30,9 +30,120 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_HYPERPLAN_STDIN_BYTES: u64 = 256 * 1024;
+const MAX_CLI_AGENT_TURNS: u32 = 128;
 const MAX_ACP_PROBE_ARGS: usize = 16;
 const MAX_ACP_PROBE_ARG_BYTES: usize = 512;
 const MAX_ACP_PROBE_PROMPT_BYTES: usize = 4_096;
+
+fn strip_ansi_escapes_cli(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_stderr_text(raw: &str) -> String {
+    strip_ansi_escapes_cli(raw)
+        .chars()
+        .filter(|&c| !srx_proto::is_invisible_format(c))
+        .filter_map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                Some(' ')
+            } else if c.is_control() {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect()
+}
+
+fn eprint_error(err: impl std::fmt::Display) {
+    eprintln!("error: {}", sanitize_stderr_text(&err.to_string()));
+}
+
+fn parse_bounded_max_turns(raw: &str) -> Result<u32, String> {
+    let val: u32 = raw.parse().map_err(|_| "invalid --max-turns".to_owned())?;
+    if val == 0 || val > MAX_CLI_AGENT_TURNS {
+        return Err(format!("--max-turns must be in 1..={MAX_CLI_AGENT_TURNS}"));
+    }
+    Ok(val)
+}
+
+fn sanitize_refined_title(raw: &str) -> String {
+    let stripped = strip_ansi_escapes_cli(raw);
+    let first_line = stripped.lines().next().unwrap_or("");
+    let cleaned: String = first_line
+        .chars()
+        .filter(|&c| !srx_proto::is_invisible_format(c))
+        .filter_map(|c| {
+            if c == '\t' {
+                Some(' ')
+            } else if c.is_control() {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    let mut refined = String::new();
+    for ch in trimmed.chars() {
+        if refined.len() + ch.len_utf8() > srx_kernel::MAX_TITLE_BYTES {
+            break;
+        }
+        refined.push(ch);
+    }
+    refined
+}
 
 fn run_acp_client_probe(
     bin: &std::path::Path,
@@ -1093,10 +1204,7 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     let prompt = parse_flag(args, "--prompt")?
         .ok_or_else(|| "missing required --prompt".to_owned())?
         .to_owned();
-    let max_turns: u32 = parse_flag(args, "--max-turns")?
-        .unwrap_or("8")
-        .parse()
-        .map_err(|_| "invalid --max-turns".to_owned())?;
+    let max_turns = parse_bounded_max_turns(parse_flag(args, "--max-turns")?.unwrap_or("8"))?;
     let mode_override = parse_flag(args, "--mode")?
         .map(parse_agent_mode)
         .transpose()?;
@@ -1365,33 +1473,24 @@ async fn run_hyperplan_cli(args: &[String]) -> Result<(), String> {
         };
         let account = AccountHandle("loopback".to_owned());
         if let Ok((text, _usage)) = transport.complete(&account, llm_req).await {
-            let trimmed = text.lines().next().unwrap_or("").trim();
-            if !trimmed.is_empty()
-                && cached_secret_matcher().scan(trimmed.as_bytes()) == ScrubStatus::Clean
+            let refined = sanitize_refined_title(&text);
+            if !refined.is_empty()
+                && cached_secret_matcher().scan(refined.as_bytes()) == ScrubStatus::Clean
+                && let Some(first) = resp.batch.entries.first_mut()
+                && let PlanOp::CreateTask { title, .. } = &mut first.op
             {
-                let mut refined = String::new();
-                for ch in trimmed.chars() {
-                    if refined.len() + ch.len_utf8() > srx_kernel::MAX_TITLE_BYTES {
-                        break;
-                    }
-                    refined.push(ch);
-                }
-                if let Some(first) = resp.batch.entries.first_mut()
-                    && let PlanOp::CreateTask { title, .. } = &mut first.op
-                {
-                    *title = refined;
-                    let new_digest = srx_kernel::DefaultPlanEngine::compute_bundle_blake3(
-                        &resp.batch.entries,
-                        &resp.batch.tainted_sources,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    resp.batch.bundle_blake3 = new_digest;
-                    srx_kernel::DefaultPlanEngine
-                        .validate_proposal_batch(&resp.batch, &[], &BTreeMap::new())
-                        .map_err(|c| {
-                            format!("refined batch validation failed ({} conflicts)", c.len())
-                        })?;
-                }
+                *title = refined;
+                let new_digest = srx_kernel::DefaultPlanEngine::compute_bundle_blake3(
+                    &resp.batch.entries,
+                    &resp.batch.tainted_sources,
+                )
+                .map_err(|e| e.to_string())?;
+                resp.batch.bundle_blake3 = new_digest;
+                srx_kernel::DefaultPlanEngine
+                    .validate_proposal_batch(&resp.batch, &[], &BTreeMap::new())
+                    .map_err(|c| {
+                        format!("refined batch validation failed ({} conflicts)", c.len())
+                    })?;
             }
         }
     }
@@ -1666,7 +1765,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprint_error(e);
                     ExitCode::FAILURE
                 }
             }
@@ -1674,63 +1773,63 @@ async fn main() -> ExitCode {
         "compaction-budget" => match run_compaction_budget(rest, as_json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "mode-check" => match run_mode_check(rest, as_json) {
             Ok(code) => code,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "run" => match run_agent_cli(rest, as_json).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "undo" => match run_undo_cli(rest, as_json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "checkpoints" => match run_checkpoints_cli(rest, as_json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "hyperplan" => match run_hyperplan_cli(rest).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "work-wave" => match run_work_wave_cli(rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "loop-tick" => match run_loop_tick_cli(rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
         "soak" => match run_soak_cli(rest, as_json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprint_error(err);
                 ExitCode::FAILURE
             }
         },
@@ -1796,7 +1895,7 @@ async fn main() -> ExitCode {
                     match validate_daemon_state_dir(val) {
                         Ok(p) => daemon_state_dir = Some(p),
                         Err(e) => {
-                            eprintln!("error: {e}");
+                            eprint_error(e);
                             return ExitCode::FAILURE;
                         }
                     }
@@ -1805,13 +1904,13 @@ async fn main() -> ExitCode {
                     match validate_daemon_state_dir(val) {
                         Ok(p) => daemon_state_dir = Some(p),
                         Err(e) => {
-                            eprintln!("error: {e}");
+                            eprint_error(e);
                             return ExitCode::FAILURE;
                         }
                     }
                     i += 1;
                 } else {
-                    eprintln!("error: unknown a2a-serve argument '{arg}'");
+                    eprint_error(format!("unknown a2a-serve argument '{arg}'"));
                     return ExitCode::FAILURE;
                 }
             }
@@ -1824,7 +1923,7 @@ async fn main() -> ExitCode {
             ) {
                 Ok(_) => ExitCode::SUCCESS,
                 Err(err) => {
-                    eprintln!("error: {err}");
+                    eprint_error(err);
                     ExitCode::FAILURE
                 }
             }
@@ -1844,7 +1943,7 @@ async fn main() -> ExitCode {
                     match validate_daemon_state_dir(val) {
                         Ok(p) => daemon_state_dir = Some(p),
                         Err(e) => {
-                            eprintln!("error: {e}");
+                            eprint_error(e);
                             return ExitCode::FAILURE;
                         }
                     }
@@ -1853,7 +1952,7 @@ async fn main() -> ExitCode {
                     match validate_daemon_state_dir(val) {
                         Ok(p) => daemon_state_dir = Some(p),
                         Err(e) => {
-                            eprintln!("error: {e}");
+                            eprint_error(e);
                             return ExitCode::FAILURE;
                         }
                     }
@@ -1954,13 +2053,13 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
-                    eprintln!("error: {err}");
+                    eprint_error(err);
                     ExitCode::FAILURE
                 }
             }
         }
         other => {
-            eprintln!("error: unknown command '{other}'");
+            eprint_error(format!("unknown command '{other}'"));
             print_help();
             ExitCode::FAILURE
         }
@@ -2325,5 +2424,24 @@ mod run_flag_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_bounds_max_turns_and_sanitizes_stderr_and_titles() {
+        assert!(parse_bounded_max_turns("0").is_err());
+        assert!(parse_bounded_max_turns("129").is_err());
+        assert!(parse_bounded_max_turns("abc").is_err());
+        assert_eq!(parse_bounded_max_turns("1"), Ok(1));
+        assert_eq!(parse_bounded_max_turns("128"), Ok(128));
+
+        let err = sanitize_stderr_text(
+            "\x1b[31mboom\x1b[0m \x1b]0;title\x07\u{009B}33mwarn\u{202E}\u{E0061}\nnext",
+        );
+        assert_eq!(err, "boom warn next");
+
+        let title = sanitize_refined_title(
+            "  \x1b[32mFix\x1b[0m\u{202E}\u{E0062}\x1b]0;evil\x07\tbug\nsecond line  ",
+        );
+        assert_eq!(title, "Fix bug");
     }
 }

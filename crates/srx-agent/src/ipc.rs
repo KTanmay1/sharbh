@@ -74,6 +74,61 @@ struct OutboundFrame {
 
 use srx_proto::is_invisible_format as is_bidi_or_invisible;
 
+fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn is_safe_env_dir(val: &std::ffi::OsStr) -> bool {
     if val.is_empty() {
         return false;
@@ -83,9 +138,10 @@ fn is_safe_env_dir(val: &std::ffi::OsStr) -> bool {
         return false;
     }
     let lossy = path.to_string_lossy();
-    if lossy
-        .chars()
-        .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    if lossy.trim() != lossy.as_ref()
+        || lossy
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible(c))
     {
         return false;
     }
@@ -94,12 +150,19 @@ fn is_safe_env_dir(val: &std::ffi::OsStr) -> bool {
 
 #[cfg(unix)]
 fn validate_socket_path(path: &Path) -> Result<(), AgentError> {
+    use std::os::unix::fs::FileTypeExt;
+
     if path.as_os_str().is_empty() {
         return Err(AgentError::TransportFailed {
             detail: "worker socket path cannot be empty".to_owned(),
         });
     }
     let lossy = path.to_string_lossy();
+    if lossy.trim() != lossy.as_ref() {
+        return Err(AgentError::TransportFailed {
+            detail: "worker socket path must not have leading or trailing whitespace".to_owned(),
+        });
+    }
     if lossy
         .chars()
         .any(|c| c.is_control() || is_bidi_or_invisible(c))
@@ -113,19 +176,62 @@ fn validate_socket_path(path: &Path) -> Result<(), AgentError> {
             detail: "worker socket path must not contain parent traversal".to_owned(),
         });
     }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(AgentError::TransportFailed {
+                    detail: "worker socket path must not be a symlink".to_owned(),
+                });
+            }
+            if !meta.file_type().is_socket() {
+                return Err(AgentError::TransportFailed {
+                    detail: "worker socket path must be a Unix domain socket".to_owned(),
+                });
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+                && let Ok(parent_meta) = std::fs::symlink_metadata(parent)
+                && parent_meta.file_type().is_symlink()
+            {
+                return Err(AgentError::TransportFailed {
+                    detail: "worker socket parent directory must not be a symlink".to_owned(),
+                });
+            }
+        }
+        Err(e) => {
+            return Err(AgentError::TransportFailed {
+                detail: truncate_detail(format!("stat worker socket {}: {e}", path.display())),
+            });
+        }
+    }
     Ok(())
 }
 
 #[cfg(unix)]
 fn truncate_detail(s: String) -> String {
-    if s.len() <= MAX_ERROR_DETAIL_BYTES {
-        return s;
+    let cleaned: String = strip_ansi_escapes(&s)
+        .chars()
+        .filter(|&c| !is_bidi_or_invisible(c))
+        .filter_map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                Some(' ')
+            } else if c.is_control() {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    if cleaned.len() <= MAX_ERROR_DETAIL_BYTES {
+        return cleaned;
     }
     let mut end = MAX_ERROR_DETAIL_BYTES;
-    while end > 0 && !s.is_char_boundary(end) {
+    while end > 0 && !cleaned.is_char_boundary(end) {
         end -= 1;
     }
-    let mut out = s[..end].to_owned();
+    let mut out = cleaned[..end].to_owned();
     out.push_str("...");
     out
 }
@@ -181,10 +287,10 @@ impl AgentIpcClient {
         let stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, UnixStream::connect(&sock_path))
             .await
             .map_err(|_| AgentError::TransportFailed {
-                detail: format!("connect {} timed out", sock_path.display()),
+                detail: truncate_detail(format!("connect {} timed out", sock_path.display())),
             })?
             .map_err(|e| AgentError::TransportFailed {
-                detail: format!("connect {}: {e}", sock_path.display()),
+                detail: truncate_detail(format!("connect {}: {e}", sock_path.display())),
             })?;
         let (mut reader, mut writer) = stream.into_split();
 
@@ -951,5 +1057,55 @@ impl AgentIpcClient {
         Err(AgentError::TransportFailed {
             detail: "local worker IPC transport is currently supported on Unix only".to_owned(),
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn ipc_guards_reject_padded_invisible_symlink_and_non_socket_paths() {
+        assert!(!is_safe_env_dir(OsStr::new(" /tmp/srx")));
+        assert!(!is_safe_env_dir(OsStr::new("/tmp/srx ")));
+        assert!(!is_safe_env_dir(OsStr::new("/tmp/srx\u{E0061}")));
+        assert!(is_safe_env_dir(OsStr::new("/tmp/srx")));
+
+        assert!(validate_socket_path(Path::new(" /tmp/worker.sock")).is_err());
+        assert!(validate_socket_path(Path::new("/tmp/worker.sock ")).is_err());
+        assert!(validate_socket_path(Path::new("/tmp/worker\u{202E}.sock")).is_err());
+        assert!(validate_socket_path(Path::new("/tmp/worker\u{E0062}.sock")).is_err());
+
+        let base = std::env::temp_dir().join(format!("srx-ipc-guard-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::create_dir_all(&base);
+
+        let regular = base.join("regular.sock");
+        let _ = std::fs::write(&regular, b"not-a-socket");
+        assert!(validate_socket_path(&regular).is_err());
+
+        let link = base.join("link.sock");
+        let _ = std::os::unix::fs::symlink(&regular, &link);
+        assert!(validate_socket_path(&link).is_err());
+
+        let real_dir = base.join("real");
+        let _ = std::fs::create_dir_all(&real_dir);
+        let link_dir = base.join("linkdir");
+        let _ = std::os::unix::fs::symlink(&real_dir, &link_dir);
+        assert!(validate_socket_path(&link_dir.join("worker.sock")).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn truncate_detail_strips_ansi_bidi_tags_and_controls() {
+        let dirty = "\x1b[31merr\x1b[0m \x1b]0;spoof\x07\u{009B}32mmsg\u{202E}\u{E0061}\nnext";
+        assert_eq!(truncate_detail(dirty.to_owned()), "err msg next");
+
+        let long = format!("\x1b[33m{}\x1b[0m", "é".repeat(400));
+        let truncated = truncate_detail(long);
+        assert!(truncated.ends_with("..."));
+        assert!(truncated.len() <= MAX_ERROR_DETAIL_BYTES + 3);
     }
 }

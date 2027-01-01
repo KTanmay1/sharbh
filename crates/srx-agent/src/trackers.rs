@@ -19,8 +19,64 @@ const MAX_LINEAR_ID_BYTES: usize = 256;
 
 use srx_proto::is_invisible_format as is_bidi_or_invisible;
 
+fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn strip_invisible_and_nul(s: &str) -> String {
-    s.chars()
+    strip_ansi_escapes(s)
+        .chars()
         .filter(|&c| c != '\0' && !is_bidi_or_invisible(c))
         .collect()
 }
@@ -668,7 +724,7 @@ pub fn build_jira_update_payload(
 
 fn sanitize_plan_text(raw: &str) -> String {
     let matcher = cached_secret_matcher();
-    let stripped: String = raw
+    let stripped: String = strip_ansi_escapes(raw)
         .chars()
         .filter(|&c| (c == '\n' || c == '\t' || !c.is_control()) && !is_bidi_or_invisible(c))
         .collect();
@@ -678,7 +734,7 @@ fn sanitize_plan_text(raw: &str) -> String {
 
 fn escape_toml_single_line(raw: &str, max_bytes: usize) -> String {
     let matcher = cached_secret_matcher();
-    let normalized: String = raw
+    let normalized: String = strip_ansi_escapes(raw)
         .chars()
         .filter(|&c| !is_bidi_or_invisible(c))
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -747,4 +803,33 @@ trust_rank = 0\n\
 \n\
 {clean_body}\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracker_sanitization_strips_ansi_bidi_and_unicode_tags() {
+        let dirty = "\x1b[31mRed\x1b[0m \x1b]0;spoof\x07\x1b]8;;https://evil\x1b\\link\u{009B}32mGreen\u{009C}\u{202E}bidi\u{E0061}tag ok";
+        let plan = sanitize_plan_text(dirty);
+        assert!(!plan.contains('\x1b'));
+        assert!(!plan.contains('\u{009B}'));
+        assert!(!plan.contains('\u{009C}'));
+        assert!(!plan.contains('\u{202E}'));
+        assert!(!plan.contains('\u{E0061}'));
+        assert!(!plan.contains("spoof"));
+        assert!(plan.contains("Red"));
+        assert!(plan.contains("Green"));
+        assert!(plan.contains("tag ok"));
+
+        let toml = escape_toml_single_line(
+            "\x1bP1$q\x1b\\\x1b_apc\x07\x1b^pm\x1b\\\x1bXsos\x07Title\u{202E}\u{E0062}\nnext",
+            128,
+        );
+        assert_eq!(toml, "Title next");
+
+        let clean = strip_invisible_and_nul("\u{009D}osc\x07\x1b[1mBold\x1b[0m\u{202E}\u{E0063}\0");
+        assert_eq!(clean, "Bold");
+    }
 }
