@@ -107,13 +107,14 @@ jobs:
           sb_log="/tmp/miri-${target}-sb.log"
           tb_log="/tmp/miri-${target}-tb.log"
           set +e
-          MIRIFLAGS="-Zmiri-disable-isolation" "${cmd[@]}" > "$sb_log" 2>&1
-          sb_rc=$?
-          MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" "${cmd[@]}" > "$tb_log" 2>&1
+          echo "::group::Miri Stacked Borrows: ${LANE}"
+          MIRIFLAGS="-Zmiri-disable-isolation" "${cmd[@]}" 2>&1 | tee "$sb_log"
+          sb_rc=${PIPESTATUS[0]}
+          echo "::endgroup::"
+          echo "::group::Miri Tree Borrows (advisory): ${LANE}"
+          MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" "${cmd[@]}" 2>&1 | tee "$tb_log" || true
+          echo "::endgroup::"
           set -e
-          if [[ "$sb_rc" -ne 0 ]]; then
-            cat "$sb_log" >&2
-          fi
           ./target/debug/srx-verify miri \
             --crate "${target}" \
             --exit-code "$sb_rc" \
