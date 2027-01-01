@@ -18561,3 +18561,175 @@ fn stage4_cross_os_window_controls_and_fullscreen_anchor() {
     );
     assert!(linux_csd.show_min_button && linux_csd.show_max_button && linux_csd.show_close_button);
 }
+
+#[test]
+fn rscode_phase1_editor_canvas_drag_selection_gutter_and_round_hit_testing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::gpui::code::estimate_clicked_editor_col;
+
+    // 1. Midpoint rounding & invalid metric safety.
+    assert_eq!(estimate_clicked_editor_col(100.0, 100.0, 8.0), 0);
+    assert_eq!(estimate_clicked_editor_col(103.9, 100.0, 8.0), 0);
+    assert_eq!(estimate_clicked_editor_col(104.1, 100.0, 8.0), 1);
+    assert_eq!(estimate_clicked_editor_col(112.0, 100.0, 8.0), 2);
+    assert_eq!(estimate_clicked_editor_col(50.0, 100.0, 8.0), 0);
+    assert_eq!(estimate_clicked_editor_col(f32::NAN, 100.0, 8.0), 0);
+    assert_eq!(estimate_clicked_editor_col(120.0, 100.0, 0.0), 0);
+
+    let dir = std::env::temp_dir().join(format!("srx-gpui-rscode-p1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n",
+    )?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/main.rs")?;
+
+    // 2. Character drag forward across two lines, then finish_editor_drag stops further drags.
+    view.click_editor_canvas(0, 3, 1, false, false)?;
+    assert!(view.drag_editor_canvas(1, 7)?);
+    let sel_fwd = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing forward drag selection")?;
+    let (fs, fe) = sel_fwd.ordered();
+    assert_eq!((fs.0, fe.0), (3, 21));
+    assert!(view.finish_editor_drag());
+    assert!(!view.drag_editor_canvas(2, 5)?);
+
+    // Character drag backward across two lines.
+    view.click_editor_canvas(1, 7, 1, false, false)?;
+    assert!(view.drag_editor_canvas(0, 3)?);
+    let sel_bwd = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing backward drag selection")?;
+    assert_eq!((sel_bwd.anchor.0, sel_bwd.head.0), (21, 3));
+    assert!(view.finish_editor_drag());
+
+    // Direct typing replaces dragged selection inline.
+    assert!(view.handle_key_input_full("Z", Some("Z"), false, false, false, false));
+    let replaced = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        })
+        .unwrap_or_default();
+    assert!(replaced.starts_with("fn Z() {}"), "got: {replaced}");
+
+    // Open a clean file for word/line/gutter checks (src/main.rs stays dirty in memory).
+    std::fs::write(
+        dir.join("src/words.rs"),
+        "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n",
+    )?;
+    view.open_workspace_file("src/words.rs")?;
+
+    // 3. Double-click word drag forward and backward preserves initial anchor word.
+    view.click_editor_canvas(0, 5, 2, false, false)?;
+    assert!(view.drag_editor_canvas(1, 4)?);
+    let w_fwd = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing word fwd drag")?;
+    let (wfs, wfe) = w_fwd.ordered();
+    assert_eq!((wfs.0, wfe.0), (3, 21));
+    assert!(view.finish_editor_drag());
+
+    view.click_editor_canvas(1, 4, 2, false, false)?;
+    assert!(view.drag_editor_canvas(0, 5)?);
+    let w_bwd = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing word bwd drag")?;
+    assert_eq!((w_bwd.anchor.0, w_bwd.head.0), (21, 3));
+    assert!(view.finish_editor_drag());
+
+    // 4. Gutter line click, line drag, and Shift+Click line extension.
+    view.click_editor_gutter_line(0, false)?;
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+    assert!(view.drag_editor_canvas(1, 0)?);
+    let g_drag = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing gutter drag")?;
+    let (gs, ge) = g_drag.ordered();
+    assert_eq!((gs.0, ge.0), (0, 26));
+    assert!(view.finish_editor_drag());
+
+    view.click_editor_gutter_line(0, false)?;
+    view.click_editor_gutter_line(2, true)?;
+    let g_shift = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing gutter shift select")?;
+    let (ss, se) = g_shift.ordered();
+    assert_eq!((ss.0, se.0), (0, 40));
+    assert!(view.finish_editor_drag());
+
+    // 5. Clicking below last line jumps caret to end of last line (Shift extends).
+    view.click_editor_canvas_end(false)?;
+    let end_sel = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing canvas end caret")?;
+    assert!(end_sel.is_empty());
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        Some(3)
+    );
+    view.click_editor_canvas(0, 0, 1, false, false)?;
+    assert!(view.finish_editor_drag());
+    view.click_editor_canvas_end(true)?;
+    let end_ext = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing canvas end extend")?;
+    assert_eq!(end_ext.anchor.0, 0);
+    assert!(end_ext.head.0 >= 40);
+
+    // 6. TV kiosk stays read-only on gutter click and drag.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/main.rs")?;
+    kiosk.active_input = InputTarget::None;
+    kiosk.click_editor_gutter_line(1, false)?;
+    let _ = kiosk.drag_editor_canvas(2, 0)?;
+    assert!(kiosk.finish_editor_drag());
+    assert_eq!(kiosk.active_input, InputTarget::None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

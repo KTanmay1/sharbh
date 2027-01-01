@@ -12,8 +12,8 @@ use crate::security::DropPasteGuard;
 use crate::workspace::GutterMarkKind;
 use gpui::{
     Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    div, prelude::FluentBuilder, px, uniform_list,
+    MouseDownEvent, MouseMoveEvent, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, StyledText, canvas, div, prelude::FluentBuilder, px, uniform_list,
 };
 use srx_editor::{BufferRev, TextBuffer};
 use std::collections::{BTreeMap, VecDeque};
@@ -33,7 +33,7 @@ pub(crate) fn estimate_clicked_editor_col(
         return 0;
     }
     let rel = (click_x_px - text_origin_x_px).max(0.0);
-    (rel / char_advance_px).floor().max(0.0) as usize
+    (rel / char_advance_px).round().max(0.0) as usize
 }
 
 /// Computes `(font_px, row_h_px, char_advance_px)` from Zed font size and line-height settings.
@@ -1281,16 +1281,19 @@ pub fn render_code_pane(
                         let show_ws = settings.show_whitespaces;
                         let tab_size = settings.tab_size.max(1);
                         let canvas_focused = this.active_input == InputTarget::EditorCanvas;
-                        let gutter_num_w =
-                            ((doc.line_count().max(1).ilog10() as f32 + 1.0) * 8.0 + 16.0)
-                                .max(40.0);
+                        let gutter_num_w = ((doc.line_count().max(1).ilog10() as f32 + 1.0) * 8.0
+                            + 16.0)
+                            .max(40.0);
                         let left_rail_offset = if this.sidebar_collapsed {
                             0.0
                         } else {
                             this.rail_width_px.max(0.0)
                         };
-                        let text_origin_x =
+                        let fallback_origin_x =
                             left_rail_offset + 8.0 + 3.0 + 4.0 + 12.0 + 14.0 + 10.0 + gutter_num_w;
+                        let origin_cell_down = this.editor_text_origin_x_px.clone();
+                        let origin_cell_move = this.editor_text_origin_x_px.clone();
+                        let origin_cell_paint = this.editor_text_origin_x_px.clone();
                         let line_start_char = doc
                             .buffer
                             .line_byte_range(line_idx as u64)
@@ -1331,13 +1334,16 @@ pub fn render_code_pane(
                                     code_bg
                                 }))
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .cursor_pointer()
+                                .cursor_text()
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let origin_x =
+                                            origin_cell_down.get().unwrap_or(fallback_origin_x);
                                         let col = estimate_clicked_editor_col(
                                             f32::from(ev.position.x),
-                                            text_origin_x,
+                                            origin_x,
                                             char_w,
                                         );
                                         let res = this.click_editor_canvas(
@@ -1349,6 +1355,31 @@ pub fn render_code_pane(
                                         );
                                         this.apply_action_status(res);
                                         cx.notify();
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    move |this, ev: &MouseMoveEvent, _, cx| {
+                                        if this.editor_dragging {
+                                            let origin_x =
+                                                origin_cell_move.get().unwrap_or(fallback_origin_x);
+                                            let col = estimate_clicked_editor_col(
+                                                f32::from(ev.position.x),
+                                                origin_x,
+                                                char_w,
+                                            );
+                                            if let Ok(true) = this.drag_editor_canvas(line_idx, col)
+                                            {
+                                                cx.notify();
+                                            }
+                                        }
+                                    },
+                                ))
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        if this.finish_editor_drag() {
+                                            cx.notify();
+                                        }
                                     }),
                                 )
                                 .child(div().w(px(3.0)).h_full().mr_1().bg(rgba8(gutter_color)))
@@ -1404,12 +1435,23 @@ pub fn render_code_pane(
                                 )
                                 .child(
                                     div()
-                                        .w(px(((doc.line_count().max(1).ilog10() as f32 + 1.0)
-                                            * 8.0
-                                            + 16.0)
-                                            .max(40.0)))
+                                        .id(SharedString::from(format!("code-ln-num-{line_no}")))
+                                        .w(px(gutter_num_w))
                                         .flex_shrink_0()
                                         .pr_3()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                let res = this.click_editor_gutter_line(
+                                                    line_idx,
+                                                    ev.modifiers.shift,
+                                                );
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            }),
+                                        )
                                         .text_color(rgba8(if is_cursor {
                                             chrome.fg_secondary
                                         } else {
@@ -1423,6 +1465,7 @@ pub fn render_code_pane(
                                         .flex_row()
                                         .items_center()
                                         .flex_1()
+                                        .h_full()
                                         .gap_2()
                                         .text_color(rgba8(code_fg))
                                         .child(
@@ -1431,6 +1474,15 @@ pub fn render_code_pane(
                                                 .flex()
                                                 .flex_row()
                                                 .items_center()
+                                                .h_full()
+                                                .min_w(px(char_w))
+                                                .child(div().absolute().inset_0().child(canvas(
+                                                    move |bounds, _, _| {
+                                                        origin_cell_paint
+                                                            .set(Some(f32::from(bounds.origin.x)));
+                                                    },
+                                                    |_, _, _, _| {},
+                                                )))
                                                 .children(indent_guides.into_iter().map(|col| {
                                                     div()
                                                         .absolute()
@@ -1552,11 +1604,15 @@ pub fn render_code_pane(
                 } else {
                     chrome.bg_canvas
                 }))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let res = this.focus_input(InputTarget::EditorCanvas);
-                    this.apply_action_status(res);
-                    cx.notify();
-                }))
+                .cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        let res = this.click_editor_canvas_end(ev.modifiers.shift);
+                        this.apply_action_status(res);
+                        cx.notify();
+                    }),
+                )
                 .child(list_el);
 
             let inline_assistant_bar = if let Some(draft) = view.zed_inline.draft() {

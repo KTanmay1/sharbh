@@ -16,6 +16,58 @@ use srx_editor::{KeymapMode, TextBuffer};
 use srx_kit::{PartRegion, SurfaceError};
 use std::path::Path;
 
+fn editor_line_col_char_pos(
+    doc: &crate::workspace::EditorDocument,
+    line_idx: usize,
+    col: usize,
+) -> Result<
+    (
+        srx_editor::CharOffset,
+        srx_editor::CharOffset,
+        srx_editor::CharOffset,
+    ),
+    SurfaceError,
+> {
+    use srx_editor::{ByteOffset, CharOffset};
+
+    let clamped_line = line_idx.min(doc.line_count().saturating_sub(1));
+    let Some(range) = doc.buffer.line_byte_range(clamped_line as u64) else {
+        return Err(SurfaceError::Platform("line out of range".to_owned()));
+    };
+    let line_text = doc.buffer.slice_utf8(range.clone()).unwrap_or_default();
+    let trimmed = line_text
+        .strip_suffix("\r\n")
+        .or_else(|| line_text.strip_suffix('\n'))
+        .unwrap_or(&line_text);
+    let max_col = trimmed.chars().count();
+    let clamped_col = col.min(max_col);
+    let rel_byte = trimmed
+        .char_indices()
+        .nth(clamped_col)
+        .map(|(b, _)| b)
+        .unwrap_or(trimmed.len());
+    let line_start_char = doc
+        .buffer
+        .byte_to_char(range.start)
+        .unwrap_or(CharOffset(0));
+    let pos_byte = ByteOffset(range.start.0.saturating_add(rel_byte as u64));
+    let pos_char = doc.buffer.byte_to_char(pos_byte).unwrap_or(line_start_char);
+    let line_end_char = CharOffset(line_start_char.0.saturating_add(max_col as u64));
+    Ok((pos_char, line_start_char, line_end_char))
+}
+
+fn editor_word_span_at(
+    doc: &crate::workspace::EditorDocument,
+    pos_char: srx_editor::CharOffset,
+) -> (srx_editor::CharOffset, srx_editor::CharOffset) {
+    let mut tmp = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(pos_char));
+    let _ = tmp.expand_selection_to_word(&doc.buffer);
+    tmp.selections
+        .first()
+        .map(|s| s.ordered())
+        .unwrap_or((pos_char, pos_char))
+}
+
 impl SharbhDesktopView {
     /// Toggles a bookmark on the active cursor line.
     pub fn toggle_bookmark(&mut self) -> Result<bool, SurfaceError> {
@@ -2836,36 +2888,15 @@ impl SharbhDesktopView {
         shift: bool,
         alt: bool,
     ) -> Result<(), SurfaceError> {
-        use srx_editor::{ByteOffset, CharOffset, CursorSelection, MultiCursorState};
+        use srx_editor::{CursorSelection, MultiCursorState};
 
         let Some(doc) = self.workspace.active_doc.as_mut() else {
             return Err(SurfaceError::Platform(
                 "no active editor document".to_owned(),
             ));
         };
-        let clamped_line = line_idx.min(doc.line_count().saturating_sub(1));
-        let Some(range) = doc.buffer.line_byte_range(clamped_line as u64) else {
-            return Err(SurfaceError::Platform("line out of range".to_owned()));
-        };
-        let line_text = doc.buffer.slice_utf8(range.clone()).unwrap_or_default();
-        let trimmed = line_text
-            .strip_suffix("\r\n")
-            .or_else(|| line_text.strip_suffix('\n'))
-            .unwrap_or(&line_text);
-        let max_col = trimmed.chars().count();
-        let clamped_col = col.min(max_col);
-        let rel_byte = trimmed
-            .char_indices()
-            .nth(clamped_col)
-            .map(|(b, _)| b)
-            .unwrap_or(trimmed.len());
-        let line_start_char = doc
-            .buffer
-            .byte_to_char(range.start)
-            .unwrap_or(CharOffset(0));
-        let pos_byte = ByteOffset(range.start.0.saturating_add(rel_byte as u64));
-        let pos_char = doc.buffer.byte_to_char(pos_byte).unwrap_or(line_start_char);
-        let line_end_char = CharOffset(line_start_char.0.saturating_add(max_col as u64));
+        let (pos_char, line_start_char, line_end_char) =
+            editor_line_col_char_pos(doc, line_idx, col)?;
 
         if click_count >= 3 {
             doc.cursors = MultiCursorState::new(CursorSelection {
@@ -2873,15 +2904,30 @@ impl SharbhDesktopView {
                 head: line_end_char,
                 preferred_col: None,
             });
+            self.editor_dragging = true;
+            self.editor_drag_granularity = 3;
+            self.editor_drag_anchor_span = Some((line_start_char, line_end_char));
         } else if click_count == 2 {
             doc.cursors = MultiCursorState::new(CursorSelection::caret(pos_char));
             doc.sync_cursor_line_col_from_state();
             let _ = doc.expand_selection_to_word();
+            let span = doc
+                .cursors
+                .selections
+                .first()
+                .map(|s| s.ordered())
+                .unwrap_or((pos_char, pos_char));
+            self.editor_dragging = true;
+            self.editor_drag_granularity = 2;
+            self.editor_drag_anchor_span = Some(span);
         } else if alt && !shift {
             let _ = doc.cursors.try_add_cursor(
                 CursorSelection::caret(pos_char),
                 srx_editor::MAX_MULTI_CURSOR_LIMIT,
             );
+            self.editor_dragging = false;
+            self.editor_drag_granularity = 1;
+            self.editor_drag_anchor_span = None;
         } else if shift {
             let anchor = doc
                 .cursors
@@ -2894,8 +2940,14 @@ impl SharbhDesktopView {
                 head: pos_char,
                 preferred_col: None,
             });
+            self.editor_dragging = true;
+            self.editor_drag_granularity = 1;
+            self.editor_drag_anchor_span = Some((anchor, anchor));
         } else {
             doc.cursors = MultiCursorState::new(CursorSelection::caret(pos_char));
+            self.editor_dragging = true;
+            self.editor_drag_granularity = 1;
+            self.editor_drag_anchor_span = Some((pos_char, pos_char));
         }
 
         doc.sync_cursor_line_col_from_state();
@@ -2929,6 +2981,168 @@ impl SharbhDesktopView {
             )
         };
         Ok(())
+    }
+
+    /// Extends the active pointer drag selection at character, word, or line granularity.
+    pub fn drag_editor_canvas(
+        &mut self,
+        line_idx: usize,
+        col: usize,
+    ) -> Result<bool, SurfaceError> {
+        use srx_editor::{CursorSelection, MultiCursorState};
+
+        if !self.editor_dragging {
+            return Ok(false);
+        }
+        let Some(doc) = self.workspace.active_doc.as_mut() else {
+            self.editor_dragging = false;
+            self.editor_drag_anchor_span = None;
+            return Ok(false);
+        };
+        let (pos_char, line_start_char, line_end_char) =
+            editor_line_col_char_pos(doc, line_idx, col)?;
+        let (t_start, t_end) = match self.editor_drag_granularity {
+            3 => (line_start_char, line_end_char),
+            2 => editor_word_span_at(doc, pos_char),
+            _ => (pos_char, pos_char),
+        };
+        let (a_start, a_end) = self.editor_drag_anchor_span.unwrap_or((t_start, t_end));
+        let (anchor, head) = if t_start < a_start {
+            (a_end, t_start)
+        } else if t_end > a_end {
+            (a_start, t_end)
+        } else {
+            (a_start, a_end)
+        };
+        doc.cursors = MultiCursorState::new(CursorSelection {
+            anchor,
+            head,
+            preferred_col: None,
+        });
+        doc.sync_cursor_line_col_from_state();
+        if let Some(vis) = doc.folds.buffer_to_visible_line(doc.cursor_line as u64) {
+            self.code_scroll
+                .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
+        }
+        let (sel_start, sel_end) = doc
+            .cursors
+            .selections
+            .first()
+            .map(|s| s.ordered())
+            .unwrap_or((pos_char, pos_char));
+        let selected = sel_end.0.saturating_sub(sel_start.0);
+        self.status_message = if selected > 0 {
+            format!(
+                "Ln {}, Col {} ({selected} chars selected) in {}.",
+                doc.cursor_line + 1,
+                doc.cursor_col + 1,
+                doc.rel_path
+            )
+        } else {
+            format!(
+                "Ln {}, Col {} in {}.",
+                doc.cursor_line + 1,
+                doc.cursor_col + 1,
+                doc.rel_path
+            )
+        };
+        Ok(true)
+    }
+
+    /// Ends an active pointer drag inside the editor canvas.
+    pub fn finish_editor_drag(&mut self) -> bool {
+        let was_dragging = self.editor_dragging;
+        self.editor_dragging = false;
+        self.editor_drag_anchor_span = None;
+        was_dragging
+    }
+
+    /// Selects a full line from the line-number gutter and arms line-granularity dragging.
+    pub fn click_editor_gutter_line(
+        &mut self,
+        line_idx: usize,
+        shift: bool,
+    ) -> Result<(), SurfaceError> {
+        use srx_editor::{CursorSelection, MultiCursorState};
+
+        let Some(doc) = self.workspace.active_doc.as_mut() else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        let (_, target_start, target_end) = editor_line_col_char_pos(doc, line_idx, 0)?;
+        let (anchor_span, anchor, head) = if shift {
+            let prev_anchor = doc
+                .cursors
+                .selections
+                .get(doc.cursors.primary)
+                .map(|s| s.anchor)
+                .unwrap_or(target_start);
+            let prev_byte = doc
+                .buffer
+                .char_to_byte(prev_anchor)
+                .unwrap_or(srx_editor::ByteOffset(0));
+            let prev_line = doc.buffer.byte_to_line(prev_byte).unwrap_or(0) as usize;
+            let (_, a_start, a_end) = editor_line_col_char_pos(doc, prev_line, 0)?;
+            let (anc, hd) = if target_start < a_start {
+                (a_end, target_start)
+            } else {
+                (a_start, target_end)
+            };
+            ((a_start, a_end), anc, hd)
+        } else {
+            ((target_start, target_end), target_start, target_end)
+        };
+        doc.cursors = MultiCursorState::new(CursorSelection {
+            anchor,
+            head,
+            preferred_col: None,
+        });
+        doc.sync_cursor_line_col_from_state();
+        if let Some(vis) = doc.folds.buffer_to_visible_line(doc.cursor_line as u64) {
+            self.code_scroll
+                .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
+        }
+        self.editor_line_buf = doc
+            .visible_lines(doc.cursor_line, 1)
+            .into_iter()
+            .next()
+            .map(|(_, text)| text)
+            .unwrap_or_default();
+        self.editor_dragging = true;
+        self.editor_drag_granularity = 3;
+        self.editor_drag_anchor_span = Some(anchor_span);
+        if !self.shell.is_kiosk_tv() {
+            self.active_input = InputTarget::EditorCanvas;
+        }
+        let selected = head.0.abs_diff(anchor.0);
+        self.status_message = if selected > 0 {
+            format!(
+                "Ln {}, Col {} ({selected} chars selected) in {}.",
+                doc.cursor_line + 1,
+                doc.cursor_col + 1,
+                doc.rel_path
+            )
+        } else {
+            format!(
+                "Ln {}, Col {} in {}.",
+                doc.cursor_line + 1,
+                doc.cursor_col + 1,
+                doc.rel_path
+            )
+        };
+        Ok(())
+    }
+
+    /// Places the caret (or extends selection) to the end of the last line when clicking below it.
+    pub fn click_editor_canvas_end(&mut self, shift: bool) -> Result<(), SurfaceError> {
+        let Some(doc) = self.workspace.active_doc.as_ref() else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        let last_line = doc.line_count().saturating_sub(1);
+        self.click_editor_canvas(last_line, usize::MAX, 1, shift, false)
     }
 
     /// Applies `editor_line_buf` onto the active cursor line and keeps buffer dirty state current.

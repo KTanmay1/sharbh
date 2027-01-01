@@ -152,6 +152,10 @@ pub struct SharbhDesktopView {
     pub ime_state: crate::gpui::input::TextInputImeState,
     pub term_selection: Option<((usize, usize), (usize, usize))>,
     pub term_dragging: bool,
+    pub editor_dragging: bool,
+    pub(crate) editor_drag_granularity: u8,
+    pub(crate) editor_drag_anchor_span: Option<(srx_editor::CharOffset, srx_editor::CharOffset)>,
+    pub(crate) editor_text_origin_x_px: Rc<Cell<Option<f32>>>,
     pub(crate) term_scroll_accum_px: f32,
     pub(crate) last_term_dims: BTreeMap<String, (u16, u16)>,
     pub last_term_bounds: Option<Bounds<Pixels>>,
@@ -716,6 +720,10 @@ impl SharbhDesktopView {
             ime_state: crate::gpui::input::TextInputImeState::default(),
             term_selection: None,
             term_dragging: false,
+            editor_dragging: false,
+            editor_drag_granularity: 1,
+            editor_drag_anchor_span: None,
+            editor_text_origin_x_px: Rc::new(Cell::new(None)),
             term_scroll_accum_px: 0.0,
             last_term_dims: BTreeMap::new(),
             last_term_bounds: None,
@@ -991,6 +999,9 @@ impl Render for SharbhDesktopView {
                     let mut dirty = this.finish_resize();
                     if this.term_dragging {
                         this.term_dragging = false;
+                        dirty = true;
+                    }
+                    if this.finish_editor_drag() {
                         dirty = true;
                     }
                     if dirty {
