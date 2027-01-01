@@ -742,6 +742,10 @@ fn status_after(detail: &str, marker: &str) -> Option<u16> {
         .and_then(|digits| digits.parse().ok())
 }
 
+/// User-facing note for a chat that no longer fits the model context window,
+/// even after automatic compaction. A fixed string, so no server body leaks.
+const CONTEXT_FULL_NOTE: &str = "The chat is longer than the model accepts, even after compaction. Start a new chat, then retry.";
+
 /// Maps a model-transport halt reason to a short, safe operator message, or
 /// `None` for a halt that is not a model-call failure (a turn cap, a stall, or a
 /// cancel). It matches only the fixed `LlmError` phrase at the start of the
@@ -749,7 +753,18 @@ fn status_after(detail: &str, marker: &str) -> Option<u16> {
 /// reason. It adds only a fixed message and the status code; it never copies the
 /// detail, which can hold a server body, an address, or a key.
 fn model_failure_note(reason: &str) -> Option<String> {
+    // A context-overflow halt: the chat no longer fits the model window, even
+    // after compaction. The anti-spiral breaker raises `CompactionSpiral`, and
+    // exhausted overflow retries raise a `TransportError` whose detail starts with
+    // `overflow retries exhausted`. Both must read as a clear model error, not a
+    // silent empty turn, so the caller writes the `model-error` flag (exit 1).
+    if reason.starts_with("CompactionSpiral") {
+        return Some(CONTEXT_FULL_NOTE.to_owned());
+    }
     let detail = transport_detail(reason)?;
+    if detail.starts_with("overflow retries exhausted") {
+        return Some(CONTEXT_FULL_NOTE.to_owned());
+    }
     if let Some(status) = status_after(detail, "permission denied with HTTP ") {
         if status == 403 {
             // The server knows the key but denies access, as `403_forbidden` in the pool logic.
@@ -3829,6 +3844,41 @@ mod tests {
         )
         .unwrap_or_default();
         assert_eq!(not_found, "The model request failed (HTTP 404).");
+
+        // A context-overflow halt must read as a clear model error with a real
+        // next step, not a silent empty turn. The anti-spiral breaker raises
+        // `CompactionSpiral`; it is not a `TransportError`, so old code returned
+        // None here and the turn finished "empty" with exit 0.
+        let spiral = model_failure_note("CompactionSpiral { count: 2 }").unwrap_or_default();
+        assert!(
+            spiral.contains("longer than the model accepts"),
+            "spiral: {spiral}"
+        );
+        assert!(
+            spiral.contains("new chat"),
+            "spiral names no real next step: {spiral}"
+        );
+        // A full chat already survived automatic compaction, so manual `/compact`
+        // runs the same algorithm and cannot shrink it below the limit. The note
+        // must not promise it as a fix; a new chat is the reliable next step.
+        assert!(
+            !spiral.contains("/compact"),
+            "note promises /compact, which cannot rescue a full chat: {spiral}"
+        );
+        // Exhausted overflow retries carry a hostile server body; the note must name
+        // the same cause and must never echo that body.
+        let exhausted = model_failure_note(
+            "TransportError { detail: \"overflow retries exhausted: transport failed: unexpected HTTP status 400: SECRETBODY too long\" }",
+        )
+        .unwrap_or_default();
+        assert!(
+            exhausted.contains("longer than the model accepts"),
+            "exhausted: {exhausted}"
+        );
+        assert!(
+            !exhausted.contains("SECRETBODY"),
+            "overflow note leaked the server body: {exhausted}"
+        );
 
         let refused = model_failure_note(
             "TransportError { detail: \"transport failed: connect 127.0.0.1:9              Connection refused\" }",
