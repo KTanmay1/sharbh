@@ -947,6 +947,8 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
             map.insert("updateFromDir".to_owned(), serde_json::json!(false));
             map.insert("updateCohort".to_owned(), serde_json::json!("default"));
             map.insert("updateRolloutHeld".to_owned(), serde_json::json!(false));
+            map.insert("updatePqcVerified".to_owned(), serde_json::json!(false));
+            map.insert("updatePqcRequired".to_owned(), serde_json::json!(false));
             map.insert("reproTrustRank".to_owned(), serde_json::json!(-1));
             map.insert("reproHasHeapDump".to_owned(), serde_json::json!(false));
             map.insert("reproAirgapOnly".to_owned(), serde_json::json!(true));
@@ -1014,6 +1016,27 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
                 "checkerHasLivenessReceipt".to_owned(),
                 serde_json::json!(false),
             );
+            map.insert("envelopeRevoked".to_owned(), serde_json::json!(false));
+            map.insert("envelopeExpired".to_owned(), serde_json::json!(false));
+            map.insert(
+                "envelopeBudgetExhausted".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert("envelopeScopeFrozen".to_owned(), serde_json::json!(false));
+            map.insert(
+                "envelopeOverlayTightenOnly".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert(
+                "envelopeCustomOverlay".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert(
+                "envelopeHasRatifyReceipt".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert("envelopeTargetAction".to_owned(), serde_json::json!(""));
+            map.insert("envelopeA2aNextState".to_owned(), serde_json::json!(""));
         }
         Context::from_json_value(json, None).unwrap_or_else(|e| panic!("Context parse failed: {e}"))
     };
@@ -1244,4 +1267,62 @@ fn worktree_push_requires_user_approval_and_blocks_airgap() {
         .evaluate(&make_req("User", true, EgressTier::LanVpnMesh), now_ns)
         .unwrap_or_else(|e| panic!("eval ok: {e}"));
     assert_eq!(d_ok.verdict, PolicyVerdict::Permit);
+}
+
+#[test]
+fn update_release_forbids_unverified_pqc_when_required() {
+    let eng = engine();
+    let now_ns = 1_700_000_000_000_000_000;
+    let mut context = base_ctx();
+    context.egress_tier = EgressTier::AirgapLocal;
+    let req = PolicyRequest {
+        principal_type: "User".to_owned(),
+        principal_id: "operator-1".to_owned(),
+        action: "UpdateRelease".to_owned(),
+        resource_type: "Repo".to_owned(),
+        resource_id: "sharbh-cli:stable".to_owned(),
+        context,
+    };
+
+    let d_blocked = eng
+        .evaluate_with_update_release(
+            &req,
+            &UpdateReleasePolicyContext {
+                below_min_semver: false,
+                update_channel: "stable".to_owned(),
+                update_mirror_origin: String::new(),
+                update_from_dir: true,
+                update_cohort: "default".to_owned(),
+                update_rollout_held: false,
+                update_pqc_verified: false,
+                update_pqc_required: true,
+            },
+            now_ns,
+        )
+        .unwrap_or_else(|e| panic!("eval blocked: {e}"));
+    assert!(matches!(d_blocked.verdict, PolicyVerdict::Forbid { .. }));
+    assert!(
+        d_blocked
+            .determining_policy_ids
+            .iter()
+            .any(|id| id == "inv-update-5-forbid-unverified-pqc")
+    );
+
+    let d_verified = eng
+        .evaluate_with_update_release(
+            &req,
+            &UpdateReleasePolicyContext {
+                below_min_semver: false,
+                update_channel: "stable".to_owned(),
+                update_mirror_origin: String::new(),
+                update_from_dir: true,
+                update_cohort: "default".to_owned(),
+                update_rollout_held: false,
+                update_pqc_verified: true,
+                update_pqc_required: true,
+            },
+            now_ns,
+        )
+        .unwrap_or_else(|e| panic!("eval verified: {e}"));
+    assert_eq!(d_verified.verdict, PolicyVerdict::Permit);
 }

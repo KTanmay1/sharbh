@@ -61,6 +61,8 @@ namespace Srx {
         updateFromDir: Bool,
         updateCohort: String,
         updateRolloutHeld: Bool,
+        updatePqcVerified: Bool,
+        updatePqcRequired: Bool,
         reproTrustRank: Long,
         reproHasHeapDump: Bool,
         reproAirgapOnly: Bool,

@@ -6,17 +6,20 @@ pub use ed25519_dalek::SigningKey as HubSigningKey;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use srx_proto::{
-    HUB_DISPLAY_SHARD_SCHEMA_VERSION, HUB_DSSE_MANIFEST_PAYLOAD_TYPE,
-    HUB_DSSE_REVOCATION_PAYLOAD_TYPE, HUB_DSSE_ROOT_PAYLOAD_TYPE, HUB_DSSE_SNAPSHOT_PAYLOAD_TYPE,
-    HUB_DSSE_TARGETS_PAYLOAD_TYPE, HUB_DSSE_TIMESTAMP_PAYLOAD_TYPE,
+    DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS, HUB_DISPLAY_SHARD_SCHEMA_VERSION,
+    HUB_DSSE_MANIFEST_PAYLOAD_TYPE, HUB_DSSE_REVOCATION_PAYLOAD_TYPE, HUB_DSSE_ROOT_PAYLOAD_TYPE,
+    HUB_DSSE_SNAPSHOT_PAYLOAD_TYPE, HUB_DSSE_TARGETS_PAYLOAD_TYPE, HUB_DSSE_TIMESTAMP_PAYLOAD_TYPE,
     HUB_MAX_DISPLAY_SHARD_GZIP_BYTES, HUB_MAX_DISPLAY_SHARD_ROWS, HUB_MAX_SNAPSHOT_BYTES,
     HUB_MAX_WEIGHT_CHUNKS, HUB_SNAPSHOT_SCHEMA_VERSION, HUB_WASI_HARD_MAX_FUEL_BUDGET,
     HUB_WASI_HARD_MAX_LINEAR_MEMORY_BYTES, HUB_WASI_HARD_MAX_TABLE_ELEMENTS,
     HUB_WASI_HARD_MAX_WALL_TIMEOUT_MS, HUB_WASI_MAX_CAPABILITIES, HUB_WEIGHT_CHUNK_BYTES,
     HubArtifactClass, HubDisplayShard, HubDisplayShardDigest, HubDsseEnvelope, HubDsseSignature,
     HubListingStatus, HubManifest, HubTargetDigest, HubTrustTier, MAX_ALLOWED_SSH_KEY_DIGESTS,
-    MAX_COHORT_NAME_BYTES, MAX_RELEASE_ROOT_CHAIN_LEN, MAX_ROLLOUT_COHORTS, MirrorLocator,
-    RELEASE_TARGET_METADATA_SCHEMA_VERSION, ReleaseTrustBundle, RolloutCohortRule,
+    MAX_COHORT_NAME_BYTES, MAX_RELEASE_PQC_KEYS, MAX_RELEASE_PQC_SIGNATURES_PER_ROLE,
+    MAX_RELEASE_PQC_VERIFY_OPS_PER_BUNDLE, MAX_RELEASE_ROOT_CHAIN_LEN, MAX_ROLLOUT_COHORTS,
+    MirrorLocator, RELEASE_PQC_ROOT_CTX, RELEASE_PQC_SCHEMA_VERSION, RELEASE_PQC_TARGETS_CTX,
+    RELEASE_TARGET_METADATA_SCHEMA_VERSION, ReleasePqcAlgorithm, ReleasePqcEnvelope,
+    ReleasePqcSignature, ReleasePqcTrustAnchor, ReleaseTrustBundle, RolloutCohortRule,
     StaticHubSnapshot, TufClientState, TufRevocationMetadata, TufRoleDelegation, TufRootMetadata,
     TufSnapshotMetadata, TufTargetFileMeta, TufTargetsMetadata, TufTimestampMetadata,
     UserPinnedWeightRequest, WasiCapabilityProof,
@@ -277,6 +280,54 @@ impl Default for ReleaseVerifyOptions {
     }
 }
 
+/// Verification requirement for optional hybrid PQC signatures on a [`ReleaseTrustBundle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleasePqcPolicy {
+    /// Verify PQC signatures when both a PQC anchor and envelope are present.
+    Optional,
+    /// Fail closed unless a PQC anchor, envelope, and verifier all pass.
+    Required,
+}
+
+/// CPU verification budget capping hybrid PQC verification work per bundle (`10.3390/electronics15153250`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleasePqcBudget {
+    pub max_verify_ops: usize,
+    pub max_cost_units: u32,
+}
+
+impl Default for ReleasePqcBudget {
+    fn default() -> Self {
+        Self {
+            max_verify_ops: MAX_RELEASE_PQC_VERIFY_OPS_PER_BUNDLE,
+            max_cost_units: DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS,
+        }
+    }
+}
+
+/// Clean-room verifier trait decoupling `srx-policy` from `srx-sandbox-sys` / `srx-pqc-sys`.
+pub trait ReleasePqcVerifier: Send + Sync {
+    fn verify_pqc(
+        &self,
+        algorithm: ReleasePqcAlgorithm,
+        public_key: &[u8],
+        message: &[u8],
+        context: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, HubTrustError>;
+}
+
+/// Clean-room signer trait used by [`attach_pqc_envelope_to_release_bundle`].
+pub trait ReleasePqcSigner {
+    fn sign_pqc(
+        &self,
+        algorithm: ReleasePqcAlgorithm,
+        key_id: &str,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, HubTrustError>;
+}
+
 /// Verified OS release trust bundle returned by [`verify_release_trust_bundle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedReleaseBundle {
@@ -289,6 +340,9 @@ pub struct VerifiedReleaseBundle {
     pub next_client_state: TufClientState,
     pub next_verified_utc_secs: i64,
     pub warnings: Vec<String>,
+    pub pqc_verified: bool,
+    pub pqc_verify_ops: usize,
+    pub pqc_cost_units: u32,
 }
 
 /// Computes the lowercase hex SHA-256 digest of a raw 32-byte Ed25519 public key.
@@ -379,6 +433,12 @@ pub enum HubTrustError {
     InvalidCommitOid { oid: String },
     #[error("invalid SHA-256 digest '{digest}' (expected 64 lowercase hex chars)")]
     InvalidSha256 { digest: String },
+    #[error("hybrid PQC release signature required: {detail}")]
+    PqcSignatureRequired { detail: String },
+    #[error("hybrid PQC verification budget exceeded: required {required} > max {max}")]
+    PqcBudgetExceeded { required: u32, max: u32 },
+    #[error("hybrid PQC verifier unavailable: {detail}")]
+    PqcVerifierUnavailable { detail: String },
 }
 
 /// Feature gates applied during static Hub snapshot verification.
@@ -2784,6 +2844,315 @@ pub fn evaluate_rollout_cohorts(
     }
 }
 
+fn is_all_zero_ct(bytes: &[u8]) -> bool {
+    let mut acc = 0u8;
+    for &b in bytes {
+        acc |= b;
+    }
+    core::hint::black_box(acc) == 0
+}
+
+type PqcKeyMap = BTreeMap<String, (ReleasePqcAlgorithm, Vec<u8>)>;
+
+struct ValidatedPqcAnchor {
+    root_threshold: u8,
+    root_key_ids: BTreeSet<String>,
+    targets_threshold: u8,
+    targets_key_ids: BTreeSet<String>,
+    keys: PqcKeyMap,
+}
+
+fn validate_release_pqc_anchor(
+    anchor: &ReleasePqcTrustAnchor,
+    active_root_version: u64,
+) -> Result<ValidatedPqcAnchor, HubTrustError> {
+    if anchor.schema_version != RELEASE_PQC_SCHEMA_VERSION {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "unsupported ReleasePqcTrustAnchor schema_version {}",
+                anchor.schema_version
+            ),
+        });
+    }
+    if anchor.root_version != active_root_version {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "PQC trust anchor root_version {} does not match active root version {active_root_version}",
+                anchor.root_version
+            ),
+        });
+    }
+    if anchor.keys.is_empty() || anchor.keys.len() > MAX_RELEASE_PQC_KEYS {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!("PQC trust anchor key count must be 1..={MAX_RELEASE_PQC_KEYS}"),
+        });
+    }
+    let mut keys = PqcKeyMap::new();
+    for entry in &anchor.keys {
+        if !is_valid_key_id(&entry.key_id) {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!("invalid PQC key_id '{}'", entry.key_id),
+            });
+        }
+        let expected_len = entry.algorithm.public_key_bytes();
+        let pk_bytes = decode_base64_bounded(&entry.public_key_b64, expected_len)?;
+        if pk_bytes.len() != expected_len || is_all_zero_ct(&pk_bytes) {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!(
+                    "PQC public key '{}' must be {expected_len} non-zero bytes",
+                    entry.key_id
+                ),
+            });
+        }
+        if keys
+            .insert(entry.key_id.clone(), (entry.algorithm, pk_bytes))
+            .is_some()
+        {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!("duplicate PQC key_id '{}'", entry.key_id),
+            });
+        }
+    }
+    if anchor.root_threshold == 0 || anchor.targets_threshold == 0 {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: "PQC root and targets thresholds must be >= 1".to_owned(),
+        });
+    }
+    let root_key_ids = validate_pqc_role_keys(
+        "pqc-root",
+        anchor.root_threshold,
+        &anchor.root_key_ids,
+        &keys,
+    )?;
+    let targets_key_ids = validate_pqc_role_keys(
+        "pqc-targets",
+        anchor.targets_threshold,
+        &anchor.targets_key_ids,
+        &keys,
+    )?;
+    if let Some(overlap) = root_key_ids.intersection(&targets_key_ids).next() {
+        return Err(HubTrustError::CrossClassKeyViolation {
+            key_id: overlap.clone(),
+            role: "pqc-targets".to_owned(),
+        });
+    }
+    Ok(ValidatedPqcAnchor {
+        root_threshold: anchor.root_threshold,
+        root_key_ids,
+        targets_threshold: anchor.targets_threshold,
+        targets_key_ids,
+        keys,
+    })
+}
+
+fn validate_pqc_role_keys(
+    role: &str,
+    threshold: u8,
+    raw_ids: &[String],
+    keys: &PqcKeyMap,
+) -> Result<BTreeSet<String>, HubTrustError> {
+    if raw_ids.is_empty() || raw_ids.len() > MAX_RELEASE_PQC_SIGNATURES_PER_ROLE {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "{role} key list length must be 1..={MAX_RELEASE_PQC_SIGNATURES_PER_ROLE}"
+            ),
+        });
+    }
+    let mut set = BTreeSet::new();
+    for key_id in raw_ids {
+        if !is_valid_key_id(key_id) || !set.insert(key_id.clone()) {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!("invalid or duplicate key_id '{key_id}' in {role}"),
+            });
+        }
+        if !keys.contains_key(key_id) {
+            return Err(HubTrustError::InvalidEncoding {
+                detail: format!("{role} references unknown PQC key_id '{key_id}'"),
+            });
+        }
+    }
+    if set.len() < usize::from(threshold) {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "{role} threshold {threshold} exceeds key count {}",
+                set.len()
+            ),
+        });
+    }
+    Ok(set)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_pqc_role_signatures(
+    role: &str,
+    threshold: u8,
+    allowed_ids: &BTreeSet<String>,
+    keys: &PqcKeyMap,
+    revoked_keys: &BTreeSet<String>,
+    pae_bytes: &[u8],
+    context: &[u8],
+    signatures: &[ReleasePqcSignature],
+    verifier: &dyn ReleasePqcVerifier,
+) -> Result<(), HubTrustError> {
+    let mut seen = BTreeSet::new();
+    let mut verified_count = 0usize;
+    for sig in signatures {
+        if !is_valid_key_id(&sig.key_id) || !seen.insert(sig.key_id.as_str()) {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!("invalid or duplicate PQC signature key_id '{}'", sig.key_id),
+            });
+        }
+        if is_hub_key_revoked(&sig.key_id, None, revoked_keys) {
+            return Err(HubTrustError::KeyRevoked {
+                key_id: sig.key_id.clone(),
+            });
+        }
+        if !allowed_ids.contains(sig.key_id.as_str()) {
+            if keys.contains_key(&sig.key_id) {
+                return Err(HubTrustError::CrossClassKeyViolation {
+                    key_id: sig.key_id.clone(),
+                    role: role.to_owned(),
+                });
+            }
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!("unknown PQC signer key_id '{}'", sig.key_id),
+            });
+        }
+        let Some((anchor_alg, pk_bytes)) = keys.get(&sig.key_id) else {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!("missing PQC public key for '{}'", sig.key_id),
+            });
+        };
+        if *anchor_alg != sig.algorithm {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!(
+                    "PQC algorithm mismatch for '{}': expected {}, got {}",
+                    sig.key_id,
+                    anchor_alg.as_str(),
+                    sig.algorithm.as_str()
+                ),
+            });
+        }
+        let pk_sha = sha256_hex_lower(pk_bytes);
+        if is_hub_key_revoked(&sig.key_id, Some(&pk_sha), revoked_keys) {
+            return Err(HubTrustError::KeyRevoked {
+                key_id: sig.key_id.clone(),
+            });
+        }
+        let expected_sig_len = sig.algorithm.signature_bytes();
+        let sig_bytes = decode_base64_bounded(&sig.sig_b64, expected_sig_len)?;
+        if sig_bytes.len() != expected_sig_len || is_all_zero_ct(&sig_bytes) {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!(
+                    "PQC signature for '{}' must be {expected_sig_len} non-zero bytes",
+                    sig.key_id
+                ),
+            });
+        }
+        let ok = verifier.verify_pqc(sig.algorithm, pk_bytes, pae_bytes, context, &sig_bytes)?;
+        if !ok {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!("PQC signature verification failed for '{}'", sig.key_id),
+            });
+        }
+        verified_count += 1;
+    }
+    if verified_count < usize::from(threshold) {
+        return Err(HubTrustError::ThresholdNotMet {
+            role: role.to_owned(),
+            verified: verified_count,
+            required: usize::from(threshold),
+        });
+    }
+    Ok(())
+}
+
+/// Attaches detached PQC signatures over `TUF` `root` and `targets` DSSE PAE bytes to `bundle`.
+pub fn attach_pqc_envelope_to_release_bundle(
+    bundle: &mut ReleaseTrustBundle,
+    root_signers: &[(&str, ReleasePqcAlgorithm)],
+    targets_signers: &[(&str, ReleasePqcAlgorithm)],
+    signer: &dyn ReleasePqcSigner,
+) -> Result<(), HubTrustError> {
+    if root_signers.is_empty() || root_signers.len() > MAX_RELEASE_PQC_SIGNATURES_PER_ROLE {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "root PQC signer count must be 1..={MAX_RELEASE_PQC_SIGNATURES_PER_ROLE}"
+            ),
+        });
+    }
+    if targets_signers.is_empty() || targets_signers.len() > MAX_RELEASE_PQC_SIGNATURES_PER_ROLE {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "targets PQC signer count must be 1..={MAX_RELEASE_PQC_SIGNATURES_PER_ROLE}"
+            ),
+        });
+    }
+    if bundle.snapshot.root_envelope.payload_type != HUB_DSSE_ROOT_PAYLOAD_TYPE {
+        return Err(HubTrustError::PayloadTypeMismatch {
+            expected: HUB_DSSE_ROOT_PAYLOAD_TYPE.to_owned(),
+            actual: bundle.snapshot.root_envelope.payload_type.clone(),
+        });
+    }
+    let root_bytes = decode_base64_bounded(
+        &bundle.snapshot.root_envelope.payload,
+        MAX_TUF_METADATA_BYTES,
+    )?;
+    let root_pae = dsse_pae(HUB_DSSE_ROOT_PAYLOAD_TYPE, &root_bytes);
+
+    let release_class = release_artifact_class();
+    let Some(targets_env) = bundle.snapshot.targets_envelopes.get(&release_class) else {
+        return Err(HubTrustError::DigestMismatch {
+            context: "missing os_release envelope in targets_envelopes".to_owned(),
+        });
+    };
+    if targets_env.payload_type != HUB_DSSE_TARGETS_PAYLOAD_TYPE {
+        return Err(HubTrustError::PayloadTypeMismatch {
+            expected: HUB_DSSE_TARGETS_PAYLOAD_TYPE.to_owned(),
+            actual: targets_env.payload_type.clone(),
+        });
+    }
+    let targets_bytes = decode_base64_bounded(&targets_env.payload, MAX_TUF_METADATA_BYTES)?;
+    let targets_pae = dsse_pae(HUB_DSSE_TARGETS_PAYLOAD_TYPE, &targets_bytes);
+
+    let mut root_signatures = Vec::with_capacity(root_signers.len());
+    for &(key_id, algorithm) in root_signers {
+        let sig = signer.sign_pqc(algorithm, key_id, &root_pae, RELEASE_PQC_ROOT_CTX)?;
+        if sig.len() != algorithm.signature_bytes() || is_all_zero_ct(&sig) {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!("signer returned invalid PQC signature for '{key_id}'"),
+            });
+        }
+        root_signatures.push(ReleasePqcSignature {
+            key_id: key_id.to_owned(),
+            algorithm,
+            sig_b64: encode_base64(&sig),
+        });
+    }
+
+    let mut targets_signatures = Vec::with_capacity(targets_signers.len());
+    for &(key_id, algorithm) in targets_signers {
+        let sig = signer.sign_pqc(algorithm, key_id, &targets_pae, RELEASE_PQC_TARGETS_CTX)?;
+        if sig.len() != algorithm.signature_bytes() || is_all_zero_ct(&sig) {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!("signer returned invalid PQC signature for '{key_id}'"),
+            });
+        }
+        targets_signatures.push(ReleasePqcSignature {
+            key_id: key_id.to_owned(),
+            algorithm,
+            sig_b64: encode_base64(&sig),
+        });
+    }
+
+    bundle.pqc = Some(ReleasePqcEnvelope {
+        schema_version: RELEASE_PQC_SCHEMA_VERSION,
+        root_signatures,
+        targets_signatures,
+    });
+    Ok(())
+}
+
 /// Verifies a disjoint OS release [`ReleaseTrustBundle`] (`ADR-0043`).
 pub fn verify_release_trust_bundle(
     bundle_json: &[u8],
@@ -2792,6 +3161,36 @@ pub fn verify_release_trust_bundle(
     local_state: &TufClientState,
     now_utc_secs: i64,
     opts: ReleaseVerifyOptions,
+) -> Result<VerifiedReleaseBundle, HubTrustError> {
+    verify_release_trust_bundle_with_pqc(
+        bundle_json,
+        compiled_root,
+        persisted_root,
+        local_state,
+        now_utc_secs,
+        opts,
+        None,
+        ReleasePqcPolicy::Optional,
+        ReleasePqcBudget::default(),
+        None,
+    )
+}
+
+/// Verifies an OS release [`ReleaseTrustBundle`] with optional bounded hybrid PQC verification (`v0.3.0+`).
+///
+/// Classical Ed25519 `TUF` checks run first so forged bundles trigger zero PQC verification calls.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_release_trust_bundle_with_pqc(
+    bundle_json: &[u8],
+    compiled_root: &TufRootMetadata,
+    persisted_root: Option<&TufRootMetadata>,
+    local_state: &TufClientState,
+    now_utc_secs: i64,
+    opts: ReleaseVerifyOptions,
+    pqc_anchor: Option<&ReleasePqcTrustAnchor>,
+    pqc_policy: ReleasePqcPolicy,
+    pqc_budget: ReleasePqcBudget,
+    pqc_verifier: Option<&dyn ReleasePqcVerifier>,
 ) -> Result<VerifiedReleaseBundle, HubTrustError> {
     if bundle_json.len() > HUB_MAX_SNAPSHOT_BYTES {
         return Err(HubTrustError::SnapshotTooLarge {
@@ -3143,6 +3542,113 @@ pub fn verify_release_trust_bundle(
         validate_release_target_metadata(id, digest, &revoked_keys, &revoked_manifests)?;
     }
 
+    // 6. Optional or required hybrid PQC verification with bounded CPU budget (after classical checks pass).
+    if pqc_budget.max_verify_ops == 0
+        || pqc_budget.max_verify_ops > MAX_RELEASE_PQC_VERIFY_OPS_PER_BUNDLE
+        || pqc_budget.max_cost_units == 0
+    {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: format!(
+                "invalid PQC budget (ops 1..={MAX_RELEASE_PQC_VERIFY_OPS_PER_BUNDLE}, cost >= 1)"
+            ),
+        });
+    }
+    let (pqc_verified, pqc_verify_ops, pqc_cost_units) = match (&bundle.pqc, pqc_anchor) {
+        (Some(pqc_env), Some(anchor)) => {
+            let Some(verifier) = pqc_verifier else {
+                return Err(HubTrustError::PqcVerifierUnavailable {
+                    detail: "PQC anchor and envelope present without a linked PQC verifier"
+                        .to_owned(),
+                });
+            };
+            let validated_anchor = validate_release_pqc_anchor(anchor, active_root.version)?;
+            if pqc_env.schema_version != RELEASE_PQC_SCHEMA_VERSION {
+                return Err(HubTrustError::InvalidEncoding {
+                    detail: format!(
+                        "unsupported ReleasePqcEnvelope schema_version {}",
+                        pqc_env.schema_version
+                    ),
+                });
+            }
+            if pqc_env.root_signatures.len() > MAX_RELEASE_PQC_SIGNATURES_PER_ROLE
+                || pqc_env.targets_signatures.len() > MAX_RELEASE_PQC_SIGNATURES_PER_ROLE
+            {
+                return Err(HubTrustError::InvalidEncoding {
+                    detail: format!(
+                        "PQC signature count per role exceeds max {MAX_RELEASE_PQC_SIGNATURES_PER_ROLE}"
+                    ),
+                });
+            }
+            let total_ops = pqc_env
+                .root_signatures
+                .len()
+                .saturating_add(pqc_env.targets_signatures.len());
+            if total_ops > pqc_budget.max_verify_ops {
+                return Err(HubTrustError::PqcBudgetExceeded {
+                    required: total_ops.min(u32::MAX as usize) as u32,
+                    max: pqc_budget.max_verify_ops.min(u32::MAX as usize) as u32,
+                });
+            }
+            let total_cost = pqc_env
+                .root_signatures
+                .iter()
+                .chain(pqc_env.targets_signatures.iter())
+                .fold(0u32, |acc, sig| {
+                    acc.saturating_add(sig.algorithm.verify_cost_units())
+                });
+            if total_cost > pqc_budget.max_cost_units {
+                return Err(HubTrustError::PqcBudgetExceeded {
+                    required: total_cost,
+                    max: pqc_budget.max_cost_units,
+                });
+            }
+
+            let root_pae = dsse_pae(HUB_DSSE_ROOT_PAYLOAD_TYPE, &snap_root_bytes_peek);
+            verify_pqc_role_signatures(
+                "pqc-root",
+                validated_anchor.root_threshold,
+                &validated_anchor.root_key_ids,
+                &validated_anchor.keys,
+                &revoked_keys,
+                &root_pae,
+                RELEASE_PQC_ROOT_CTX,
+                &pqc_env.root_signatures,
+                verifier,
+            )?;
+            let targets_pae = dsse_pae(HUB_DSSE_TARGETS_PAYLOAD_TYPE, &targets_bytes);
+            verify_pqc_role_signatures(
+                "pqc-targets",
+                validated_anchor.targets_threshold,
+                &validated_anchor.targets_key_ids,
+                &validated_anchor.keys,
+                &revoked_keys,
+                &targets_pae,
+                RELEASE_PQC_TARGETS_CTX,
+                &pqc_env.targets_signatures,
+                verifier,
+            )?;
+            (true, total_ops, total_cost)
+        }
+        (None, _) if pqc_policy == ReleasePqcPolicy::Required => {
+            return Err(HubTrustError::PqcSignatureRequired {
+                detail: "bundle omits ReleasePqcEnvelope".to_owned(),
+            });
+        }
+        (Some(_), None) if pqc_policy == ReleasePqcPolicy::Required => {
+            return Err(HubTrustError::PqcSignatureRequired {
+                detail: "missing pinned ReleasePqcTrustAnchor".to_owned(),
+            });
+        }
+        (Some(_), None) => {
+            warnings.push(
+                "bundle carries ReleasePqcEnvelope without a pinned PQC trust anchor; classical verification only"
+                    .to_owned(),
+            );
+            (false, 0, 0)
+        }
+        (None, _) => (false, 0, 0),
+    };
+
     let mut next_targets_versions = local_state.targets_versions.clone();
     next_targets_versions.insert(release_class, targets.version);
     let active_root_json =
@@ -3168,6 +3674,9 @@ pub fn verify_release_trust_bundle(
         next_client_state,
         next_verified_utc_secs,
         warnings,
+        pqc_verified,
+        pqc_verify_ops,
+        pqc_cost_units,
     })
 }
 
@@ -3279,6 +3788,7 @@ pub fn build_signed_release_trust_bundle(
             manifest_envelopes: BTreeMap::new(),
         },
         root_chain,
+        pqc: None,
     })
 }
 
@@ -4346,6 +4856,539 @@ mod dsse_seed_tests {
         assert!(matches!(
             evaluate_rollout_cohorts(&valid, "prod", "seed", "stable", "0.3.0", -5),
             RolloutEligibility::HeldUntilUtc { .. }
+        ));
+    }
+
+    struct MockPqcCrypto {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MockPqcCrypto {
+        fn new() -> Self {
+            Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn pk_for(alg: ReleasePqcAlgorithm, seed: u8) -> Vec<u8> {
+            vec![seed; alg.public_key_bytes()]
+        }
+
+        fn compute_tag(alg: ReleasePqcAlgorithm, pk: &[u8], msg: &[u8], ctx: &[u8]) -> Vec<u8> {
+            let mut h = Sha256::new();
+            h.update(alg.as_str().as_bytes());
+            h.update(pk);
+            h.update(ctx);
+            h.update(msg);
+            let digest = h.finalize();
+            let mut out = vec![0u8; alg.signature_bytes()];
+            out[..32].copy_from_slice(&digest);
+            out
+        }
+    }
+
+    impl ReleasePqcSigner for MockPqcCrypto {
+        fn sign_pqc(
+            &self,
+            algorithm: ReleasePqcAlgorithm,
+            key_id: &str,
+            message: &[u8],
+            context: &[u8],
+        ) -> Result<Vec<u8>, HubTrustError> {
+            let seed = match key_id {
+                "pqc-root-1" => 0x11,
+                "pqc-root-2" => 0x22,
+                "pqc-tgt-1" => 0x33,
+                "pqc-tgt-2" => 0x44,
+                _ => 0x55,
+            };
+            let pk = Self::pk_for(algorithm, seed);
+            Ok(Self::compute_tag(algorithm, &pk, message, context))
+        }
+    }
+
+    impl ReleasePqcVerifier for MockPqcCrypto {
+        fn verify_pqc(
+            &self,
+            algorithm: ReleasePqcAlgorithm,
+            public_key: &[u8],
+            message: &[u8],
+            context: &[u8],
+            signature: &[u8],
+        ) -> Result<bool, HubTrustError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let expected = Self::compute_tag(algorithm, public_key, message, context);
+            Ok(bool::from(expected.ct_eq(signature)))
+        }
+    }
+
+    fn make_hybrid_pqc_anchor(root_version: u64) -> ReleasePqcTrustAnchor {
+        ReleasePqcTrustAnchor {
+            schema_version: RELEASE_PQC_SCHEMA_VERSION,
+            root_version,
+            root_threshold: 2,
+            root_key_ids: vec!["pqc-root-1".to_owned(), "pqc-root-2".to_owned()],
+            targets_threshold: 1,
+            targets_key_ids: vec!["pqc-tgt-1".to_owned()],
+            keys: vec![
+                srx_proto::ReleasePqcPublicKey {
+                    key_id: "pqc-root-1".to_owned(),
+                    algorithm: ReleasePqcAlgorithm::MlDsa65,
+                    public_key_b64: encode_base64(&MockPqcCrypto::pk_for(
+                        ReleasePqcAlgorithm::MlDsa65,
+                        0x11,
+                    )),
+                },
+                srx_proto::ReleasePqcPublicKey {
+                    key_id: "pqc-root-2".to_owned(),
+                    algorithm: ReleasePqcAlgorithm::SlhDsaShake192s,
+                    public_key_b64: encode_base64(&MockPqcCrypto::pk_for(
+                        ReleasePqcAlgorithm::SlhDsaShake192s,
+                        0x22,
+                    )),
+                },
+                srx_proto::ReleasePqcPublicKey {
+                    key_id: "pqc-tgt-1".to_owned(),
+                    algorithm: ReleasePqcAlgorithm::MlDsa65,
+                    public_key_b64: encode_base64(&MockPqcCrypto::pk_for(
+                        ReleasePqcAlgorithm::MlDsa65,
+                        0x33,
+                    )),
+                },
+            ],
+        }
+    }
+
+    fn build_base_release_bundle(
+        now: i64,
+        revoked_key_ids: Vec<String>,
+    ) -> (TufRootMetadata, ReleaseTrustBundle) {
+        let seeds = [[1u8; 32], [2u8; 32], [3u8; 32]];
+        let role_seeds = [[4u8; 32], [5u8; 32], [6u8; 32], [7u8; 32]];
+        let (root, root_sks, roles) = make_release_root(1, now + 86_400 * 30, &seeds, &role_seeds);
+        let rev = TufRevocationMetadata {
+            epoch: 1,
+            expires_utc_secs: now + 86_400 * 7,
+            revoked_key_ids,
+            revoked_manifest_sha256s: Vec::new(),
+        };
+        let keys = HubSnapshotSigningKeys {
+            root: vec![
+                ("release-root-1", &root_sks[0]),
+                ("release-root-2", &root_sks[1]),
+            ],
+            timestamp: vec![("release-ts", &roles[0])],
+            snapshot: vec![("release-snap", &roles[1])],
+            revocation: vec![("release-rev", &roles[2])],
+            targets: BTreeMap::from([(release_artifact_class(), vec![("release-tgt", &roles[3])])]),
+        };
+        let bundle = build_signed_release_trust_bundle(
+            &root,
+            Vec::new(),
+            &rev,
+            sample_release_targets("d".repeat(64)),
+            now,
+            now + 86_400,
+            now + 86_400 * 7,
+            now + 86_400 * 30,
+            1,
+            1,
+            1,
+            &keys,
+        )
+        .unwrap_or_else(|e| panic!("build bundle: {e}"));
+        (root, bundle)
+    }
+
+    #[test]
+    fn hybrid_pqc_roundtrip_and_cpu_dos_guards() {
+        let now = 1_800_000_000i64;
+        let (root, mut bundle) = build_base_release_bundle(now, Vec::new());
+        let anchor = make_hybrid_pqc_anchor(1);
+        let mock = MockPqcCrypto::new();
+
+        attach_pqc_envelope_to_release_bundle(
+            &mut bundle,
+            &[
+                ("pqc-root-1", ReleasePqcAlgorithm::MlDsa65),
+                ("pqc-root-2", ReleasePqcAlgorithm::SlhDsaShake192s),
+            ],
+            &[("pqc-tgt-1", ReleasePqcAlgorithm::MlDsa65)],
+            &mock,
+        )
+        .unwrap_or_else(|e| panic!("attach pqc: {e}"));
+        let json = serde_json::to_vec(&bundle).unwrap_or_else(|e| panic!("ser: {e}"));
+
+        // 1. Happy path: 2 ML-DSA-65 (cost 1 each) + 1 SLH-DSA-SHAKE-192s (cost 4) = 3 ops, 6 cost.
+        let verified = verify_release_trust_bundle_with_pqc(
+            &json,
+            &root,
+            None,
+            &TufClientState::default(),
+            now,
+            ReleaseVerifyOptions::default(),
+            Some(&anchor),
+            ReleasePqcPolicy::Required,
+            ReleasePqcBudget::default(),
+            Some(&mock),
+        )
+        .unwrap_or_else(|e| panic!("verify pqc: {e}"));
+        assert!(verified.pqc_verified);
+        assert_eq!(verified.pqc_verify_ops, 3);
+        assert_eq!(verified.pqc_cost_units, 6);
+        assert_eq!(mock.calls(), 3);
+
+        // 2. Forged classical Ed25519 signature stops before calling PQC verifier.
+        let mut forged = bundle.clone();
+        forged.snapshot.timestamp_envelope.signatures[0].sig = encode_base64(&[0xAAu8; 64]);
+        let forged_json = serde_json::to_vec(&forged).unwrap_or_else(|e| panic!("ser forged: {e}"));
+        let mock_forged = MockPqcCrypto::new();
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &forged_json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock_forged),
+            ),
+            Err(HubTrustError::SignatureInvalid { .. })
+        ));
+        assert_eq!(mock_forged.calls(), 0);
+
+        // 3. Budget exceeded by cost or ops rejects before calling PQC verifier.
+        let mock_budget = MockPqcCrypto::new();
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget {
+                    max_verify_ops: 8,
+                    max_cost_units: 5,
+                },
+                Some(&mock_budget),
+            ),
+            Err(HubTrustError::PqcBudgetExceeded {
+                required: 6,
+                max: 5
+            })
+        ));
+        assert_eq!(mock_budget.calls(), 0);
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget {
+                    max_verify_ops: 2,
+                    max_cost_units: 16,
+                },
+                Some(&mock_budget),
+            ),
+            Err(HubTrustError::PqcBudgetExceeded {
+                required: 3,
+                max: 2
+            })
+        ));
+        assert_eq!(mock_budget.calls(), 0);
+
+        // 4. Required policy rejects missing envelope, missing anchor, or missing verifier.
+        let mut no_pqc = bundle.clone();
+        no_pqc.pqc = None;
+        let no_pqc_json = serde_json::to_vec(&no_pqc).unwrap_or_else(|e| panic!("ser: {e}"));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &no_pqc_json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock_budget),
+            ),
+            Err(HubTrustError::PqcSignatureRequired { .. })
+        ));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                None,
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock_budget),
+            ),
+            Err(HubTrustError::PqcSignatureRequired { .. })
+        ));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                None,
+            ),
+            Err(HubTrustError::PqcVerifierUnavailable { .. })
+        ));
+
+        // Optional without anchor emits a warning and leaves pqc_verified false.
+        let opt = verify_release_trust_bundle_with_pqc(
+            &json,
+            &root,
+            None,
+            &TufClientState::default(),
+            now,
+            ReleaseVerifyOptions::default(),
+            None,
+            ReleasePqcPolicy::Optional,
+            ReleasePqcBudget::default(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("opt: {e}"));
+        assert!(!opt.pqc_verified);
+        assert!(!opt.warnings.is_empty());
+    }
+
+    #[test]
+    fn hybrid_pqc_rejects_tamper_mismatch_cross_role_revocation_and_threshold() {
+        let now = 1_800_000_000i64;
+        let (root, mut bundle) = build_base_release_bundle(now, Vec::new());
+        let anchor = make_hybrid_pqc_anchor(1);
+        let mock = MockPqcCrypto::new();
+        attach_pqc_envelope_to_release_bundle(
+            &mut bundle,
+            &[
+                ("pqc-root-1", ReleasePqcAlgorithm::MlDsa65),
+                ("pqc-root-2", ReleasePqcAlgorithm::SlhDsaShake192s),
+            ],
+            &[("pqc-tgt-1", ReleasePqcAlgorithm::MlDsa65)],
+            &mock,
+        )
+        .unwrap_or_else(|e| panic!("attach: {e}"));
+        let json = serde_json::to_vec(&bundle).unwrap_or_else(|e| panic!("ser: {e}"));
+
+        // Anchor root_version mismatch.
+        let bad_ver_anchor = make_hybrid_pqc_anchor(2);
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&bad_ver_anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::InvalidEncoding { .. })
+        ));
+
+        // Cross-role key reuse in anchor.
+        let mut cross_anchor = anchor.clone();
+        cross_anchor.targets_key_ids.push("pqc-root-1".to_owned());
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&cross_anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::CrossClassKeyViolation { .. })
+        ));
+
+        // Algorithm mismatch between anchor and envelope.
+        let mut bad_alg = bundle.clone();
+        if let Some(pqc) = bad_alg.pqc.as_mut() {
+            pqc.targets_signatures[0].algorithm = ReleasePqcAlgorithm::SlhDsaShake192s;
+        }
+        let bad_alg_json = serde_json::to_vec(&bad_alg).unwrap_or_else(|e| panic!("ser: {e}"));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &bad_alg_json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::SignatureInvalid { .. })
+        ));
+
+        // Tampered PQC signature bytes.
+        let mut tampered = bundle.clone();
+        if let Some(pqc) = tampered.pqc.as_mut() {
+            let mut raw = decode_base64_bounded(
+                &pqc.targets_signatures[0].sig_b64,
+                ReleasePqcAlgorithm::MlDsa65.signature_bytes(),
+            )
+            .unwrap_or_else(|e| panic!("decode: {e}"));
+            raw[0] ^= 0xFF;
+            pqc.targets_signatures[0].sig_b64 = encode_base64(&raw);
+        }
+        let tampered_json = serde_json::to_vec(&tampered).unwrap_or_else(|e| panic!("ser: {e}"));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &tampered_json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::SignatureInvalid { .. })
+        ));
+
+        // All-zero PQC signature rejected before invoking verifier.
+        let mut zero_sig = bundle.clone();
+        if let Some(pqc) = zero_sig.pqc.as_mut() {
+            pqc.targets_signatures[0].sig_b64 =
+                encode_base64(&vec![0u8; ReleasePqcAlgorithm::MlDsa65.signature_bytes()]);
+        }
+        let zero_json = serde_json::to_vec(&zero_sig).unwrap_or_else(|e| panic!("ser: {e}"));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &zero_json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::SignatureInvalid { .. })
+        ));
+
+        // Unmet root threshold.
+        let mut one_sig = bundle.clone();
+        if let Some(pqc) = one_sig.pqc.as_mut() {
+            pqc.root_signatures.pop();
+        }
+        let one_json = serde_json::to_vec(&one_sig).unwrap_or_else(|e| panic!("ser: {e}"));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &one_json,
+                &root,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::ThresholdNotMet { .. })
+        ));
+
+        // Revoked PQC key_id.
+        let (root_rev_id, mut bundle_rev_id) =
+            build_base_release_bundle(now, vec!["pqc-tgt-1".to_owned()]);
+        attach_pqc_envelope_to_release_bundle(
+            &mut bundle_rev_id,
+            &[
+                ("pqc-root-1", ReleasePqcAlgorithm::MlDsa65),
+                ("pqc-root-2", ReleasePqcAlgorithm::SlhDsaShake192s),
+            ],
+            &[("pqc-tgt-1", ReleasePqcAlgorithm::MlDsa65)],
+            &mock,
+        )
+        .unwrap_or_else(|e| panic!("attach: {e}"));
+        let rev_id_json = serde_json::to_vec(&bundle_rev_id).unwrap_or_else(|e| panic!("ser: {e}"));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &rev_id_json,
+                &root_rev_id,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::KeyRevoked { .. })
+        ));
+
+        // Revoked PQC pubkey SHA-256 digest.
+        let tgt_pk_sha =
+            sha256_hex_lower(&MockPqcCrypto::pk_for(ReleasePqcAlgorithm::MlDsa65, 0x33));
+        let (root_rev_sha, mut bundle_rev_sha) = build_base_release_bundle(now, vec![tgt_pk_sha]);
+        attach_pqc_envelope_to_release_bundle(
+            &mut bundle_rev_sha,
+            &[
+                ("pqc-root-1", ReleasePqcAlgorithm::MlDsa65),
+                ("pqc-root-2", ReleasePqcAlgorithm::SlhDsaShake192s),
+            ],
+            &[("pqc-tgt-1", ReleasePqcAlgorithm::MlDsa65)],
+            &mock,
+        )
+        .unwrap_or_else(|e| panic!("attach: {e}"));
+        let rev_sha_json =
+            serde_json::to_vec(&bundle_rev_sha).unwrap_or_else(|e| panic!("ser: {e}"));
+        assert!(matches!(
+            verify_release_trust_bundle_with_pqc(
+                &rev_sha_json,
+                &root_rev_sha,
+                None,
+                &TufClientState::default(),
+                now,
+                ReleaseVerifyOptions::default(),
+                Some(&anchor),
+                ReleasePqcPolicy::Required,
+                ReleasePqcBudget::default(),
+                Some(&mock),
+            ),
+            Err(HubTrustError::KeyRevoked { .. })
         ));
     }
 }

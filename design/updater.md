@@ -351,7 +351,7 @@ All changes stay inside the frozen `44` active Track A crates and `17` excluded 
 
 ## Future Improvements
 
-* **Post-quantum release signatures (`v0.3.0+`):** Add hybrid `Ed25519 + SLH-DSA-SHAKE-192s` or `ML-DSA-65` envelopes over `TUF` `root` and `targets`. Cap verification CPU cost per [`10.3390/electronics15153250`](https://doi.org/10.3390/electronics15153250).
+* **Post-quantum release signatures (Implemented):** `ReleasePqcEnvelope` carries optional `ML-DSA-65` and `SLH-DSA-SHAKE-192s` signatures over `TUF` `root` and `targets`. Classical Ed25519 checks run first. `ReleasePqcBudget` caps verification ops (`16`) and CPU cost units (`16`) per [`10.3390/electronics15153250`](https://doi.org/10.3390/electronics15153250). Cedar `inv-update-5-forbid-unverified-pqc` enforces `srx update --require-pqc` against `ReleasePqcTrustAnchor`.
 * **Staged fleet rollouts (Implemented):** Signed `RolloutCohortRule` entries live inside `ReleaseTargetMetadata::rollout_cohorts` (`TUF` `targets`), enforced by `inv-update-4-forbid-rollout-held` in `baseline.cedar`, `srx update sign-release --rollout-cohort`, and `srx update --cohort`.
 
 ## Research Evidence Base

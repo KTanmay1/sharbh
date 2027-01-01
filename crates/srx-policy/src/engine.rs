@@ -275,6 +275,10 @@ pub struct UpdateReleasePolicyContext {
     pub update_cohort: String,
     #[serde(default)]
     pub update_rollout_held: bool,
+    #[serde(default)]
+    pub update_pqc_verified: bool,
+    #[serde(default)]
+    pub update_pqc_required: bool,
 }
 
 /// Sidecar task environment attributes (`ADR-0044`, `design/multica.md`).
@@ -1963,6 +1967,18 @@ impl CedarPolicyEngine {
                 "updateRolloutHeld".to_owned(),
                 RestrictedExpression::new_bool(
                     update_release.is_some_and(|u| u.update_rollout_held),
+                ),
+            ),
+            (
+                "updatePqcVerified".to_owned(),
+                RestrictedExpression::new_bool(
+                    update_release.is_some_and(|u| u.update_pqc_verified),
+                ),
+            ),
+            (
+                "updatePqcRequired".to_owned(),
+                RestrictedExpression::new_bool(
+                    update_release.is_some_and(|u| u.update_pqc_required),
                 ),
             ),
             (
@@ -3949,6 +3965,8 @@ permit (
             update_from_dir: false,
             update_cohort: "default".to_owned(),
             update_rollout_held: false,
+            update_pqc_verified: false,
+            update_pqc_required: false,
         };
         assert!(matches!(
             engine

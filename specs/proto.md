@@ -2233,7 +2233,10 @@ CI executes every gate below before any commit lands on `main`.
 
 * `ReleaseTargetMetadata`: `schema_version` (`1`), `channel`, `semver`, `target`, optional `min_allowed_semver`, `native_sig_kind` (`apple_notarized`, `windows_authenticode`, or `linux_tuf_sigstore`), `allowed_ssh_key_sha256s` (`1..=16` lowercase 64-hex digests), and optional `rollout_cohorts` (`0..=16` `RolloutCohortRule` entries with `cohort`, `rollout_percent`, and `not_before_utc_secs`).
 * `HubTargetDigest::release`: optional `ReleaseTargetMetadata` (`#[serde(default, skip_serializing_if = "Option::is_none")]`). Hub catalog snapshots leave it unset for `deny_unknown_fields` compatibility.
-* `ReleaseTrustBundle`: wraps `StaticHubSnapshot` with `root_chain: Vec<HubDsseEnvelope>` (`<= 16` sequential `v -> v+1` root-rotation links).
+* `ReleaseTrustBundle`: wraps `StaticHubSnapshot`, `root_chain: Vec<HubDsseEnvelope>` (`<= 16` sequential `v -> v+1` root-rotation links), and optional `pqc: Option<ReleasePqcEnvelope>`.
+* `ReleasePqcAlgorithm`: `ml_dsa65` (`1,952 B` pk, `3,309 B` sig, cost `1`) and `slh_dsa_shake192s` (`48 B` pk, `16,224 B` sig, cost `4`).
+* `ReleasePqcTrustAnchor`: `schema_version` (`1`), `root_version`, disjoint `root_key_ids` and `targets_key_ids` with thresholds, and `keys` (`1..=32` `ReleasePqcPublicKey` entries).
+* `ReleasePqcEnvelope`: `schema_version` (`1`), `root_signatures`, and `targets_signatures` (`<= 8` `ReleasePqcSignature` entries per role, `<= 16` ops and default `16` CPU cost units per bundle).
 
 ---
 

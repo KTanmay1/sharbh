@@ -14,16 +14,22 @@ use srx_policy::sigstore::{
     MAX_SIGSTORE_BUNDLE_BYTES, OfflineSigstoreBundle, OfflineSigstoreTrustedRoot,
     verify_offline_sigstore_bundle,
 };
+#[cfg(test)]
+use srx_policy::verify_release_trust_bundle;
 use srx_policy::{
-    CedarPolicyEngine, PolicyContext, PolicyRequest, PolicyVerdict, ReleaseVerifyMode,
+    CedarPolicyEngine, HubTrustError, PolicyContext, PolicyRequest, PolicyVerdict,
+    ReleasePqcBudget, ReleasePqcPolicy, ReleasePqcSigner, ReleasePqcVerifier, ReleaseVerifyMode,
     ReleaseVerifyOptions, RolloutEligibility, UpdateReleasePolicyContext, VerifiedReleaseBundle,
-    default_release_tuf_root, evaluate_rollout_cohorts, is_valid_cohort_name,
-    release_artifact_class, verify_release_trust_bundle,
+    attach_pqc_envelope_to_release_bundle, default_release_tuf_root, encode_base64,
+    evaluate_rollout_cohorts, is_valid_cohort_name, release_artifact_class,
+    verify_release_trust_bundle_with_pqc,
 };
 use srx_proto::{
-    ActionRisk, AgentMode, AutonomyMode, EgressTier, HUB_MAX_SNAPSHOT_BYTES, MAX_ROLLOUT_COHORTS,
-    RolloutCohortRule, SandboxTier, SessionId, SurfaceKind, TrustRank, TufClientState,
-    TufRootMetadata,
+    ActionRisk, AgentMode, AutonomyMode, DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS, EgressTier,
+    HUB_MAX_SNAPSHOT_BYTES, MAX_RELEASE_PQC_VERIFY_OPS_PER_BUNDLE, MAX_ROLLOUT_COHORTS,
+    RELEASE_PQC_SCHEMA_VERSION, ReleasePqcAlgorithm, ReleasePqcEnvelope, ReleasePqcPublicKey,
+    ReleasePqcTrustAnchor, RolloutCohortRule, SandboxTier, SessionId, SurfaceKind, TrustRank,
+    TufClientState, TufRootMetadata,
 };
 #[cfg(feature = "online-update")]
 use srx_sandbox::{
@@ -70,6 +76,9 @@ const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
 use crate::archive::MAX_ARCHIVE_ENTRIES;
 use crate::archive::{MAX_ARCHIVE_BYTES, MAX_EXTRACTED_TOTAL_BYTES, MAX_STAGED_DEPTH};
 const MAX_RELEASE_ROOT_BYTES: u64 = 1024 * 1024;
+const MAX_PQC_ANCHOR_BYTES: u64 = 256 * 1024;
+const MAX_PQC_ENVELOPE_BYTES: u64 = 512 * 1024;
+const MAX_PQC_CPU_COST_OVERRIDE: u32 = 64;
 const MAX_DOWNLOAD_URL_BYTES: usize = 2_048;
 const SMOKE_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(feature = "online-update")]
@@ -234,6 +243,21 @@ pub struct SignReleaseArgs {
     /// Repeatable staged fleet rollout cohort rule (`<cohort>=<0..100>[:<not_before_utc_secs>]`).
     #[arg(long = "rollout-cohort")]
     pub rollout_cohorts: Vec<String>,
+    /// Repeatable `keyid=/path/to/mldsa65-seed-or-sk` PQC root signing keys (`32 B` seed or `4032 B` raw sk).
+    #[arg(long = "pqc-root-key")]
+    pub pqc_root_keys: Vec<String>,
+    /// Repeatable `keyid=/path/to/mldsa65-seed-or-sk` PQC `os_release` targets signing keys.
+    #[arg(long = "pqc-targets-key")]
+    pub pqc_targets_keys: Vec<String>,
+    /// Optional `ReleasePqcTrustAnchor` JSON used to self-verify attached PQC signatures.
+    #[arg(long)]
+    pub pqc_anchor: Option<PathBuf>,
+    /// Optional output path to write a derived `ReleasePqcTrustAnchor` JSON when signing with PQC keys.
+    #[arg(long)]
+    pub pqc_anchor_out: Option<PathBuf>,
+    /// Optional pre-signed `ReleasePqcEnvelope` JSON (for example from an offline `SLH-DSA-SHAKE-192s` HSM).
+    #[arg(long)]
+    pub pqc_envelope: Option<PathBuf>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     pub json: bool,
@@ -303,6 +327,15 @@ pub struct UpdateArgs {
     /// Optional deterministic rollout cohort seed (forbidden when OrgMdm is active).
     #[arg(long)]
     pub cohort_seed: Option<String>,
+    /// Optional pinned `ReleasePqcTrustAnchor` JSON file (forbidden when OrgMdm is active).
+    #[arg(long)]
+    pub pqc_anchor: Option<PathBuf>,
+    /// Require hybrid post-quantum signature verification on `ReleaseTrustBundle.json`.
+    #[arg(long)]
+    pub require_pqc: bool,
+    /// Maximum weighted PQC verification CPU cost units per bundle (`1..=64`).
+    #[arg(long, default_value_t = DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS)]
+    pub max_pqc_cpu_cost: u32,
     /// Apply the verified update on standalone installs (without --yes, runs check/plan only).
     #[arg(long)]
     pub yes: bool,
@@ -345,6 +378,9 @@ struct UpdateReport {
     artifact: ArtifactRef,
     cohort: String,
     rollout_percent: u8,
+    pqc_verified: bool,
+    pqc_verify_ops: usize,
+    pqc_cost_units: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<String>,
 }
@@ -369,6 +405,7 @@ struct SignReleaseReport {
     targets_signed: usize,
     bundle_sha256: String,
     bundle_bytes: usize,
+    pqc_signed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1673,6 +1710,8 @@ fn evaluate_update_release_policy(
     cohort: &str,
     rollout_held: bool,
     rollout_detail: Option<&str>,
+    update_pqc_verified: bool,
+    update_pqc_required: bool,
 ) -> Result<(), String> {
     let engine = CedarPolicyEngine::new([0u8; 32])
         .map_err(|e| format!("init CedarPolicyEngine failed: {e}"))?;
@@ -1718,6 +1757,8 @@ fn evaluate_update_release_policy(
         update_from_dir: from_dir,
         update_cohort: cohort.to_owned(),
         update_rollout_held: rollout_held,
+        update_pqc_verified,
+        update_pqc_required,
     };
     let now_ns = system_utc_secs().saturating_mul(1_000_000_000);
     let decision = engine
@@ -1734,6 +1775,10 @@ fn evaluate_update_release_policy(
                 let detail = rollout_detail.unwrap_or("held by staged fleet rollout rules");
                 Err(format!(
                     "UpdateRelease denied by Cedar policy: {rule_id} ({detail})"
+                ))
+            } else if rule_id == "inv-update-5-forbid-unverified-pqc" {
+                Err(format!(
+                    "UpdateRelease denied by Cedar policy: {rule_id}. Hybrid PQC verification is required but did not complete."
                 ))
             } else {
                 Err(format!("UpdateRelease denied by Cedar policy: {rule_id}"))
@@ -2547,6 +2592,123 @@ fn infer_native_sig_kind_for_target(target: &str) -> &'static str {
     }
 }
 
+struct SandboxSysReleasePqcVerifier;
+
+impl ReleasePqcVerifier for SandboxSysReleasePqcVerifier {
+    fn verify_pqc(
+        &self,
+        algorithm: ReleasePqcAlgorithm,
+        public_key: &[u8],
+        message: &[u8],
+        context: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, HubTrustError> {
+        if !srx_sandbox_sys::pqc::is_pqc_archive_linked() {
+            return Err(HubTrustError::PqcVerifierUnavailable {
+                detail: "srx-pqc-sys archive absent; build libsrx_pqc_sys.a via `cargo xtask pqc verify-archive` and set SRX_PQC_SYS_LIB_DIR".to_owned(),
+            });
+        }
+        let res = match algorithm {
+            ReleasePqcAlgorithm::MlDsa65 => {
+                srx_sandbox_sys::pqc::mldsa65_verify(public_key, message, context, signature)
+            }
+            ReleasePqcAlgorithm::SlhDsaShake192s => srx_sandbox_sys::pqc::slhdsa_shake_192s_verify(
+                public_key, message, context, signature,
+            ),
+        };
+        res.map_err(|e| HubTrustError::PqcVerifierUnavailable {
+            detail: e.to_string(),
+        })
+    }
+}
+
+struct ArchiveMlDsaReleasePqcSigner {
+    keys: BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>,
+}
+
+impl ReleasePqcSigner for ArchiveMlDsaReleasePqcSigner {
+    fn sign_pqc(
+        &self,
+        algorithm: ReleasePqcAlgorithm,
+        key_id: &str,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, HubTrustError> {
+        if algorithm != ReleasePqcAlgorithm::MlDsa65 {
+            return Err(HubTrustError::PqcVerifierUnavailable {
+                detail: format!(
+                    "local signing supports ml_dsa65 only; pass --pqc-envelope for {}",
+                    algorithm.as_str()
+                ),
+            });
+        }
+        let Some(sk) = self.keys.get(key_id) else {
+            return Err(HubTrustError::SignatureInvalid {
+                detail: format!("missing PQC signing key '{key_id}'"),
+            });
+        };
+        let mut rand32 =
+            zeroize::Zeroizing::new([0u8; srx_sandbox_sys::pqc::PQC_MLDSA65_SIGN_RAND_BYTES]);
+        getrandom::fill(&mut rand32[..]).map_err(|e| HubTrustError::SignatureInvalid {
+            detail: format!("CSPRNG failed for ML-DSA-65 signing randomness: {e}"),
+        })?;
+        srx_sandbox_sys::pqc::mldsa65_sign(sk, message, context, &rand32).map_err(|e| {
+            HubTrustError::PqcVerifierUnavailable {
+                detail: e.to_string(),
+            }
+        })
+    }
+}
+
+type ParsedPqcMlDsaKey = (String, zeroize::Zeroizing<Vec<u8>>, Option<Vec<u8>>);
+
+fn parse_pqc_mldsa65_key_spec(spec: &str, label: &str) -> Result<ParsedPqcMlDsaKey, String> {
+    let Some((key_id_raw, path_raw)) = spec.split_once('=') else {
+        return Err(format!("{label} must use format '<keyid>=<key-path>'"));
+    };
+    let key_id = key_id_raw.trim();
+    if key_id.is_empty() || key_id.len() > 128 || has_control_or_bidi(key_id) {
+        return Err(format!("{label} has empty, oversized, or unsafe keyid"));
+    }
+    let key_path = Path::new(path_raw.trim());
+    validate_update_path(key_path, label)?;
+    let raw = zeroize::Zeroizing::new(read_regular_capped(
+        key_path,
+        srx_sandbox_sys::pqc::PQC_MLDSA65_SK_BYTES as u64,
+    )?);
+    if raw.len() == srx_sandbox_sys::pqc::PQC_MLDSA65_KEYGEN_SEED_BYTES {
+        let mut seed32 =
+            zeroize::Zeroizing::new([0u8; srx_sandbox_sys::pqc::PQC_MLDSA65_KEYGEN_SEED_BYTES]);
+        seed32.copy_from_slice(&raw);
+        let (vk, sk) = srx_sandbox_sys::pqc::mldsa65_keypair(&seed32)
+            .map_err(|e| format!("{label} ML-DSA-65 keypair derivation failed: {e}"))?;
+        Ok((key_id.to_owned(), zeroize::Zeroizing::new(sk), Some(vk)))
+    } else if raw.len() == srx_sandbox_sys::pqc::PQC_MLDSA65_SK_BYTES {
+        Ok((key_id.to_owned(), raw, None))
+    } else {
+        Err(format!(
+            "{label} file must be {} B seed or {} B raw ML-DSA-65 secret key (got {} B)",
+            srx_sandbox_sys::pqc::PQC_MLDSA65_KEYGEN_SEED_BYTES,
+            srx_sandbox_sys::pqc::PQC_MLDSA65_SK_BYTES,
+            raw.len()
+        ))
+    }
+}
+
+fn load_pqc_anchor(path: &Path, label: &str) -> Result<ReleasePqcTrustAnchor, String> {
+    validate_update_path(path, label)?;
+    let bytes = read_regular_capped(path, MAX_PQC_ANCHOR_BYTES)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid ReleasePqcTrustAnchor '{}': {e}", path.display()))
+}
+
+fn load_pqc_envelope(path: &Path, label: &str) -> Result<ReleasePqcEnvelope, String> {
+    validate_update_path(path, label)?;
+    let bytes = read_regular_capped(path, MAX_PQC_ENVELOPE_BYTES)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid ReleasePqcEnvelope '{}': {e}", path.display()))
+}
+
 fn validate_sha256_digest_list(values: &[String], label: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(values.len());
     for raw in values {
@@ -2841,7 +3003,7 @@ fn cmd_update_sign_release(args: SignReleaseArgs) -> Result<ExitCode, String> {
         revoked_key_ids: args.revoked_key_ids,
         revoked_manifest_sha256s,
     };
-    let bundle = srx_policy::build_signed_release_trust_bundle(
+    let mut bundle = srx_policy::build_signed_release_trust_bundle(
         &root,
         root_chain,
         &revocation,
@@ -2856,12 +3018,121 @@ fn cmd_update_sign_release(args: SignReleaseArgs) -> Result<ExitCode, String> {
         &signing_keys,
     )
     .map_err(|e| format!("build ReleaseTrustBundle failed: {e}"))?;
+
+    let has_pqc_keys = !args.pqc_root_keys.is_empty() || !args.pqc_targets_keys.is_empty();
+    if has_pqc_keys && args.pqc_envelope.is_some() {
+        return Err(
+            "--pqc-envelope cannot be combined with --pqc-root-key or --pqc-targets-key".to_owned(),
+        );
+    }
+    let mut pqc_signed = false;
+    let mut self_verify_anchor: Option<ReleasePqcTrustAnchor> = match args.pqc_anchor.as_ref() {
+        Some(path) => Some(load_pqc_anchor(path, "--pqc-anchor")?),
+        None => None,
+    };
+    if has_pqc_keys {
+        if args.pqc_root_keys.is_empty() || args.pqc_targets_keys.is_empty() {
+            return Err(
+                "local PQC signing requires both --pqc-root-key and --pqc-targets-key".to_owned(),
+            );
+        }
+        let mut sk_map = BTreeMap::new();
+        let mut root_signers = Vec::new();
+        let mut targets_signers = Vec::new();
+        let mut derived_keys = Vec::new();
+        let mut root_key_ids = Vec::new();
+        let mut targets_key_ids = Vec::new();
+        for spec in &args.pqc_root_keys {
+            let (id, sk, vk_opt) = parse_pqc_mldsa65_key_spec(spec, "--pqc-root-key")?;
+            if let Some(vk) = vk_opt {
+                derived_keys.push(ReleasePqcPublicKey {
+                    key_id: id.clone(),
+                    algorithm: ReleasePqcAlgorithm::MlDsa65,
+                    public_key_b64: encode_base64(&vk),
+                });
+            }
+            if sk_map.insert(id.clone(), sk).is_some() {
+                return Err(format!("duplicate PQC signing key_id '{id}'"));
+            }
+            root_key_ids.push(id);
+        }
+        for spec in &args.pqc_targets_keys {
+            let (id, sk, vk_opt) = parse_pqc_mldsa65_key_spec(spec, "--pqc-targets-key")?;
+            if let Some(vk) = vk_opt {
+                derived_keys.push(ReleasePqcPublicKey {
+                    key_id: id.clone(),
+                    algorithm: ReleasePqcAlgorithm::MlDsa65,
+                    public_key_b64: encode_base64(&vk),
+                });
+            }
+            if sk_map.insert(id.clone(), sk).is_some() {
+                return Err(format!("duplicate or cross-role PQC signing key_id '{id}'"));
+            }
+            targets_key_ids.push(id);
+        }
+        for id in &root_key_ids {
+            root_signers.push((id.as_str(), ReleasePqcAlgorithm::MlDsa65));
+        }
+        for id in &targets_key_ids {
+            targets_signers.push((id.as_str(), ReleasePqcAlgorithm::MlDsa65));
+        }
+        let signer = ArchiveMlDsaReleasePqcSigner { keys: sk_map };
+        attach_pqc_envelope_to_release_bundle(
+            &mut bundle,
+            &root_signers,
+            &targets_signers,
+            &signer,
+        )
+        .map_err(|e| format!("attach PQC envelope failed: {e}"))?;
+        if let Some(anchor_out) = args.pqc_anchor_out.as_ref() {
+            if derived_keys.len() != root_key_ids.len() + targets_key_ids.len() {
+                return Err(
+                    "--pqc-anchor-out requires 32-byte ML-DSA-65 seed files (not raw secret keys)"
+                        .to_owned(),
+                );
+            }
+            let derived = ReleasePqcTrustAnchor {
+                schema_version: RELEASE_PQC_SCHEMA_VERSION,
+                root_version: root.version,
+                root_threshold: u8::try_from(root_key_ids.len())
+                    .map_err(|_| "too many PQC root keys".to_owned())?,
+                root_key_ids,
+                targets_threshold: u8::try_from(targets_key_ids.len())
+                    .map_err(|_| "too many PQC targets keys".to_owned())?,
+                targets_key_ids,
+                keys: derived_keys,
+            };
+            let mut anchor_bytes = serde_json::to_vec_pretty(&derived)
+                .map_err(|e| format!("serialize ReleasePqcTrustAnchor failed: {e}"))?;
+            anchor_bytes.push(b'\n');
+            write_public_release_bundle_atomic(anchor_out, &anchor_bytes)?;
+            if self_verify_anchor.is_none() {
+                self_verify_anchor = Some(derived);
+            }
+        }
+        pqc_signed = true;
+    } else if let Some(env_path) = args.pqc_envelope.as_ref() {
+        bundle.pqc = Some(load_pqc_envelope(env_path, "--pqc-envelope")?);
+        pqc_signed = true;
+    } else if args.pqc_anchor_out.is_some() {
+        return Err("--pqc-anchor-out requires --pqc-root-key and --pqc-targets-key".to_owned());
+    }
+
     let mut bundle_bytes = serde_json::to_vec_pretty(&bundle)
         .map_err(|e| format!("serialize ReleaseTrustBundle failed: {e}"))?;
     bundle_bytes.push(b'\n');
 
     // Self-verify online before writing to disk.
-    let _verified = verify_release_trust_bundle(
+    let (self_pqc_policy, self_pqc_verifier): (ReleasePqcPolicy, Option<&dyn ReleasePqcVerifier>) =
+        if pqc_signed && self_verify_anchor.is_some() {
+            (
+                ReleasePqcPolicy::Required,
+                Some(&SandboxSysReleasePqcVerifier),
+            )
+        } else {
+            (ReleasePqcPolicy::Optional, None)
+        };
+    let _verified = verify_release_trust_bundle_with_pqc(
         &bundle_bytes,
         &root,
         None,
@@ -2872,6 +3143,10 @@ fn cmd_update_sign_release(args: SignReleaseArgs) -> Result<ExitCode, String> {
             last_verified_utc_secs: 0,
             require_min_root_threshold: root.root.threshold.max(2),
         },
+        self_verify_anchor.as_ref(),
+        self_pqc_policy,
+        ReleasePqcBudget::default(),
+        self_pqc_verifier,
     )
     .map_err(|e| format!("self-verification of ReleaseTrustBundle failed: {e}"))?;
 
@@ -2888,6 +3163,7 @@ fn cmd_update_sign_release(args: SignReleaseArgs) -> Result<ExitCode, String> {
         targets_signed: targets_count,
         bundle_sha256: sha256_hex_bytes(&bundle_bytes),
         bundle_bytes: bundle_bytes.len(),
+        pqc_signed,
     };
     if args.json {
         let rendered = serde_json::to_string_pretty(&report)
@@ -2932,6 +3208,23 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
     if org_mdm_active && args.cohort_seed.is_some() {
         return Err("--cohort-seed override is forbidden when OrgMdm policy is active".to_owned());
     }
+    if org_mdm_active && args.pqc_anchor.is_some() {
+        return Err("--pqc-anchor override is forbidden when OrgMdm policy is active".to_owned());
+    }
+    if args.max_pqc_cpu_cost == 0 || args.max_pqc_cpu_cost > MAX_PQC_CPU_COST_OVERRIDE {
+        return Err(format!(
+            "--max-pqc-cpu-cost must be within 1..={MAX_PQC_CPU_COST_OVERRIDE}"
+        ));
+    }
+    if org_mdm_active && args.max_pqc_cpu_cost > DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS {
+        return Err(format!(
+            "--max-pqc-cpu-cost above {DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS} is forbidden when OrgMdm policy is active"
+        ));
+    }
+    let pqc_anchor = match args.pqc_anchor.as_ref() {
+        Some(path) => Some(load_pqc_anchor(path, "--pqc-anchor")?),
+        None => None,
+    };
     let cohort = match args.cohort.as_deref() {
         Some(raw) => {
             let trimmed = raw.trim();
@@ -3014,6 +3307,8 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
         &cohort,
         false,
         None,
+        false,
+        false,
     )?;
 
     let allowed_signers = match args.signers.as_ref() {
@@ -3129,7 +3424,18 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
         } else {
             ReleaseVerifyMode::Online
         };
-        let verified_bundle = verify_release_trust_bundle(
+        let pqc_policy = if args.require_pqc {
+            ReleasePqcPolicy::Required
+        } else {
+            ReleasePqcPolicy::Optional
+        };
+        let pqc_verifier: Option<&dyn ReleasePqcVerifier> =
+            if args.require_pqc || pqc_anchor.is_some() {
+                Some(&SandboxSysReleasePqcVerifier)
+            } else {
+                None
+            };
+        let verified_bundle = verify_release_trust_bundle_with_pqc(
             &bundle_bytes,
             &compiled_root,
             persisted_root.as_ref(),
@@ -3143,6 +3449,13 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
                     .unwrap_or(0),
                 require_min_root_threshold: compiled_root.root.threshold.max(2),
             },
+            pqc_anchor.as_ref(),
+            pqc_policy,
+            ReleasePqcBudget {
+                max_verify_ops: MAX_RELEASE_PQC_VERIFY_OPS_PER_BUNDLE,
+                max_cost_units: args.max_pqc_cpu_cost,
+            },
+            pqc_verifier,
         )
         .map_err(|e| format!("ReleaseTrustBundle verification failed: {e}"))?;
 
@@ -3267,6 +3580,8 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
             &cohort,
             rollout_held,
             rollout_detail.as_deref(),
+            verified_bundle.pqc_verified,
+            args.require_pqc,
         )?;
 
         let latest_ver = SemVer::parse(&latest_raw)?;
@@ -3372,6 +3687,9 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
             artifact,
             cohort,
             rollout_percent,
+            pqc_verified: verified_bundle.pqc_verified,
+            pqc_verify_ops: verified_bundle.pqc_verify_ops,
+            pqc_cost_units: verified_bundle.pqc_cost_units,
             warnings: verified_bundle.warnings,
         })
     })();
@@ -3840,6 +4158,9 @@ mod tests {
             delta: false,
             cohort: None,
             cohort_seed: None,
+            pqc_anchor: None,
+            require_pqc: false,
+            max_pqc_cpu_cost: DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS,
             yes: true,
             json: false,
         })
@@ -3888,6 +4209,9 @@ mod tests {
             delta: false,
             cohort: None,
             cohort_seed: None,
+            pqc_anchor: None,
+            require_pqc: false,
+            max_pqc_cpu_cost: DEFAULT_MAX_RELEASE_PQC_CPU_COST_UNITS,
             yes: false,
             json: false,
         })

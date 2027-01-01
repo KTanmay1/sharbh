@@ -1665,3 +1665,231 @@ fn sign_release_and_offline_update_enforce_staged_rollout_cohorts() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn update_require_pqc_and_invalid_cpu_budget_fail_closed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tmp_dir("pqc-fail-closed");
+    let home = dir.join("home");
+    let prefix = dir.join("prefix");
+    let state_dir = dir.join("state");
+    let rel_dir = dir.join("rel");
+    fs::create_dir_all(&home).unwrap_or_else(|e| panic!("mkdir home: {e}"));
+    fs::create_dir_all(prefix.join("bin")).unwrap_or_else(|e| panic!("mkdir bin: {e}"));
+    fs::create_dir_all(&state_dir).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    fs::create_dir_all(&rel_dir).unwrap_or_else(|e| panic!("mkdir rel: {e}"));
+
+    let srx_exe = env!("CARGO_BIN_EXE_srx");
+
+    // Invalid CPU cost cap 0 fails closed before reading any bundle.
+    let bad_budget = Command::new(srx_exe)
+        .args(["update", "--from-dir"])
+        .arg(&rel_dir)
+        .args(["--max-pqc-cpu-cost", "0", "--state-dir"])
+        .arg(&state_dir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .output()
+        .unwrap_or_else(|e| panic!("spawn bad budget: {e}"));
+    assert!(!bad_budget.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_budget.stderr).contains("--max-pqc-cpu-cost"),
+        "expected budget error, got: {}",
+        String::from_utf8_lossy(&bad_budget.stderr)
+    );
+
+    // Build a valid classical-only signed release bundle.
+    let target = if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+        "aarch64-apple-darwin"
+    } else if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
+        "x86_64-apple-darwin"
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    let pkg = dir.join("pkg");
+    fs::create_dir_all(pkg.join("bin")).unwrap_or_else(|e| panic!("mkdir pkg/bin: {e}"));
+    fs::create_dir_all(pkg.join("libexec/sharbh"))
+        .unwrap_or_else(|e| panic!("mkdir pkg/libexec: {e}"));
+    fs::write(pkg.join("bin/srx"), "#!/bin/sh\necho 'srx 9.8.0'\n")
+        .unwrap_or_else(|e| panic!("write srx: {e}"));
+    fs::write(
+        pkg.join("libexec/sharbh/srxd"),
+        "#!/bin/sh\necho 'srxd 9.8.0'\n",
+    )
+    .unwrap_or_else(|e| panic!("write srxd: {e}"));
+    fs::set_permissions(pkg.join("bin/srx"), fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|e| panic!("chmod srx: {e}"));
+    fs::set_permissions(
+        pkg.join("libexec/sharbh/srxd"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap_or_else(|e| panic!("chmod srxd: {e}"));
+
+    let archive_name = format!("sharbh-cli-v9.8.0-{target}.tar.gz");
+    let archive_path = rel_dir.join(&archive_name);
+    let tar = Command::new("tar")
+        .args(["-czf"])
+        .arg(&archive_path)
+        .args(["-C"])
+        .arg(&pkg)
+        .args(["bin", "libexec"])
+        .status()
+        .unwrap_or_else(|e| panic!("tar: {e}"));
+    assert!(tar.success());
+    let archive_bytes = fs::read(&archive_path).unwrap_or_else(|e| panic!("read archive: {e}"));
+    let archive_sha = srx_policy::sha256_hex_lower(&archive_bytes);
+
+    let feed_name = "channel-stable.json";
+    let feed = serde_json::json!({
+        "schema_version": 1,
+        "version": "9.8.0",
+        "tag": "v9.8.0",
+        "channel": "stable",
+        "published_at": "2027-01-01",
+        "artifacts": [{
+            "os": "macOS",
+            "arch": "aarch64",
+            "kind": "cli-archive",
+            "target": target,
+            "filename": archive_name,
+            "bytes": archive_bytes.len() as u64,
+            "sha256": archive_sha,
+            "url": format!("https://github.com/Tantrh/sharbh/releases/download/v9.8.0/{archive_name}")
+        }]
+    });
+    let feed_bytes = serde_json::to_vec_pretty(&feed).unwrap_or_else(|e| panic!("ser feed: {e}"));
+    fs::write(rel_dir.join(feed_name), &feed_bytes).unwrap_or_else(|e| panic!("write feed: {e}"));
+    let feed_sha = srx_policy::sha256_hex_lower(&feed_bytes);
+    let sums = format!("{archive_sha}  {archive_name}\n{feed_sha}  {feed_name}\n");
+    fs::write(rel_dir.join("SHA256SUMS"), &sums).unwrap_or_else(|e| panic!("write sums: {e}"));
+
+    let ssh_key = dir.join("id_ed25519");
+    let keygen = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&ssh_key)
+        .status()
+        .unwrap_or_else(|e| panic!("ssh-keygen: {e}"));
+    assert!(keygen.success());
+    let sign = Command::new("ssh-keygen")
+        .args(["-Y", "sign", "-f"])
+        .arg(&ssh_key)
+        .args(["-n", "file"])
+        .arg(rel_dir.join("SHA256SUMS"))
+        .status()
+        .unwrap_or_else(|e| panic!("ssh-keygen sign: {e}"));
+    assert!(sign.success());
+    let pub_line = fs::read_to_string(dir.join("id_ed25519.pub"))
+        .unwrap_or_else(|e| panic!("read pub: {e}"))
+        .trim()
+        .to_owned();
+    let signers_path = dir.join("allowed_signers");
+    fs::write(
+        &signers_path,
+        format!("sarvex@sharbh namespaces=\"file,git\" {pub_line}\n"),
+    )
+    .unwrap_or_else(|e| panic!("write signers: {e}"));
+
+    let keys = TestKeys::from_offset(91);
+    let now = system_utc_secs();
+    let root = keys.root(1, now + 365 * 24 * 3600);
+    let root_path = dir.join("release-root.json");
+    fs::write(
+        &root_path,
+        serde_json::to_vec(&root).unwrap_or_else(|e| panic!("ser root: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write root: {e}"));
+
+    let write_seed = |name: &str, sk: &SigningKey| -> PathBuf {
+        let p = dir.join(name);
+        fs::write(&p, sk.to_bytes()).unwrap_or_else(|e| panic!("write {name}: {e}"));
+        p
+    };
+    let r1_p = write_seed("r1.seed", &keys.r1);
+    let r2_p = write_seed("r2.seed", &keys.r2);
+    let ts_p = write_seed("ts.seed", &keys.ts);
+    let sn_p = write_seed("sn.seed", &keys.sn);
+    let rv_p = write_seed("rv.seed", &keys.rv);
+    let tg_p = write_seed("tg.seed", &keys.tg);
+
+    let sign_out = Command::new(srx_exe)
+        .args(["update", "sign-release", "--dist-dir"])
+        .arg(&rel_dir)
+        .args(["--root"])
+        .arg(&root_path)
+        .args(["--root-key", &format!("r1-v1={}", r1_p.display())])
+        .args(["--root-key", &format!("r2-v1={}", r2_p.display())])
+        .args(["--timestamp-key", &format!("ts={}", ts_p.display())])
+        .args(["--snapshot-key", &format!("sn={}", sn_p.display())])
+        .args(["--revocation-key", &format!("rv={}", rv_p.display())])
+        .args(["--targets-key", &format!("tg={}", tg_p.display())])
+        .args(["--signers"])
+        .arg(&signers_path)
+        .args(["--native-sig-kind", "linux_tuf_sigstore"])
+        .output()
+        .unwrap_or_else(|e| panic!("spawn sign-release: {e}"));
+    assert!(
+        sign_out.status.success(),
+        "sign-release failed: {}",
+        String::from_utf8_lossy(&sign_out.stderr)
+    );
+
+    // --require-pqc fails closed on a bundle without ReleasePqcEnvelope.
+    let req_pqc = Command::new(srx_exe)
+        .args(["update", "--channel", "stable", "--from-dir"])
+        .arg(&rel_dir)
+        .args(["--signers"])
+        .arg(&signers_path)
+        .args(["--release-root"])
+        .arg(&root_path)
+        .args(["--install-prefix"])
+        .arg(&prefix)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .args(["--require-pqc", "--check"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .output()
+        .unwrap_or_else(|e| panic!("spawn require-pqc: {e}"));
+    assert!(!req_pqc.status.success());
+    let req_stderr = String::from_utf8_lossy(&req_pqc.stderr);
+    assert!(
+        req_stderr.contains("ReleasePqcEnvelope") || req_stderr.contains("PQC"),
+        "expected PQC required failure, got: {req_stderr}"
+    );
+
+    // Without --require-pqc, classical check succeeds with pqc_verified: false.
+    let classical_ok = Command::new(srx_exe)
+        .args(["update", "--channel", "stable", "--from-dir"])
+        .arg(&rel_dir)
+        .args(["--signers"])
+        .arg(&signers_path)
+        .args(["--release-root"])
+        .arg(&root_path)
+        .args(["--install-prefix"])
+        .arg(&prefix)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .args(["--check", "--json"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .output()
+        .unwrap_or_else(|e| panic!("spawn classical check: {e}"));
+    assert!(
+        classical_ok.status.success(),
+        "classical check failed: {}",
+        String::from_utf8_lossy(&classical_ok.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&classical_ok.stdout)
+        .unwrap_or_else(|e| panic!("parse report JSON: {e}"));
+    assert_eq!(report["pqc_verified"], serde_json::json!(false));
+    assert_eq!(report["pqc_verify_ops"], serde_json::json!(0));
+    assert_eq!(report["pqc_cost_units"], serde_json::json!(0));
+
+    let _ = fs::remove_dir_all(&dir);
+}

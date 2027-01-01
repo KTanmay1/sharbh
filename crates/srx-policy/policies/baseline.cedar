@@ -974,6 +974,16 @@ forbid (
     context.updateRolloutHeld
 };
 
+// ADR-0043 Invariant 5: Forbid release updates when PQC verification is required but unverified.
+@id("inv-update-5-forbid-unverified-pqc")
+forbid (
+    principal,
+    action == Srx::Action::"UpdateRelease",
+    resource
+) when {
+    context.updatePqcRequired && !context.updatePqcVerified
+};
+
 // RFC-C1 Invariant 1: Forbid raw heap, core, or DB dump ingestion onto developer laptops.
 @id("inv-repro-forbid-raw-dump")
 forbid (
