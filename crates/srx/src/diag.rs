@@ -655,7 +655,8 @@ pub fn collect_incident_bundle(
         return Err("state_dir must be a regular non-symlink directory".to_owned());
     }
     let kernel_path = state_dir.join("srx-kernel.db");
-    let kernel = srx_store::KernelStore::open(&kernel_path).map_err(|e| e.to_string())?;
+    // A read-only open needs no custody lock, which a running srxd holds (#2164).
+    let kernel = srx_store::KernelStore::open_read_only(&kernel_path).map_err(|e| e.to_string())?;
     let row = kernel
         .get_review_unit_proof(&review_id)
         .map_err(|e| e.to_string())?
@@ -1180,6 +1181,66 @@ mod diag_hardening_tests {
         assert_eq!(bundle["proof_bundle"]["status"], "CasEvicted");
         assert_eq!(bundle["audit_chain_ok"], false);
         assert!(bundle["audit_event"].is_null());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_incident_bundle_reads_while_the_daemon_holds_the_store() {
+        // A running srxd holds the custody lock of the kernel store (#2164).
+        let dir = std::env::temp_dir().join(format!(
+            "srx_diag_incident_live_{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+        // This writer stands in for the daemon and holds the lock for the read.
+        let daemon = srx_store::KernelStore::open(&dir.join("srx-kernel.db"))
+            .unwrap_or_else(|e| panic!("open kernel: {e}"));
+        let review_id = [0x44; 16];
+        let unit = srx_proto::ReviewUnitSummary {
+            review_id,
+            task_id: [0x11; 16],
+            change_id: "chg-live".to_owned(),
+            base_commit: [0x22; 32],
+            intent_groups_cas_blake3: [0x33; 32],
+            latest_receipt_blake3: None,
+            conflict_state: srx_proto::ConflictState::Clean,
+            graph_completeness: srx_proto::GraphCompleteness::Exact,
+            updated_ns: 1_000,
+        };
+        assert!(daemon.upsert_review_unit(&unit, None).is_ok());
+        let row = srx_store::ReviewUnitProofRow {
+            review_id,
+            repo_id: "sharbh".to_owned(),
+            obligation_kind: srx_proto::ObligationKind::FormatOnly,
+            tier: srx_proto::ReviewTier::AutoVerified,
+            trigger_sentence: "format only".to_owned(),
+            touches_protected_root: false,
+            graph_completeness: srx_proto::GraphCompleteness::Exact,
+            assertions_dropped: false,
+            proof_bundle_cas_blake3: [0x55; 32],
+            walkthrough_cas_blake3: None,
+            policy_epoch: 1,
+            disposition: None,
+            disposition_reason: None,
+            expires_ns: None,
+            actor_id: None,
+            audit_event_id: None,
+            updated_ns: 1_000,
+        };
+        assert!(daemon.upsert_review_unit_proof(&row, None).is_ok());
+
+        // The daemon writer stays open across the read on purpose.
+        let bundle = collect_incident_bundle(&dir, review_id)
+            .unwrap_or_else(|e| panic!("read while the daemon holds the store: {e}"));
+        assert_eq!(bundle["schema"], "srx.diag.incident/v1");
+        assert_eq!(
+            bundle["review_id"],
+            uuid::Uuid::from_bytes(review_id).to_string()
+        );
+
+        drop(daemon);
         let _ = fs::remove_dir_all(&dir);
     }
 
