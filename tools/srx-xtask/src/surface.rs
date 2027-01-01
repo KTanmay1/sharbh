@@ -1,7 +1,7 @@
 //! Pure-Rust Composite Surface Ratchet (`cargo xtask ratchet <check|report|diff>`).
 //!
-//! Enforces `.srx/ratchet.toml` (explicit TOML config exception per `design/rewrite.md`
-//! and `adr/0053-rewrite.md`), keeping `tools/srx-xtask/src/ratchet.rs` dedicated to
+//! Enforces `.srx/ratchet.toml` (explicit TOML config exception per `design/rewrite.md`),
+//! keeping `tools/srx-xtask/src/ratchet.rs` dedicated to
 //! `cargo xtask tdd clippy-ratchet`.
 
 #![forbid(unsafe_code)]
@@ -1024,7 +1024,7 @@ pub fn check_against_base(
 
     for added in cur_z2.difference(&base_z2) {
         errors.push(format!(
-            "Net-new Zone 2 code path '{added}' is banned by ADR-0053."
+            "Net-new Zone 2 code path '{added}' is banned by the Clean-Room Rewrite Boundary (design/rewrite.md)."
         ));
     }
     let removals: BTreeMap<&str, &Zone2Removal> = cfg
