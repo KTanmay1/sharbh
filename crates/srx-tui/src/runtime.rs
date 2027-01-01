@@ -2235,6 +2235,19 @@ fn refresh_context_overlay(app: &mut TuiApp, bridge: Option<&DaemonBridge>) {
     app.context_overlay.segments = segments;
 }
 
+/// Makes `session_id` the active chat. A running turn of another chat goes on in `srxd`,
+/// but the app stops waiting for it, so its text and the next prompt do not mix.
+fn select_chat_session(app: &mut TuiApp, session_id: &str) {
+    if app
+        .live_chat
+        .as_ref()
+        .is_some_and(|live| live.session_id != session_id)
+    {
+        app.live_chat = None;
+    }
+    app.active_chat_session_id = Some(session_id.to_owned());
+}
+
 fn apply_agent_mode_reply(
     app: &mut TuiApp,
     canonical: &str,
@@ -4671,7 +4684,7 @@ pub fn dispatch_submitted_line(
                             || r.title.to_ascii_lowercase().contains(&needle)
                     });
                     if let Some(m) = matched {
-                        app.active_chat_session_id = Some(m.session_id.clone());
+                        select_chat_session(app, &m.session_id);
                         if !m.agent_mode.trim().is_empty() {
                             app.active_mode = m.agent_mode.clone();
                         }
@@ -4774,7 +4787,7 @@ pub fn dispatch_submitted_line(
                         agent_mode: None,
                     }) {
                         Ok(restored) => {
-                            app.active_chat_session_id = Some(restored.session_id.clone());
+                            select_chat_session(app, &restored.session_id);
                             app.push_chat_line(&format!(
                                 "[unarchive] restored {}",
                                 app.scrub_text(&restored.session_id)
@@ -4814,7 +4827,7 @@ pub fn dispatch_submitted_line(
                 ..srx_proto::ChatSessionCreateReq::default()
             }) {
                 Ok(s) => {
-                    app.active_chat_session_id = Some(s.session_id.clone());
+                    select_chat_session(app, &s.session_id);
                     if !s.agent_mode.trim().is_empty() {
                         app.active_mode = s.agent_mode.clone();
                     }
