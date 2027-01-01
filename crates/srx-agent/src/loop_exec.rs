@@ -2604,6 +2604,16 @@ fn json_before_closing_fence(after: &str) -> Option<(serde_json::Value, &str)> {
     tail.strip_prefix("```").map(|rest| (val, rest))
 }
 
+/// Reads one JSON value that follows a `<tool_call>` tag and requires the
+/// `</tool_call>` close after it. The JSON value sets where the call ends, so a
+/// `</tool_call>` or a code fence inside the arguments does not end it early.
+fn json_before_closing_tag(after: &str) -> Option<(serde_json::Value, &str)> {
+    let mut values = serde_json::Deserializer::from_str(after).into_iter::<serde_json::Value>();
+    let val = values.next()?.ok()?;
+    let tail = after[values.byte_offset()..].trim_start();
+    tail.strip_prefix("</tool_call>").map(|rest| (val, rest))
+}
+
 fn is_known_builtin_tool_name(name: &str) -> bool {
     matches!(
         name,
@@ -2676,7 +2686,46 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
     // Fallback for local/open-weights models that emit standard ```json or bare ```
     // Markdown code blocks containing a known built-in tool call.
     let mut rest = assistant_text;
-    while let Some(start) = rest.find("```") {
+    loop {
+        let fence_at = rest.find("```");
+        let tag_at = rest.find("<tool_call>");
+        // Take the earlier marker. On a tie a fence wins, so a `<tool_call>` tag
+        // inside a code fence of another language is skipped with that fence and
+        // stays text.
+        let take_tag = match (fence_at, tag_at) {
+            (Some(f), Some(t)) => t < f,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if take_tag {
+            let Some(start) = tag_at else {
+                break;
+            };
+            let after = &rest[start + "<tool_call>".len()..];
+            // Qwen and Hermes style: a `<tool_call>` tag around one JSON call. The
+            // JSON reader sets where it ends, so `</tool_call>` or a code fence in
+            // the arguments does not end it early. Several tags count as several
+            // calls; the per-turn cap applies downstream. A backtick before the tag
+            // is inline code in an explanation, so it stays text.
+            if !rest[..start].ends_with('`')
+                && let Some((val, tail)) = json_before_closing_tag(after)
+            {
+                if let Some(mut parsed) = parse_tool_call_value(&val)
+                    && parsed.iter().all(|c| is_known_builtin_tool_name(&c.name))
+                {
+                    out.append(&mut parsed);
+                }
+                rest = tail;
+            } else {
+                // Not a closed `<tool_call>` tag with one known call: leave it as
+                // text and keep scanning after the tag.
+                rest = after;
+            }
+            continue;
+        }
+        let Some(start) = fence_at else {
+            break;
+        };
         let after_ticks = &rest[start + 3..];
         let after_tag = if let Some(line_end) = after_ticks.find('\n') {
             let tag = after_ticks[..line_end].trim();
@@ -8454,6 +8503,73 @@ mod cut_tool_call_tests {
 
         let example = "```json\n{\"answer\":\"ok\"}\n```";
         assert!(extract_tool_calls(example).is_empty());
+    }
+
+    #[test]
+    fn tool_call_tags_are_accepted_like_fenced_calls() {
+        // Qwen and Hermes style: a <tool_call> tag around one JSON call.
+        let one =
+            "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}</tool_call>";
+        let calls = extract_tool_calls(one);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(calls[0].arguments["path"], "a.txt");
+
+        // Several tags in a row count as several calls, in reply order.
+        let many = "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}</tool_call>\n<tool_call>{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}</tool_call>";
+        let many_calls = extract_tool_calls(many);
+        assert_eq!(many_calls.len(), 2);
+        assert_eq!(many_calls[0].name, "read_file");
+        assert_eq!(many_calls[1].name, "list_dir");
+
+        // Tricky arguments: the JSON value sets where the call ends, so a literal
+        // </tool_call> and a code fence inside the arguments do not end it early.
+        let tricky = "<tool_call>{\"name\":\"write_file\",\"arguments\":{\"path\":\"n.md\",\"content\":\"</tool_call> then ```rust\\nfn main() {}\\n```\"}}</tool_call>";
+        let tricky_calls = extract_tool_calls(tricky);
+        assert_eq!(tricky_calls.len(), 1);
+        assert_eq!(tricky_calls[0].name, "write_file");
+        assert_eq!(
+            tricky_calls[0].arguments["content"],
+            "</tool_call> then ```rust\nfn main() {}\n```"
+        );
+
+        // An unknown tool name stays text.
+        assert!(
+            extract_tool_calls("<tool_call>{\"name\":\"frobnicate\",\"arguments\":{}}</tool_call>")
+                .is_empty()
+        );
+
+        // An unclosed tag stays text.
+        assert!(
+            extract_tool_calls(
+                "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}"
+            )
+            .is_empty()
+        );
+
+        // A tag in inline code stays text.
+        assert!(
+            extract_tool_calls(
+                "Write `<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}</tool_call>` to read a file."
+            )
+            .is_empty()
+        );
+
+        // A tag inside a code fence of another language stays text.
+        assert!(
+            extract_tool_calls(
+                "```text\n<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}</tool_call>\n```"
+            )
+            .is_empty()
+        );
+
+        // A tag inside a bare ``` fence stays text.
+        assert!(
+            extract_tool_calls(
+                "```\n<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}</tool_call>\n```"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
