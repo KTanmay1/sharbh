@@ -39,6 +39,9 @@ fn validate_clean_path(path: &Path, label: &str) -> Result<(), String> {
         return Err(format!("{label} must not be empty"));
     }
     let lossy = path.to_string_lossy();
+    if lossy.trim().is_empty() {
+        return Err(format!("{label} must not be empty"));
+    }
     if lossy.len() > MAX_PROXIMITY_PATH_BYTES {
         return Err(format!(
             "{label} exceeds maximum path length ({MAX_PROXIMITY_PATH_BYTES} bytes)"
@@ -50,9 +53,12 @@ fn validate_clean_path(path: &Path, label: &str) -> Result<(), String> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(format!("{label} must not contain parent traversal"));
     }
-    if let Some(name) = path.file_name().and_then(|n| n.to_str())
-        && is_windows_reserved_stem(name)
-    {
+    if path.components().any(|c| {
+        matches!(
+            c,
+            Component::Normal(seg) if seg.to_str().is_some_and(is_windows_reserved_stem)
+        )
+    }) {
         return Err(format!("{label} uses a Windows reserved device name"));
     }
     Ok(())
@@ -80,6 +86,7 @@ fn is_windows_reserved_stem(raw: &str) -> bool {
             | "NUL"
             | "CONIN$"
             | "CONOUT$"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -89,6 +96,7 @@ fn is_windows_reserved_stem(raw: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -1312,10 +1320,15 @@ mod tests {
         assert!(validate_clean_path(Path::new(&oversized), "state_dir").is_err());
 
         for bad in [
+            "   ",
             "/tmp/vs\u{FE0F}dir",
             "/tmp/vs\u{E0100}dir",
             "/tmp/CON",
             "/tmp/CONIN$",
+            "/tmp/CONIN$/proximity.sock",
+            "/tmp/NUL/state",
+            "/tmp/COM0/state",
+            "/tmp/LPT0.sock",
             "/tmp/CONOUT$.sock",
             "/tmp/CON .sock",
         ] {
@@ -1325,7 +1338,15 @@ mod tests {
             );
         }
 
-        for reserved in ["CON", "CONIN$", "CONOUT$", "conout$.sock", "CON .sock"] {
+        for reserved in [
+            "CON",
+            "CONIN$",
+            "CONOUT$",
+            "COM0",
+            "LPT0",
+            "conout$.sock",
+            "CON .sock",
+        ] {
             assert!(
                 is_windows_reserved_stem(reserved),
                 "expected reserved stem match for {reserved:?}"
