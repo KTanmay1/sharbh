@@ -2683,6 +2683,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     cmd_doctor(
                         json,
                         args.sarif,
+                        args.rescan,
                         &state_dir,
                         &theme_ctx,
                         &plugin_summary,
@@ -5046,6 +5047,7 @@ fn resolve_requested_density(
 fn cmd_doctor(
     json: bool,
     sarif: bool,
+    rescan: bool,
     state_dir: &Path,
     theme_ctx: &CliThemeContext,
     plugin_summary: &plugin::DoctorPluginSummary,
@@ -5251,6 +5253,14 @@ fn cmd_doctor(
                     "bridge_command": ph.bridge_command,
                 }),
             );
+            let discovery = client::fetch_host_discovery_status(state_dir, rescan, Some("cli"))
+                .ok()
+                .flatten()
+                .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
+            obj.insert(
+                "host_discovery".to_owned(),
+                serde_json::to_value(&discovery.diagnostics).map_err(|e| e.to_string())?,
+            );
         }
         println!(
             "{}",
@@ -5355,6 +5365,21 @@ fn cmd_doctor(
     println!(
         "  remote_session:     {}",
         raw_remote_state_str(hw_probes.remote_state)
+    );
+    let discovery = client::fetch_host_discovery_status(state_dir, rescan, Some("cli"))
+        .ok()
+        .flatten()
+        .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
+    println!(
+        "  host_discovery:     epoch={} stage={:?} accounts={} path_mode={:?} accepted={} rejected_uid={} symlink_skips={} mdm_suppressed={}",
+        discovery.discovery_epoch,
+        discovery.probe_stage,
+        discovery.accounts.len(),
+        discovery.diagnostics.path_hydration_mode,
+        discovery.diagnostics.local_engines_accepted,
+        discovery.diagnostics.local_engines_rejected_unowned_uid,
+        discovery.diagnostics.symlink_skips,
+        discovery.diagnostics.mdm_suppressed_probes
     );
     println!("  safety_lock:        true");
     if theme_ctx.resolved_ref.deprecated_alias {
@@ -5981,6 +6006,80 @@ fn cmd_config(
                 rejected.extend(theme_ctx.rejected_repo_style_keys.iter().cloned());
                 if !rejected.is_empty() {
                     println!("rejected_repo_keys: {}", rejected.join(", "));
+                }
+                let discovery = client::fetch_host_discovery_status(
+                    &default_state_dir(),
+                    false,
+                    Some("cli"),
+                )
+                .ok()
+                .flatten()
+                .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
+                println!(
+                    "\nShadow Defaults (HostDetected, stage={:?}, epoch={}):",
+                    discovery.probe_stage, discovery.discovery_epoch
+                );
+                println!("  path_entries: {}", discovery.defaults.path_entries.len());
+                if let Some(ref name) = discovery.defaults.git_user_name {
+                    println!("  git.user_name: {name}");
+                }
+                if let Some(ref email) = discovery.defaults.git_user_email {
+                    println!("  git.user_email: {email}");
+                }
+                if let Some(ref key) = discovery.defaults.git_signing_key {
+                    println!("  git.signing_key: {key}");
+                }
+                if let Some(ref fmt) = discovery.defaults.gpg_format {
+                    println!("  gpg.format: {fmt}");
+                }
+                println!("  ssh.pub_keys: {}", discovery.defaults.ssh_pub_keys.len());
+                for hint in &discovery.defaults.proxy_hints {
+                    println!(
+                        "  proxy.{}: {} (credentials_stripped={}, verdict={:?})",
+                        hint.env_key, hint.redacted_url, hint.credentials_stripped, hint.verdict
+                    );
+                }
+                if let Ok(Some(explain)) = client::fetch_config_explain(
+                    &default_state_dir(),
+                    vec![
+                        "git.user_name".to_owned(),
+                        "path".to_owned(),
+                        "host_discovery.enabled".to_owned(),
+                    ],
+                ) {
+                    for entry in &explain.entries {
+                        println!(
+                            "  explain.{}: {} ({})",
+                            entry.key,
+                            entry.value_redacted,
+                            entry.source.as_label()
+                        );
+                    }
+                }
+                println!("\nDetected Accounts (Live Inventory):");
+                if discovery.accounts.is_empty() {
+                    println!("  (none detected offline)");
+                } else {
+                    for acct in &discovery.accounts {
+                        println!(
+                            "  {} | {} | {} | {:?} | {:?} | usage={}",
+                            acct.account_fp,
+                            acct.provider,
+                            acct.handle_label,
+                            acct.observed,
+                            acct.verdict,
+                            acct.usage_source
+                        );
+                    }
+                }
+                let delta = opencode_cli::compute_shell_delta_hints(&discovery.accounts, |k| {
+                    std::env::var_os(k).is_some_and(|v| !v.is_empty())
+                });
+                for (fp, spec) in delta {
+                    println!(
+                        "  hint: {} present locally; run `srx auth activate {} --ring {}`",
+                        spec.env_key, fp, spec.trust_ring_hint
+                    );
                 }
             }
             Ok(())

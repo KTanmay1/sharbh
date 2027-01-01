@@ -39,6 +39,9 @@ pub struct DoctorArgs {
     /// Probe installed protocol helpers, run 14 protocol checks, and report bin-locks.toml state.
     #[arg(long)]
     pub protocols: bool,
+    /// Trigger a debounced host discovery rescan before printing diagnostics.
+    #[arg(long)]
+    pub rescan: bool,
     #[arg(long)]
     pub state_dir: Option<PathBuf>,
     /// Emit a `< 4 MiB` metadata-only diagnostic bundle (requires `--redact`).

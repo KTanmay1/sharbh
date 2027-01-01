@@ -153,8 +153,29 @@ pub enum SessionsAction {
 /// Subcommands for `srx auth` (OS-keychain references only; zero plaintext secrets in SQLite).
 #[derive(Debug, Subcommand)]
 pub enum AuthAction {
-    /// List configured OS-keychain provider references.
+    /// List configured OS-keychain provider references and offline-detected host accounts.
     List {
+        /// Trigger a debounced host discovery rescan before listing.
+        #[arg(long)]
+        rescan: bool,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Seal a shell-local API key into OS Keychain (`keychain://srx/<provider>-<fp>`) and register it with `srxd`.
+    Activate {
+        /// 12-hex-character account fingerprint from `srx auth list`.
+        fp: String,
+        /// Target TrustRing (`local`, `org_zdr`, `personal`).
+        #[arg(long, default_value = "personal")]
+        ring: String,
+        /// Optional billing class override (`byok_direct`, `metered_payg`, `quota_pack`, `local_free`).
+        #[arg(long)]
+        billing: Option<String>,
+        /// Optional explicit path to the `srx-proxy` helper binary.
+        #[arg(long)]
+        proxy_bin: Option<PathBuf>,
         #[arg(long)]
         state_dir: Option<PathBuf>,
         #[arg(long)]
@@ -1470,15 +1491,196 @@ fn store_secret_via_proxy(
     Ok(())
 }
 
+fn resolve_activate_spec_by_fp(fp: &str) -> Result<&'static srx_kernel::ProviderEnvSpec, String> {
+    let norm = fp.trim().to_ascii_lowercase();
+    if norm.len() != 12 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "invalid account fingerprint '{fp}': expected 12 hex characters"
+        ));
+    }
+    srx_kernel::CANONICAL_PROVIDER_ENV_KEYS
+        .iter()
+        .find(|spec| {
+            let handle = srx_kernel::handle_label_env(spec.env_key);
+            srx_kernel::derive_account_fp(spec.provider, &handle) == norm
+        })
+        .ok_or_else(|| format!("no canonical provider env key matches fingerprint '{norm}'"))
+}
+
+fn validate_activate_ring_and_billing(
+    ring: &str,
+    billing: Option<&str>,
+) -> Result<(&'static str, Option<&'static str>), String> {
+    let norm_ring = match ring.trim().to_ascii_lowercase().as_str() {
+        "local" => "local",
+        "org_zdr" | "org-zdr" => "org_zdr",
+        "personal" => "personal",
+        other => {
+            return Err(format!(
+                "invalid --ring '{other}': expected local, org_zdr, or personal"
+            ));
+        }
+    };
+    let norm_billing = match billing.map(|b| b.trim().to_ascii_lowercase()) {
+        None => None,
+        Some(ref b) if b == "byok_direct" || b == "byok-direct" => Some("byok_direct"),
+        Some(ref b) if b == "metered_payg" || b == "metered-payg" => Some("metered_payg"),
+        Some(ref b) if b == "quota_pack" || b == "quota-pack" => Some("quota_pack"),
+        Some(ref b) if b == "local_free" || b == "local-free" => Some("local_free"),
+        Some(other) => {
+            return Err(format!(
+                "invalid --billing '{other}': expected byok_direct, metered_payg, quota_pack, or local_free"
+            ));
+        }
+    };
+    Ok((norm_ring, norm_billing))
+}
+
+fn build_activate_keychain_uri(provider: &str, fp: &str) -> Result<String, String> {
+    let raw = format!("keychain://srx/{provider}-{fp}");
+    let (canonical, _) = normalize_keychain_ref(&raw)?;
+    Ok(canonical)
+}
+
+pub(crate) fn compute_shell_delta_hints(
+    daemon_accounts: &[srx_proto::ShadowAccountDto],
+    local_env_present: impl Fn(&str) -> bool,
+) -> Vec<(String, &'static srx_kernel::ProviderEnvSpec)> {
+    let mut out = Vec::new();
+    for spec in srx_kernel::CANONICAL_PROVIDER_ENV_KEYS {
+        if !local_env_present(spec.env_key) {
+            continue;
+        }
+        let handle = srx_kernel::handle_label_env(spec.env_key);
+        let fp = srx_kernel::derive_account_fp(spec.provider, &handle);
+        if !daemon_accounts.iter().any(|a| a.account_fp == fp) {
+            out.push((fp, spec));
+        }
+    }
+    out
+}
+
+pub(crate) fn offline_phase0_status_resp() -> srx_proto::HostDiscoveryStatusResp {
+    let mdm = srx_kernel::HostDiscoveryConfig::default();
+    let egress = srx_proto::EgressTier::AirgapLocal;
+    let out = srx_kernel::run_phase0_discovery(&srx_kernel::NativeHostProbeEnv, &mdm, egress);
+    let accounts = out.inventory.to_dtos(egress, &mdm);
+    srx_proto::HostDiscoveryStatusResp {
+        discovery_epoch: out.diagnostics.discovery_epoch,
+        probe_stage: out.probe_stage,
+        debounced: false,
+        retry_after_ms: 0,
+        defaults: out.defaults.to_dto(),
+        accounts,
+        diagnostics: out.diagnostics,
+    }
+}
+
+fn local_shell_env_present(key: &str) -> bool {
+    let Some(val) = std::env::var_os(key) else {
+        return false;
+    };
+    match val.to_str() {
+        Some(s) => !s.trim().is_empty(),
+        None => !val.is_empty(),
+    }
+}
+
 /// Dispatches `srx auth`.
 pub fn run_auth(action: AuthAction) -> Result<(), String> {
+    if let AuthAction::Activate {
+        fp,
+        ring,
+        billing,
+        proxy_bin,
+        state_dir,
+        json,
+    } = action
+    {
+        let spec = resolve_activate_spec_by_fp(&fp)?;
+        let (ring_norm, billing_override) =
+            validate_activate_ring_and_billing(&ring, billing.as_deref())?;
+        let billing_norm = billing_override.unwrap_or(spec.default_billing_class);
+        let norm_fp = fp.trim().to_ascii_lowercase();
+        let secret = zeroize::Zeroizing::new(std::env::var(spec.env_key).map_err(|_| {
+            format!(
+                "environment variable {} is not set in this shell; export it before running `srx auth activate`",
+                spec.env_key
+            )
+        })?);
+        if secret.trim().is_empty() {
+            return Err(format!("environment variable {} is empty", spec.env_key));
+        }
+        let uri = build_activate_keychain_uri(spec.provider, &norm_fp)?;
+        store_secret_via_proxy(&uri, secret.trim(), proxy_bin.as_deref())?;
+        let handle = srx_kernel::handle_label_env(spec.env_key);
+        let dir = default_state_dir(state_dir);
+        let auth_req = AuthProviderReq {
+            action: "login".to_owned(),
+            provider_id: Some(spec.provider.to_owned()),
+            account_label: Some(handle.clone()),
+            keyring_ref: Some(uri.clone()),
+        };
+        let auth_resp: AuthProviderResp =
+            client::rpc_call(&dir, SocketPlane::Client, CMD_AUTH_PROVIDER, &auth_req)?;
+        let pool_req = srx_proto::PoolActionReq {
+            action: "set_ring".to_owned(),
+            provider: spec.provider.to_owned(),
+            account_fp: norm_fp.clone(),
+            trust_ring: Some(ring_norm.to_owned()),
+            expected_token_epoch: None,
+            surface_kind: Some("cli".to_owned()),
+            scope: None,
+            session_id: None,
+        };
+        let pool_note = match client::rpc_call_structured::<_, srx_proto::PoolActionResp>(
+            &dir,
+            SocketPlane::Client,
+            srx_proto::rpc_kind::CMD_POOL_ACTION,
+            &pool_req,
+        ) {
+            Ok(p) if p.ok => format!("ring={ring_norm} rev={}", p.quota_revision),
+            Ok(p) => format!("ring={ring_norm} pending ({})", p.detail),
+            Err(e) => format!("ring={ring_norm} pending ({e})"),
+        };
+        if json {
+            let out = serde_json::json!({
+                "ok": true,
+                "account_fp": norm_fp,
+                "provider": spec.provider,
+                "handle_label": handle,
+                "keyring_ref": uri,
+                "trust_ring": ring_norm,
+                "billing_class": billing_norm,
+                "auth_status": auth_resp.status,
+                "pool": pool_note,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            );
+        } else {
+            println!(
+                "Activated {} ({}) -> {} [{}, billing={}]",
+                spec.provider, norm_fp, uri, pool_note, billing_norm
+            );
+        }
+        return Ok(());
+    }
+
     let mut stored_uri_for_notice: Option<String> = None;
+    let list_rescan = matches!(&action, AuthAction::List { rescan: true, .. });
+    let is_list = matches!(&action, AuthAction::List { .. });
     let has_explicit_state_dir = match &action {
         AuthAction::Login { state_dir, .. } => state_dir.is_some(),
         _ => true,
     };
     let (state_dir, req, show_json) = match action {
-        AuthAction::List { state_dir, json } => (
+        AuthAction::List {
+            rescan: _,
+            state_dir,
+            json,
+        } => (
             state_dir,
             AuthProviderReq {
                 action: "list".to_owned(),
@@ -1488,6 +1690,9 @@ pub fn run_auth(action: AuthAction) -> Result<(), String> {
             },
             json,
         ),
+        AuthAction::Activate { .. } => {
+            return Err("internal error: unexpected Activate branch".to_owned());
+        }
         AuthAction::Login {
             provider,
             label,
@@ -1635,6 +1840,50 @@ pub fn run_auth(action: AuthAction) -> Result<(), String> {
                 "  {} / {} ({}) [{}]",
                 a.provider, a.handle_label, a.auth_kind, a.status
             );
+        }
+        if is_list {
+            let discovery = client::fetch_host_discovery_status(&dir, list_rescan, Some("cli"))
+                .ok()
+                .flatten()
+                .unwrap_or_else(offline_phase0_status_resp);
+            println!(
+                "\nDetected Accounts (Live Inventory, stage={:?}, epoch={}):",
+                discovery.probe_stage, discovery.discovery_epoch
+            );
+            if discovery.accounts.is_empty() {
+                println!("  (none detected offline)");
+            } else {
+                for acct in &discovery.accounts {
+                    println!(
+                        "  {} | {} | {} | {:?} | {:?} | usage={}",
+                        acct.account_fp,
+                        acct.provider,
+                        acct.handle_label,
+                        acct.observed,
+                        acct.verdict,
+                        acct.usage_source
+                    );
+                }
+            }
+            let delta = compute_shell_delta_hints(&discovery.accounts, local_shell_env_present);
+            if !delta.is_empty() {
+                println!("\nLocal Shell-Delta Hints (zero IPC upload):");
+                for (fp, spec) in &delta {
+                    println!(
+                        "  {} present locally: run `srx auth activate {} --ring {}`",
+                        spec.env_key, fp, spec.trust_ring_hint
+                    );
+                }
+            }
+            let has_active_local = discovery
+                .accounts
+                .iter()
+                .any(|a| a.observed == srx_proto::ObservedState::ActiveLocal);
+            if resp.accounts.is_empty() && !has_active_local {
+                println!(
+                    "\nQuick start: start Ollama/llama-server locally, or run `srx auth activate <fp> --ring personal`."
+                );
+            }
         }
     }
     Ok(())
@@ -5616,5 +5865,45 @@ mod tests {
             );
         }
         assert!(!is_weakening_allow_rule("shell", "git status *", "allow"));
+    }
+
+    #[test]
+    fn host_discovery_activate_helpers_and_shell_delta() -> Result<(), String> {
+        let handle = srx_kernel::handle_label_env("ANTHROPIC_API_KEY");
+        let fp = srx_kernel::derive_account_fp("anthropic", &handle);
+        let spec = super::resolve_activate_spec_by_fp(&fp)?;
+        assert_eq!(spec.env_key, "ANTHROPIC_API_KEY");
+        assert_eq!(spec.provider, "anthropic");
+        assert!(super::resolve_activate_spec_by_fp("not-hex").is_err());
+        assert!(super::resolve_activate_spec_by_fp("000000000000").is_err());
+
+        assert_eq!(
+            super::validate_activate_ring_and_billing("org-zdr", Some("byok_direct"))?,
+            ("org_zdr", Some("byok_direct"))
+        );
+        assert!(super::validate_activate_ring_and_billing("invalid", None).is_err());
+        assert!(super::validate_activate_ring_and_billing("personal", Some("free")).is_err());
+
+        let uri = super::build_activate_keychain_uri("anthropic", &fp)?;
+        assert_eq!(uri, format!("keychain://srx/anthropic-{fp}"));
+        assert_eq!(uri.matches('/').count(), 3);
+
+        let daemon_acct = srx_proto::ShadowAccountDto {
+            account_fp: fp.clone(),
+            provider: "anthropic".to_owned(),
+            handle_label: handle,
+            default_billing_class: "byok_direct".to_owned(),
+            trust_ring_hint: "personal".to_owned(),
+            observed: srx_proto::ObservedState::DetectedUnconfirmed,
+            verdict: srx_proto::PolicyVerdict::BlockedByAirgap,
+            source_kind: "env".to_owned(),
+            usage_source: "none".to_owned(),
+        };
+        let delta = super::compute_shell_delta_hints(&[daemon_acct], |k| {
+            matches!(k, "ANTHROPIC_API_KEY" | "DEEPSEEK_API_KEY")
+        });
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0].1.env_key, "DEEPSEEK_API_KEY");
+        Ok(())
     }
 }

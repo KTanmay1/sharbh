@@ -31,12 +31,22 @@ pub const PROVIDER_ENV_KEYS: &[&str] = &[
     "GROQ_API_KEY",
     "XAI_API_KEY",
     "COHERE_API_KEY",
+    "MINIMAX_API_KEY",
+    "KIMI_API_KEY",
+    "MOONSHOT_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "TOGETHER_API_KEY",
+    "FIREWORKS_API_KEY",
+    "CEREBRAS_API_KEY",
+    "ZHIPU_API_KEY",
+    "AZURE_OPENAI_API_KEY",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
     "GITHUB_TOKEN",
     "GH_TOKEN",
     "HF_TOKEN",
     "HUGGINGFACE_HUB_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
 ];
 
 const DOTENV_FILES: &[&str] = &[".env", ".env.local", ".env.production", ".env.development"];
@@ -181,8 +191,8 @@ fn egress_wire_str(tier: EgressEnforcement) -> &'static str {
 /// Collects active non-empty provider key environment variable names without retaining values.
 pub fn collect_active_provider_keys() -> Vec<String> {
     let mut active = Vec::new();
-    for &key in PROVIDER_ENV_KEYS {
-        let Some(val) = std::env::var_os(key) else {
+    for spec in srx_kernel::CANONICAL_PROVIDER_ENV_KEYS {
+        let Some(val) = std::env::var_os(spec.env_key) else {
             continue;
         };
         let has_content = match val.to_str() {
@@ -190,7 +200,7 @@ pub fn collect_active_provider_keys() -> Vec<String> {
             None => !val.is_empty(),
         };
         if has_content {
-            active.push(key.to_owned());
+            active.push(spec.env_key.to_owned());
         }
     }
     active
@@ -1224,5 +1234,14 @@ mod tests {
         let dirty = "a\u{00AD}\u{034F}\u{200B}\u{3164}\u{FFF9}\u{E0001}b";
         assert_eq!(sanitize_markdown_cell(dirty), "ab");
         assert_eq!(sanitize_markdown_fence_line(dirty), "ab");
+    }
+
+    #[test]
+    fn provider_env_keys_match_kernel_canonical_table() {
+        let kernel_keys: Vec<&str> = srx_kernel::CANONICAL_PROVIDER_ENV_KEYS
+            .iter()
+            .map(|s| s.env_key)
+            .collect();
+        assert_eq!(PROVIDER_ENV_KEYS, kernel_keys.as_slice());
     }
 }
