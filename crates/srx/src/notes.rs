@@ -786,6 +786,86 @@ fn read_cli_vault_dirs(vault_root: &Path) -> (String, String, bool) {
     (s.pages_dir, s.journals_dir, s.is_org)
 }
 
+/// Returns vault-relative paths of pages above the outliner size cap, sorted and deduplicated.
+///
+/// The File Graph index skips any page above `MAX_OUTLINER_FILE_BYTES`, so these pages never
+/// appear in `notes status`, `list`, `query`, or `read`. The scan mirrors the `srx-index`
+/// vault walk: it honors the `.srx/logseq.toml` directories, recurses up to 16 levels, and skips
+/// dot entries and symlinks. It returns an empty list for an unmarked folder, which the index
+/// never scans.
+fn oversized_vault_pages(vault_root: &Path) -> Vec<String> {
+    fn walk(root: &Path, rel_prefix: &str, depth: usize, out: &mut Vec<String>) {
+        if depth > 16 {
+            return;
+        }
+        let dir = root.join(rel_prefix);
+        if !std::fs::symlink_metadata(&dir)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+        {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let rel = format!("{rel_prefix}/{name}");
+            let Ok(meta) = std::fs::symlink_metadata(root.join(&rel)) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.file_type().is_dir() {
+                walk(root, &rel, depth + 1, out);
+            } else if meta.file_type().is_file() {
+                let lower = name.to_ascii_lowercase();
+                if (lower.ends_with(".md") || lower.ends_with(".org"))
+                    && meta.len() > MAX_OUTLINER_FILE_BYTES as u64
+                {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    if !is_marked_vault(vault_root) {
+        return Vec::new();
+    }
+    let (pages_dir, journals_dir, _) = read_cli_vault_dirs(vault_root);
+    let mut out = Vec::new();
+    walk(vault_root, &pages_dir, 0, &mut out);
+    if journals_dir != pages_dir {
+        walk(vault_root, &journals_dir, 0, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Writes a one-line `stderr` notice for vault pages the index skipped for exceeding the size cap.
+///
+/// Keeps `stdout` valid for `--json`. These pages are absent from `status`, `list`, `query`, and
+/// `read` with no other signal, so the notice names them.
+fn warn_if_oversized_pages(vault_root: &Path) {
+    let oversized = oversized_vault_pages(vault_root);
+    let Some(first) = oversized.first() else {
+        return;
+    };
+    let cap_kib = MAX_OUTLINER_FILE_BYTES / 1024;
+    if oversized.len() == 1 {
+        eprintln!("note: 1 page above {cap_kib} KiB is not in the index: {first}");
+    } else {
+        eprintln!(
+            "note: {} pages above {cap_kib} KiB are not in the index: {}",
+            oversized.len(),
+            oversized.join(", ")
+        );
+    }
+}
+
 fn toggle_cli_vault_favorite(vault_root: &Path, slug: &str) -> Result<(bool, Vec<String>), String> {
     let clean = sanitize_cli_page_name(slug)
         .ok_or_else(|| format!("invalid favorite page name: '{slug}'"))?;
@@ -1688,6 +1768,7 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
             );
             emit_json_or_text(&resp, json || global_json, &human)?;
             warn_if_unmarked_vault(&root, resp.page_count == 0);
+            warn_if_oversized_pages(&root);
             Ok(ExitCode::SUCCESS)
         }
         NotesAction::List {
@@ -4044,6 +4125,58 @@ mod tests {
         std::fs::write(logseq_marked.join("logseq/config.edn"), "{}\n")
             .unwrap_or_else(|e| panic!("write config.edn: {e}"));
         assert!(unmarked_vault_hint(&logseq_marked, true).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn oversized_vault_pages_lists_pages_above_the_cap() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-cli-oversized-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+
+        // A marked vault with one oversized top-level page, one nested oversized page, and one small page.
+        let vault = base.join("vault");
+        std::fs::create_dir_all(vault.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        std::fs::write(vault.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        std::fs::create_dir_all(vault.join("pages/sub"))
+            .unwrap_or_else(|e| panic!("mkdir pages/sub: {e}"));
+
+        let big = "- line\n".repeat(MAX_OUTLINER_FILE_BYTES / 4 + 1024);
+        assert!(
+            big.len() > MAX_OUTLINER_FILE_BYTES,
+            "fixture must exceed the cap"
+        );
+        std::fs::write(vault.join("pages/big.md"), &big)
+            .unwrap_or_else(|e| panic!("write big: {e}"));
+        std::fs::write(vault.join("pages/sub/huge.md"), &big)
+            .unwrap_or_else(|e| panic!("write huge: {e}"));
+        std::fs::write(vault.join("pages/small.md"), "- tiny\n")
+            .unwrap_or_else(|e| panic!("write small: {e}"));
+
+        let found = oversized_vault_pages(&vault);
+        assert_eq!(
+            found,
+            vec!["pages/big.md".to_owned(), "pages/sub/huge.md".to_owned()],
+            "oversized pages are sorted, include nested pages, and exclude small pages: {found:?}"
+        );
+
+        // An unmarked folder names no page even with an oversized file: the index never scans it.
+        let unmarked = base.join("unmarked");
+        std::fs::create_dir_all(unmarked.join("pages"))
+            .unwrap_or_else(|e| panic!("mkdir unmarked pages: {e}"));
+        std::fs::write(unmarked.join("pages/big.md"), &big)
+            .unwrap_or_else(|e| panic!("write unmarked big: {e}"));
+        assert!(
+            oversized_vault_pages(&unmarked).is_empty(),
+            "an unmarked folder yields no oversized notice"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
