@@ -6998,6 +6998,14 @@ done\n",
         assert!(resp.body.contains("Message not sent"), "{}", resp.body);
         assert!(resp.body.contains("srx daemon start"), "{}", resp.body);
 
+        // Without `srx-agent` next to `srxd`, a turn makes no model call.
+        if !find_srxd().with_file_name("srx-agent").is_file() {
+            eprintln!("skipping the killed-turn part: srx-agent is not built");
+            let _ = fs::remove_dir_all(&state_dir);
+            let _ = fs::remove_dir_all(&work_dir);
+            return;
+        }
+
         // A real `srxd` that dies during the turn: the message was accepted, so the page must
         // not say that it was not sent. The model port accepts and never answers.
         let model = std::net::TcpListener::bind("127.0.0.1:0")
@@ -7041,8 +7049,17 @@ done\n",
             .unwrap_or_default()
             .to_owned();
         assert!(!sid.is_empty(), "create: {}", created.body);
+        // Wait for the model call, but not forever: kill `srxd` at the deadline, too.
+        model
+            .set_nonblocking(true)
+            .unwrap_or_else(|e| panic!("model port: {e}"));
         let killer = thread::spawn(move || {
-            let accepted = model.accept();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut accepted = model.accept();
+            while accepted.is_err() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+                accepted = model.accept();
+            }
             let _ = srxd.0.kill();
             drop(accepted);
         });
