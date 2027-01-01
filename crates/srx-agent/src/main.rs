@@ -499,7 +499,7 @@ fn print_help() {
         "  srx-agent mode-check <build|plan|general|explore> <tool_name> [--path <rel>] [--tainted] [--json]"
     );
     println!(
-        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--receipt-stdin] | --provider anthropic|openai|openrouter|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--stream-file <path>] [--events-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--btw] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
+        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--request-path <path>] [--receipt-stdin] | --provider anthropic|openai|gemini|openrouter|huggingface|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--stream-file <path>] [--events-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--btw] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
     );
     println!(
         "  srx-agent undo [turn_id] [--workspace <dir>] [--state-dir <path>] [--force] [--json]"
@@ -1145,6 +1145,7 @@ const RUN_VALUE_FLAGS: &[&str] = &[
     "--prompt",
     "--protocol",
     "--upstream-host",
+    "--request-path",
     "--steer-file",
     "--cancel-file",
     "--stream-file",

@@ -65,7 +65,7 @@ pub struct HttpsRoute {
 }
 
 impl HttpsRoute {
-    /// Returns the built-in route for `anthropic`, `openai`, or `openrouter`.
+    /// Returns the built-in route for `anthropic`, `openai`, `gemini`, `openrouter`, or `huggingface`.
     pub fn preset(provider: &str) -> Result<Self, LlmError> {
         let (base, protocol) = match provider {
             "anthropic" => (
@@ -73,10 +73,15 @@ impl HttpsRoute {
                 WireProtocol::AnthropicMessages,
             ),
             "openai" => ("https://api.openai.com/v1", WireProtocol::OpenAiChat),
+            "gemini" => (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                WireProtocol::OpenAiChat,
+            ),
             "openrouter" => ("https://openrouter.ai/api/v1", WireProtocol::OpenAiChat),
+            "huggingface" => ("https://router.huggingface.co/v1", WireProtocol::OpenAiChat),
             _ => {
                 return Err(invalid(
-                    "unknown provider; use anthropic, openai, openrouter",
+                    "unknown provider; use anthropic, openai, gemini, openrouter, huggingface",
                 ));
             }
         };
@@ -368,6 +373,17 @@ mod tests {
             res,
             Err(LlmError::TransportFailed { ref detail }) if detail.contains("AirgapLocal")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn preset_supports_gemini_and_huggingface_routes() -> Result<(), LlmError> {
+        let gemini = HttpsRoute::preset("gemini")?;
+        assert_eq!(gemini.host, "generativelanguage.googleapis.com");
+        assert_eq!(gemini.path, "/v1beta/openai/chat/completions");
+        let hf = HttpsRoute::preset("huggingface")?;
+        assert_eq!(hf.host, "router.huggingface.co");
+        assert_eq!(hf.path, "/v1/chat/completions");
         Ok(())
     }
 }

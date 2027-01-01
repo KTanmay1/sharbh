@@ -3510,6 +3510,7 @@ impl DaemonRuntime {
             },
             agent_mode: None,
             parent_session_id: parent_sid_opt,
+            worktree_id: created_wt_id.clone(),
         }) {
             Ok(rec) => rec,
             Err(err) => {
@@ -4332,6 +4333,7 @@ mod tests {
             title: Some("Original".to_owned()),
             agent_mode: Some("Build".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
         let uuid_fork = runtime.handle_session_fork(&SessionForkReq {
             session_id: parent.session_id.clone(),

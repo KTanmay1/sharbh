@@ -21,9 +21,18 @@ fn byok_route_guard_allows_only_inference_post_and_blocks_files_uploads_batches(
         validate_byok_inference_route("POST", "/v1/chat/completions"),
         ByokRouteDecision::Allow
     );
+    assert_eq!(
+        validate_byok_inference_route("POST", "/api/v1/chat/completions"),
+        ByokRouteDecision::Allow
+    );
+    assert_eq!(
+        validate_byok_inference_route("POST", "/v1beta/openai/chat/completions"),
+        ByokRouteDecision::Allow
+    );
 
     for (method, path) in [
         ("GET", "/v1/messages"),
+        ("GET", "/api/v1/chat/completions"),
         ("POST", "/v1/files"),
         ("POST", "/v1/files/abc"),
         ("POST", "/v1/uploads"),
@@ -34,6 +43,8 @@ fn byok_route_guard_allows_only_inference_post_and_blocks_files_uploads_batches(
         ("POST", "/v1/../v1/messages"),
         ("POST", "/v1/messages\u{202E}"),
         ("POST", "/v1/models"),
+        ("POST", "/api/v1/models"),
+        ("POST", "/v1beta/openai/files"),
     ] {
         assert!(
             matches!(
@@ -57,6 +68,12 @@ fn tool_child_env_and_scrubber_expose_zero_secret_bytes() {
         ),
         ("OPENAI_API_KEY".to_owned(), synthetic_key.to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), synthetic_key.to_owned()),
+        ("GOOGLE_API_KEY".to_owned(), synthetic_key.to_owned()),
+        ("OPENROUTER_API_KEY".to_owned(), synthetic_key.to_owned()),
+        (
+            "HUGGING_FACE_HUB_TOKEN".to_owned(),
+            synthetic_key.to_owned(),
+        ),
         ("HTTPS_PROXY".to_owned(), "http://127.0.0.1:9999".to_owned()),
         ("CUSTOM_LEAK".to_owned(), format!("token={synthetic_key}")),
         ("EXTRA_BLOCKED".to_owned(), "secret-val".to_owned()),

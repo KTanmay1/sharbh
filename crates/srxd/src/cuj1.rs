@@ -996,11 +996,25 @@ enum CredentialSource {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProviderRouteSpec {
+    provider: &'static str,
+    slot: &'static str,
+    host: &'static str,
+    base: &'static str,
+    path_prefix: &'static str,
+    request_path: &'static str,
+    protocol: &'static str,
+}
+
 struct VaultCredential {
     source: CredentialSource,
     account_id: Option<[u8; 16]>,
+    provider: &'static str,
     upstream_host: &'static str,
     upstream_base: &'static str,
+    path_prefix: &'static str,
+    request_path: &'static str,
     protocol: &'static str,
 }
 
@@ -1013,43 +1027,83 @@ impl VaultCredential {
     }
 }
 
-fn provider_route(
-    env_key: &str,
-) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+fn provider_route(env_key: &str) -> Option<ProviderRouteSpec> {
     let keys = srx_sandbox_sys::PROVIDER_API_KEY_ENV;
-    if keys.get(1).copied() == Some(env_key) {
-        return Some((
-            "keychain://sharbh/anthropic",
-            "api.anthropic.com",
-            "https://api.anthropic.com",
-            "anthropic",
-        ));
-    }
     if keys.first().copied() == Some(env_key) {
-        return Some((
-            "keychain://sharbh/openai",
-            "api.openai.com",
-            "https://api.openai.com",
-            "openai",
-        ));
+        return Some(ProviderRouteSpec {
+            provider: "openai",
+            slot: "keychain://sharbh/openai",
+            host: "api.openai.com",
+            base: "https://api.openai.com",
+            path_prefix: "/v1/",
+            request_path: "/v1/chat/completions",
+            protocol: "openai",
+        });
+    }
+    if keys.get(1).copied() == Some(env_key) {
+        return Some(ProviderRouteSpec {
+            provider: "anthropic",
+            slot: "keychain://sharbh/anthropic",
+            host: "api.anthropic.com",
+            base: "https://api.anthropic.com",
+            path_prefix: "/v1/",
+            request_path: "/v1/messages",
+            protocol: "anthropic",
+        });
+    }
+    if keys.get(2).copied() == Some(env_key) || keys.get(3).copied() == Some(env_key) {
+        return Some(ProviderRouteSpec {
+            provider: "gemini",
+            slot: "keychain://sharbh/gemini",
+            host: "generativelanguage.googleapis.com",
+            base: "https://generativelanguage.googleapis.com",
+            path_prefix: "/v1beta/openai/",
+            request_path: "/v1beta/openai/chat/completions",
+            protocol: "openai",
+        });
+    }
+    if keys.get(4).copied() == Some(env_key) {
+        return Some(ProviderRouteSpec {
+            provider: "openrouter",
+            slot: "keychain://sharbh/openrouter",
+            host: "openrouter.ai",
+            base: "https://openrouter.ai",
+            path_prefix: "/api/v1/",
+            request_path: "/api/v1/chat/completions",
+            protocol: "openai",
+        });
+    }
+    if keys.get(5).copied() == Some(env_key) || keys.get(6).copied() == Some(env_key) {
+        return Some(ProviderRouteSpec {
+            provider: "huggingface",
+            slot: "keychain://sharbh/huggingface",
+            host: "router.huggingface.co",
+            base: "https://router.huggingface.co",
+            path_prefix: "/v1/",
+            request_path: "/v1/chat/completions",
+            protocol: "openai",
+        });
     }
     None
 }
 
 fn credential_from_secret(env_key: &str, secret: String) -> Option<VaultCredential> {
-    let (slot, host, base, protocol) = provider_route(env_key)?;
+    let spec = provider_route(env_key)?;
     if secret.is_empty() || secret.chars().any(srx_proto::is_invisible_or_control) {
         return None;
     }
     Some(VaultCredential {
         source: CredentialSource::VaultSecret {
-            slot,
+            slot: spec.slot,
             secret: zeroize::Zeroizing::new(secret),
         },
         account_id: None,
-        upstream_host: host,
-        upstream_base: base,
-        protocol,
+        provider: spec.provider,
+        upstream_host: spec.host,
+        upstream_base: spec.base,
+        path_prefix: spec.path_prefix,
+        request_path: spec.request_path,
+        protocol: spec.protocol,
     })
 }
 
@@ -1067,9 +1121,59 @@ fn infer_provider_from_model_id(model_id: &str) -> Option<&'static str> {
         || m.starts_with("codex")
     {
         Some("openai")
+    } else if m.starts_with("gemini/") || m.starts_with("google/") || m.starts_with("gemini-") {
+        Some("gemini")
+    } else if m.starts_with("openrouter/") {
+        Some("openrouter")
+    } else if m.starts_with("huggingface/")
+        || m.starts_with("hf/")
+        || [
+            ":together",
+            ":fireworks",
+            ":cerebras",
+            ":novita",
+            ":sambanova",
+            ":hyperbolic",
+        ]
+        .iter()
+        .any(|suffix| m.ends_with(suffix))
+    {
+        Some("huggingface")
+    } else if m.contains('/') {
+        Some("openrouter")
     } else {
         None
     }
+}
+
+fn resolve_cloud_model_for_provider(provider: &str, model_id: &str) -> (String, Option<String>) {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() || trimmed == LOCAL_DEFAULT_MODEL_ID || trimmed == "local-default" {
+        let chosen = match provider {
+            "anthropic" => "claude-sonnet-4-5",
+            "openai" => "gpt-4.1",
+            "gemini" => "gemini-2.5-flash",
+            "openrouter" => "anthropic/claude-sonnet-4.5",
+            "huggingface" => "Qwen/Qwen2.5-Coder-32B-Instruct:together",
+            _ => return (model_id.to_owned(), None),
+        };
+        return (chosen.to_owned(), Some(chosen.to_owned()));
+    }
+    let prefixes: &[&str] = match provider {
+        "anthropic" => &["anthropic/"],
+        "openai" => &["openai/"],
+        "gemini" => &["gemini/", "google/"],
+        "openrouter" => &["openrouter/"],
+        "huggingface" => &["huggingface/", "hf/"],
+        _ => &[],
+    };
+    for prefix in prefixes {
+        if trimmed.len() > prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            let stripped = &trimmed[prefix.len()..];
+            return (stripped.to_owned(), Some(stripped.to_owned()));
+        }
+    }
+    (model_id.to_owned(), None)
 }
 
 fn read_vault_credential_for_model(state_dir: &Path, model_id: &str) -> Option<VaultCredential> {
@@ -1079,12 +1183,32 @@ fn read_vault_credential_for_model(state_dir: &Path, model_id: &str) -> Option<V
         return None;
     }
     let keys = srx_sandbox_sys::PROVIDER_API_KEY_ENV;
-    let ordered = if infer_provider_from_model_id(model_id) == Some("openai") {
-        [keys.first().copied(), keys.get(1).copied()]
-    } else {
-        [keys.get(1).copied(), keys.first().copied()]
+    let mut ordered: Vec<&str> = Vec::with_capacity(keys.len());
+    let mut push_unique = |idx: usize| {
+        if let Some(k) = keys.get(idx).copied()
+            && !ordered.contains(&k)
+        {
+            ordered.push(k);
+        }
     };
-    for env_key in ordered.into_iter().flatten() {
+    match infer_provider_from_model_id(model_id) {
+        Some("openai") => push_unique(0),
+        Some("anthropic") => push_unique(1),
+        Some("gemini") => {
+            push_unique(2);
+            push_unique(3);
+        }
+        Some("openrouter") => push_unique(4),
+        Some("huggingface") => {
+            push_unique(5);
+            push_unique(6);
+        }
+        _ => {}
+    }
+    for idx in [1, 0, 2, 3, 4, 5, 6] {
+        push_unique(idx);
+    }
+    for env_key in ordered {
         if provider_route(env_key).is_none() {
             continue;
         }
@@ -1124,12 +1248,15 @@ fn provider_env_for_name(provider: &str) -> Option<&'static str> {
     match provider {
         "openai" => keys.first().copied(),
         "anthropic" => keys.get(1).copied(),
+        "gemini" | "google" => keys.get(2).copied(),
+        "openrouter" => keys.get(4).copied(),
+        "huggingface" | "hf" => keys.get(5).copied(),
         _ => None,
     }
 }
 
 fn keychain_credential_from_ref(env_key: &str, auth_kind: &str) -> Option<VaultCredential> {
-    let (_default_slot, host, base, protocol) = provider_route(env_key)?;
+    let spec = provider_route(env_key)?;
     let (service, account) = srx_sandbox_sys::parse_os_keyring_ref(auth_kind)?;
     let is_safe_part = |s: &str| {
         !s.is_empty()
@@ -1148,9 +1275,12 @@ fn keychain_credential_from_ref(env_key: &str, auth_kind: &str) -> Option<VaultC
     Some(VaultCredential {
         source: CredentialSource::KeychainRef(canonical_uri),
         account_id: None,
-        upstream_host: host,
-        upstream_base: base,
-        protocol,
+        provider: spec.provider,
+        upstream_host: spec.host,
+        upstream_base: spec.base,
+        path_prefix: spec.path_prefix,
+        request_path: spec.request_path,
+        protocol: spec.protocol,
     })
 }
 
@@ -1355,7 +1485,9 @@ fn read_cloud_credential_for_turn(
 struct CloudProxyGuard {
     child: Child,
     port: u16,
+    provider: String,
     upstream_host: String,
+    request_path: String,
     protocol: String,
     receipt_seed_hex: String,
 }
@@ -1414,7 +1546,7 @@ fn spawn_cloud_proxy(
         allowlist: vec![PinnedAllowRule {
             scheme: "https".to_owned(),
             host: cred.upstream_host.to_owned(),
-            path_prefix: "/v1/".to_owned(),
+            path_prefix: cred.path_prefix.to_owned(),
             credential_slot: cred.slot().to_owned(),
             account_handle_header: None,
             require_cedar_permit: false,
@@ -1514,7 +1646,9 @@ fn spawn_cloud_proxy(
     Ok(CloudProxyGuard {
         child,
         port,
+        provider: cred.provider.to_owned(),
         upstream_host: cred.upstream_host.to_owned(),
+        request_path: cred.request_path.to_owned(),
         protocol: cred.protocol.to_owned(),
         receipt_seed_hex: hex_encode(&seed),
     })
@@ -2205,6 +2339,14 @@ impl DaemonRuntime {
                 }
             }
         }
+        if let Some(proxy) = cloud_proxy.as_ref() {
+            let (cloud_model, changed) =
+                resolve_cloud_model_for_provider(&proxy.provider, &effective_model);
+            effective_model = cloud_model;
+            if changed.is_some() {
+                resolved_model = changed;
+            }
+        }
 
         let workspace = self.resolve_session_workspace(session_id);
         let same_primary =
@@ -2330,6 +2472,8 @@ impl DaemonRuntime {
         if let Some(proxy) = cloud_proxy.as_ref() {
             args.push("--upstream-host".to_owned());
             args.push(proxy.upstream_host.clone());
+            args.push("--request-path".to_owned());
+            args.push(proxy.request_path.clone());
             args.push("--receipt-stdin".to_owned());
             stdin_bytes = Some(proxy.receipt_seed_hex.as_bytes().to_vec());
         }
@@ -4322,6 +4466,142 @@ mod tests {
         }
         fs::write(&cfg, "not valid = [ toml\n").ok();
         assert!(super::user_config_egress_is_airgap(Some(&cfg)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_provider_routing_and_default_model_resolution_cover_all_harvested_providers() {
+        let keys = srx_sandbox_sys::PROVIDER_API_KEY_ENV;
+        let expected = [
+            (0, "openai", "api.openai.com", "/v1/chat/completions"),
+            (1, "anthropic", "api.anthropic.com", "/v1/messages"),
+            (
+                2,
+                "gemini",
+                "generativelanguage.googleapis.com",
+                "/v1beta/openai/chat/completions",
+            ),
+            (
+                3,
+                "gemini",
+                "generativelanguage.googleapis.com",
+                "/v1beta/openai/chat/completions",
+            ),
+            (4, "openrouter", "openrouter.ai", "/api/v1/chat/completions"),
+            (
+                5,
+                "huggingface",
+                "router.huggingface.co",
+                "/v1/chat/completions",
+            ),
+            (
+                6,
+                "huggingface",
+                "router.huggingface.co",
+                "/v1/chat/completions",
+            ),
+        ];
+        for (idx, provider, host, path) in expected {
+            let key = keys.get(idx).copied().unwrap_or("");
+            let spec = super::provider_route(key);
+            assert!(spec.is_some(), "missing route for {key}");
+            if let Some(spec) = spec {
+                assert_eq!(spec.provider, provider);
+                assert_eq!(spec.host, host);
+                assert_eq!(spec.request_path, path);
+            }
+        }
+
+        assert_eq!(super::provider_env_for_name("gemini"), keys.get(2).copied());
+        assert_eq!(
+            super::provider_env_for_name("openrouter"),
+            keys.get(4).copied()
+        );
+        assert_eq!(
+            super::provider_env_for_name("huggingface"),
+            keys.get(5).copied()
+        );
+
+        assert_eq!(
+            super::infer_provider_from_model_id("gemini-2.5-flash"),
+            Some("gemini")
+        );
+        assert_eq!(
+            super::infer_provider_from_model_id("google/gemini-2.5-pro"),
+            Some("gemini")
+        );
+        assert_eq!(
+            super::infer_provider_from_model_id("openrouter/deepseek/deepseek-r1"),
+            Some("openrouter")
+        );
+        assert_eq!(
+            super::infer_provider_from_model_id("deepseek/deepseek-r1"),
+            Some("openrouter")
+        );
+        assert_eq!(
+            super::infer_provider_from_model_id("Qwen/Qwen2.5-Coder-32B-Instruct:together"),
+            Some("huggingface")
+        );
+
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("anthropic", super::LOCAL_DEFAULT_MODEL_ID),
+            (
+                "claude-sonnet-4-5".to_owned(),
+                Some("claude-sonnet-4-5".to_owned())
+            )
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("openai", "local-default"),
+            ("gpt-4.1".to_owned(), Some("gpt-4.1".to_owned()))
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("gemini", "google/gemini-2.5-flash"),
+            (
+                "gemini-2.5-flash".to_owned(),
+                Some("gemini-2.5-flash".to_owned())
+            )
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider(
+                "openrouter",
+                "openrouter/anthropic/claude-sonnet-4.5"
+            ),
+            (
+                "anthropic/claude-sonnet-4.5".to_owned(),
+                Some("anthropic/claude-sonnet-4.5".to_owned())
+            )
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("huggingface", "hf/meta-llama/Llama-3:novita"),
+            (
+                "meta-llama/Llama-3:novita".to_owned(),
+                Some("meta-llama/Llama-3:novita".to_owned())
+            )
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("srxd-cuj1-providers-{}", uuid::Uuid::now_v7()));
+        let vault = dir.join("byok");
+        fs::create_dir_all(&vault).ok();
+        for (idx, model, expected_provider) in [
+            (2, "gemini-2.5-flash", "gemini"),
+            (3, "google/gemini-2.5-pro", "gemini"),
+            (4, "openrouter/deepseek/deepseek-r1", "openrouter"),
+            (5, "Qwen/Qwen2.5-Coder-32B-Instruct:together", "huggingface"),
+        ] {
+            if let Some(env_key) = keys.get(idx).copied() {
+                let cred_file = vault.join(env_key);
+                fs::write(&cred_file, "test-key-value-12345").ok();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&cred_file, fs::Permissions::from_mode(0o600)).ok();
+                }
+                let loaded = super::read_vault_credential_for_model(&dir, model);
+                assert_eq!(loaded.as_ref().map(|c| c.provider), Some(expected_provider));
+                let _ = fs::remove_file(&cred_file);
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -5,8 +5,13 @@ use srx_proto::{is_bidi_override, is_invisible_format};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Inference paths allowed across the isolated BYOK proxy socket.
-pub const ALLOWED_INFERENCE_PATHS: &[&str] =
-    &["/v1/messages", "/v1/responses", "/v1/chat/completions"];
+pub const ALLOWED_INFERENCE_PATHS: &[&str] = &[
+    "/v1/messages",
+    "/v1/responses",
+    "/v1/chat/completions",
+    "/api/v1/chat/completions",
+    "/v1beta/openai/chat/completions",
+];
 
 /// Exfiltration-prone API prefixes denied unconditionally on the BYOK socket.
 pub const BLOCKED_EXFIL_PREFIXES: &[&str] = &["/v1/files", "/v1/uploads", "/v1/batches"];
@@ -25,7 +30,10 @@ pub const SENSITIVE_BYOK_ENV_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENROUTER_API_KEY",
     "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
 ];
 
 /// Outcome of validating an HTTP request against the BYOK inference allowlist.

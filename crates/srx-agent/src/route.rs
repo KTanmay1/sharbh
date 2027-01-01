@@ -118,6 +118,11 @@ fn loopback(args: &[String]) -> Result<LoopbackProxyTransport, String> {
             .with_upstream_host(up_host)
             .map_err(|e| e.to_string())?;
     }
+    if let Some(req_path) = parse_flag(args, "--request-path")? {
+        transport = transport
+            .with_request_path(req_path)
+            .map_err(|e| e.to_string())?;
+    }
     if args.iter().any(|a| a == "--receipt-stdin") {
         let mut seed = read_receipt_stdin_bounded(std::io::stdin().lock())?;
         transport = transport.with_receipt_seed(seed);
@@ -170,5 +175,36 @@ mod tests {
         assert!(read_receipt_stdin_bounded(Cursor::new("a".repeat(129))).is_err());
         assert!(read_receipt_stdin_bounded(Cursor::new("abcd")).is_err());
         assert!(read_receipt_stdin_bounded(Cursor::new("zz".repeat(32))).is_err());
+    }
+
+    #[test]
+    fn loopback_accepts_request_path_and_rejects_traversal() {
+        let ok_or: Vec<String> = [
+            "--port",
+            "8080",
+            "--request-path",
+            "/api/v1/chat/completions",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert!(loopback(&ok_or).is_ok());
+
+        let ok_gem: Vec<String> = [
+            "--port",
+            "8080",
+            "--request-path",
+            "/v1beta/openai/chat/completions",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert!(loopback(&ok_gem).is_ok());
+
+        let bad: Vec<String> = ["--port", "8080", "--request-path", "/v1/../secret"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(loopback(&bad).is_err());
     }
 }
