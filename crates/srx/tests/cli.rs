@@ -2007,3 +2007,128 @@ fn output_format_json_is_honored_by_doctor_scan_and_config_show() {
     }
     let _ = std::fs::remove_dir_all(&clean_home);
 }
+
+#[test]
+fn config_show_provenance_policy_explain_live_and_kebab_aliases()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-cli-prov-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("repo-tight/.srx"))?;
+    std::fs::create_dir_all(dir.join("repo-weak/.srx"))?;
+    let user_cfg = dir.join("config.toml");
+    std::fs::write(&user_cfg, "[network]\negress_tier = \"cloud-proxy\"\n")?;
+    std::fs::write(
+        dir.join("repo-tight/.srx/config.json"),
+        r#"{"autonomy":"Manual"}"#,
+    )?;
+    std::fs::write(
+        dir.join("repo-weak/.srx/config.json"),
+        r#"{"egress":"InternetRelay","hooks.fail_closed":false}"#,
+    )?;
+    let mdm_cfg = dir.join("org-mdm.json");
+    std::fs::write(&mdm_cfg, r#"{"egress":"AirgapLocal"}"#)?;
+
+    let res = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let def_out = srx_cmd()
+            .args(["config", "show", "--defaults", "--json"])
+            .output()?;
+        assert!(def_out.status.success());
+        let def_json: serde_json::Value = serde_json::from_slice(&def_out.stdout)?;
+        assert_eq!(def_json["autonomy"], 1);
+        assert_eq!(def_json["sandbox"], 2);
+        assert_eq!(def_json["egress"], 0);
+        assert_eq!(def_json["provenance"]["autonomy"]["layer"], "BuiltIn");
+        assert_eq!(def_json["provenance"]["sandbox"]["layer"], "BuiltIn");
+        assert_eq!(def_json["provenance"]["egress"]["layer"], "BuiltIn");
+
+        let tight_out = srx_cmd()
+            .args(["config", "show", "--config"])
+            .arg(&user_cfg)
+            .arg("--repo")
+            .arg(dir.join("repo-tight"))
+            .arg("--json")
+            .output()?;
+        assert!(tight_out.status.success());
+        let tight_json: serde_json::Value = serde_json::from_slice(&tight_out.stdout)?;
+        assert_eq!(tight_json["egress"], 2);
+        assert_eq!(tight_json["provenance"]["egress"]["layer"], "UserGlobal");
+        assert_eq!(tight_json["autonomy"], 0);
+        assert_eq!(tight_json["provenance"]["autonomy"]["layer"], "TrustedRepo");
+
+        let weak_out = srx_cmd()
+            .args(["config", "show", "--config"])
+            .arg(&user_cfg)
+            .arg("--repo")
+            .arg(dir.join("repo-weak"))
+            .arg("--json")
+            .output()?;
+        assert!(weak_out.status.success());
+        let weak_json: serde_json::Value = serde_json::from_slice(&weak_out.stdout)?;
+        assert!(
+            weak_json["rejected_repo_keys"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "expected rejected_repo_keys in {weak_json}"
+        );
+
+        let mdm_out = srx_cmd()
+            .args(["config", "show", "--config"])
+            .arg(&user_cfg)
+            .arg("--org-mdm")
+            .arg(&mdm_cfg)
+            .arg("--json")
+            .output()?;
+        assert!(mdm_out.status.success());
+        let mdm_json: serde_json::Value = serde_json::from_slice(&mdm_out.stdout)?;
+        assert_eq!(mdm_json["egress"], 0);
+        assert_eq!(mdm_json["provenance"]["egress"]["layer"], "OrgMdm");
+
+        let forbid_out = srx_cmd()
+            .args([
+                "policy",
+                "explain",
+                "ForcePush",
+                "--autonomy",
+                "pair-xp",
+                "--sandbox",
+                "tier2-os-sandbox",
+                "--egress",
+                "airgap-local",
+                "--json",
+            ])
+            .output()?;
+        assert!(forbid_out.status.success());
+        let forbid_json: serde_json::Value = serde_json::from_slice(&forbid_out.stdout)?;
+        assert_eq!(forbid_json["live_cedar"], true);
+        assert_eq!(forbid_json["cedar_forbid"], true);
+        assert_eq!(forbid_json["badge"], "BLOCKED");
+        assert!(
+            forbid_json["determining_policy_ids"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
+
+        let permit_out = srx_cmd()
+            .args([
+                "policy",
+                "explain",
+                "ReadFile",
+                "--autonomy",
+                "pair-xp",
+                "--sandbox",
+                "tier2-os-sandbox",
+                "--egress",
+                "airgap-local",
+                "--json",
+            ])
+            .output()?;
+        assert!(permit_out.status.success());
+        let permit_json: serde_json::Value = serde_json::from_slice(&permit_out.stdout)?;
+        assert_eq!(permit_json["live_cedar"], true);
+        assert_eq!(permit_json["cedar_allow"], true);
+        assert_eq!(permit_json["badge"], "PERMIT");
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}

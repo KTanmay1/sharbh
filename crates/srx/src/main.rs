@@ -1538,6 +1538,9 @@ enum ConfigAction {
         /// Override path to user `config.toml`.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Optional OrgMdm JSON policy file for tighten-only provenance evaluation.
+        #[arg(long)]
+        org_mdm: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -1581,9 +1584,21 @@ enum PolicyAction {
         #[arg(long)]
         json: bool,
     },
-    /// Emit a three-line BlockExplainCard for one action.
+    /// Emit a live Cedar-evaluated BlockExplainCard for one action.
     Explain {
         action: String,
+        #[arg(long, default_value = "Agent")]
+        principal: String,
+        #[arg(long)]
+        tainted: bool,
+        #[arg(long)]
+        protected_path: bool,
+        #[arg(long, default_value = "PairXp")]
+        autonomy: String,
+        #[arg(long, default_value = "Tier2OsSandbox")]
+        sandbox: String,
+        #[arg(long, default_value = "AirgapLocal")]
+        egress: String,
         #[arg(long)]
         json: bool,
     },
@@ -5701,6 +5716,187 @@ fn resolve_cli_chrome_posture(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct ConfigAxisProvenance {
+    value: String,
+    layer: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct ConfigProvenanceMap {
+    autonomy: ConfigAxisProvenance,
+    sandbox: ConfigAxisProvenance,
+    egress: ConfigAxisProvenance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct ConfigShowReport {
+    autonomy: AutonomyMode,
+    sandbox: SandboxTier,
+    egress: EgressTier,
+    provenance: ConfigProvenanceMap,
+    sources: Vec<String>,
+    rejected_repo_keys: Vec<String>,
+}
+
+fn security_axes_to_jcs(axes: &srx_kernel::SecurityAxes) -> Result<String, String> {
+    serde_json::to_string(&serde_json::json!({
+        "autonomy": format!("{:?}", axes.autonomy),
+        "sandbox": format!("{:?}", axes.sandbox),
+        "egress": format!("{:?}", axes.egress),
+    }))
+    .map_err(|e| e.to_string())
+}
+
+fn resolve_config_with_provenance(
+    defaults: bool,
+    repo: Option<&Path>,
+    user_config: Option<&Path>,
+    org_mdm: Option<&Path>,
+) -> Result<ConfigShowReport, String> {
+    const MAX_CFG_BYTES: u64 = 256 * 1024;
+    let mut axes = DefaultConfigResolver
+        .resolve(None, None, None, None, false)
+        .map_err(|e| e.to_string())?;
+    let mut autonomy_layer = "BuiltIn";
+    let mut sandbox_layer = "BuiltIn";
+    let mut egress_layer = "BuiltIn";
+    let mut sources = vec!["BuiltIn".to_owned()];
+    let mut rejected_repo_keys = Vec::new();
+
+    if !defaults {
+        if let Some(path) = user_config
+            && let Some(raw) = read_capped_utf8(path, MAX_CFG_BYTES)
+        {
+            let mut touched_user = false;
+            if let Ok(Some(user_egress)) = srx_kernel::read_network_egress_tier_from_toml(&raw) {
+                axes.egress = user_egress;
+                egress_layer = "UserGlobal";
+                touched_user = true;
+            }
+            if let Ok(doc) = toml::from_str::<toml::Value>(&raw)
+                && let Some(sec) = doc.get("security").and_then(toml::Value::as_table)
+            {
+                if let Some(val) = sec.get("autonomy").and_then(toml::Value::as_str) {
+                    axes.autonomy = parse_autonomy(val)?;
+                    autonomy_layer = "UserGlobal";
+                    touched_user = true;
+                }
+                if let Some(val) = sec.get("sandbox").and_then(toml::Value::as_str) {
+                    axes.sandbox = parse_sandbox(val)?;
+                    sandbox_layer = "UserGlobal";
+                    touched_user = true;
+                }
+                if let Some(val) = sec.get("egress").and_then(toml::Value::as_str) {
+                    axes.egress = parse_egress(val)?;
+                    egress_layer = "UserGlobal";
+                    touched_user = true;
+                }
+            }
+            if touched_user {
+                sources.push(format!("UserGlobal:{}", path.display()));
+            }
+        }
+
+        if let Some(repo_dir) = repo {
+            let srx_dir = repo_dir.join(".srx");
+            let repo_cfg = srx_dir.join("config.json");
+            let srx_is_symlink = std::fs::symlink_metadata(&srx_dir)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            let cfg_meta = std::fs::symlink_metadata(&repo_cfg).ok();
+            let cfg_is_symlink = cfg_meta
+                .as_ref()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            if srx_is_symlink || cfg_is_symlink {
+                rejected_repo_keys.push("repo_config_symlink_rejected".to_owned());
+            } else if cfg_meta.is_some_and(|m| m.file_type().is_file()) {
+                match read_capped_bytes(&repo_cfg, MAX_CFG_BYTES)
+                    .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
+                {
+                    Ok(repo_raw) => {
+                        let user_jcs = security_axes_to_jcs(&axes)?;
+                        match DefaultConfigResolver.resolve(
+                            None,
+                            None,
+                            Some(&repo_raw),
+                            Some(&user_jcs),
+                            true,
+                        ) {
+                            Ok(after) => {
+                                if after.autonomy != axes.autonomy {
+                                    axes.autonomy = after.autonomy;
+                                    autonomy_layer = "TrustedRepo";
+                                }
+                                if after.sandbox != axes.sandbox {
+                                    axes.sandbox = after.sandbox;
+                                    sandbox_layer = "TrustedRepo";
+                                }
+                                if after.egress != axes.egress {
+                                    axes.egress = after.egress;
+                                    egress_layer = "TrustedRepo";
+                                }
+                                sources.push(format!("TrustedRepo:{}", repo_cfg.display()));
+                            }
+                            Err(srx_kernel::KernelError::ConfigWeakenDenied(reason)) => {
+                                rejected_repo_keys.push(format!("repo_weaken_denied:{reason}"));
+                            }
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    }
+                    Err(err) => rejected_repo_keys.push(format!("repo_config_unreadable:{err}")),
+                }
+            }
+        }
+
+        if let Some(mdm_path) = org_mdm {
+            let mdm_bytes = read_capped_bytes(mdm_path, MAX_CFG_BYTES)?;
+            let mdm_raw = String::from_utf8(mdm_bytes)
+                .map_err(|e| format!("OrgMdm '{}' invalid UTF-8: {e}", mdm_path.display()))?;
+            let user_jcs = security_axes_to_jcs(&axes)?;
+            let after = DefaultConfigResolver
+                .resolve(Some(&mdm_raw), None, None, Some(&user_jcs), false)
+                .map_err(|e| e.to_string())?;
+            if after.autonomy != axes.autonomy {
+                axes.autonomy = after.autonomy;
+                autonomy_layer = "OrgMdm";
+            }
+            if after.sandbox != axes.sandbox {
+                axes.sandbox = after.sandbox;
+                sandbox_layer = "OrgMdm";
+            }
+            if after.egress != axes.egress {
+                axes.egress = after.egress;
+                egress_layer = "OrgMdm";
+            }
+            sources.push(format!("OrgMdm:{}", mdm_path.display()));
+        }
+    }
+
+    Ok(ConfigShowReport {
+        autonomy: axes.autonomy,
+        sandbox: axes.sandbox,
+        egress: axes.egress,
+        provenance: ConfigProvenanceMap {
+            autonomy: ConfigAxisProvenance {
+                value: format!("{:?}", axes.autonomy),
+                layer: autonomy_layer,
+            },
+            sandbox: ConfigAxisProvenance {
+                value: format!("{:?}", axes.sandbox),
+                layer: sandbox_layer,
+            },
+            egress: ConfigAxisProvenance {
+                value: format!("{:?}", axes.egress),
+                layer: egress_layer,
+            },
+        },
+        sources,
+        rejected_repo_keys,
+    })
+}
+
 fn cmd_config(
     action: ConfigAction,
     theme_ctx: &CliThemeContext,
@@ -5709,31 +5905,37 @@ fn cmd_config(
     match action {
         ConfigAction::Show {
             defaults,
-            repo: _,
+            repo,
             config,
+            org_mdm,
             json,
         } => {
             let json = json || global_json;
-            let mut resolved = DefaultConfigResolver
-                .resolve(None, None, None, None, false)
-                .map_err(|e| e.to_string())?;
             let resolved_cfg_path = config.or_else(user_config_path);
-            if !defaults
-                && let Some(path) = resolved_cfg_path.as_deref()
-                && let Some(raw) = read_capped_utf8(path, 256 * 1024)
-                && let Ok(Some(user_egress)) = srx_kernel::read_network_egress_tier_from_toml(&raw)
-            {
-                resolved.egress = user_egress;
-            }
+            let report = resolve_config_with_provenance(
+                defaults,
+                repo.as_deref(),
+                resolved_cfg_path.as_deref(),
+                org_mdm.as_deref(),
+            )?;
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&resolved).map_err(|e| e.to_string())?
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
                 );
             } else {
-                println!("autonomy: {:?}", resolved.autonomy);
-                println!("sandbox:  {:?}", resolved.sandbox);
-                println!("egress:   {:?}", resolved.egress);
+                println!(
+                    "autonomy: {:?} ({})",
+                    report.autonomy, report.provenance.autonomy.layer
+                );
+                println!(
+                    "sandbox:  {:?} ({})",
+                    report.sandbox, report.provenance.sandbox.layer
+                );
+                println!(
+                    "egress:   {:?} ({})",
+                    report.egress, report.provenance.egress.layer
+                );
                 let (posture, posture_src) =
                     resolve_cli_chrome_posture(defaults, resolved_cfg_path.as_deref());
                 println!("chrome_posture: {} ({posture_src})", posture.as_str());
@@ -5741,11 +5943,10 @@ fn cmd_config(
                 println!("cvd_safe: {}", theme_ctx.resolved_ref.cvd_safe);
                 println!("output:   {:?}", theme_ctx.output_cap);
                 println!("tokens:   {TOKENS_SCHEMA_SHA256}");
-                if !theme_ctx.rejected_repo_style_keys.is_empty() {
-                    println!(
-                        "rejected_repo_keys: {}",
-                        theme_ctx.rejected_repo_style_keys.join(", ")
-                    );
+                let mut rejected = report.rejected_repo_keys;
+                rejected.extend(theme_ctx.rejected_repo_style_keys.iter().cloned());
+                if !rejected.is_empty() {
+                    println!("rejected_repo_keys: {}", rejected.join(", "));
                 }
             }
             Ok(())
@@ -5818,6 +6019,124 @@ fn cmd_config(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_policy_request(
+    action: String,
+    principal: String,
+    tainted: bool,
+    protected_path: bool,
+    autonomy: &str,
+    sandbox: &str,
+    egress: &str,
+) -> Result<PolicyRequest, String> {
+    Ok(PolicyRequest {
+        principal_type: principal,
+        principal_id: "cli-probe".to_owned(),
+        action,
+        resource_type: if protected_path {
+            "File".to_owned()
+        } else {
+            "Repo".to_owned()
+        },
+        resource_id: if protected_path {
+            ".git/config".to_owned()
+        } else {
+            "workspace".to_owned()
+        },
+        context: PolicyContext {
+            session_id: SessionId([0u8; 16]),
+            agent_mode: AgentMode::Build,
+            autonomy_mode: parse_autonomy(autonomy)?,
+            sandbox_tier: parse_sandbox(sandbox)?,
+            egress_tier: parse_egress(egress)?,
+            tainted_by_untrusted_read: tainted,
+            action_consumes_tainted_input: tainted,
+            target_is_pinned_llm_provider: false,
+            source_trust_rank: if tainted {
+                TrustRank::UntrustedExternal
+            } else {
+                TrustRank::ToolOutput
+            },
+            action_risk: ActionRisk::LocalStateWrite,
+            human_approved: false,
+            hardware_biometric_verified: false,
+            voice_confirmed: false,
+            has_verified_tier3_override: false,
+            pinned_allowlist_match: false,
+            room_shared: false,
+            scrubbed_clean: true,
+            surface_kind: SurfaceKind::Cli,
+            peer_role: "Operator".to_owned(),
+            peer_verified: true,
+            peer_revoked: false,
+            target_url_scheme: None,
+            target_url_host: None,
+            target_url_path: None,
+            expected_source_digest: None,
+            declassification: None,
+        },
+    })
+}
+
+fn build_live_policy_explain_card(
+    action: &str,
+    decision: &srx_policy::PolicyDecision,
+) -> (&'static str, &'static str, srx_sandbox::BlockExplainCard) {
+    let ids = if decision.determining_policy_ids.is_empty() {
+        "none".to_owned()
+    } else {
+        decision.determining_policy_ids.join(", ")
+    };
+    match &decision.verdict {
+        srx_policy::PolicyVerdict::Forbid { rule_id } => {
+            let reason = decision.deny_reason.as_deref().unwrap_or(rule_id.as_str());
+            (
+                "BLOCKED",
+                "verify-fail",
+                LocalSandboxProvider::explain_block(
+                    &format!("Action '{action}' is forbidden by Cedar rule '{rule_id}'."),
+                    &format!("Reason: {reason} (policies: {ids})."),
+                    "Keep the deny invariant or inspect via 'srx policy test <action> --json'.",
+                ),
+            )
+        }
+        srx_policy::PolicyVerdict::RequireApproval { advice_reason } => (
+            "APPROVAL",
+            "verify-fail",
+            LocalSandboxProvider::explain_block(
+                &format!("Action '{action}' requires operator approval."),
+                &format!("Cedar advice: {advice_reason} (policies: {ids})."),
+                "Approve through the unified interaction queue or pass a scoped operator receipt.",
+            ),
+        ),
+        srx_policy::PolicyVerdict::RequireDeclassification {
+            rule_id,
+            taint_origin,
+            destination_scope,
+            ..
+        } => (
+            "TAINTED",
+            "context-tainted",
+            LocalSandboxProvider::explain_block(
+                &format!("Action '{action}' requires declassification ({rule_id})."),
+                &format!(
+                    "Taint origin '{taint_origin}' targets '{destination_scope}' (policies: {ids})."
+                ),
+                "Submit a scoped declassification receipt before re-running this action.",
+            ),
+        ),
+        srx_policy::PolicyVerdict::Permit => (
+            "PERMIT",
+            "verify-pass",
+            LocalSandboxProvider::explain_block(
+                &format!("Action '{action}' is permitted by live Cedar policy."),
+                &format!("Determining policies: {ids}."),
+                "No remediation needed for this evaluation context.",
+            ),
+        ),
+    }
+}
+
 fn cmd_policy(
     action: PolicyAction,
     theme_ctx: &CliThemeContext,
@@ -5837,53 +6156,15 @@ fn cmd_policy(
             json,
         } => {
             let json = json || global_json;
-            let req = PolicyRequest {
-                principal_type: principal,
-                principal_id: "cli-probe".to_owned(),
+            let req = build_policy_request(
                 action,
-                resource_type: if protected_path {
-                    "File".to_owned()
-                } else {
-                    "Repo".to_owned()
-                },
-                resource_id: if protected_path {
-                    ".git/config".to_owned()
-                } else {
-                    "workspace".to_owned()
-                },
-                context: PolicyContext {
-                    session_id: SessionId([0u8; 16]),
-                    agent_mode: AgentMode::Build,
-                    autonomy_mode: parse_autonomy(&autonomy)?,
-                    sandbox_tier: parse_sandbox(&sandbox)?,
-                    egress_tier: parse_egress(&egress)?,
-                    tainted_by_untrusted_read: tainted,
-                    action_consumes_tainted_input: tainted,
-                    target_is_pinned_llm_provider: false,
-                    source_trust_rank: if tainted {
-                        TrustRank::UntrustedExternal
-                    } else {
-                        TrustRank::ToolOutput
-                    },
-                    action_risk: ActionRisk::LocalStateWrite,
-                    human_approved: false,
-                    hardware_biometric_verified: false,
-                    voice_confirmed: false,
-                    has_verified_tier3_override: false,
-                    pinned_allowlist_match: false,
-                    room_shared: false,
-                    scrubbed_clean: true,
-                    surface_kind: SurfaceKind::Cli,
-                    peer_role: "Operator".to_owned(),
-                    peer_verified: true,
-                    peer_revoked: false,
-                    target_url_scheme: None,
-                    target_url_host: None,
-                    target_url_path: None,
-                    expected_source_digest: None,
-                    declassification: None,
-                },
-            };
+                principal,
+                tainted,
+                protected_path,
+                &autonomy,
+                &sandbox,
+                &egress,
+            )?;
             let decision = engine.evaluate(&req, 0).map_err(|e| e.to_string())?;
             if json {
                 println!(
@@ -5941,17 +6222,45 @@ fn cmd_policy(
             }
             Ok(())
         }
-        PolicyAction::Explain { action, json } => {
+        PolicyAction::Explain {
+            action,
+            principal,
+            tainted,
+            protected_path,
+            autonomy,
+            sandbox,
+            egress,
+            json,
+        } => {
             let json = json || global_json;
-            let card = LocalSandboxProvider::explain_block(
-                &format!("Action '{action}' is gated by Cedar policy."),
-                "Baseline invariants deny unsafe operations without explicit receipts.",
-                "Run 'srx policy test <action> --json' or request a scoped operator receipt.",
-            );
+            let req = build_policy_request(
+                action.clone(),
+                principal,
+                tainted,
+                protected_path,
+                &autonomy,
+                &sandbox,
+                &egress,
+            )?;
+            let decision = engine.evaluate(&req, 0).map_err(|e| e.to_string())?;
+            let (badge, icon_id, card) = build_live_policy_explain_card(&action, &decision);
             if json {
+                let payload = serde_json::json!({
+                    "summary": card.summary,
+                    "reason": card.reason,
+                    "remediation": card.remediation,
+                    "badge": badge,
+                    "live_cedar": true,
+                    "verdict": decision.verdict,
+                    "cedar_allow": decision.cedar_allow,
+                    "cedar_forbid": decision.cedar_forbid,
+                    "determining_policy_ids": decision.determining_policy_ids,
+                    "deny_reason": decision.deny_reason,
+                    "advice_tags": decision.advice_tags,
+                });
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&card).map_err(|e| e.to_string())?
+                    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
                 );
             } else {
                 let spec = theme_ctx.resolved_ref.palette;
@@ -5961,18 +6270,30 @@ fn cmd_policy(
                     spec.ansi().palette256_indices[spec.ansi().role_fail.max(0) as usize],
                     theme_ctx.output_cap,
                 );
-                let glyph = icons.text_symbol("verify-fail", theme_ctx.icon_mode);
+                let pass_color = AnsiTokens::project_role(
+                    spec.ansi().role_pass,
+                    spec.chrome().status_pass,
+                    spec.ansi().palette256_indices[spec.ansi().role_pass.max(0) as usize],
+                    theme_ctx.output_cap,
+                );
+                let color = if badge == "PERMIT" {
+                    pass_color
+                } else {
+                    fail_color
+                };
+                let glyph = icons.text_symbol(icon_id, theme_ctx.icon_mode);
                 println!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}\ndetermining_policy_ids: {:?}",
                     format_safety_capsule_line(
-                        "BLOCKED",
+                        badge,
                         glyph,
                         &card.summary,
-                        fail_color,
+                        color,
                         theme_ctx.output_cap,
                     ),
                     card.reason,
-                    card.remediation
+                    card.remediation,
+                    decision.determining_policy_ids,
                 );
             }
             Ok(())
@@ -7212,11 +7533,15 @@ fn shell_init_script(shell: ShellArg) -> &'static str {
 }
 
 fn parse_autonomy(raw: &str) -> Result<AutonomyMode, String> {
-    match raw {
-        "Manual" => Ok(AutonomyMode::Manual),
-        "PairXp" => Ok(AutonomyMode::PairXp),
-        "SupervisedWave" => Ok(AutonomyMode::SupervisedWave),
-        "DarkFactory" => permit_autonomy(AutonomyMode::DarkFactory),
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "manual" => Ok(AutonomyMode::Manual),
+        "pairxp" | "pair-xp" | "pair_xp" => Ok(AutonomyMode::PairXp),
+        "supervisedwave" | "supervised-wave" | "supervised_wave" => {
+            Ok(AutonomyMode::SupervisedWave)
+        }
+        "darkfactory" | "dark-factory" | "dark_factory" => {
+            permit_autonomy(AutonomyMode::DarkFactory)
+        }
         other => Err(format!("unknown autonomy mode: {other}")),
     }
 }
@@ -7240,21 +7565,27 @@ fn refuse_locked_mode(raw: &str) -> Result<(), String> {
 }
 
 fn parse_sandbox(raw: &str) -> Result<SandboxTier, String> {
-    match raw {
-        "Tier1MicroVm" => Ok(SandboxTier::Tier1MicroVm),
-        "Tier2OsSandbox" => Ok(SandboxTier::Tier2OsSandbox),
-        "Tier3WorktreeOnly" => Ok(SandboxTier::Tier3WorktreeOnly),
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tier1microvm" | "tier1-microvm" | "tier1-micro-vm" | "tier1_micro_vm" | "tier1"
+        | "microvm" => Ok(SandboxTier::Tier1MicroVm),
+        "tier2ossandbox" | "tier2-os-sandbox" | "tier2_os_sandbox" | "tier2" | "os-sandbox" => {
+            Ok(SandboxTier::Tier2OsSandbox)
+        }
+        "tier3worktreeonly"
+        | "tier3-worktree-only"
+        | "tier3_worktree_only"
+        | "tier3"
+        | "worktree-only" => Ok(SandboxTier::Tier3WorktreeOnly),
         other => Err(format!("unknown sandbox tier: {other}")),
     }
 }
 
 pub(crate) fn parse_egress(raw: &str) -> Result<EgressTier, String> {
-    match raw {
-        "AirgapLocal" | "airgap-local" | "airgap_local" | "airgap" => Ok(EgressTier::AirgapLocal),
-        "LanVpnMesh" | "lan-vpn-mesh" | "lan_vpn_mesh" | "lan" => Ok(EgressTier::LanVpnMesh),
-        "InternetRelay" | "internet-relay" | "internet_relay" | "internet" => {
-            Ok(EgressTier::InternetRelay)
-        }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "airgaplocal" | "airgap-local" | "airgap_local" | "airgap" => Ok(EgressTier::AirgapLocal),
+        "lanvpnmesh" | "lan-vpn-mesh" | "lan_vpn_mesh" | "lan" => Ok(EgressTier::LanVpnMesh),
+        "internetrelay" | "internet-relay" | "internet_relay" | "internet" | "cloud-proxy"
+        | "cloud_proxy" => Ok(EgressTier::InternetRelay),
         other => Err(format!("unknown egress tier: {other}")),
     }
 }
@@ -8450,6 +8781,125 @@ mod tests {
             parse_egress("AirgapLocal").ok(),
             Some(EgressTier::AirgapLocal)
         );
+    }
+
+    #[test]
+    fn parse_egress_and_policy_explain_and_config_provenance() -> Result<(), String> {
+        assert_eq!(parse_autonomy("pair-xp")?, AutonomyMode::PairXp);
+        assert_eq!(parse_autonomy("pair_xp")?, AutonomyMode::PairXp);
+        assert_eq!(
+            parse_autonomy("supervised-wave")?,
+            AutonomyMode::SupervisedWave
+        );
+        assert_eq!(parse_autonomy("manual")?, AutonomyMode::Manual);
+        assert!(parse_autonomy("dark-factory").is_err());
+
+        assert_eq!(parse_sandbox("tier1-micro-vm")?, SandboxTier::Tier1MicroVm);
+        assert_eq!(
+            parse_sandbox("tier2_os_sandbox")?,
+            SandboxTier::Tier2OsSandbox
+        );
+        assert_eq!(
+            parse_sandbox("tier3-worktree-only")?,
+            SandboxTier::Tier3WorktreeOnly
+        );
+
+        assert_eq!(parse_egress("cloud-proxy")?, EgressTier::InternetRelay);
+        assert_eq!(parse_egress("lan-vpn-mesh")?, EgressTier::LanVpnMesh);
+
+        // Live Cedar explain distinguishes Forbid vs Permit.
+        let engine = CedarPolicyEngine::new([0u8; 32]).map_err(|e| e.to_string())?;
+        let forbid_req = build_policy_request(
+            "ForcePush".to_owned(),
+            "Agent".to_owned(),
+            false,
+            false,
+            "pair-xp",
+            "tier2-os-sandbox",
+            "airgap-local",
+        )?;
+        let forbid_dec = engine.evaluate(&forbid_req, 0).map_err(|e| e.to_string())?;
+        let (f_badge, _, f_card) = build_live_policy_explain_card("ForcePush", &forbid_dec);
+        assert_eq!(f_badge, "BLOCKED");
+        assert!(f_card.summary.contains("ForcePush"));
+        assert!(!forbid_dec.determining_policy_ids.is_empty());
+
+        let permit_req = build_policy_request(
+            "ReadFile".to_owned(),
+            "Agent".to_owned(),
+            false,
+            false,
+            "pair-xp",
+            "tier2-os-sandbox",
+            "airgap-local",
+        )?;
+        let permit_dec = engine.evaluate(&permit_req, 0).map_err(|e| e.to_string())?;
+        let (p_badge, _, p_card) = build_live_policy_explain_card("ReadFile", &permit_dec);
+        assert_eq!(p_badge, "PERMIT");
+        assert!(p_card.summary.contains("ReadFile"));
+
+        // Layer provenance: BuiltIn -> UserGlobal -> TrustedRepo (tighten) -> reject weaken -> OrgMdm.
+        let dir = std::env::temp_dir().join(format!("srx-cfg-prov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let res = (|| -> Result<(), String> {
+            std::fs::create_dir_all(dir.join("repo-tight/.srx")).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(dir.join("repo-weak/.srx")).map_err(|e| e.to_string())?;
+            let user_cfg = dir.join("config.toml");
+            std::fs::write(&user_cfg, "[network]\negress_tier = \"cloud-proxy\"\n")
+                .map_err(|e| e.to_string())?;
+            std::fs::write(
+                dir.join("repo-tight/.srx/config.json"),
+                r#"{"autonomy":"Manual"}"#,
+            )
+            .map_err(|e| e.to_string())?;
+            std::fs::write(
+                dir.join("repo-weak/.srx/config.json"),
+                r#"{"hooks.fail_closed":false}"#,
+            )
+            .map_err(|e| e.to_string())?;
+            let mdm_cfg = dir.join("org-mdm.json");
+            std::fs::write(&mdm_cfg, r#"{"egress":"AirgapLocal"}"#).map_err(|e| e.to_string())?;
+
+            let base = resolve_config_with_provenance(true, None, None, None)?;
+            assert_eq!(base.provenance.autonomy.layer, "BuiltIn");
+            assert_eq!(base.provenance.sandbox.layer, "BuiltIn");
+            assert_eq!(base.provenance.egress.layer, "BuiltIn");
+
+            let tight = resolve_config_with_provenance(
+                false,
+                Some(&dir.join("repo-tight")),
+                Some(&user_cfg),
+                None,
+            )?;
+            assert_eq!(tight.egress, EgressTier::InternetRelay);
+            assert_eq!(tight.provenance.egress.layer, "UserGlobal");
+            assert_eq!(tight.autonomy, AutonomyMode::Manual);
+            assert_eq!(tight.provenance.autonomy.layer, "TrustedRepo");
+            assert!(tight.rejected_repo_keys.is_empty());
+
+            let weak = resolve_config_with_provenance(
+                false,
+                Some(&dir.join("repo-weak")),
+                Some(&user_cfg),
+                None,
+            )?;
+            assert_eq!(weak.egress, EgressTier::InternetRelay);
+            assert!(!weak.rejected_repo_keys.is_empty());
+
+            let clamped = resolve_config_with_provenance(
+                false,
+                Some(&dir.join("repo-tight")),
+                Some(&user_cfg),
+                Some(&mdm_cfg),
+            )?;
+            assert_eq!(clamped.egress, EgressTier::AirgapLocal);
+            assert_eq!(clamped.provenance.egress.layer, "OrgMdm");
+            assert_eq!(clamped.autonomy, AutonomyMode::Manual);
+            assert_eq!(clamped.provenance.autonomy.layer, "TrustedRepo");
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        res
     }
 
     #[test]
