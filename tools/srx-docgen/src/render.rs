@@ -196,6 +196,8 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/graphics-review.md](./design/graphics-review.md) — Consolidated 5-stage review report for graphics policy.\n\
              * [design/rewrite.md](./design/rewrite.md) — Clean-room rewrite boundary and composite surface ratchet (draft).\n\
              * [design/audit.md](./design/audit.md) — Consolidated 5-stage review report for clean-room rewrite boundary.\n\
+             * [design/apps.md](./design/apps.md) — Modular headless application engine architecture and standalone graduation (draft).\n\
+             * [design/verdict.md](./design/verdict.md) — Consolidated 5-stage review report for modular headless application engines.\n\
              * [brand/DESIGN.md](./brand/DESIGN.md) — Visual design system, OKLCH themes, typography, and Safety Capsule rules.\n\
              * [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) — Brand rules, color tokens, first-party `Apache-2.0` vector IR icons, and TUI glyph fallbacks.\n\
              * [brand/VOICE.md](./brand/VOICE.md) — Verbal Identity Kit, locked surface copy, pronunciation, and Apache-2.0 copy guardrails.\n\
@@ -336,6 +338,8 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Graphics policy review report:** [design/graphics-review.md](./design/graphics-review.md)\n\
              * **Clean-room rewrite boundary (draft):** [design/rewrite.md](./design/rewrite.md)\n\
              * **Rewrite boundary review report:** [design/audit.md](./design/audit.md)\n\
+             * **Modular headless application engines (draft):** [design/apps.md](./design/apps.md)\n\
+             * **Modular engines review report:** [design/verdict.md](./design/verdict.md)\n\
              * **Visual design system:** [brand/DESIGN.md](./brand/DESIGN.md)\n\
              * **Brand and UI iconography:** [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md)\n\
              * **Verbal identity kit:** [brand/VOICE.md](./brand/VOICE.md)\n\

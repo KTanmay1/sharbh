@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Draft (Post-Review Revision — Resolved Against [verdict.md](./verdict.md))
 * **Standard:** ASD-STE100 Issue 9
-* **Proposed ADR:** `adr/0053-apps.md` (next free slot after [ADR-0052](../adr/0052-envelopes.md); create after review closes)
+* **Proposed ADR:** `adr/0056-apps.md` (next free slot after [ADR-0055](../adr/0055-graphics.md); create after review closes)
 * **References:** [Design Index](./README.md) | [Review Verdict](./verdict.md) | [Master Architecture](./architecture.md) | [Release Roadmap](./roadmap.md) | [Desktop Workbench](./workbench.md) | [Outliner Draft](./outliner.md) | [Rewrite Design](./rewrite.md) | [Core Principles](../principles/README.md) | [Surfaces Spec](../specs/surfaces.md) | [PTY Spec](../specs/pty.md) | [ADR-0001](../adr/0001-ui.md) | [ADR-0003](../adr/0003-search.md) | [ADR-0004](../adr/0004-buffer.md) | [ADR-0005](../adr/0005-vt.md) | [ADR-0007](../adr/0007-sandbox.md) | [ADR-0009](../adr/0009-shulini.md) | [ADR-0019](../adr/0019-licensing.md) | [ADR-0020](../adr/0020-commercial.md) | [ADR-0029](../adr/0029-ptc.md) | [ADR-0034](../adr/0034-rings.md) | [ADR-0037](../adr/0037-browser.md) | [ADR-0040](../adr/0040-convergence.md) | [Ghostty Dossier](../dossiers/ghostty/README.md) | [Rex Dossier](../dossiers/rex/README.md) | [Shulni](https://github.com/Tantrh/shulni) | [Prangri](https://github.com/Tantrh/prangri) | [Mandrh](https://github.com/Tantrh/mandrh)
 
 ---
@@ -480,7 +480,7 @@ All changes keep root `Cargo.toml` at `44` workspace members (`38` GA core crate
 2. `tools/srx-xtask/src/validate.rs` `(Modify)` — Update `ALLOWED_SUBMODULES`, `ZERO_ENTITLEMENT_SUBMODULES`, and test fixtures from `SharbhDev` to `Tantrh`. Reconcile `mandrh` (`OQ-L2`).
 3. `adr/README.md`, `adr/0019-licensing.md`, `dossiers/ghostty/README.md`, `specs/surfaces.md` `(Modify)` — Sync excluded crate count (`16`), `adr/README.md` status and `ADR-0029`, `ghostty` license (`Apache-2.0`) and [ADR-0005](../adr/0005-vt.md), and stale `quota-panel.v1.json` refs.
 4. `crates/srx-kit/Cargo.toml` `(Modify)` — Gate `serde/std` behind the `std` feature so `--no-default-features --lib` builds cleanly.
-5. `adr/0053-apps.md` `(Create — Post-Review)` — Create as next free ADR slot after [ADR-0052](../adr/0052-envelopes.md). Amend [ADR-0001](../adr/0001-ui.md), [ADR-0003](../adr/0003-search.md), [ADR-0004](../adr/0004-buffer.md), [ADR-0005](../adr/0005-vt.md), [ADR-0009](../adr/0009-shulini.md), [ADR-0019](../adr/0019-licensing.md), and [ADR-0020](../adr/0020-commercial.md), then run `cargo xtask docs sync`.
+5. `adr/0056-apps.md` `(Create — Post-Review)` — Create as next free ADR slot after [ADR-0055](../adr/0055-graphics.md). Amend [ADR-0001](../adr/0001-ui.md), [ADR-0003](../adr/0003-search.md), [ADR-0004](../adr/0004-buffer.md), [ADR-0005](../adr/0005-vt.md), [ADR-0009](../adr/0009-shulini.md), [ADR-0019](../adr/0019-licensing.md), and [ADR-0020](../adr/0020-commercial.md), then run `cargo xtask docs sync`.
 
 #### Wave 1 — Unified Purity Wall and `Core 4` Layer 0 Seams (Post-Checkpoint `0D`, `+0` Crates)
 
