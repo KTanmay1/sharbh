@@ -2017,8 +2017,9 @@ impl DaemonRuntime {
                 .map_err(|_| DaemonError::Store("cuj1 state lock poisoned".to_owned()))?;
             guard.in_flight.insert(session_id.to_owned());
         }
-        let result = self
-            .cuj1_run_live_turn_inner(session_id, prompt, model_id, agent_mode, history, turn_id);
+        let result = self.cuj1_run_live_turn_inner(
+            session_id, prompt, model_id, agent_mode, history, turn_id, false,
+        );
         if let Ok(mut guard) = state().lock() {
             guard.in_flight.remove(session_id);
             guard.steers.remove(session_id);
@@ -2026,7 +2027,9 @@ impl DaemonRuntime {
         result
     }
 
-    fn cuj1_run_live_turn_inner(
+    /// Runs an ephemeral read-only `/btw` turn without touching an active turn's
+    /// in-flight state, steers, control directory, or workspace files.
+    pub(crate) fn cuj1_run_btw_turn(
         &self,
         session_id: &str,
         prompt: &str,
@@ -2035,7 +2038,49 @@ impl DaemonRuntime {
         history: &[(String, String)],
         turn_id: &str,
     ) -> Result<Cuj1TurnOutput, DaemonError> {
-        let dir = cuj1_dir(&self.config.state_dir, session_id);
+        let read_only_mode = if agent_mode.trim().eq_ignore_ascii_case("plan") {
+            "Plan"
+        } else {
+            "Explore"
+        };
+        self.cuj1_run_live_turn_inner(
+            session_id,
+            prompt,
+            model_id,
+            read_only_mode,
+            history,
+            turn_id,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cuj1_run_live_turn_inner(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        model_id: &str,
+        agent_mode: &str,
+        history: &[(String, String)],
+        turn_id: &str,
+        ephemeral_btw: bool,
+    ) -> Result<Cuj1TurnOutput, DaemonError> {
+        struct EphemeralDirGuard(Option<PathBuf>);
+        impl Drop for EphemeralDirGuard {
+            fn drop(&mut self) {
+                if let Some(dir) = self.0.take() {
+                    let _ = srx_sys::remove_dir_all_nofollow(&dir, "cuj1 btw dir");
+                }
+            }
+        }
+
+        let dir = if ephemeral_btw {
+            let nonce = uuid::Uuid::now_v7().simple();
+            cuj1_dir(&self.config.state_dir, &format!("{session_id}-btw-{nonce}"))
+        } else {
+            cuj1_dir(&self.config.state_dir, session_id)
+        };
+        let _ephemeral_dir_guard = EphemeralDirGuard(ephemeral_btw.then(|| dir.clone()));
         srx_sys::ensure_clean_dir(&dir, "cuj1 session dir")
             .map_err(|e| DaemonError::Io(e.to_string()))?;
         let _ = srx_sys::remove_regular_file_nofollow(&dir.join("steer.txt"), "cuj1 control flag");
@@ -2269,7 +2314,9 @@ impl DaemonRuntime {
             args.push(hp.to_string_lossy().into_owned());
         }
         // History clamping can drop a web frame, so the latch travels as a flag too.
-        if self.chat_session_web_tainted(session_id) {
+        if self.chat_session_web_tainted(session_id)
+            || (ephemeral_btw && srx_proto::contains_untrusted_web(prompt))
+        {
             args.push("--untrusted-web".to_owned());
         }
         if isolated {
@@ -2511,6 +2558,9 @@ impl DaemonRuntime {
             let diff = turn_applied_diff(&run_root, turn_seed_baseline.as_ref());
             if !diff.trim().is_empty() {
                 if is_read_only_agent_mode(agent_mode) {
+                    if ephemeral_btw && primary_turn {
+                        remove_turn_worktree(self, &run_root, turn_lease);
+                    }
                     let note = "\nRead-only mode active. Patch apply skipped.";
                     assistant.push_str(note);
                     if streamed_live {
@@ -2705,7 +2755,7 @@ impl DaemonRuntime {
         }
     }
 
-    fn resolve_session_workspace(&self, session_id: &str) -> PathBuf {
+    pub(crate) fn resolve_session_workspace(&self, session_id: &str) -> PathBuf {
         if let Some(uuid) = parse_session_uuid(session_id)
             && let Ok(db) = self.kernel_db.lock()
             && let Ok(Some(row)) = db.get_chat_session(*uuid.as_bytes())

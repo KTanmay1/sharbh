@@ -28,6 +28,10 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
+/// Maximum length of a workspace skill slash-command slug.
+const MAX_SKILL_SLUG_LEN: usize = 64;
+/// Maximum persisted workspace `SKILL.md` size (`32 KiB`).
+const MAX_SKILL_FILE_BYTES: u64 = 32 * 1024;
 /// Maximum prompt text accepted by `CMD_CHAT_PROMPT` (`256 KiB`).
 const MAX_CHAT_PROMPT_BYTES: usize = 256 * 1024;
 /// Maximum persisted OpenCode state JSON size (`16 MiB`).
@@ -417,6 +421,108 @@ fn read_regular_nofollow_capped(
         )));
     }
     Ok(Some(bytes))
+}
+
+fn is_valid_skill_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= MAX_SKILL_SLUG_LEN
+        && !slug.contains("..")
+        && !slug.contains('/')
+        && !slug.contains('\\')
+        && !slug.chars().any(srx_proto::is_invisible_or_control)
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+fn parse_skill_slash_command(prompt: &str) -> Option<(&str, &str)> {
+    let trimmed = prompt.trim_start();
+    let after_slash = trimmed.strip_prefix('/')?;
+    if after_slash.is_empty() || after_slash.starts_with('/') {
+        return None;
+    }
+    let (token, rest) = match after_slash.find(char::is_whitespace) {
+        Some(idx) => (&after_slash[..idx], after_slash[idx..].trim_start()),
+        None => (after_slash, ""),
+    };
+    if token.is_empty() {
+        return None;
+    }
+    Some((token, rest))
+}
+
+fn ensure_existing_real_dir(path: &Path) -> Result<bool, DaemonError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(DaemonError::Io(format!(
+                    "refusing symlink or non-directory skill path: {}",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(DaemonError::Io(e.to_string())),
+    }
+}
+
+fn load_workspace_skill(workspace: &Path, slug: &str) -> Result<Option<String>, DaemonError> {
+    if !is_valid_skill_slug(slug) {
+        return Err(DaemonError::BadRequest(format!(
+            "invalid skill slug '{slug}'"
+        )));
+    }
+    let agents_dir = workspace.join(".agents");
+    if !ensure_existing_real_dir(&agents_dir)? {
+        return Ok(None);
+    }
+    let skills_dir = agents_dir.join("skills");
+    if !ensure_existing_real_dir(&skills_dir)? {
+        return Ok(None);
+    }
+    let skill_dir = skills_dir.join(slug);
+    if !ensure_existing_real_dir(&skill_dir)? {
+        return Ok(None);
+    }
+    let skill_path = skill_dir.join("SKILL.md");
+    let Some(bytes) = read_regular_nofollow_capped(&skill_path, MAX_SKILL_FILE_BYTES)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|_| DaemonError::Io("skill file is not valid UTF-8".to_owned()))?;
+    Ok(Some(text))
+}
+
+fn expand_workspace_skill_prompt(
+    workspace: &Path,
+    raw_prompt: &str,
+    matcher: &LinearSecretMatcher,
+) -> Result<Option<String>, DaemonError> {
+    let Some((token, rest)) = parse_skill_slash_command(raw_prompt) else {
+        return Ok(None);
+    };
+    if !is_valid_skill_slug(token) {
+        return Ok(None);
+    }
+    let Some(skill_text) = load_workspace_skill(workspace, token)? else {
+        return Ok(None);
+    };
+    let (skill_redacted, _) = matcher.redact(&skill_text);
+    let skill_body = skill_redacted.trim();
+    if skill_body.is_empty() {
+        return Ok(None);
+    }
+    let (rest_redacted, _) = matcher.redact(rest);
+    let rest_trimmed = rest_redacted.trim();
+    let expanded = if rest_trimmed.is_empty() {
+        format!("[workspace-skill:{token}]\n{skill_body}\n[/workspace-skill:{token}]")
+    } else {
+        format!(
+            "[workspace-skill:{token}]\n{skill_body}\n[/workspace-skill:{token}]\n\n{rest_trimmed}"
+        )
+    };
+    Ok(Some(expanded))
 }
 
 fn write_state_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DaemonError> {
@@ -1059,9 +1165,9 @@ impl DaemonRuntime {
             return Err(DaemonError::BadRequest("invalid agent_mode".to_owned()));
         }
         let agent_mode = match req.agent_mode.trim().to_ascii_lowercase().as_str() {
-            "" | "build" => "Build",
+            "" | "build" | "agent" => "Build",
             "plan" => "Plan",
-            "general" => "General",
+            "general" | "fast" => "General",
             "explore" => "Explore",
             _ => {
                 return Err(DaemonError::BadRequest("invalid agent_mode".to_owned()));
@@ -1121,22 +1227,82 @@ impl DaemonRuntime {
         };
         let (prompt_redacted, _) = matcher.redact(&prompt_source);
 
+        // Verify session exists before reading workspace skills or mutating inbox state.
+        let pre_existing = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            if db
+                .get_chat_session(sid)
+                .map_err(|e| DaemonError::Store(e.to_string()))?
+                .is_none()
+            {
+                return Err(DaemonError::BadRequest(format!(
+                    "session not found: {}",
+                    req.session_id
+                )));
+            }
+            if req.btw {
+                Some(
+                    db.list_session_nodes(sid)
+                        .map_err(|e| DaemonError::Store(e.to_string()))?,
+                )
+            } else {
+                None
+            }
+        };
+
+        let workspace = self.resolve_session_workspace(&req.session_id);
+        let turn_prompt = match expand_workspace_skill_prompt(&workspace, &req.prompt, &matcher)? {
+            Some(expanded) => match req.cas_prompt_digest() {
+                Some(digest) => format!("[cas-prompt:{digest}] {expanded}"),
+                None => expanded,
+            },
+            None => prompt_redacted.clone(),
+        };
+
         if req.btw {
-            // Read-only side question: zero mutation to session_nodes or session_inbox.
-            let answer = format!(
-                "[btw:{model_id}:read-only] Side note for '{}': context checked without mutating session history.",
-                prompt_redacted.chars().take(120).collect::<String>()
-            );
+            // Read-only side question: zero mutation to session_nodes, session_inbox, or workspace files.
+            let history: Vec<(String, String)> = pre_existing
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|node| {
+                    let payload = self.read_chat_cas(&node.payload_cas);
+                    if (payload.role == "user" || payload.role == "assistant")
+                        && !payload.content.trim().is_empty()
+                    {
+                        Some((payload.role, payload.content))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let tainted = contains_untrusted_web(&prompt_redacted)
+                || contains_untrusted_web(&turn_prompt)
+                || history
+                    .iter()
+                    .any(|(_, content)| contains_untrusted_web(content))
+                || self.chat_session_web_tainted(&req.session_id);
+            let turn_id = format!("btw-{}", uuid::Uuid::now_v7().simple());
+            let live = self.cuj1_run_btw_turn(
+                &req.session_id,
+                &turn_prompt,
+                &model_id,
+                agent_mode,
+                &history,
+                &turn_id,
+            )?;
+            let model_id = live.resolved_model.unwrap_or(model_id);
             return Ok(ChatPromptResp {
                 session_id: req.session_id.clone(),
                 inbox_id: None,
                 delivery: "btw".to_owned(),
                 btw: true,
-                assistant_text: answer,
+                assistant_text: live.assistant_text,
                 turn_index: None,
                 model_id,
-                tainted: contains_untrusted_web(&prompt_redacted)
-                    || self.chat_session_web_tainted(&req.session_id),
+                tainted,
             });
         }
 
@@ -1197,6 +1363,7 @@ impl DaemonRuntime {
 
         // Latch before the steer branch: a steered web selection also taints the session.
         if contains_untrusted_web(&prompt_redacted)
+            || contains_untrusted_web(&turn_prompt)
             || history
                 .iter()
                 .any(|(_, content)| contains_untrusted_web(content))
@@ -1213,7 +1380,7 @@ impl DaemonRuntime {
         let user_nid = *uuid::Uuid::now_v7().as_bytes();
 
         if req.delivery == InboxDeliveryMode::Steer && self.cuj1_turn_in_flight(&req.session_id) {
-            self.cuj1_push_steer(&req.session_id, &prompt_redacted)?;
+            self.cuj1_push_steer(&req.session_id, &turn_prompt)?;
             return Ok(ChatPromptResp {
                 session_id: req.session_id.clone(),
                 inbox_id: Some(inbox_id),
@@ -1230,9 +1397,9 @@ impl DaemonRuntime {
         let turn_id = format!("turn-{asst_turn}");
         let live = self.cuj1_run_live_turn(
             &req.session_id,
-            &prompt_redacted,
+            &turn_prompt,
             &model_id,
-            &req.agent_mode,
+            agent_mode,
             &history,
             &turn_id,
         )?;
@@ -1326,7 +1493,7 @@ impl DaemonRuntime {
             turn_id,
             trust_tier: srx_proto::BackendTrustTier::NativeLocal,
             kind: srx_proto::ChatStreamEventKind::TurnCompleted {
-                tokens_in: prompt_redacted.len() as u64,
+                tokens_in: turn_prompt.len() as u64,
                 tokens_out: assistant_text.len() as u64,
                 ttft_ms: live.ttft_ms,
             },
@@ -6558,6 +6725,301 @@ mod tests {
         assert_eq!(exported.session.repo_id, "/Users/dev/workspace/sharbh");
         let imported = rt.handle_chat_session_import(&exported)?;
         assert_eq!(imported.repo_id, "/Users/dev/workspace/sharbh");
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn chat_prompt_accepts_fast_and_agent_modes_and_btw_is_read_only()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-oc-ag-modes-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws)?;
+        let sentinel_file = ws.join("notes.txt");
+        fs::write(&sentinel_file, "unchanged")?;
+
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st.clone(), ws))?;
+        let sess = rt.handle_chat_session_create(&ChatSessionCreateReq {
+            repo_id: None,
+            title: None,
+            agent_mode: Some("Build".to_owned()),
+            parent_session_id: None,
+        })?;
+
+        // Initial /btw on empty session: zero nodes, zero inbox rows, empty title, no fake stub.
+        let btw_empty = rt.handle_chat_prompt(&ChatPromptReq {
+            session_id: sess.session_id.clone(),
+            prompt: "quick side check".to_owned(),
+            delivery: InboxDeliveryMode::Steer,
+            agent_mode: "fast".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: true,
+        })?;
+        assert!(btw_empty.btw);
+        assert_eq!(btw_empty.delivery, "btw");
+        assert!(btw_empty.inbox_id.is_none());
+        assert!(btw_empty.turn_index.is_none());
+        assert!(!btw_empty.assistant_text.trim().is_empty());
+        assert!(
+            !btw_empty
+                .assistant_text
+                .contains("context checked without mutating session history")
+        );
+        let after_empty = rt.handle_chat_session_get(&ChatSessionIdReq {
+            session_id: sess.session_id.clone(),
+        })?;
+        assert!(after_empty.nodes.is_empty());
+        assert!(after_empty.inbox.is_empty());
+        assert!(after_empty.session.title.is_empty());
+
+        // Accept "fast" and "agent" modes (case-insensitive) for normal turns.
+        let fast_turn = rt.handle_chat_prompt(&ChatPromptReq {
+            session_id: sess.session_id.clone(),
+            prompt: "fast prompt".to_owned(),
+            delivery: InboxDeliveryMode::Queue,
+            agent_mode: "FAST".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        assert!(!fast_turn.btw);
+        let agent_turn = rt.handle_chat_prompt(&ChatPromptReq {
+            session_id: sess.session_id.clone(),
+            prompt: "agent prompt".to_owned(),
+            delivery: InboxDeliveryMode::Queue,
+            agent_mode: "Agent".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        assert!(!agent_turn.btw);
+
+        let before_btw = rt.handle_chat_session_get(&ChatSessionIdReq {
+            session_id: sess.session_id.clone(),
+        })?;
+        assert_eq!(before_btw.nodes.len(), 4);
+        assert_eq!(before_btw.inbox.len(), 2);
+        assert!(before_btw.inbox[0].payload_json.contains("\"General\""));
+        assert!(before_btw.inbox[1].payload_json.contains("\"Build\""));
+
+        // Follow-up /btw with "agent" mode must not mutate nodes, inbox, title, or workspace files.
+        let btw_followup = rt.handle_chat_prompt(&ChatPromptReq {
+            session_id: sess.session_id.clone(),
+            prompt: "follow-up check".to_owned(),
+            delivery: InboxDeliveryMode::Steer,
+            agent_mode: "agent".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: true,
+        })?;
+        assert!(btw_followup.btw);
+        assert!(btw_followup.inbox_id.is_none());
+        assert!(btw_followup.turn_index.is_none());
+        assert!(!btw_followup.assistant_text.trim().is_empty());
+        assert!(
+            !btw_followup
+                .assistant_text
+                .contains("context checked without mutating session history")
+        );
+
+        let after_btw = rt.handle_chat_session_get(&ChatSessionIdReq {
+            session_id: sess.session_id.clone(),
+        })?;
+        assert_eq!(after_btw.nodes.len(), before_btw.nodes.len());
+        assert_eq!(after_btw.inbox.len(), before_btw.inbox.len());
+        assert_eq!(after_btw.session.title, before_btw.session.title);
+        assert_eq!(fs::read_to_string(&sentinel_file)?, "unchanged");
+
+        // Ephemeral /btw control directory must be cleaned up.
+        let cuj1_root = st.join("cuj1");
+        if let Ok(entries) = fs::read_dir(&cuj1_root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                assert!(
+                    !name.to_string_lossy().contains("-btw-"),
+                    "leaked ephemeral btw dir: {}",
+                    name.to_string_lossy()
+                );
+            }
+        }
+
+        // Invalid mode still fails closed.
+        assert!(matches!(
+            rt.handle_chat_prompt(&ChatPromptReq {
+                session_id: sess.session_id,
+                prompt: "bad".to_owned(),
+                delivery: InboxDeliveryMode::Queue,
+                agent_mode: "turbo".to_owned(),
+                model_id: None,
+                attachments: Vec::new(),
+                btw: true,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_skill_expansion_validates_slug_caps_size_and_rejects_symlinks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-oc-skill-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        let skills_root = ws.join(".agents").join("skills");
+        let valid_dir = skills_root.join("my-skill_01");
+        fs::create_dir_all(&valid_dir)?;
+        fs::write(
+            valid_dir.join("SKILL.md"),
+            "Follow steps A and B.\nToken sk-ant-api03-1234567890abcdefghijklmnop\n",
+        )?;
+
+        let matcher = LinearSecretMatcher::default();
+
+        // Valid expansion redacts secrets and keeps user args.
+        let expanded = expand_workspace_skill_prompt(&ws, "/my-skill_01 target foo", &matcher)?
+            .ok_or("expected skill expansion")?;
+        assert!(expanded.contains("[workspace-skill:my-skill_01]"));
+        assert!(expanded.contains("Follow steps A and B."));
+        assert!(expanded.contains("[/workspace-skill:my-skill_01]"));
+        assert!(expanded.contains("target foo"));
+        assert!(!expanded.contains("sk-ant-api03-1234567890abcdefghijklmnop"));
+
+        // Missing skill returns None cleanly.
+        assert!(expand_workspace_skill_prompt(&ws, "/missing-skill hi", &matcher)?.is_none());
+
+        // Plain path prose and `//` comments are ignored without filesystem errors.
+        assert!(expand_workspace_skill_prompt(&ws, "/Users/alice/notes.md", &matcher)?.is_none());
+        assert!(expand_workspace_skill_prompt(&ws, "// comment", &matcher)?.is_none());
+        assert!(expand_workspace_skill_prompt(&ws, "/../escape hi", &matcher)?.is_none());
+
+        // Direct loader rejects traversal, slash, uppercase, control/BiDi, empty, and >64-char slugs.
+        let too_long = "a".repeat(MAX_SKILL_SLUG_LEN + 1);
+        for bad_slug in [
+            "",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "a..b",
+            "UpperCase",
+            "bad\u{202E}slug",
+            "bad\nslug",
+            too_long.as_str(),
+        ] {
+            assert!(
+                matches!(
+                    load_workspace_skill(&ws, bad_slug),
+                    Err(DaemonError::BadRequest(_))
+                ),
+                "expected BadRequest for slug {bad_slug:?}"
+            );
+        }
+        assert!(is_valid_skill_slug(&"a".repeat(MAX_SKILL_SLUG_LEN)));
+
+        // handle_chat_prompt preserves original user prompt in stored history (user_cas).
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws.clone()))?;
+        let sess = rt.handle_chat_session_create(&ChatSessionCreateReq::default())?;
+        let _ = rt.handle_chat_prompt(&ChatPromptReq {
+            session_id: sess.session_id.clone(),
+            prompt: "/my-skill_01 review crate".to_owned(),
+            delivery: InboxDeliveryMode::Queue,
+            agent_mode: "Build".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        let detail = rt.handle_chat_session_get(&ChatSessionIdReq {
+            session_id: sess.session_id.clone(),
+        })?;
+        assert_eq!(detail.nodes[0].role, "user");
+        assert_eq!(detail.nodes[0].content, "/my-skill_01 review crate");
+        assert!(!detail.nodes[0].content.contains("Follow steps A and B."));
+
+        // Oversize SKILL.md (> 32 KiB) fails closed before mutating session_inbox.
+        let big_dir = skills_root.join("too-big");
+        fs::create_dir_all(&big_dir)?;
+        fs::write(
+            big_dir.join("SKILL.md"),
+            vec![b'x'; (MAX_SKILL_FILE_BYTES as usize) + 1],
+        )?;
+        assert!(matches!(
+            load_workspace_skill(&ws, "too-big"),
+            Err(DaemonError::Io(_))
+        ));
+        let inbox_before = rt
+            .handle_chat_session_get(&ChatSessionIdReq {
+                session_id: sess.session_id.clone(),
+            })?
+            .inbox
+            .len();
+        assert!(matches!(
+            rt.handle_chat_prompt(&ChatPromptReq {
+                session_id: sess.session_id.clone(),
+                prompt: "/too-big run".to_owned(),
+                delivery: InboxDeliveryMode::Queue,
+                agent_mode: "Build".to_owned(),
+                model_id: None,
+                attachments: Vec::new(),
+                btw: false,
+            }),
+            Err(DaemonError::Io(_))
+        ));
+        assert_eq!(
+            rt.handle_chat_session_get(&ChatSessionIdReq {
+                session_id: sess.session_id.clone(),
+            })?
+            .inbox
+            .len(),
+            inbox_before
+        );
+
+        // Symlinked SKILL.md and symlinked skill directory fail closed.
+        #[cfg(unix)]
+        {
+            let outside_file = tmp.join("outside.md");
+            fs::write(&outside_file, "secret outside content")?;
+            let link_file_dir = skills_root.join("link-file");
+            fs::create_dir_all(&link_file_dir)?;
+            std::os::unix::fs::symlink(&outside_file, link_file_dir.join("SKILL.md"))?;
+            assert!(matches!(
+                load_workspace_skill(&ws, "link-file"),
+                Err(DaemonError::Io(_))
+            ));
+            assert!(matches!(
+                rt.handle_chat_prompt(&ChatPromptReq {
+                    session_id: sess.session_id.clone(),
+                    prompt: "/link-file run".to_owned(),
+                    delivery: InboxDeliveryMode::Queue,
+                    agent_mode: "Build".to_owned(),
+                    model_id: None,
+                    attachments: Vec::new(),
+                    btw: true,
+                }),
+                Err(DaemonError::Io(_))
+            ));
+
+            let outside_dir = tmp.join("outside-dir");
+            fs::create_dir_all(&outside_dir)?;
+            fs::write(outside_dir.join("SKILL.md"), "outside dir skill")?;
+            std::os::unix::fs::symlink(&outside_dir, skills_root.join("link-dir"))?;
+            assert!(matches!(
+                load_workspace_skill(&ws, "link-dir"),
+                Err(DaemonError::Io(_))
+            ));
+        }
+
+        // Invalid UTF-8 SKILL.md fails closed.
+        let bad_utf8_dir = skills_root.join("bad-utf8");
+        fs::create_dir_all(&bad_utf8_dir)?;
+        fs::write(bad_utf8_dir.join("SKILL.md"), [0xff_u8, 0xfe])?;
+        assert!(matches!(
+            load_workspace_skill(&ws, "bad-utf8"),
+            Err(DaemonError::Io(_))
+        ));
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
