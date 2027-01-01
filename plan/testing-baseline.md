@@ -110,9 +110,23 @@ These measured values update pending Phase 0A items from live CI runs and local 
 | `nightly-mutants.yml` shard and timeout update (`60 -> 64` shards, `90 min`) | Applied | Expanded `srx-proto` from `16` to `20` shards and raised `timeout-minutes` from `60` to `90` |
 | `cargo xtask validate --k-inv-15` (`4ed0debbe`) | Pass | `0` errors across all `44` workspace crates after upstream removed `srx-kernel` and `srx-store` from `srx-llm` |
 | Waves A–C `srx-sys` burn-down (`e71a1c83e`, `f93ddf669`, `5988b08c1`) | Pass | `44/44` crates clean under `clippy-ratchet` (`live=607`, `baseline=695`, `headroom=88`, `scan-allow` = `0`, `arch check --strict` = `0`) |
-| `cargo-mutants` `64`-shard run (`53018571791`, `570e5b4a2`) | Active | `38/64` succeeded, `7` active, `19` queued, `0` failures, `0` cancellations at `2026-12-31T21:40Z` |
+| `cargo-mutants` `64`-shard run (`53018571791`, `570e5b4a2`) | Pass | `64/64` shards succeeded on `ubuntu-latest` (`2026-12-31T18:38:59Z` to `2026-12-31T23:35:00Z`) |
+| `desktop_live_e2e` (`srx-ui` + live `srxd`, zero mocks) | Pass | `7/7` full-stack journeys passed locally (`4.97s` runtime); gated in `.github/workflows/ci.yml` on macOS and Linux |
 
-Workflow `nightly-mutants.yml` passed `48/48` shards in run `52386113669` with `0` timeouts and `0` baseline failures.
+Workflow `nightly-mutants.yml` passed `48/48` shards in run `52386113669` and `64/64` shards in run `53018571791`.
 Check `K-INV-15` passes with `0` errors across all `44` workspace crates.
 Gate `CLIPPY_RATCHET_MODE` stays `warn` until the user approves cutover to `enforce` (`44/44` crates clean, `headroom=88`).
-Gate `MUTATION_GATE_MODE` stays `warn` until `nightly-mutants.yml` run `53018571791` passes `64/64`.
+Gate `MUTATION_GATE_MODE` stays `warn` until the user approves cutover to `enforce` (`64/64` shards green).
+
+## 6. Live Desktop E2E Defects Found and Fixed (2027-01-01)
+
+Suite `crates/srx-ui/tests/desktop_live_e2e.rs` spawns a real `srxd` binary and drives `SharbhDesktopView` with zero mocks.
+This suite exposed four production wiring defects that mocked and static tests missed:
+
+1. **Status message clobber (`crates/srx-ui/src/gpui/rpc.rs`, `crates/srx-ui/src/gpui/session.rs`):** Action handlers called `refresh_daemon()` after status updates, which replaced action confirmations with `Synced` text. Handlers `decide_approval` and `resolve_gate` also ran `minimize_approval_capsule()` after setting status text. Added `refresh_daemon_with_status` in `preferences.rs` and restored resolution text after capsule minimize.
+2. **Dropped initial thread hydration (`crates/srx-ui/src/gpui_app.rs`):** `SharbhDesktopView::with_workspace_inner` synced `srxd` when `defer_initial_sync` was `false`, but left `oc` at default empty state. Added initial hydration for `threads`, `thread_checkpoints`, `thread_queue`, and `active_thread_id`.
+3. **Outliner root mismatch (`crates/srx-ui/src/gpui/rpc.rs`):** `open_outliner_page_by_rel_path` ignored `self.workspace.root` when `self.outliner.vault_root` was `None`. It loaded a blank buffer with an empty BLAKE3 hash and caused silent CAS conflicts on save. Aligned disk reads with `outliner_vault_root_string()`.
+4. **Silent outliner save dispatch error (`crates/srx-ui/src/gpui/rpc.rs`):** `request_outliner_save` ignored errors from `submit_daemon_action`. It now records dispatch errors in `self.outliner.last_error`.
+
+Noted UX gap outside this fix batch: `create_quick_worktree` and `select_worktree` update `selected_worktree` without changing `self.workspace.root`.
+File edits in the main view still target the main repository root after worktree creation.
