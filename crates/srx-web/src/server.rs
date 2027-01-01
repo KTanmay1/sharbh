@@ -10241,6 +10241,12 @@ fn dispatch(
                 theme_mode: "System".to_owned(),
                 tab_size: 4,
                 relative_line_numbers: false,
+                soft_wrap: format!("{:?}", srx_kit::ZedSettings::default().soft_wrap),
+                autosave: format!("{:?}", srx_kit::ZedSettings::default().autosave),
+                format_on_save: format!("{:?}", srx_kit::ZedSettings::default().format_on_save),
+                cursor_shape: format!("{:?}", srx_kit::ZedSettings::default().cursor_shape),
+                buffer_font_size: srx_kit::ZedSettings::default().buffer_font_size,
+                hard_tabs: srx_kit::ZedSettings::default().hard_tabs,
                 stripped_unsafe_keys: Vec::new(),
                 thread_id: filter_thread
                     .clone()
@@ -10432,10 +10438,36 @@ fn dispatch(
                         summary.theme_mode = imported.settings.theme.mode.label().to_owned();
                         summary.tab_size = imported.settings.tab_size;
                         summary.relative_line_numbers = imported.settings.relative_line_numbers;
+                        summary.soft_wrap = format!("{:?}", imported.settings.soft_wrap);
+                        summary.autosave = format!("{:?}", imported.settings.autosave);
+                        summary.format_on_save = format!("{:?}", imported.settings.format_on_save);
+                        summary.cursor_shape = format!("{:?}", imported.settings.cursor_shape);
+                        summary.buffer_font_size = imported.settings.buffer_font_size;
+                        summary.hard_tabs = imported.settings.hard_tabs;
                         summary.stripped_unsafe_keys = imported.ignored_unsafe_keys;
                     }
                 }
                 let zed_dir = root.join(".zed");
+                if let Ok(bytes) = srx_sys::read_regular_file_capped(
+                    &zed_dir.join("keymap.json"),
+                    256 * 1024,
+                    "zed keymap",
+                ) && let Ok(raw) = String::from_utf8(bytes)
+                {
+                    match srx_kit::import_zed_keymap_jsonc(&raw) {
+                        Ok(bindings) => {
+                            summary
+                                .zed_inventory
+                                .push(format!("keymap.json: {} binding(s)", bindings.len()));
+                        }
+                        Err(_) => {
+                            let flag = "keymap.json:invalid".to_owned();
+                            if !summary.stripped_unsafe_keys.contains(&flag) {
+                                summary.stripped_unsafe_keys.push(flag);
+                            }
+                        }
+                    }
+                }
                 if let Ok(bytes) = srx_sys::read_regular_file_capped(
                     &zed_dir.join("snippets.json"),
                     256 * 1024,
@@ -33873,5 +33905,83 @@ mod notes_decode_tests {
         for bad in ["%", "%4", "%zz", "%FF"] {
             assert!(decode_single_path_segment(bad).is_err(), "{bad} must error");
         }
+    }
+
+    #[test]
+    fn delta_route_phase47_scans_keymap_and_extended_zed_settings() {
+        let dir = std::env::temp_dir().join(format!("srx-web-delta-p47-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let zed_dir = dir.join(".zed");
+        assert!(std::fs::create_dir_all(&zed_dir).is_ok());
+        assert!(
+            std::fs::write(
+                zed_dir.join("settings.json"),
+                r#"{
+                    "soft_wrap": "editor_width",
+                    "autosave": "on_focus_change",
+                    "format_on_save": "off",
+                    "cursor_shape": "block",
+                    "buffer_font_size": 16,
+                    "hard_tabs": true
+                }"#,
+            )
+            .is_ok()
+        );
+        assert!(
+            std::fs::write(
+                zed_dir.join("keymap.json"),
+                r#"[
+                    { "context": "Editor", "bindings": { "cmd-k": "editor::Cut" } },
+                    { "context": "Terminal", "bindings": { "ctrl-l": "terminal::Clear" } }
+                ]"#,
+            )
+            .is_ok()
+        );
+
+        let cfg = WebSecurityConfig {
+            workspace_dir: Some(dir.clone()),
+            ..WebSecurityConfig::default()
+        };
+        let auth = Mutex::new(WebAuthState::new());
+        let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
+        let get_req = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/delta".to_owned(),
+            query: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+        };
+        let resp = dispatch(&get_req, peer, &cfg, &auth, b"", b"");
+        assert_eq!(resp.status, 200);
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(!body.contains("<script"));
+        assert!(body.contains("keymap.json: 2 binding(s)"));
+        assert!(body.contains("16pt"));
+        assert!(body.contains("EditorWidth"));
+
+        // Poisoned keymap.json fails closed without crashing GET /delta.
+        assert!(
+            std::fs::write(
+                zed_dir.join("keymap.json"),
+                r#"[{ "context": "Editor", "bindings": { "cmd-k": "editor::Cut\u001b[31m" } }]"#,
+            )
+            .is_ok()
+        );
+        let bad_resp = dispatch(&get_req, peer, &cfg, &auth, b"", b"");
+        assert_eq!(bad_resp.status, 200);
+        let bad_body = String::from_utf8_lossy(&bad_resp.body);
+        assert!(bad_body.contains("keymap.json:invalid"));
+
+        let post_req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/delta".to_owned(),
+            query: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+        };
+        let post_resp = dispatch(&post_req, peer, &cfg, &auth, b"", b"");
+        assert_eq!(post_resp.status, 405);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

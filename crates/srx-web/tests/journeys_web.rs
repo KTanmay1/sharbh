@@ -124,6 +124,12 @@ fn sample_delta_summary(
         theme_mode: "sharbh-dark".to_owned(),
         tab_size: 4,
         relative_line_numbers: false,
+        soft_wrap: "None".to_owned(),
+        autosave: "Off".to_owned(),
+        format_on_save: "On".to_owned(),
+        cursor_shape: "Bar".to_owned(),
+        buffer_font_size: 14,
+        hard_tabs: false,
         stripped_unsafe_keys: Vec::new(),
         thread_id: "t-01".to_owned(),
         active_worktree: "main".to_owned(),
@@ -176,7 +182,7 @@ fn delta_thread_page_renders_escaped_resolved_comments_and_zed_inventory() {
     let empty_html =
         render_delta_thread_page(EgressTier::AirgapLocal, &sample_delta_summary(false, 0, 0));
     assert!(empty_html.contains("No resolved review comments."));
-    assert!(empty_html.contains("No .zed snippets, tasks, or debug configs detected."));
+    assert!(empty_html.contains("No .zed keymap, snippets, tasks, or debug configs detected."));
     assert!(!empty_html.contains("<script"));
 
     let mut summary = sample_delta_summary(true, 1, 2);
@@ -608,4 +614,30 @@ fn j17_identity_web_detail_card_and_kiosk_guard() {
     assert!(!kiosk.contains("web-journey-node"));
     assert!(!kiosk.contains("Secrets"));
     emit_receipt("web.jsonl", "J17", "web", "j17_web_identity");
+}
+
+#[test]
+fn web_delta_phase47_renders_keymap_inventory_and_extended_zed_settings() {
+    let mut summary = sample_delta_summary(true, 1, 2);
+    summary.soft_wrap = "EditorWidth<script>alert(1)</script>".to_owned();
+    summary.autosave = "OnFocusChange".to_owned();
+    summary.format_on_save = "Off".to_owned();
+    summary.cursor_shape = "Block".to_owned();
+    summary.buffer_font_size = 16;
+    summary.hard_tabs = true;
+    summary
+        .zed_inventory
+        .push("keymap.json: 2 binding(s)".to_owned());
+
+    let html = render_delta_thread_page(EgressTier::AirgapLocal, &summary);
+    assert!(!html.contains("<script"));
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(html.contains("EditorWidth"));
+    assert!(html.contains("OnFocusChange"));
+    assert!(html.contains("Off"));
+    assert!(html.contains("Block"));
+    assert!(html.contains("16pt"));
+    assert!(html.contains("hard_tabs"));
+    assert!(html.contains("true"));
+    assert!(html.contains("keymap.json: 2 binding(s)"));
 }

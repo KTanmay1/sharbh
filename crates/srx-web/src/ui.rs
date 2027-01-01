@@ -8192,6 +8192,12 @@ pub struct DeltaWebSummary {
     pub theme_mode: String,
     pub tab_size: usize,
     pub relative_line_numbers: bool,
+    pub soft_wrap: String,
+    pub autosave: String,
+    pub format_on_save: String,
+    pub cursor_shape: String,
+    pub buffer_font_size: u16,
+    pub hard_tabs: bool,
     pub stripped_unsafe_keys: Vec<String>,
     pub thread_id: String,
     pub active_worktree: String,
@@ -8307,7 +8313,8 @@ pub fn render_delta_thread_page(egress: EgressTier, summary: &DeltaWebSummary) -
         format!("<ul>{}</ul>", items.join(""))
     };
     let zed_inventory_html = if summary.zed_inventory.is_empty() {
-        "<p class=\"muted\">No .zed snippets, tasks, or debug configs detected.</p>".to_owned()
+        "<p class=\"muted\">No .zed keymap, snippets, tasks, or debug configs detected.</p>"
+            .to_owned()
     } else {
         let items: Vec<String> = summary
             .zed_inventory
@@ -8343,6 +8350,12 @@ pub fn render_delta_thread_page(egress: EgressTier, summary: &DeltaWebSummary) -
 <dt>theme_mode</dt><dd>{}</dd>\
 <dt>tab_size</dt><dd>{}</dd>\
 <dt>relative_line_numbers</dt><dd>{}</dd>\
+<dt>soft_wrap</dt><dd>{}</dd>\
+<dt>autosave</dt><dd>{}</dd>\
+<dt>format_on_save</dt><dd>{}</dd>\
+<dt>cursor_shape</dt><dd>{}</dd>\
+<dt>buffer_font_size</dt><dd>{}pt</dd>\
+<dt>hard_tabs</dt><dd>{}</dd>\
 </dl>\n\
 {stripped_html}\n\
 <h2>Virtual Worktrees</h2>\n\
@@ -8373,6 +8386,12 @@ pub fn render_delta_thread_page(egress: EgressTier, summary: &DeltaWebSummary) -
         html_escape(&summary.theme_mode),
         summary.tab_size,
         summary.relative_line_numbers,
+        html_escape(&summary.soft_wrap),
+        html_escape(&summary.autosave),
+        html_escape(&summary.format_on_save),
+        html_escape(&summary.cursor_shape),
+        summary.buffer_font_size,
+        summary.hard_tabs,
     );
     page_shell("Delta Thread", egress, &body)
 }
