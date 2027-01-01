@@ -1445,6 +1445,7 @@ pub trait ComputerControl: Send + Sync {
 * **Relay (`srx-relay`):** Exposes `GET /api/v1/host-discovery/status`, `POST /api/v1/host-discovery/rescan`, and `POST /api/v1/config/explain` (`<= 16 KiB`, `EXT_CAP_HOST_DISCOVERY_V1`). Denies `ReadOnlyKiosk` with `403` and drops `host_discovery.updated` SSE v2 frames.
 * **Web (`srx-web`):** Exposes `GET /api/v1/daemon/host-discovery`, `POST /api/v1/daemon/host-discovery/rescan` (Operator-only), and `POST /api/v1/daemon/config/explain` (`<= 16 KiB`, kiosk `403`). Strips `host_discovery` in `DaemonSnapshot::for_kiosk()` and renders a zero-JS, zero-`style=` SSR card on `/workspace` with Operator-only `/workspace/daemon/host-discovery/rescan`.
 * **Mobile (`srx-mobile`):** Appends tail-only `postcard` frames (`SyncHostDiscovery` tag `39`, `GetHostDiscovery` tag `40`, `HostDiscoveryUpdated`, `HostDiscoveryState`, `HostDiscoveryEpochChanged` tag `14`). Enforces monotonic `discovery_epoch`, secret scrubbing, `64`-account cap, and `TvKiosk` denial. Frozen 8-symbol `srx_mobile.h` stays at `SRX_MOBILE_ABI_VERSION = 1`.
+* **Native companions (`SrxMobileKit`, `GatewayClient.kt`):** Bind `/api/v1/host-discovery/status`, `/api/v1/host-discovery/rescan`, `/api/v1/config/explain`, and tail `postcard` tags `39`, `40`, `29`, `30`, and `14`. Both shells enforce `!tvKiosk` guards and clear discovery state in kiosk mode.
 
 ---
 
