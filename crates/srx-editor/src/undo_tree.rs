@@ -251,8 +251,7 @@ impl UndoTree {
             return cur_id;
         }
 
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        let id = self.allocate_node_id();
         let parent = self.current;
         let tx = EditTransaction {
             id,
@@ -418,6 +417,15 @@ impl UndoTree {
         self.redo(buf)
     }
 
+    fn allocate_node_id(&mut self) -> u64 {
+        let mut candidate = self.next_id.max(1);
+        while self.nodes.contains_key(&candidate) {
+            candidate = candidate.wrapping_add(1).max(1);
+        }
+        self.next_id = candidate.wrapping_add(1).max(1);
+        candidate
+    }
+
     /// Restores `buf` to any node in the tree (`None` for the initial root) across branches.
     pub fn restore_node(
         &mut self,
@@ -435,12 +443,16 @@ impl UndoTree {
 
         let chain_from_root = |start: Option<u64>| -> Vec<u64> {
             let mut chain = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
             let mut cursor = start;
             let limit = self.nodes.len().saturating_add(1);
             for _ in 0..limit {
                 let Some(id) = cursor else {
                     break;
                 };
+                if !seen.insert(id) {
+                    break;
+                }
                 chain.push(id);
                 cursor = self.nodes.get(&id).and_then(|n| n.tx.parent);
             }
@@ -455,6 +467,23 @@ impl UndoTree {
             .zip(target_chain.iter())
             .take_while(|(a, b)| a == b)
             .count();
+
+        // Pre-validate reachability before mutating buffer or active cursor.
+        if cur_chain[common_len..]
+            .iter()
+            .any(|id| !self.nodes.contains_key(id))
+        {
+            return Ok(None);
+        }
+        let mut expected_parent = common_len.checked_sub(1).map(|i| cur_chain[i]);
+        for &next_id in &target_chain[common_len..] {
+            if !self.nodes.contains_key(&next_id)
+                || !self.children_of(expected_parent).contains(&next_id)
+            {
+                return Ok(None);
+            }
+            expected_parent = Some(next_id);
+        }
 
         let mut last_cursors = None;
         for _ in common_len..cur_chain.len() {
@@ -511,19 +540,31 @@ impl UndoTree {
                     }
                 }
                 if let Some(pnode) = self.nodes.get_mut(&pid) {
+                    let prev_active_id = pnode
+                        .active_child
+                        .and_then(|i| pnode.children.get(i).copied())
+                        .filter(|&id| id != oldest_id);
                     pnode.children.retain(|&c| c != oldest_id);
                     for cid in removed.children {
                         if !pnode.children.contains(&cid) {
                             pnode.children.push(cid);
                         }
                     }
-                    pnode.active_child = if pnode.children.is_empty() {
-                        None
-                    } else {
-                        Some(pnode.children.len() - 1)
-                    };
+                    pnode.active_child = prev_active_id
+                        .and_then(|aid| pnode.children.iter().position(|&c| c == aid))
+                        .or_else(|| {
+                            if pnode.children.is_empty() {
+                                None
+                            } else {
+                                Some(pnode.children.len() - 1)
+                            }
+                        });
                 }
             } else {
+                let prev_active_id = self
+                    .root_active_child
+                    .and_then(|i| self.root_children.get(i).copied())
+                    .filter(|&id| id != oldest_id);
                 self.root_children.retain(|&c| c != oldest_id);
                 for cid in removed.children {
                     if let Some(cnode) = self.nodes.get_mut(&cid) {
@@ -533,11 +574,15 @@ impl UndoTree {
                         self.root_children.push(cid);
                     }
                 }
-                self.root_active_child = if self.root_children.is_empty() {
-                    None
-                } else {
-                    Some(self.root_children.len() - 1)
-                };
+                self.root_active_child = prev_active_id
+                    .and_then(|aid| self.root_children.iter().position(|&c| c == aid))
+                    .or_else(|| {
+                        if self.root_children.is_empty() {
+                            None
+                        } else {
+                            Some(self.root_children.len() - 1)
+                        }
+                    });
             }
             if self.saved_at == Some(oldest_id) {
                 self.saved_at = None;
@@ -843,6 +888,101 @@ mod tests {
         assert_eq!(restored, Some(c0));
         assert_eq!(buf.slice_utf8(ByteOffset(0)..buf.len_bytes())?, "base");
         assert_eq!(tree.branch_count_at_current(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn eviction_preserves_surviving_active_branch_and_id_allocation_avoids_u64_max_collision()
+    -> Result<(), BufferError> {
+        let mut buf = RopeBuffer::from_str("root");
+        let c0 = MultiCursorState::new(CursorSelection::caret(CharOffset(4)));
+        let c1 = MultiCursorState::new(CursorSelection::caret(CharOffset(6)));
+        let c2 = MultiCursorState::new(CursorSelection::caret(CharOffset(8)));
+        let mut tree = UndoTree::with_limits(1_000, 2);
+        let id1 = tree.apply_and_record(
+            &mut buf,
+            "b1",
+            vec![TextEdit {
+                range: ByteOffset(4)..ByteOffset(4),
+                replacement: "-1".to_owned(),
+            }],
+            c0.clone(),
+            c1.clone(),
+            10,
+            false,
+        )?;
+        tree.undo(&mut buf)?;
+        let id2 = tree.apply_and_record(
+            &mut buf,
+            "b2",
+            vec![TextEdit {
+                range: ByteOffset(4)..ByteOffset(4),
+                replacement: "-2".to_owned(),
+            }],
+            c0,
+            c1.clone(),
+            20,
+            false,
+        )?;
+        assert!(tree.children_of(None).contains(&id1));
+        assert!(tree.children_of(None).contains(&id2));
+        // Evicting id1 when recording id3 under id2 must leave id2 as the surviving active root child.
+        let id3 = tree.apply_and_record(
+            &mut buf,
+            "b2-child",
+            vec![TextEdit {
+                range: ByteOffset(6)..ByteOffset(6),
+                replacement: "-3".to_owned(),
+            }],
+            c1,
+            c2,
+            30,
+            false,
+        )?;
+        assert_eq!(tree.node_count(), 2);
+        assert_eq!(tree.children_of(None), vec![id2]);
+        assert_eq!(tree.root_active_child, Some(0));
+        assert_eq!(tree.current_id(), Some(id3));
+
+        // Wraparound around u64::MAX must allocate distinct non-colliding IDs.
+        let mut wrap_buf = RopeBuffer::from_str("x");
+        let mut wrap_tree = UndoTree::new();
+        wrap_tree.next_id = u64::MAX;
+        let w_c0 = MultiCursorState::new(CursorSelection::caret(CharOffset(1)));
+        let w_c1 = MultiCursorState::new(CursorSelection::caret(CharOffset(2)));
+        let w_c2 = MultiCursorState::new(CursorSelection::caret(CharOffset(3)));
+        let w1 = wrap_tree.apply_and_record(
+            &mut wrap_buf,
+            "w1",
+            vec![TextEdit {
+                range: ByteOffset(1)..ByteOffset(1),
+                replacement: "a".to_owned(),
+            }],
+            w_c0.clone(),
+            w_c1.clone(),
+            10,
+            false,
+        )?;
+        let w2 = wrap_tree.apply_and_record(
+            &mut wrap_buf,
+            "w2",
+            vec![TextEdit {
+                range: ByteOffset(2)..ByteOffset(2),
+                replacement: "b".to_owned(),
+            }],
+            w_c1,
+            w_c2,
+            20,
+            false,
+        )?;
+        assert_eq!(w1, u64::MAX);
+        assert_eq!(w2, 1);
+        assert_eq!(wrap_tree.node_count(), 2);
+        assert_eq!(wrap_tree.restore_node(&mut wrap_buf, None)?, Some(w_c0));
+        assert_eq!(
+            wrap_buf.slice_utf8(ByteOffset(0)..wrap_buf.len_bytes())?,
+            "x"
+        );
         Ok(())
     }
 }
