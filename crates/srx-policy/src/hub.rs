@@ -2575,24 +2575,28 @@ fn validate_release_target_metadata(
         if !is_valid_cohort_name(&rule.cohort) {
             return Err(HubTrustError::InvalidEncoding {
                 detail: format!(
-                    "release target '{id}' has invalid rollout cohort '{}'",
-                    rule.cohort
+                    "release target '{}' has invalid rollout cohort '{}'",
+                    sanitize_hub_detail(id),
+                    sanitize_hub_detail(&rule.cohort)
                 ),
             });
         }
         if rule.rollout_percent > 100 {
             return Err(HubTrustError::InvalidEncoding {
                 detail: format!(
-                    "release target '{id}' rollout cohort '{}' percent {} exceeds 100",
-                    rule.cohort, rule.rollout_percent
+                    "release target '{}' rollout cohort '{}' percent {} exceeds 100",
+                    sanitize_hub_detail(id),
+                    sanitize_hub_detail(&rule.cohort),
+                    rule.rollout_percent
                 ),
             });
         }
         if rule.not_before_utc_secs < 0 {
             return Err(HubTrustError::InvalidEncoding {
                 detail: format!(
-                    "release target '{id}' rollout cohort '{}' has negative not_before_utc_secs",
-                    rule.cohort
+                    "release target '{}' rollout cohort '{}' has negative not_before_utc_secs",
+                    sanitize_hub_detail(id),
+                    sanitize_hub_detail(&rule.cohort)
                 ),
             });
         }
@@ -2600,13 +2604,55 @@ fn validate_release_target_metadata(
         if !seen_cohorts.insert(folded) {
             return Err(HubTrustError::InvalidEncoding {
                 detail: format!(
-                    "release target '{id}' has duplicate rollout cohort '{}'",
-                    rule.cohort
+                    "release target '{}' has duplicate rollout cohort '{}'",
+                    sanitize_hub_detail(id),
+                    sanitize_hub_detail(&rule.cohort)
                 ),
             });
         }
     }
     Ok(())
+}
+
+fn is_hub_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E01EF}'
+    )
+}
+
+fn sanitize_hub_detail(raw: &str) -> String {
+    const MAX_LEN: usize = 96;
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_hub_bidi_or_invisible(*c))
+        .enumerate()
+    {
+        if count >= MAX_LEN {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
 }
 
 /// Domain separation prefix for deterministic staged fleet rollout bucketing (`ADR-0043`).
@@ -2670,6 +2716,11 @@ pub fn evaluate_rollout_cohorts(
     semver: &str,
     now_utc_secs: i64,
 ) -> RolloutEligibility {
+    if !is_valid_cohort_name(requested_cohort) {
+        return RolloutEligibility::CohortNotTargeted {
+            requested_cohort: sanitize_hub_detail(requested_cohort),
+        };
+    }
     if rules.is_empty() {
         return RolloutEligibility::Eligible {
             cohort: requested_cohort.to_owned(),
@@ -2690,22 +2741,43 @@ pub fn evaluate_rollout_cohorts(
             requested_cohort: requested_cohort.to_owned(),
         };
     };
-    if rule.not_before_utc_secs > 0 && now_utc_secs < rule.not_before_utc_secs {
+    if rule.not_before_utc_secs < 0 {
         return RolloutEligibility::HeldUntilUtc {
-            cohort: rule.cohort.clone(),
+            cohort: sanitize_hub_detail(&rule.cohort),
+            not_before_utc_secs: i64::MAX,
+        };
+    }
+    if now_utc_secs < 0 || (rule.not_before_utc_secs > 0 && now_utc_secs < rule.not_before_utc_secs)
+    {
+        return RolloutEligibility::HeldUntilUtc {
+            cohort: sanitize_hub_detail(&rule.cohort),
             not_before_utc_secs: rule.not_before_utc_secs,
+        };
+    }
+    if rule.rollout_percent > 100 {
+        return RolloutEligibility::HeldByPercentage {
+            cohort: sanitize_hub_detail(&rule.cohort),
+            bucket: 99,
+            rollout_percent: 0,
+        };
+    }
+    if rule.rollout_percent < 100 && cohort_seed.trim().is_empty() {
+        return RolloutEligibility::HeldByPercentage {
+            cohort: sanitize_hub_detail(&rule.cohort),
+            bucket: 99,
+            rollout_percent: rule.rollout_percent,
         };
     }
     let bucket = compute_rollout_bucket(cohort_seed, channel, semver, &rule.cohort);
     if rule.rollout_percent == 0 || bucket >= rule.rollout_percent {
         RolloutEligibility::HeldByPercentage {
-            cohort: rule.cohort.clone(),
+            cohort: sanitize_hub_detail(&rule.cohort),
             bucket,
             rollout_percent: rule.rollout_percent,
         }
     } else {
         RolloutEligibility::Eligible {
-            cohort: rule.cohort.clone(),
+            cohort: sanitize_hub_detail(&rule.cohort),
             bucket,
             rollout_percent: rule.rollout_percent,
         }
@@ -4178,6 +4250,102 @@ mod dsse_seed_tests {
         assert!(matches!(
             evaluate_rollout_cohorts(&prod_pass, "prod", "seed-xyz", "stable", "0.3.0", 1_000),
             RolloutEligibility::Eligible { .. }
+        ));
+    }
+
+    #[test]
+    fn rollout_cohorts_fail_closed_on_bad_inputs_and_sanitize_errors() {
+        let ssh_sha = "b".repeat(64);
+        let mk_digest = |rules: Vec<RolloutCohortRule>| HubTargetDigest {
+            sha256: "c".repeat(64),
+            byte_size: 4096,
+            license_spdx: "Apache-2.0".to_owned(),
+            release: Some(ReleaseTargetMetadata {
+                schema_version: RELEASE_TARGET_METADATA_SCHEMA_VERSION,
+                channel: "stable".to_owned(),
+                semver: "0.3.0".to_owned(),
+                target: "aarch64-apple-darwin".to_owned(),
+                min_allowed_semver: Some("0.1.0".to_owned()),
+                native_sig_kind: "linux_tuf_sigstore".to_owned(),
+                allowed_ssh_key_sha256s: vec![ssh_sha.clone()],
+                rollout_cohorts: rules,
+            }),
+        };
+        let empty = BTreeSet::new();
+
+        let err = validate_release_target_metadata(
+            "id\x1b[31m\u{202E}",
+            &mk_digest(vec![RolloutCohortRule {
+                cohort: "bad\x1b[31m\u{202E}".to_owned(),
+                rollout_percent: 10,
+                not_before_utc_secs: 0,
+            }]),
+            &empty,
+            &empty,
+        )
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+
+        let with_default = vec![RolloutCohortRule {
+            cohort: "default".to_owned(),
+            rollout_percent: 100,
+            not_before_utc_secs: 0,
+        }];
+        for bad_req in ["", "../evil", "\x1b[31m\u{202E}bad"] {
+            match evaluate_rollout_cohorts(&[], bad_req, "seed", "stable", "0.3.0", 1_000) {
+                RolloutEligibility::CohortNotTargeted { requested_cohort } => {
+                    assert!(!requested_cohort.contains('\x1b'));
+                    assert!(!requested_cohort.contains('\u{202E}'));
+                }
+                other => panic!("expected CohortNotTargeted for empty rules, got {other:?}"),
+            }
+            assert!(matches!(
+                evaluate_rollout_cohorts(&with_default, bad_req, "seed", "stable", "0.3.0", 1_000),
+                RolloutEligibility::CohortNotTargeted { .. }
+            ));
+        }
+
+        let over_100 = vec![RolloutCohortRule {
+            cohort: "prod".to_owned(),
+            rollout_percent: 101,
+            not_before_utc_secs: 0,
+        }];
+        assert!(matches!(
+            evaluate_rollout_cohorts(&over_100, "prod", "seed", "stable", "0.3.0", 1_000),
+            RolloutEligibility::HeldByPercentage { .. }
+        ));
+
+        let partial = vec![RolloutCohortRule {
+            cohort: "prod".to_owned(),
+            rollout_percent: 50,
+            not_before_utc_secs: 0,
+        }];
+        assert!(matches!(
+            evaluate_rollout_cohorts(&partial, "prod", "  ", "stable", "0.3.0", 1_000),
+            RolloutEligibility::HeldByPercentage { .. }
+        ));
+
+        let neg_nbf = vec![RolloutCohortRule {
+            cohort: "prod".to_owned(),
+            rollout_percent: 100,
+            not_before_utc_secs: -1,
+        }];
+        assert!(matches!(
+            evaluate_rollout_cohorts(&neg_nbf, "prod", "seed", "stable", "0.3.0", 1_000),
+            RolloutEligibility::HeldUntilUtc { .. }
+        ));
+
+        let valid = vec![RolloutCohortRule {
+            cohort: "prod".to_owned(),
+            rollout_percent: 100,
+            not_before_utc_secs: 0,
+        }];
+        assert!(matches!(
+            evaluate_rollout_cohorts(&valid, "prod", "seed", "stable", "0.3.0", -5),
+            RolloutEligibility::HeldUntilUtc { .. }
         ));
     }
 }
