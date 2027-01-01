@@ -216,6 +216,8 @@ impl SharbhDesktopView {
             ("Tests: Toggle Watch Mode", "Tests", "refresh"),
             ("Output: Clear Active Channel", "Output", "x"),
             ("Output: Cycle Min Log Level", "Output", "list"),
+            ("Notebook: Close Notebook", "Notebook", "x"),
+            ("Marketplace: Clear Search", "Marketplace", "x"),
             ("Editor: Pin / Unpin Active Tab", "Tab", "layers"),
             ("Editor: Split Group Vertical", "Split", "split-v"),
             ("Cycle Color Theme", "Appearance", "refresh"),
@@ -1244,6 +1246,14 @@ impl SharbhDesktopView {
             }
             "Output: Cycle Min Log Level" => {
                 let res = self.execute_palette_action("output: cycle level");
+                self.apply_action_status(res);
+            }
+            "Notebook: Close Notebook" => {
+                let res = self.execute_palette_action("notebook: close");
+                self.apply_action_status(res);
+            }
+            "Marketplace: Clear Search" => {
+                let res = self.execute_palette_action("marketplace: clear search");
                 self.apply_action_status(res);
             }
             "Editor: Pin / Unpin Active Tab" => {
@@ -5556,6 +5566,31 @@ impl SharbhDesktopView {
                 output.min_level = next;
                 self.status_message = format!("Output minimum level: {next:?}.");
             }
+            "notebook: close" => {
+                if kiosk {
+                    return Err(SurfaceError::TvKioskReadOnly);
+                }
+                let nb = &mut self.shell.subsystems_mut().notebook;
+                nb.document = None;
+                nb.outline.clear();
+                nb.selected_kernel = None;
+                nb.variables.clear();
+                self.status_message = "Closed notebook.".to_owned();
+            }
+            "marketplace: clear search" => {
+                self.shell.dispatch_subsystem_action(
+                    crate::subsystems::SubsystemAction::MarketplaceSetQuery {
+                        query: String::new(),
+                    },
+                )?;
+                self.shell.dispatch_subsystem_action(
+                    crate::subsystems::SubsystemAction::MarketplaceSelectTap { tap: None },
+                )?;
+                self.shell.dispatch_subsystem_action(
+                    crate::subsystems::SubsystemAction::MarketplaceSelectShard { shard_id: None },
+                )?;
+                self.status_message = "Cleared marketplace search.".to_owned();
+            }
             "profile: cycle" => {
                 let trust = &self.shell.subsystems().workspace_trust;
                 let idx = trust
@@ -7692,6 +7727,108 @@ impl SharbhDesktopView {
                         crate::subsystems::SubsystemAction::ProfileSwitch(name.to_owned()),
                     )?;
                     self.status_message = format!("Active profile: {name}.");
+                } else if let Some(raw_q) = action_id.strip_prefix("marketplace: search:") {
+                    let q = raw_q.trim().to_owned();
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::MarketplaceSetQuery { query: q },
+                    )?;
+                    let sanitized = self.shell.subsystems().marketplace.query.clone();
+                    self.status_message = if sanitized.is_empty() {
+                        "Marketplace search cleared.".to_owned()
+                    } else {
+                        format!("Marketplace search: {sanitized}.")
+                    };
+                } else if let Some(raw_tap) = action_id.strip_prefix("marketplace: tap:") {
+                    let trimmed = raw_tap.trim();
+                    if trimmed.is_empty()
+                        || trimmed.eq_ignore_ascii_case("all")
+                        || trimmed.eq_ignore_ascii_case("none")
+                    {
+                        self.shell.dispatch_subsystem_action(
+                            crate::subsystems::SubsystemAction::MarketplaceSelectTap { tap: None },
+                        )?;
+                        self.status_message = "Selected default marketplace tap.".to_owned();
+                    } else {
+                        self.shell.dispatch_subsystem_action(
+                            crate::subsystems::SubsystemAction::MarketplaceSelectTap {
+                                tap: Some(trimmed.to_owned()),
+                            },
+                        )?;
+                        if self.shell.subsystems().marketplace.selected_tap.is_none() {
+                            return Err(SurfaceError::Platform(format!(
+                                "invalid marketplace tap: {trimmed}"
+                            )));
+                        }
+                        let active = self.shell.subsystems().marketplace.active_tap().to_owned();
+                        self.status_message = format!("Selected marketplace tap: {active}.");
+                    }
+                } else if let Some(raw_shard) = action_id.strip_prefix("marketplace: shard:") {
+                    let trimmed = raw_shard.trim();
+                    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                        self.shell.dispatch_subsystem_action(
+                            crate::subsystems::SubsystemAction::MarketplaceSelectShard {
+                                shard_id: None,
+                            },
+                        )?;
+                        self.status_message = "Cleared marketplace shard filter.".to_owned();
+                    } else {
+                        self.shell.dispatch_subsystem_action(
+                            crate::subsystems::SubsystemAction::MarketplaceSelectShard {
+                                shard_id: Some(trimmed.to_owned()),
+                            },
+                        )?;
+                        if self.shell.subsystems().marketplace.selected_shard.is_none() {
+                            return Err(SurfaceError::Platform(format!(
+                                "invalid marketplace shard: {trimmed}"
+                            )));
+                        }
+                        self.status_message = format!("Selected marketplace shard: {trimmed}.");
+                    }
+                } else if let Some(raw_path) = action_id.strip_prefix("notebook: open:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let rel = raw_path.trim();
+                    if !rel.to_ascii_lowercase().ends_with(".ipynb") {
+                        return Err(SurfaceError::Platform(
+                            "notebook path must end with .ipynb".to_owned(),
+                        ));
+                    }
+                    let Some(root) = self.workspace.root.clone() else {
+                        return Err(SurfaceError::Platform(
+                            "no active workspace root".to_owned(),
+                        ));
+                    };
+                    let abs = crate::workspace::resolve_confined_path(&root, rel)?;
+                    let bytes =
+                        crate::workspace::read_capped_regular_file(&abs, 1_048_576, rel)?;
+                    let raw_json = String::from_utf8(bytes).map_err(|_| {
+                        SurfaceError::Platform("notebook file is not valid UTF-8".to_owned())
+                    })?;
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::NotebookOpenIpynb { raw_json },
+                    )?;
+                    let nb = &self.shell.subsystems().notebook;
+                    let cells = nb.outline.len();
+                    let kernel = nb.selected_kernel.as_deref().unwrap_or("none");
+                    self.status_message =
+                        format!("Opened notebook '{rel}' ({cells} cell(s), kernel: {kernel}).");
+                } else if let Some(raw_line) = action_id.strip_prefix("debug: console:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let trimmed = raw_line.trim();
+                    if trimmed.is_empty() {
+                        return Err(SurfaceError::Platform(
+                            "debug console input cannot be empty".to_owned(),
+                        ));
+                    }
+                    self.shell.dispatch_subsystem_action(
+                        crate::subsystems::SubsystemAction::DebugAppendConsole {
+                            line: trimmed.to_owned(),
+                        },
+                    )?;
+                    self.status_message = "Appended debug console line.".to_owned();
                 } else {
                     return Err(SurfaceError::Platform(format!(
                         "unknown palette action: {action_id}"

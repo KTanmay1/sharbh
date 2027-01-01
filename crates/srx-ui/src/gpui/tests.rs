@@ -17464,3 +17464,100 @@ fn zed_phase45_antigravity_internal_tools_processes_output_plugins_workspace_pro
 
     Ok(())
 }
+
+#[test]
+fn zed_phase46_marketplace_notebook_and_debug_console()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p46-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let ipynb = r##"{
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": { "kernelspec": { "name": "python3", "display_name": "Python 3" } },
+        "cells": [
+            { "cell_type": "markdown", "source": ["# Heading\n"] },
+            { "cell_type": "code", "source": ["print(1)\n"], "outputs": [] }
+        ]
+    }"##;
+    std::fs::write(dir.join("analysis.ipynb"), ipynb)?;
+    std::fs::write(dir.join("notes.txt"), "plain text")?;
+    std::fs::write(dir.join("bad.ipynb"), "{not valid json")?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    // Marketplace search, tap, shard, invalid tap rejection, clear.
+    view.execute_palette_action("marketplace: search:rust")?;
+    assert_eq!(view.shell.subsystems().marketplace.query, "rust");
+    view.execute_palette_action("marketplace: tap:core-tap")?;
+    assert_eq!(
+        view.shell.subsystems().marketplace.selected_tap.as_deref(),
+        Some("core-tap")
+    );
+    view.execute_palette_action("marketplace: shard:shard-01")?;
+    assert_eq!(
+        view.shell.subsystems().marketplace.selected_shard.as_deref(),
+        Some("shard-01")
+    );
+    assert!(view.execute_palette_action("marketplace: tap:../bad").is_err());
+    view.execute_palette_action("marketplace: clear search")?;
+    assert!(view.shell.subsystems().marketplace.query.is_empty());
+    assert_eq!(view.shell.subsystems().marketplace.selected_tap, None);
+    assert_eq!(view.shell.subsystems().marketplace.selected_shard, None);
+
+    // Read-only notebook open/close and confinement validation.
+    view.execute_palette_action("notebook: open:analysis.ipynb")?;
+    assert!(view.shell.subsystems().notebook.document.is_some());
+    assert_eq!(view.shell.subsystems().notebook.outline.len(), 2);
+    assert_eq!(
+        view.shell.subsystems().notebook.selected_kernel.as_deref(),
+        Some("python3")
+    );
+    view.execute_palette_action("notebook: close")?;
+    assert!(view.shell.subsystems().notebook.document.is_none());
+    assert!(view.shell.subsystems().notebook.outline.is_empty());
+    for bad in [
+        "notebook: open:../escape.ipynb",
+        "notebook: open:notes.txt",
+        "notebook: open:bad.ipynb",
+    ] {
+        assert!(view.execute_palette_action(bad).is_err(), "expected err: {bad}");
+    }
+
+    // Debug console append, empty refusal, and clear.
+    view.execute_palette_action("debug: console:print x")?;
+    assert_eq!(view.shell.subsystems().debug.console_lines.len(), 1);
+    assert!(view.execute_palette_action("debug: console:").is_err());
+    view.execute_palette_action("debug: clear console")?;
+    assert!(view.shell.subsystems().debug.console_lines.is_empty());
+
+    // TV kiosk denies mutating Slice 46A actions.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    for cmd in [
+        "debug: console:x",
+        "debug: clear console",
+        "notebook: open:analysis.ipynb",
+        "notebook: close",
+    ] {
+        assert_eq!(
+            kiosk.execute_palette_action(cmd),
+            Err(SurfaceError::TvKioskReadOnly),
+            "expected kiosk refusal for {cmd}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
