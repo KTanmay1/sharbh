@@ -1950,12 +1950,16 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
                 },
             )
             .map_err(|e| e.to_string())?;
-            let human = format!(
-                "notes toggle-task {path}#{block_idx}: conflict={} bytes={}",
-                resp.conflict, resp.bytes_written
-            );
+            let human = if let Some(diag) = resp.diagnostic.as_deref() {
+                format!("notes toggle-task {path}#{block_idx} not saved: {diag}")
+            } else {
+                format!(
+                    "notes toggle-task {path}#{block_idx}: conflict={} bytes={}",
+                    resp.conflict, resp.bytes_written
+                )
+            };
             emit_json_or_text(&resp, json || global_json, &human)?;
-            Ok(if resp.conflict {
+            Ok(if outliner_patch_write_blocked(&resp) {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS
@@ -3859,6 +3863,15 @@ fn cli_repeater_done_op(
     })
 }
 
+/// Reports whether a hash-guarded outliner patch write was refused by the daemon.
+///
+/// A conflict (stale `expected_blake3`) or any diagnostic (for example a paused
+/// `secret_detected` save) means zero bytes reached disk. The command must then
+/// report failure, so a user or a script never treats a blocked save as done.
+fn outliner_patch_write_blocked(resp: &OutlinerPatchFileResp) -> bool {
+    resp.conflict || resp.diagnostic.is_some()
+}
+
 /// Builds the `toggle-task` patch by the bullet-index rule of the command line.
 ///
 /// Counts bullets and headlines exactly as the earlier command did, and steps the
@@ -4165,6 +4178,35 @@ mod tests {
         assert_eq!(apply("- WAITING On Bob\n", 0, false), "- DOING On Bob\n");
         assert_eq!(apply("** LATER Plan\n", 0, true), "** NOW Plan\n");
         assert_eq!(apply("** Plain\n", 0, false), "** TODO Plain\n");
+    }
+
+    #[test]
+    fn toggle_task_reports_failure_when_the_daemon_refuses_the_write() {
+        // A conflict (stale hash) and a paused secret-save both write zero bytes.
+        // `outliner_patch_write_blocked` must report both as failures, so the
+        // command never exits success on a save that did not reach disk.
+        let conflict = OutlinerPatchFileResp {
+            new_blake3: [0u8; 32],
+            bytes_written: 0,
+            conflict: true,
+            diagnostic: Some("expected_blake3 mismatch; reload before saving".to_owned()),
+        };
+        let secret_paused = OutlinerPatchFileResp {
+            new_blake3: [0u8; 32],
+            bytes_written: 0,
+            conflict: false,
+            diagnostic: Some("secret_detected: auto-save paused".to_owned()),
+        };
+        let written = OutlinerPatchFileResp {
+            new_blake3: [1u8; 32],
+            bytes_written: 12,
+            conflict: false,
+            diagnostic: None,
+        };
+        assert!(outliner_patch_write_blocked(&conflict));
+        // The old command checked only `conflict`, so this case wrongly succeeded.
+        assert!(outliner_patch_write_blocked(&secret_paused));
+        assert!(!outliner_patch_write_blocked(&written));
     }
 
     /// Reference copy of the earlier keyword-only toggle. The new command must
