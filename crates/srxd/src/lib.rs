@@ -8560,7 +8560,7 @@ impl DaemonRuntime {
         }
 
         NativeFs
-            .write_atomic_under(&confined, &req.rel_path, patched.as_bytes())
+            .write_atomic_preserving_under(&confined, &req.rel_path, patched.as_bytes())
             .map_err(|e| DaemonError::Io(e.to_string()))?;
         let new_blake3 = *blake3::hash(patched.as_bytes()).as_bytes();
 
@@ -8975,7 +8975,7 @@ impl DaemonRuntime {
                 continue;
             }
             if NativeFs
-                .write_atomic_under(&confined, &rel, next.as_bytes())
+                .write_atomic_preserving_under(&confined, &rel, next.as_bytes())
                 .is_ok()
             {
                 let h = *blake3::hash(next.as_bytes()).as_bytes();
@@ -9201,7 +9201,11 @@ impl DaemonRuntime {
         if changed {
             let mut rendered = out_lines.join("\n");
             rendered.push('\n');
-            let _ = NativeFs.write_atomic_under(confined, ".srx/logseq.toml", rendered.as_bytes());
+            let _ = NativeFs.write_atomic_preserving_under(
+                confined,
+                ".srx/logseq.toml",
+                rendered.as_bytes(),
+            );
         }
     }
 
@@ -9896,7 +9900,7 @@ impl DaemonRuntime {
             });
         }
         NativeFs
-            .write_atomic_under(&confined, &rel_path, req.yaml_body.as_bytes())
+            .write_atomic_preserving_under(&confined, &rel_path, req.yaml_body.as_bytes())
             .map_err(|e| DaemonError::Io(e.to_string()))?;
         let new_blake3 = *blake3::hash(req.yaml_body.as_bytes()).as_bytes();
         Ok(srx_proto::WhiteboardPatchResp {
@@ -9983,7 +9987,7 @@ impl DaemonRuntime {
             });
         }
         NativeFs
-            .write_atomic_under(&confined, &rel_path, req.yaml_body.as_bytes())
+            .write_atomic_preserving_under(&confined, &rel_path, req.yaml_body.as_bytes())
             .map_err(|e| DaemonError::Io(e.to_string()))?;
         let new_blake3 = *blake3::hash(req.yaml_body.as_bytes()).as_bytes();
         Ok(srx_proto::PdfAnnotationUpsertResp {
@@ -14819,6 +14823,74 @@ mod editor_broker_tests {
                 .unwrap_or_else(|e| panic!("lock: {e}"))
                 .is_active()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Regression: an outliner patch must keep an existing user file's Unix mode bits.
+    // A markdown file a user marked executable (0755) or read-only (0444) must not silently
+    // become 0600 after an edit. Old code wrote the temp file at 0600 and renamed it over the
+    // target, so an edited user script lost its executable bit. This fails on old code.
+    #[cfg(unix)]
+    #[test]
+    fn outliner_patch_file_keeps_existing_user_file_mode_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "srxd-outliner-mode-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let state = root.join("state");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(vault.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state, vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+        let vault_str = vault.to_string_lossy().into_owned();
+
+        for mode in [0o755u32, 0o444u32] {
+            let rel = format!("pages/script_{mode:o}.md");
+            let abs = vault.join(&rel);
+            let seed = "- initial line\n";
+            std::fs::write(&abs, seed).unwrap_or_else(|e| panic!("seed write: {e}"));
+            std::fs::set_permissions(&abs, std::fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|e| panic!("set mode {mode:o}: {e}"));
+            let before = std::fs::symlink_metadata(&abs)
+                .unwrap_or_else(|e| panic!("stat before: {e}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(before, mode, "test setup should start at {mode:o}");
+
+            let expected = *blake3::hash(seed.as_bytes()).as_bytes();
+            let resp = rt
+                .handle_outliner_patch_file(srx_proto::OutlinerPatchFileReq {
+                    vault_root: vault_str.clone(),
+                    rel_path: rel.clone(),
+                    expected_blake3: expected,
+                    edits: vec![srx_proto::OutlinerPatchOp {
+                        start_byte: 0,
+                        end_byte: 0,
+                        replacement: "- added by agent\n".to_owned(),
+                    }],
+                })
+                .unwrap_or_else(|e| panic!("patch {rel}: {e}"));
+            assert!(!resp.conflict, "{rel} must not conflict");
+            assert!(resp.bytes_written > 0, "{rel} must be written");
+
+            let after = std::fs::symlink_metadata(&abs)
+                .unwrap_or_else(|e| panic!("stat after: {e}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                after, mode,
+                "patch must keep {rel} at {mode:o}, found {after:o}"
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
