@@ -1205,6 +1205,23 @@ fn record_cuj1_cloud_fault(
     }
 }
 
+fn record_cuj1_cloud_success(runtime: &DaemonRuntime, account_id: [u8; 16]) -> bool {
+    let now_ns = SystemClock.now_ns();
+    let Ok(db) = runtime.kernel_db.lock() else {
+        return false;
+    };
+    match db.clear_llm_account_faults_if_dirty(account_id, now_ns) {
+        Ok(true) => {
+            let rev = runtime.quota_revision.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = db.stamp_llm_account_pool_epoch(account_id, rev, now_ns);
+            drop(db);
+            runtime.publish_quota_revision(rev);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn read_keyring_credential_for_turn(
     runtime: &DaemonRuntime,
     session_id: &str,
@@ -2384,6 +2401,12 @@ impl DaemonRuntime {
         } else {
             model_note
         };
+        if !parsed.halted
+            && model_note.is_none()
+            && let Some(aid) = cloud_account_id
+        {
+            let _ = record_cuj1_cloud_success(self, aid);
+        }
         let mut assistant = parsed.final_text;
         if assistant.trim().is_empty() && model_note.is_none() {
             assistant = "The agent turn finished with empty text.".to_owned();
@@ -5729,6 +5752,75 @@ mod tests {
             .unwrap_or_else(|| panic!("missing backup row 2"));
         assert_eq!(backup_row2.status, "quarantined");
         assert_eq!(backup_row2.reason_code.as_deref(), Some("402_billing_cap"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn record_cuj1_cloud_success_clears_elapsed_cooldown_and_skips_clean_rows() {
+        let base = std::env::temp_dir().join(format!("srxd-cloud-ok-{}", uuid::Uuid::now_v7()));
+        let ws = base.join("ws");
+        let st = base.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(st, ws))
+            .unwrap_or_else(|e| panic!("open runtime: {e}"));
+        let now_ns = srx_sys::OsClock::now_ns(&srx_sys::SystemClock);
+        let aid = srx_proto::canonical_account_id("openai", "recover");
+
+        {
+            let db = rt
+                .kernel_db
+                .lock()
+                .unwrap_or_else(|e| panic!("lock kernel_db: {e}"));
+            db.sync_llm_account(
+                aid,
+                "openai",
+                "recover",
+                "keychain:sharbh/openai-recover",
+                "cooldown",
+                Some("429_rate_limit"),
+                1,
+                0,
+                Some(now_ns.saturating_sub(1_000_000)),
+                1,
+                now_ns,
+            )
+            .unwrap_or_else(|e| panic!("sync recover: {e}"));
+        }
+
+        let rev_before = rt
+            .quota_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert!(super::record_cuj1_cloud_success(&rt, aid));
+        let rev_after = rt
+            .quota_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert!(rev_after > rev_before);
+
+        let hydrated = {
+            let db = rt
+                .kernel_db
+                .lock()
+                .unwrap_or_else(|e| panic!("lock kernel_db: {e}"));
+            db.list_llm_pool_hydration()
+                .unwrap_or_else(|e| panic!("hydrate: {e}"))
+        };
+        let row = hydrated
+            .iter()
+            .find(|r| r.account_id == aid)
+            .unwrap_or_else(|| panic!("missing recover row"));
+        assert_eq!(row.status, "healthy");
+        assert_eq!(row.consecutive_faults, 0);
+        assert_eq!(row.reason_code, None);
+        assert_eq!(row.cooldown_until_ns, None);
+
+        // Second clean call is a no-op with zero revision bump.
+        assert!(!super::record_cuj1_cloud_success(&rt, aid));
+        assert_eq!(
+            rt.quota_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+            rev_after
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

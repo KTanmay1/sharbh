@@ -2158,6 +2158,33 @@ impl KernelStore {
         Ok(updated > 0)
     }
 
+    /// Clears stale fault fields back to `healthy` only when the account row is dirty.
+    pub fn clear_llm_account_faults_if_dirty(
+        &self,
+        account_id: [u8; 16],
+        now_ns: i64,
+    ) -> Result<bool, KernelError> {
+        let conn = self.lock()?;
+        let updated = conn
+            .execute(
+                "UPDATE llm_accounts
+                 SET status = 'healthy',
+                     reason_code = NULL,
+                     consecutive_faults = 0,
+                     retry_wall_ms = 0,
+                     cooldown_until_ns = NULL,
+                     updated_ns = ?1
+                 WHERE account_id = ?2
+                   AND (status != 'healthy'
+                        OR consecutive_faults > 0
+                        OR reason_code IS NOT NULL
+                        OR cooldown_until_ns IS NOT NULL)",
+                params![now_ns, account_id.as_slice()],
+            )
+            .map_err(|e| KernelError::Storage(format!("clear_llm_account_faults_if_dirty: {e}")))?;
+        Ok(updated > 0)
+    }
+
     /// Atomically advances `llm_accounts.token_epoch` when it matches `expected_epoch`.
     pub fn cas_advance_llm_token_epoch(
         &self,

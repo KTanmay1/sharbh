@@ -224,6 +224,21 @@ fn v1_to_v2_single_heavy_gpu_index() {
     assert_eq!(rf.consecutive_faults, 1);
     assert_eq!(rf.cooldown_until_ns, Some(900));
 
+    // Clean turn recovery clears dirty fault fields once and skips already-clean rows.
+    assert_eq!(store.clear_llm_account_faults_if_dirty(acct, 316), Ok(true));
+    let rows_cleared = store
+        .list_llm_pool_hydration()
+        .unwrap_or_else(|e| panic!("hydrate after clear: {e}"));
+    let rc = rows_cleared
+        .iter()
+        .find(|row| row.account_id == acct)
+        .unwrap_or_else(|| panic!("expected acct row after clear"));
+    assert_eq!(rc.status, "healthy");
+    assert_eq!(rc.reason_code, None);
+    assert_eq!(rc.consecutive_faults, 0);
+    assert_eq!(rc.cooldown_until_ns, None);
+    assert_eq!(store.clear_llm_account_faults_if_dirty(acct, 317), Ok(false));
+
     // Stamping pool_epoch prevents stale quota upserts from clobbering draining or trust_ring.
     assert_eq!(
         store.set_llm_account_trust_ring(acct, "org_zdr", 316),
