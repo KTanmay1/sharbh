@@ -40,7 +40,8 @@ use srx_store::TurnCheckpointStore;
 use srx_sys::ConfinedDir;
 use srx_sys::workspace_ro::{
     HARD_MAX_RO_GLOB_RESULTS, HARD_MAX_RO_GREP_MATCHES, HARD_MAX_RO_LIST_ENTRIES,
-    HARD_MAX_RO_READ_BYTES, glob_files_ro, grep_search_ro, list_dir_ro, read_file_ro,
+    HARD_MAX_RO_READ_BYTES, MAX_GREP_LINE_BYTES, glob_files_ro, grep_search_ro, list_dir_ro,
+    read_file_ro,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -634,6 +635,24 @@ pub struct AgentRunOutcome {
     pub events: Vec<AgentTurnEvent>,
 }
 
+/// What a reply's earlier edits made stale in one file. `shift_from` is the
+/// lowest 1-based read line at or below which an edit changed the number of
+/// lines, so every line from there down moved. `changed_lines` holds lines an
+/// edit changed in place, so only those exact lines moved.
+#[derive(Clone, Debug, Default)]
+struct ReplyFileEdits {
+    shift_from: Option<u32>,
+    changed_lines: BTreeSet<u32>,
+    /// Each applied edit in this reply that changed the line count, as
+    /// (read-coordinate line, line delta). Used to estimate where a stale line
+    /// moved to, so the refusal window points near its current place.
+    line_deltas: Vec<(u32, i32)>,
+    /// True when the whole file was replaced (write_file) or a patch could not
+    /// be localized, so no read line maps forward and a refusal asks for a full
+    /// re-read.
+    whole_file: bool,
+}
+
 /// Root-confined workspace tool executor with CAS pre-image checkpoints.
 pub struct BuiltinWorkspaceTools {
     root: PathBuf,
@@ -651,6 +670,11 @@ pub struct BuiltinWorkspaceTools {
     todo_cas_digest: Option<BlobDigest>,
     subagent_delegations: Vec<SubagentDelegation>,
     next_subagent_seq: u64,
+    /// What each file changed in the current reply has made stale, keyed by the
+    /// reply turn. A later `edit_file` is refused only when its line is stale,
+    /// so safe edits in one reply (for example from bottom to top) still apply.
+    reply_edits: BTreeMap<String, ReplyFileEdits>,
+    reply_edits_turn: u64,
 }
 
 impl BuiltinWorkspaceTools {
@@ -684,6 +708,8 @@ impl BuiltinWorkspaceTools {
             todo_cas_digest: None,
             subagent_delegations: Vec::new(),
             next_subagent_seq: 1,
+            reply_edits: BTreeMap::new(),
+            reply_edits_turn: 0,
         })
     }
 
@@ -1210,6 +1236,98 @@ impl BuiltinWorkspaceTools {
         }
     }
 
+    /// Clears the reply record when a new reply (a new turn) starts.
+    fn reset_reply_edits_for_turn(&mut self, turn: u64) {
+        if turn != self.reply_edits_turn {
+            self.reply_edits_turn = turn;
+            self.reply_edits.clear();
+        }
+    }
+
+    /// Records an `edit_file` at `line` in this reply. A change in the number
+    /// of lines makes every line from `line` down stale; an in-place change
+    /// makes only `line` stale.
+    fn note_reply_edit(
+        &mut self,
+        turn: u64,
+        rel_norm: &str,
+        line: u32,
+        line_count_changed: bool,
+        delta: i32,
+    ) {
+        self.reset_reply_edits_for_turn(turn);
+        let entry = self.reply_edits.entry(rel_norm.to_owned()).or_default();
+        if line_count_changed {
+            entry.shift_from = Some(entry.shift_from.map_or(line, |f| f.min(line)));
+            entry.line_deltas.push((line, delta));
+        } else {
+            entry.changed_lines.insert(line);
+        }
+    }
+
+    /// Records a whole-region change from `from` down in this reply. write_file
+    /// passes line 1 with `localizable` false, because it replaces the whole
+    /// file. apply_patch passes the first changed line and its line delta, with
+    /// `localizable` false only when an earlier edit already shifted the file.
+    fn note_reply_region(
+        &mut self,
+        turn: u64,
+        rel_norm: &str,
+        from: u32,
+        delta: i32,
+        localizable: bool,
+    ) {
+        self.reset_reply_edits_for_turn(turn);
+        let entry = self.reply_edits.entry(rel_norm.to_owned()).or_default();
+        entry.shift_from = Some(entry.shift_from.map_or(from, |f| f.min(from)));
+        if localizable {
+            entry.line_deltas.push((from, delta));
+        } else {
+            entry.whole_file = true;
+        }
+    }
+
+    /// Reports whether `line` is stale in this reply: at or below an earlier
+    /// line-count change, or an in-place change of that same line.
+    fn reply_line_is_stale(&self, turn: u64, rel_norm: &str, line: u32) -> bool {
+        if turn != self.reply_edits_turn {
+            return false;
+        }
+        self.reply_edits.get(rel_norm).is_some_and(|e| {
+            e.shift_from.is_some_and(|from| line >= from) || e.changed_lines.contains(&line)
+        })
+    }
+
+    /// Estimates where a stale read line moved to after earlier edits in this
+    /// reply. Returns `None` when the file was replaced or a patch could not be
+    /// localized, so a refusal must ask for a full re-read. `total` is the
+    /// current line count, used to clamp the result into the file.
+    fn reply_estimated_line(
+        &self,
+        turn: u64,
+        rel_norm: &str,
+        line: u32,
+        total: u32,
+    ) -> Option<u32> {
+        if turn != self.reply_edits_turn {
+            return Some(line);
+        }
+        let Some(entry) = self.reply_edits.get(rel_norm) else {
+            return Some(line);
+        };
+        if entry.whole_file {
+            return None;
+        }
+        let shift: i64 = entry
+            .line_deltas
+            .iter()
+            .filter(|(edited, _)| *edited < line)
+            .map(|(_, d)| i64::from(*d))
+            .sum();
+        let estimated = (i64::from(line) + shift).clamp(1, i64::from(total.max(1)));
+        Some(u32::try_from(estimated).unwrap_or(line))
+    }
+
     fn tool_read_file(&mut self, args: &serde_json::Value) -> (bool, String) {
         let Some(rel) = args.get("path").and_then(serde_json::Value::as_str) else {
             return (false, "missing required string argument 'path'".to_owned());
@@ -1370,6 +1488,46 @@ impl BuiltinWorkspaceTools {
             Ok(s) => s,
             Err(_) => return (false, format!("file is not valid UTF-8: {rel}")),
         };
+        // Refuse only when an earlier edit in this reply made this line stale.
+        // The model reads a file once and sends every call in the reply from
+        // that one read, so it cannot have seen a re-read between two calls; a
+        // read_file in the same reply cannot clear the stale record, which
+        // stands for the whole reply. The refusal returns fresh anchors around
+        // the line, as the spec asks, so the edit can be repeated without a
+        // full re-read.
+        if self.reply_line_is_stale(turn, &rel_norm, line) {
+            let total = u32::try_from(raw.lines().count()).unwrap_or(u32::MAX);
+            match self.reply_estimated_line(turn, &rel_norm, line, total) {
+                None => {
+                    return (
+                        false,
+                        format!(
+                            "{rel} was replaced earlier in this reply, so its line numbers no longer match what you read, and line {line} was not edited. Read {rel} again, then repeat the edit at the new line."
+                        ),
+                    );
+                }
+                Some(center) => {
+                    let (window, any_cut) = fresh_anchor_window(&raw, center);
+                    let moved = if center == line {
+                        String::new()
+                    } else {
+                        format!(" It is now near line {center}.")
+                    };
+                    let cut_note = if any_cut {
+                        " A long line is cut.".to_owned()
+                    } else {
+                        String::new()
+                    };
+                    return (
+                        false,
+                        format!(
+                            "{rel} changed earlier in this reply, so line {line} is no longer the line you read; it was not edited.{moved} These are the current anchors there; repeat the edit at the right line.{cut_note}
+{window}"
+                        ),
+                    );
+                }
+            }
+        }
         let prior = self
             .stale_retries_by_file
             .get(&rel_norm)
@@ -1462,6 +1620,16 @@ impl BuiltinWorkspaceTools {
         self.checkpoint_count = self.checkpoint_count.saturating_add(1);
         self.stale_retries_by_file.remove(&rel_norm);
         self.record_observed_digest(&rel_norm, &path);
+        let old_count = raw.lines().count();
+        let new_count = outcome.updated_content.lines().count();
+        let line_count_changed = old_count != new_count;
+        self.note_reply_edit(
+            turn,
+            &rel_norm,
+            line,
+            line_count_changed,
+            line_delta(old_count, new_count),
+        );
         self.last_mutation_digests = Some((
             rel_norm,
             sha256_blob(raw.as_bytes()),
@@ -1570,6 +1738,9 @@ impl BuiltinWorkspaceTools {
         }
         self.stale_retries_by_file.remove(&rel_norm);
         self.record_observed_digest(&rel_norm, &path);
+        // write_file replaces the whole file, so every read line number is now
+        // stale and no read line maps forward to a new position.
+        self.note_reply_region(turn, &rel_norm, 1, 0, false);
         self.last_mutation_digests = Some((
             rel_norm,
             sha256_blob(pre_image.as_deref().unwrap_or_default()),
@@ -1673,6 +1844,24 @@ impl BuiltinWorkspaceTools {
         self.checkpoint_count = self.checkpoint_count.saturating_add(1);
         self.stale_retries_by_file.remove(&rel_norm);
         self.record_observed_digest(&rel_norm, &path);
+        // apply_patch finds its place by text. When no earlier edit in this
+        // reply shifted this file, raw still holds the read coordinates, so the
+        // first changed line is the line of the unique match. Otherwise that
+        // line is in shifted coordinates, so treat the whole file as stale.
+        let already_shifted = self.reply_edits_turn == turn
+            && self
+                .reply_edits
+                .get(&rel_norm)
+                .is_some_and(|e| e.shift_from.is_some());
+        let patch_from = if already_shifted {
+            1
+        } else {
+            raw.find(old_text)
+                .map(|off| u32::try_from(raw[..off].matches('\n').count()).unwrap_or(0) + 1)
+                .unwrap_or(1)
+        };
+        let patch_delta = line_delta(raw.lines().count(), updated.lines().count());
+        self.note_reply_region(turn, &rel_norm, patch_from, patch_delta, !already_shifted);
         self.last_mutation_digests = Some((
             rel_norm,
             sha256_blob(raw.as_bytes()),
@@ -2211,6 +2400,54 @@ impl CommandRunner for OsCommandRunner {
         }
         Ok(combined)
     }
+}
+
+/// Returns the line count change from `old` to `new` lines, clamped to the
+/// `i32` range so it fits the per-reply edit record.
+fn line_delta(old: usize, new: usize) -> i32 {
+    let old = i64::try_from(old).unwrap_or(i64::MAX);
+    let new = i64::try_from(new).unwrap_or(i64::MAX);
+    i32::try_from((new - old).clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0)
+}
+
+/// Renders the current line anchors around `center` in the read_file form
+/// "{line_no}:{tag}| {line}": a few lines on each side, clamped to the file, so
+/// a refused edit can be repeated without a full re-read. The anchor tag comes
+/// from the whole real line, as read_file computes it. The shown text passes
+/// through the same matcher as read_file output, and a line longer than
+/// `MAX_GREP_LINE_BYTES` is cut on a UTF-8 boundary. The bool is true when a
+/// line was cut.
+fn fresh_anchor_window(content: &str, center: u32) -> (String, bool) {
+    const RADIUS: u32 = 4;
+    let rows: Vec<&str> = content.lines().collect();
+    let Ok(total) = u32::try_from(rows.len()) else {
+        return (String::new(), false);
+    };
+    if total == 0 {
+        return (String::new(), false);
+    }
+    let lo = center.saturating_sub(RADIUS).max(1).min(total);
+    let hi = center.saturating_add(RADIUS).clamp(lo, total);
+    let mut out = String::new();
+    let mut any_cut = false;
+    for n in lo..=hi {
+        let text = rows[(n - 1) as usize];
+        let (_hash, tag) = compute_line_anchor(text);
+        let tag_str = std::str::from_utf8(&tag).unwrap_or("000");
+        let shown = if text.len() > MAX_GREP_LINE_BYTES {
+            any_cut = true;
+            let mut end = MAX_GREP_LINE_BYTES;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            &text[..end]
+        } else {
+            text
+        };
+        out.push_str(&format!("{n}:{tag_str}| {shown}\n"));
+    }
+    let (redacted, _) = cached_secret_matcher().redact(&out);
+    (redacted, any_cut)
 }
 
 fn count_overlapping_matches(haystack: &str, needle: &str) -> usize {
@@ -5897,6 +6134,582 @@ mod batch_ag_tests {
         }
     }
 
+    fn anchor_of(line: &str) -> String {
+        let (_hash, tag) = compute_line_anchor(line);
+        std::str::from_utf8(&tag).unwrap_or("000").to_owned()
+    }
+
+    #[test]
+    fn issue_1761_second_edit_below_an_insert_is_refused() {
+        // The issue: read f.txt once, then in one reply edit line 1 (inserting
+        // two lines) and edit line 4. Old code moved the wrong line and reported
+        // success. The narrow rule refuses the second edit, because its line is
+        // below a line-count change made earlier in the same reply.
+        let root = temp_dir("issue-1761");
+        std::fs::write(root.join("f.txt"), "head\ndup\nmid\ndup\ntail\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, msg1) = tools.execute(
+            7,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 1, "anchor": anchor_of("head"), "replacement": "ins1\nins2\nhead" }),
+        );
+        assert!(ok1, "first edit should apply: {msg1}");
+        let (ok2, msg2) = tools.execute(
+            7,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 4, "anchor": anchor_of("dup"), "replacement": "EDITED" }),
+        );
+        assert!(
+            !ok2,
+            "the second edit below the insert must be refused, was: {msg2}"
+        );
+        assert!(
+            msg2.contains("line 4 is no longer the line you read"),
+            "refusal text: {msg2}"
+        );
+        assert!(
+            msg2.contains(":") && msg2.contains("|"),
+            "the refusal must carry fresh anchors: {msg2}"
+        );
+        let after = std::fs::read_to_string(root.join("f.txt")).unwrap_or_default();
+        assert_eq!(
+            after, "ins1\nins2\nhead\ndup\nmid\ndup\ntail\n",
+            "the second edit must not have changed any line"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn issue_1761_control_distinct_lines_is_also_refused() {
+        // The issue's control: the two lines hold distinct text. The spec asks
+        // that the second edit is refused. The narrow rule refuses for the same
+        // reason (line 4 is below the insert), so control and bug case agree.
+        let root = temp_dir("issue-1761-control");
+        std::fs::write(root.join("f.txt"), "head\naaa\nmid\ntarget\ntail\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, _m1) = tools.execute(
+            7,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 1, "anchor": anchor_of("head"), "replacement": "ins1\nins2\nhead" }),
+        );
+        assert!(ok1);
+        let (ok2, _m2) = tools.execute(
+            7,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 4, "anchor": anchor_of("target"), "replacement": "EDITED" }),
+        );
+        assert!(!ok2, "the second edit must be refused in the control too");
+        let after = std::fs::read_to_string(root.join("f.txt")).unwrap_or_default();
+        assert_eq!(after, "ins1\nins2\nhead\naaa\nmid\ntarget\ntail\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edits_from_bottom_to_top_in_one_reply_all_apply() {
+        let root = temp_dir("bottom-to-top");
+        std::fs::write(root.join("m.rs"), "a\nb\nc\nd\ne\nf\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            3,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 5, "anchor": anchor_of("e"), "replacement": "E1\nE2" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, m2) = tools.execute(
+            3,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 3, "anchor": anchor_of("c"), "replacement": "C" }),
+        );
+        assert!(ok2, "an edit above the earlier one must apply: {m2}");
+        let (ok3, m3) = tools.execute(
+            3,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 1, "anchor": anchor_of("a"), "replacement": "A" }),
+        );
+        assert!(ok3, "an edit above the earlier ones must apply: {m3}");
+        let after = std::fs::read_to_string(root.join("m.rs")).unwrap_or_default();
+        assert_eq!(after, "A\nb\nC\nd\nE1\nE2\nf\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edits_that_keep_the_line_count_in_one_reply_all_apply() {
+        let root = temp_dir("keep-count");
+        std::fs::write(root.join("m.rs"), "a\nb\nc\nd\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            2,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 2, "anchor": anchor_of("b"), "replacement": "B" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, m2) = tools.execute(
+            2,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 4, "anchor": anchor_of("d"), "replacement": "D" }),
+        );
+        assert!(
+            ok2,
+            "an in-place change must not make lines below it stale: {m2}"
+        );
+        let after = std::fs::read_to_string(root.join("m.rs")).unwrap_or_default();
+        assert_eq!(after, "a\nB\nc\nD\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_above_then_edit_below_is_refused() {
+        let root = temp_dir("delete-above");
+        std::fs::write(root.join("m.rs"), "a\nb\nc\nd\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            4,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 1, "anchor": anchor_of("a"), "replacement": "" }),
+        );
+        assert!(ok1, "the deletion should apply: {m1}");
+        let (ok2, m2) = tools.execute(
+            4,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 3, "anchor": anchor_of("c"), "replacement": "C" }),
+        );
+        assert!(!ok2, "an edit below a deletion must be refused: {m2}");
+        let after = std::fs::read_to_string(root.join("m.rs")).unwrap_or_default();
+        assert_eq!(after, "b\nc\nd\n", "only the deletion should be on disk");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_second_edit_of_the_same_line_is_refused() {
+        let root = temp_dir("same-line");
+        std::fs::write(root.join("m.rs"), "a\nb\nc\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            5,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 2, "anchor": anchor_of("b"), "replacement": "B" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, m2) = tools.execute(
+            5,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 2, "anchor": anchor_of("B"), "replacement": "BB" }),
+        );
+        assert!(
+            !ok2,
+            "editing the same line twice in one reply must be refused: {m2}"
+        );
+        let after = std::fs::read_to_string(root.join("m.rs")).unwrap_or_default();
+        assert_eq!(after, "a\nB\nc\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn four_safe_edits_in_one_reply_all_apply_without_refusal() {
+        // Four safe edits (bottom to top) in one reply all apply, so the narrow
+        // rule adds no extra model turns for an ordinary multi-edit reply.
+        let root = temp_dir("four-safe");
+        std::fs::write(root.join("m.rs"), "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        for (line, old, new) in [
+            (8u32, "l8", "X8\nY8"),
+            (6, "l6", "X6"),
+            (4, "l4", "X4\nY4"),
+            (2, "l2", "X2"),
+        ] {
+            let (ok, m) = tools.execute(
+                9,
+                "edit_file",
+                &serde_json::json!({ "path": "m.rs", "line": line, "anchor": anchor_of(old), "replacement": new }),
+            );
+            assert!(ok, "the safe edit at line {line} must apply: {m}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edit_after_write_file_in_one_reply_is_refused() {
+        let root = temp_dir("write-then-edit");
+        std::fs::write(root.join("m.rs"), "a\nb\nc\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (okw, mw) = tools.execute(
+            6,
+            "write_file",
+            &serde_json::json!({ "path": "m.rs", "content": "x\ny\nz\n" }),
+        );
+        assert!(okw, "{mw}");
+        let (ok2, m2) = tools.execute(
+            6,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 1, "anchor": anchor_of("x"), "replacement": "X" }),
+        );
+        assert!(
+            !ok2,
+            "an edit after a whole-file write in one reply must be refused: {m2}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_patch_then_edit_uses_the_first_changed_line() {
+        // apply_patch marks from its first changed line. An edit above that line
+        // keeps its number and applies; an edit at that line is refused.
+        let root = temp_dir("patch-then-edit");
+        std::fs::write(root.join("m.rs"), "a\nb\nc\nd\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (okp, mp) = tools.execute(
+            8,
+            "apply_patch",
+            &serde_json::json!({ "path": "m.rs", "old_text": "c", "new_text": "C1\nC2" }),
+        );
+        assert!(okp, "{mp}");
+        let (ok1, m1) = tools.execute(
+            8,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 1, "anchor": anchor_of("a"), "replacement": "A" }),
+        );
+        assert!(ok1, "an edit above the patch must apply: {m1}");
+        let (ok3, m3) = tools.execute(
+            8,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 3, "anchor": anchor_of("c"), "replacement": "Z" }),
+        );
+        assert!(!ok3, "an edit at the patched line must be refused: {m3}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edits_to_one_file_in_two_replies_both_apply() {
+        // The rule is scoped to one reply. A later reply (a new turn) edits the
+        // same file again, because the model saw the first result and read
+        // again. This also shows a single edit per reply works as before.
+        let root = temp_dir("two-replies-edit");
+        std::fs::write(root.join("m.rs"), "one\ntwo\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 1, "anchor": anchor_of("one"), "replacement": "ONE" }),
+        );
+        assert!(ok1, "reply 1 edit failed: {m1}");
+        let (ok2, m2) = tools.execute(
+            2,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 2, "anchor": anchor_of("two"), "replacement": "TWO" }),
+        );
+        assert!(ok2, "reply 2 edit to the same file must apply: {m2}");
+        let after = std::fs::read_to_string(root.join("m.rs")).unwrap_or_default();
+        assert_eq!(after, "ONE\nTWO\n", "both replies' edits should be on disk");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_edit_preserves_bom_and_missing_final_newline() {
+        // A correct single edit keeps a leading BOM and a last line that has no
+        // trailing newline, byte for byte, as before the guard.
+        let root = temp_dir("edit-bom");
+        let original: &[u8] = b"\xEF\xBB\xBFalpha\nbeta";
+        std::fs::write(root.join("f.txt"), original).unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, msg) = tools.execute(
+            3,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 2, "anchor": anchor_of("beta"), "replacement": "BETA" }),
+        );
+        assert!(ok, "single edit failed: {msg}");
+        let on_disk = std::fs::read(root.join("f.txt")).unwrap_or_default();
+        assert_eq!(
+            on_disk, b"\xEF\xBB\xBFalpha\nBETA",
+            "BOM or the missing final newline was not preserved"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refusal_window_is_redacted_like_read_file() {
+        // A refused edit returns a window of the current lines. A fake key near
+        // the line must be redacted in that window, exactly as read_file
+        // redacts it, so it never reaches the model.
+        let root = temp_dir("refuse-redact");
+        let secret = "AKIAIOSFODNN7EXAMPLE";
+        let body = format!("head\nkey={secret}\nmid\ntail\n");
+        std::fs::write(root.join("f.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (okr, read_out) =
+            tools.execute(1, "read_file", &serde_json::json!({ "path": "f.txt" }));
+        assert!(okr, "read_file failed: {read_out}");
+        assert!(
+            !read_out.contains(secret),
+            "read_file itself leaked the key"
+        );
+        // One insert at line 1 shifts the lines, so a later edit at line 2 is
+        // stale and returns a window that spans the key line.
+        let (ok1, m1) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 1, "anchor": anchor_of("head"), "replacement": "A\nB\nhead" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, refusal) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 2, "anchor": anchor_of("unused"), "replacement": "Z" }),
+        );
+        assert!(!ok2, "the stale edit must be refused: {refusal}");
+        assert!(
+            !refusal.contains(secret),
+            "the refusal window must not contain the key: {refusal}"
+        );
+        assert!(
+            refusal.contains("[REDACTED:SRX]"),
+            "the refusal must redact the key like read_file: {refusal}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refusal_cuts_a_very_long_line() {
+        // A minified file with a very long line must not put megabytes into the
+        // refusal. The window cuts the line and says so.
+        let root = temp_dir("refuse-longline");
+        let long = "x".repeat(20_000);
+        let body = format!("head\n{long}\ntail\n");
+        std::fs::write(root.join("f.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 1, "anchor": anchor_of("head"), "replacement": "A\nhead" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, refusal) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 2, "anchor": anchor_of("unused"), "replacement": "Z" }),
+        );
+        assert!(!ok2, "the stale edit must be refused: {refusal}");
+        assert!(
+            !refusal.contains(&"x".repeat(5_000)),
+            "the long line must be cut, not sent whole"
+        );
+        assert!(
+            refusal.len() < MAX_GREP_LINE_BYTES + 4_096,
+            "the refusal stayed bounded: {} bytes",
+            refusal.len()
+        );
+        assert!(
+            refusal.contains("A long line is cut."),
+            "the refusal must say a line is cut: {}",
+            &refusal[..refusal.len().min(200)]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refusal_window_points_near_the_shifted_line() {
+        // After an insert of many lines above, the wanted text is far from its
+        // old line number. The window centers on where the line is now, so it
+        // shows the wanted text instead of the old neighborhood.
+        let root = temp_dir("refuse-reposition");
+        let mut body = String::new();
+        for n in 1..=40u32 {
+            if n == 35 {
+                body.push_str("TARGET35\n");
+            } else {
+                body.push_str(&format!("line{n}\n"));
+            }
+        }
+        std::fs::write(root.join("f.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        // Replace line 2 with 31 lines: a net insert of 30 lines above line 35.
+        let mut big = String::new();
+        for k in 1..=31u32 {
+            big.push_str(&format!("ins{k}"));
+            if k < 31 {
+                big.push('\n');
+            }
+        }
+        let (ok1, m1) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 2, "anchor": anchor_of("line2"), "replacement": big }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, refusal) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 35, "anchor": anchor_of("TARGET35"), "replacement": "Z" }),
+        );
+        assert!(
+            !ok2,
+            "the edit below the big insert must be refused: {refusal}"
+        );
+        assert!(
+            refusal.contains("TARGET35"),
+            "the window must show the wanted text near its new place: {refusal}"
+        );
+        assert!(
+            refusal.contains("near line 65"),
+            "the refusal should name the new line: {refusal}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dot_slash_alias_is_the_same_file_for_the_rule() {
+        // The same file under "./f.txt" must not get around the rule.
+        let root = temp_dir("alias-dotslash");
+        std::fs::write(root.join("f.txt"), "a\nb\nc\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 1, "anchor": anchor_of("a"), "replacement": "A1\nA2\na" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, m2) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "./f.txt", "line": 3, "anchor": anchor_of("unused"), "replacement": "Z" }),
+        );
+        assert!(
+            !ok2,
+            "the stale edit under ./f.txt must be refused, not bypass the rule: {m2}"
+        );
+        assert!(m2.contains("no longer the line you read"), "refusal: {m2}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_parent_dir_alias_cannot_bypass_the_rule() {
+        // "sub/../f.txt" names the same file through a parent segment.
+        // Confinement rejects the parent segment, so it cannot apply a stale
+        // edit either.
+        let root = temp_dir("alias-parent");
+        std::fs::create_dir(root.join("sub")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(root.join("f.txt"), "a\nb\nc\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 1, "anchor": anchor_of("a"), "replacement": "A1\nA2\na" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, m2) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "sub/../f.txt", "line": 3, "anchor": anchor_of("unused"), "replacement": "Z" }),
+        );
+        assert!(
+            !ok2,
+            "a parent-segment alias must not apply a stale edit: {m2}"
+        );
+        let after = std::fs::read_to_string(root.join("f.txt")).unwrap_or_default();
+        assert_eq!(after, "A1\nA2\na\nb\nc\n", "only the first edit is on disk");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_upper_case_alias_is_the_same_file_on_macos() {
+        // On the default case-insensitive macOS file system, "F.TXT" is the
+        // same file as "f.txt", so the stale edit is refused. On a
+        // case-sensitive volume the name does not exist, so it is refused too.
+        let root = temp_dir("alias-case");
+        std::fs::write(root.join("f.txt"), "a\nb\nc\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "f.txt", "line": 1, "anchor": anchor_of("a"), "replacement": "A1\nA2\na" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, m2) = tools.execute(
+            1,
+            "edit_file",
+            &serde_json::json!({ "path": "F.TXT", "line": 3, "anchor": anchor_of("unused"), "replacement": "Z" }),
+        );
+        assert!(
+            !ok2,
+            "an upper-case alias on macOS must not bypass the rule: {m2}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_restores_after_an_insert_and_a_refused_edit() {
+        // A refused edit changes nothing, so undo of the reply restores the
+        // file to its state before the one edit that did apply.
+        let root = temp_dir("refuse-undo");
+        std::fs::write(root.join("m.rs"), "a\nb\nc\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok1, m1) = tools.execute(
+            4,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 1, "anchor": anchor_of("a"), "replacement": "A1\nA2\na" }),
+        );
+        assert!(ok1, "{m1}");
+        let (ok2, _m2) = tools.execute(
+            4,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 3, "anchor": anchor_of("unused"), "replacement": "Z" }),
+        );
+        assert!(!ok2, "the stale edit must be refused");
+        let restored = tools
+            .checkpoints
+            .undo_turn(&tools.cas, 4)
+            .unwrap_or_else(|e| panic!("undo: {e}"));
+        assert_eq!(restored.len(), 1, "one file changed in the reply");
+        assert_eq!(restored[0].0, "m.rs");
+        assert_eq!(
+            restored[0].1, b"a\nb\nc\n",
+            "undo restores the pre-reply bytes"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_recreated_file_is_stale_and_undo_restores_it() {
+        // write_file replaces the old content and creates the file again in the
+        // same reply. A later edit is refused and asks for a re-read, and undo
+        // restores the original bytes.
+        let root = temp_dir("refuse-recreate");
+        std::fs::write(root.join("m.rs"), "old1\nold2\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (okw, mw) = tools.execute(
+            5,
+            "write_file",
+            &serde_json::json!({ "path": "m.rs", "content": "new1\nnew2\nnew3\n" }),
+        );
+        assert!(okw, "{mw}");
+        let (ok2, m2) = tools.execute(
+            5,
+            "edit_file",
+            &serde_json::json!({ "path": "m.rs", "line": 1, "anchor": anchor_of("new1"), "replacement": "X" }),
+        );
+        assert!(
+            !ok2,
+            "an edit after a recreate in one reply must be refused: {m2}"
+        );
+        assert!(
+            m2.contains("Read m.rs again"),
+            "a recreated file cannot be localized, so the refusal asks for a re-read: {m2}"
+        );
+        let restored = tools
+            .checkpoints
+            .undo_turn(&tools.cas, 5)
+            .unwrap_or_else(|e| panic!("undo: {e}"));
+        assert_eq!(restored.len(), 1);
+        assert_eq!(
+            restored[0].1, b"old1\nold2\n",
+            "undo restores the pre-reply bytes"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[test]
     fn edit_file_preserves_mixed_endings_and_undo_is_byte_exact() {
         let root = temp_dir("edit-mixed");
