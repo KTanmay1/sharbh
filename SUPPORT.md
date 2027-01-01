@@ -115,6 +115,8 @@ Sharbh holds pre-code architecture specifications at version `0.0.1`. Read the d
 * **Graphics policy review report:** [design/graphics-review.md](./design/graphics-review.md)
 * **Clean-room rewrite boundary (draft):** [design/rewrite.md](./design/rewrite.md)
 * **Rewrite boundary review report:** [design/audit.md](./design/audit.md)
+* **Modular headless application engines (draft):** [design/apps.md](./design/apps.md)
+* **Modular engines review report:** [design/verdict.md](./design/verdict.md)
 * **Visual design system:** [brand/DESIGN.md](./brand/DESIGN.md)
 * **Brand and UI iconography:** [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md)
 * **Verbal identity kit:** [brand/VOICE.md](./brand/VOICE.md)

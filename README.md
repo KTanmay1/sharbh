@@ -639,6 +639,8 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/graphics-review.md](./design/graphics-review.md) — Consolidated 5-stage review report for graphics policy.
 * [design/rewrite.md](./design/rewrite.md) — Clean-room rewrite boundary and composite surface ratchet (draft).
 * [design/audit.md](./design/audit.md) — Consolidated 5-stage review report for clean-room rewrite boundary.
+* [design/apps.md](./design/apps.md) — Modular headless application engine architecture and standalone graduation (draft).
+* [design/verdict.md](./design/verdict.md) — Consolidated 5-stage review report for modular headless application engines.
 * [brand/DESIGN.md](./brand/DESIGN.md) — Visual design system, OKLCH themes, typography, and Safety Capsule rules.
 * [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) — Brand rules, color tokens, first-party `Apache-2.0` vector IR icons, and TUI glyph fallbacks.
 * [brand/VOICE.md](./brand/VOICE.md) — Verbal Identity Kit, locked surface copy, pronunciation, and Apache-2.0 copy guardrails.

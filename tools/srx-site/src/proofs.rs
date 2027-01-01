@@ -1637,6 +1637,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Rejects symlink ancestors and padded paths in Hub reads and cwasm cache validation (ac41048e5), hardens srx-flow and pitch writes with atomic nofollow I/O (69f5c69ba), rejects blank, dash-prefixed, and Windows reserved paths in srxd and srx-collab blob and mesh workers (642ac95e9, 0c016b99a), and advances prangri submodule to M41 (ec7f68760).",
         local_cmd: "cargo test -p srx-collab --lib",
     },
+    Act1ProofAnchor {
+        title: "Wave 39 Cyber Chef (180 Games), ADR-0056 Headless App Engine, & Evolution FF-282",
+        commit_ref: "a09dc2d4a",
+        anchor_rel: "adr/0056-apps.md",
+        boundary: "Ships Wave 39 Cyber Chef Kata 45 (2453398ae, 180-game quartet parity), accepts ADR-0056 modular headless app engine with Wave 0 normalization across 56 ADRs (a09dc2d4a), adds evolution feature spec FF-282 (75b8740b3), and binds holdout program content digests to oracle suites (14b75178d).",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "App-Control Review/Ship MCP, Strict ACP Error Codes, & /favicon.ico Worktree Parity",
+        commit_ref: "11cf4b84d",
+        anchor_rel: "crates/srx-web/src/lib.rs",
+        boundary: "Adds review/ship, session kill, approval list, and redacted pairing app-control MCP tools with live srxd E2E coverage (5bed909ab, 3bba5e1c6, 029d89cbd), bans silent ACP offline replies with -32001..-32004 codes and MCP App fallbacks (11cf4b84d), and serves /favicon.ico cleanly with same-view worktree re-rooting (448706159).",
+        local_cmd: "cargo test -p srx-web --lib",
+    },
+    Act1ProofAnchor {
+        title: "Outliner Block-Ref/Tag Autocomplete, Live Web Favorites, & GPUI Batches 3-6 Hardening",
+        commit_ref: "4e99f6298",
+        anchor_rel: "crates/srx-ui/src/lib.rs",
+        boundary: "Adds outliner block-ref and tag autocomplete, vault auto-bind, live web sidebar favorites, and TUI shortcuts (4e99f6298), hardens GPUI Batches 3-6 widget presenters against ANSI/BiDi and unbounded items (c0b2d7fbc, 5e55b7e07), gates srx-kit std features (859d836ae), and caches LinearSecretMatcher automata in OnceLock with Miri NFA (be6e8a5c2).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
+    Act1ProofAnchor {
+        title: "Ingress Pinned Nofollow Spawn, Collab/Kit Guards, & Core Editor/CDP/Telemetry Fixes",
+        commit_ref: "0749af1b4",
+        anchor_rel: "crates/srx-kit/src/lib.rs",
+        boundary: "Preserves all-provider webhook timestamps with nofollow pinned spawn and CLI bundle merkle (de4b52510), rejects whitespace-only badges, disclosures, COM0/LPT0, and dash-prefixed worker args across srx-kit and srx-collab (95d4f0447, 0749af1b4), and lands stale edit_file, CRLF, paragraph wrap, CDP pipe drain, and JSONL restart fixes (39cb18007..ba639a0ed).",
+        local_cmd: "cargo test -p srx-kit --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1683,7 +1711,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 232);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 236);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -1976,6 +2004,10 @@ mod tests {
             "nx.css to v3.4",
             "Stage 4 cross-OS window controls",
             "LispM dossier",
+            "Cyber Chef",
+            "ADR-0056",
+            "-32001..-32004",
+            "OnceLock",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
