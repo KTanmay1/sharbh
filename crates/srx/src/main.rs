@@ -2173,6 +2173,49 @@ fn names_subcommand_after_target(targets: &[String]) -> bool {
         .any(|target| cmd.find_subcommand(target).is_some())
 }
 
+/// Returns an unknown-command error when the only TARGET is a mistyped command,
+/// so `srx doctr` reports the error and exits non-zero instead of opening an
+/// editor and exiting zero (issue #2139).
+///
+/// A word counts as a command only when it starts with an ASCII letter and
+/// holds letters, digits, `_` or `-` with no separator, extension, scheme or
+/// line suffix, and it does not exist on disk. The caller skips this check
+/// after `--` or an explicit open flag, so a literal target still opens.
+fn unknown_command_for_bare_target(targets: &[String]) -> Option<String> {
+    let [word] = targets else {
+        return None;
+    };
+    let mut chars = word.chars();
+    let command_like = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !command_like || std::path::Path::new(word).exists() {
+        return None;
+    }
+    let mut cmd = Cli::command();
+    cmd.build();
+    let nearest = cmd
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set())
+        .map(|sub| sub.get_name().to_owned())
+        .min_by_key(|name| edit_distance(word, name))
+        // Two edits with another first letter is another word, such as
+        // "version" and "session", and not a typo.
+        .filter(|name| match edit_distance(word, name) {
+            0 | 1 => true,
+            2 => name.chars().next() == word.chars().next(),
+            _ => false,
+        });
+    let mut msg = format!("error: unknown command '{word}'.");
+    if let Some(name) = nearest {
+        use std::fmt::Write as _;
+        let _ = write!(msg, " Did you mean '{name}'?");
+    }
+    msg.push_str(&format!(" To open a file with this name, use './{word}'."));
+    Some(msg)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let _ = cli.print_version;
     if let Some(raw) = cli.mode.as_deref() {
@@ -2225,6 +2268,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         if names_subcommand_after_target(&cli.targets) {
             eprintln!("{OPEN_WITH_SUBCOMMAND_ERROR}");
+            return Ok(ExitCode::from(2));
+        }
+        let explicit_open = cli.wait
+            || cli.add
+            || cli.new_window
+            || cli.reuse
+            || cli.foreground
+            || !cli.diff.is_empty()
+            || std::env::args_os().any(|arg| arg == "--");
+        if !explicit_open && let Some(msg) = unknown_command_for_bare_target(&cli.targets) {
+            eprintln!("{msg}");
             return Ok(ExitCode::from(2));
         }
         if cli.wait
@@ -9157,6 +9211,35 @@ fn emit_cli_tool_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_mistyped_command_is_rejected_not_opened() {
+        // A command-like word that does not exist is an unknown command, with
+        // the nearest subcommand suggested.
+        let Some(msg) = unknown_command_for_bare_target(&["doctr".to_owned()]) else {
+            panic!("a mistyped command is rejected");
+        };
+        assert!(msg.contains("unknown command 'doctr'"), "{msg}");
+        assert!(msg.contains("Did you mean 'doctor'?"), "{msg}");
+        assert!(msg.contains("use './doctr'"), "{msg}");
+        assert!(
+            unknown_command_for_bare_target(&["version".to_owned()])
+                .is_some_and(|m| !m.contains("Did you mean"))
+        );
+        // A far-off word still errors, just without a suggestion it must carry.
+        assert!(
+            unknown_command_for_bare_target(&["xqzzy".to_owned()])
+                .is_some_and(|m| m.starts_with("error: unknown command 'xqzzy'"))
+        );
+        // A real open target stays a target: extension, separator, or dot/dash.
+        assert!(unknown_command_for_bare_target(&["notes.md".to_owned()]).is_none());
+        assert!(unknown_command_for_bare_target(&["src/lib.rs".to_owned()]).is_none());
+        assert!(unknown_command_for_bare_target(&[".".to_owned()]).is_none());
+        assert!(unknown_command_for_bare_target(&["-".to_owned()]).is_none());
+        // Zero or many targets are left to the open planner.
+        assert!(unknown_command_for_bare_target(&[]).is_none());
+        assert!(unknown_command_for_bare_target(&["a".to_owned(), "b".to_owned()]).is_none());
+    }
 
     #[test]
     fn daemon_honors_global_state_dir_flag() {
