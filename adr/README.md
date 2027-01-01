@@ -9,7 +9,7 @@
 These records lock Sharbh's foundation crates and runtime boundaries. Each record documents trade-offs, a first-party library or fork path, future enhancements, rejected options, and an exit trigger.
 
 <!-- srx:sync:start:adr_index_summary -->
-* **Records:** 55 (53 Accepted, 2 Proposed) | **Version:** `0.0.1`
+* **Records:** 56 (54 Accepted, 2 Proposed) | **Version:** `0.0.1`
 
 | ID | Title | Status | Scope |
 | :--- | :--- | :--- | :--- |
@@ -31,7 +31,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0016](./0016-blobs.md) | Content-Verified Blob and Torrent Distribution | **Accepted** | Content-verified blob distribution (`srx-blob` inside `crates/srx-collab`), `iroh 1.7.0` + `iroh-blobs 0.105.0` default transport, `hub_download.rs` `BEP 52` WebSeed reuse, `.srx/blobs/<name>.toml` pointers, `librqbit 9.1.0` Phase 0 exclusion, and default-off `--features blob-bt` gate. |
 | [ADR-0017](./0017-airgap.md) | Zero-RF Air-Gap Operation and Offline Transfer Bundles | **Accepted** | Zero-RF `AirgapLocal` verification (`srx doctor --airgap`), `.srx-depot/` offline transfer bundles (`srx-sys --features depot`), `G17.5` `id-MLDSA65-Ed25519-SHA512` detached signing, `StreamingSecretScrubber` + `AirgapExportReceipt`, `KERNEL_V6_USER_VERSION = 6` replay ledger, three-lane `0700` quarantine, and `Shulni`/`Prangri` Trinity boundaries. |
 | [ADR-0018](./0018-proximity.md) | Orthogonal BLE 5 Proximity Mesh | **Accepted** | Default-off desktop GATT-only BLE 5 sync (`srx-proximity` inside `crates/srx-collab`), `ForegroundManual` session-TTL pairing, `WanFrame`/`x25519`/`SSHSIG` reuse, `bao-tree` `1–4 KiB` leaves, zero-GPL `zbus` Linux adapter, `deny.toml` bans, frozen `SRX_MOBILE_ABI_VERSION = 1`, and `Shulni`/`Prangri` Trinity boundaries. |
-| [ADR-0019](./0019-licensing.md) | Sole Apache-2.0 Licensing, DCO, and Sovereignty Boundary | **Accepted** | Sole `Apache-2.0` licensing across all `Tantrh` OSS repositories (`44` workspace crates + `14` excluded crates), `sn-base` `LLVM-exception`, DCO-only contributions, explicit `REUSE.toml`, `6`-submodule HTTPS allowlist, and provenance notes. |
+| [ADR-0019](./0019-licensing.md) | Sole Apache-2.0 Licensing, DCO, and Sovereignty Boundary | **Accepted** | Sole `Apache-2.0` licensing across all `Tantrh` OSS repositories (`44` workspace crates + `17` excluded `tools/srx-*` crates), `sn-base` `LLVM-exception`, DCO-only contributions, explicit `REUSE.toml`, `6`-submodule HTTPS allowlist, and provenance notes. |
 | [ADR-0020](./0020-commercial.md) | Commercial Boundary, Zero-Entitlement Open Core, and Act-2 Trinity Gating | **Accepted** | Zero-entitlement `Apache-2.0` workspace boundary, one-way `Tantrh/sharbh-enterprise` separation, Phase-1 headless seams (`AuditExporter`, `CMD_AUDIT_EXPORT`/`CMD_DIAG_BUNDLE`, `OrgMdm` ACLs, `V-INV-21` DSSE), Act-2 `Shulni`/`Prangri` proof-gate stop-loss, and `cargo xtask validate` enforcement. |
 | [ADR-0021](./0021-morph.md) | Adaptive Fidelity and Morphing UI Architecture | **Proposed** | Canonical `F0`–`F5` adaptive fidelity profiles (`FF-213`–`FF-216`), uncapped display-native VRR pacing, dual `UiCore` and `UiEffects` resource leases, Three-Zone Optical Render Graph, `INV-SURF-02` `[surface]` lockdown, desktop/TUI/web Morph Sliders, and Stage-2 `Prangri` reuse. |
 | [ADR-0022](./0022-mesh.md) | Peer-to-Peer Compute and Inference Mesh | **Accepted** | Default-off `srx-mesh` worker (`--features compute-mesh`), 3-ALPN mux (`iroh_blobs::ALPN`, `sharbh/mesh/1`, `sharbh/tensor/1`), `KERNEL_V7_USER_VERSION = 7` (`65` tables), decoupled `srxd` preemption, `Cedar` `inv-15a`–`inv-15f`, `DaemonRuntime::handshake` cap intersection, `0x0B00..=0x0B0F` RPCs, `FF-208`–`FF-212`, Phase 1.5 speculative decoding, and Phase 2 pipeline foundations. |
@@ -68,6 +68,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0053](./0053-evolution.md) | Off-Box GPU LoRA Adaptation, Value Ranking, and Non-Widening Evolution (`RFC-H3`) | **Accepted** | `EXT_CAP_EVOLUTION_V1`, `DREAM` range `0x0BE4..=0x0BE9`, `KERNEL_V27_DDL` (`105` tables), `inv-evolution-1..5`, `"srx_evolution_v1"` audit `ext_jcs`, off-box `>= 64 GiB` GPU LoRA dispatch, `ChangeValueRanker` (`SearchUsdCap <= 2x`), `cedar_smt` non-widening proof, `>= 64`-canary gate, `srxd` `Lane::Control` freeze, `srx evolution` CLI, `srx diag top` counters, and `0 B JS` `srx-web` `/evolution` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web`). |
 | [ADR-0054](./0054-rewrite.md) | First-Party Clean-Room Rewrite Boundary and Composite Surface Ratchet | **Accepted** | — |
 | [ADR-0055](./0055-graphics.md) | Track A Graphics Policy, Live OrgMdm Surface Wiring, and Confined Shader Path Guard | **Accepted** | Track A `Gfx-M1` opacity policy, `INV-SURF-02` lockdown, live `FsMdmPolicyLoader` surface wiring, `K-INV-15` wall checks, and confined `Gfx-M2` user shader path guard (`srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask`). |
+| [ADR-0056](./0056-apps.md) | Modular Headless Application Engine Architecture | **Accepted** | Three-layer headless engine seams (`Core 4`: `srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`), `44`-crate `v0.1.0` freeze, fail-closed capability injection, `cargo xtask wall check`, multicall `--app` modes, and post-`M3` `Tantrh` graduation. |
 <!-- srx:sync:end:adr_index_summary -->
 
 ## First-Party Library and Fork Policy
@@ -137,6 +138,7 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0053](./0053-evolution.md) | Off-Box GPU LoRA Adaptation, Value Ranking, and Non-Widening Evolution (`RFC-H3`) | **Accepted** | `EXT_CAP_EVOLUTION_V1`, `0x0BE4..=0x0BE9`, `KERNEL_V27_DDL` (`105` tables), `inv-evolution-1..5`, `ChangeValueRanker`, `0 B JS` `/evolution` | `Apache-2.0` | [design/evolution.md](../design/evolution.md) |
 | [ADR-0054](./0054-rewrite.md) | First-Party Clean-Room Rewrite Boundary and Composite Surface Ratchet | **Accepted** | Bans net-new `Zone 2` code, defines five `ExitClass` lanes, adds `.srx/ratchet.toml`, updates `REUSE.toml` and `6`-submodule allowlist | `Apache-2.0` | [design/rewrite.md](../design/rewrite.md) |
 | [ADR-0055](./0055-graphics.md) | Track A Graphics Policy, Live OrgMdm Surface Wiring, and Confined Shader Path Guard | **Accepted** | Track A `Gfx-M1` opacity policy, `INV-SURF-02` lockdown, live `FsMdmPolicyLoader` wiring, `K-INV-15` wall, confined `Gfx-M2` shader path guard | `Apache-2.0` | [design/graphics.md](../design/graphics.md) |
+| [ADR-0056](./0056-apps.md) | Modular Headless Application Engine Architecture | **Accepted** | Three-layer `Core 4` seams (`srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`), `44`-crate freeze, multicall `--app` modes, post-`M3` `Tantrh` graduation | `Apache-2.0` | [design/apps.md](../design/apps.md) |
 
 ## Trade-offs and Future Enhancements Matrix
 
@@ -197,6 +199,7 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0053](./0053-evolution.md) | Live GPU fleet activation waits for `H1 -> H2` and `H2 -> H3` exit gates (`>= 500` trajectories, `>= +5 pp` `pass^3`) | Off-box `>= 64 GiB` VRAM check, `>= 64` canaries, `cedar_smt` non-widening proof, `Lane::Control` freeze | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web` | Off-box GPU LoRA and population rollout after exit gates pass |
 | [ADR-0054](./0054-rewrite.md) | Strict `Zone 2` ban and ratchet ceilings require explicit review on deliberate dependency growth | Auto-passes neutral swaps, isolates `ExitClass::OsAbi` and frozen `DisposableShim` crates, locks `.srx/ratchet.toml` | `srx-xtask`, `REUSE.toml`, `.srx/ratchet.toml`, `Cargo.toml` | Retire frozen `vendor/` shims as Prangri native leaves land |
 | [ADR-0055](./0055-graphics.md) | Stock GPUI has no custom shaders, HDR, or offscreen targets; Track B stays excluded | Live `FsMdmPolicyLoader` fail-closed wiring, `INV-SURF-02`, `load_confined_user_shader`, `K-INV-15` wall | `srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask` | Track B `Gfx-M2`/`Gfx-M3` `SrxShaderPack` and `Shulni-FX` integration |
+| [ADR-0056](./0056-apps.md) | In-workspace extraction keeps `default = [Layer1]`; `*-ffi` waits for `M3` and `OQ-S3` | `Core 4` `--no-default-features` purity wall, `K-INV-12` parity, fail-closed hooks | `srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`, `srx-xtask` | Wave 1–2 seams and `--app` modes; Wave 3 `*-ffi` and `Tantrh` graduation |
 
 ## Dependency Map to Normative Specs
 
@@ -257,6 +260,7 @@ flowchart LR
     ADR53["ADR-0053: Off-Box GPU LoRA & Evolution (RFC-H3)"] --> S53["EXT_CAP_EVOLUTION_V1 + KERNEL_V27 (105) + 0x0BE4..0x0BE9"]
     ADR54["ADR-0054: Clean-Room Rewrite & Surface Ratchet"] --> S54["Zone 2 Ban + 5 ExitClass Lanes + .srx/ratchet.toml"]
     ADR55["ADR-0055: Track A Graphics Policy & Shader Guard"] --> S55["OrgMdm surface wiring + shader_path + K-INV-15"]
+    ADR56["ADR-0056: Modular Headless App Engines"] --> S56["Core 4 Layer 0/1/2 + wall check + --app modes"]
 ```
 
 ## Cross-References

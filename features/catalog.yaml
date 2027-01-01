@@ -2398,3 +2398,6 @@ non_product_adrs:
   - id: ADR-0054
     category: governance
     reason: "Clean-room Zone 2 code ban, ExitClass taxonomy, and Composite Surface Ratchet."
+  - id: ADR-0056
+    category: governance
+    reason: "Three-layer headless application engine seams, 44-crate freeze, and post-M3 Tantrh graduation gate."

@@ -87,7 +87,7 @@ gh attestation verify oci://ghcr.io/tantrh/sharbh:0.0.1 --owner Tantrh
 
 <!-- srx:sync:start:readme_status -->
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 55 ADRs (53 accepted, 2 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1231-tool audit](./dossiers/README.md), [620 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
+> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 56 ADRs (54 accepted, 2 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1231-tool audit](./dossiers/README.md), [620 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
 <!-- srx:sync:end:readme_status -->
 
 ---
@@ -323,7 +323,7 @@ Full budget details live in [design/architecture.md](./design/architecture.md).
 
 <!-- srx:sync:start:readme_adr_drawer -->
 <details>
-<summary><strong>Architecture Decisions (55 ADRs: 53 Accepted, 2 Proposed)</strong></summary>
+<summary><strong>Architecture Decisions (56 ADRs: 54 Accepted, 2 Proposed)</strong></summary>
 
 Each external library sits behind a first-party Sharbh trait in [adr/README.md](./adr/README.md):
 
@@ -347,7 +347,7 @@ Each external library sits behind a first-party Sharbh trait in [adr/README.md](
 | [ADR-0016](./adr/0016-blobs.md) | Content-Verified Blob and Torrent Distribution | Content-verified blob distribution (`srx-blob` inside `crates/srx-collab`), `iroh 1.7.0` + `iroh-blobs 0.105.0` default transport, `hub_download.rs` `BEP 52` WebSeed reuse, `.srx/blobs/<name>.toml` pointers, `librqbit 9.1.0` Phase 0 exclusion, and default-off `--features blob-bt` gate. |
 | [ADR-0017](./adr/0017-airgap.md) | Zero-RF Air-Gap Operation and Offline Transfer Bundles | Zero-RF `AirgapLocal` verification (`srx doctor --airgap`), `.srx-depot/` offline transfer bundles (`srx-sys --features depot`), `G17.5` `id-MLDSA65-Ed25519-SHA512` detached signing, `StreamingSecretScrubber` + `AirgapExportReceipt`, `KERNEL_V6_USER_VERSION = 6` replay ledger, three-lane `0700` quarantine, and `Shulni`/`Prangri` Trinity boundaries. |
 | [ADR-0018](./adr/0018-proximity.md) | Orthogonal BLE 5 Proximity Mesh | Default-off desktop GATT-only BLE 5 sync (`srx-proximity` inside `crates/srx-collab`), `ForegroundManual` session-TTL pairing, `WanFrame`/`x25519`/`SSHSIG` reuse, `bao-tree` `1–4 KiB` leaves, zero-GPL `zbus` Linux adapter, `deny.toml` bans, frozen `SRX_MOBILE_ABI_VERSION = 1`, and `Shulni`/`Prangri` Trinity boundaries. |
-| [ADR-0019](./adr/0019-licensing.md) | Sole Apache-2.0 Licensing, DCO, and Sovereignty Boundary | Sole `Apache-2.0` licensing across all `Tantrh` OSS repositories (`44` workspace crates + `14` excluded crates), `sn-base` `LLVM-exception`, DCO-only contributions, explicit `REUSE.toml`, `6`-submodule HTTPS allowlist, and provenance notes. |
+| [ADR-0019](./adr/0019-licensing.md) | Sole Apache-2.0 Licensing, DCO, and Sovereignty Boundary | Sole `Apache-2.0` licensing across all `Tantrh` OSS repositories (`44` workspace crates + `17` excluded `tools/srx-*` crates), `sn-base` `LLVM-exception`, DCO-only contributions, explicit `REUSE.toml`, `6`-submodule HTTPS allowlist, and provenance notes. |
 | [ADR-0020](./adr/0020-commercial.md) | Commercial Boundary, Zero-Entitlement Open Core, and Act-2 Trinity Gating | Zero-entitlement `Apache-2.0` workspace boundary, one-way `Tantrh/sharbh-enterprise` separation, Phase-1 headless seams (`AuditExporter`, `CMD_AUDIT_EXPORT`/`CMD_DIAG_BUNDLE`, `OrgMdm` ACLs, `V-INV-21` DSSE), Act-2 `Shulni`/`Prangri` proof-gate stop-loss, and `cargo xtask validate` enforcement. |
 | [ADR-0021](./adr/0021-morph.md) | Adaptive Fidelity and Morphing UI Architecture | Canonical `F0`–`F5` adaptive fidelity profiles (`FF-213`–`FF-216`), uncapped display-native VRR pacing, dual `UiCore` and `UiEffects` resource leases, Three-Zone Optical Render Graph, `INV-SURF-02` `[surface]` lockdown, desktop/TUI/web Morph Sliders, and Stage-2 `Prangri` reuse. |
 | [ADR-0022](./adr/0022-mesh.md) | Peer-to-Peer Compute and Inference Mesh | Default-off `srx-mesh` worker (`--features compute-mesh`), 3-ALPN mux (`iroh_blobs::ALPN`, `sharbh/mesh/1`, `sharbh/tensor/1`), `KERNEL_V7_USER_VERSION = 7` (`65` tables), decoupled `srxd` preemption, `Cedar` `inv-15a`–`inv-15f`, `DaemonRuntime::handshake` cap intersection, `0x0B00..=0x0B0F` RPCs, `FF-208`–`FF-212`, Phase 1.5 speculative decoding, and Phase 2 pipeline foundations. |
@@ -384,6 +384,7 @@ Each external library sits behind a first-party Sharbh trait in [adr/README.md](
 | [ADR-0053](./adr/0053-evolution.md) | Off-Box GPU LoRA Adaptation, Value Ranking, and Non-Widening Evolution (`RFC-H3`) | `EXT_CAP_EVOLUTION_V1`, `DREAM` range `0x0BE4..=0x0BE9`, `KERNEL_V27_DDL` (`105` tables), `inv-evolution-1..5`, `"srx_evolution_v1"` audit `ext_jcs`, off-box `>= 64 GiB` GPU LoRA dispatch, `ChangeValueRanker` (`SearchUsdCap <= 2x`), `cedar_smt` non-widening proof, `>= 64`-canary gate, `srxd` `Lane::Control` freeze, `srx evolution` CLI, `srx diag top` counters, and `0 B JS` `srx-web` `/evolution` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web`). |
 | [ADR-0054](./adr/0054-rewrite.md) | First-Party Clean-Room Rewrite Boundary and Composite Surface Ratchet | — |
 | [ADR-0055](./adr/0055-graphics.md) | Track A Graphics Policy, Live OrgMdm Surface Wiring, and Confined Shader Path Guard | Track A `Gfx-M1` opacity policy, `INV-SURF-02` lockdown, live `FsMdmPolicyLoader` surface wiring, `K-INV-15` wall checks, and confined `Gfx-M2` user shader path guard (`srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask`). |
+| [ADR-0056](./adr/0056-apps.md) | Modular Headless Application Engine Architecture | Three-layer headless engine seams (`Core 4`: `srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`), `44`-crate `v0.1.0` freeze, fail-closed capability injection, `cargo xtask wall check`, multicall `--app` modes, and post-`M3` `Tantrh` graduation. |
 
 </details>
 <!-- srx:sync:end:readme_adr_drawer -->
@@ -523,7 +524,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 | [specs/README.md](./specs/README.md) | 10 normative Rust crate specifications, workspace DAG, and config map. |
 | [design/architecture.md](./design/architecture.md) | Master system architecture, CUJs, alternatives, NFRs, and file-by-file plan. |
 | [features/matrix.md](./features/matrix.md) | Cross-ADE feature matrix, token-overhead matrix, and auth-rotation matrix. |
-| [adr/README.md](./adr/README.md) | 55 Architecture Decision Records (53 accepted, 2 proposed) and exit triggers. |
+| [adr/README.md](./adr/README.md) | 56 Architecture Decision Records (54 accepted, 2 proposed) and exit triggers. |
 | [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, Mermaid standard, and ASD-STE100 rules. |
 <!-- srx:sync:end:readme_docs_table -->
 

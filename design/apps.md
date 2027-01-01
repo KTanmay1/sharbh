@@ -3,9 +3,9 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2027-01-01
 * **Version:** `0.0.1`
-* **Status:** Draft (Post-Review Revision — Resolved Against [verdict.md](./verdict.md))
+* **Status:** Active (Wave 0 Complete & [ADR-0056](../adr/0056-apps.md) Accepted; Waves 1–3 Planned)
 * **Standard:** ASD-STE100 Issue 9
-* **Proposed ADR:** `adr/0056-apps.md` (next free slot after [ADR-0055](../adr/0055-graphics.md); create after review closes)
+* **Accepted ADR:** [ADR-0056](../adr/0056-apps.md) (amends [ADR-0001](../adr/0001-ui.md), [ADR-0003](../adr/0003-search.md), [ADR-0004](../adr/0004-buffer.md), [ADR-0005](../adr/0005-vt.md), [ADR-0009](../adr/0009-shulini.md), [ADR-0019](../adr/0019-licensing.md), and [ADR-0020](../adr/0020-commercial.md))
 * **References:** [Design Index](./README.md) | [Review Verdict](./verdict.md) | [Master Architecture](./architecture.md) | [Release Roadmap](./roadmap.md) | [Desktop Workbench](./workbench.md) | [Outliner Draft](./outliner.md) | [Rewrite Design](./rewrite.md) | [Core Principles](../principles/README.md) | [Surfaces Spec](../specs/surfaces.md) | [PTY Spec](../specs/pty.md) | [ADR-0001](../adr/0001-ui.md) | [ADR-0003](../adr/0003-search.md) | [ADR-0004](../adr/0004-buffer.md) | [ADR-0005](../adr/0005-vt.md) | [ADR-0007](../adr/0007-sandbox.md) | [ADR-0009](../adr/0009-shulini.md) | [ADR-0019](../adr/0019-licensing.md) | [ADR-0020](../adr/0020-commercial.md) | [ADR-0029](../adr/0029-ptc.md) | [ADR-0034](../adr/0034-rings.md) | [ADR-0037](../adr/0037-browser.md) | [ADR-0040](../adr/0040-convergence.md) | [Ghostty Dossier](../dossiers/ghostty/README.md) | [Rex Dossier](../dossiers/rex/README.md) | [Shulni](https://github.com/Tantrh/shulni) | [Prangri](https://github.com/Tantrh/prangri) | [Mandrh](https://github.com/Tantrh/mandrh)
 
 ---
@@ -474,7 +474,9 @@ All changes keep root `Cargo.toml` at `44` workspace members (`38` GA core crate
 
 ### Target Files to Create/Modify
 
-#### Wave 0 — Prerequisite Normalization PR (`Tantrh` Rename and Ledger Sync)
+#### Wave 0 — Prerequisite Normalization PR (`Complete`: `859d836ae`, [ADR-0056](../adr/0056-apps.md))
+
+> **Status:** Complete on `origin/main`. Legacy `SharbhDev` references in `Cargo.toml`, `.gitmodules` (all `6` HTTPS submodules), `AGENTS.md`, `.agents/rules/sharbh.md`, `ci.yml`, `validate.rs`, `adr/README.md`, and `specs/surfaces.md` were already normalized. Commit `859d836ae` gated `srx-kit` `std` features and aligned `dossiers/ghostty/README.md` (`Apache-2.0`, [ADR-0005](../adr/0005-vt.md)). The follow-up docs commit accepted [ADR-0056](../adr/0056-apps.md), amended the `7` target ADRs, and updated `adr/0019-licensing.md` to `17` excluded `tools/srx-*` crates.
 
 1. `Cargo.toml`, `.gitmodules`, `AGENTS.md`, `.agents/rules/sharbh.md`, `.github/workflows/ci.yml:923`, `design/rewrite.md` `(Modify)` — Replace legacy `SharbhDev` URLs and org text with `Tantrh` (`https://github.com/Tantrh`). Fix `.gitmodules` SSH-to-HTTPS URL for `mandrh` and align `catalog` (`OQ-L2`).
 2. `tools/srx-xtask/src/validate.rs` `(Modify)` — Update `ALLOWED_SUBMODULES`, `ZERO_ENTITLEMENT_SUBMODULES`, and test fixtures from `SharbhDev` to `Tantrh`. Reconcile `mandrh` (`OQ-L2`).

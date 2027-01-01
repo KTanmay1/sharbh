@@ -6,7 +6,10 @@
 * **Standard:** ASD-STE100 Issue 9
 * **Date:** `2026-12-23`
 * **Amends:** [ADR-0014](./0014-platforms.md), [ADR-0019](./0019-licensing.md)
+* **Amended by:** [ADR-0056](./0056-apps.md)
 * **Scope:** Zero-entitlement `Apache-2.0` workspace boundary, one-way `Tantrh/sharbh-enterprise` separation, Phase-1 headless seams (`AuditExporter`, `CMD_AUDIT_EXPORT`/`CMD_DIAG_BUNDLE`, `OrgMdm` ACLs, `V-INV-21` DSSE), Act-2 `Shulni`/`Prangri` proof-gate stop-loss, and `cargo xtask validate` enforcement.
+
+> **Amendment Notice (`2027-01-01`):** [ADR-0056](./0056-apps.md) gates dual-lane `*-ffi` leaves and `crates.io` publication behind `M2`, `M3` (`>= 3` paid contracts), and `OQ-S3`. The historical record body below remains unchanged.
 
 ## Context
 

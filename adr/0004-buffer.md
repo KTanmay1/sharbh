@@ -6,6 +6,9 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Date:** 2026-12-19
 * **Scope:** `srx-editor` text storage and offset conversions
+* **Amended by:** [ADR-0056](./0056-apps.md)
+
+> **Amendment Notice (`2027-01-01`):** [ADR-0056](./0056-apps.md) places local `ByteOffset`–`ByteSpan`, `Oid`, and `TrustRank` adapters inside `srx-editor` Layer 0 and gates `srx-proto` bridges behind `ade`. The historical record body below remains unchanged.
 
 ## Context
 

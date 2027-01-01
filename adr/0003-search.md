@@ -6,6 +6,9 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Date:** 2026-12-19
 * **Scope:** `srx-index` storage and crash contract (`srx-index.db`)
+* **Amended by:** [ADR-0056](./0056-apps.md)
+
+> **Amendment Notice (`2027-01-01`):** [ADR-0056](./0056-apps.md) isolates pure fuzzy and grep logic in `srx-editor::search` and keeps `srx-index` behind its default `store` feature. The historical record body below remains unchanged.
 
 ## Context
 

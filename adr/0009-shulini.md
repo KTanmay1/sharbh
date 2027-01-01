@@ -6,6 +6,9 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Date:** 2026-12-21
 * **Scope:** Track A Rust baseline isolation and excluded Track B (`srx-sn`, `srx-sbc`, `Shulini`, `Pratyangira`)
+* **Amended by:** [ADR-0056](./0056-apps.md)
+
+> **Amendment Notice (`2027-01-01`):** [ADR-0056](./0056-apps.md) locks Track A `Core 4` extraction against Track B edges until `M4` and `G14` pass. The historical record body below remains unchanged.
 
 ## Context
 
