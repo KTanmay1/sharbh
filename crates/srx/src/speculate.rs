@@ -64,6 +64,67 @@ pub enum SpeculateAction {
     },
 }
 
+fn is_safe_mode_env_value(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+#[cfg(any(unix, test))]
+fn is_bidi_or_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E01EF}'
+    )
+}
+
+#[cfg(any(unix, test))]
+fn sanitize_terminal_field(raw: &str) -> String {
+    const MAX_LEN: usize = 160;
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_or_invisible_format(*c))
+        .enumerate()
+    {
+        if count >= MAX_LEN {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
+#[cfg(any(unix, test))]
+fn hex_16_lower(bytes: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 #[cfg(any(unix, test))]
 pub(crate) fn parse_hex_vec(
     raw: &str,
@@ -71,7 +132,10 @@ pub(crate) fn parse_hex_vec(
     label: &str,
 ) -> Result<Vec<u8>, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.len().is_multiple_of(2) {
+    if trimmed.is_empty()
+        || !trimmed.len().is_multiple_of(2)
+        || !trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Err(format!("{label} must be even-length hexadecimal"));
     }
     let byte_len = trimmed.len() / 2;
@@ -84,12 +148,35 @@ pub(crate) fn parse_hex_vec(
             .map_err(|_| format!("{label} contains non-hex characters"))?;
         out.push(b);
     }
+    if out.iter().all(|&b| b == 0) {
+        return Err(format!("{label} must not be all-zero"));
+    }
     Ok(out)
 }
 
 #[cfg(any(unix, test))]
 pub(crate) fn parse_hex_16(raw: &str, label: &str) -> Result<[u8; 16], String> {
-    let compact: String = raw.trim().chars().filter(|c| *c != '-').collect();
+    let trimmed = raw.trim();
+    let compact = if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        trimmed.to_owned()
+    } else if trimmed.len() == 36
+        && trimmed.bytes().enumerate().all(|(idx, b)| match idx {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    {
+        let mut buf = String::with_capacity(32);
+        for (idx, ch) in trimmed.chars().enumerate() {
+            if !matches!(idx, 8 | 13 | 18 | 23) {
+                buf.push(ch);
+            }
+        }
+        buf
+    } else {
+        return Err(format!(
+            "{label} must be 32 hex chars or a canonical hyphenated UUID"
+        ));
+    };
     let bytes = parse_hex_vec(&compact, &[16], label)?;
     bytes
         .try_into()
@@ -111,11 +198,11 @@ fn format_list_human(resp: &SpeculateDraftListRespV1, safe_mode: bool) -> String
         return lines.join("\n");
     }
     for d in &resp.drafts {
-        let id_hex: String = d.draft_id.iter().map(|b| format!("{b:02x}")).collect();
+        let id_hex = hex_16_lower(&d.draft_id);
         lines.push(format!(
             "  {id_hex} state={} plan={} cloud_micro_usd={}",
             d.state.as_str(),
-            d.plan_item_id,
+            sanitize_terminal_field(&d.plan_item_id),
             d.cloud_spend_micro_usd
         ));
     }
@@ -128,7 +215,10 @@ pub fn cmd_speculate(
     global_json: bool,
     cli_safe_mode: bool,
 ) -> Result<(), String> {
-    let safe_mode = cli_safe_mode || std::env::var("SRX_SAFE_MODE").ok().as_deref() == Some("1");
+    let safe_mode = cli_safe_mode
+        || std::env::var("SRX_SAFE_MODE")
+            .ok()
+            .is_some_and(|v| is_safe_mode_env_value(&v));
     #[cfg(not(unix))]
     {
         let _ = (action, global_json, safe_mode);
@@ -155,6 +245,12 @@ pub fn cmd_speculate(
                 Some(raw) => Some(parse_hex_vec(raw, &[20, 32], "head_oid")?),
                 None => None,
             };
+            if limit == 0 || usize::from(limit) > srx_proto::MAX_SPECULATE_DRAFT_LIST {
+                return Err(format!(
+                    "limit must be within 1..={}",
+                    srx_proto::MAX_SPECULATE_DRAFT_LIST
+                ));
+            }
             let req = SpeculateDraftListReqV1 {
                 workspace_id: ws,
                 current_head_oid: head,
@@ -201,11 +297,12 @@ pub fn cmd_speculate(
             )
             .map_err(|e| e.to_string())?;
             let human = format!(
-                "draft={draft_id} state={}{}",
+                "draft={} state={}{}",
+                hex_16_lower(&resp.draft_id),
                 resp.state.as_str(),
                 resp.evicted_reason
                     .as_deref()
-                    .map(|r| format!(" reason={r}"))
+                    .map(|r| format!(" reason={}", sanitize_terminal_field(r)))
                     .unwrap_or_default()
             );
             let val = serde_json::to_value(&resp).map_err(|e| e.to_string())?;
@@ -221,6 +318,10 @@ pub fn cmd_speculate(
                 Some(p) => p,
                 None => default_state_dir(),
             };
+            if let Some(raw) = reason.as_deref() {
+                srx_proto::validate_speculate_text(raw, 256, "discard reason")
+                    .map_err(|e| e.to_string())?;
+            }
             let req = SpeculateDraftDiscardReqV1 {
                 draft_id: parse_hex_16(&draft_id, "draft_id")?,
                 reason,
@@ -234,7 +335,8 @@ pub fn cmd_speculate(
             )
             .map_err(|e| e.to_string())?;
             let human = format!(
-                "draft={draft_id} state={} cas_unpinned={}",
+                "draft={} state={} cas_unpinned={}",
+                hex_16_lower(&resp.draft_id),
                 resp.state.as_str(),
                 resp.cas_unpinned
             );
@@ -251,6 +353,10 @@ pub fn cmd_speculate(
                 Some(p) => p,
                 None => default_state_dir(),
             };
+            if let Some(raw) = reason.as_deref() {
+                srx_proto::validate_speculate_text(raw, 256, "freeze reason")
+                    .map_err(|e| e.to_string())?;
+            }
             let req = SpeculateFreezeReqV1 {
                 freeze: !clear,
                 reason,
@@ -265,7 +371,10 @@ pub fn cmd_speculate(
             .map_err(|e| e.to_string())?;
             let human = format!(
                 "scope={} frozen={} policy_epoch={} freeze_epoch={}",
-                resp.scope, resp.frozen, resp.policy_epoch, resp.freeze_epoch
+                sanitize_terminal_field(&resp.scope),
+                resp.frozen,
+                resp.policy_epoch,
+                resp.freeze_epoch
             );
             let val = serde_json::to_value(&resp).map_err(|e| e.to_string())?;
             print_or_json(&val, json || global_json, &human)
@@ -288,5 +397,43 @@ mod tests {
             Some(20)
         );
         assert!(parse_hex_vec("0102", &[20, 32], "oid").is_err());
+    }
+
+    #[test]
+    fn speculate_hex_strictness_terminal_sanitization_and_safe_mode_env() {
+        // Reject '+a' sign bypass in from_str_radix and all-zero OIDs.
+        assert!(parse_hex_vec(&"+a".repeat(20), &[20], "oid").is_err());
+        assert!(parse_hex_vec(&"00".repeat(20), &[20], "oid").is_err());
+
+        // Accept canonical hyphenated UUID; reject dash-stuffing, misplaced dashes, and all-zero.
+        assert_eq!(
+            parse_hex_16("01234567-89ab-cdef-0123-456789abcdef", "id").ok(),
+            Some([
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
+                0xcd, 0xef
+            ])
+        );
+        let dash_stuffed = format!("{}{}", "-".repeat(100), "ab".repeat(16));
+        assert!(parse_hex_16(&dash_stuffed, "id").is_err());
+        let misplaced = format!("{}ab", "ab-".repeat(15));
+        assert!(parse_hex_16(&misplaced, "id").is_err());
+        assert!(parse_hex_16("00000000-0000-0000-0000-000000000000", "id").is_err());
+
+        let dirty = format!("ok\x1b[31m\r\n\u{202E}{}", "z".repeat(220));
+        let clean = sanitize_terminal_field(&dirty);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\n'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(clean.ends_with("..."));
+        assert!(clean.len() <= 163);
+
+        assert!(is_safe_mode_env_value("1"));
+        assert!(is_safe_mode_env_value("true"));
+        assert!(is_safe_mode_env_value("ON"));
+        assert!(is_safe_mode_env_value(" 1 "));
+        assert!(!is_safe_mode_env_value("0"));
+        assert!(!is_safe_mode_env_value("false"));
+        assert!(!is_safe_mode_env_value(""));
     }
 }
