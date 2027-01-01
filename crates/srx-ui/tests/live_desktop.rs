@@ -527,6 +527,15 @@ mod unix_desktop_tests {
                                 }
                             }
                             CMD_SESSION_SPAWN => {
+                                let req: SessionSpawnReq = serde_json::from_slice(&env.body_bytes)
+                                    .unwrap_or(SessionSpawnReq {
+                                        worktree_id: None,
+                                        cwd: None,
+                                        program: None,
+                                        args: Vec::new(),
+                                        cols: None,
+                                        rows: None,
+                                    });
                                 let mut guard = session_state
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -534,12 +543,22 @@ mod unix_desktop_tests {
                                 guard.alive = true;
                                 let info = LiveSessionInfo {
                                     session_id: "sess-1".to_owned(),
-                                    worktree_id: Some("wt-1".to_owned()),
-                                    cwd: "/tmp".to_owned(),
-                                    program: "/bin/sh".to_owned(),
+                                    worktree_id: req
+                                        .worktree_id
+                                        .or_else(|| Some("wt-1".to_owned())),
+                                    cwd: req.cwd.unwrap_or_else(|| "/tmp".to_owned()),
+                                    program: req.program.unwrap_or_else(|| "/bin/sh".to_owned()),
                                     pid: 4242,
-                                    cols: if guard.cols == 0 { 120 } else { guard.cols },
-                                    rows: if guard.rows == 0 { 36 } else { guard.rows },
+                                    cols: req.cols.unwrap_or(if guard.cols == 0 {
+                                        120
+                                    } else {
+                                        guard.cols
+                                    }),
+                                    rows: req.rows.unwrap_or(if guard.rows == 0 {
+                                        36
+                                    } else {
+                                        guard.rows
+                                    }),
                                     last_seq: guard.next_seq,
                                     alive: true,
                                     exit_code: None,
@@ -3055,6 +3074,123 @@ mod unix_desktop_tests {
         drop(_srxd);
         let _ = std::fs::remove_dir_all(&state_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn tasks_runner_prompts_before_running_and_spawns_pty_after_trust() {
+        use srx_ui::UiTaskDispatchOutcome;
+
+        let state_dir = temp_dir("tasks-runner-state");
+        let ws_dir = temp_dir("tasks-runner-ws");
+        let srx_dir = ws_dir.join(".srx");
+        let vscode_dir = ws_dir.join(".vscode");
+        std::fs::create_dir_all(&srx_dir).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        std::fs::create_dir_all(&vscode_dir).unwrap_or_else(|e| panic!("mkdir .vscode: {e}"));
+        std::fs::write(
+            srx_dir.join("tasks.toml"),
+            r#"
+version = 1
+
+[[tasks]]
+label = "echo-check"
+command = "/bin/echo"
+args = ["SHARBH_TASK_LIVE"]
+group = "build"
+"#,
+        )
+        .unwrap_or_else(|e| panic!("write tasks.toml: {e}"));
+        std::fs::write(
+            vscode_dir.join("tasks.json"),
+            r#"{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "vs-check", "command": "/bin/echo", "args": ["VS_OK"], "group": "test" }
+  ]
+}"#,
+        )
+        .unwrap_or_else(|e| panic!("write tasks.json: {e}"));
+
+        spawn_mock_daemon(state_dir.clone());
+        let mut shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::SharbhDark,
+        );
+        shell.attach_daemon(state_dir.clone());
+
+        let loaded = shell
+            .load_workspace_tasks(&ws_dir)
+            .unwrap_or_else(|e| panic!("load_workspace_tasks: {e}"));
+        assert_eq!(loaded, 2);
+        assert!(!shell.workspace_trusted());
+        assert!(shell.live_state().sessions.is_empty());
+
+        // Untrusted repo prompts first and spawns zero PTY sessions.
+        let outcome = shell
+            .run_ui_task("echo-check", Some(&ws_dir), None, 80, 24)
+            .unwrap_or_else(|e| panic!("run_ui_task untrusted: {e}"));
+        assert!(matches!(
+            outcome,
+            UiTaskDispatchOutcome::PromptRequired(ref p) if p.task_label == "echo-check"
+        ));
+        shell
+            .sync_daemon()
+            .unwrap_or_else(|e| panic!("sync_daemon: {e}"));
+        assert!(shell.live_state().sessions.is_empty());
+
+        // Dismiss leaves workspace untrusted and spawns zero PTY sessions.
+        shell
+            .dismiss_ui_task_trust_prompt()
+            .unwrap_or_else(|e| panic!("dismiss: {e}"));
+        assert!(!shell.workspace_trusted());
+        assert!(shell.subsystems().tasks.pending_trust_prompt.is_none());
+
+        // Confirming prompt grants trust and spawns the confined PTY session via srxd.
+        let _ = shell
+            .run_ui_task("echo-check", Some(&ws_dir), None, 80, 24)
+            .unwrap_or_else(|e| panic!("re-request: {e}"));
+        let info = shell
+            .confirm_ui_task_trust_and_run(Some(&ws_dir), None, 80, 24)
+            .unwrap_or_else(|e| panic!("confirm: {e}"));
+        assert!(shell.workspace_trusted());
+        assert_eq!(info.program, "/bin/echo");
+        assert_eq!(shell.subsystems().tasks.runs.len(), 1);
+        assert_eq!(shell.subsystems().tasks.runs[0].session_id, info.session_id);
+
+        // Imported VS Code task remains gated behind explicit review.
+        let vs_outcome = shell
+            .run_ui_task("vs-check", Some(&ws_dir), None, 80, 24)
+            .unwrap_or_else(|e| panic!("vs-check run: {e}"));
+        assert!(matches!(
+            vs_outcome,
+            UiTaskDispatchOutcome::PromptRequired(ref p) if p.task_label == "vs-check"
+        ));
+
+        // TV kiosk mode rejects all mutating task operations fail-closed.
+        let mut kiosk = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            true,
+            ThemeId::SharbhDark,
+        );
+        assert_eq!(
+            kiosk.load_workspace_tasks(&ws_dir),
+            Err(SurfaceError::TvKioskReadOnly)
+        );
+        assert_eq!(
+            kiosk.run_ui_task("echo-check", Some(&ws_dir), None, 80, 24),
+            Err(SurfaceError::TvKioskReadOnly)
+        );
+        assert_eq!(
+            kiosk.confirm_ui_task_trust_and_run(Some(&ws_dir), None, 80, 24),
+            Err(SurfaceError::TvKioskReadOnly)
+        );
+        assert_eq!(
+            kiosk.dismiss_ui_task_trust_prompt(),
+            Err(SurfaceError::TvKioskReadOnly)
+        );
+
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        let _ = std::fs::remove_dir_all(&state_dir);
     }
 
     // Connection-loss recovery for the live chat event subscriber (task/fix-chat-connection-loss).

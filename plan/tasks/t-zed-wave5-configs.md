@@ -23,9 +23,9 @@ spec = "features/freeze.md"
 
 ## Status Evidence
 
-The [import tests](../../crates/srx-kit/tests/zed_config_import.rs) cover passive JSONC import and unsafe value rejection. They do not establish the live task and debug paths behind trust gates.
+The [import tests](../../crates/srx-kit/tests/zed_config_import.rs) cover passive JSONC import and unsafe value rejection. The [task panel state](../../crates/srx-ui/src/subsystems.rs) runs trusted tasks behind prompts. The live debug path remains open.
 
-Open gaps: [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1540](https://github.com/Tantrh/sharbh/issues/1540).
+Open gaps: [#1534](https://github.com/Tantrh/sharbh/issues/1534).
 
 ## Scope
 

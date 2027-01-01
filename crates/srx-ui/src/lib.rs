@@ -91,7 +91,8 @@ pub use security::{
     PreviewRenderer, PreviewUrlGuard, validate_outliner_asset_bytes,
 };
 pub use shell::{
-    DesktopShell, FirstFrameBootState, IDLE_PSS_EVICT_THRESHOLD_KIB, SmokeSummary, parse_theme_slug,
+    DesktopShell, FirstFrameBootState, IDLE_PSS_EVICT_THRESHOLD_KIB, SmokeSummary,
+    UiTaskDispatchOutcome, parse_theme_slug,
 };
 pub use shm::{
     MAX_SEQLOCK_RETRIES, MAX_VIEWPORT_COLS, MAX_VIEWPORT_ROWS, PACKED_CELL_LEN, ShmViewportReader,
@@ -128,9 +129,9 @@ pub use subsystems::{
     MediaCarouselItem, MediaCarouselState, NotebookOutlineEntry, NotebookPanel,
     NotebookVariableEntry, OutputLogLevel, OutputPanelLine, OutputPanelState, PluginListEntry,
     PluginsPanelState, PreviewSurfaceMode, ProcessExplorerPanelState, SimpleBrowserState,
-    SubsystemAction, TasksPanelState, TestExplorerPanel, TestPeekFailure, UiBreakpoint,
-    UiProcessEntry, UiTaskEntry, VisualPdfViewerState, WebviewIpcEnvelope, WebviewPanelBridge,
-    WorkspaceTrustUiState,
+    SubsystemAction, TaskRunRequestOutcome, TaskTrustPrompt, TasksPanelState, TestExplorerPanel,
+    TestPeekFailure, UiBreakpoint, UiProcessEntry, UiTaskEntry, UiTaskRun, VisualPdfViewerState,
+    WebviewIpcEnvelope, WebviewPanelBridge, WorkspaceTrustUiState,
 };
 pub use syntax::{MAX_SYNTAX_LINE_BYTES, SyntaxRole, tokenize_line};
 pub use terminal::{

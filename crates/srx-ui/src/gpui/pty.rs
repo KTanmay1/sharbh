@@ -1260,8 +1260,86 @@ pub fn render_terminal_pane(
                             "Tasks (Restricted Mode — execution blocked)"
                         }),
                 );
+                if let Some(prompt) = &tasks.pending_trust_prompt {
+                    let preview = if prompt.command_preview.is_empty() {
+                        prompt.task_label.clone()
+                    } else {
+                        format!("{} ({})", prompt.task_label, prompt.command_preview)
+                    };
+                    body = body.child(
+                        div()
+                            .id("task-trust-prompt")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_elevated))
+                            .text_color(rgba8(chrome.status_warn))
+                            .child(format!("Confirm trust to run: {preview}"))
+                            .child(
+                                div()
+                                    .text_color(rgba8(chrome.fg_muted))
+                                    .child(prompt.reason.clone()),
+                            )
+                            .when(!kiosk, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .id("task-trust-confirm")
+                                                .px_2()
+                                                .rounded(px(chip_r))
+                                                .bg(rgba8(chrome.accent_primary))
+                                                .text_color(rgba8(chrome.bg_canvas))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let res = this
+                                                        .confirm_ui_task_trust_and_run()
+                                                        .map(|_| ());
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                                .child("Trust & Run"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("task-trust-cancel")
+                                                .px_2()
+                                                .rounded(px(chip_r))
+                                                .bg(rgba8(chrome.bg_canvas))
+                                                .text_color(rgba8(chrome.fg_primary))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let res = this.dismiss_ui_task_trust_prompt();
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                                .child("Cancel"),
+                                        ),
+                                )
+                            }),
+                    );
+                }
                 for (idx, task) in tasks.tasks.iter().take(24).enumerate() {
                     let lbl_run = task.label.clone();
+                    let cmd_preview = task.command_preview();
+                    let cmd_suffix = if cmd_preview.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {cmd_preview}")
+                    };
+                    let run_suffix = match tasks.latest_run(&task.label) {
+                        Some(run) if run.alive => " · running".to_owned(),
+                        Some(run) => match run.exit_code {
+                            Some(code) => format!(" · exit {code}"),
+                            None => " · exited".to_owned(),
+                        },
+                        None => String::new(),
+                    };
                     body = body.child(
                         div()
                             .flex()
@@ -1270,15 +1348,17 @@ pub fn render_terminal_pane(
                             .justify_between()
                             .text_color(rgba8(chrome.fg_primary))
                             .child(format!(
-                                "{} [{}] · {}{}",
+                                "{} [{}] · {}{}{}{}",
                                 task.label,
                                 task.group,
                                 task.source,
+                                cmd_suffix,
                                 if task.auto_run_denied {
                                     " · review required"
                                 } else {
                                     ""
-                                }
+                                },
+                                run_suffix
                             ))
                             .when(!kiosk, |el| {
                                 el.child(

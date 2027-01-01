@@ -731,3 +731,145 @@ fn e2e_outliner_edit_patch_disk_and_secret_block() {
         "raw synthetic secret leaked to disk!"
     );
 }
+
+#[test]
+fn e2e_tasks_runner_trust_prompt_and_confined_terminal_pane() {
+    let h = LiveDesktopHarness::start("tasks-runner");
+    let srx_dir = h.workspace_root.join(".srx");
+    let vscode_dir = h.workspace_root.join(".vscode");
+    fs::create_dir_all(&srx_dir).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+    fs::create_dir_all(&vscode_dir).unwrap_or_else(|e| panic!("mkdir .vscode: {e}"));
+    fs::write(
+        srx_dir.join("tasks.toml"),
+        r#"
+version = 1
+
+[[tasks]]
+label = "greet"
+command = "/bin/echo"
+args = ["SHARBH_TASK_PTY_OK"]
+group = "build"
+"#,
+    )
+    .unwrap_or_else(|e| panic!("write tasks.toml: {e}"));
+    fs::write(
+        vscode_dir.join("tasks.json"),
+        r#"{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "vs-greet", "command": "/bin/echo", "args": ["SHARBH_VS_TASK_OK"], "group": "test" }
+  ]
+}"#,
+    )
+    .unwrap_or_else(|e| panic!("write tasks.json: {e}"));
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_live_view(&mut cx, h.state_dir.clone(), h.workspace_root.clone());
+
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(10),
+        "daemon connected",
+        |v| v.shell.live_state().connected,
+    );
+
+    let count = view.update(vcx, |v, cx| {
+        let loaded = v
+            .load_workspace_tasks()
+            .unwrap_or_else(|e| panic!("load_workspace_tasks: {e}"));
+        cx.notify();
+        loaded
+    });
+    assert_eq!(count, 2);
+    assert!(h.client().poll().sessions.is_empty());
+
+    // Untrusted repo surfaces a trust prompt and does not spawn a PTY session.
+    let err = view.update(vcx, |v, cx| {
+        let res = v.check_or_run_ui_task("greet");
+        cx.notify();
+        res
+    });
+    assert!(err.is_err());
+    view.read_with(vcx, |v, _| {
+        assert_eq!(v.bottom_drawer_tab, srx_kit::BottomPanelTab::Tasks);
+        assert!(
+            v.shell
+                .subsystems()
+                .tasks
+                .pending_trust_prompt
+                .as_ref()
+                .is_some_and(|p| p.task_label == "greet")
+        );
+        assert!(!v.shell.workspace_trusted());
+    });
+    assert!(h.client().poll().sessions.is_empty());
+
+    // Dismissing leaves workspace untrusted and spawns no process.
+    view.update(vcx, |v, cx| {
+        v.dismiss_ui_task_trust_prompt()
+            .unwrap_or_else(|e| panic!("dismiss: {e}"));
+        cx.notify();
+    });
+    view.read_with(vcx, |v, _| {
+        assert!(v.shell.subsystems().tasks.pending_trust_prompt.is_none());
+        assert!(!v.shell.workspace_trusted());
+    });
+
+    // Re-requesting and confirming spawns a live PTY session in the terminal pane.
+    let spawned = view.update(vcx, |v, cx| {
+        assert!(v.check_or_run_ui_task("greet").is_err());
+        let info = v
+            .confirm_ui_task_trust_and_run()
+            .unwrap_or_else(|e| panic!("confirm: {e}"));
+        cx.notify();
+        info
+    });
+    let info = spawned.unwrap_or_else(|| panic!("expected spawned task session"));
+    view.read_with(vcx, |v, _| {
+        assert!(v.shell.workspace_trusted());
+        assert_eq!(v.bottom_drawer_tab, srx_kit::BottomPanelTab::Terminal);
+        assert_eq!(
+            v.selected_session.as_deref(),
+            Some(info.session_id.as_str())
+        );
+    });
+
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(12),
+        "task PTY output rendered",
+        |v| {
+            let _ = v.poll_selected_session_incremental();
+            v.active_session_text().contains("SHARBH_TASK_PTY_OK")
+        },
+    );
+
+    // Imported .vscode/tasks.json task still requires explicit review.
+    let vs_err = view.update(vcx, |v, cx| {
+        let res = v.check_or_run_ui_task("vs-greet");
+        cx.notify();
+        res
+    });
+    assert!(vs_err.is_err());
+    let vs_spawned = view.update(vcx, |v, cx| {
+        let info = v
+            .confirm_ui_task_trust_and_run()
+            .unwrap_or_else(|e| panic!("confirm vs-greet: {e}"));
+        cx.notify();
+        info
+    });
+    let _vs_info = vs_spawned.unwrap_or_else(|| panic!("expected spawned vs-greet session"));
+
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(12),
+        "VS Code imported task PTY output rendered",
+        |v| {
+            let _ = v.poll_selected_session_incremental();
+            v.active_session_text().contains("SHARBH_VS_TASK_OK")
+        },
+    );
+}

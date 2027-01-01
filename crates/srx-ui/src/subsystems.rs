@@ -1128,6 +1128,174 @@ pub struct UiTaskEntry {
     pub depends_on: Vec<String>,
     pub source: String,
     pub auto_run_denied: bool,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+impl UiTaskEntry {
+    /// Converts a validated kernel [`srx_kernel::TaskSpec`] into a UI task entry.
+    pub fn from_kernel_spec(spec: &srx_kernel::TaskSpec, source: &str) -> Self {
+        let group = match spec.group {
+            srx_kernel::TaskGroup::Build => "build",
+            srx_kernel::TaskGroup::Test => "test",
+            srx_kernel::TaskGroup::Clean => "clean",
+            srx_kernel::TaskGroup::None => "task",
+        };
+        Self {
+            label: spec.label.clone(),
+            group: group.to_owned(),
+            depends_on: spec.depends_on.clone(),
+            source: source.to_owned(),
+            auto_run_denied: spec.auto_run_denied,
+            command: spec.command.clone(),
+            args: spec.args.clone(),
+            cwd: spec.cwd.clone(),
+        }
+    }
+
+    /// Formats a bounded display preview of the executable and arguments.
+    pub fn command_preview(&self) -> String {
+        if self.command.trim().is_empty() {
+            return String::new();
+        }
+        let mut parts = Vec::with_capacity(self.args.len().saturating_add(1));
+        parts.push(self.command.as_str());
+        for arg in &self.args {
+            parts.push(arg.as_str());
+        }
+        sanitize_market_text(&parts.join(" "), 256)
+    }
+}
+
+/// Trust confirmation prompt surfaced before launching an untrusted or unreviewed task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskTrustPrompt {
+    pub task_label: String,
+    pub command_preview: String,
+    pub reason: String,
+}
+
+/// Outcome returned when attempting to start a task from [`TasksPanelState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskRunRequestOutcome {
+    PromptRequired(TaskTrustPrompt),
+    Authorized(UiTaskEntry),
+}
+
+/// Recorded execution bound to a live or exited `srxd` PTY session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiTaskRun {
+    pub task_label: String,
+    pub session_id: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub alive: bool,
+    pub exit_code: Option<i32>,
+}
+
+fn read_regular_task_manifest_capped(
+    path: &std::path::Path,
+) -> Result<Option<String>, SurfaceError> {
+    use std::io::Read;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(SurfaceError::Platform(format!(
+                "failed to stat task manifest {}: {err}",
+                path.display()
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(SurfaceError::Platform(format!(
+            "refusing non-regular task manifest: {}",
+            path.display()
+        )));
+    }
+    let cap = srx_kernel::MAX_TASKS_MANIFEST_BYTES as u64;
+    if meta.len() > cap {
+        return Err(SurfaceError::Platform(format!(
+            "task manifest exceeds {cap} bytes: {}",
+            path.display()
+        )));
+    }
+    let file = std::fs::File::open(path).map_err(|err| {
+        SurfaceError::Platform(format!(
+            "failed to open task manifest {}: {err}",
+            path.display()
+        ))
+    })?;
+    let mut buf = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| {
+            SurfaceError::Platform(format!(
+                "failed to read task manifest {}: {err}",
+                path.display()
+            ))
+        })?;
+    if buf.len() as u64 > cap {
+        return Err(SurfaceError::Platform(format!(
+            "task manifest exceeds {cap} bytes: {}",
+            path.display()
+        )));
+    }
+    String::from_utf8(buf).map(Some).map_err(|err| {
+        SurfaceError::Platform(format!(
+            "task manifest is not valid UTF-8 {}: {err}",
+            path.display()
+        ))
+    })
+}
+
+fn check_non_symlink_dir(path: &std::path::Path) -> Result<bool, SurfaceError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(SurfaceError::Platform(format!(
+            "refusing symlinked task directory: {}",
+            path.display()
+        ))),
+        Ok(m) => Ok(m.file_type().is_dir()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(SurfaceError::Platform(format!(
+            "failed to stat task directory {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+fn validate_task_cwd_field(raw: &str) -> Result<String, SurfaceError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 1_024 {
+        return Err(SurfaceError::Platform(
+            "task cwd must be 1..=1024 bytes".to_owned(),
+        ));
+    }
+    if trimmed.contains(['\0', '\\'])
+        || trimmed.chars().any(|c| {
+            c.is_control() || srx_icons::is_bidi_control(c) || srx_policy::is_invisible_format(c)
+        })
+    {
+        return Err(SurfaceError::Platform(
+            "task cwd contains forbidden characters".to_owned(),
+        ));
+    }
+    for comp in std::path::Path::new(trimmed).components() {
+        if matches!(
+            comp,
+            std::path::Component::ParentDir | std::path::Component::Prefix(_)
+        ) {
+            return Err(SurfaceError::Platform(
+                "task cwd must not contain parent traversal or prefix".to_owned(),
+            ));
+        }
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Fail-closed Tasks panel state respecting workspace trust.
@@ -1135,6 +1303,9 @@ pub struct UiTaskEntry {
 pub struct TasksPanelState {
     pub tasks: Vec<UiTaskEntry>,
     pub workspace_trusted: bool,
+    pub pending_trust_prompt: Option<TaskTrustPrompt>,
+    pub runs: Vec<UiTaskRun>,
+    pub active_task_session_id: Option<String>,
 }
 
 impl TasksPanelState {
@@ -1143,6 +1314,17 @@ impl TasksPanelState {
         entry.label = sanitize_market_text(&entry.label, 128);
         entry.group = sanitize_market_text(&entry.group, 64);
         entry.source = sanitize_market_text(&entry.source, 64);
+        entry.command = sanitize_market_text(entry.command.trim(), 512);
+        entry.args = entry
+            .args
+            .iter()
+            .take(srx_kernel::MAX_TASK_ARGS)
+            .map(|a| sanitize_market_text(a, 4_096))
+            .collect();
+        entry.cwd = match entry.cwd.take() {
+            Some(raw) if !raw.trim().is_empty() => Some(validate_task_cwd_field(&raw)?),
+            _ => None,
+        };
         entry.depends_on = entry
             .depends_on
             .iter()
@@ -1163,6 +1345,37 @@ impl TasksPanelState {
         Ok(())
     }
 
+    /// Passively loads `.srx/tasks.toml` and `.vscode/tasks.json` without executing any process.
+    pub fn load_workspace_manifests(
+        &mut self,
+        workspace_root: &std::path::Path,
+    ) -> Result<usize, SurfaceError> {
+        let mut loaded = 0usize;
+        let srx_dir = workspace_root.join(".srx");
+        if check_non_symlink_dir(&srx_dir)?
+            && let Some(raw) = read_regular_task_manifest_capped(&srx_dir.join("tasks.toml"))?
+        {
+            let manifest = srx_kernel::TasksManifest::from_toml(&raw)
+                .map_err(|e| SurfaceError::Platform(format!("invalid .srx/tasks.toml: {e}")))?;
+            for spec in &manifest.tasks {
+                self.register(UiTaskEntry::from_kernel_spec(spec, ".srx/tasks.toml"))?;
+                loaded = loaded.saturating_add(1);
+            }
+        }
+        let vscode_dir = workspace_root.join(".vscode");
+        if check_non_symlink_dir(&vscode_dir)?
+            && let Some(raw) = read_regular_task_manifest_capped(&vscode_dir.join("tasks.json"))?
+        {
+            let manifest = srx_kernel::import_vscode_tasks_jsonc(&raw)
+                .map_err(|e| SurfaceError::Platform(format!("invalid .vscode/tasks.json: {e}")))?;
+            for spec in &manifest.tasks {
+                self.register(UiTaskEntry::from_kernel_spec(spec, ".vscode/tasks.json"))?;
+                loaded = loaded.saturating_add(1);
+            }
+        }
+        Ok(loaded)
+    }
+
     /// Checks whether `label` is allowed to execute under current trust rules.
     pub fn can_run(&self, label: &str) -> Result<(), SurfaceError> {
         let Some(task) = self.tasks.iter().find(|t| t.label == label) else {
@@ -1179,6 +1392,150 @@ impl TasksPanelState {
             )));
         }
         Ok(())
+    }
+
+    /// Evaluates trust rules for `label` and records a pending confirmation prompt when denied.
+    pub fn request_run(&mut self, label: &str) -> Result<TaskRunRequestOutcome, SurfaceError> {
+        let Some(task) = self.tasks.iter().find(|t| t.label == label).cloned() else {
+            return Err(SurfaceError::Platform(format!("task not found: {label}")));
+        };
+        if !self.workspace_trusted {
+            let prompt = TaskTrustPrompt {
+                task_label: task.label.clone(),
+                command_preview: task.command_preview(),
+                reason: "Workspace is untrusted. Confirm trust before running tasks.".to_owned(),
+            };
+            self.pending_trust_prompt = Some(prompt.clone());
+            return Ok(TaskRunRequestOutcome::PromptRequired(prompt));
+        }
+        if task.auto_run_denied {
+            let prompt = TaskTrustPrompt {
+                task_label: task.label.clone(),
+                command_preview: task.command_preview(),
+                reason: format!(
+                    "Task '{}' requires explicit review before running (imported auto-run denied).",
+                    task.label
+                ),
+            };
+            self.pending_trust_prompt = Some(prompt.clone());
+            return Ok(TaskRunRequestOutcome::PromptRequired(prompt));
+        }
+        self.pending_trust_prompt = None;
+        Ok(TaskRunRequestOutcome::Authorized(task))
+    }
+
+    /// Confirms the pending trust prompt, marks workspace trusted, and approves that task.
+    pub fn confirm_pending_prompt(&mut self) -> Result<UiTaskEntry, SurfaceError> {
+        let Some(prompt) = self.pending_trust_prompt.take() else {
+            return Err(SurfaceError::Platform(
+                "no pending task trust prompt to confirm".to_owned(),
+            ));
+        };
+        self.workspace_trusted = true;
+        let Some(task) = self.tasks.iter_mut().find(|t| t.label == prompt.task_label) else {
+            return Err(SurfaceError::Platform(format!(
+                "task not found: {}",
+                prompt.task_label
+            )));
+        };
+        task.auto_run_denied = false;
+        Ok(task.clone())
+    }
+
+    /// Dismisses any pending trust prompt without granting workspace trust.
+    pub fn dismiss_pending_prompt(&mut self) {
+        self.pending_trust_prompt = None;
+    }
+
+    /// Validates `task` and builds a `srxd` [`srx_proto::SessionSpawnReq`] with explicit `argv`.
+    pub fn build_spawn_request(
+        task: &UiTaskEntry,
+        workspace_root: Option<&std::path::Path>,
+        worktree_id: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<srx_proto::SessionSpawnReq, SurfaceError> {
+        let spec = srx_kernel::TaskSpec {
+            label: task.label.clone(),
+            command: task.command.clone(),
+            args: task.args.clone(),
+            cwd: task.cwd.clone(),
+            env: BTreeMap::new(),
+            group: srx_kernel::TaskGroup::None,
+            depends_on: task.depends_on.clone(),
+            problem_matchers: Vec::new(),
+            presentation: srx_kernel::TaskPresentation::default(),
+            is_background: false,
+            auto_run_denied: task.auto_run_denied,
+        };
+        spec.validate()
+            .map_err(|e| SurfaceError::Platform(format!("task '{}' rejected: {e}", task.label)))?;
+        let resolved_cwd = match task.cwd.as_deref() {
+            Some(raw) => {
+                let clean = validate_task_cwd_field(raw)?;
+                if std::path::Path::new(&clean).is_absolute() {
+                    return Err(SurfaceError::Platform(format!(
+                        "task '{}' cwd must be relative to workspace root",
+                        task.label
+                    )));
+                }
+                let root = workspace_root.ok_or_else(|| {
+                    SurfaceError::Platform(format!(
+                        "workspace root required to resolve task '{}' cwd",
+                        task.label
+                    ))
+                })?;
+                Some(root.join(clean).display().to_string())
+            }
+            None => workspace_root.map(|p| p.display().to_string()),
+        };
+        Ok(srx_proto::SessionSpawnReq {
+            worktree_id,
+            cwd: resolved_cwd,
+            program: Some(task.command.clone()),
+            args: task.args.clone(),
+            cols: Some(cols),
+            rows: Some(rows),
+        })
+    }
+
+    /// Records a launched task PTY session, capped at [`MAX_UI_TASKS`].
+    pub fn record_started_run(
+        &mut self,
+        task_label: &str,
+        session_id: String,
+        program: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+    ) {
+        if self.runs.len() >= MAX_UI_TASKS {
+            self.runs.remove(0);
+        }
+        self.active_task_session_id = Some(session_id.clone());
+        self.runs.push(UiTaskRun {
+            task_label: task_label.to_owned(),
+            session_id,
+            program,
+            args,
+            cwd,
+            alive: true,
+            exit_code: None,
+        });
+    }
+
+    /// Updates live status and exit code for a recorded task session.
+    pub fn update_run_status(&mut self, session_id: &str, alive: bool, exit_code: Option<i32>) {
+        for run in &mut self.runs {
+            if run.session_id == session_id {
+                run.alive = alive;
+                run.exit_code = exit_code;
+            }
+        }
+    }
+
+    /// Returns the most recent recorded run for `label`, if any.
+    pub fn latest_run(&self, label: &str) -> Option<&UiTaskRun> {
+        self.runs.iter().rev().find(|r| r.task_label == label)
     }
 }
 
@@ -1452,6 +1809,17 @@ impl IdeSubsystemsState {
             SubsystemAction::WorkspaceSetTrusted(trusted) => {
                 self.workspace_trust.trusted = trusted;
                 self.tasks.workspace_trusted = trusted;
+                if trusted
+                    && let Some(ref prompt) = self.tasks.pending_trust_prompt
+                    && self
+                        .tasks
+                        .tasks
+                        .iter()
+                        .find(|t| t.label == prompt.task_label)
+                        .is_some_and(|t| !t.auto_run_denied)
+                {
+                    self.tasks.pending_trust_prompt = None;
+                }
             }
             SubsystemAction::WorkspaceAddRoot(root) => {
                 let clean = sanitize_market_text(root.trim(), 256);
@@ -1850,6 +2218,9 @@ mod marketplace_tests {
             depends_on: deps,
             source: "repo".to_owned(),
             auto_run_denied: false,
+            command: "/bin/echo".to_owned(),
+            args: vec!["ok".to_owned()],
+            cwd: None,
         };
         for i in 0..super::MAX_UI_TASKS {
             assert!(
@@ -1868,5 +2239,128 @@ mod marketplace_tests {
         );
         assert_eq!(tasks.tasks[0].depends_on, vec!["dep1"]);
         assert!(tasks.register(make_task("overflow", Vec::new())).is_err());
+    }
+
+    #[test]
+    fn tasks_panel_loads_manifests_gates_trust_and_rejects_shell_wrappers() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-tasks-panel-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let srx_dir = dir.join(".srx");
+        let vscode_dir = dir.join(".vscode");
+        assert!(std::fs::create_dir_all(&srx_dir).is_ok());
+        assert!(std::fs::create_dir_all(&vscode_dir).is_ok());
+        assert!(
+            std::fs::write(
+                srx_dir.join("tasks.toml"),
+                r#"
+version = 1
+
+[[tasks]]
+label = "greet"
+command = "/bin/echo"
+args = ["hello"]
+group = "build"
+"#,
+            )
+            .is_ok()
+        );
+        assert!(
+            std::fs::write(
+                vscode_dir.join("tasks.json"),
+                r#"{
+  // Passive import test
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "vs-greet", "command": "/bin/echo", "args": ["from-vs"], "group": "test" }
+  ]
+}"#,
+            )
+            .is_ok()
+        );
+
+        let mut panel = super::TasksPanelState::default();
+        let loaded = panel.load_workspace_manifests(&dir);
+        assert_eq!(loaded.ok(), Some(2));
+        assert!(!panel.workspace_trusted);
+        let vs = panel.tasks.iter().find(|t| t.label == "vs-greet");
+        assert!(vs.is_some_and(|t| t.auto_run_denied));
+
+        // Untrusted workspace prompts instead of authorizing execution.
+        let req = panel.request_run("greet");
+        assert!(matches!(
+            req,
+            Ok(super::TaskRunRequestOutcome::PromptRequired(ref p)) if p.task_label == "greet"
+        ));
+        panel.dismiss_pending_prompt();
+        assert!(panel.pending_trust_prompt.is_none());
+        assert!(!panel.workspace_trusted);
+
+        // Confirming prompt trusts workspace and authorizes the confirmed task.
+        let _ = panel.request_run("greet");
+        let confirmed = panel.confirm_pending_prompt();
+        assert!(matches!(confirmed, Ok(ref t) if t.label == "greet"));
+        assert!(panel.workspace_trusted);
+        let spawn = confirmed.and_then(|t| {
+            super::TasksPanelState::build_spawn_request(&t, Some(&dir), None, 80, 24)
+        });
+        assert!(matches!(
+            spawn,
+            Ok(ref s) if s.program.as_deref() == Some("/bin/echo") && s.args == vec!["hello"]
+        ));
+
+        // Imported VS Code task stays gated until explicitly confirmed.
+        let vs_req = panel.request_run("vs-greet");
+        assert!(matches!(
+            vs_req,
+            Ok(super::TaskRunRequestOutcome::PromptRequired(ref p)) if p.task_label == "vs-greet"
+        ));
+        let vs_confirmed = panel.confirm_pending_prompt();
+        assert!(matches!(vs_confirmed, Ok(ref t) if t.label == "vs-greet" && !t.auto_run_denied));
+
+        // Shell wrappers and traversal cwd are rejected fail-closed.
+        let shell_task = super::UiTaskEntry {
+            label: "bad-shell".to_owned(),
+            group: "task".to_owned(),
+            depends_on: Vec::new(),
+            source: ".srx/tasks.toml".to_owned(),
+            auto_run_denied: false,
+            command: "/bin/sh".to_owned(),
+            args: vec!["-c".to_owned(), "echo nope".to_owned()],
+            cwd: None,
+        };
+        assert!(
+            super::TasksPanelState::build_spawn_request(&shell_task, Some(&dir), None, 80, 24)
+                .is_err()
+        );
+        let traversal_task = super::UiTaskEntry {
+            label: "bad-cwd".to_owned(),
+            group: "task".to_owned(),
+            depends_on: Vec::new(),
+            source: ".srx/tasks.toml".to_owned(),
+            auto_run_denied: false,
+            command: "/bin/echo".to_owned(),
+            args: vec!["nope".to_owned()],
+            cwd: Some("../outside".to_owned()),
+        };
+        assert!(panel.register(traversal_task).is_err());
+
+        // Symlinked task manifest is rejected.
+        #[cfg(unix)]
+        {
+            let target = dir.join("real.toml");
+            let sym_dir = dir.join("symws");
+            let sym_srx = sym_dir.join(".srx");
+            assert!(std::fs::write(&target, "version = 1\ntasks = []\n").is_ok());
+            assert!(std::fs::create_dir_all(&sym_srx).is_ok());
+            assert!(std::os::unix::fs::symlink(&target, sym_srx.join("tasks.toml")).is_ok());
+            let mut sym_panel = super::TasksPanelState::default();
+            assert!(sym_panel.load_workspace_manifests(&sym_dir).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

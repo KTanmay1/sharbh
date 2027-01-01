@@ -2261,6 +2261,9 @@ fn rscode_desktop_ux_bottom_tabs_chrome_toggles_preview_and_trust() {
                 depends_on: Vec::new(),
                 source: ".srx/tasks.toml".to_owned(),
                 auto_run_denied: false,
+                command: "cargo".to_owned(),
+                args: vec!["build".to_owned()],
+                cwd: None,
             },
         ))
         .unwrap_or_else(|e| panic!("register task: {e}"));
@@ -2934,6 +2937,9 @@ fn rscode_interactive_merge_lsp_previews_layouts_and_drawer_controls() {
                 depends_on: Vec::new(),
                 source: ".srx/tasks.toml".to_owned(),
                 auto_run_denied: false,
+                command: "cargo".to_owned(),
+                args: vec!["test".to_owned()],
+                cwd: None,
             },
         ))
         .unwrap_or_else(|e| panic!("task reg: {e}"));

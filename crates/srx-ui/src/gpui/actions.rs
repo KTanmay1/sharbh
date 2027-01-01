@@ -5879,6 +5879,7 @@ impl SharbhDesktopView {
                 self.shell.dispatch_subsystem_action(
                     crate::subsystems::SubsystemAction::WorkspaceSetTrusted(next),
                 )?;
+                self.zed_delta.workspace_trusted = next;
                 self.status_message = if next {
                     "Workspace marked Trusted.".to_owned()
                 } else {

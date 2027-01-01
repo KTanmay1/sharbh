@@ -2325,12 +2325,128 @@ impl DesktopShell {
         if self.kiosk_tv && action.is_mutating() {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        if let crate::subsystems::SubsystemAction::WorkspaceSetTrusted(trusted) = &action {
+            self.workspace_trusted = *trusted;
+        }
         let region = action.target_region();
         self.subsystems_mut().apply(action)?;
         self.parts.mark_dirty(region);
         self.render_guard.reset_counters();
         self.parts
             .flush_dirty(&mut self.render_guard, &RenderBudget::default())
+    }
+
+    /// Passively loads `.srx/tasks.toml` and `.vscode/tasks.json` into the Tasks panel.
+    pub fn load_workspace_tasks(
+        &mut self,
+        workspace_root: &std::path::Path,
+    ) -> Result<usize, SurfaceError> {
+        if self.kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let count = self
+            .subsystems_mut()
+            .tasks
+            .load_workspace_manifests(workspace_root)?;
+        self.parts.mark_dirty(PartRegion::TerminalDock);
+        Ok(count)
+    }
+
+    /// Runs a task in a confined `srxd` PTY session, or returns a trust prompt without spawning.
+    pub fn run_ui_task(
+        &mut self,
+        label: &str,
+        workspace_root: Option<&std::path::Path>,
+        worktree_id: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<UiTaskDispatchOutcome, SurfaceError> {
+        if self.kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let trusted = self.workspace_trusted;
+        let outcome = {
+            let tasks = &mut self.subsystems_mut().tasks;
+            tasks.workspace_trusted = trusted;
+            tasks.request_run(label)?
+        };
+        match outcome {
+            crate::subsystems::TaskRunRequestOutcome::PromptRequired(prompt) => {
+                self.parts.mark_dirty(PartRegion::TerminalDock);
+                Ok(UiTaskDispatchOutcome::PromptRequired(prompt))
+            }
+            crate::subsystems::TaskRunRequestOutcome::Authorized(task) => {
+                let req = crate::subsystems::TasksPanelState::build_spawn_request(
+                    &task,
+                    workspace_root,
+                    worktree_id,
+                    cols,
+                    rows,
+                )?;
+                let result = self.dispatch_live_action(DesktopLiveAction::SpawnSession(req))?;
+                let DesktopLiveResult::Session(info) = result else {
+                    return Err(SurfaceError::Platform(
+                        "unexpected srxd response for SpawnSession".to_owned(),
+                    ));
+                };
+                self.subsystems_mut().tasks.record_started_run(
+                    &task.label,
+                    info.session_id.clone(),
+                    task.command,
+                    task.args,
+                    Some(info.cwd.clone()),
+                );
+                self.parts.mark_dirty(PartRegion::TerminalDock);
+                Ok(UiTaskDispatchOutcome::Started(info))
+            }
+        }
+    }
+
+    /// Confirms the pending task trust prompt, trusts the workspace, and spawns the task PTY.
+    pub fn confirm_ui_task_trust_and_run(
+        &mut self,
+        workspace_root: Option<&std::path::Path>,
+        worktree_id: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<srx_proto::LiveSessionInfo, SurfaceError> {
+        if self.kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let task = self.subsystems_mut().tasks.confirm_pending_prompt()?;
+        self.set_workspace_trusted(true);
+        let req = crate::subsystems::TasksPanelState::build_spawn_request(
+            &task,
+            workspace_root,
+            worktree_id,
+            cols,
+            rows,
+        )?;
+        let result = self.dispatch_live_action(DesktopLiveAction::SpawnSession(req))?;
+        let DesktopLiveResult::Session(info) = result else {
+            return Err(SurfaceError::Platform(
+                "unexpected srxd response for SpawnSession".to_owned(),
+            ));
+        };
+        self.subsystems_mut().tasks.record_started_run(
+            &task.label,
+            info.session_id.clone(),
+            task.command,
+            task.args,
+            Some(info.cwd.clone()),
+        );
+        self.parts.mark_dirty(PartRegion::TerminalDock);
+        Ok(info)
+    }
+
+    /// Dismisses any pending task trust prompt without changing workspace trust.
+    pub fn dismiss_ui_task_trust_prompt(&mut self) -> Result<(), SurfaceError> {
+        if self.kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.subsystems_mut().tasks.dismiss_pending_prompt();
+        self.parts.mark_dirty(PartRegion::TerminalDock);
+        Ok(())
     }
 
     /// Returns the active WebView count (always `0` in `v0.1.0`).
@@ -2378,6 +2494,13 @@ impl DesktopShell {
             daemon_proto: self.daemon_proto,
         })
     }
+}
+
+/// Outcome returned by [`DesktopShell::run_ui_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiTaskDispatchOutcome {
+    PromptRequired(crate::subsystems::TaskTrustPrompt),
+    Started(srx_proto::LiveSessionInfo),
 }
 
 /// Parses any canonical 22-theme slug, bare family slug, or legacy alias.

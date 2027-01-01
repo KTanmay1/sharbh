@@ -22,9 +22,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [task panel state](../../crates/srx-ui/src/subsystems.rs) tracks tasks and trust. It does not establish that a trusted task runs in a pane.
+The [task panel state](../../crates/srx-ui/src/subsystems.rs) loads `.srx/tasks.toml` and `.vscode/tasks.json` manifests passively. Trusted tasks launch in confined `srxd` PTY sessions in the terminal pane. Untrusted repositories and imported tasks show a confirmation prompt before any process starts. Live tests in [live_desktop.rs](../../crates/srx-ui/tests/live_desktop.rs) and [desktop_live_e2e.rs](../../crates/srx-ui/tests/desktop_live_e2e.rs) verify this flow.
 
-Open gaps: [#1540](https://github.com/Tantrh/sharbh/issues/1540), [#1541](https://github.com/Tantrh/sharbh/issues/1541).
+Open gaps: [#1541](https://github.com/Tantrh/sharbh/issues/1541).
 
 ## Scope
 

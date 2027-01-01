@@ -309,6 +309,11 @@ impl SharbhDesktopView {
                 .feed(&resp.data_utf8);
             self.stream_poll_count = self.stream_poll_count.saturating_add(1);
         }
+        self.shell.subsystems_mut().tasks.update_run_status(
+            &session_id,
+            resp.alive,
+            resp.exit_code,
+        );
         let state = if resp.alive { "alive" } else { "exited" };
         if let srx_kit::CursorUpdate::Reset(reason) = update {
             self.status_message = format!(

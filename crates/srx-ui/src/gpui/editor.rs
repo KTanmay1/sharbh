@@ -2451,13 +2451,130 @@ impl SharbhDesktopView {
         self.resolve_active_merge_conflict(cid, resolution)
     }
 
-    /// Validates whether a declared task can run under current Workspace Trust and auto-run rules.
+    fn spawn_authorized_ui_task(
+        &mut self,
+        task: &crate::subsystems::UiTaskEntry,
+    ) -> Result<Option<srx_proto::LiveSessionInfo>, SurfaceError> {
+        self.terminal_drawer_open = true;
+        self.bottom_drawer_tab = srx_kit::BottomPanelTab::Terminal;
+        self.mark_region_dirty(PartRegion::TerminalDock);
+        if self.shell.daemon_state_dir().is_some() {
+            let req = crate::subsystems::TasksPanelState::build_spawn_request(
+                task,
+                self.workspace.root.as_deref(),
+                self.selected_worktree.clone(),
+                crate::terminal::DEFAULT_TERM_COLS as u16,
+                crate::terminal::DEFAULT_TERM_ROWS as u16,
+            )?;
+            let result = self
+                .shell
+                .dispatch_live_action(crate::daemon::DesktopLiveAction::SpawnSession(req))?;
+            let crate::daemon::DesktopLiveResult::Session(info) = result else {
+                return Err(SurfaceError::Platform(
+                    "unexpected srxd response for SpawnSession".to_owned(),
+                ));
+            };
+            let sid = info.session_id.clone();
+            self.shell.subsystems_mut().tasks.record_started_run(
+                &task.label,
+                sid.clone(),
+                task.command.clone(),
+                task.args.clone(),
+                Some(info.cwd.clone()),
+            );
+            self.selected_session = Some(sid.clone());
+            self.terminal_emulators
+                .entry(sid.clone())
+                .or_insert_with(|| {
+                    crate::terminal::TerminalScreen::new(
+                        crate::terminal::DEFAULT_TERM_COLS,
+                        crate::terminal::DEFAULT_TERM_ROWS,
+                    )
+                });
+            self.status_message =
+                format!("Running task '{}' in terminal session {sid}.", task.label);
+            return Ok(Some(info));
+        }
+        if !task.command.trim().is_empty() {
+            let _ = crate::subsystems::TasksPanelState::build_spawn_request(
+                task,
+                self.workspace.root.as_deref(),
+                self.selected_worktree.clone(),
+                crate::terminal::DEFAULT_TERM_COLS as u16,
+                crate::terminal::DEFAULT_TERM_ROWS as u16,
+            )?;
+        }
+        self.status_message = format!("Task '{}' authorized for execution.", task.label);
+        Ok(None)
+    }
+
+    /// Passively loads `.srx/tasks.toml` and `.vscode/tasks.json` into the Tasks panel.
+    pub fn load_workspace_tasks(&mut self) -> Result<usize, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let Some(root) = self.workspace.root.clone() else {
+            return Err(SurfaceError::Platform(
+                "no workspace directory configured".to_owned(),
+            ));
+        };
+        let count = self.shell.load_workspace_tasks(&root)?;
+        self.mark_region_dirty(PartRegion::TerminalDock);
+        self.status_message = format!("Loaded {count} workspace task(s) passively.");
+        Ok(count)
+    }
+
+    /// Validates trust and launches a task in a confined `srxd` PTY session when authorized.
     pub fn check_or_run_ui_task(&mut self, label: &str) -> Result<(), SurfaceError> {
         if self.shell.is_kiosk_tv() {
             return Err(SurfaceError::TvKioskReadOnly);
         }
-        self.shell.subsystems().tasks.can_run(label)?;
-        self.status_message = format!("Task '{label}' authorized for execution.");
+        let outcome = {
+            let trusted =
+                self.shell.workspace_trusted() || self.shell.subsystems().workspace_trust.trusted;
+            let tasks = &mut self.shell.subsystems_mut().tasks;
+            tasks.workspace_trusted = trusted;
+            tasks.request_run(label)?
+        };
+        match outcome {
+            crate::subsystems::TaskRunRequestOutcome::PromptRequired(prompt) => {
+                self.terminal_drawer_open = true;
+                self.bottom_drawer_tab = srx_kit::BottomPanelTab::Tasks;
+                self.mark_region_dirty(PartRegion::TerminalDock);
+                self.status_message = format!(
+                    "Trust required before running task '{}'.",
+                    prompt.task_label
+                );
+                Err(SurfaceError::Platform(prompt.reason))
+            }
+            crate::subsystems::TaskRunRequestOutcome::Authorized(task) => {
+                let _ = self.spawn_authorized_ui_task(&task)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Confirms the pending task trust prompt, marks workspace trusted, and launches the task.
+    pub fn confirm_ui_task_trust_and_run(
+        &mut self,
+    ) -> Result<Option<srx_proto::LiveSessionInfo>, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let task = self.shell.subsystems_mut().tasks.confirm_pending_prompt()?;
+        self.shell.set_workspace_trusted(true);
+        self.zed_delta.workspace_trusted = true;
+        self.spawn_authorized_ui_task(&task)
+    }
+
+    /// Dismisses any pending task trust prompt without changing workspace trust.
+    pub fn dismiss_ui_task_trust_prompt(&mut self) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.shell.dismiss_ui_task_trust_prompt()?;
+        self.mark_region_dirty(PartRegion::TerminalDock);
+        self.status_message = "Canceled task launch; workspace remains untrusted.".to_owned();
         Ok(())
     }
 
