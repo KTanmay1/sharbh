@@ -3192,6 +3192,37 @@ pub fn parse_surface_config_layers(
     resolve_surface_config_layers(org_mdm_toml, false, user_global_toml, repo_toml)
 }
 
+fn sanitize_kernel_label(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in raw
+        .chars()
+        .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
+        .enumerate()
+    {
+        if count >= max_chars {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
+fn apply_org_mdm_malformed_lock(cfg: &mut SurfaceConfig) {
+    cfg.profile = srx_proto::FidelityProfile::Flat.as_str().to_owned();
+    cfg.backdrop_mode = "opaque".to_owned();
+    cfg.org_mdm_max_fidelity = Some(srx_proto::FidelityProfile::Flat.as_str().to_owned());
+    cfg.org_mdm_min_opacity_pct = Some(100);
+    cfg.effective_chrome_opacity_pct = 100;
+    if cfg.chrome_opacity_clamp_reason.is_none() {
+        cfg.chrome_opacity_clamp_reason = Some("org_mdm_malformed".to_owned());
+    }
+}
+
 /// Resolves `[surface]` config across monotonic tighten-only `ConfigLayer 0..=4`:
 /// `BuiltIn(0)` -> `UserGlobal(1)` -> `TrustedRepoHead(2)` -> `Cli(3)` -> `OrgMdm(4)`.
 ///
@@ -3279,11 +3310,17 @@ pub fn resolve_surface_config_layers(
 
     // ConfigLayer::TrustedRepoHead(2) — reject all surface/graphics/shader/ui keys
     if let Some(raw) = repo_toml {
+        const MAX_REJECTED_REPO_SURFACE_KEYS: usize = 64;
+        const MAX_REJECTED_REPO_KEY_CHARS: usize = 128;
         match raw.parse::<toml_edit::DocumentMut>() {
             Ok(doc) => {
                 let scrubber = LinearSecretMatcher::new();
                 let mut push_rejected = |key: &str| {
-                    let (clean, _) = scrubber.redact(key);
+                    if cfg.rejected_repo_surface_keys.len() >= MAX_REJECTED_REPO_SURFACE_KEYS {
+                        return;
+                    }
+                    let (redacted, _) = scrubber.redact(key);
+                    let clean = sanitize_kernel_label(&redacted, MAX_REJECTED_REPO_KEY_CHARS);
                     if !cfg.rejected_repo_surface_keys.contains(&clean) {
                         cfg.rejected_repo_surface_keys.push(clean);
                     }
@@ -3328,63 +3365,58 @@ pub fn resolve_surface_config_layers(
     if let Some(raw) = org_mdm_toml {
         match raw.parse::<toml_edit::DocumentMut>() {
             Ok(doc) => {
-                if let Some(surf_tbl) = doc.get("surface").and_then(toml_edit::Item::as_table_like)
-                {
-                    if let Some(s) = surf_tbl
-                        .get("max_fidelity")
-                        .and_then(toml_edit::Item::as_str)
-                    {
-                        cfg.org_mdm_max_fidelity = Some(
-                            srx_proto::FidelityProfile::parse_str(s)
-                                .unwrap_or(srx_proto::FidelityProfile::Flat)
-                                .as_str()
-                                .to_owned(),
-                        );
-                    }
-                    if let Some(d) = surf_tbl.get("density").and_then(toml_edit::Item::as_str)
-                        && let Some(parsed) = srx_proto::UiDensity::parse_str(d)
-                    {
-                        cfg.org_mdm_locked_density = Some(parsed.as_str().to_owned());
-                    }
-                    if let Some(cp) = surf_tbl
-                        .get("chrome_posture")
-                        .and_then(toml_edit::Item::as_str)
-                        && let Some(parsed) = parse_chrome_posture_str(cp)
-                    {
-                        cfg.org_mdm_locked_chrome_posture = Some(parsed.to_owned());
-                    }
-                    if let Some(item) = surf_tbl.get("org_mdm_min_opacity_pct") {
-                        if let Some(min_pct) = parse_strict_pct_item(item) {
-                            cfg.org_mdm_min_opacity_pct = Some(min_pct);
-                        } else {
-                            cfg.org_mdm_min_opacity_pct = Some(100);
-                            cfg.effective_chrome_opacity_pct = 100;
-                            if cfg.chrome_opacity_clamp_reason.is_none() {
-                                cfg.chrome_opacity_clamp_reason =
-                                    Some("org_mdm_invalid_opacity".to_owned());
+                if let Some(surf_item) = doc.get("surface") {
+                    if let Some(surf_tbl) = surf_item.as_table_like() {
+                        if let Some(mf_item) = surf_tbl.get("max_fidelity") {
+                            cfg.org_mdm_max_fidelity = Some(
+                                mf_item
+                                    .as_str()
+                                    .and_then(srx_proto::FidelityProfile::parse_str)
+                                    .unwrap_or(srx_proto::FidelityProfile::Flat)
+                                    .as_str()
+                                    .to_owned(),
+                            );
+                        }
+                        if let Some(d) = surf_tbl.get("density").and_then(toml_edit::Item::as_str)
+                            && let Some(parsed) = srx_proto::UiDensity::parse_str(d)
+                        {
+                            cfg.org_mdm_locked_density = Some(parsed.as_str().to_owned());
+                        }
+                        if let Some(cp_item) = surf_tbl.get("chrome_posture") {
+                            cfg.org_mdm_locked_chrome_posture = Some(
+                                cp_item
+                                    .as_str()
+                                    .and_then(parse_chrome_posture_str)
+                                    .unwrap_or("pinned")
+                                    .to_owned(),
+                            );
+                        }
+                        if let Some(item) = surf_tbl.get("org_mdm_min_opacity_pct") {
+                            if let Some(min_pct) = parse_strict_pct_item(item) {
+                                cfg.org_mdm_min_opacity_pct = Some(min_pct);
+                            } else {
+                                cfg.org_mdm_min_opacity_pct = Some(100);
+                                cfg.effective_chrome_opacity_pct = 100;
+                                if cfg.chrome_opacity_clamp_reason.is_none() {
+                                    cfg.chrome_opacity_clamp_reason =
+                                        Some("org_mdm_invalid_opacity".to_owned());
+                                }
                             }
                         }
-                    }
-                    if let Some(disable_lc) = surf_tbl
-                        .get("org_mdm_disable_low_contrast_opt_in")
-                        .and_then(toml_edit::Item::as_bool)
-                    {
-                        cfg.org_mdm_disable_low_contrast_opt_in = Some(
-                            cfg.org_mdm_disable_low_contrast_opt_in.unwrap_or(false) || disable_lc,
-                        );
+                        if let Some(lc_item) = surf_tbl.get("org_mdm_disable_low_contrast_opt_in") {
+                            let disable_lc = lc_item.as_bool().unwrap_or(true);
+                            cfg.org_mdm_disable_low_contrast_opt_in = Some(
+                                cfg.org_mdm_disable_low_contrast_opt_in.unwrap_or(false)
+                                    || disable_lc,
+                            );
+                        }
+                    } else {
+                        apply_org_mdm_malformed_lock(&mut cfg);
                     }
                 }
             }
             Err(_) => {
-                cfg.profile = srx_proto::FidelityProfile::Flat.as_str().to_owned();
-                cfg.backdrop_mode = "opaque".to_owned();
-                cfg.org_mdm_max_fidelity =
-                    Some(srx_proto::FidelityProfile::Flat.as_str().to_owned());
-                cfg.org_mdm_min_opacity_pct = Some(100);
-                cfg.effective_chrome_opacity_pct = 100;
-                if cfg.chrome_opacity_clamp_reason.is_none() {
-                    cfg.chrome_opacity_clamp_reason = Some("org_mdm_malformed".to_owned());
-                }
+                apply_org_mdm_malformed_lock(&mut cfg);
             }
         }
     }
@@ -3428,7 +3460,8 @@ pub fn validate_workspace_env_ref(
 ) -> Result<(), KernelError> {
     if !matches!(secret_backend, "keychain" | "dpapi" | "oo7") {
         return Err(KernelError::ConfigWeakenDenied(format!(
-            "unsupported secret backend `{secret_backend}`"
+            "unsupported secret backend `{}`",
+            sanitize_kernel_label(secret_backend, 64)
         )));
     }
     if secret_ref.is_empty()

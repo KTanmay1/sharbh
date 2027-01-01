@@ -2018,3 +2018,54 @@ fn gfx_m1_inv_surf_02_org_mdm_tighten_only_and_partial_config_downgrade() {
         );
     }
 }
+
+#[test]
+fn resolve_surface_config_fails_closed_on_org_mdm_type_errors_and_sanitizes_repo_keys() {
+    let non_table = resolve_surface_config_layers(
+        Some("surface = \"not-a-table\"\n"),
+        false,
+        Some("[surface]\nprofile = \"optical\"\nchrome_opacity_pct = 40\n"),
+        None,
+    );
+    assert_eq!(non_table.profile, "flat");
+    assert_eq!(non_table.effective_chrome_opacity_pct, 100);
+    assert_eq!(
+        non_table.chrome_opacity_clamp_reason.as_deref(),
+        Some("org_mdm_malformed")
+    );
+
+    let wrong_types = resolve_surface_config_layers(
+        Some(
+            "[surface]\nmax_fidelity = 42\nchrome_posture = 99\norg_mdm_disable_low_contrast_opt_in = \"yes\"\n",
+        ),
+        false,
+        Some("[surface]\nprofile = \"optical\"\nchrome_posture = \"canvas\"\n"),
+        None,
+    );
+    assert_eq!(wrong_types.org_mdm_max_fidelity.as_deref(), Some("flat"));
+    assert_eq!(wrong_types.profile, "flat");
+    assert_eq!(
+        wrong_types.org_mdm_locked_chrome_posture.as_deref(),
+        Some("pinned")
+    );
+    assert_eq!(wrong_types.chrome_posture, "pinned");
+    assert_eq!(wrong_types.org_mdm_disable_low_contrast_opt_in, Some(true));
+
+    let mut repo_toml = String::from("[surface]\n");
+    for i in 0..100 {
+        repo_toml.push_str(&format!("\"k{i}\\u001b[31m\\u202e\" = 1\n"));
+    }
+    let repo_cfg = resolve_surface_config_layers(None, false, None, Some(&repo_toml));
+    assert!(repo_cfg.rejected_repo_surface_keys.len() <= 64);
+    for key in &repo_cfg.rejected_repo_surface_keys {
+        assert!(!key.contains('\x1b'));
+        assert!(!key.contains('\u{202E}'));
+    }
+
+    let err = srx_kernel::validate_workspace_env_ref("evil\x1b[31m\u{202E}", "ref")
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(!err.contains('\x1b'));
+    assert!(!err.contains('\u{202E}'));
+}
