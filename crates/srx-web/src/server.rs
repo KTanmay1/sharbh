@@ -1544,6 +1544,21 @@ fn hex_blake3(digest: &[u8; 32]) -> String {
     out
 }
 
+/// Returns the hex `expected_blake3` for the Save form of the outliner editor.
+///
+/// `read_redacted_vault_note` reports an absent note with the all-zeros sentinel, but
+/// the daemon treats an absent target as empty content (blake3 of ""). A form that
+/// carried the sentinel made the daemon reject a first save as a false conflict and
+/// discard the typed text. Map the sentinel to blake3("") so a first save creates the
+/// note, which matches the hash that `page/create` and the CLI already send.
+fn editor_expected_hex(digest: &[u8; 32]) -> String {
+    if digest == &[0u8; 32] {
+        hex_blake3(blake3::hash(b"").as_bytes())
+    } else {
+        hex_blake3(digest)
+    }
+}
+
 fn decode_hex_32(raw: &str) -> Option<[u8; 32]> {
     let trimmed = raw.trim();
     if trimmed.len() != 64 || !trimmed.is_ascii() {
@@ -2660,7 +2675,7 @@ fn dispatch(
                                 .unwrap_or_else(|_| (String::new(), [0u8; 32], false));
                         let notice = secret_redacted
                             .then_some("Secret detected and redacted; saving blocked until clean.");
-                        let hex = hex_blake3(&digest);
+                        let hex = editor_expected_hex(&digest);
                         crate::outliner::render_outliner_editor_page(
                             safe_path,
                             &markdown,
@@ -2821,7 +2836,7 @@ fn dispatch(
                     let (markdown, digest, redacted) =
                         read_redacted_vault_note(workspace_dir, safe_path)
                             .unwrap_or_else(|_| (String::new(), [0u8; 32], false));
-                    let hex = hex_blake3(&digest);
+                    let hex = editor_expected_hex(&digest);
                     let html = crate::outliner::render_outliner_editor_page(
                         safe_path,
                         &markdown,
@@ -30934,6 +30949,79 @@ mod editor_web_tests {
             let resp = dispatch(&req, peer, &cfg, &auth, b"", b"");
             assert_eq!(resp.status, 403, "KioskViewer must be forbidden on {path}");
         }
+    }
+
+    #[test]
+    fn get_outliner_editor_sends_blake3_empty_for_absent_note_so_first_save_creates_it() {
+        // Regression: the editor rendered the all-zeros sentinel as expected_blake3 for
+        // an absent note. The daemon treats an absent target as empty content (blake3 of
+        // ""), so the first save of a new note or journal failed as a false conflict and
+        // discarded the typed text. The hidden field must carry blake3("") instead.
+        let now_ns = system_now_ns();
+        let base = std::env::temp_dir().join(format!(
+            "srx-web-outliner-newnote-{}-{now_ns}",
+            std::process::id()
+        ));
+        let vault = base.join("vault");
+        let state = base.join("state");
+        fs::create_dir_all(&vault).unwrap_or_else(|e| panic!("mkdir vault: {e}"));
+        fs::create_dir_all(&state).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+
+        let mut auth_state = WebAuthState::new();
+        let ticket = auth_state
+            .mint_ticket(60, None, now_ns)
+            .unwrap_or_else(|e| panic!("mint ticket: {e}"));
+        let op = auth_state
+            .claim_ticket(&ticket, "127.0.0.1", None, now_ns)
+            .unwrap_or_else(|e| panic!("claim operator: {e}"));
+        let auth = Mutex::new(auth_state);
+
+        let cfg = WebSecurityConfig {
+            workspace_dir: Some(vault.clone()),
+            state_dir: Some(state.clone()),
+            egress: EgressTier::AirgapLocal,
+            ..WebSecurityConfig::default()
+        };
+        let peer: SocketAddr = "127.0.0.1:12345"
+            .parse()
+            .unwrap_or_else(|e| panic!("parse addr: {e}"));
+
+        let mut headers = BTreeMap::new();
+        headers.insert("host".to_owned(), "127.0.0.1:8080".to_owned());
+        headers.insert(
+            "authorization".to_owned(),
+            format!("Bearer {}", op.session_token),
+        );
+        let req = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/outliner".to_owned(),
+            query: BTreeMap::from([("path".to_owned(), "pages/newnote.md".to_owned())]),
+            headers,
+            body: Vec::new(),
+        };
+
+        let resp = dispatch(&req, peer, &cfg, &auth, b"", b"");
+        assert_eq!(resp.status, 200, "operator editor GET must render");
+        let body = String::from_utf8_lossy(&resp.body);
+
+        // The Save form must be present (operator session renders it).
+        assert!(
+            body.contains("name=\"expected_blake3\""),
+            "editor must render the Save form with expected_blake3"
+        );
+
+        let empty_hex = hex_blake3(blake3::hash(b"").as_bytes());
+        let zeros_hex = hex_blake3(&[0u8; 32]);
+        assert!(
+            body.contains(&format!("name=\"expected_blake3\" value=\"{empty_hex}\"")),
+            "absent note must carry blake3(\"\") so the daemon accepts a first save"
+        );
+        assert!(
+            !body.contains(&format!("name=\"expected_blake3\" value=\"{zeros_hex}\"")),
+            "absent note must not carry the all-zeros sentinel that the daemon rejects"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
