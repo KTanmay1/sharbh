@@ -282,9 +282,10 @@ fn is_env_truthy(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Validates that `path` is a safe regular, non-symlink, executable Tier A CDP binary.
+/// Validates that `path` is a safe absolute, regular, non-symlink, executable Tier A CDP binary.
 fn is_safe_tier_a_cdp_binary(path: &Path) -> bool {
     if path.as_os_str().is_empty()
+        || !path.is_absolute()
         || path
             .to_string_lossy()
             .chars()
@@ -691,11 +692,65 @@ pub fn parse_dom_document_element_refs(
     refs
 }
 
+fn matches_flag_or_eq(arg: &str, flag: &str) -> bool {
+    arg == flag || (arg.starts_with(flag) && arg.as_bytes().get(flag.len()) == Some(&b'='))
+}
+
+fn is_loopback_proxy_spec(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('@')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains(';')
+        || trimmed.contains(',')
+    {
+        return false;
+    }
+    let Ok(origin) = extract_url_origin(trimmed) else {
+        return false;
+    };
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let (host, port_str) = if let Some(after) = rest.strip_prefix("[::1]:") {
+        ("[::1]", after)
+    } else if let Some((h, p)) = rest.rsplit_once(':') {
+        (h, p)
+    } else {
+        return false;
+    };
+    let valid_host = matches!(host, "127.0.0.1" | "[::1]" | "localhost");
+    let valid_port = !port_str.starts_with('0')
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok_and(|p| p > 0);
+    valid_host && valid_port
+}
+
 /// Validates Chromium launch arguments for `TierA` (`--remote-debugging-pipe` required).
 pub fn validate_tier_a_launch_args(
     args: &[&str],
     confined_profile_dir: &Path,
 ) -> Result<(), WebviewError> {
+    const FORBIDDEN_FLAGS: &[&str] = &[
+        "--remote-debugging-port",
+        "--remote-debugging-address",
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-gpu-sandbox",
+        "--disable-seccomp-filter-sandbox",
+        "--disable-web-security",
+        "--allow-file-access-from-files",
+        "--allow-running-insecure-content",
+        "--ignore-certificate-errors",
+        "--proxy-pac-url",
+        "--host-resolver-rules",
+        "--load-extension",
+        "--disable-extensions-except",
+    ];
     let mut has_pipe = false;
     let mut has_confined_profile = false;
     let expected_prefix = format!("--user-data-dir={}", confined_profile_dir.display());
@@ -711,18 +766,28 @@ pub fn validate_tier_a_launch_args(
         if arg == "--remote-debugging-pipe" {
             has_pipe = true;
         }
-        if arg.starts_with("--remote-debugging-port")
-            || arg == "--no-sandbox"
-            || arg == "--disable-web-security"
-            || arg.starts_with("--load-extension")
+        if FORBIDDEN_FLAGS.iter().any(|f| matches_flag_or_eq(arg, f)) {
+            return Err(WebviewError::PluginFrameDenied(format!(
+                "forbidden Tier A Chromium flag '{}'",
+                sanitize_cdp_text(arg, 96)
+            )));
+        }
+        if arg == "--proxy-server" {
+            return Err(WebviewError::PluginFrameDenied(
+                "Tier A --proxy-server must use inline loopback URL form".to_owned(),
+            ));
+        }
+        if let Some(proxy_val) = arg.strip_prefix("--proxy-server=")
+            && !is_loopback_proxy_spec(proxy_val)
         {
             return Err(WebviewError::PluginFrameDenied(format!(
-                "forbidden Tier A Chromium flag '{arg}'"
+                "forbidden non-loopback Tier A proxy '{}'",
+                sanitize_cdp_text(proxy_val, 96)
             )));
         }
         if arg == expected_prefix {
             has_confined_profile = true;
-        } else if arg.starts_with("--user-data-dir=") {
+        } else if arg == "--user-data-dir" || arg.starts_with("--user-data-dir=") {
             return Err(WebviewError::PluginFrameDenied(
                 "Tier A --user-data-dir must match the confined ephemeral 0700 directory"
                     .to_owned(),
@@ -988,6 +1053,11 @@ fn decode_base64_bounded(input: &str, max_bytes: usize) -> Result<Vec<u8>, Webvi
             if c3 != b'=' || idx + 4 != bytes.len() {
                 return Err(WebviewError::Ipc("invalid base64 padding".to_owned()));
             }
+            if (v1 & 0x0f) != 0 {
+                return Err(WebviewError::Ipc(
+                    "non-canonical base64 padding bits".to_owned(),
+                ));
+            }
             break;
         }
         let v2 = val(c2).ok_or_else(|| WebviewError::Ipc("invalid base64 char".to_owned()))?;
@@ -996,6 +1066,11 @@ fn decode_base64_bounded(input: &str, max_bytes: usize) -> Result<Vec<u8>, Webvi
         if c3 == b'=' {
             if idx + 4 != bytes.len() {
                 return Err(WebviewError::Ipc("invalid base64 padding".to_owned()));
+            }
+            if (v2 & 0x03) != 0 {
+                return Err(WebviewError::Ipc(
+                    "non-canonical base64 padding bits".to_owned(),
+                ));
             }
             break;
         }
@@ -1210,6 +1285,11 @@ impl<R: Read, W: Write> CdpPipeTransport<R, W> {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, WebviewError> {
         CdpAllowlistMediator::validate_method(method)?;
+        if self.next_id == u64::MAX {
+            return Err(WebviewError::Ipc(
+                "CDP command id space exhausted".to_owned(),
+            ));
+        }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         let req = serde_json::json!({
@@ -1243,7 +1323,10 @@ impl<R: Read, W: Write> CdpPipeTransport<R, W> {
                 continue;
             }
             if let Some(err_obj) = val.get("error") {
-                return Err(WebviewError::Ipc(format!("CDP command error: {err_obj}")));
+                return Err(WebviewError::Ipc(format!(
+                    "CDP command error: {}",
+                    sanitize_cdp_text(&err_obj.to_string(), 256)
+                )));
             }
             return Ok(val
                 .get("result")
@@ -1594,7 +1677,9 @@ impl TierACdpChildSession {
         max_refs: usize,
         now_ns: i64,
     ) -> Result<Vec<ElementRef>, WebviewError> {
-        let refs = self.transport.snapshot_element_refs(frame_epoch, max_refs)?;
+        let refs = self
+            .transport
+            .snapshot_element_refs(frame_epoch, max_refs)?;
         self.last_activity_ns = now_ns;
         Ok(refs)
     }
@@ -2176,8 +2261,7 @@ mod tests {
         #[cfg(unix)]
         let symlink_bin = {
             let link = root.join("chrome-link");
-            std::os::unix::fs::symlink(&fake_bin, &link)
-                .unwrap_or_else(|e| panic!("symlink: {e}"));
+            std::os::unix::fs::symlink(&fake_bin, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
             link
         };
 
@@ -2277,7 +2361,10 @@ mod tests {
             "https://vault.internal.example/login",
         ] {
             assert!(
-                matches!(router.route(blocked), Err(WebviewError::VaultDomainBlocked(_))),
+                matches!(
+                    router.route(blocked),
+                    Err(WebviewError::VaultDomainBlocked(_))
+                ),
                 "router must block vault URL {blocked}"
             );
         }
@@ -2290,11 +2377,17 @@ mod tests {
             "https://bitwarden.com/app",
         ] {
             assert!(
-                matches!(tr.navigate(blocked), Err(WebviewError::VaultDomainBlocked(_))),
+                matches!(
+                    tr.navigate(blocked),
+                    Err(WebviewError::VaultDomainBlocked(_))
+                ),
                 "CDP navigate must block vault URL {blocked}"
             );
         }
-        assert!(tx.is_empty(), "blocked vault navigation must not emit CDP bytes");
+        assert!(
+            tx.is_empty(),
+            "blocked vault navigation must not emit CDP bytes"
+        );
     }
 
     #[test]
@@ -2423,5 +2516,72 @@ mod tests {
         assert!(CdpAllowlistMediator::validate_method("DOM.getDocument").is_ok());
         assert!(CdpAllowlistMediator::validate_method("DOM.setOuterHTML").is_err());
         assert!(CdpAllowlistMediator::validate_method("Runtime.evaluate").is_err());
+    }
+
+    #[test]
+    fn tier_a_cdp_hardening_blocks_split_user_data_dir_bypass_flags_relative_bins_and_dirty_errors()
+    {
+        let safe_dir = Path::new("/tmp/srx-safe-tier-a");
+        assert!(
+            validate_tier_a_launch_args(
+                &[
+                    "--remote-debugging-pipe",
+                    "--user-data-dir=/tmp/srx-safe-tier-a",
+                    "--user-data-dir",
+                    "/tmp/evil",
+                ],
+                safe_dir,
+            )
+            .is_err()
+        );
+        for bad_flag in [
+            "--proxy-server=http://1.2.3.4:80",
+            "--disable-gpu-sandbox",
+            "--ignore-certificate-errors",
+            "--remote-debugging-address=0.0.0.0",
+            "--no-sandbox=true",
+        ] {
+            assert!(
+                validate_tier_a_launch_args(
+                    &[
+                        "--remote-debugging-pipe",
+                        "--user-data-dir=/tmp/srx-safe-tier-a",
+                        bad_flag,
+                    ],
+                    safe_dir,
+                )
+                .is_err(),
+                "must reject {bad_flag}"
+            );
+        }
+
+        assert!(!is_safe_tier_a_cdp_binary(Path::new("chrome")));
+
+        assert!(matches!(
+            decode_base64_bounded("AB==", 16),
+            Err(WebviewError::Ipc(_))
+        ));
+        assert!(matches!(
+            decode_base64_bounded("AAB=", 16),
+            Err(WebviewError::Ipc(_))
+        ));
+
+        let dirty_msg = format!("err\x1b[31m\u{202E}{}", "x".repeat(400));
+        let mut resp = serde_json::to_vec(&serde_json::json!({
+            "id": 1,
+            "error": { "code": -32000, "message": dirty_msg }
+        }))
+        .unwrap_or_else(|e| panic!("encode resp: {e}"));
+        resp.push(b'\0');
+        let mut tx = Vec::new();
+        let mut tr = CdpPipeTransport::new(std::io::Cursor::new(resp), &mut tx);
+        let err = tr
+            .send_command("Page.reload", serde_json::json!({}))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(err.len() <= 300);
     }
 }
