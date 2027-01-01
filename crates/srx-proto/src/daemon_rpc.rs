@@ -6211,12 +6211,12 @@ mod collab_live_v1_tests {
         );
 
         let resp = MediaRenderPreviewResp {
-            rel_path: "assets/logo.svg".to_owned(),
-            format: "svg".to_owned(),
+            rel_path: alloc::string::String::from("assets/logo.svg"),
+            format: alloc::string::String::from("svg"),
             width: 32,
             height: 32,
             png_bytes: 128,
-            png_base64: Some("iVBORw0KGgo=".to_owned()),
+            png_base64: Some(alloc::string::String::from("iVBORw0KGgo=")),
             blake3_hex: "00".repeat(32),
             os_handoff_required: false,
         };

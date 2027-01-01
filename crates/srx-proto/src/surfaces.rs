@@ -1847,7 +1847,7 @@ mod plugin_tests {
 
     #[test]
     fn ui_pressure_push_roundtrips_vram_and_accepts_legacy_json() {
-        let legacy = format!(
+        let legacy = alloc::format!(
             r#"{{"seq":3,"pressure":{},"psi_some_avg10_bps":650,"available_bytes":2048,"llm_active":true}}"#,
             crate::llm::PressureLevel::Elevated as u8
         );

@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(&wire[7..], &payload);
 
         let decoded = decode_ext_tlv(&wire, &[crate::version::EXT_TAG_MANDRH_ATTEST])?;
-        assert_eq!(decoded, vec![entry]);
+        assert_eq!(decoded, alloc::vec![entry]);
 
         let skipped = decode_ext_tlv(&wire, &[])?;
         assert!(skipped.is_empty());

@@ -1094,7 +1094,7 @@ mod mandrh_reservation_tests {
 
     #[test]
     fn ext_tag_disjoint_across_version_and_codec() {
-        use std::collections::BTreeSet;
+        use alloc::collections::BTreeSet;
         let tags = [
             super::EXT_TAG_TRACE_CTX,
             super::EXT_TAG_REQ_ID,

@@ -535,9 +535,9 @@ mod proximity_tests {
     #[test]
     fn airgap_export_receipt_enforces_seven_day_ttl_cap() {
         let base = AirgapExportReceipt {
-            receipt_id: "rcpt-cap-01".to_owned(),
+            receipt_id: alloc::string::String::from("rcpt-cap-01"),
             manifest_commitment_xof48: [1u8; 48],
-            issuer_key_id: "org-key-01".to_owned(),
+            issuer_key_id: alloc::string::String::from("org-key-01"),
             org_mdm_authorized: true,
             created_unix_ns: 1_000,
             export_ttl_ns: AirgapExportReceipt::MAX_EXPORT_TTL_NS,
