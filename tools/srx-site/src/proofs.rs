@@ -1553,6 +1553,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Implements RFC-H2 delegated envelopes end-to-end with Cedar inv-envelope-1..5, EnvelopeExtV1, KERNEL_V26_DDL (2f47903a0), tighten-only verifier and A2A TrustRank 0 helper (d30c3afed), ratification/negotiation RPCs (d66561740), srx envelope/ratify CLI, 0 B JS /envelopes UI (0b45f2761), accepted ADR-0052 (e02a64918), and Wave 6G editor ops (cb75cdd1c).",
         local_cmd: "cargo test -p srx-policy --lib",
     },
+    Act1ProofAnchor {
+        title: "Wave 36 Cyber Dome (168 Games), 66/62 Built-Today Ledger, & Relay Host Discovery",
+        commit_ref: "382a42634",
+        anchor_rel: "features/ledger.yaml",
+        boundary: "Ships Wave 36 Cyber Dome Kata 42 (2f70415d5, 168-game quartet parity), adds checkers and envelopes specs FF-277..280 (577214dc3), promotes checkers, envelopes, and discovery to built_today (382a42634, 66 capabilities, 62 built today), and adds relay host discovery gateway routes with kiosk 403 guards (de6369afa).",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "RFC-H3 Off-Box Evolution (ADR-0053): Cedar inv-evolution-1..5 & KERNEL_V27_DDL",
+        commit_ref: "c3c91f5df",
+        anchor_rel: "adr/0053-evolution.md",
+        boundary: "Implements RFC-H3 off-box GPU evolution end-to-end with Cedar inv-evolution-1..5, EvolutionExtV1, KERNEL_V27_DDL (ec0cd93ef), ChangeValueRanker, cedar_smt proof, and canary gate (6172bd434), evolution RPCs 0x0BE4..=0x0BE9, CLI, and 0 B JS /evolution UI (2c1cd1df1), and accepted ADR-0053 across 53 ADRs (c3c91f5df).",
+        local_cmd: "cargo test -p srx-policy --lib",
+    },
+    Act1ProofAnchor {
+        title: "Zero-Mock Live srxd TUI/CLI E2E Suites & CI TDD Gate",
+        commit_ref: "aaa373050",
+        anchor_rel: ".github/workflows/ci.yml",
+        boundary: "Adds zero-mock live srxd TUI and CLI E2E suites plus confined TUI editor save (2e330d016) and gates both live suites inside ci.yml and the TDD baseline (aaa373050).",
+        local_cmd: "cargo test -p srx-tui --lib",
+    },
+    Act1ProofAnchor {
+        title: "Tonal Card Framing, xtask Validate Hardening, & Streaming Miri CI",
+        commit_ref: "534fd3ec5",
+        anchor_rel: "tools/srx-xtask/src/validate.rs",
+        boundary: "Frames srx-ui center stages as rounded tonal cards (4caf78af7), hardens xtask validate.rs reads with nofollow capped I/O (534fd3ec5), streams live Miri logs via tee (2d2ec5fcb), backfills ADR-0050..0052 index rows (ce0b353d2), and syncs design/havo.md KERNEL_V26 and Prangri M40 parity (1ac059522, 37655b324).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1599,7 +1627,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 220);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 224);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -1880,6 +1908,10 @@ mod tests {
             "ADR-0050",
             "ADR-0051",
             "ADR-0052",
+            "Cyber Dome",
+            "ADR-0053",
+            "KERNEL_V27_DDL",
+            "zero-mock live srxd",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }

@@ -608,7 +608,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/convergence.md](./design/convergence.md) — Sharbh Vyuha `v0.1.0` `44`-crate convergence architecture (`ADR-0040`).
 * [design/reality.md](./design/reality.md) — Closed-loop reality-to-proof ADE architecture brief.
 * [design/review.md](./design/review.md) — Review units with proof metadata (`RFC-A` / `B3-Review`).
-* [design/havo.md](./design/havo.md) — Non-normative Vyuha 18-capability and Lexicographic `HAVO` umbrella map (draft).
+* [design/havo.md](./design/havo.md) — Active non-normative Vyuha 18-capability and Lexicographic `HAVO` umbrella map.
 * [design/attention.md](./design/attention.md) — Lexicographic `HAVO`, `Lane 0` `Checkers-First`, and future-cost badges (`RFC-H1`).
 * [design/speculate.md](./design/speculate.md) — Opt-in AC-only Speculative Drafts and bounded `srx-dream` worker (`RFC-H1B`, draft).
 * [design/checkers.md](./design/checkers.md) — `Lane 1` `.wasm` checker lifecycle, canonical `ReplayTapeV2`, and gated OCC (`RFC-H1C`).

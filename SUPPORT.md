@@ -87,7 +87,7 @@ Sharbh holds pre-code architecture specifications at version `0.0.1`. Read the d
 * **Vyuha `v0.1.0` convergence (`ADR-0040`):** [design/convergence.md](./design/convergence.md)
 * **Closed-loop reality-to-proof ADE:** [design/reality.md](./design/reality.md)
 * **Review units with proof metadata:** [design/review.md](./design/review.md)
-* **Vyuha 18-capability `HAVO` umbrella map (draft):** [design/havo.md](./design/havo.md)
+* **Vyuha 18-capability `HAVO` umbrella map:** [design/havo.md](./design/havo.md)
 * **Lexicographic `HAVO` and future-cost badges (`RFC-H1`):** [design/attention.md](./design/attention.md)
 * **Speculative Drafts and AC power gate (`RFC-H1B`, draft):** [design/speculate.md](./design/speculate.md)
 * **`Lane 1` `.wasm` checkers and canonical `ReplayTapeV2` (`RFC-H1C`):** [design/checkers.md](./design/checkers.md)
