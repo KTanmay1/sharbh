@@ -2568,6 +2568,7 @@ pub fn effective_kv_layer_tokens_for_range(
                         | "afmoe"
                         | "smallthinker"
                         | "cohere2moe"
+                        | "ergo"
                 )
                 .then_some(4)
             })
@@ -4032,6 +4033,55 @@ mod tests {
         let fit_nb_3 =
             predict_fit_from_summary_with_kv_quant(&nb_3, 16_384, 3_600, KvQuantMode::F16);
         assert_eq!(fit_nb_3.kv_cache_mib, fit_nb_1.kv_cache_mib * 3);
+
+        let ergo_path = tmp_path("ergo-default-swa");
+        write_synthetic_gguf(
+            &ergo_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("ergo")),
+                ("ergo.block_count", KvVal::U32(4)),
+                ("ergo.embedding_length", KvVal::U32(1_024)),
+                ("ergo.attention.head_count", KvVal::U32(8)),
+                ("ergo.attention.head_count_kv", KvVal::U32(2)),
+                ("ergo.attention.sliding_window", KvVal::U32(1_024)),
+            ],
+        );
+        let ergo_summary =
+            parse_gguf_header(&ergo_path).unwrap_or_else(|e| panic!("parse ergo header: {e}"));
+        let _ = std::fs::remove_file(&ergo_path);
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&ergo_summary, 0, 4, 16_384),
+            3 * swa_cap_1024 + 16_384
+        );
+
+        let beam_pattern = [true, false, true, false];
+        let beam_path = tmp_path("beam-bool-swa");
+        write_synthetic_gguf(
+            &beam_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("beam")),
+                ("beam.block_count", KvVal::U32(4)),
+                ("beam.embedding_length", KvVal::U32(1_024)),
+                ("beam.attention.head_count", KvVal::U32(8)),
+                ("beam.attention.head_count_kv", KvVal::U32(2)),
+                ("beam.attention.sliding_window", KvVal::U32(1_024)),
+                (
+                    "beam.attention.sliding_window_pattern",
+                    KvVal::BoolArr(&beam_pattern),
+                ),
+            ],
+        );
+        let beam_summary =
+            parse_gguf_header(&beam_path).unwrap_or_else(|e| panic!("parse beam header: {e}"));
+        let _ = std::fs::remove_file(&beam_path);
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&beam_summary, 0, 4, 16_384),
+            2 * swa_cap_1024 + 2 * 16_384
+        );
     }
 
     #[test]

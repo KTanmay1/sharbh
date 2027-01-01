@@ -119,6 +119,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "granite_swa"
             | "bienenelfe1"
             | "nanbeige"
+            | "minicpm5_moe"
+            | "ergo"
+            | "beam"
     )
 }
 
@@ -1682,6 +1685,9 @@ fn load_weights_on_device(
         "granite_swa" => Some("granite_swa"),
         "bienenelfe1" => Some("bienenelfe1"),
         "nanbeige" => Some("nanbeige"),
+        "minicpm5_moe" => Some("minicpm5_moe"),
+        "ergo" => Some("ergo"),
+        "beam" => Some("beam"),
         _ => None,
     };
     let n_expert = prefix
@@ -1756,6 +1762,9 @@ fn load_weights_on_device(
                     | "granite_swa"
                     | "bienenelfe1"
                     | "nanbeige"
+                    | "minicpm5_moe"
+                    | "ergo"
+                    | "beam"
             )
             || n_expert > 1)
     {
