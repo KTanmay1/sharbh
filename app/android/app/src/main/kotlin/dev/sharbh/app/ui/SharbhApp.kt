@@ -1017,7 +1017,7 @@ private fun BoardScreen(
                             OutlinedButton(
                                 onClick = {
                                     coroutineScope.launch(Dispatchers.IO) {
-                                        val res = runCatching { client.removeWorktree(wt.id, force = true) }
+                                        val res = runCatching { client.removeWorktree(wt.id, force = false) }
                                         mainHandler.post {
                                             res
                                                 .onSuccess {
@@ -3210,7 +3210,7 @@ private fun ChatScreen(
                                 }
                             }) { Text("Archive") }
                         }
-                        val wtId = threads.firstOrNull { it.id == curTid }?.worktreeId
+                        val wtId = threads.firstOrNull { it.id == curTid }?.worktreeId?.trim()?.takeIf { it.isNotEmpty() }
                         if (wtId != null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = {

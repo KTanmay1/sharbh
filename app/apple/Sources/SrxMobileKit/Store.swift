@@ -1010,8 +1010,19 @@ public final class SharbhStore: ObservableObject {
     }
 
     public func commitWorktree(worktreeId: String, message: String) async {
+        guard !client.tvKiosk else { return }
+        let trimmedId = worktreeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            lastErrorMessage = "Worktree ID is required."
+            return
+        }
+        guard !trimmedMessage.isEmpty else {
+            lastErrorMessage = "Commit message is required."
+            return
+        }
         do {
-            _ = try await client.commitWorktree(worktreeId: worktreeId, message: message)
+            _ = try await client.commitWorktree(worktreeId: trimmedId, message: trimmedMessage)
             await refresh()
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -1019,8 +1030,23 @@ public final class SharbhStore: ObservableObject {
     }
 
     public func pushWorktree(worktreeId: String, remote: String = "origin") async {
+        guard !client.tvKiosk else { return }
+        let trimmedId = worktreeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRemote = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            lastErrorMessage = "Worktree ID is required."
+            return
+        }
+        let hasInvalidRemoteChar = trimmedRemote.unicodeScalars.contains {
+            CharacterSet.whitespacesAndNewlines.contains($0)
+                || CharacterSet.controlCharacters.contains($0)
+        }
+        guard !trimmedRemote.isEmpty, !trimmedRemote.hasPrefix("-"), !hasInvalidRemoteChar else {
+            lastErrorMessage = "Invalid git remote name."
+            return
+        }
         do {
-            _ = try await client.pushWorktree(worktreeId: worktreeId, remote: remote)
+            _ = try await client.pushWorktree(worktreeId: trimmedId, remote: trimmedRemote)
             await refresh()
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -1028,9 +1054,14 @@ public final class SharbhStore: ObservableObject {
     }
 
     public func draftWorktreePr(worktreeId: String) async {
+        let trimmedId = worktreeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            lastErrorMessage = "Worktree ID is required."
+            return
+        }
         do {
             lastPrDraft = try await client.draftWorktreePr(
-                worktreeId: worktreeId,
+                worktreeId: trimmedId,
                 baseBranch: settings.defaultPrBaseBranch
             )
         } catch {
@@ -1039,10 +1070,58 @@ public final class SharbhStore: ObservableObject {
     }
 
     public func approveDevice(deviceId: String) async {
+        guard !client.tvKiosk else { return }
+        let trimmedId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            lastErrorMessage = "Device ID is required."
+            return
+        }
         do {
-            _ = try await client.approvePairDevice(deviceId: deviceId)
+            _ = try await client.approvePairDevice(deviceId: trimmedId)
             await refresh()
         } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func updateWorktreeCard(id: String, cardState: String) async {
+        guard !client.tvKiosk else { return }
+        let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedState = cardState.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            orcaNotice = "Worktree ID is required."
+            lastErrorMessage = orcaNotice
+            return
+        }
+        guard !trimmedState.isEmpty else {
+            orcaNotice = "Card state is required."
+            lastErrorMessage = orcaNotice
+            return
+        }
+        do {
+            let wt = try await client.updateWorktreeCard(id: trimmedId, cardState: trimmedState)
+            orcaNotice = "Moved \(wt.slug) to \(wt.cardState)"
+            await refresh()
+        } catch {
+            orcaNotice = error.localizedDescription
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func removeWorktree(id: String, force: Bool = false) async {
+        guard !client.tvKiosk else { return }
+        let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            orcaNotice = "Worktree ID is required."
+            lastErrorMessage = orcaNotice
+            return
+        }
+        do {
+            try await client.removeWorktree(id: trimmedId, force: force)
+            orcaNotice = "Removed worktree \(trimmedId)"
+            await refresh()
+        } catch {
+            orcaNotice = error.localizedDescription
             lastErrorMessage = error.localizedDescription
         }
     }
@@ -1589,8 +1668,13 @@ public final class SharbhStore: ObservableObject {
 
     public func createWorktreeCow(slug: String, branch: String? = nil, baseRef: String? = nil) async {
         guard !client.tvKiosk else { return }
+        let trimmedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSlug.isEmpty else {
+            orcaNotice = "Worktree slug is required."
+            return
+        }
         do {
-            let wt = try await client.createWorktree(slug: slug, branch: branch, baseRef: baseRef, cowSeed: true)
+            let wt = try await client.createWorktree(slug: trimmedSlug, branch: branch, baseRef: baseRef, cowSeed: true)
             orcaNotice = "Created CoW worktree \(wt.slug)"
             await refresh()
         } catch {

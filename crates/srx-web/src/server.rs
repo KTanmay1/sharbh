@@ -11555,46 +11555,70 @@ fn dispatch(
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
             let state_raw = form.get("card_state").map(String::as_str).unwrap_or("");
-            let notice_res = match (&cfg.state_dir, parse_worktree_card_state(state_raw)) {
-                (Some(sd), Ok(card_state)) => {
-                    match update_daemon_worktree_card(sd, &WorktreeCardUpdateReq { id, card_state })
-                    {
-                        Ok(rec) => {
-                            record_audit(
-                                auth,
-                                now_ns,
-                                "daemon_worktree_card",
-                                &session.role,
-                                &format!("{} -> {}", rec.slug, rec.card_state.as_str()),
-                                "OK",
-                            );
-                            (
-                                "alert-ok",
-                                format!(
-                                    "Worktree '{}' moved to {}.",
-                                    rec.slug,
-                                    rec.card_state.as_str()
-                                ),
-                            )
-                        }
-                        Err(e) => {
-                            record_audit(
-                                auth,
-                                now_ns,
-                                "daemon_worktree_card",
-                                &session.role,
-                                "form",
-                                "DENY",
-                            );
-                            ("alert-bad", e.to_string())
+            let notice_res = if id.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_worktree_card",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                ("alert-bad", "Worktree ID cannot be empty.".to_owned())
+            } else {
+                match (parse_worktree_card_state(state_raw), &cfg.state_dir) {
+                    (Err(e), _) => {
+                        record_audit(
+                            auth,
+                            now_ns,
+                            "daemon_worktree_card",
+                            &session.role,
+                            "form",
+                            "DENY",
+                        );
+                        ("alert-bad", e.to_string())
+                    }
+                    (Ok(card_state), Some(sd)) => {
+                        match update_daemon_worktree_card(
+                            sd,
+                            &WorktreeCardUpdateReq { id, card_state },
+                        ) {
+                            Ok(rec) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "daemon_worktree_card",
+                                    &session.role,
+                                    &format!("{} -> {}", rec.slug, rec.card_state.as_str()),
+                                    "OK",
+                                );
+                                (
+                                    "alert-ok",
+                                    format!(
+                                        "Worktree '{}' moved to {}.",
+                                        rec.slug,
+                                        rec.card_state.as_str()
+                                    ),
+                                )
+                            }
+                            Err(e) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "daemon_worktree_card",
+                                    &session.role,
+                                    "form",
+                                    "DENY",
+                                );
+                                ("alert-bad", e.to_string())
+                            }
                         }
                     }
+                    (Ok(_), None) => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
                 }
-                (None, _) => (
-                    "alert-warn",
-                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                ),
-                (Some(_), Err(e)) => ("alert-bad", e.to_string()),
             };
             render_ws_html(
                 cfg,
@@ -14635,47 +14659,61 @@ fn dispatch(
             let probe = PolicyProbeInput::default();
             let wt_id = form
                 .get("worktree_id")
-                .map(String::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let (wt_diff, notice_res) = match &cfg.state_dir {
-                Some(sd) => match fetch_daemon_worktree_diff(
-                    sd,
-                    &WorktreeDiffReq {
-                        id: wt_id.clone(),
-                        cached: false,
-                    },
-                ) {
-                    Ok(resp) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_wt_diff",
-                            &session.role,
-                            &resp.worktree_id,
-                            "OK",
-                        );
-                        (Some(resp), None)
-                    }
-                    Err(e) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_wt_diff",
-                            &session.role,
-                            &wt_id,
-                            "DENY",
-                        );
-                        (None, Some(("alert-bad", e.to_string())))
-                    }
-                },
-                None => (
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            let (wt_diff, notice_res) = if wt_id.is_empty() {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_wt_diff",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                (
                     None,
-                    Some((
-                        "alert-warn",
-                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                    )),
-                ),
+                    Some(("alert-bad", "Worktree ID cannot be empty.".to_owned())),
+                )
+            } else {
+                match &cfg.state_dir {
+                    Some(sd) => match fetch_daemon_worktree_diff(
+                        sd,
+                        &WorktreeDiffReq {
+                            id: wt_id.clone(),
+                            cached: false,
+                        },
+                    ) {
+                        Ok(resp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_wt_diff",
+                                &session.role,
+                                &resp.worktree_id,
+                                "OK",
+                            );
+                            (Some(resp), None)
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_wt_diff",
+                                &session.role,
+                                &wt_id,
+                                "DENY",
+                            );
+                            (None, Some(("alert-bad", e.to_string())))
+                        }
+                    },
+                    None => (
+                        None,
+                        Some((
+                            "alert-warn",
+                            "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                        )),
+                    ),
+                }
             };
             let notice = notice_res.as_ref().map(|(c, m)| (*c, m.as_str()));
             render_ws_html(

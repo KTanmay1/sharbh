@@ -75,15 +75,13 @@ struct BoardScreen: View {
                                     Button("Next State") {
                                         let next = SharbhStore.nextWorktreeCardState(wt.cardState)
                                         Task {
-                                            _ = try? await store.client.updateWorktreeCard(id: wt.id, cardState: next)
-                                            await store.refresh()
+                                            await store.updateWorktreeCard(id: wt.id, cardState: next)
                                         }
                                     }
                                     .buttonStyle(.bordered)
                                     Button("Remove", role: .destructive) {
                                         Task {
-                                            try? await store.client.removeWorktree(id: wt.id, force: true)
-                                            await store.refresh()
+                                            await store.removeWorktree(id: wt.id, force: false)
                                         }
                                     }
                                     .buttonStyle(.bordered)

@@ -262,6 +262,15 @@ fn orca_routes_enforce_auth_kiosk_readonly_and_zero_js_panel() {
             "run_id=r1&recipient=@all&body=%20",
         ),
         ("/workspace/daemon/gate/create", "run_id=r1&question=%20"),
+        (
+            "/workspace/daemon/worktree/card",
+            "worktree_id=%20&card_state=in-progress",
+        ),
+        (
+            "/workspace/daemon/worktree/card",
+            "worktree_id=wt1&card_state=bogus",
+        ),
+        ("/workspace/daemon/worktree-diff", "worktree_id=%20"),
     ] {
         let form = format!("session_token={op_tok}&{fields}");
         let (st, resp) = call_once(&server, "POST", path, &form, None);

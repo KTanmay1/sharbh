@@ -1370,6 +1370,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "session id")?;
             let dir = resolve_state_dir(state_dir)?;
             let val: serde_json::Value = rpc_call(
                 &dir,
@@ -1389,6 +1390,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "session id")?;
             let dir = resolve_state_dir(state_dir)?;
             let resp = read_session_v2_cli(&dir, &id, after, generation)?;
             emit(&resp, json, &resp.data_utf8)
@@ -1398,6 +1400,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "session id")?;
             let dir = resolve_state_dir(state_dir)?;
             let val: serde_json::Value = rpc_call(
                 &dir,
@@ -1506,6 +1509,8 @@ pub fn cmd_approval(action: ApprovalAction) -> Result<(), String> {
             if allow == deny {
                 return Err("pass exactly one of --allow or --deny".to_owned());
             }
+            let id = require_non_empty(&id, "approval id")?;
+            let actor = require_non_empty(&actor, "actor")?;
             let dir = resolve_state_dir(state_dir)?;
             let rec: PendingApprovalRecord = rpc_call(
                 &dir,
@@ -1538,6 +1543,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let surface = require_non_empty(&surface, "surface")?;
             let mesh_flags =
                 crate::mesh::parse_pair_mesh_flags(trust.as_deref(), capabilities.as_deref())?;
             let dir = resolve_state_dir(state_dir)?;
@@ -1600,6 +1606,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "device id")?;
             let dir = resolve_state_dir(state_dir)?;
             let val: serde_json::Value = rpc_call(
                 &dir,
@@ -1618,6 +1625,8 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            let id = require_non_empty(&id, "device id")?;
+            let actor = require_non_empty(&actor, "actor")?;
             let dir = resolve_state_dir(state_dir)?;
             let rec: PairedDeviceRecord = rpc_call(
                 &dir,
@@ -2137,6 +2146,34 @@ mod approval_binding_tests {
                     actor: "op".to_owned(),
                     decision: "  ".to_owned(),
                     note: None,
+                    state_dir: Some(missing.clone()),
+                    json: false,
+                }),
+            ),
+            (
+                "session kill",
+                cmd_session(SessionAction::Kill {
+                    id: "  ".to_owned(),
+                    state_dir: Some(missing.clone()),
+                    json: false,
+                }),
+            ),
+            (
+                "approval decide",
+                cmd_approval(ApprovalAction::Decide {
+                    id: "  ".to_owned(),
+                    allow: true,
+                    deny: false,
+                    actor: "op".to_owned(),
+                    note: None,
+                    state_dir: Some(missing.clone()),
+                    json: false,
+                }),
+            ),
+            (
+                "pair revoke",
+                cmd_pair(PairAction::Revoke {
+                    id: "  ".to_owned(),
                     state_dir: Some(missing),
                     json: false,
                 }),
