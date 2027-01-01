@@ -2894,6 +2894,9 @@ fn normalize_ext_jcs(raw: &str) -> Result<String, KernelError> {
     if map.contains_key(srx_kernel::CHECKER_LIB_EXT_JCS_KEY) {
         srx_kernel::CheckerLibExtV1::extract_from_ext_jcs(&canonical)?;
     }
+    if map.contains_key(srx_kernel::ENVELOPE_EXT_JCS_KEY) {
+        srx_kernel::EnvelopeExtV1::extract_from_ext_jcs(&canonical)?;
+    }
     Ok(canonical)
 }
 
@@ -2995,6 +2998,12 @@ impl AuditLedger for AuditStore {
                     srx_kernel::CheckerLibExtV1::extract_from_ext_jcs(&entry.payload_jcs)?
             {
                 merged = chk_ext.merge_into_ext_jcs(&merged)?;
+            }
+            if map.contains_key(srx_kernel::ENVELOPE_EXT_JCS_KEY)
+                && let Some(env_ext) =
+                    srx_kernel::EnvelopeExtV1::extract_from_ext_jcs(&entry.payload_jcs)?
+            {
+                merged = env_ext.merge_into_ext_jcs(&merged)?;
             }
         }
         self.append_event_with_ext(entry, &merged)

@@ -13,6 +13,7 @@ pub mod codec;
 pub mod contract;
 pub mod daemon_rpc;
 pub mod discovery;
+pub mod envelopes;
 pub mod frontier;
 pub mod gateway;
 #[cfg(feature = "ed25519")]
@@ -62,6 +63,7 @@ pub use codec::{
 pub use contract::*;
 pub use daemon_rpc::*;
 pub use discovery::*;
+pub use envelopes::*;
 pub use frontier::*;
 pub use gateway::*;
 #[cfg(feature = "ed25519")]

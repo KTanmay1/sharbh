@@ -92,6 +92,15 @@ namespace Srx {
         checkerSourceTrustRank: Long,
         checkerSessionTainted: Bool,
         checkerHasLivenessReceipt: Bool,
+        envelopeRevoked: Bool,
+        envelopeExpired: Bool,
+        envelopeBudgetExhausted: Bool,
+        envelopeScopeFrozen: Bool,
+        envelopeOverlayTightenOnly: Bool,
+        envelopeCustomOverlay: Bool,
+        envelopeHasRatifyReceipt: Bool,
+        envelopeTargetAction: String,
+        envelopeA2aNextState: String,
     };
 
     entity User;
@@ -288,6 +297,12 @@ namespace Srx {
     };
 
     action CheckerMutate appliesTo {
+        principal: [User, Agent, Worker, Plugin, Peer],
+        resource: [Repo, File],
+        context: SecurityContext
+    };
+
+    action MintDelegatedEnvelope, RevokeDelegatedEnvelope, RatifyProposal, StepA2aNegotiation appliesTo {
         principal: [User, Agent, Worker, Plugin, Peer],
         resource: [Repo, File],
         context: SecurityContext

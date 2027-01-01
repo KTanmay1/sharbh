@@ -237,7 +237,10 @@ fn v1_to_v2_single_heavy_gpu_index() {
     assert_eq!(rc.reason_code, None);
     assert_eq!(rc.consecutive_faults, 0);
     assert_eq!(rc.cooldown_until_ns, None);
-    assert_eq!(store.clear_llm_account_faults_if_dirty(acct, 317), Ok(false));
+    assert_eq!(
+        store.clear_llm_account_faults_if_dirty(acct, 317),
+        Ok(false)
+    );
 
     // Stamping pool_epoch prevents stale quota upserts from clobbering draining or trust_ring.
     assert_eq!(

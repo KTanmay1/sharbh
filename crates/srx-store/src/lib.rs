@@ -7,6 +7,7 @@ mod audit_db;
 mod checkers;
 pub mod collab;
 mod ddl;
+mod envelopes;
 mod identity_db;
 mod kernel_db;
 mod outbox;
@@ -47,9 +48,11 @@ pub use ddl::{
     KERNEL_V21_TABLE_COUNT, KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_TABLE_COUNT,
     KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
     KERNEL_V24_DDL, KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KERNEL_V25_DDL,
-    KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, open_db_nofollow,
-    prepare_db_and_sidecars_0600, store_custody_fence_contention_total, verify_sidecars_0600_lstat,
+    KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, KERNEL_V26_DDL, KERNEL_V26_TABLE_COUNT,
+    KERNEL_V26_USER_VERSION, open_db_nofollow, prepare_db_and_sidecars_0600,
+    store_custody_fence_contention_total, verify_sidecars_0600_lstat,
 };
+pub use envelopes::{CAS_OWNER_DELEGATED_ENVELOPE, envelope_cas_owner_id};
 pub use identity_db::{
     FederatedBindingRow, IDENTITY_V1_DDL, IDENTITY_V1_USER_VERSION, IDENTITY_V2_DDL,
     IDENTITY_V2_USER_VERSION, IDENTITY_V3_DDL, IDENTITY_V3_USER_VERSION, IdentityRootRow,
@@ -92,7 +95,8 @@ pub use speculate::{CAS_OWNER_SPECULATE_DRAFT, SpeculativePrebuildRow};
 pub use srx_kernel::{
     AuditCategory, BOOTSTRAP_EXT_KEY, BOOTSTRAP_EXT_SCHEMA_VER, BOOTSTRAP_ORG_SCOPE,
     BootstrapExtV1, BreakerConfig, CHECKER_LIB_EXT_JCS_KEY, CHECKER_LIB_EXT_SCHEMA_VER,
-    CheckerLibExtV1, MAX_CHECKER_LIB_EXT_JCS_BYTES, OutboxRelay, SPECULATE_EXT_KEY,
+    CheckerLibExtV1, ENVELOPE_EXT_JCS_KEY, ENVELOPE_EXT_SCHEMA_VER, EnvelopeExtV1,
+    MAX_CHECKER_LIB_EXT_JCS_BYTES, MAX_ENVELOPE_EXT_JCS_BYTES, OutboxRelay, SPECULATE_EXT_KEY,
     SPECULATE_EXT_SCHEMA_VER, SPECULATE_ORG_SCOPE, SpeculateExtV1, SyncQueueEnqueueOutcome,
     SyncQueueEntry, SyncQueueState, SyncQueueStore,
 };

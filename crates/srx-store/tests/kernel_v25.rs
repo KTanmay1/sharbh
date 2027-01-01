@@ -10,8 +10,9 @@ use srx_proto::{
 };
 use srx_store::{
     AuditStore, CAS_OWNER_CHECKER_LIB, KERNEL_SCHEMA_VERSION, KERNEL_V24_TABLE_COUNT,
-    KERNEL_V24_USER_VERSION, KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, KernelStore,
-    TableRewindClass, checker_cas_owner_id, table_rewind_class,
+    KERNEL_V24_USER_VERSION, KERNEL_V25_TABLE_COUNT, KERNEL_V26_TABLE_COUNT,
+    KERNEL_V26_USER_VERSION, KernelStore, TableRewindClass, checker_cas_owner_id,
+    table_rewind_class,
 };
 use uuid::Uuid;
 
@@ -29,7 +30,7 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn v24_migrates_to_v25_with_constraints_and_partitions() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V25_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V26_USER_VERSION);
     assert_eq!(KERNEL_V25_TABLE_COUNT, KERNEL_V24_TABLE_COUNT + 2);
     assert_eq!(
         table_rewind_class("checker_library_stats"),
@@ -81,13 +82,13 @@ fn v24_migrates_to_v25_with_constraints_and_partitions() -> TestResult {
     // Verify upgraded user_version and table count.
     let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let user_ver: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    assert_eq!(user_ver, KERNEL_V25_USER_VERSION);
+    assert_eq!(user_ver, KERNEL_V26_USER_VERSION);
     let tables: i64 = conn.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         [],
         |r| r.get(0),
     )?;
-    assert_eq!(usize::try_from(tables)?, KERNEL_V25_TABLE_COUNT);
+    assert_eq!(usize::try_from(tables)?, KERNEL_V26_TABLE_COUNT);
     drop(conn);
 
     // Direct SQL CHECK constraints fail closed for Partial completeness and retry_count > 2.

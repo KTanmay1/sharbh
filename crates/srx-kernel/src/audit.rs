@@ -1408,6 +1408,120 @@ impl CheckerLibExtV1 {
     }
 }
 
+/// JSON namespace key for versioned delegated policy envelope audits (`RFC-H2`).
+pub const ENVELOPE_EXT_JCS_KEY: &str = "srx_envelope_v1";
+/// Supported schema version for [`EnvelopeExtV1`].
+pub const ENVELOPE_EXT_SCHEMA_VER: u32 = 1;
+/// Maximum serialized byte size of the `"srx_envelope_v1"` entry (`2 KiB`).
+pub const MAX_ENVELOPE_EXT_JCS_BYTES: usize = 2048;
+
+/// Versioned `RFC-H2` delegated envelope audit metadata stored under `ext_jcs["srx_envelope_v1"]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvelopeExtV1 {
+    pub schema_ver: u32,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negotiation_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl EnvelopeExtV1 {
+    /// Validates schema version, action enum, lowercase hex IDs/digests, secret hygiene, and `2 KiB` cap.
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.schema_ver != ENVELOPE_EXT_SCHEMA_VER {
+            return Err(KernelError::Storage(format!(
+                "srx_envelope_v1 schema_ver must equal {ENVELOPE_EXT_SCHEMA_VER}"
+            )));
+        }
+        if !matches!(
+            self.action.as_str(),
+            "mint" | "revoke" | "revoke_all" | "ratify" | "reject" | "a2a_step"
+        ) {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_envelope_v1 action '{}'",
+                self.action
+            )));
+        }
+        for (hex_opt, label) in [
+            (self.envelope_id_hex.as_deref(), "envelope_id_hex"),
+            (self.proposal_id_hex.as_deref(), "proposal_id_hex"),
+            (self.negotiation_id_hex.as_deref(), "negotiation_id_hex"),
+        ] {
+            if let Some(hex) = hex_opt
+                && !is_lower_hex_exact(hex, 32)
+            {
+                return Err(KernelError::Storage(format!(
+                    "srx_envelope_v1 {label} must be 32 lowercase hex chars"
+                )));
+            }
+        }
+        if let Some(hex) = self.digest_blake3.as_deref()
+            && !is_lower_hex_exact(hex, 64)
+        {
+            return Err(KernelError::Storage(
+                "srx_envelope_v1 digest_blake3 must be 64 lowercase hex chars".to_owned(),
+            ));
+        }
+        validate_bootstrap_opt_text(self.template_id.as_deref(), 64, "template_id")?;
+        validate_bootstrap_opt_text(self.state.as_deref(), 32, "state")?;
+        validate_bootstrap_opt_text(self.reason.as_deref(), 256, "reason")?;
+        let encoded = crate::to_jcs(
+            &serde_json::to_value(self)
+                .map_err(|e| KernelError::Storage(format!("serialize srx_envelope_v1: {e}")))?,
+        )?;
+        if encoded.len() > MAX_ENVELOPE_EXT_JCS_BYTES {
+            return Err(KernelError::Storage(format!(
+                "srx_envelope_v1 exceeds {MAX_ENVELOPE_EXT_JCS_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merges `"srx_envelope_v1"` into an existing `ext_jcs` object, rejecting collisions.
+    pub fn merge_into_ext_jcs(&self, existing_ext_jcs: &str) -> Result<String, KernelError> {
+        self.validate()?;
+        let val = serde_json::to_value(self)
+            .map_err(|e| KernelError::Storage(format!("serialize srx_envelope_v1: {e}")))?;
+        merge_namespaced_ext_jcs(
+            existing_ext_jcs,
+            ENVELOPE_EXT_JCS_KEY,
+            val,
+            MAX_ENVELOPE_EXT_JCS_BYTES,
+        )
+    }
+
+    /// Extracts and validates `"srx_envelope_v1"` if present in an `ext_jcs` JSON object.
+    pub fn extract_from_ext_jcs(ext_jcs: &str) -> Result<Option<Self>, KernelError> {
+        let Some(raw) = extract_namespaced_ext_jcs(ext_jcs, ENVELOPE_EXT_JCS_KEY)? else {
+            return Ok(None);
+        };
+        let ext: Self = serde_json::from_value(raw)
+            .map_err(|e| KernelError::Storage(format!("invalid srx_envelope_v1: {e}")))?;
+        ext.validate()?;
+        Ok(Some(ext))
+    }
+
+    /// Extracts `"srx_envelope_v1"` from an `audit_outbox.payload_jcs` JSON object.
+    pub fn extract_from_payload_jcs(payload_jcs: &str) -> Result<Option<String>, KernelError> {
+        let Some(ext) = Self::extract_from_ext_jcs(payload_jcs)? else {
+            return Ok(None);
+        };
+        Ok(Some(ext.merge_into_ext_jcs("{}")?))
+    }
+}
+
 /// JSON namespace key for versioned scheduled grant metadata inside `ext_jcs` (`ADR-0046`).
 pub const SCHEDULED_GRANT_EXT_JCS_KEY: &str = "srx_scheduled_grant_v1";
 /// Supported schema version for [`ScheduledGrantReceiptExtV1`].
@@ -2376,6 +2490,40 @@ mod assurance_tests {
         let mut retire_ok = retire_missing;
         retire_ok.retired_approval_blake3 = Some("cc".repeat(32));
         assert!(retire_ok.validate().is_ok());
+
+        let mut bad_secret = ext;
+        bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());
+        assert!(bad_secret.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn envelope_ext_roundtrip_and_rejects_bad_fields() -> Result<(), KernelError> {
+        let ext = EnvelopeExtV1 {
+            schema_ver: ENVELOPE_EXT_SCHEMA_VER,
+            action: "revoke_all".to_owned(),
+            envelope_id_hex: Some("11".repeat(16)),
+            proposal_id_hex: None,
+            negotiation_id_hex: None,
+            template_id: Some("twin_repro_patch".to_owned()),
+            state: Some("Revoked".to_owned()),
+            digest_blake3: Some("22".repeat(32)),
+            reason: Some("3 AM incident stop".to_owned()),
+        };
+        let merged = ext.merge_into_ext_jcs("{}")?;
+        assert_eq!(
+            EnvelopeExtV1::extract_from_ext_jcs(&merged)?,
+            Some(ext.clone())
+        );
+        assert!(ext.merge_into_ext_jcs(&merged).is_err());
+
+        let mut bad_action = ext.clone();
+        bad_action.action = "bypass".to_owned();
+        assert!(bad_action.validate().is_err());
+
+        let mut bad_hex = ext.clone();
+        bad_hex.digest_blake3 = Some("FF".repeat(32));
+        assert!(bad_hex.validate().is_err());
 
         let mut bad_secret = ext;
         bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());

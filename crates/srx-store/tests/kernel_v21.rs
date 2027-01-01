@@ -16,7 +16,7 @@ use srx_store::{
     KERNEL_V6_DDL, KERNEL_V7_DDL, KERNEL_V8_DDL, KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL,
     KERNEL_V12_DDL, KERNEL_V13_DDL, KERNEL_V14_DDL, KERNEL_V15_DDL, KERNEL_V16_DDL, KERNEL_V17_DDL,
     KERNEL_V18_DDL, KERNEL_V19_DDL, KERNEL_V20_DDL, KERNEL_V20_USER_VERSION,
-    KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, KernelStore, migration_backup_path_for,
+    KERNEL_V26_TABLE_COUNT, KERNEL_V26_USER_VERSION, KernelStore, migration_backup_path_for,
 };
 use std::fs;
 use uuid::Uuid;
@@ -25,7 +25,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn migrates_v20_db_to_v21_with_backup_and_enforces_checks_and_trigger() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V25_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V26_USER_VERSION);
     let dir = std::env::temp_dir().join(format!("srx-store-v21-{}", Uuid::now_v7()));
     fs::create_dir_all(&dir)?;
     let db_path = dir.join("srx-kernel.db");
@@ -44,9 +44,9 @@ fn migrates_v20_db_to_v21_with_backup_and_enforces_checks_and_trigger() -> TestR
     }
 
     let store = KernelStore::open_at(&db_path, 9_000_000_000)?;
-    assert_eq!(store.user_version()?, KERNEL_V25_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V25_TABLE_COUNT);
-    let bak = migration_backup_path_for(&db_path, KERNEL_V25_USER_VERSION);
+    assert_eq!(store.user_version()?, KERNEL_V26_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V26_TABLE_COUNT);
+    let bak = migration_backup_path_for(&db_path, KERNEL_V26_USER_VERSION);
     assert!(bak.is_file(), "missing v21 backup: {}", bak.display());
     let bak_conn = Connection::open_with_flags(&bak, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let bak_ver: u32 = bak_conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

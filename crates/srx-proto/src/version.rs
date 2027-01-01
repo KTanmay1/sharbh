@@ -299,6 +299,12 @@ pub const EXT_CAP_CHECKER_LIB_V1: &str = "checker_lib_v1";
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for zero-config offline host discovery (`design/autodetect.md`).
 pub const EXT_CAP_HOST_DISCOVERY_V1: &str = "host_discovery_v1";
 
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for delegated policy envelopes (`RFC-H2`).
+pub const EXT_CAP_DELEGATED_POLICY_V1: &str = "delegated_policy_v1";
+
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for cross-company A2A contracts (`RFC-H2`).
+pub const EXT_CAP_A2A_CONTRACT_V1: &str = "a2a_contract_v1";
+
 /// Maximum number of capability tokens inside one `EXT_TAG_CAP_EXT_V2` payload.
 pub const CAP_EXT_V2_MAX_TOKENS: usize = 64;
 
@@ -856,7 +862,16 @@ pub mod rpc_kind {
     pub const CMD_CHECKER_LIB_MUTATE: u16 = 0x0DF7;
     pub const CMD_SYMBOL_LEASE_STATUS: u16 = 0x0DF8;
     pub const CHECKER_RANGE_END: u16 = 0x0DF8;
-    // 0x0DF9..=0x0DFF reserved.
+    // Delegated policy envelopes, ratification queues, and A2A contracts (`RFC-H2`, `0x0DF9..=0x0DFF`).
+    pub const ENVELOPE_RANGE_START: u16 = 0x0DF9;
+    pub const CMD_DELEGATED_ENVELOPE_MINT: u16 = 0x0DF9;
+    pub const CMD_DELEGATED_ENVELOPE_LIST: u16 = 0x0DFA;
+    pub const CMD_DELEGATED_ENVELOPE_DRY_RUN: u16 = 0x0DFB;
+    pub const CMD_DELEGATED_ENVELOPE_REVOKE: u16 = 0x0DFC;
+    pub const CMD_RATIFY_PROPOSAL_LIST: u16 = 0x0DFD;
+    pub const CMD_RATIFY_PROPOSAL_DECIDE: u16 = 0x0DFE;
+    pub const CMD_A2A_NEGOTIATION_STEP: u16 = 0x0DFF;
+    pub const ENVELOPE_RANGE_END: u16 = 0x0DFF;
     pub const DRIVE_RANGE_START: u16 = 0x0E00;
     pub const DRIVE_RANGE_END: u16 = 0x0EFF;
     // Unified plugin ecosystem (`ADR-0015`, `FF-169`, `0x0F00..=0x0FFF`).

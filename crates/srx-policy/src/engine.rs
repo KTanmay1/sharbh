@@ -533,6 +533,57 @@ impl CheckerPolicyContext {
     }
 }
 
+/// Sidecar delegated policy envelope attributes (`RFC-H2`, `design/envelopes.md`).
+///
+/// Defaults fail closed (`revoked = true`, `expired = true`, `budget_exhausted = true`,
+/// `scope_frozen = true`, `overlay_tighten_only = false`, `has_ratify_receipt = false`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvelopePolicyContext {
+    pub revoked: bool,
+    pub expired: bool,
+    pub budget_exhausted: bool,
+    pub scope_frozen: bool,
+    pub overlay_tighten_only: bool,
+    pub custom_overlay: bool,
+    pub has_ratify_receipt: bool,
+    pub target_action: String,
+    pub a2a_next_state: String,
+}
+
+impl Default for EnvelopePolicyContext {
+    fn default() -> Self {
+        Self {
+            revoked: true,
+            expired: true,
+            budget_exhausted: true,
+            scope_frozen: true,
+            overlay_tighten_only: false,
+            custom_overlay: true,
+            has_ratify_receipt: false,
+            target_action: String::new(),
+            a2a_next_state: String::new(),
+        }
+    }
+}
+
+impl EnvelopePolicyContext {
+    /// Inert attributes attached to unrelated actions so `envelope*` fields stay schema-complete.
+    pub fn neutral() -> Self {
+        Self {
+            revoked: false,
+            expired: false,
+            budget_exhausted: false,
+            scope_frozen: false,
+            overlay_tighten_only: false,
+            custom_overlay: false,
+            has_ratify_receipt: false,
+            target_action: String::new(),
+            a2a_next_state: String::new(),
+        }
+    }
+}
+
 impl Default for ReproPolicyContext {
     fn default() -> Self {
         Self {
@@ -1643,6 +1694,7 @@ impl CedarPolicyEngine {
         scheduled_grant: &ScheduledGrantPolicyContext,
         speculate: &SpeculatePolicyContext,
         checker: &CheckerPolicyContext,
+        envelope: &EnvelopePolicyContext,
     ) -> Result<Context, PolicyError> {
         let active_slug =
             validate_bot_profile_slug_attr(bot_profile.active_profile_slug.as_deref())?;
@@ -2037,6 +2089,42 @@ impl CedarPolicyEngine {
                 "checkerHasLivenessReceipt".to_owned(),
                 RestrictedExpression::new_bool(checker.has_liveness_receipt),
             ),
+            (
+                "envelopeRevoked".to_owned(),
+                RestrictedExpression::new_bool(envelope.revoked),
+            ),
+            (
+                "envelopeExpired".to_owned(),
+                RestrictedExpression::new_bool(envelope.expired),
+            ),
+            (
+                "envelopeBudgetExhausted".to_owned(),
+                RestrictedExpression::new_bool(envelope.budget_exhausted),
+            ),
+            (
+                "envelopeScopeFrozen".to_owned(),
+                RestrictedExpression::new_bool(envelope.scope_frozen),
+            ),
+            (
+                "envelopeOverlayTightenOnly".to_owned(),
+                RestrictedExpression::new_bool(envelope.overlay_tighten_only),
+            ),
+            (
+                "envelopeCustomOverlay".to_owned(),
+                RestrictedExpression::new_bool(envelope.custom_overlay),
+            ),
+            (
+                "envelopeHasRatifyReceipt".to_owned(),
+                RestrictedExpression::new_bool(envelope.has_ratify_receipt),
+            ),
+            (
+                "envelopeTargetAction".to_owned(),
+                RestrictedExpression::new_string(envelope.target_action.clone()),
+            ),
+            (
+                "envelopeA2aNextState".to_owned(),
+                RestrictedExpression::new_string(envelope.a2a_next_state.clone()),
+            ),
         ]);
 
         Context::from_pairs(ctx_map).map_err(|e| PolicyError::EntityParse(e.to_string()))
@@ -2074,6 +2162,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2107,6 +2196,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2140,6 +2230,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2176,6 +2267,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2209,6 +2301,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2242,6 +2335,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2275,6 +2369,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2308,6 +2403,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2341,6 +2437,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2374,6 +2471,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2407,6 +2505,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2440,6 +2539,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2473,6 +2573,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2506,6 +2607,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2539,6 +2641,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2572,6 +2675,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2605,6 +2709,7 @@ impl CedarPolicyEngine {
             scheduled_grant,
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2638,6 +2743,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2671,6 +2777,7 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             speculate,
             &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2719,6 +2826,41 @@ impl CedarPolicyEngine {
             &ScheduledGrantPolicyContext::default(),
             &SpeculatePolicyContext::default(),
             checker,
+            &EnvelopePolicyContext::neutral(),
+            now_ns,
+        )
+    }
+
+    /// Evaluates a policy request with sidecar delegated policy envelope attributes (`RFC-H2`).
+    pub fn evaluate_with_envelope_attrs(
+        &self,
+        request: &PolicyRequest,
+        envelope: &EnvelopePolicyContext,
+        now_ns: i64,
+    ) -> Result<PolicyDecision, PolicyError> {
+        self.evaluate_internal(
+            request,
+            None,
+            PluginCrlState::UnboundLocal,
+            false,
+            AirgapEvalAttrs::default(),
+            &MeshPolicyContext::default(),
+            None,
+            &BotProfilePolicyContext::default(),
+            &SpacePolicyContext::default(),
+            &BrowserTakeoverPolicyContext::default(),
+            &ReviewPolicyContext::default(),
+            &ContractPolicyContext::default(),
+            &ReproPolicyContext::default(),
+            &HavoPolicyContext::default(),
+            &TwinPolicyContext::default(),
+            None,
+            None,
+            &TaskEnvPolicyContext::default(),
+            &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
+            &CheckerPolicyContext::neutral(),
+            envelope,
             now_ns,
         )
     }
@@ -2747,6 +2889,7 @@ impl CedarPolicyEngine {
         scheduled_grant: &ScheduledGrantPolicyContext,
         speculate: &SpeculatePolicyContext,
         checker: &CheckerPolicyContext,
+        envelope: &EnvelopePolicyContext,
         now_ns: i64,
     ) -> Result<PolicyDecision, PolicyError> {
         validate_mesh_context(mesh)?;
@@ -2797,6 +2940,7 @@ impl CedarPolicyEngine {
             scheduled_grant,
             speculate,
             checker,
+            envelope,
         )?;
 
         let cedar_req = Request::new(p_uid, a_uid, r_uid, context, Some(&self.schema))

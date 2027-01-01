@@ -1308,6 +1308,84 @@ forbid (
     )
 };
 
+// RFC-H2 Invariant 1 (P-03 ceiling): Forbid standing delegation of NonReversible or protected acts.
+@id("inv-envelope-1-p03-ceiling")
+forbid (
+    principal,
+    action in [
+        Srx::Action::"MintDelegatedEnvelope",
+        Srx::Action::"RatifyProposal",
+        Srx::Action::"StepA2aNegotiation"
+    ],
+    resource
+) when {
+    context.actionRisk >= 3 ||
+    context.envelopeTargetAction == "ForcePush" ||
+    context.envelopeTargetAction == "DeclassificationReceipt" ||
+    context.envelopeTargetAction == "OrgMdmRotate"
+};
+
+// RFC-H2 Invariant 2: Block delegated execution when revoked, expired, exhausted, or frozen.
+@id("inv-envelope-2-bounds")
+forbid (
+    principal,
+    action in [
+        Srx::Action::"RatifyProposal",
+        Srx::Action::"StepA2aNegotiation"
+    ],
+    resource
+) when {
+    context.envelopeRevoked ||
+    context.envelopeExpired ||
+    context.envelopeBudgetExhausted ||
+    context.envelopeScopeFrozen
+};
+
+// RFC-H2 Invariant 3: Restrict mint, revoke, and ratify actions to verified human operators.
+@id("inv-envelope-3-human-only-control")
+forbid (
+    principal,
+    action in [
+        Srx::Action::"MintDelegatedEnvelope",
+        Srx::Action::"RevokeDelegatedEnvelope",
+        Srx::Action::"RatifyProposal"
+    ],
+    resource
+) when {
+    principal is Srx::Agent ||
+    principal is Srx::Worker ||
+    principal is Srx::Plugin ||
+    (principal is Srx::Peer && (
+        principal.surfaceKind == "TvKiosk" ||
+        principal.role == "KioskViewer" ||
+        principal.role == "Observer" ||
+        !principal.verified ||
+        principal.revoked
+    ))
+};
+
+// RFC-H2 Invariant 4: Custom envelope overlays require verified tighten-only proof.
+@id("inv-envelope-4-tighten-only-proof")
+forbid (
+    principal,
+    action == Srx::Action::"MintDelegatedEnvelope",
+    resource
+) when {
+    context.envelopeCustomOverlay &&
+    !context.envelopeOverlayTightenOnly
+};
+
+// RFC-H2 Invariant 5: Remote A2A contracts require a human ratify receipt outside AirgapLocal.
+@id("inv-envelope-5-a2a-ratification-gate")
+forbid (
+    principal,
+    action == Srx::Action::"StepA2aNegotiation",
+    resource
+) when {
+    context.envelopeA2aNextState == "Ratified" &&
+    (!context.envelopeHasRatifyReceipt || context.axes.egressTier == "AirgapLocal")
+};
+
 // Baseline permit allowing safe operations unless a forbid invariant fires.
 @id("base-permit-safe-defaults")
 permit (

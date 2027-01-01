@@ -455,8 +455,11 @@ pub const KERNEL_V24_USER_VERSION: u32 = 24;
 /// `srx-kernel.db` schema version for `Lane 1` checker lifecycle and symbol OCC (`RFC-H1C`, `design/checkers.md`).
 pub const KERNEL_V25_USER_VERSION: u32 = 25;
 
-/// Active `srx-kernel.db` schema version (`user_version = 25`).
-pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V25_USER_VERSION;
+/// `srx-kernel.db` schema version for delegated policy envelopes and A2A contracts (`RFC-H2`, `design/envelopes.md`).
+pub const KERNEL_V26_USER_VERSION: u32 = 26;
+
+/// Active `srx-kernel.db` schema version (`user_version = 26`).
+pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V26_USER_VERSION;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 2` (`46 + 6`).
 pub const KERNEL_V2_TABLE_COUNT: usize = 52;
@@ -529,6 +532,9 @@ pub const KERNEL_V24_TABLE_COUNT: usize = 97;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 25` (`97 + 2`).
 pub const KERNEL_V25_TABLE_COUNT: usize = 99;
+
+/// Expected total user table count in `srx-kernel.db` at `user_version = 26` (`99 + 3`).
+pub const KERNEL_V26_TABLE_COUNT: usize = 102;
 
 /// `v1 -> v2` `ALTER TABLE` statements and additive `v0.2.0` `STRICT` tables.
 pub const KERNEL_V2_DDL: &str = r#"
@@ -1599,6 +1605,63 @@ CREATE TABLE symbol_edit_leases (
 
 CREATE INDEX idx_symbol_edit_leases_workspace_symbol
     ON symbol_edit_leases (workspace_id, symbol_id, expires_ns);
+"#;
+
+/// Additive `v25 -> v26` DDL (`RFC-H2`, `design/envelopes.md`): delegated envelopes,
+/// ratification proposals, A2A contract negotiations, and monotonic trigger.
+/// Intentionally omits `IF NOT EXISTS` so a corrupt pre-existing table fails the migration
+/// transaction and restores the backup intact.
+pub const KERNEL_V26_DDL: &str = r#"
+CREATE TABLE delegated_envelopes (
+    envelope_id          BLOB PRIMARY KEY CHECK (length(envelope_id) = 16),
+    workspace_id         BLOB NOT NULL CHECK (length(workspace_id) = 16),
+    template_id          TEXT NOT NULL CHECK (template_id IN ('read_only_triage','twin_repro_patch','canary_rollback_only','a2a_draft_negotiator','custom')),
+    tighten_cedar_blake3 BLOB NOT NULL CHECK (length(tighten_cedar_blake3) = 32),
+    issuer_pubkey        BLOB NOT NULL CHECK (length(issuer_pubkey) = 32),
+    signature            BLOB NOT NULL CHECK (length(signature) = 64),
+    revocation_epoch     INTEGER NOT NULL DEFAULT 0 CHECK (revocation_epoch >= 0),
+    revoked_ns           INTEGER NULL,
+    max_usd_total_micro  INTEGER NOT NULL CHECK (max_usd_total_micro >= 0),
+    spent_micro_usd      INTEGER NOT NULL DEFAULT 0 CHECK (spent_micro_usd >= 0),
+    not_before_ns        INTEGER NOT NULL,
+    expires_ns           INTEGER NOT NULL CHECK (expires_ns > not_before_ns),
+    created_ns           INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_delegated_envelopes_workspace_revoked
+    ON delegated_envelopes (workspace_id, revoked_ns, expires_ns);
+
+CREATE TABLE ratification_proposals (
+    proposal_id             BLOB PRIMARY KEY CHECK (length(proposal_id) = 16),
+    envelope_id             BLOB NOT NULL CHECK (length(envelope_id) = 16),
+    loop_kind               TEXT NOT NULL CHECK (loop_kind IN ('DevProd','Compiler','A2aContract')),
+    proof_bundle_blake3     BLOB NOT NULL CHECK (length(proof_bundle_blake3) = 32),
+    status                  TEXT NOT NULL CHECK (status IN ('Pending','Ratified','Rejected','Expired')),
+    decision_receipt_blake3 BLOB NULL CHECK (decision_receipt_blake3 IS NULL OR length(decision_receipt_blake3) = 32),
+    created_ns              INTEGER NOT NULL,
+    decided_ns              INTEGER NULL
+) STRICT;
+
+CREATE INDEX idx_ratification_proposals_status_created
+    ON ratification_proposals (status, created_ns);
+
+CREATE TABLE a2a_contract_negotiations (
+    negotiation_id     BLOB PRIMARY KEY CHECK (length(negotiation_id) = 16),
+    peer_card_blake3   BLOB NOT NULL CHECK (length(peer_card_blake3) = 32),
+    peer_trust_rank    INTEGER NOT NULL CHECK (peer_trust_rank = 0),
+    state              TEXT NOT NULL CHECK (state IN ('Proposed','Counteroffered','VerifiedDraft','Ratified','Rejected','Expired')),
+    contract_batch_id  BLOB NULL CHECK (contract_batch_id IS NULL OR length(contract_batch_id) = 16),
+    payload_cas_blake3 BLOB NOT NULL CHECK (length(payload_cas_blake3) = 32),
+    updated_ns         INTEGER NOT NULL
+) STRICT;
+
+CREATE TRIGGER trg_org_policy_state_delegated_monotonic
+BEFORE UPDATE ON org_policy_state
+WHEN OLD.org_scope LIKE 'delegated:%'
+ AND (NEW.policy_epoch < OLD.policy_epoch OR NEW.freeze_epoch < OLD.freeze_epoch)
+BEGIN
+    SELECT RAISE(ABORT, 'srx-kernel.db org_policy_state delegated epochs are monotonic');
+END;
 "#;
 
 /// Opens connection pragmas mandated by `specs/kernel.md` Section 3.1.

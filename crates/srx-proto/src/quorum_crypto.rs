@@ -42,7 +42,14 @@ pub const MAX_QUORUM_SIGNATURES: usize = 32;
 /// Mandatory cool-down window (`48 h`) for `2-of-3` single-key break-glass rotation.
 pub const ORG_QUORUM_COOLDOWN_NS: i64 = 48 * 3600 * 1_000_000_000;
 /// Permitted selector scopes for `EmergencyFreezeFrameV1`.
-pub const ALLOWED_FREEZE_SCOPES: &[&str] = &["global", "enclave", "team", "principal", "repo"];
+pub const ALLOWED_FREEZE_SCOPES: &[&str] = &[
+    "global",
+    "enclave",
+    "team",
+    "principal",
+    "repo",
+    "delegated",
+];
 
 /// Fail-closed verification errors for `SEAM-03` multi-key `OrgMdm` operations.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

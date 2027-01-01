@@ -480,7 +480,7 @@ mod tests {
     use super::*;
     use crate::ddl::{
         KERNEL_SCHEMA_VERSION, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
-        KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION,
+        KERNEL_V26_TABLE_COUNT, KERNEL_V26_USER_VERSION,
     };
     use crate::kernel_db::KernelStore;
     use srx_kernel::{AuditCategory, OutboxRelay, SPECULATE_EXT_SCHEMA_VER};
@@ -507,11 +507,11 @@ mod tests {
 
     #[test]
     fn crud_cas_pins_head_drift_eviction_and_outbox_isolation() -> TestResult {
-        assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V25_USER_VERSION);
+        assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V26_USER_VERSION);
         let dir = TempDir::new("crud")?;
         let store = KernelStore::open_at(&dir.0.join("srx-kernel.db"), 1_000)?;
-        assert_eq!(store.user_version()?, KERNEL_V25_USER_VERSION);
-        assert_eq!(store.table_count()?, KERNEL_V25_TABLE_COUNT);
+        assert_eq!(store.user_version()?, KERNEL_V26_USER_VERSION);
+        assert_eq!(store.table_count()?, KERNEL_V26_TABLE_COUNT);
         assert!(!store.is_speculate_drafts_frozen()?);
 
         let ws = [0x10; 16];
@@ -648,8 +648,8 @@ mod tests {
 
         // Clean upgrade succeeds to v24 (97 tables).
         let upgraded = KernelStore::open_at(&db_path, 5_000)?;
-        assert_eq!(upgraded.user_version()?, KERNEL_V25_USER_VERSION);
-        assert_eq!(upgraded.table_count()?, KERNEL_V25_TABLE_COUNT);
+        assert_eq!(upgraded.user_version()?, KERNEL_V26_USER_VERSION);
+        assert_eq!(upgraded.table_count()?, KERNEL_V26_TABLE_COUNT);
         drop(upgraded);
 
         // Pre-existing corrupt table at v23 fails migration (no IF NOT EXISTS) and rolls back.
