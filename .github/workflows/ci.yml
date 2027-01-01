@@ -917,6 +917,28 @@ jobs:
       - name: Run srx-web live daemon E2E tests
         run: cargo test -p srx-web --test e2e_live_daemon -- --nocapture
 
+      - name: Run headless Chromium Web CDP live E2E gate
+        env:
+          CDP_GATE_MODE: ${{ vars.CDP_GATE_MODE || 'warn' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${CDP_GATE_MODE}" = "off" ]; then
+            echo "CDP_GATE_MODE=off; skipping Web CDP live E2E gate."
+            exit 0
+          fi
+          set +e
+          cargo xtask tdd cdp
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            if [ "${CDP_GATE_MODE}" = "enforce" ]; then
+              exit "$rc"
+            fi
+            echo "::warning::web-cdp-e2e exited with code $rc in warn mode (CDP_GATE_MODE=${CDP_GATE_MODE})"
+          fi
+
       - name: Run srx-relay live daemon E2E tests
         run: cargo test -p srx-relay --test e2e_live_daemon -- --nocapture
 

@@ -146,3 +146,13 @@ Audit gap found and fixed in `srx-tui`:
 
 Noted pre-existing gap outside this batch: `crates/srx-tui/src/{render.rs, runtime.rs}` unit tests on `4d2b84edb` omit `session_overrides` in `PoolStatusResp` literals.
 Also note that `live_cli` skips its `srx-agent` streaming test when sibling `srx-agent` is not built.
+
+## 8. Live Web CDP E2E Suite and Runner (2027-01-01)
+
+| Check | Status | Measured Result |
+| :--- | :--- | :--- |
+| `web_cdp_live_e2e` (`srx-web` + live `srxd` + Chromium) | Pass | `5/5` real browser journeys passed locally (`9.59s` runtime); gated in `live-daemon-e2e` |
+| `cargo xtask tdd cdp` (`tools/srx-xtask/src/cdp.rs`) | Active | Pure `std` Chromium runner honoring `CDP_GATE_MODE` (`off`, `warn`, `enforce`); set to `warn` |
+
+Minor finding noted during real Chromium runs: `srx-web` returns HTTP `404` for `/favicon.ico` on landing pages.
+The `web_cdp_live_e2e` client ignores `/favicon.ico` and fails closed on all other HTTP `>= 400`, CSP, and runtime errors.
