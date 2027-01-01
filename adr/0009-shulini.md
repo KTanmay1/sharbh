@@ -59,6 +59,7 @@ Track B develops `srx-sn` and `srx-sbc` cleanly under `Apache-2.0` inside Sharbh
 * Evaluate permanent cross-compiled ISO C11 compared with four direct native emitters (`ARM64`, `x86-64`, `Thumb-2`, `RV32IMAC`) after Wave 3 (`OQ-5`).
 * Split `specs/sn.md` (done), the `Pratyangira`/`srx-sbc` UI RFC, and [ADR-0010: Track A PQC](./0010-pqc.md) (done) into standalone documents.
 * Add SLSA/`sigstore` provenance for `Stage 2a == Stage 2b` bootstrap artifacts in Wave 4.
+* Gate the single-OS (`macOS`) desktop launcher addenda ([Tantrh/prangri ADR-0019](https://github.com/Tantrh/prangri/blob/main/adr/0019-desktop-launcher.md), [Tantrh/shulni ADR-0015](https://github.com/Tantrh/shulni/blob/main/adr/0015-desktop-launcher-seam.md)) behind `G0`, `G2`, and `G14`.
 
 ## Alternatives Rejected
 

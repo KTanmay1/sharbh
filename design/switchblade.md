@@ -36,7 +36,7 @@ The Stage 8 review in [consolidated_review_report.md](./reviews/switchblade/cons
 | :--- | :--- | :--- |
 | **Drop** | Duplicate `srx ask` (`Chat` alias), `DropPasteGuard`, `BackendDriver`, and provider headers; C `-Werror` on pure-Rust `srx-pqc-sys` and `srx-mobile`; `[ext.commands]` runner; three-OS hotkey FFI; parallel dotfiles CAS; orphan `srx-site` `/llms.txt`. | Delete from this design. [workbench.md](./workbench.md) owns `DropPasteGuard`, `BackendDriver`, and provider headers. |
 | **Fold** | Shared `plugin_id` validator in `srx-proto` and `WasmHostDispatcher` lock fix; `sync_scope` column (`LocalOnly`, `VaultId::AppearanceWallboard`, `VaultId::Workspace`); `proptest` state tests in `srx-kit`; `tools/srx-xtask/src/pqc.rs` C flags; excluded-crate count sync (`17`). | Move into [plugins.md](./plugins.md), [settings.md](./settings.md), [testing.md](./testing.md), and one `cargo xtask docs sync` pull request. |
-| **Split** | `v0.2.0+` release code signatures and updater rollback; post-`G0`/`G2`/`G14` desktop launcher addendum; six-framework tool dossier. | Write a separate updater RFC, a future [ADR-0009](../adr/0009-shulini.md) addendum for [SharbhDev/prangri](https://github.com/SharbhDev/prangri) and [SharbhDev/shulni](https://github.com/SharbhDev/shulni), and `dossiers/switchblade/README.md`. |
+| **Split** | `v0.2.0+` release code signatures and updater rollback; post-`G0`/`G2`/`G14` desktop launcher addendum; six-framework tool dossier. | Implemented [updater.md](./updater.md) ([ADR-0043](../adr/0043-updater.md)) and [dossiers/switchblade/README.md](../dossiers/switchblade/README.md); drafted `Proposed` addenda at [Tantrh/prangri ADR-0019](https://github.com/Tantrh/prangri/blob/main/adr/0019-desktop-launcher.md) and [Tantrh/shulni ADR-0015](https://github.com/Tantrh/shulni/blob/main/adr/0015-desktop-launcher-seam.md). |
 
 ## The Problem
 
@@ -270,9 +270,9 @@ All Switchblade Wave 1, Wave 2, and live desktop push subscriber changes landed 
 ## Future Improvements
 
 * **Folded `v0.1.0` work:** Complete the `srx-proto` `plugin_id` fix and `WasmHostDispatcher` updates in [plugins.md](./plugins.md), `sync_scope` in [settings.md](./settings.md), and `proptest` state tests in `srx-kit` in [testing.md](./testing.md).
-* **Split `v0.2.0+` updater RFC:** Reconcile `srx update`, `ocpatch-v1`, non-rewindable security tables, boot watchdog, and release code signatures in a dedicated document.
-* **Split Track B launcher addendum:** Propose a single-OS desktop launcher addendum to [ADR-0009](../adr/0009-shulini.md) after `G0`, `G2`, and `G14` pass.
-* **Switchblade dossier:** Write `dossiers/switchblade/README.md` with all six required analytical frameworks.
+* **Split `v0.2.0+` updater RFC (Implemented):** [design/updater.md](./updater.md) and [ADR-0043](../adr/0043-updater.md) ship Waves A–D, staged fleet rollouts, and hybrid PQC release signatures.
+* **Split Track B launcher addendum (`Proposed`, gated on `G0`, `G2`, `G14`):** `Active Pointer` stubs track [Tantrh/prangri ADR-0019](https://github.com/Tantrh/prangri/blob/main/adr/0019-desktop-launcher.md) and [Tantrh/shulni ADR-0015](https://github.com/Tantrh/shulni/blob/main/adr/0015-desktop-launcher-seam.md).
+* **Switchblade dossier (Implemented):** [dossiers/switchblade/README.md](../dossiers/switchblade/README.md) documents all six required analytical frameworks.
 
 ## Research Evidence Base
 
