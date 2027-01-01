@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1222 (7 manual source-level audits + 1215 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 752 | `Disqualified`: 128
+* **Total Tool Dossiers:** 1230 (7 manual source-level audits + 1223 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 759 | `Disqualified`: 129
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 54 ADRs | 37 feature docs (33 subsystem) | 620 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1433,3 +1433,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | cargo-xwin | [cargo-xwin](./cargo-xwin/README.md) | Open-source, **MIT** *(Windows MSVC cross-compiler; LICENSE verified, MS SDK EULA, alias messense/cargo-xwin)* | **Interop** |
 | cargo-tarpaulin | [cargo-tarpaulin](./cargo-tarpaulin/README.md) | Open-source, **Apache-2.0** and **MIT** *(Rust coverage CLI with LLVM, Wasm, and Linux ptrace engines)* | **Interop** |
 | cargo-watch | [cargo-watch](./cargo-watch/README.md) | Public domain, **CC0-1.0** *(Archived 2025-01-14 watch wrapper; superseded by watchexec, alias passcod/cargo-watch)* | **Disqualified** |
+| oras-go | [oras-go](./oras-go/README.md) | Open-source, **Apache-2.0** *(CNCF Go OCI artifact SDK; 16 GHSAs all in 2026, root SECURITY.md)* | **Interop** |
+| tough | [tough](./tough/README.md) | Open-source, **Apache-2.0** and **MIT** *(AWS Labs Rust TUF client; root LICENSEs verified, 11 GHSAs incl. 3 in 2026)* | **Interop** |
+| bindgen | [bindgen](./bindgen/README.md) | Open-source, **BSD-3-Clause** *(Official rust-lang C/C++ FFI generator via libclang; alias servo/rust-bindgen)* | **Interop** |
+| cxx | [cxx](./cxx/README.md) | Open-source, **Apache-2.0** and **MIT** *(Safe bidirectional Rust/C++ FFI bridge; no libclang, Bazel/Buck)* | **Interop** |
+| cargo-outdated | [cargo-outdated](./cargo-outdated/README.md) | Open-source, **MIT** *(Read-only outdated Cargo dependency reporter; cargo 0.101.0, MSRV 1.98)* | **Interop** |
+| cargo-modules | [cargo-modules](./cargo-modules/README.md) | Weak copyleft, **`MPL-2.0`** *(Module/dep/orphan graph CLI pinning 14 ra_ap_* crates; excluded license)* | **Disqualified** |
+| cargo-sweep | [cargo-sweep](./cargo-sweep/README.md) | Open-source, **MIT** *(Selective stale Cargo target/ artifact cleaner with dry-run and stamp modes)* | **Interop** |
+| cargo-workspaces | [cargo-workspaces](./cargo-workspaces/README.md) | Open-source, **MIT** *(Lerna-style Cargo workspace versioning and topological publish CLI)* | **Interop** |

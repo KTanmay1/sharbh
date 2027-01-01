@@ -353,6 +353,7 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `rust-secure-code/cargo-geiger` | [cargo-geiger](./cargo-geiger/README.md) | Transferred to `geiger-rs/cargo-geiger` (verified 2027-01-01) |
 | `messense/cargo-xwin` | [cargo-xwin](./cargo-xwin/README.md) | Transferred to `rust-cross/cargo-xwin` (verified 2027-01-01) |
 | `passcod/cargo-watch` | [cargo-watch](./cargo-watch/README.md) | Transferred to `watchexec/cargo-watch` (verified 2027-01-01) |
+| `servo/rust-bindgen` | [bindgen](./bindgen/README.md) | Transferred to `rust-lang/rust-bindgen` (verified 2027-01-01) |
 
 ---
 
