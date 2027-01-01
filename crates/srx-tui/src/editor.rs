@@ -252,6 +252,85 @@ impl TuiEditorState {
         }
     }
 
+    /// Opens a workspace file strictly beneath `workspace_root` using confined `srx-sys` reads.
+    pub fn open_workspace_file(workspace_root: &Path, rel_path: &str) -> Result<Self, TuiError> {
+        use srx_sys::OsFs as _;
+        validate_editor_rel_path(rel_path)?;
+        if crate::workspace::is_sensitive_path(rel_path) {
+            return Err(TuiError::EditorError {
+                detail: format!("refused to open sensitive path '{rel_path}'"),
+            });
+        }
+        let confined =
+            srx_sys::ConfinedDir::open(workspace_root).map_err(|e| TuiError::EditorError {
+                detail: format!("open workspace root failed: {e}"),
+            })?;
+        let raw = srx_sys::NativeFs
+            .read_capped_under(
+                &confined,
+                rel_path,
+                TUI_MAX_EDITABLE_BYTES.saturating_add(1),
+            )
+            .map_err(|e| TuiError::EditorError {
+                detail: format!("read '{rel_path}' failed: {e}"),
+            })?;
+        if (raw.len() as u64) > TUI_MAX_EDITABLE_BYTES {
+            return Err(TuiError::EditorError {
+                detail: format!("file '{rel_path}' exceeds 4 MiB editable limit"),
+            });
+        }
+        let text = String::from_utf8(raw).map_err(|_| TuiError::EditorError {
+            detail: format!("file '{rel_path}' is not valid UTF-8"),
+        })?;
+        Ok(Self::open_text(rel_path, &text))
+    }
+
+    /// Saves the active buffer atomically beneath `workspace_root`, blocking secrets fail-closed.
+    pub fn save_to_disk(&mut self, workspace_root: &Path) -> Result<usize, TuiError> {
+        use srx_sys::OsFs as _;
+        if self.is_large_file_mode() {
+            return Err(TuiError::EditorError {
+                detail: "cannot save read-only LargeFileMode buffer".to_owned(),
+            });
+        }
+        validate_editor_rel_path(&self.rel_path)?;
+        if crate::workspace::is_sensitive_path(&self.rel_path) {
+            return Err(TuiError::EditorError {
+                detail: format!("refused to write sensitive path '{}'", self.rel_path),
+            });
+        }
+        if self.trim_trailing_whitespace_on_save {
+            let _ = self.trim_trailing_whitespace();
+        }
+        if self.ensure_newline_at_eof_on_save {
+            let _ = self.ensure_final_newline();
+        }
+        let text = self.text();
+        if matches!(
+            LinearSecretMatcher::default().scan(text.as_bytes()),
+            ScrubStatus::SecretFound { .. }
+        ) {
+            self.status_message = "Save blocked: secret detected.".to_owned();
+            return Err(TuiError::EditorError {
+                detail: "save blocked: secret detected in buffer".to_owned(),
+            });
+        }
+        let confined =
+            srx_sys::ConfinedDir::open(workspace_root).map_err(|e| TuiError::EditorError {
+                detail: format!("open workspace root failed: {e}"),
+            })?;
+        srx_sys::NativeFs
+            .write_atomic_under(&confined, &self.rel_path, text.as_bytes())
+            .map_err(|e| TuiError::EditorError {
+                detail: format!("write '{}' failed: {e}", self.rel_path),
+            })?;
+        self.session.mark_saved();
+        self.dirty = false;
+        let len = text.len();
+        self.status_message = format!("Saved {} ({len} bytes).", self.rel_path);
+        Ok(len)
+    }
+
     /// Returns the full buffer text for small/medium buffers.
     pub fn text(&self) -> String {
         self.session
@@ -5943,6 +6022,53 @@ ensure_newline_at_eof_on_save = true
             ro.sort_lines(srx_editor::LinePermuteOp::DoubleSpaceLines)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn confined_open_and_save_roundtrip_blocks_traversal_and_secrets() -> Result<(), TuiError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("srx-tui-ed-save-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).map_err(|e| TuiError::EditorError {
+            detail: e.to_string(),
+        })?;
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").map_err(|e| {
+            TuiError::EditorError {
+                detail: e.to_string(),
+            }
+        })?;
+
+        let mut ed = TuiEditorState::open_workspace_file(&dir, "src/main.rs")?;
+        assert_eq!(ed.text(), "fn main() {}\n");
+        ed.insert_char('/')?;
+        ed.insert_char('/')?;
+        let written = ed.save_to_disk(&dir)?;
+        assert!(written > 0);
+        assert!(!ed.dirty);
+        let saved = std::fs::read_to_string(dir.join("src/main.rs")).map_err(|e| {
+            TuiError::EditorError {
+                detail: e.to_string(),
+            }
+        })?;
+        assert!(saved.contains("//"));
+
+        assert!(TuiEditorState::open_workspace_file(&dir, "../escape.rs").is_err());
+
+        let fake_tok = format!("{}{}", "ghp_", "1234567890abcdef1234567890abcdef1234");
+        let mut secret_ed =
+            TuiEditorState::open_text("src/main.rs", &format!("let k = \"{fake_tok}\";\n"));
+        assert!(secret_ed.save_to_disk(&dir).is_err());
+        let after = std::fs::read_to_string(dir.join("src/main.rs")).map_err(|e| {
+            TuiError::EditorError {
+                detail: e.to_string(),
+            }
+        })?;
+        assert!(!after.contains(&fake_tok));
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

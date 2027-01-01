@@ -1428,6 +1428,28 @@ pub fn handle_key_event(
                 let _ = app.editor.delete_forward();
                 return TuiLoopAction::Continue;
             }
+            (KeyCode::Char('s' | 'S'), mods)
+                if mods.contains(KeyModifiers::CONTROL) && !mods.contains(KeyModifiers::SHIFT) =>
+            {
+                if let Some(root) = workspace_root {
+                    match app.editor.save_to_disk(root) {
+                        Ok(bytes) => {
+                            app.push_chat_line(&format!(
+                                "[editor] saved {} ({bytes} bytes)",
+                                app.editor.rel_path
+                            ));
+                        }
+                        Err(e) => {
+                            app.editor.status_message = format!("Save failed: {e}");
+                            app.push_chat_line(&format!("[editor] save failed: {e}"));
+                        }
+                    }
+                } else {
+                    app.editor.status_message = "No workspace directory configured.".to_owned();
+                    app.push_chat_line("[editor] No workspace directory configured.");
+                }
+                return TuiLoopAction::Continue;
+            }
             (KeyCode::Char('a'), mods)
                 if mods.contains(KeyModifiers::CONTROL) && !mods.contains(KeyModifiers::SHIFT) =>
             {
@@ -2699,8 +2721,42 @@ pub fn dispatch_submitted_line(
             if rest == "split" {
                 app.editor.split_enabled = !app.editor.split_enabled;
                 app.push_chat_line(&format!("[editor] split={}", app.editor.split_enabled));
+            } else if !rest.is_empty() {
+                if let Some(root) = workspace_root {
+                    match crate::editor::TuiEditorState::open_workspace_file(root, rest) {
+                        Ok(opened) => {
+                            let rel = opened.rel_path.clone();
+                            app.editor = opened;
+                            app.push_chat_line(&format!("[editor] opened {rel}"));
+                        }
+                        Err(e) => {
+                            app.push_chat_line(&format!("[editor] {e}"));
+                        }
+                    }
+                } else {
+                    app.push_chat_line("[editor] No workspace directory configured.");
+                }
             } else {
                 app.push_chat_line(&format!("[editor] active={}", app.editor.rel_path));
+            }
+            return TuiLoopAction::Continue;
+        }
+        "/save" => {
+            if let Some(root) = workspace_root {
+                match app.editor.save_to_disk(root) {
+                    Ok(bytes) => {
+                        app.push_chat_line(&format!(
+                            "[editor] saved {} ({bytes} bytes)",
+                            app.editor.rel_path
+                        ));
+                    }
+                    Err(e) => {
+                        app.editor.status_message = format!("Save failed: {e}");
+                        app.push_chat_line(&format!("[editor] save failed: {e}"));
+                    }
+                }
+            } else {
+                app.push_chat_line("[editor] No workspace directory configured.");
             }
             return TuiLoopAction::Continue;
         }
