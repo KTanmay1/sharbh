@@ -4,10 +4,13 @@ use crate::worktree::is_bidi_override;
 use std::collections::BTreeSet;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static NEXT_BOOTSTRAP_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Maximum size of `bootstrap-state.toml` (`16 KiB`).
 pub const MAX_BOOTSTRAP_STATE_BYTES: u64 = 16 * 1024;
@@ -829,23 +832,77 @@ pub fn verify_n1_bundle_with_options(
 }
 
 fn write_file_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let parent_meta = fs::symlink_metadata(parent).map_err(|e| {
+        format!(
+            "cannot inspect output directory '{}': {e}",
+            parent.display()
+        )
+    })?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "refused to write inside symlink or non-directory '{}'",
+            parent.display()
+        ));
+    }
     if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         return Err(format!(
-            "refused to write through symlink '{}'",
+            "refused to write through symlink or non-regular file '{}'",
             path.display()
         ));
     }
-    fs::write(path, bytes).map_err(|e| format!("write '{}' failed: {e}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid output file name '{}'", path.display()))?;
+    let seq = NEXT_BOOTSTRAP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode)
+            .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("open temp '{}' failed: {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write '{}' failed: {e}", tmp.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
-            .map_err(|e| format!("chmod '{}' failed: {e}", path.display()))?;
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(mode)) {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("chmod '{}' failed: {e}", tmp.display()));
+        }
     }
     #[cfg(not(unix))]
     let _ = mode;
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "refused to write through symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename '{}' failed: {e}", path.display()));
+    }
     Ok(())
 }
 
@@ -1107,4 +1164,44 @@ pub fn cmd_bootstrap_recover_n2(
     existing.extend_from_slice(audit_line.as_bytes());
     write_file_mode(&log_path, &existing, 0o600)?;
     Ok(restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardening_write_file_mode_atomic_enforces_mode_and_rejects_symlinks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "srx-flow-bootstrap-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let out = dir.join("state.toml");
+        write_file_mode(&out, b"frozen = false\n", 0o600)?;
+        let got = open_and_verify_file_nofollow(&out, false, 1024, None)?;
+        assert_eq!(got, b"frozen = false\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&out)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "expected mode 0o600, got {mode:o}");
+
+            let sentinel = dir.join("sentinel.txt");
+            write_file_mode(&sentinel, b"original", 0o600)?;
+            let link = dir.join("link.toml");
+            std::os::unix::fs::symlink(&sentinel, &link)?;
+            let res = write_file_mode(&link, b"tampered", 0o600);
+            assert!(res.is_err(), "expected symlink write rejection");
+            let after = open_and_verify_file_nofollow(&sentinel, false, 1024, None)?;
+            assert_eq!(after, b"original");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

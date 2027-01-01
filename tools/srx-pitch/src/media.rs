@@ -115,7 +115,7 @@ pub fn write_recording_guide(loaded: &LoadedPitch, out_path: &Path) -> Result<()
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent)?;
+        crate::fonts::ensure_non_symlink_dir(parent)?;
     }
     let mut md = String::from(
         "# Sharbh Trinity Pitch — Narration Recording Guide\n\n\
@@ -135,7 +135,7 @@ Use mono 48 kHz `.wav`, `.m4a`, or `.flac` clips named `<slide_id>-<sha12>.wav` 
             sc.narration.replace('|', "\\|")
         );
     }
-    fs::write(out_path, md.as_bytes())?;
+    crate::fonts::write_atomic_nofollow(out_path, md.as_bytes())?;
     Ok(())
 }
 
@@ -247,7 +247,7 @@ pub fn synth_audio_kokoro(
         }
         let tmp_txt = opts.out_dir.join(format!(".{}-{sha12}.txt", sc.slide_id));
         let spoken = prepare_tts_text(&sc.narration);
-        fs::write(&tmp_txt, spoken.as_bytes())?;
+        crate::fonts::write_atomic_nofollow(&tmp_txt, spoken.as_bytes())?;
 
         let mut cmd = if use_direct {
             Command::new("kokoro-tts")
@@ -399,7 +399,7 @@ fn render_media_inner(
             let _ = writeln!(audio_concat, "file '{norm_name}'");
         }
         let audio_list = work_dir.join("audio.txt");
-        fs::write(&audio_list, audio_concat.as_bytes())?;
+        crate::fonts::write_atomic_nofollow(&audio_list, audio_concat.as_bytes())?;
 
         // Render composed 1920x1080 frames matched to probed post-loudnorm durations.
         let mut poster_bytes = Vec::new();
@@ -503,7 +503,7 @@ fn write_slide_frames(
             *poster_bytes = png.clone();
         }
         let frame_path = work_dir.join(format!("frame-{:02}.png", idx + 1));
-        fs::write(&frame_path, &png)?;
+        crate::fonts::write_atomic_nofollow(&frame_path, &png)?;
         paths.push(frame_path);
     }
     Ok(paths)
@@ -790,5 +790,25 @@ mod tests {
             "expected symlink target rejection, got {res:?}"
         );
         assert_eq!(preserved.as_deref(), Some(b"original".as_slice()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardening_write_recording_guide_rejects_symlink_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("guide-symlink");
+        let real = dir.join("real-guide.md");
+        fs::write(&real, b"keep-me")?;
+        let link = dir.join("guide-link.md");
+        symlink(&real, &link)?;
+
+        let res = crate::fonts::write_atomic_nofollow(&link, b"overwritten");
+        let preserved = fs::read(&real)?;
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "expected symlink guide write rejection");
+        assert_eq!(preserved, b"keep-me");
+        Ok(())
     }
 }

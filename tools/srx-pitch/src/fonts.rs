@@ -73,7 +73,10 @@ pub fn ensure_non_symlink_dir(dir: &Path) -> Result<(), PitchError> {
 /// Atomically writes `bytes` to `path` via a `create_new` + `O_NOFOLLOW` temp file without
 /// following symlinks at the parent directory or destination path.
 pub fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), PitchError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     let parent_meta = fs::symlink_metadata(parent)?;
     if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
         return Err(PitchError::VerificationFailed(format!(

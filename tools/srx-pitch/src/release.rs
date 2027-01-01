@@ -193,7 +193,7 @@ pub fn package_release(
         write_manifest,
     } = opts;
     validate_revision_monotonic(repo_root, version, revision)?;
-    fs::create_dir_all(out_dir)?;
+    crate::fonts::ensure_non_symlink_dir(out_dir)?;
 
     let tag = format!("pitch-v{version}-r{revision}");
     let pptx_file = format!("sharbh-pitch-{version}.pptx");
@@ -201,8 +201,8 @@ pub fn package_release(
 
     let pptx_bytes = build_pptx(loaded)?;
     let pdf_bytes = build_pdf(loaded)?;
-    fs::write(out_dir.join(&pptx_file), &pptx_bytes)?;
-    fs::write(out_dir.join(&pdf_file), &pdf_bytes)?;
+    crate::fonts::write_atomic_nofollow(&out_dir.join(&pptx_file), &pptx_bytes)?;
+    crate::fonts::write_atomic_nofollow(&out_dir.join(&pdf_file), &pdf_bytes)?;
 
     let mut sums_map: BTreeMap<String, String> = BTreeMap::new();
     sums_map.insert(pptx_file.clone(), sha256_hex(&pptx_bytes));
@@ -244,7 +244,7 @@ pub fn package_release(
     for (name, sha) in &sums_map {
         let _ = writeln!(sums, "{sha}  {name}");
     }
-    fs::write(out_dir.join("SHA256SUMS"), sums.as_bytes())?;
+    crate::fonts::write_atomic_nofollow(&out_dir.join("SHA256SUMS"), sums.as_bytes())?;
     let sha256sums_digest = sha256_hex(sums.as_bytes());
 
     if let Some(manifest_path) = write_manifest {
@@ -278,9 +278,9 @@ pub fn package_release(
         if let Some(parent) = manifest_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)?;
+            crate::fonts::ensure_non_symlink_dir(parent)?;
         }
-        fs::write(manifest_path, yaml.as_bytes())?;
+        crate::fonts::write_atomic_nofollow(manifest_path, yaml.as_bytes())?;
     }
 
     Ok(PackageReport {
