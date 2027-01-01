@@ -1208,7 +1208,7 @@ mod tests {
         );
         let active = reg
             .latest_tier_a_element_refs(base_ts + 1_000, 128)
-            .expect("active session refs should be cached");
+            .unwrap_or_else(|| panic!("active session refs should be cached"));
         assert_eq!(active.0, 3);
         assert_eq!(active.1.len(), 1);
         assert!(
@@ -1341,7 +1341,9 @@ mod tests {
         })?;
         assert!(closed.closed);
 
-        server.join().expect("mock server thread");
+        server
+            .join()
+            .unwrap_or_else(|_| panic!("mock server thread"));
         let _ = std::fs::remove_file(&sock_path);
 
         let snap_after_close = rt.handle_browser_snapshot(&srx_proto::BrowserSnapshotReq {
