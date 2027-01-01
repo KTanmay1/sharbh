@@ -1082,3 +1082,4 @@ Desktop v1 hosts the persistent `srx-mesh` worker binary inside `crates/srx-coll
 | [`10.1145/3815789.3827958`](https://doi.org/10.1145/3815789.3827958) | `validate` | [crdt](../research/crdt.md) | CAV data structures trim state transfer cost under recovery; validate compact snapshot sync in `srx-collab`. |
 | [`10.1145/3747528`](https://doi.org/10.1145/3747528) | `baseline` | [crdt](../research/crdt.md) | Weak simulations prove state-based and op-based CRDT equivalence; define representation-independent `srx-collab` traits. |
 | [`10.1145/3856378`](https://doi.org/10.1145/3856378) | `threat` | [crdt](../research/crdt.md) | DAG tie-breakers and latency skew enable order manipulation; audit `srx-collab` causal DAG merge priority. |
+| [`10.3390/ijgi15070302`](https://doi.org/10.3390/ijgi15070302) | `counterpoint` | [crdt](../research/crdt.md) | Flat text CRDTs break 2D topology invariants; add post-merge domain invariant checks in `srx-collab` canvas. |

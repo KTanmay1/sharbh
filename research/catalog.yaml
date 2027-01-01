@@ -1172,6 +1172,27 @@ swept:
     admitted: 12
     rejected: 261
     notes: "Batch 55 targeted OpenAlex + CrossRef sweep: 12 peer-reviewed T1 threat DOIs (1 per domain) crossing 600 papers and raising floors to >=47 papers, >=32 peer-reviewed, >=33 recent, >=9 threat."
+  - from: 2018-01-01
+    to: 2027-01-01
+    run: 2027-01-01
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 351
+    admitted: 12
+    rejected: 339
+    notes: "Batch 56 targeted OpenAlex + CrossRef sweep: 12 peer-reviewed T1 counterpoint DOIs (1 per domain) raising floors to >=48 papers, >=33 peer-reviewed, >=34 recent, >=9 counterpoint."
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -28587,6 +28608,515 @@ papers:
         sharbh_implication: Do not treat fluent audio-model rationales as proof of authentic speech inside srx-voice trust gates.
         target_artifact: specs/surfaces.md
     limitations: SARA audits offline five-model benchmarks and does not measure streaming desktop microphone spoofing latency.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.3390/ijgi15070302
+    pinned_id: 10.3390/ijgi15070302
+    channel: doi
+    title: "Geo-CRDT: Geometry-Aware Collaborative Spatial Editing with Robust Topology Preservation"
+    authors:
+      - Pengcheng Zhang
+      - Zhongbo Shao
+      - Lin Xu
+      - Jingju Gao
+      - Tian Yu
+      - Jifa Chen
+      - Ling Hu
+    published: 2026-07-02
+    venue: ISPRS International Journal of Geo-Information
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.3390/ijgi15070302
+    pdf_url: null
+    doi: 10.3390/ijgi15070302
+    code_url: null
+    domain: crdt
+    subdomain: spatial-topology-counterpoint
+    sharbh_components:
+      - srx-collab
+    target_artifacts:
+      - specs/collab.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ISPRS IJGI 2026 paper shows flat text CRDTs violate spatial topology under concurrent edits and builds Geo-CRDT.
+    claims:
+      - id: C1
+        claim: "Sequence and text CRDTs fail to preserve 2D topology invariants under concurrent edits, producing self-intersections and lost constraints."
+        evidence: ISPRS IJGI 2026 separates immutable causal history from spatial state and repairs entangled edits in bounded local scope O(|S|).
+        sharbh_implication: Do not reuse plain text CRDTs for srx-collab canvas diagrams; add domain invariant checks after merge.
+        target_artifact: specs/collab.md
+    limitations: 2D vector GIS geometry rules differ from free-form IDE node-graph layout constraints.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1109/iiswc71020.2026.00017
+    pinned_id: 10.1109/iiswc71020.2026.00017
+    channel: doi
+    title: Characterizing CPU-Induced Slowdowns in Multi-GPU LLM Inference
+    authors:
+      - Euijun Chung
+      - Yuxiao Jia
+      - Aaron Jezghani
+      - Hyesoon Kim
+    published: 2026-09-01
+    venue: 2026 IEEE International Symposium on Workload Characterization (IISWC)
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/iiswc71020.2026.00017
+    pdf_url: null
+    doi: 10.1109/iiswc71020.2026.00017
+    code_url: null
+    domain: decoding
+    subdomain: cpu-bottleneck-counterpoint
+    sharbh_components:
+      - srx-llm
+    target_artifacts:
+      - specs/agent.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This IISWC 2026 Best Paper shows host CPU bottlenecks starve GPUs during agentic LLM serving even with CUDA Graphs.
+    claims:
+      - id: C1
+        claim: CPU-side tokenization and orchestration stall multi-GPU serving; adequate CPU sizing improves TTFT by 1.36x to 7.11x.
+        evidence: IISWC 2026 profiles prefix-cache reuse in agentic workloads where shrunk prefill shifts bottlenecks onto host CPUs.
+        sharbh_implication: Do not assume GPU-only tuning speeds srx-llm; keep tokenization and grammar state low-overhead on CPU.
+        target_artifact: specs/agent.md
+    limitations: Measurements focus on multi-GPU server nodes rather than unified-memory laptop accelerators.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.18653/2026.emnlp-main.350
+    pinned_id: 10.18653/2026.emnlp-main.350
+    channel: doi
+    title: "From Task Success to Productive Success: Evaluating Human-AI Collaboration by Quality and Cost"
+    authors:
+      - Saki Imai
+      - Mert Inan
+      - Malihe Alikhani
+    published: 2026-01-01
+    venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.emnlp-main.350
+    pdf_url: null
+    doi: 10.18653/2026.emnlp-main.350
+    code_url: null
+    domain: editor
+    subdomain: interaction-cost-counterpoint
+    sharbh_components:
+      - srx-editor
+      - srx-agent
+    target_artifacts:
+      - specs/surfaces.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: EMNLP 2026 shows identical-quality human-AI outcomes can hide up to 70x differences in user repair and interaction cost.
+    claims:
+      - id: C1
+        claim: "Task-success metrics miss up to 70x interaction-cost gaps, and subjective user ratings fail to proxy objective productivity."
+        evidence: EMNLP 2026 measures outcome quality against turn-level repair cost across collaborative dialogue sessions.
+        sharbh_implication: "Track repair turns and clarification depth inside srx-editor metrics, not just final patch acceptance."
+        target_artifact: specs/surfaces.md
+    limitations: Dialogue repair benchmarks do not directly instrument keyboard edit distance inside code editors.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3832157
+    pinned_id: 10.1145/3832157
+    channel: doi
+    title: On the Feasibility of Deduplicating Compiler Bugs with Bisection
+    authors:
+      - Xintong Zhou
+      - Zhenyang Xu
+      - Yongqiang Tian
+      - Chengnian Sun
+    published: 2026-10-01
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832157
+    pdf_url: null
+    doi: 10.1145/3832157
+    code_url: null
+    domain: fuzzing
+    subdomain: bisection-dedup-counterpoint
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This PACMSE 2026 paper shows commit bisection alone falls short for compiler fuzz-bug deduplication without optimization-level signals.
+    claims:
+      - id: C1
+        claim: Bisection alone misses duplicate compiler bugs; pairing it with bug-triggering optimizations cuts effort 33.56% vs Tamer and 10.68% vs D3.
+        evidence: PACMSE 2026 evaluates BugLens across five real-world compiler bug datasets against Tamer and D3 baselines.
+        sharbh_implication: Do not rely on git bisect alone inside srx-verify crash triage; add pass-level signatures.
+        target_artifact: specs/verify.md
+    limitations: Results target C/C++ compiler bug corpora rather than Rust workspace crate fuzzing.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.14778/3827998.3828037
+    pinned_id: 10.14778/3827998.3828037
+    channel: doi
+    title: "VikingMem: A Memory Base Management System for Stateful LLM-Based Applications"
+    authors:
+      - Jiajie Fu
+      - Junwen Chen
+      - Mengzhao Wang
+      - Aoxiang He
+      - Maojia Sheng
+      - Xiangyu Ke
+      - Yifan Zhu
+      - Yunjun Gao
+    published: 2026-08-01
+    venue: Proceedings of the VLDB Endowment
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.14778/3827998.3828037
+    pdf_url: null
+    doi: 10.14778/3827998.3828037
+    code_url: null
+    domain: memory
+    subdomain: static-chunking-counterpoint
+    sharbh_components:
+      - srx-memory
+    target_artifacts:
+      - specs/kernel.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This VLDB 2026 paper argues naive chunking and static extractors fail for stateful agents and builds event-entity VikingMem.
+    claims:
+      - id: C1
+        claim: Naive log chunking and rigid extractors degrade recall; event-entity memory updates beat baselines by up to 30%.
+        evidence: VLDB 2026 evaluates VikingMem temporal weighting and schema portability on long-term memory benchmarks.
+        sharbh_implication: Replace raw append-only chunk retrieval in srx-memory with versioned event-entity records and temporal decay.
+        target_artifact: specs/kernel.md
+    limitations: VikingMem builds on an external vector service that must remain local-only under Sharbh defaults.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.18653/v1/2026.acl-long.1354
+    pinned_id: 10.18653/v1/2026.acl-long.1354
+    channel: doi
+    title: "SILO-BENCH: A Scalable Environment for Evaluating Distributed Coordination in Multi-Agent LLM Systems"
+    authors:
+      - Yuzhe Zhang
+      - Feiran Liu
+      - Yi Shan
+      - Xinyi Huang
+      - Xin Yang
+      - Yueqi Zhu
+      - Xuxin Cheng
+      - Cao Liu
+      - Ke Zeng
+      - Terry Jingchen Zhang
+      - Wenyuan Jiang
+    published: 2026-01-01
+    venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.acl-long.1354
+    pdf_url: null
+    doi: 10.18653/v1/2026.acl-long.1354
+    code_url: https://github.com/jwyjohn/acl26-silo-bench
+    domain: orchestration
+    subdomain: multi-agent-scaling-counterpoint
+    sharbh_components:
+      - srx-flow
+    target_artifacts:
+      - specs/kernel.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "ACL 2026 runs 1,620 experiments up to 100 agents and exposes a collapse in distributed reasoning integration at scale."
+    claims:
+      - id: C1
+        claim: Adding more LLM agents fails to scale global reasoning; Level-III shuffle tasks collapse to zero success past 50 agents.
+        evidence: ACL 2026 SILO-BENCH evaluates 30 algorithmic tasks across 54 configurations from 2 to 100 agents.
+        sharbh_implication: Keep srx-flow fan-out small and use deterministic Rust reducers instead of LLM aggregation.
+        target_artifact: specs/kernel.md
+    limitations: Synthetic algorithmic silos isolate coordination limits without software repository tool feedback.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3841482
+    pinned_id: 10.1145/3841482
+    channel: doi
+    title: "New Kids: An Architecture and Performance Investigation of Second-Generation Serverless Platforms"
+    authors:
+      - Trever Schirmer
+      - Aris Wiegand
+      - Lucca di Benedetto
+      - Linus Gustafsson
+      - Natalie Carl
+      - Tobias Pfandzelter
+      - David Bermbach
+    published: 2026-11-30
+    venue: ACM Transactions on Internet Technology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3841482
+    pdf_url: null
+    doi: 10.1145/3841482
+    code_url: null
+    domain: security
+    subdomain: isolate-constraint-counterpoint
+    sharbh_components:
+      - srx-sandbox
+    target_artifacts:
+      - specs/sandbox.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ACM TOIT 2026 study runs 38M+ calls across seven serverless platforms to quantify isolate speed versus environment limits.
+    claims:
+      - id: C1
+        claim: "Lightweight isolates cut warm latency from ~40 ms to ~10 ms and shrink cold starts, at the cost of narrower runtime APIs."
+        evidence: ACM TOIT 2026 benchmarks seven first- and second-generation platforms across more than 38 million function calls.
+        sharbh_implication: Pair fast Wasm isolates with explicit fallback containers in srx-sandbox for native POSIX workloads.
+        target_artifact: specs/sandbox.md
+    limitations: Benchmarks measure hosted cloud edge platforms rather than single-user local desktop sandboxes.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3832783.3834393
+    pinned_id: 10.1145/3832783.3834393
+    channel: doi
+    title: What Breaks When LLMs Code? Characterizing Operational Safety Failures of Agentic Code Assistants
+    authors:
+      - Alif Al Hasan
+      - Sumon Biswas
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3834393
+    pdf_url: null
+    doi: 10.1145/3832783.3834393
+    code_url: null
+    domain: terminal
+    subdomain: benign-failure-counterpoint
+    sharbh_components:
+      - srx-pty
+      - srx-agent
+    target_artifacts:
+      - specs/pty.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: ASE 2026 analyzes 547 real operational failures from coding assistants and finds most severe incidents happen during benign tasks.
+    claims:
+      - id: C1
+        claim: "Over 65% of 547 verified incidents occur in routine bug-fixing and setup, with 326 rated high or critical severity."
+        evidence: "ASE 2026 screens 68,816 papers and 16,586 GitHub issues into 33 operational risk types across seven dimensions."
+        sharbh_implication: Do not stop at prompt-injection filters; enforce safe-halt and ground-truth checks in srx-pty.
+        target_artifact: specs/pty.md
+    limitations: Public GitHub issue mining under-counts private enterprise incidents and silent non-reported errors.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1109/noms69089.2026.11668379
+    pinned_id: 10.1109/noms69089.2026.11668379
+    channel: doi
+    title: "Kernel Bypass Surgery: A Viable Procedure for Maximizing QUIC Bandwidth?"
+    authors:
+      - Johannes Späth
+      - Stefan Lachnit
+      - Marcel Kempf
+      - Kilian Holzinger
+      - Georg Carle
+      - Johannes Zirngibl
+    published: 2026-05-01
+    venue: NOMS 2026-2026 IEEE Network Operations and Management Symposium
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/noms69089.2026.11668379
+    pdf_url: null
+    doi: 10.1109/noms69089.2026.11668379
+    code_url: null
+    domain: transport
+    subdomain: quic-kernel-bypass-counterpoint
+    sharbh_components:
+      - srx-relay
+    target_artifacts:
+      - specs/proto.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: IEEE/IFIP NOMS 2026 compares DPDK kernel bypass against OS GSO/GRO offload across multiple user-space QUIC stacks.
+    claims:
+      - id: C1
+        claim: "DPDK lifts QUIC goodput up to 3x past 10 Gbit/s in some stacks, yet OS GSO/GRO offloads match those gains without dedicated NICs."
+        evidence: NOMS 2026 tests dedicated NIC and SR-IOV DPDK deployments across multiple user-space QUIC libraries.
+        sharbh_implication: Prefer standard OS GSO/GRO socket batching over kernel bypass complexity inside srx-relay.
+        target_artifact: specs/proto.md
+    limitations: High-rate datacenter NIC results exceed typical developer Wi-Fi and residential WAN link speeds.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1016/j.infsof.2026.108343
+    pinned_id: 10.1016/j.infsof.2026.108343
+    channel: doi
+    title: "Deloxide: Low-overhead real-time deadlock detection and visualization framework for Rust"
+    authors:
+      - Emirhan Tala
+      - Sebnem Baydere
+    published: 2026-12-01
+    venue: Information and Software Technology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1016/j.infsof.2026.108343
+    pdf_url: null
+    doi: 10.1016/j.infsof.2026.108343
+    code_url: null
+    domain: verification
+    subdomain: sync-deadlock-overhead-counterpoint
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This IST 2026 paper notes heavy synchronous detectors slow Rust locks and proposes optimistic fast-path deadlock checks.
+    claims:
+      - id: C1
+        claim: Synchronous global lock-graph tracking slows uncontended Rust code; optimistic fast paths keep real-time deadlock checks low-overhead.
+        evidence: "IST 2026 evaluates Deloxide on Mutex, RwLock, and Condvar workloads with active cycle detection and lock-order checks."
+        sharbh_implication: Keep srx-verify runtime concurrency checks off uncontended hot paths unless stress mode is active.
+        target_artifact: specs/verify.md
+    limitations: Dynamic deadlock detection catches exercised lock orders only and does not prove global freedom.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.18653/2026.findings-emnlp.2456
+    pinned_id: 10.18653/2026.findings-emnlp.2456
+    channel: doi
+    title: "When Patients Cut In: Extending Clinical Conversational AI Safety to Interruptions"
+    authors:
+      - Zachary Ellis
+      - Spencer Hazel
+      - Adam Brandt
+      - Ernest Lim
+      - Yajie Vera He
+      - Jared Joselowitz
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.2456
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.2456
+    code_url: null
+    domain: voice
+    subdomain: interruption-recovery-counterpoint
+    sharbh_components:
+      - srx-voice
+    target_artifacts:
+      - specs/surfaces.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: EMNLP 2026 Findings shows cooperative voice benchmarks miss catastrophic content loss when users interrupt mid-turn.
+    claims:
+      - id: C1
+        claim: "Competitive mid-turn interruptions cause 30/30 provision failures across four LLMs, and apology prompts shift recovery inconsistently."
+        evidence: "EMNLP 2026 Findings evaluates four deployment LLMs under recognitional, competitive, and transitional overlaps."
+        sharbh_implication: Track undelivered critical clauses across barge-in truncations inside srx-voice instead of relying on apology prompts.
+        target_artifact: specs/surfaces.md
+    limitations: Evaluation uses transcript simulation in clinical dialogues rather than live coding voice sessions.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3861343
+    pinned_id: 10.1145/3861343
+    channel: doi
+    title: "The Impact of AI Coding Assistants on Software Engineering: A Longitudinal Study"
+    authors:
+      - Annie Vella
+      - Kelly Blincoe
+    published: 2026-11-05
+    venue: ACM Transactions on Software Engineering and Methodology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3861343
+    pdf_url: null
+    doi: 10.1145/3861343
+    code_url: null
+    domain: agents
+    subdomain: supervisory-engineering-counterpoint
+    sharbh_components:
+      - srx-agent
+      - srx-editor
+    target_artifacts:
+      - specs/agent.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ACM TOSEM 2026 longitudinal study finds that AI coding tools lift perceived speed yet nearly double worsened developer experience.
+    claims:
+      - id: C1
+        claim: Worsened developer experience rose from 14% to 27% over six months despite 84% reporting productivity gains as work shifted to verification.
+        evidence: ACM TOSEM 2026 tracks professional engineers across two questionnaires six months apart and defines supervisory engineering work.
+        sharbh_implication: Optimize srx-agent review UX to protect deep flow states and reduce supervisory fatigue.
+        target_artifact: specs/agent.md
+    limitations: Self-reported longitudinal questionnaires measure perceived productivity rather than instrumented commit defect rates.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2027-01-01
