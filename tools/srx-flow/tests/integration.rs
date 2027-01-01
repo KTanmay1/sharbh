@@ -2396,3 +2396,145 @@ fn recast_cli_exit_codes() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn recast_verify_hardening_noassertion_invisible_zeros_diag_and_hardlink() -> TestResult {
+    let f = TempGitFixture::new("recast-harden")?;
+    let bundle = f.base.join("bundle");
+    let spec = valid_recast_spec();
+    let oracle = valid_recast_oracle();
+    let base_receipt = make_receipt_json("harden-20270101-abcd1234", spec, oracle)?;
+
+    // NOASSERTION with approved_noassertion=false is denied.
+    let noassert_denied = base_receipt.replace(
+        "\"license_spdx\": \"Apache-2.0\"",
+        "\"license_spdx\": \"NOASSERTION\"",
+    );
+    write_recast_bundle(&bundle, spec, oracle, &noassert_denied)?;
+    let Err(RecastVerifyError::PolicyDenied(rep)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for unapproved NOASSERTION".into());
+    };
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.message.contains("NOASSERTION"))
+    );
+
+    // NOASSERTION with approved_noassertion=true is accepted.
+    let noassert_ok = noassert_denied.replace(
+        "\"approved_noassertion\": false",
+        "\"approved_noassertion\": true",
+    );
+    write_recast_bundle(&bundle, spec, oracle, &noassert_ok)?;
+    assert!(
+        verify_recast(&RecastVerifyOptions {
+            repo: f.repo.clone(),
+            bundle_dir: bundle.clone(),
+            room_a_dir: None,
+            copy_to: None,
+            confirm_spec_sha256: None,
+            probe_roots_override: Some(vec![]),
+        })
+        .is_ok()
+    );
+
+    // All-zero upstream_sha and license_digest_sha256 are rejected.
+    let zero_receipt = base_receipt
+        .replace(&"b".repeat(40), &"0".repeat(40))
+        .replace(&"a".repeat(64), &"0".repeat(64));
+    write_recast_bundle(&bundle, spec, oracle, &zero_receipt)?;
+    let Err(RecastVerifyError::PolicyDenied(rep_zero)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for all-zero hex digests".into());
+    };
+    assert!(
+        rep_zero
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("upstream_sha"))
+    );
+    assert!(
+        rep_zero
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("license_digest_sha256"))
+    );
+
+    // Zero-width space and Unicode tag chars trigger RECAST:BIDI.
+    let smuggled_spec = format!("{spec}\nSmuggled \u{200B} and \u{E0001} chars.\n");
+    let smuggled_receipt = make_receipt_json("harden-20270101-abcd1234", &smuggled_spec, oracle)?;
+    write_recast_bundle(&bundle, &smuggled_spec, oracle, &smuggled_receipt)?;
+    let Err(RecastVerifyError::PolicyDenied(rep_inv)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for invisible char smuggling".into());
+    };
+    assert!(rep_inv.diagnostics.iter().any(|d| d.code == "RECAST:BIDI"));
+
+    // Unknown receipt key containing ANSI/BiDi is sanitized in diagnostics.
+    let dirty_key_receipt = base_receipt.replace(
+        "\"approved_noassertion\": false,",
+        "\"approved_noassertion\": false,\n  \"evil\\u001b[31m\\u202ekey\": 1,",
+    );
+    write_recast_bundle(&bundle, spec, oracle, &dirty_key_receipt)?;
+    let Err(RecastVerifyError::PolicyDenied(rep_dirty)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for unknown receipt key".into());
+    };
+    assert!(
+        rep_dirty
+            .diagnostics
+            .iter()
+            .all(|d| { !d.message.contains('\x1b') && !d.message.contains('\u{202e}') })
+    );
+
+    // Hardlinked bundle file is rejected on Unix.
+    #[cfg(unix)]
+    {
+        write_recast_bundle(&bundle, spec, oracle, &base_receipt)?;
+        let extra = f.base.join("spec-hardlink.md");
+        fs::hard_link(bundle.join("spec.md"), &extra)?;
+        let Err(RecastVerifyError::PolicyDenied(rep_hl)) = verify_recast(&RecastVerifyOptions {
+            repo: f.repo.clone(),
+            bundle_dir: bundle,
+            room_a_dir: None,
+            copy_to: None,
+            confirm_spec_sha256: None,
+            probe_roots_override: Some(vec![]),
+        }) else {
+            return Err("expected PolicyDenied for hardlinked spec.md".into());
+        };
+        assert!(
+            rep_hl
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("hard links"))
+        );
+    }
+
+    Ok(())
+}

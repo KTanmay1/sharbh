@@ -91,6 +91,77 @@ struct ParsedReceipt {
     oracle_sha256: String,
 }
 
+fn is_bidi_or_invisible(c: char) -> bool {
+    is_bidi_override(c)
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202F}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn sanitize_diag_text(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if c.is_control() || is_bidi_or_invisible(c) {
+            continue;
+        }
+        if out.len().saturating_add(c.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn push_diag(
     diags: &mut Vec<RecastDiagnostic>,
     repo: &Path,
@@ -100,7 +171,7 @@ fn push_diag(
     message: String,
 ) {
     let (path_clean, _) = redact_local_paths(&message, repo);
-    let safe_msg = redact_secrets(&path_clean);
+    let safe_msg = sanitize_diag_text(&redact_secrets(&path_clean), 512);
     diags.push(RecastDiagnostic {
         code,
         file: file.to_owned(),
@@ -164,6 +235,21 @@ fn read_bundle_file(
             format!("{name} must be a regular non-symlink file"),
         );
         return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            push_diag(
+                diags,
+                repo,
+                "RECAST:BUNDLE_INVALID",
+                name,
+                None,
+                format!("{name} must not have hard links"),
+            );
+            return None;
+        }
     }
     if !is_owner_only_mode(&meta) {
         push_diag(
@@ -425,7 +511,11 @@ fn require_nonempty_clean_str<'a>(
         );
         return None;
     };
-    if val.trim().is_empty() || val.chars().any(|c| c.is_control() || is_bidi_override(c)) {
+    if val.trim().is_empty()
+        || val
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    {
         push_diag(
             diags,
             repo,
@@ -447,14 +537,14 @@ fn check_hex_field(
     diags: &mut Vec<RecastDiagnostic>,
 ) -> Option<String> {
     let val = require_nonempty_clean_str(obj, key, repo, diags)?;
-    if !is_lower_hex_len(val, expected_len) {
+    if !is_lower_hex_len(val, expected_len) || val.bytes().all(|b| b == b'0') {
         push_diag(
             diags,
             repo,
             "RECAST:BUNDLE_INVALID",
             "receipt.json",
             None,
-            format!("{key} must be {expected_len} lowercase hex characters"),
+            format!("{key} must be {expected_len} non-zero lowercase hex characters"),
         );
         return None;
     }
@@ -537,7 +627,8 @@ fn parse_and_validate_receipt(
     let upstream_sha = check_hex_field(&value, "upstream_sha", 40, repo, diags);
     let upstream_repo = require_nonempty_clean_str(&value, "upstream_repo", repo, diags);
     let license_spdx = require_nonempty_clean_str(&value, "license_spdx", repo, diags);
-    if value.get_bool("approved_noassertion").is_none() {
+    let approved_noassertion = value.get_bool("approved_noassertion");
+    if approved_noassertion.is_none() {
         push_diag(
             diags,
             repo,
@@ -545,6 +636,19 @@ fn parse_and_validate_receipt(
             "receipt.json",
             None,
             "missing or non-boolean field 'approved_noassertion'".to_owned(),
+        );
+        bad = true;
+    }
+    if license_spdx.is_some_and(|l| l.eq_ignore_ascii_case("NOASSERTION"))
+        && approved_noassertion != Some(true)
+    {
+        push_diag(
+            diags,
+            repo,
+            "RECAST:BUNDLE_INVALID",
+            "receipt.json",
+            None,
+            "NOASSERTION license requires approved_noassertion=true".to_owned(),
         );
         bad = true;
     }
@@ -764,14 +868,14 @@ fn scan_shared_line(
             "upstream source file:line citation is denied".to_owned(),
         );
     }
-    if line.chars().any(is_bidi_override) {
+    if line.chars().any(is_bidi_or_invisible) {
         push_diag(
             diags,
             repo,
             "RECAST:BIDI",
             file,
             Some(line_no),
-            "BiDi override control character is denied".to_owned(),
+            "BiDi override or invisible control character is denied".to_owned(),
         );
     }
 }
@@ -982,7 +1086,8 @@ fn validate_copy_options(
         }
     };
     match (opts.confirm_spec_sha256.as_deref(), spec_sha256) {
-        (Some(confirm), Some(actual)) if confirm == actual => {}
+        (Some(confirm), Some(actual))
+            if is_lower_hex_len(confirm, 64) && ct_eq_str(confirm, actual) => {}
         (Some(_), _) => push_diag(
             diags,
             &opts.repo,
