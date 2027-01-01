@@ -1391,6 +1391,11 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
         } => {
             let dir = resolve_state_dir(state_dir)?;
             let resp = read_session_v2_cli(&dir, &id, after, generation)?;
+            if !json {
+                for notice in session_read_diagnostics(&resp) {
+                    eprintln!("{notice}");
+                }
+            }
             emit(&resp, json, &resp.data_utf8)
         }
         SessionAction::Kill {
@@ -1410,6 +1415,32 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             print_or_json(&val, json, &format!("killed session {id}"))
         }
     }
+}
+
+/// Builds stderr notices for the text output of `srx session read`.
+///
+/// The `--json` output already carries `truncated`, `alive`, and `exit_code`.
+/// The text output prints only `data_utf8`, so a dropped-output gap or a
+/// non-zero exit stays hidden. These notices report both without changing the
+/// stdout bytes, so piped output stays intact.
+fn session_read_diagnostics(resp: &srx_proto::SessionReadV2Resp) -> Vec<String> {
+    let mut notices = Vec::new();
+    if resp.truncated {
+        notices.push(format!(
+            "warning: session {}: the replay ring dropped earlier output. This read starts at sequence {}. The output is not complete.",
+            resp.session_id, resp.oldest_available_seq
+        ));
+    }
+    if !resp.alive {
+        match resp.exit_code {
+            Some(code) => notices.push(format!(
+                "[session {} ended with exit code {code}]",
+                resp.session_id
+            )),
+            None => notices.push(format!("[session {} ended]", resp.session_id)),
+        }
+    }
+    notices
 }
 
 #[cfg(unix)]
@@ -1736,6 +1767,49 @@ pub(crate) fn matches_inbox_ask_reply(
 #[cfg(test)]
 mod approval_binding_tests {
     use super::*;
+
+    fn read_resp(
+        truncated: bool,
+        alive: bool,
+        exit_code: Option<i32>,
+    ) -> srx_proto::SessionReadV2Resp {
+        srx_proto::SessionReadV2Resp {
+            session_id: "s1".to_owned(),
+            generation: 7,
+            next_seq: 100,
+            oldest_available_seq: 42,
+            truncated,
+            data_utf8: "tail".to_owned(),
+            alive,
+            exit_code,
+        }
+    }
+
+    #[test]
+    fn session_read_diagnostics_reports_truncation_and_exit() {
+        let notices = session_read_diagnostics(&read_resp(true, false, Some(3)));
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].contains("dropped earlier output"), "{notices:?}");
+        assert!(notices[0].contains("sequence 42"), "{notices:?}");
+        assert!(notices[0].contains("not complete"), "{notices:?}");
+        assert!(notices[1].contains("exit code 3"), "{notices:?}");
+    }
+
+    #[test]
+    fn session_read_diagnostics_silent_for_live_complete_stream() {
+        assert!(session_read_diagnostics(&read_resp(false, true, None)).is_empty());
+    }
+
+    #[test]
+    fn session_read_diagnostics_reports_clean_exit_and_signal() {
+        let clean = session_read_diagnostics(&read_resp(false, false, Some(0)));
+        assert_eq!(clean.len(), 1, "{clean:?}");
+        assert!(clean[0].contains("exit code 0"), "{clean:?}");
+        let signaled = session_read_diagnostics(&read_resp(false, false, None));
+        assert_eq!(signaled.len(), 1, "{signaled:?}");
+        assert!(signaled[0].contains("ended"), "{signaled:?}");
+        assert!(!signaled[0].contains("exit code"), "{signaled:?}");
+    }
 
     #[test]
     fn approval_list_line_formats_thread_digest_and_risk() {
