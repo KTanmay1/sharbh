@@ -2315,9 +2315,15 @@ non_product_design_docs:
   - path: design/settings.md
     category: meta
     reason: "Cross-ADE settings synthesis reference."
+  - path: design/apps.md
+    category: meta
+    reason: "Modular headless application engine architecture and naming catalog (proposed ADR-0053)."
   - path: design/audit.md
     category: meta
     reason: "Consolidated 5-stage EGM Goldfish review report for design/rewrite.md."
+  - path: design/verdict.md
+    category: meta
+    reason: "Consolidated 5-stage EGM Goldfish review report for design/apps.md."
   - path: design/critique.md
     category: meta
     reason: "Consolidated 5-stage EGM Goldfish review report for design/autodetect.md."
