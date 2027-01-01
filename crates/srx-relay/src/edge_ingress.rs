@@ -148,13 +148,29 @@ pub fn build_relayed_webhook_payload_json(
         "stripe" => (get("stripe-signature").unwrap_or_default(), None, None),
         "linear" => (
             get("linear-signature").unwrap_or_default(),
-            None,
+            parse_ts("linear-timestamp").or_else(|| parse_ts("x-linear-timestamp")),
             get("linear-delivery"),
         ),
-        "jira" => (get("x-hub-signature").unwrap_or_default(), None, None),
-        "ci" => (get("x-ci-signature-256").unwrap_or_default(), None, None),
-        "sentry" => (get("sentry-hook-signature").unwrap_or_default(), None, None),
-        "datadog" => (get("x-datadog-signature").unwrap_or_default(), None, None),
+        "jira" => (
+            get("x-hub-signature").unwrap_or_default(),
+            parse_ts("x-jira-timestamp").or_else(|| parse_ts("x-atlassian-webhook-timestamp")),
+            get("x-atlassian-webhook-identifier"),
+        ),
+        "ci" => (
+            get("x-ci-signature-256").unwrap_or_default(),
+            parse_ts("x-ci-timestamp"),
+            get("x-ci-delivery"),
+        ),
+        "sentry" => (
+            get("sentry-hook-signature").unwrap_or_default(),
+            parse_ts("sentry-hook-timestamp"),
+            get("request-id").or_else(|| get("sentry-hook-resource")),
+        ),
+        "datadog" => (
+            get("x-datadog-signature").unwrap_or_default(),
+            parse_ts("x-datadog-timestamp"),
+            get("x-datadog-delivery"),
+        ),
         "srx" => (
             get("x-srx-signature").unwrap_or_default(),
             parse_ts("x-srx-timestamp"),

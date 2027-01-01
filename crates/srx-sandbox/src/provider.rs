@@ -320,9 +320,33 @@ impl LocalSandboxProvider {
         if matches!(outcome, crate::PinVerifyOutcome::AutoPinned(_)) {
             store.save(lock_path)?;
         }
-        let canonical = outcome
-            .entry()
-            .canonical_path
+        let canonical_path = outcome.entry().canonical_path.clone();
+        #[cfg(unix)]
+        let _pinned_fd = {
+            use std::os::unix::fs::MetadataExt;
+            let file =
+                srx_sandbox_sys::open_pinned_executable_nofollow(&canonical_path).map_err(|e| {
+                    SandboxError::PolicyDenied(format!(
+                        "pinned executable nofollow check failed: {e}"
+                    ))
+                })?;
+            let opened_meta = file.metadata().map_err(|e| {
+                SandboxError::PolicyDenied(format!("fstat pinned executable failed: {e}"))
+            })?;
+            let path_meta = std::fs::symlink_metadata(&canonical_path).map_err(|e| {
+                SandboxError::PolicyDenied(format!("lstat pinned executable failed: {e}"))
+            })?;
+            if !path_meta.file_type().is_file()
+                || path_meta.dev() != opened_meta.dev()
+                || path_meta.ino() != opened_meta.ino()
+            {
+                return Err(SandboxError::PolicyDenied(
+                    "pinned executable identity changed before spawn".to_owned(),
+                ));
+            }
+            file
+        };
+        let canonical = canonical_path
             .to_str()
             .ok_or_else(|| {
                 SandboxError::PolicyDenied("canonical binary path must be valid UTF-8".to_owned())
@@ -749,6 +773,80 @@ mod piped_tests {
         assert!(
             drift_err.to_string().contains("drift"),
             "unexpected drift error: {drift_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_piped_pinned_rejects_world_writable_or_non_executable_binary() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp =
+            std::env::temp_dir().join(format!("srx-spawn-nofollow-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("mkdir tmp: {e}"))?;
+        let provider = LocalSandboxProvider::new(false);
+        let lock_path = tmp.join("state").join(crate::BIN_LOCKS_FILENAME);
+        let make_spec = |cmd: &std::path::Path| SandboxSpec {
+            session_id: srx_proto::SessionId([0x23; 16]),
+            requested_tier: SandboxTier::Tier3WorktreeOnly,
+            egress_tier: EgressTier::AirgapLocal,
+            worktree_root: tmp.to_string_lossy().into_owned(),
+            read_only_mounts: Vec::new(),
+            command: vec![cmd.to_string_lossy().into_owned()],
+            clean_env: std::collections::BTreeMap::new(),
+            wall_timeout: Duration::from_secs(5),
+            memory_limit_bytes: 64 * 1024 * 1024,
+            cpu_quota_percent: 100,
+            max_pids: 16,
+            local_ca_bundle_path: None,
+            proxy_listen_addr: None,
+            writable_dirs: Vec::new(),
+            allow_unix_socket_dir: None,
+            inherit_handles: Vec::new(),
+            allow_debugger: false,
+        };
+
+        let non_exec = tmp.join("non-exec.sh");
+        std::fs::write(&non_exec, b"#!/bin/sh\necho bad\n")
+            .map_err(|e| format!("write non_exec: {e}"))?;
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod non_exec: {e}"))?;
+        let policy_ne = crate::BinLockPolicy {
+            tool_id: "lsp:non-exec".to_owned(),
+            provenance: crate::ToolProvenance::OperatorLocal,
+            read_only: true,
+            egress_tier: EgressTier::AirgapLocal,
+        };
+        assert!(
+            provider
+                .spawn_piped_pinned(&make_spec(&non_exec), &lock_path, &policy_ne, 200)
+                .is_err(),
+            "non-executable binary must be rejected by nofollow guard"
+        );
+
+        let world_wr = tmp.join("world-wr.sh");
+        std::fs::write(&world_wr, b"#!/bin/sh\necho bad\n")
+            .map_err(|e| format!("write world_wr: {e}"))?;
+        std::fs::set_permissions(&world_wr, std::fs::Permissions::from_mode(0o777))
+            .map_err(|e| format!("chmod world_wr: {e}"))?;
+        let policy_ww = crate::BinLockPolicy {
+            tool_id: "lsp:world-wr".to_owned(),
+            provenance: crate::ToolProvenance::OperatorLocal,
+            read_only: true,
+            egress_tier: EgressTier::AirgapLocal,
+        };
+        assert!(
+            provider
+                .spawn_piped_pinned(&make_spec(&world_wr), &lock_path, &policy_ww, 201)
+                .is_err(),
+            "world-writable binary must be rejected by nofollow guard"
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

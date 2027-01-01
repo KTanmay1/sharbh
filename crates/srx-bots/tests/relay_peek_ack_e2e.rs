@@ -511,3 +511,195 @@ async fn live_gateway_edge_webhook_drains_with_verified_arrival_attestation() {
     let _ = std::fs::remove_dir_all(&relay_dir);
     let _ = std::fs::remove_dir_all(&bot_dir);
 }
+
+#[test]
+fn all_nine_relay_providers_roundtrip_and_verify_with_arrival_attestation() {
+    use ed25519_dalek::SigningKey;
+    use srx_bots::webhook::decode_peeked_mailbox_envelope;
+    use srx_relay::{build_relayed_webhook_payload_json, sign_relay_arrival_attestation};
+
+    let bot_dir = temp_dir("all-nine-prov");
+    std::fs::create_dir_all(&bot_dir).unwrap_or_else(|e| panic!("mkdir bot_dir: {e}"));
+    let db_path = bot_dir.join("srx-bots.db");
+    let store = Arc::new(BotStateStore::open(&db_path).unwrap_or_else(|e| panic!("open db: {e}")));
+
+    let secret = b"whsec_all_nine_providers_key".to_vec();
+    let relay_sk = SigningKey::from_bytes(&[0x61u8; 32]);
+    let relay_pk = relay_sk.verifying_key().to_bytes();
+    let relay_pk_hex = hex_lower(&relay_pk);
+    let recipient = [0x42u8; 32];
+    let now_secs = 1_760_000_000i64;
+    let now_ns = now_secs * 1_000_000_000;
+    let ts_str = now_secs.to_string();
+    let body = br#"{"event":"ping","ok":true}"#;
+
+    let hmac_hex = |parts: &[&[u8]]| -> String {
+        let mut mac = HmacSha256::new_from_slice(&secret).unwrap_or_else(|e| panic!("hmac: {e}"));
+        for p in parts {
+            mac.update(p);
+        }
+        hex_lower(&mac.finalize().into_bytes())
+    };
+
+    let mut cfg = WebhookConfig::new(secret.clone()).unwrap_or_else(|e| panic!("cfg: {e}"));
+    cfg.max_body_bytes = 1024 * 1024;
+    let mut drainer = RelayWebhookDrainer::new(WebhookVerifier::with_state_store(cfg, store))
+        .with_trusted_relay_pubkey(relay_pk);
+
+    let cases: [(&str, Vec<(&str, String)>); 9] = [
+        (
+            "srx",
+            vec![
+                (
+                    "x-srx-signature",
+                    hmac_hex(&[ts_str.as_bytes(), b".", b"nonce-srx-1", b".", body]),
+                ),
+                ("x-srx-timestamp", ts_str.clone()),
+                ("x-srx-nonce", "nonce-srx-1".to_owned()),
+            ],
+        ),
+        (
+            "github",
+            vec![
+                (
+                    "x-hub-signature-256",
+                    format!("sha256={}", hmac_hex(&[body])),
+                ),
+                (
+                    "x-github-delivery",
+                    "11111111-2222-3333-4444-555555555599".to_owned(),
+                ),
+            ],
+        ),
+        (
+            "slack",
+            vec![
+                (
+                    "x-slack-signature",
+                    format!("v0={}", hmac_hex(&[b"v0:", ts_str.as_bytes(), b":", body])),
+                ),
+                ("x-slack-request-timestamp", ts_str.clone()),
+                ("x-slack-delivery", "EvNineSlack1".to_owned()),
+            ],
+        ),
+        (
+            "stripe",
+            vec![(
+                "stripe-signature",
+                format!(
+                    "t={ts_str},v1={}",
+                    hmac_hex(&[ts_str.as_bytes(), b".", body])
+                ),
+            )],
+        ),
+        (
+            "linear",
+            vec![
+                (
+                    "linear-signature",
+                    hmac_hex(&[ts_str.as_bytes(), b".", body]),
+                ),
+                ("linear-timestamp", ts_str.clone()),
+                ("linear-delivery", "lin-deliv-1".to_owned()),
+            ],
+        ),
+        (
+            "jira",
+            vec![
+                (
+                    "x-hub-signature",
+                    format!("sha256={}", hmac_hex(&[ts_str.as_bytes(), b".", body])),
+                ),
+                ("x-atlassian-webhook-timestamp", ts_str.clone()),
+                ("x-atlassian-webhook-identifier", "jira-deliv-1".to_owned()),
+            ],
+        ),
+        (
+            "ci",
+            vec![
+                (
+                    "x-ci-signature-256",
+                    format!("sha256={}", hmac_hex(&[ts_str.as_bytes(), b".", body])),
+                ),
+                ("x-ci-timestamp", ts_str.clone()),
+                ("x-ci-delivery", "ci-deliv-1".to_owned()),
+            ],
+        ),
+        (
+            "sentry",
+            vec![
+                (
+                    "sentry-hook-signature",
+                    hmac_hex(&[ts_str.as_bytes(), b".", body]),
+                ),
+                ("sentry-hook-timestamp", ts_str.clone()),
+                ("request-id", "sentry-req-1".to_owned()),
+            ],
+        ),
+        (
+            "datadog",
+            vec![
+                (
+                    "x-datadog-signature",
+                    format!("v1={}", hmac_hex(&[ts_str.as_bytes(), b".", body])),
+                ),
+                ("x-datadog-timestamp", ts_str.clone()),
+                ("x-datadog-delivery", "dd-deliv-1".to_owned()),
+            ],
+        ),
+    ];
+
+    for (idx, (provider, raw_headers)) in cases.iter().enumerate() {
+        let mut headers = BTreeMap::new();
+        for (k, v) in raw_headers {
+            headers.insert((*k).to_owned(), v.clone());
+        }
+        let endpoint_id = [u8::try_from(idx + 1).unwrap_or(1); 16];
+        let attestation = sign_relay_arrival_attestation(
+            &relay_sk,
+            endpoint_id,
+            provider,
+            "route-a",
+            now_secs,
+            body,
+        )
+        .unwrap_or_else(|e| panic!("attest {provider}: {e}"));
+        let payload_json = build_relayed_webhook_payload_json(
+            provider,
+            &headers,
+            now_ns,
+            body,
+            &relay_pk_hex,
+            &attestation,
+        );
+        let payload_bytes =
+            serde_json::to_vec(&payload_json).unwrap_or_else(|e| panic!("ser {provider}: {e}"));
+        let env_id = [u8::try_from(0xA0 + idx).unwrap_or(0xA0); 16];
+        let env = BlindMailboxEnvelope::new_padded(
+            env_id,
+            recipient,
+            relay_pk,
+            now_ns + 60_000_000_000,
+            &payload_bytes,
+        )
+        .unwrap_or_else(|e| panic!("pad {provider}: {e}"));
+        let item: PeekedMailboxItem =
+            decode_peeked_mailbox_envelope(env_id, (idx + 1) as u64, &env.mls_ciphertext)
+                .unwrap_or_else(|e| panic!("decode {provider}: {e}"));
+        let outcome = drainer
+            .drain_peeked_batch(&[item], now_ns)
+            .unwrap_or_else(|e| panic!("drain {provider}: {e}"));
+        assert_eq!(
+            outcome.verified.len(),
+            1,
+            "provider {provider} did not verify: rejected={:?}",
+            outcome.rejected_envelope_ids
+        );
+        assert!(
+            outcome.rejected_envelope_ids.is_empty(),
+            "provider {provider} unexpectedly rejected"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&bot_dir);
+}

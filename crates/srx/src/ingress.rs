@@ -542,6 +542,8 @@ pub fn cmd_cli_catalog(action: CliCatalogAction) -> Result<(), String> {
                     bundle_dir.display()
                 ));
             }
+            let (bundle_merkle_blake3, bundle_file_count) =
+                compute_bundle_dir_merkle_nofollow(&bundle_dir)?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let req = CliCatalogStatusReq {
                 tool_slug: Some(tool.clone()),
@@ -561,6 +563,8 @@ pub fn cmd_cli_catalog(action: CliCatalogAction) -> Result<(), String> {
             let summary = serde_json::json!({
                 "tool": entry.slug,
                 "from_dir": bundle_dir.display().to_string(),
+                "bundle_merkle_blake3": bundle_merkle_blake3,
+                "bundle_file_count": bundle_file_count,
                 "bypass_age_gate": bypass_age_gate,
                 "reason": reason,
                 "pinned_sha256_hex": entry.pinned_sha256_hex,
@@ -568,9 +572,11 @@ pub fn cmd_cli_catalog(action: CliCatalogAction) -> Result<(), String> {
                 "witness_age_ok": entry.witness_age_ok,
             });
             let human = format!(
-                "Verified local bundle {} for {} (witness_age_ok={}, airgap_blocked={}).",
+                "Verified local bundle {} for {} (merkle={} files={} witness_age_ok={}, airgap_blocked={}).",
                 bundle_dir.display(),
                 entry.slug,
+                bundle_merkle_blake3,
+                bundle_file_count,
                 entry.witness_age_ok,
                 entry.airgap_blocked
             );
@@ -582,6 +588,99 @@ pub fn cmd_cli_catalog(action: CliCatalogAction) -> Result<(), String> {
 #[cfg(not(unix))]
 pub fn cmd_cli_catalog(_action: CliCatalogAction) -> Result<(), String> {
     Err("srx cli-catalog requires a local Unix daemon socket".to_owned())
+}
+
+#[cfg(any(unix, test))]
+fn compute_bundle_dir_merkle_nofollow(root: &std::path::Path) -> Result<(String, usize), String> {
+    const MAX_CLI_BUNDLE_FILES: usize = 16_384;
+    const MAX_CLI_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
+
+    let root_meta = std::fs::symlink_metadata(root)
+        .map_err(|e| format!("cannot stat bundle directory '{}': {e}", root.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(format!(
+            "bundle path '{}' must be a real directory (not a symlink)",
+            root.display()
+        ));
+    }
+
+    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+    let mut leaves: Vec<(String, [u8; 32])> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    while let Some((dir_path, prefix)) = stack.pop() {
+        let entries = std::fs::read_dir(&dir_path)
+            .map_err(|e| format!("cannot read bundle directory '{}': {e}", dir_path.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("cannot read bundle directory entry: {e}"))?;
+            let file_name = entry.file_name();
+            let name = file_name
+                .to_str()
+                .ok_or_else(|| "bundle entry name must be valid UTF-8".to_owned())?;
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains('/')
+                || name.contains('\\')
+                || name.chars().any(srx_proto::is_invisible_or_control)
+            {
+                return Err(format!("unsafe bundle entry name: {name:?}"));
+            }
+            let rel_path = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let full_path = entry.path();
+            let meta = std::fs::symlink_metadata(&full_path)
+                .map_err(|e| format!("cannot stat bundle entry '{rel_path}': {e}"))?;
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                return Err(format!("bundle entry '{rel_path}' must not be a symlink"));
+            }
+            if ft.is_dir() {
+                stack.push((full_path, rel_path));
+                continue;
+            }
+            if !ft.is_file() {
+                return Err(format!(
+                    "bundle entry '{rel_path}' must be a regular file or directory"
+                ));
+            }
+            if leaves.len() >= MAX_CLI_BUNDLE_FILES {
+                return Err(format!(
+                    "bundle exceeds MAX_CLI_BUNDLE_FILES ({MAX_CLI_BUNDLE_FILES})"
+                ));
+            }
+            let bytes = std::fs::read(&full_path)
+                .map_err(|e| format!("cannot read bundle file '{rel_path}': {e}"))?;
+            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+            if total_bytes > MAX_CLI_BUNDLE_BYTES {
+                return Err(format!(
+                    "bundle exceeds MAX_CLI_BUNDLE_BYTES ({MAX_CLI_BUNDLE_BYTES})"
+                ));
+            }
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(srx_kernel::plugin::manifest::MERKLE_FILE_DOMAIN);
+            hasher.update(rel_path.as_bytes());
+            hasher.update(&[0u8]);
+            hasher.update(&bytes);
+            leaves.push((rel_path, *hasher.finalize().as_bytes()));
+        }
+    }
+
+    if leaves.is_empty() {
+        return Err(format!("bundle directory '{}' is empty", root.display()));
+    }
+    leaves.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut root_hasher = blake3::Hasher::new();
+    root_hasher.update(srx_kernel::plugin::manifest::MERKLE_ROOT_DOMAIN);
+    for (rel_path, digest) in &leaves {
+        root_hasher.update(rel_path.as_bytes());
+        root_hasher.update(digest);
+    }
+    let root_hex = root_hasher.finalize().to_hex().to_string();
+    Ok((root_hex, leaves.len()))
 }
 
 #[cfg(test)]
@@ -599,5 +698,59 @@ mod tests {
             Ok(EdgeAuthScheme::HmacSha256)
         );
         assert!(parse_auth_scheme("none").is_err());
+    }
+
+    #[test]
+    fn compute_bundle_dir_merkle_nofollow_hashes_nested_and_rejects_empty_and_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "srx-cli-bundle-merkle-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap_or_else(|e| panic!("mkdir base: {e}"));
+
+        // Empty directory must fail closed.
+        assert!(compute_bundle_dir_merkle_nofollow(&base).is_err());
+
+        // Multi-file nested directory matches independent domain-prefixed BLAKE3 Merkle root.
+        let sub = base.join("bin");
+        std::fs::create_dir_all(&sub).unwrap_or_else(|e| panic!("mkdir bin: {e}"));
+        std::fs::write(base.join("manifest.toml"), b"name = \"demo\"\n")
+            .unwrap_or_else(|e| panic!("write manifest: {e}"));
+        std::fs::write(sub.join("tool"), b"#!/bin/sh\necho ok\n")
+            .unwrap_or_else(|e| panic!("write tool: {e}"));
+
+        let (got, count) = compute_bundle_dir_merkle_nofollow(&base)
+            .unwrap_or_else(|e| panic!("merkle failed: {e}"));
+        assert_eq!(count, 2);
+
+        let leaf = |rel: &str, data: &[u8]| {
+            let mut h = blake3::Hasher::new();
+            h.update(srx_kernel::plugin::manifest::MERKLE_FILE_DOMAIN);
+            h.update(rel.as_bytes());
+            h.update(&[0u8]);
+            h.update(data);
+            *h.finalize().as_bytes()
+        };
+        let mut expected_root = blake3::Hasher::new();
+        expected_root.update(srx_kernel::plugin::manifest::MERKLE_ROOT_DOMAIN);
+        expected_root.update(b"bin/tool");
+        expected_root.update(&leaf("bin/tool", b"#!/bin/sh\necho ok\n"));
+        expected_root.update(b"manifest.toml");
+        expected_root.update(&leaf("manifest.toml", b"name = \"demo\"\n"));
+        assert_eq!(got, expected_root.finalize().to_hex().to_string());
+
+        // Symlink inside bundle dir must fail closed.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("manifest.toml"), base.join("evil-link"))
+                .unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(compute_bundle_dir_merkle_nofollow(&base).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
