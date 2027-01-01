@@ -526,6 +526,70 @@ return res;
     }
 }
 
+#[test]
+fn sort_propagates_comparator_and_branch_taint_into_sorted_variable() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut cmp_host = FixedHost::new();
+    let cmp_script = r#"
+const a = await tools.call("read_file", { path: "a.txt" });
+const b = await tools.call("read_file", { path: "b.txt" });
+const items = [2, 1];
+items.sort((x, y) => (a.tool.length - b.tool.length) * (x - y));
+return await tools.call("read_file", { path: items.join(",") });
+"#;
+    let cmp_done = PtcVmRunner::run_script_0g(
+        31,
+        cmp_script,
+        false,
+        &PtcScriptLimits::default(),
+        None,
+        &mut cmp_host,
+        Arc::clone(&cancel),
+        None,
+    );
+    assert!(matches!(
+        cmp_done.outcome,
+        PtcScriptOutcome::Completed { .. }
+    ));
+    let cmp_call = cmp_host
+        .recorded
+        .last()
+        .and_then(|b| b.calls.first())
+        .unwrap_or_else(|| panic!("expected call using sorted items"));
+    assert_eq!(cmp_call.origin, PtcOrigin::Multi);
+
+    let mut branch_host = FixedHost::new();
+    let branch_script = r#"
+const a = await tools.call("read_file", { path: "a.txt" });
+const b = await tools.call("read_file", { path: "b.txt" });
+const items = [3, 1, 2];
+if ((a.tool + b.tool).length > 0) {
+  items.sort();
+}
+return await tools.call("read_file", { path: items.join(",") });
+"#;
+    let branch_done = PtcVmRunner::run_script_0g(
+        32,
+        branch_script,
+        false,
+        &PtcScriptLimits::default(),
+        None,
+        &mut branch_host,
+        cancel,
+        None,
+    );
+    assert!(matches!(
+        branch_done.outcome,
+        PtcScriptOutcome::Completed { .. }
+    ));
+    let branch_call = branch_host
+        .recorded
+        .last()
+        .and_then(|b| b.calls.first())
+        .unwrap_or_else(|| panic!("expected call using branch-sorted items"));
+    assert_eq!(branch_call.origin, PtcOrigin::Multi);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

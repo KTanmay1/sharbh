@@ -1587,11 +1587,15 @@ impl<'a> Vm<'a> {
                     VmVal::Closure(id) => Some(id),
                     _ => None,
                 });
+                let mut out_orig = orig;
+                let mut out_trust = trust;
                 let mut abort_err: Option<VmAbort> = None;
                 let sort_res = merge_sort_by(&mut items, &mut |a, b| {
                     if let Some(fid) = cmp_fn {
                         match self.call_closure(fid, vec![a.clone(), b.clone()], span) {
                             Ok(v) => {
+                                out_orig = out_orig.join(v.origin);
+                                out_trust = TaggedVal::join_trust(out_trust, v.trust);
                                 let n = v.as_f64();
                                 if n < 0.0 {
                                     Ok(std::cmp::Ordering::Less)
@@ -1644,7 +1648,7 @@ impl<'a> Vm<'a> {
                 if sort_res.is_err() {
                     return Err(VmAbort::Budget("vm_ops"));
                 }
-                Ok(TaggedVal::tagged(VmVal::Array(items), orig, trust))
+                Ok(TaggedVal::tagged(VmVal::Array(items), out_orig, out_trust))
             }
             _ => Err(VmAbort::Diagnostic(self.diag_at(
                 PtcDiagCode::E001UnsupportedSyntax,
@@ -2308,13 +2312,19 @@ impl<'a> Vm<'a> {
                 };
                 // `x?.sort()` on a nullish `x` gives no array, so there is nothing to store.
                 if matches!(sorted.val, VmVal::Array(_)) {
+                    let sorted = self.apply_pc_taint(sorted);
                     let scope_idx = self.find_container_scope(var_id, span)?;
+                    let new_bytes = sorted.shallow_bytes();
+                    self.charge_alloc(new_bytes)?;
                     if let Some(entry) = self
                         .scopes
                         .get_mut(scope_idx)
                         .and_then(|s| s.get_mut(&var_id))
                     {
+                        self.heap.free(entry.val.shallow_bytes());
                         entry.val = sorted;
+                    } else {
+                        self.heap.free(new_bytes);
                     }
                 }
             }
