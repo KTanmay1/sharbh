@@ -3542,6 +3542,23 @@ pub struct AppControlServer<P, B> {
     receipts: Mutex<VecDeque<AppControlReceipt>>,
 }
 
+/// Builds the `tools/call` result for a tool that succeeded.
+///
+/// MCP requires the `content` array, and an object in `structuredContent`. So
+/// the array of a list tool goes into `items`.
+pub(crate) fn tool_call_result(output: Value) -> Value {
+    let structured = if output.is_object() {
+        output
+    } else {
+        json!({ "items": output })
+    };
+    json!({
+        "content": [{ "type": "text", "text": structured.to_string() }],
+        "structuredContent": structured,
+        "isError": false
+    })
+}
+
 impl<P, B> AppControlServer<P, B>
 where
     P: PolicyEngine,
@@ -4310,13 +4327,7 @@ where
                     }
                 };
                 match self.call_tool(&params.name, &params.arguments, ctx) {
-                    Ok(structured) => JsonRpcResponse::ok(
-                        req.id,
-                        json!({
-                            "isError": false,
-                            "structuredContent": structured,
-                        }),
-                    ),
+                    Ok(output) => JsonRpcResponse::ok(req.id, tool_call_result(output)),
                     Err(err @ McpError::PolicyDenied { .. }) => JsonRpcResponse::err(
                         req.id,
                         JSONRPC_ERR_POLICY_DENIED,
