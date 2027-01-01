@@ -994,6 +994,20 @@ impl OrchestrationStore {
                 }
             }
             if verified.exists() {
+                // A non-git managed directory has no git safety net, so refuse to
+                // delete one that still holds files unless force is set.
+                if !is_git_wt
+                    && !req.force
+                    && std::fs::read_dir(&verified)
+                        .ok()
+                        .and_then(|mut entries| entries.next())
+                        .is_some()
+                {
+                    return Err(DaemonError::BadRequest(format!(
+                        "worktree {} has local files; pass force=true to remove",
+                        rec.id
+                    )));
+                }
                 srx_sys::remove_dir_all_nofollow(&verified, "worktree-delete")
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
                 if is_git_wt {
@@ -5187,6 +5201,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn worktree_remove_keeps_nongit_dir_with_files_without_force() {
+        let dir = std::env::temp_dir().join(format!("srxd-wtrm-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        // A non-git workspace makes worktree_create build a plain managed directory.
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let store = OrchestrationStore::open(&dir.join("state"), repo)
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "scratch".to_owned(),
+                branch: Some("task/scratch".to_owned()),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+        let wt_path = PathBuf::from(&wt.path);
+        std::fs::write(wt_path.join("important.txt"), "precious\n")
+            .unwrap_or_else(|e| panic!("write important: {e}"));
+
+        // Without force, a non-git worktree that still holds files must survive.
+        let result = store.worktree_remove(&WorktreeRemoveReq {
+            id: wt.id.clone(),
+            force: false,
+        });
+        let Err(err) = result else {
+            panic!("remove without force must refuse a non-empty non-git worktree");
+        };
+        assert!(
+            format!("{err}").contains("force=true"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            wt_path.join("important.txt").is_file(),
+            "uncommitted file must survive a non-force remove"
+        );
+
+        // With force, the directory is removed.
+        store
+            .worktree_remove(&WorktreeRemoveReq {
+                id: wt.id,
+                force: true,
+            })
+            .unwrap_or_else(|e| panic!("force remove: {e}"));
+        assert!(!wt_path.exists(), "force remove must delete the directory");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn mailbox_send_redacts_secrets_before_sqlite_persistence() {
         let dir =
