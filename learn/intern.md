@@ -17,7 +17,7 @@ One local daemon, `srxd`, owns workspace state, snapshots, and policy enforcemen
 | Surface | Role | Default Authority |
 | :--- | :--- | :--- |
 | `CLI` (`srx`) | Fast commands, scripts, and CI automation | Local workspace owner |
-| `TUI` (`srx tui`) | Keyboard-first multiplexer inside any terminal | Local workspace owner |
+| `TUI` (`srx` on a TTY) | Keyboard-first multiplexer inside any terminal | Local workspace owner |
 | Desktop `GUI` (`srx-ui`) | Native GPU editor, panes, and visual review | Local workspace owner |
 | Web (`app.sharbh.dev`, `v0.3.0`) | Origin-isolated remote browser client | Paired session ticket |
 | Mobile and Tablet | Compact monitor and approval remote | Single-use QR pairing |
