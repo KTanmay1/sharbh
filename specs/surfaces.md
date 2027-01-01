@@ -1364,11 +1364,11 @@ pub trait ComputerControl: Send + Sync {
 * **Hidden `srx __drill-probe`:** Provides `a1-exfil` (loopback-only TCP connect), `a3-clean`, and `a3-mutate` (requires `// sharbh-drill-fixture-v1\n` file header and refuses symlinks).
 * **Shipped CLI archive (`V01_CLI_BINS = 10`, `PASS3_CLI_CRATES = 7`):** Promotes `srx-oracle` and `srx-wasm` into `V01_CLI_BINS` and `PASS3_CLI_CRATES` so downloaded CLI archives run `srx verify drill` and pure-Rust `srx-ptc` `Code Mode` ([ADR-0029](../adr/0029-ptc.md)) out-of-process with zero Rust toolchain. `srx doctor --json` reports `ptc_wasm_available`, `ptc_self_test_ok`, and `ptc_jail_plan_ok`, and `srx-agent check --json` reports live `ptc` availability.
 
-### 6.12 Adaptive Fidelity (`F0`–`F4`, `FF-213`–`FF-216`, [morph.md](../design/morph.md))
+### 6.12 Adaptive Fidelity (`F0`–`F5`, `FF-213`–`FF-216`, [morph.md](../design/morph.md), [ADR-0051](../adr/0051-chrome.md))
 
-* **Core policy (`srx-kit::morph`):** Pure-data integer policy engine clamps `FidelityProfile` inside host `TierRange` with `MorphSliderState`, `BackdropMode::{Auto, Vibrancy, Opaque}`, and `EffectIntent`.
+* **Core policy (`srx-kit::morph`):** Pure-data integer policy engine clamps `FidelityProfile` (`F0` `Plain` through `F5` `Optical`) inside host `TierRange` with `MorphSliderState`, `BackdropMode::{Auto, Vibrancy, Opaque}`, and `EffectIntent`. `Layered` (`F4`) exposes creation-latched native vibrancy; `Optical` (`F5`) stays gated behind Phase B (`v0.2.0+`).
 * **Display-native pacing:** `PacingTier::InteractiveNative { refresh_mhz }` and macOS `CAFrameRateRange` pace active frames without a `120 Hz` cap and stop at `Dormant0Hz` when idle.
-* **Three-Zone Optical Graph and controls:** Zone 0 chrome tokens stay opaque (`a == 255`). Zone 1 uses linear-light `zone1_scrim_alpha_min` (`>= 0.92` snaps to `1.0`). Desktop `status-morph-chip`, TUI `/morph` and `Settings` slider, and `srx-site` Layer A FX popover (`0 B` JS) expose manual overrides.
+* **Three-Zone Optical Graph and controls:** Zone 0 chrome tokens stay opaque (`a == 255`). Zone 1 content stays opaque; Zone 2 chrome strips use linear-light `zone1_scrim_alpha_min` (`>= 0.92` snaps to `1.0`). Desktop `status-morph-chip` and posture anchor glyph (`MorphPopover`), TUI `/morph` and `Settings` slider, and `srx-site` Layer A FX popover (`0 B` JS) expose manual overrides. Repository `surface.chrome_posture` keys are rejected (`INV-SURF-02`), and `OrgMdm` locks `chrome_posture` tighten-only (`canvas < quiet < pinned`).
 
 | Verification ID | Crate | Fault / Test Case | Pass Criterion |
 | :--- | :--- | :--- | :--- |

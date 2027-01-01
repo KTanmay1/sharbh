@@ -128,6 +128,16 @@ fn every_zone0_pin_reason_pierces_canvas_across_all_surfaces() {
         }
     }
 
+    let mut combined_mask = 0u8;
+    let mut slugs = std::collections::BTreeSet::new();
+    for reason in Zone0PinReason::ALL {
+        assert_eq!(combined_mask & reason.bit(), 0);
+        combined_mask |= reason.bit();
+        assert!(slugs.insert(reason.as_str()));
+    }
+    assert_eq!(combined_mask, u8::MAX);
+    assert_eq!(slugs.len(), 8);
+
     // Reveal trigger slugs are distinct and non-empty.
     let triggers = [
         ChromeRevealTrigger::PointerEdgeDwell.as_str(),

@@ -2870,9 +2870,12 @@ pub struct SurfaceConfig {
     pub backdrop_mode: String,
     pub max_refresh_hz: Option<u32>,
     pub density: String,
+    pub chrome_posture: String,
     pub org_mdm_max_fidelity: Option<String>,
     pub org_mdm_locked_density: Option<String>,
+    pub org_mdm_locked_chrome_posture: Option<String>,
     pub invalid_user_density_value: Option<String>,
+    pub invalid_user_chrome_posture_value: Option<String>,
     pub rejected_repo_surface_keys: Vec<String>,
 }
 
@@ -2884,11 +2887,38 @@ impl Default for SurfaceConfig {
             backdrop_mode: "auto".to_owned(),
             max_refresh_hz: None,
             density: "normal".to_owned(),
+            chrome_posture: "canvas".to_owned(),
             org_mdm_max_fidelity: None,
             org_mdm_locked_density: None,
+            org_mdm_locked_chrome_posture: None,
             invalid_user_density_value: None,
+            invalid_user_chrome_posture_value: None,
             rejected_repo_surface_keys: Vec::new(),
         }
+    }
+}
+
+fn parse_chrome_posture_str(raw: &str) -> Option<&'static str> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || crate::is_invisible_format(c))
+    {
+        return None;
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "canvas" => Some("canvas"),
+        "quiet" => Some("quiet"),
+        "pinned" => Some("pinned"),
+        _ => None,
+    }
+}
+
+fn chrome_posture_rank(s: &str) -> Option<u8> {
+    match s {
+        "canvas" => Some(0),
+        "quiet" => Some(1),
+        "pinned" => Some(2),
+        _ => None,
     }
 }
 
@@ -2933,6 +2963,11 @@ pub fn parse_surface_config_layers(
             && let Some(parsed) = srx_proto::UiDensity::parse_str(d)
         {
             cfg.org_mdm_locked_density = Some(parsed.as_str().to_owned());
+        }
+        if let Some(cp) = surf_tbl.get("chrome_posture").and_then(toml::Value::as_str)
+            && let Some(parsed) = parse_chrome_posture_str(cp)
+        {
+            cfg.org_mdm_locked_chrome_posture = Some(parsed.to_owned());
         }
     }
 
@@ -2980,6 +3015,22 @@ pub fn parse_surface_config_layers(
                 }
             }
         }
+        if let Some(cp_val) = surf_tbl.get("chrome_posture") {
+            match cp_val.as_str() {
+                Some(s) => {
+                    if let Some(parsed) = parse_chrome_posture_str(s) {
+                        cfg.chrome_posture = parsed.to_owned();
+                    } else {
+                        cfg.invalid_user_chrome_posture_value =
+                            Some(scrub_invalid_surface_value(s));
+                    }
+                }
+                None => {
+                    cfg.invalid_user_chrome_posture_value =
+                        Some(scrub_invalid_surface_value(&cp_val.to_string()));
+                }
+            }
+        }
     }
 
     if let Some(max_s) = cfg.org_mdm_max_fidelity.as_deref()
@@ -2992,6 +3043,14 @@ pub fn parse_surface_config_layers(
 
     if let Some(locked_density) = cfg.org_mdm_locked_density.as_deref() {
         cfg.density = locked_density.to_owned();
+    }
+
+    if let Some(locked_cp) = cfg.org_mdm_locked_chrome_posture.as_deref()
+        && let Some(locked_r) = chrome_posture_rank(locked_cp)
+        && let Some(cur_r) = chrome_posture_rank(&cfg.chrome_posture)
+        && cur_r < locked_r
+    {
+        cfg.chrome_posture = locked_cp.to_owned();
     }
 
     if let Some(raw) = repo_toml
@@ -4077,6 +4136,55 @@ engine = "interop"
         let non_str = parse_surface_config_layers(None, Some("[surface]\ndensity = 42\n"), None);
         assert_eq!(non_str.density, "normal");
         assert_eq!(non_str.invalid_user_density_value.as_deref(), Some("42"));
+
+        // chrome_posture defaults to canvas, rejects repo overrides, and enforces tighten-only OrgMdm lock.
+        assert_eq!(base.chrome_posture, "canvas");
+        assert_eq!(base.org_mdm_locked_chrome_posture, None);
+        assert_eq!(base.invalid_user_chrome_posture_value, None);
+
+        let repo_cp = parse_surface_config_layers(
+            None,
+            None,
+            Some("[surface]\nchrome_posture = \"pinned\"\n"),
+        );
+        assert_eq!(repo_cp.chrome_posture, "canvas");
+        assert!(
+            repo_cp
+                .rejected_repo_surface_keys
+                .iter()
+                .any(|k| k == "surface.chrome_posture")
+        );
+
+        let org_tighten = parse_surface_config_layers(
+            Some("[surface]\nchrome_posture = \"pinned\"\n"),
+            Some("[surface]\nchrome_posture = \"canvas\"\n"),
+            Some("[surface]\nchrome_posture = \"canvas\"\n"),
+        );
+        assert_eq!(org_tighten.chrome_posture, "pinned");
+        assert_eq!(
+            org_tighten.org_mdm_locked_chrome_posture.as_deref(),
+            Some("pinned")
+        );
+
+        let org_no_relax = parse_surface_config_layers(
+            Some("[surface]\nchrome_posture = \"quiet\"\n"),
+            Some("[surface]\nchrome_posture = \"pinned\"\n"),
+            None,
+        );
+        assert_eq!(org_no_relax.chrome_posture, "pinned");
+
+        let bad_cp = parse_surface_config_layers(
+            None,
+            Some("[surface]\nchrome_posture = \"ghp_1234567890abcdef\u{202e}\"\n"),
+            None,
+        );
+        assert_eq!(bad_cp.chrome_posture, "canvas");
+        assert!(
+            bad_cp
+                .invalid_user_chrome_posture_value
+                .as_deref()
+                .is_some_and(|v| v.contains("[REDACTED:SRX]") && !v.contains("ghp_"))
+        );
     }
 
     #[test]

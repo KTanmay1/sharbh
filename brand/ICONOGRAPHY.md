@@ -200,7 +200,7 @@ All custom domain glyphs live natively in the same `24×24 px` quarter-pixel IR 
 ### Accessibility (`AccessKit`) Contract
 
 * Bind an ASD-STE100 `AccessKit` name and tooltip to every interactive or status icon.
-* Never encode status by color alone. Pair a unique silhouette, a color token, and a short text label.
+* Never encode status by color alone. Pair a unique silhouette, a color token, and a short text label on every status, Rank-1, and `Zone0PinReason` indicator. Idle pointer-desktop action glyphs under `ChromePosture::Canvas` may omit resting visible text when paired with a unique silhouette, an ASD-STE100 `AccessKit` name, and a hover/focus tooltip (`>= 24x24 px`, `>= 3:1` contrast); `ChromePosture::Pinned` keeps text labels visible ([ADR-0051](../adr/0051-chrome.md)).
 * Text tokens meet `>= 4.5:1` contrast across all `22` standard themes (`11` families) and `>= 7.0:1` across `hc-dark` and `hc-light` (`24` built-in themes total; `high-contrast-dark` and `high-contrast-light` stay deprecated aliases).
 * Under `reduced_motion`, replace animated `loader-circle` with a static hourglass glyph and elapsed counter. Disable shimmer and morph transitions.
 * Flush `AccessKit` updates at `0 ms` for focus, typing, caret moves, and alerts. Throttle streaming badges to `10–15 Hz` per [ADR-0001](../adr/0001-ui.md).

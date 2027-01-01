@@ -25,7 +25,7 @@ Sharbh works immediately and safely with zero configuration files, zero Docker, 
 
 * **Owned crates (`>= 2`):** `srx-icons`, `srx-tui`, `srx`, `srx-kit`, `srx-ui`, `srx-mobile`, and `srx-web`.
 * **Design tokens:** `brand/themes/*.toml` and `brand/tokens.toml` drive 10 theme families (`22` dark/light themes) composed with `cvd_safe` and `auto_hc`, generated into `brand/generated/tokens.rs`.
-* **Current bindings:** `Lucide` (`ISC`) monochrome UI icons; native OS fonts (`0 B` bundled font binaries); `srx config show --defaults` provenance viewer; `Safety Capsule` bracketed text markers in terminals.
+* **Current bindings:** `srx-icons` (`Apache-2.0`) monochrome UI icons; native OS fonts (`0 B` bundled font binaries); `srx config show --defaults` provenance viewer; `Safety Capsule` bracketed text markers in terminals; pointer-desktop Nominal-Quiet / Anomaly-Loud chrome extending `ChromePosture` with 8-bit `Zone0PinReason` ([ADR-0051](../adr/0051-chrome.md), [design/minimal.md](../design/minimal.md), [design/canvas.md](../design/canvas.md)).
 * **Out-of-scope / owned elsewhere:** Tighten-only `ConfigLayer` monotonicity lives in `P-02`; cryptographic consent receipts live in `P-03`; rendering-host selection lives in `P-12`.
 
 ## 3. Enforcement Gates
@@ -69,4 +69,4 @@ Sharbh works immediately and safely with zero configuration files, zero Docker, 
 
 ## 7. Cross-References
 
-* [Principles Index](./README.md) · [Design Brief](../design/principles.md) · [features/defaults.md](../features/defaults.md) · [brand/DESIGN.md](../brand/DESIGN.md) · [brand/ICONOGRAPHY.md](../brand/ICONOGRAPHY.md) · [specs/surfaces.md](../specs/surfaces.md)
+* [Principles Index](./README.md) · [Design Brief](../design/principles.md) · [ADR-0051](../adr/0051-chrome.md) · [design/canvas.md](../design/canvas.md) · [features/defaults.md](../features/defaults.md) · [brand/DESIGN.md](../brand/DESIGN.md) · [brand/ICONOGRAPHY.md](../brand/ICONOGRAPHY.md) · [specs/surfaces.md](../specs/surfaces.md)

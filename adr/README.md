@@ -9,7 +9,7 @@
 These records lock Sharbh's foundation crates and runtime boundaries. Each record documents trade-offs, a first-party library or fork path, future enhancements, rejected options, and an exit trigger.
 
 <!-- srx:sync:start:adr_index_summary -->
-* **Records:** 50 (47 Accepted, 3 Proposed) | **Version:** `0.0.1`
+* **Records:** 51 (48 Accepted, 3 Proposed) | **Version:** `0.0.1`
 
 | ID | Title | Status | Scope |
 | :--- | :--- | :--- | :--- |
@@ -63,6 +63,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0048](./0048-twin.md) | Stateful Runtime Twins via Mandrh `fork_world()` and Scrubbed OTLP Ingestion (`RFC-C2`) | **Accepted** | `EXT_CAP_TWIN_V1`, `MANDRH_RANGE` `0x0D99..=0x0D9C`, `inv-twin-*` Cedar invariants, `RuntimeTwinProvider`, `4 KiB` OTLP skeleton scrubbing, snapshot diffing, `srxd` lane isolation, stale-lease reaping, and six-surface parity (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srxd`, `srx`, `srx-tui`, `srx-ui`, `srx-web`). |
 | [ADR-0049](./0049-speculate.md) | Speculative Drafts, Fail-Closed AC Power Gate, and Bounded Dream Worker (`RFC-H1B`) | **Accepted** | `EXT_CAP_SPECULATE_V1`, `DREAM` range `0x0BE0..=0x0BE3`, `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe`, `inv-speculate-1..4`, `"srx_speculate_v1"` audit `ext_jcs`, `srx-dream --serve`, `srx-telemetry` counters, `srxd` lane isolation, `srx speculate` CLI, `srx diag top`, and `0 B JS` `srx-web` `/speculate` UI (`srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
 | [ADR-0050](./0050-checkers.md) | Lane 1 Wasm Checker Lifecycle, Canonical ReplayTapeV2, and Contention-Gated OCC (`RFC-H1C`) | **Accepted** | `EXT_CAP_CHECKER_LIB_V1`, `HAVO` tail `0x0DF6..=0x0DF8`, `KERNEL_V25_DDL` (`99` tables), `inv-checker-1..3`, `"srx_checker_lib_v1"` audit `ext_jcs`, canonical `ReplayTapeV2` unification, `srx-telemetry` counters, `srxd` broker helpers, `srx checker` CLI, and `0 B JS` `srx-web` `/checkers` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
+| [ADR-0051](./0051-chrome.md) | Pointer-Desktop Icon-First Minimal Canvas and Anomaly-Loud Chrome | **Accepted** | — |
 <!-- srx:sync:end:adr_index_summary -->
 
 ## First-Party Library and Fork Policy

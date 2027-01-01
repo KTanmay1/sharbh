@@ -123,6 +123,21 @@ impl SharbhDesktopView {
         if self.last_chat_error.is_some() {
             bits |= srx_kit::Zone0PinReason::OfflineError.bit();
         }
+        if live.open_gate_count > 0 || live.plugins_safe_mode {
+            bits |= srx_kit::Zone0PinReason::PolicyOrTrustBlocked.bit();
+        }
+        let quota_degraded = live
+            .quota_summary
+            .as_ref()
+            .is_some_and(|q| q.quarantined_accounts > 0 || q.draining_accounts > 0)
+            || live.pool_status.as_ref().is_some_and(|p| {
+                p.accounts
+                    .iter()
+                    .any(|a| a.draining || a.status == "cooldown")
+            });
+        if quota_degraded {
+            bits |= srx_kit::Zone0PinReason::QuotaOrBreakerDegraded.bit();
+        }
         bits
     }
 

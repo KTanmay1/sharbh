@@ -15,7 +15,7 @@
 * **Semantic Split:** `FeatureRange` covers lines `1..311`; `DetailedRange` covers lines `312..442`.
 * **Reviewers Run:** 8 independent Goldfish agents across Stages 5 through 9 (`egm-zoom-out`, `egm-inventive-catalyst`, `egm-comprehension`, `egm-design`, `egm-structural`, `egm-style`, `egm-implementation-readiness`, and `egm-codebase-details`).
 * **Verdict:** **Request Changes** — `10` Blockers, `9` Majors, and `4` Nits after deduplication.
-* **Post-Review Sync:** Stage 1 shipped in `fb4977a3e`. [design/canvas.md](../../canvas.md) aligns with `origin/main`'s 6-tier ladder (`F0`–`F5`), implemented [design/minimal.md](../../minimal.md) (`ChromePosture`), and proposed `ADR-0049`.
+* **Post-Review Sync:** Stage 1 shipped in `fb4977a3e`; Stage 2 shipped with [ADR-0051](../../../adr/0051-chrome.md). [design/canvas.md](../../canvas.md) aligns with `origin/main`'s 6-tier ladder (`F0`–`F5`) and implemented [design/minimal.md](../../minimal.md) (`ChromePosture` + 8-bit `Zone0PinReason`).
 
 The review highlights a clean split. Stage 1 (fixing the six live Adaptive FX defects) needs roughly five to seven files and zero vendor edits under [design/morph.md](../../morph.md) and [ADR-0021](../../../adr/0021-morph.md). Stages 2 through 4 (minimal chrome, governance edits, and cross-OS window controls) require collision resolution, reuse of existing `srx-kit` and `gpui` APIs, and locked answers to Open Questions 1 and 2.
 

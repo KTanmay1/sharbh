@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra
 * **Date:** 2026-12-31
 * **Version:** `0.0.1`
-* **Status:** Draft (Stage 1 Shipped in `fb4977a3e`; Stages 2–4 Addendum to [minimal.md](./minimal.md))
+* **Status:** Draft (Stages 1–2 Shipped: `fb4977a3e` + `ADR-0051`; Stages 3–4 Addendum to [minimal.md](./minimal.md))
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Consolidated Review](./reviews/canvas/consolidated_review_report.md) | [Pure-Canvas Contract](./minimal.md) | [Workbench Design](./workbench.md) | [Morph Design](./morph.md) | [Core Principles](../principles/README.md) | [P-14 Ergonomics](../principles/ergonomics.md) | [Brand Design](../brand/DESIGN.md) | [Iconography](../brand/ICONOGRAPHY.md) | [Surfaces Spec](../specs/surfaces.md) | [Feature Freeze](../features/freeze.md) | [ADR-0001](../adr/0001-ui.md) | [ADR-0021](../adr/0021-morph.md) | [ADR-0030](../adr/0030-quota.md) | [ADR Index](../adr/README.md) | [Workspace Rules](../AGENTS.md)
 
@@ -188,7 +188,7 @@ flowchart LR
 
 ### 4. Governance Reconciliation and Schema Alignment
 
-* **`adr/0049-chrome.md` (New):** Amends accepted `ADR-0001`, accepted `ADR-0030` (retiring legacy quota sidecar writes and always-on ambient pill), and `P-14` (`principles/ergonomics.md` with verified `T1` citations). Does **not** cross-amend `Proposed` [ADR-0021](../adr/0021-morph.md), keeping Phase-0 hardware holds intact. (`adr/0031-federation.md` through `adr/0048-twin.md` already exist on `origin/main`.)
+* **`adr/0051-chrome.md` (Accepted):** Amends accepted `ADR-0001`, accepted `ADR-0030` (retiring legacy quota sidecar writes and always-on ambient pill), and `P-14` (`principles/ergonomics.md` with verified `T1` citations). Does **not** cross-amend `Proposed` [ADR-0021](../adr/0021-morph.md), keeping Phase-0 hardware holds intact. (`adr/0031-federation.md` through `adr/0050-checkers.md` already exist on `origin/main`.)
 * **Unified `[surface]` schema:** Consolidate keys across [specs/surfaces.md](../specs/surfaces.md) §3.3, [design/workbench.md](./workbench.md) (`tabs_orientation`, `tabs_auto_hide`, `send_on_enter`, `gestures_enabled`), [design/morph.md](./morph.md) (`profile`, `level_pct`, `backdrop_mode`, `max_refresh_hz`), and `chrome_mode` (`"minimal" | "labeled"`). Update [specs/surfaces.md](../specs/surfaces.md) §4 `INV-SURF-13` (partition mandatory text on status/Rank 1 states from pointer-GUI idle action icons).
 * **Retired quota sidecar:** Remove I/O call sites in `gpui_app.rs` (`load_or_default_quota_panel_file`, `persist_quota_panel`), `chrome.rs` (`persist_quota_panel`), and `state.rs`/`lib.rs` (retain read-only struct compatibility if needed for legacy files on disk).
 
@@ -356,9 +356,9 @@ Execute four cleanly scoped, independently compilable stages:
 
 * Align `chrome_posture` and tighten-only `org_mdm_locked_chrome_posture` inside `SurfaceConfig`. Add regression tests confirming `INV-SURF-02` rejects repo `surface.chrome_posture`.
 
-#### 12. `adr/0049-chrome.md` (Create) and `adr/README.md` (Modify)
+#### 12. `adr/0051-chrome.md` (Accepted) and `adr/README.md` (Synced)
 
-* Write `ADR-0049` amending `ADR-0001`, `ADR-0030`, and `P-14` (leaving `Proposed` `ADR-0021` untouched). Include the six verified `T1` citations from `## Research Evidence Base`. Sync `adr/README.md` via `cargo xtask docs sync`.
+* Shipped `ADR-0051` amending `ADR-0001`, `ADR-0030`, and `P-14` (leaving `Proposed` `ADR-0021` untouched), with the six verified `T1` citations from `## Research Evidence Base`. Synced `adr/README.md` via `cargo xtask docs sync`.
 
 #### 13. `principles/ergonomics.md`, `brand/ICONOGRAPHY.md`, and `specs/surfaces.md` (Modify)
 

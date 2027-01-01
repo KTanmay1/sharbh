@@ -299,16 +299,25 @@ pub enum Zone0PinReason {
     BestEffortConfinement,
     CloudEgressActive,
     OfflineError,
+    /// `INV-SURF-02` rejected repo overrides, trust-blocked actions, open gates, or safe-mode plugins.
+    PolicyOrTrustBlocked,
+    /// Live mic/AV capture, elevated autonomy mode, or tainted context.
+    LiveCaptureOrAutonomy,
+    /// Circuit breaker open, BYO proxy injected, or quota `Draining` / `429` cooldown.
+    QuotaOrBreakerDegraded,
 }
 
 impl Zone0PinReason {
     /// All canonical `Zone-0` pin reasons in deterministic bit order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::SafetyCapsulePending,
         Self::PtyRawLockActive,
         Self::BestEffortConfinement,
         Self::CloudEgressActive,
         Self::OfflineError,
+        Self::PolicyOrTrustBlocked,
+        Self::LiveCaptureOrAutonomy,
+        Self::QuotaOrBreakerDegraded,
     ];
 
     /// Returns the stable bitmask flag for this reason.
@@ -320,6 +329,9 @@ impl Zone0PinReason {
             Self::BestEffortConfinement => 1 << 2,
             Self::CloudEgressActive => 1 << 3,
             Self::OfflineError => 1 << 4,
+            Self::PolicyOrTrustBlocked => 1 << 5,
+            Self::LiveCaptureOrAutonomy => 1 << 6,
+            Self::QuotaOrBreakerDegraded => 1 << 7,
         }
     }
 
@@ -332,6 +344,9 @@ impl Zone0PinReason {
             Self::BestEffortConfinement => "best_effort_confinement",
             Self::CloudEgressActive => "cloud_egress_active",
             Self::OfflineError => "offline_error",
+            Self::PolicyOrTrustBlocked => "policy_or_trust_blocked",
+            Self::LiveCaptureOrAutonomy => "live_capture_or_autonomy",
+            Self::QuotaOrBreakerDegraded => "quota_or_breaker_degraded",
         }
     }
 }
