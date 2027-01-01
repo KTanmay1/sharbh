@@ -651,7 +651,8 @@ pub fn verify_site_all(
                 || rel_out == "learn/play/lift/index.html"
                 || rel_out == "learn/play/dive/index.html"
                 || rel_out == "learn/play/dome/index.html"
-                || rel_out == "learn/play/fort/index.html")
+                || rel_out == "learn/play/fort/index.html"
+                || rel_out == "learn/play/disc/index.html")
         {
             if lower.contains("<noscript") {
                 return Err(SiteError::SecurityViolation(format!(
@@ -1463,7 +1464,9 @@ fn verify_flagship_script_tag(
             )));
         }
     }
-    let want_gid = if rel_out.contains("/fort/") {
+    let want_gid = if rel_out.contains("/disc/") {
+        "data-game-id=\"44\""
+    } else if rel_out.contains("/fort/") {
         "data-game-id=\"43\""
     } else if rel_out.contains("/dome/") {
         "data-game-id=\"42\""
@@ -3688,6 +3691,21 @@ mod tests {
             verify_flagship_script_tag(
                 "learn/play/fort/index.html",
                 &fort_html,
+                Some(boot_rel),
+                Some(boot_sri),
+                Some(wasm_rel),
+                Some(wasm_sri),
+            )
+            .is_ok()
+        );
+
+        let disc_html = format!(
+            r#"<!doctype html><html><head><script type="application/ld+json">{{"@context":"https://schema.org","@type":"WebPage"}}</script></head><body><script type="module" src="/{boot_rel}?v=012345abcdef" integrity="{boot_sri}" crossorigin="anonymous" data-game-id="44" data-wasm="/{wasm_rel}?v=fedcba987654" data-wasm-sri="{wasm_sri}"></script></body></html>"#
+        );
+        assert!(
+            verify_flagship_script_tag(
+                "learn/play/disc/index.html",
+                &disc_html,
                 Some(boot_rel),
                 Some(boot_sri),
                 Some(wasm_rel),

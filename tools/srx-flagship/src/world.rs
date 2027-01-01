@@ -2,12 +2,12 @@
 
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
-    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiveMutator, DomeMutator,
-    DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator,
-    JoustMutator, LanderMutator, LiftMutator, LodeMutator, Match3Mutator, MazeMutator,
-    MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator, RollMutator,
-    RoverMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator,
-    TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
+    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator, DiveMutator,
+    DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator,
+    InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator, Match3Mutator,
+    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator,
+    RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator,
+    StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -187,6 +187,10 @@ impl WorldPack for SharbhWorld {
         "CYBER FORT"
     }
 
+    fn disc_title(self) -> &'static str {
+        "CYBER DISC"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -357,6 +361,10 @@ impl WorldPack for SharbhWorld {
 
     fn fort_mutator(self) -> FortMutator {
         FortMutator::CedarPhase
+    }
+
+    fn disc_mutator(self) -> DiscMutator {
+        DiscMutator::CedarRicochet
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -600,6 +608,10 @@ impl WorldPack for SharbhWorld {
 
     fn fort_caption_start(self) -> &'static str {
         "A/D bank, W/Up climb altitude, Space fires plasma, B triggers Cedar Phase."
+    }
+
+    fn disc_caption_start(self) -> &'static str {
+        "A/D move deck, Space throws disc, S parries, B triggers Cedar Ricochet."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -1953,4 +1953,48 @@ mod tests {
         assert!(g.mutator_active());
         assert!(emit_boot_js().contains("gid===43"));
     }
+
+    #[test]
+    fn cyber_disc_initializes_throws_parries_mutates_and_renders() {
+        use crate::core::disc::DiscGame;
+        use crate::core::protocol::{GAME_ID_DISC, IN_BOARD, IN_JUMP, IN_RIGHT, IN_ROLL, IN_SWAP};
+        let mut eng = match FlagshipEngine::new(SharbhWorld, GAME_ID_DISC, 20_816, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("disc init failed"),
+        };
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert!(eng.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = DiscGame::new(SharbhWorld, 20_816, 0, 0);
+        let mut aud = Vec::new();
+        assert_eq!(g.ai_shields_left(), 3);
+        assert_eq!(g.player_shields_left(), 3);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_JUMP | IN_SWAP | IN_RIGHT,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.disc_count() >= 1);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_ROLL,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.mutator_active());
+        assert!(emit_boot_js().contains("gid===44"));
+    }
 }

@@ -689,6 +689,7 @@ fn page_shell_with_meta(
         "/learn/play/dive/" => Some(41u32),
         "/learn/play/dome/" => Some(42u32),
         "/learn/play/fort/" => Some(43u32),
+        "/learn/play/disc/" => Some(44u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2169,6 +2170,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/fort/",
             "Cyber Fort — Fortress Altitude Gate Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/disc/",
+            "Cyber Disc — Arena Boundary Reflection Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4587,6 +4592,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Fort (Flagship Neon Fortress)",
         "Tier-2 WebGL2 PBR 3D isometric fortress trench assault with altitude shadow, barrier gates, fuel silos, turrets, and Cedar Phase.",
         &render_flagship_page("fort", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/disc/",
+        "Cyber Disc (Flagship Neon Disc)",
+        "Tier-2 WebGL2 PBR 3D dual-court disc duel with bank-shot ricochets, shatterable barrier shields, parry deflects, and Cedar Ricochet.",
+        &render_flagship_page("disc", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);
