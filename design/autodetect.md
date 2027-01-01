@@ -26,7 +26,9 @@
 
 ## Overview
 
-This document specifies zero-config offline host discovery for Sharbh (`v1` boundary: `6` core crates, `0` new Cargo dependencies, `2` additive opcodes).
+This document specifies zero-config offline host discovery for Sharbh (`v1` core: `6` core crates, `0` new Cargo dependencies, `2` additive opcodes).
+Phase 5 extends read, rescan, and explain bindings across `srx-relay`, `srx-web`, `srx-mobile`, and native Apple (`SrxMobileKit`) and Android (`GatewayClient.kt`) companions.
+Frozen 8-symbol `srx_mobile.h` stays at `SRX_MOBILE_ABI_VERSION = 1`.
 Solo developers, multi-seat engineers, and security teams need active account detection and core host defaults without manual setup.
 Clean-room concepts come from Orca ([dossiers/orca/README.md](../dossiers/orca/README.md)) without Electron, Node, or online startup probes.
 
@@ -60,7 +62,7 @@ Explicit user-override env vars (`NO_COLOR`, `EDITOR`, `VISUAL`, `XDG_*`) keep t
 * Auto-import of third-party MCP servers, hooks, rules, or skills.
 * Online startup auth probes (`gh auth status`, `glab auth status`) or AWS SSO internal cache JSON parsing.
 * Extraction of third-party CLI OAuth tokens, browser cookies, or cross-app Keychain items.
-* Changes to `srx-sandbox`, `srx-relay`, `srx-mobile`, `srx-vcs`, `srx-store`, or `TrustRing::allows_auto_rotation` ([ADR-0030](../adr/0030-quota.md) amendment deferred).
+* Changes to `srx-sandbox`, `srx-vcs`, `srx-store`, frozen 8-symbol `srx_mobile.h`, or `TrustRing::allows_auto_rotation` ([ADR-0030](../adr/0030-quota.md) amendment deferred).
 * Eager boot-time LSP binary scans, `session-env` (`BrokerSecretRef::HostEnvVar`) custody, or outbound ACP client bridges.
 
 ## Open Questions
@@ -97,7 +99,7 @@ None. Decisions `D1` through `D6` align with [critique.md](./critique.md) and th
 
 * **Given:** Signed `OrgMdm` sets `[host_discovery].allow_account_probes = false`. A TV kiosk client sends `0x0381` with `force_refresh: true` and `surface_kind: "tv_kiosk"`.
 * **When:** The user runs `srx doctor --json`, and the kiosk client calls `0x0381`.
-* **Then:** `srx doctor --json` reports suppressed probes with `PolicyVerdict::BlockedByMdm`. `srxd` rejects `force_refresh: true` from `tv_kiosk` with `DaemonError::Policy`. Remote `srx-relay` exposes zero discovery routes.
+* **Then:** `srx doctor --json` reports suppressed probes with `PolicyVerdict::BlockedByMdm`. `srxd` rejects `force_refresh: true` from `tv_kiosk` with `DaemonError::Policy`. Remote `srx-relay` denies `ReadOnlyKiosk` with `403` on discovery routes and drops `host_discovery.updated` SSE v2 frames. `srx-web` strips `host_discovery` in `DaemonSnapshot::for_kiosk()`, and mobile companions deny discovery sync in `TvKiosk` mode.
 
 ## Technical Plan (Architecture)
 
@@ -113,6 +115,8 @@ flowchart LR
     Snap -->|"0x0381 (force_refresh)"| Status["CMD_HOST_DISCOVERY_STATUS"]
     Snap -->|"0x0382"| Explain["CMD_CONFIG_EXPLAIN"]
     Snap -->|"DaemonEventFrame"| UI["srx / srx-tui / srx-ui"]
+    Snap -->|"Relay HTTP / SSE v2"| Remote["srx-relay / srx-web / srx-mobile"]
+    Remote -->|"Swift / Kotlin"| Native["app/apple and app/android"]
     UI -->|"Local Keychain seal + 0x0094 / 0x032E"| Auth["llm_accounts (v26)"]
 ```
 
@@ -125,7 +129,8 @@ flowchart LR
 | `srx-kernel` | Canonical provider env table (with default `BillingClass`), 3-knob `[host_discovery]` clamps in `config.rs`, `HostProbeEnv`, bounded INI Git reader, RFC 3986 proxy stripper, Tier 0/0.5/1 `PATH` builder, `ShadowAccountInventory`. | Zero `gix-config` dep; zero SQLite migration (`user_version = 26`). |
 | `srx-llm` | Harden `probe.rs` across all `DEFAULT_PROBE_PORTS` (`11434`, `8080`, `1234`, `8000`, `30000`, `12434`, `10002`). | No new `srx-sandbox-sys` edge. |
 | `srxd` | Phase 0/1A/1B engine, post-connect UID check, `std::sync::RwLock<Arc<HostDiscoverySnapshot>>`, `Lane::Quota`, parity test vs `is_blocked_env_key`. | Zero `srx-llm`, `rustls`, or `iroh` linkage. |
-| `srx`, `srx-tui`, `srx-ui` | Reuse `srx-kernel` env table in `scan.rs`, local Keychain seal (`keychain://srx/<provider>-<fp>`) + `0x0094`/`0x032E`, compose diagnostics in `main.rs`/`diag.rs`, two-section views. | No edits to `srx-sandbox`, `srx-relay`, or `srx-mobile`. |
+| `srx`, `srx-tui`, `srx-ui` | Reuse `srx-kernel` env table in `scan.rs`, local Keychain seal (`keychain://srx/<provider>-<fp>`) + `0x0094`/`0x032E`, compose diagnostics in `main.rs`/`diag.rs`, two-section views. | No edits to `srx-sandbox`, `srx-vcs`, or `srx-store`. |
+| `srx-relay`, `srx-web`, `srx-mobile`, `app/apple`, `app/android` | Gateway routes (`/api/v1/host-discovery/*`, `/api/v1/config/explain`), zero-JS SSR card, tail postcard tags (`39`, `40`, `29`, `30`, `14`), and native Swift/Kotlin clients with kiosk guards. | Zero new Cargo deps; frozen 8-symbol `srx_mobile.h` (`SRX_MOBILE_ABI_VERSION = 1`). |
 
 ### 2. Wire Contract (`0x0381..=0x0382`, `serde_json`, `Lane::Quota`)
 
@@ -239,7 +244,7 @@ allow_local_llm_probe = true
 * Flatten keys in `crates/srx-kernel/src/config.rs` as `"host_discovery.enabled"`, `"host_discovery.allow_account_probes"`, and `"host_discovery.allow_local_llm_probe"`.
   Repository `.srx/config.toml` may only tighten (`true -> false`); any attempt to relax fails closed with `ConfigWeakenDenied`.
 * **Precedence split vs. [design/settings.md](./settings.md):** Explicit user-override env vars (`NO_COLOR`, `EDITOR`, `VISUAL`, `TERM`, `XDG_*`, `SSH_CONNECTION`) stay above `UserGlobal`. Ambient shadow defaults (`HostDetected`) sit strictly below `UserGlobal` and above `BuiltIn`.
-* **Two-section view:** `srx config show`, `srx auth list`, `srx-tui` (`/auth`, `/config`), and `srx-ui` (`OpenCodeSettingsPage::Providers`) render:
+* **Two-section view:** `srx config show`, `srx auth list`, `srx-tui` (`/auth`, `/config`), `srx-ui` (`OpenCodeSettingsPage::Providers`), `srx-web` (`/workspace`), and native Apple and Android companions render:
   1. **Shadow Defaults (`HostDetected`)** — `PATH`, Git and SSH identity, and redacted proxy hints.
   2. **Detected Accounts (Live Inventory)** — loopback engines, env key names, cloud profiles, and external CLIs with `ObservedState` and `PolicyVerdict`.
 * **Shell-delta hint:** `srx` compares local shell env var names with `srxd`'s snapshot locally (zero IPC upload of env maps) and prints the exact `srx auth activate` command for any shell-only key.
@@ -347,7 +352,7 @@ allow_local_llm_probe = true
 
 ### Go-to-Market (GTM) Strategy
 
-Lead day-zero onboarding with instant local-LLM detection and honest, zero-prompt account discovery across CLI, TUI, and Desktop.
+Lead day-zero onboarding with instant local-LLM detection and honest, zero-prompt account discovery across CLI, TUI, Desktop, Web, Mobile, and TV kiosk guards.
 Pair `OrgMdm` 3-knob clamps and `srx doctor --json` diagnostics for enterprise security reviews.
 
 ## Non-Functional Requirements
@@ -364,11 +369,11 @@ Pair `OrgMdm` 3-knob clamps and `srx doctor --json` diagnostics for enterprise s
 * **D4 (`PATH` hydration):** Run Tier 0 plus Tier 0.5 shims synchronously (`< 1 ms`). Run Phase 1B only on stripped GUI launches with `/etc/shells` POSIX shells (`<= 1500 ms`).
 * **D5 (Loopback UID guard):** Check `listener_uid_for_addr` after TCP connect and before HTTP GET. Map `SameUid -> ActiveLocal`, `OtherUid -> RejectedUnowned`, `Unknown -> DetectedUnconfirmed`.
 * **D6 (External CLI scope):** Report `BinaryOnly` or `SessionMetadataPresent` offline and invoke via `srx wrap`. Defer outbound ACP client bridges.
-* **Rollout Staging:** Ship in 4 incremental, buildable phases listed below (`srx-proto` -> `srx-sandbox-sys` and `srx-kernel` -> `srx-llm` and `srxd` -> `srx`, `srx-tui`, `srx-ui`, and specs).
+* **Rollout Staging:** Ship in 5 incremental, buildable phases listed below (`srx-proto` -> `srx-sandbox-sys` and `srx-kernel` -> `srx-llm` and `srxd` -> `srx`, `srx-tui`, `srx-ui`, and specs -> `srx-relay`, `srx-web`, `srx-mobile`, and native companions).
 
 ## Detailed Implementation Plan
 
-All paths below are exact repository-relative paths. Zero new Cargo dependencies enter any manifest. `srx-sandbox`, `srx-relay`, `srx-mobile`, `srx-vcs`, and `srx-store` remain untouched.
+All paths below are exact repository-relative paths. Zero new Cargo dependencies enter any manifest. `srx-sandbox`, `srx-vcs`, `srx-store`, and frozen 8-symbol `srx_mobile.h` remain untouched.
 
 ### Phase 1: Wire Contracts and Capability Negotiation (`srx-proto`)
 
@@ -453,6 +458,26 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
     Document `EXT_CAP_HOST_DISCOVERY_V1` (`"host_discovery_v1"` over `EXT_TAG_CAP_EXT_V2`), opcodes `0x0381..=0x0382`, `EffectiveConfigSource`, 3-knob `[host_discovery]` clamps, `HostDetected` precedence split vs. explicit env overrides, and promote `design/autodetect.md` status in `design/README.md` after verification passes.
 
 * **Phase 4 Gate:** Full workspace check, clippy, coverage, and doc checks below pass.
+
+### Phase 5: Remote Relay, Web SSR, Mobile Bridge, and Native Companions (`srx-relay`, `srx-web`, `srx-mobile`, `app/apple`, `app/android`)
+
+14. **`srx-relay` (Modify):**
+    Expose `GET /api/v1/host-discovery/status`, `POST /api/v1/host-discovery/rescan`, and `POST /api/v1/config/explain` (`<= 16 KiB`, `EXT_CAP_HOST_DISCOVERY_V1`).
+    Deny `ReadOnlyKiosk` with `403` and drop `host_discovery.updated` SSE v2 frames.
+
+15. **`srx-web` (Modify):**
+    Expose `GET /api/v1/daemon/host-discovery`, Operator-only `POST /api/v1/daemon/host-discovery/rescan`, and `POST /api/v1/daemon/config/explain` (`<= 16 KiB`, kiosk `403`).
+    Strip `host_discovery` in `DaemonSnapshot::for_kiosk()` and render a zero-JS, zero-`style=` SSR card on `/workspace` with Operator-only `/workspace/daemon/host-discovery/rescan`.
+
+16. **`srx-mobile` (Modify):**
+    Append tail-only `postcard` frames (`SyncHostDiscovery` tag `39`, `GetHostDiscovery` tag `40`, `HostDiscoveryUpdated` tag `29`, `HostDiscoveryState` tag `30`, `HostDiscoveryEpochChanged` tag `14`).
+    Enforce monotonic `discovery_epoch`, secret scrubbing, `64`-account cap, and `TvKiosk` denial inside frozen 8-symbol `srx_mobile.h` (`SRX_MOBILE_ABI_VERSION = 1`).
+
+17. **`app/apple`, `app/android`, and `crates/srx-mobile/tests/abi_parity.rs` (Modify):**
+    Bind `/api/v1/host-discovery/status`, `/api/v1/host-discovery/rescan`, `/api/v1/config/explain`, and tail `postcard` tags `39`, `40`, `29`, `30`, and `14` in `SrxMobileKit` and `GatewayClient.kt`.
+    Enforce `!tvKiosk` guards, clear discovery state in kiosk mode, and lock parity in `abi_parity.rs`.
+
+* **Phase 5 Gate:** `srx-relay`, `srx-web`, `srx-mobile`, and `abi_parity` tests pass with zero `srx_mobile.h` edits.
 
 ### Verification Plan
 
