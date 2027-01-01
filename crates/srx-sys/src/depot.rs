@@ -1188,32 +1188,7 @@ fn write_new_private_file(path: &Path, bytes: &[u8], label: &str) -> Result<(), 
 }
 
 fn is_windows_reserved_stem(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
-    matches!(
-        stem.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    crate::is_windows_reserved_name(name)
 }
 
 fn is_nonzero_hex(s: &str, expected_len: usize) -> bool {
@@ -1846,5 +1821,27 @@ mod staging_gc_limit_tests {
         assert!(bump_staging_gc_entries(&mut scanned).is_ok());
         assert_eq!(scanned, DEPOT_MAX_STAGING_GC_ENTRIES);
         assert!(bump_staging_gc_entries(&mut scanned).is_err());
+    }
+
+    #[test]
+    fn depot_identifiers_reject_conin_conout_com0_lpt0_and_trailing_spaces() {
+        for bad in ["CONIN$", "CONOUT$", "com0", "lpt0", "CON .txt"] {
+            assert!(
+                !is_safe_bundle_id(bad),
+                "expected is_safe_bundle_id rejection for {bad:?}"
+            );
+            assert!(
+                !is_safe_entry_path(bad),
+                "expected is_safe_entry_path rejection for {bad:?}"
+            );
+            assert!(
+                !is_safe_slice_name(bad),
+                "expected is_safe_slice_name rejection for {bad:?}"
+            );
+        }
+        assert!(!is_safe_entry_path("dir/CONIN$/a.bin"));
+        assert!(is_safe_bundle_id("console-01"));
+        assert!(is_safe_slice_name("console-01"));
+        assert!(is_safe_entry_path("dir/config.toml"));
     }
 }
