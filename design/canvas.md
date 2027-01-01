@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra
 * **Date:** 2026-12-31
 * **Version:** `0.0.1`
-* **Status:** Draft (Stages 1–3 Shipped: `fb4977a3e` + `ADR-0051` + Stage 3 `chrome.rs`; Stage 4 Remaining)
+* **Status:** Implemented (Stages 1–4 Shipped: `fb4977a3e`, `ADR-0051`, Stage 3 `chrome.rs`, Stage 4 `99ad915bf`)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Consolidated Review](./reviews/canvas/consolidated_review_report.md) | [Pure-Canvas Contract](./minimal.md) | [Workbench Design](./workbench.md) | [Morph Design](./morph.md) | [Core Principles](../principles/README.md) | [P-14 Ergonomics](../principles/ergonomics.md) | [Brand Design](../brand/DESIGN.md) | [Iconography](../brand/ICONOGRAPHY.md) | [Surfaces Spec](../specs/surfaces.md) | [Feature Freeze](../features/freeze.md) | [ADR-0001](../adr/0001-ui.md) | [ADR-0021](../adr/0021-morph.md) | [ADR-0030](../adr/0030-quota.md) | [ADR Index](../adr/README.md) | [Workspace Rules](../AGENTS.md)
 
@@ -405,6 +405,8 @@ Execute four cleanly scoped, independently compilable stages:
 * Add native Zone 0 invariance verification covering `SafetyCapsule` and Anomaly-Loud capsules on `sharbh-dark`, `sharbh-light`, `shunya-dark`, and `hc-dark`.
 
 ### Stage 4 — Cross-OS Window Controls
+
+> **Status (`99ad915bf`):** Shipped on `origin/main` (`srx-sys::hardware` `WindowsChromeFallback`, `srx-kit::density` `resolve_window_controls`, `srx-ui` `WindowChromeState`, `render_macos_fullscreen_reveal_anchor`, and `render_platform_window_controls` wired into `chrome.rs` and `tabs.rs`).
 
 #### 21. `crates/srx-ui/src/gpui/chrome.rs` (Modify — isolated Stage 4 slice)
 
