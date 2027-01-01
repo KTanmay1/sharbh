@@ -234,9 +234,11 @@ fn orphan_gc_cleans_unlocked_stale_staging_dirs_and_preserves_locked()
     // Once past STAGING_ORPHAN_TTL_NS, unlocked dir is removed while locked dir remains.
     let stale_unlocked = staging.join("stale-unlocked");
     std::fs::create_dir_all(&stale_unlocked)?;
-    let future_now_ns = fresh_now_ns
+    let after_stale_ns = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())?;
+    let future_now_ns = after_stale_ns
+        .max(fresh_now_ns)
         .saturating_add(STAGING_ORPHAN_TTL_NS)
-        .saturating_add(1_000_000_000);
+        .saturating_add(60_000_000_000);
     let second = kernel.run_orphan_gc(future_now_ns)?;
     assert!(!fresh_unlocked.exists());
     assert!(!stale_unlocked.exists());

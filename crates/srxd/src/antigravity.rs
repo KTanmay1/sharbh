@@ -1498,54 +1498,131 @@ impl DaemonRuntime {
     }
 
     #[cfg(unix)]
+    fn connect_webview_socket(
+        sock: &Path,
+        label: &str,
+    ) -> Result<std::os::unix::net::UnixStream, String> {
+        use std::io::ErrorKind;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        const MAX_CONNECT_ATTEMPTS: usize = 20;
+        const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(15);
+
+        let mut last_err = None;
+        for attempt in 0..MAX_CONNECT_ATTEMPTS {
+            match UnixStream::connect(sock) {
+                Ok(stream) => return Ok(stream),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::ConnectionRefused | ErrorKind::NotFound | ErrorKind::WouldBlock
+                    ) && attempt + 1 < MAX_CONNECT_ATTEMPTS =>
+                {
+                    last_err = Some(e);
+                    std::thread::sleep(CONNECT_RETRY_DELAY);
+                }
+                Err(e) => return Err(format!("connect {label} failed: {e}")),
+            }
+        }
+        Err(match last_err {
+            Some(e) => format!("connect {label} failed: {e}"),
+            None => format!("connect {label} failed: exhausted retries"),
+        })
+    }
+
+    #[cfg(unix)]
     pub(crate) fn forward_webview_json(
         &self,
         payload: &serde_json::Value,
     ) -> Result<Option<serde_json::Value>, DaemonError> {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        let Some(sock) = self.ensure_webview_worker() else {
-            return Ok(None);
+        let line = {
+            let mut buf = serde_json::to_vec(payload)
+                .map_err(|e| DaemonError::BadRequest(format!("encode webview IPC failed: {e}")))?;
+            buf.push(b'\n');
+            buf
         };
-        let mut stream = UnixStream::connect(&sock)
-            .map_err(|e| DaemonError::Io(format!("connect srx-webview socket failed: {e}")))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-        let mut line = serde_json::to_vec(payload)
-            .map_err(|e| DaemonError::BadRequest(format!("encode webview IPC failed: {e}")))?;
-        line.push(b'\n');
-        stream
-            .write_all(&line)
-            .map_err(|e| DaemonError::Io(format!("write srx-webview socket failed: {e}")))?;
-        stream
-            .flush()
-            .map_err(|e| DaemonError::Io(format!("flush srx-webview socket failed: {e}")))?;
-        let mut limited = BufReader::new(stream).take((MAX_WEBVIEW_IPC_RESPONSE_BYTES + 1) as u64);
-        let mut resp_line = String::new();
-        let _ = limited
-            .read_line(&mut resp_line)
-            .map_err(|e| DaemonError::Io(format!("read srx-webview response failed: {e}")))?;
-        if resp_line.len() > MAX_WEBVIEW_IPC_RESPONSE_BYTES {
-            return Err(DaemonError::Io(
-                "srx-webview response exceeded size cap.".to_owned(),
+
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            let Some(sock) = self.ensure_webview_worker() else {
+                if attempt == 0 {
+                    return Ok(None);
+                }
+                return Err(DaemonError::Io(last_err));
+            };
+            let exchange = (|| -> Result<String, String> {
+                let mut stream = Self::connect_webview_socket(&sock, "srx-webview socket")?;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                stream
+                    .write_all(&line)
+                    .map_err(|e| format!("write srx-webview socket failed: {e}"))?;
+                stream
+                    .flush()
+                    .map_err(|e| format!("flush srx-webview socket failed: {e}"))?;
+                let mut limited =
+                    BufReader::new(stream).take((MAX_WEBVIEW_IPC_RESPONSE_BYTES + 1) as u64);
+                let mut resp_line = String::new();
+                let _ = limited
+                    .read_line(&mut resp_line)
+                    .map_err(|e| format!("read srx-webview response failed: {e}"))?;
+                if resp_line.len() > MAX_WEBVIEW_IPC_RESPONSE_BYTES {
+                    return Err("srx-webview response exceeded size cap.".to_owned());
+                }
+                Ok(resp_line)
+            })();
+            let resp_line = match exchange {
+                Ok(s) => s,
+                Err(err) => {
+                    last_err = err;
+                    let tripped = if let Ok(mut sup) = self.webview_sup.lock() {
+                        sup.kill_child();
+                        sup.record_crash(Instant::now())
+                    } else {
+                        true
+                    };
+                    let _ = fs::remove_file(&sock);
+                    if attempt == 0 && !tripped {
+                        continue;
+                    }
+                    return Err(DaemonError::Io(last_err));
+                }
+            };
+            let resp: serde_json::Value = match serde_json::from_str(resp_line.trim()) {
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = format!("invalid srx-webview JSON response: {e}");
+                    let tripped = if let Ok(mut sup) = self.webview_sup.lock() {
+                        sup.kill_child();
+                        sup.record_crash(Instant::now())
+                    } else {
+                        true
+                    };
+                    let _ = fs::remove_file(&sock);
+                    if attempt == 0 && !tripped {
+                        continue;
+                    }
+                    return Err(DaemonError::Io(last_err));
+                }
+            };
+            if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+                let err_msg = resp
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("srx-webview returned an error");
+                return Err(DaemonError::BadRequest(err_msg.to_owned()));
+            }
+            return Ok(Some(
+                resp.get("payload")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
             ));
         }
-        let resp: serde_json::Value = serde_json::from_str(resp_line.trim())
-            .map_err(|e| DaemonError::Io(format!("invalid srx-webview JSON response: {e}")))?;
-        if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-            let err_msg = resp
-                .get("error")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("srx-webview returned an error");
-            return Err(DaemonError::BadRequest(err_msg.to_owned()));
-        }
-        Ok(Some(
-            resp.get("payload")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        ))
+        Err(DaemonError::Io(last_err))
     }
 
     #[cfg(not(unix))]
@@ -1638,7 +1715,6 @@ impl DaemonRuntime {
         payload: &serde_json::Value,
     ) -> Result<Option<serde_json::Value>, DaemonError> {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixStream;
 
         let line = {
             let mut buf = serde_json::to_vec(payload).map_err(|e| {
@@ -1657,8 +1733,7 @@ impl DaemonRuntime {
                 return Err(DaemonError::Io(last_err));
             };
             let exchange = (|| -> Result<String, String> {
-                let mut stream = UnixStream::connect(&sock)
-                    .map_err(|e| format!("connect srx-webview media socket failed: {e}"))?;
+                let mut stream = Self::connect_webview_socket(&sock, "srx-webview media socket")?;
                 let _ = stream.set_read_timeout(Some(WEBVIEW_MEDIA_IPC_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(WEBVIEW_MEDIA_IPC_TIMEOUT));
                 stream
