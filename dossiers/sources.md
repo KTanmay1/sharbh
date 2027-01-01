@@ -349,6 +349,7 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `containers/bootc` | [bootc](./bootc/README.md) | Transferred to `bootc-dev/bootc` (verified 2027-01-01) |
 | `containers/composefs` | [composefs](./composefs/README.md) | Transferred to `composefs/composefs` (verified 2027-01-01) |
 | `coreos/fcct` | [butane](./butane/README.md) | Transferred to `coreos/butane` (verified 2027-01-01) |
+| `GNOME/ostree` | [ostree](./ostree/README.md) | Transferred to `ostreedev/ostree` (verified 2027-01-01) |
 
 ---
 

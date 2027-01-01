@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1206 (7 manual source-level audits + 1199 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 739 | `Disqualified`: 125
+* **Total Tool Dossiers:** 1214 (7 manual source-level audits + 1207 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 746 | `Disqualified`: 126
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 51 ADRs | 35 feature docs (31 subsystem) | 596 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1417,3 +1417,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | composefs | [composefs](./composefs/README.md) | Mixed `LGPL-2.1-or-later`, `GPL-2.0`, and **Apache-2.0** *(Overlay+EROFS+fs-verity C library; COPYING verified, alias containers/composefs)* | **Disqualified** |
 | butane | [butane](./butane/README.md) | Open-source, **Apache-2.0** *(Archived 2026-12-04 Ignition YAML transpiler; merged into coreos/ignition, alias coreos/fcct)* | **Disqualified** |
 | cargo-quickinstall | [cargo-quickinstall](./cargo-quickinstall/README.md) | Open-source, **Apache-2.0** and **MIT** *(Permissive minisign-verified prebuilt Cargo binary installer)* | **Interop** |
+| ignition | [ignition](./ignition/README.md) | Open-source, **Apache-2.0** *(Active first-boot provisioner; absorbed coreos/butane in v2.27.0+, OCI fetch #2385)* | **Interop** |
+| ostree | [ostree](./ostree/README.md) | Copyleft, **`LGPL-2.0-or-later`** *(C immutable OS tree manager; COPYING verified, alias GNOME/ostree, 7 GHSAs incl. 6 in 2026)* | **Disqualified** |
+| cargo-auditable | [cargo-auditable](./cargo-auditable/README.md) | Open-source, **Apache-2.0** and **MIT** *(Embeds .dep-v0 SBOM metadata in compiled Rust binaries)* | **Interop** |
+| cargo-show-asm | [cargo-show-asm](./cargo-show-asm/README.md) | Open-source, **Apache-2.0** and **MIT** *(Rust asm, LLVM IR, and MIR inspector with optional capstone disasm)* | **Interop** |
+| cargo-careful | [cargo-careful](./cargo-careful/README.md) | Open-source, **Apache-2.0** and **MIT** *(Native-speed checked-std UB runner complementing miri)* | **Interop** |
+| cargo-minimal-versions | [cargo-minimal-versions](./cargo-minimal-versions/README.md) | Open-source, **Apache-2.0** and **MIT** *(Automates -Z minimal-versions and direct-minimal-versions)* | **Interop** |
+| cargo-public-api | [cargo-public-api](./cargo-public-api/README.md) | Open-source, **MIT** *(Compiler-accurate rustdoc JSON public API listing and diff CLI)* | **Interop** |
+| trybuild | [trybuild](./trybuild/README.md) | Open-source, **Apache-2.0** and **MIT** *(Compile-fail UI diagnostic snapshot test harness)* | **Interop** |

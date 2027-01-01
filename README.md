@@ -87,7 +87,7 @@ gh attestation verify oci://ghcr.io/tantrh/sharbh:0.0.1 --owner Tantrh
 
 <!-- srx:sync:start:readme_status -->
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 51 ADRs (48 accepted, 3 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1206-tool audit](./dossiers/README.md), [596 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
+> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 51 ADRs (48 accepted, 3 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1214-tool audit](./dossiers/README.md), [596 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
 <!-- srx:sync:end:readme_status -->
 
 ---
@@ -528,8 +528,8 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 
 <!-- srx:sync:start:readme_research_drawer -->
 * [principles/README.md](./principles/README.md) — 15 normative core principles (`P-01`–`P-15`), conflict precedence, and literature backing.
-* [dossiers/README.md](./dossiers/README.md) — Master index of 1206 tool dossiers, 3 Room A source-inspected audits, and 23 `anomalyco` projects.
-* [design/landscape.md](./design/landscape.md) — 16-track verdict ledger (`277 Supersede`, `65 Foundation`, `739 Interop`, `125 Disqualified`), crate audit, and threat model.
+* [dossiers/README.md](./dossiers/README.md) — Master index of 1214 tool dossiers, 3 Room A source-inspected audits, and 23 `anomalyco` projects.
+* [design/landscape.md](./design/landscape.md) — 16-track verdict ledger (`277 Supersede`, `65 Foundation`, `746 Interop`, `126 Disqualified`), crate audit, and threat model.
 * [features/README.md](./features/README.md) — 35 feature docs (`31` subsystem specs, `matrix.md`, `freeze.md`, `unified.md`, and `wishlist.md`).
 * [research/README.md](./research/README.md) — 596 verified academic papers (`catalog.yaml`, `papers.yaml`, `references.bib`, and 12 domain briefs).
 * [design/sharbh.md](./design/sharbh.md) — Concept brief and cross-track analysis.
