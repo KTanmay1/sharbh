@@ -3,7 +3,7 @@
 * **Author:** Sarvex Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2026-12-29
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Implemented (Phases 0–4 and v4 Visual Polish)
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **References:** [Design Index](./README.md) | [Design Tokens](./brand.md) | [Icon System](./icons.md) | [Font Suite](./font.md) | [Narrative](./narrative.md) | [Verbal Identity](./voice.md) | [Merchandise Store](./shop.md) | [Iconography](../brand/ICONOGRAPHY.md) | [REUSE Map](../REUSE.toml) | [Workspace Rules](../AGENTS.md)
 
