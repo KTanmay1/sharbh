@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1230 (7 manual source-level audits + 1223 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 759 | `Disqualified`: 129
+* **Total Tool Dossiers:** 1231 (7 manual source-level audits + 1224 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 759 | `Disqualified`: 130
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 55 ADRs | 37 feature docs (33 subsystem) | 620 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -229,6 +229,7 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | AiderDesk | [aider-desk](./aider-desk/README.md) | Open-source, **Apache-2.0** | **Supersede** |
 | GitKraken Kepler | [gitkraken-kepler](./gitkraken-kepler/README.md) | **Proprietary / Closed-Source** *(public preview `0.x`)* | **Supersede** |
 | Verdent (Verdent Deck) | [verdent](./verdent/README.md) | **Proprietary / Commercial** | **Supersede** |
+| LispM | [lispm](./lispm/README.md) | Open-source, **AGPL-3.0-or-later** *(core repos; `harness-conjugacy` **MIT**; clean-room only)* | **Disqualified** |
 
 ### 3. Code Editors & Full IDEs
 

@@ -8040,6 +8040,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: lispm
+    name: LispM (LispMachineLab/lispm)
+    track: Track 2 — Multi-Agent Orchestrators & Worktree Control Planes
+    verdict: Disqualified
+    license: "Open-source copyleft, AGPL-3.0-or-later across core repos (lispm, lispm-agent, lispm-kernel, lispm-desktop, lispm-ui,..."
+    dossier_path: dossiers/lispm/README.md
+    local_checkout: null
+    upstream_repo: LispMachineLab/lispm
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: litellm
     name: LiteLLM
     track: "Section 9. Observability, Tracing, Evals & MCP/LLM Gateways (Domain A)"
@@ -205441,6 +205453,306 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: e1a570f0378dc3b3
+  - id: FEAT-LISPM-001
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: "Emacs-as-harness live image (lispm-core.el, lispm-defrole, lispm-defagent)"
+    summary: "Models each agent as a Lisp value inside Emacs, not an OS process. Standing agents and lispm-characters.el personas persist across restarts."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L40
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c761bb6771da5706
+  - id: FEAT-LISPM-002
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Buffer-as-context Org transcripts (lispm-transcript.el)
+    summary: "Stores every conversation as an editable Org document with :ignore: tags and private * Notes headings excluded from prompts. Enforces byte-exact round-trips for prompt caches, s..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L41
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 99d1471d2fd5d61a
+  - id: FEAT-LISPM-003
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Derived chat view (lispm-chat.el)
+    summary: Draws a terminal-style chat UI from the hidden Org buffer and owns zero state of its own.
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L42
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b6a11007b336fafc
+  - id: FEAT-LISPM-004
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: "Genera-style typed presentations (lispm-inspect.el, lispm-hyperbole.el)"
+    summary: "Tags rendered text with the lispm-object property (file+line, symbol, tool, call, agent). Pressing RET invokes lispm-act by type; lispm-inspect and tool inspect_agent show one a..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L43
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0338296a97d2709c
+  - id: FEAT-LISPM-005
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Live-image reply grounding (lispm-ground.el)
+    summary: "Parses code inside model replies using an isolated obarray. Checks symbol names, function arities, and file paths against the live image, underlining undefined, arity, and missi..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L44
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 61674b0075a645ff
+  - id: FEAT-LISPM-006
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: "Condition/restart recovery (lispm-signal, lispm-restart)"
+    summary: "Pauses failed or halted turns at a WAITING Condition: Org heading that offers named restarts instead of blind aborts."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L45
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a627b16342a20b44
+  - id: FEAT-LISPM-007
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Replayable policy-mediated execution (lispm-lisp.el)
+    summary: "Evaluates restricted Elisp without pausing mid-call for approvals. Aborts at the waiting tool call, then replays pure logic from the start with memoized prior tool results."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L46
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0f63d15674626fa2
+  - id: FEAT-LISPM-008
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Definition-level editing (lispm-develop.el)
+    summary: "Replaces, evaluates, and tests definitions directly via edit_definition, eval_definition, ert_run, xref_definitions, and flymake_diagnostics."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L47
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a17c1fe287b2ff80
+  - id: FEAT-LISPM-009
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: "Mandatory why and TODO approvals (lispm-deftool, lispm-agenda)"
+    summary: "Adds a required why sentence parameter to write, shell, and exec tool schemas. Records approvals as WAITING Org headings with diffs, reviewed in chat, Org (C-c C-y), M-x lispm-a..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L48
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 460f7f6045d8a329
+  - id: FEAT-LISPM-010
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Background SBCL sidecar (lispm-kernel)
+    summary: "Offloads session scanning, package/TLS downloads, and subprocess execution (lispm-exec) to Common Lisp threads. Also provides local HTTP, WebSocket, and an embedded Prolog engin..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L49
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 08ee605e55fbd7d5
+  - id: FEAT-LISPM-011
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Defense-in-depth guard (lispm-security)
+    summary: "Scans MCP configs and skills statically, pins trusted MCP tool schema hashes against rug-pull edits, gates toxic flows (untrusted input plus private data before egress), runs op..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L50
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e01f0a4e6858de84
+  - id: FEAT-LISPM-012
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: Server socket confinement (lispm-sandbox--server-places)
+    summary: Denies read and write access to server-socket-dir and server-auth-dir so sandboxed shells cannot call emacsclient --eval.
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L51
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 312ff4b2c727211f
+  - id: FEAT-LISPM-013
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: "Single-declaration UI kit (lispm-kit, lispm-ui)"
+    summary: "lispm-kit-define-commands declares each command once (key, menu, enable predicate, button text). lispm-kit-i18n keeps model text in lispm-kit-in-english. lispm-ui-frp, lispm-ui-..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L52
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6c0a5e5188000ab2
+  - id: FEAT-LISPM-014
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: "Sans-I/O P2P remote and ACP (lispm-remote, lispm-acp)"
+    summary: "Rust and WebAssembly Responder/Initiator state machines run Noise IKpsk1 pairing and KK sessions over Rings WebRTC. lispm-acp, lispm-acp-terminal, and lispm-acp-adapters bridge ..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L53
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b9642d2cc105855c
+  - id: FEAT-LISPM-015
+    kind: feature
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Formal conjugacy theorem (harness-conjugacy)
+    summary: Lean 4 proof shows Complete M is equivalent to Nonempty (Iso M T) up to computable value/snapshot bijections. Its scope explicitly notes that unmodifiable host policy must stay ...
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L54
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f699c125778306c1
   - id: FEAT-LITELLM-001
     kind: feature
     source_slug: litellm
@@ -472101,6 +472413,206 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 8874565d4081b2bd
+  - id: PAIN-LISPM-001
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Shared mutable host image
+    summary: "Running agents inside Emacs gives deep introspection, yet lets misbehaving code touch the same process as the policy gate. harness-conjugacy proves immutable host policy must si..."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L145
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a833cf3e2d3f296f
+  - id: PAIN-LISPM-002
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Polyglot stack complexity
+    summary: "Operating GNU Emacs 30/32, SBCL, Rust, Swift, C, curl, MELPA, and WebKit xwidgets complicates builds, packaging, and cross-OS parity."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L146
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d0e6cadf24f4c93f
+  - id: PAIN-LISPM-003
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Flat Org-file ceiling
+    summary: "Re-parsing Org files on every request works for solo users, but struggles on large monorepos and concurrent multi-agent DAGs compared with single-writer SQLite and CAS."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L147
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fa925018b46e381b
+  - id: PAIN-LISPM-004
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Retro chrome trade-off
+    summary: "Classic Mac OS 9, Genera 2.0, and pixel-art Office themes aid discovery but add visual noise versus quiet WCAG/CVD-safe workbenches."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L148
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 39fda333f6d7dc66
+  - id: PAIN-LISPM-005
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Copyleft license block
+    summary: AGPL-3.0-or-later across core repos blocks commercial embedding and direct linkage inside Apache-2.0 Sharbh crates.
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L149
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4956b56d3deef5d1
+  - id: PAIN-LISPM-006
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: No AGPL-3.0 contamination
+    summary: "Core Sharbh stays strictly Apache-2.0 (ADR-0019) with #![forbid(unsafe_code)]."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L251
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1cf99ead733fe6d3
+  - id: PAIN-LISPM-007
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: No shared mutable host address space
+    summary: "srxd, Cedar, and srx-jail stay out-of-process from agents and UI, matching harness-conjugacy's own scope caveat."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L252
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d2252177f767e081
+  - id: PAIN-LISPM-008
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: No polyglot runtime sprawl
+    summary: "Avoids shipping Emacs 30/32, SBCL, Swift, C, curl, and WebKit xwidgets together."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L253
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c758f6df3b7306c3
+  - id: PAIN-LISPM-009
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: No retro skeuomorphic chrome
+    summary: "Keeps the calm, high-contrast, WCAG/CVD-safe resting shell (P-14)."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L254
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cc4ffda40379ab19
+  - id: PAIN-LISPM-010
+    kind: pain-point
+    source_slug: lispm
+    source_name: LispM (LispMachineLab/lispm)
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: No flat-file scaling bottleneck
+    summary: "Uses single-writer SQLite, CAS, and Merkle hash chains instead of re-parsing flat Org files on each turn."
+    origin: dossier
+    origin_ref: dossiers/lispm/README.md#L255
+    sharbh_owner: srx-kernel
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-01
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c19d425347fd876d
   - id: PAIN-LITELLM-001
     kind: pain-point
     source_slug: litellm

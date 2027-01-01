@@ -30,33 +30,33 @@ The tables below summarize tracked sources, verdict tiers, and item lifecycle st
 
 | Metric | Count |
 | :--- | ---: |
-| Total `dossiers/` entries | 1230 |
-| Sources with GitHub `owner/repo` | 1149 |
+| Total `dossiers/` entries | 1231 |
+| Sources with GitHub `owner/repo` | 1150 |
 | Verdict `Supersede` | 277 |
 | Verdict `Foundation` | 65 |
 | Verdict `Interop` | 759 |
-| Verdict `Disqualified` | 129 |
+| Verdict `Disqualified` | 130 |
 | Poll tier `tier1-submodule` | 0 |
 | Poll tier `tier2-supersede` | 244 |
 | Poll tier `tier3-foundation` | 59 |
 | Poll tier `tier4-interop` | 718 |
-| Poll tier `none` | 209 |
+| Poll tier `none` | 210 |
 
 ### 1.2 Tracked Items by Kind and Status
 
 | Kind | Pending | Approved | In Progress | Implemented | Deferred | Rejected | Total |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `feature` | 12100 | 3602 | 0 | 0 | 1875 | 158 | 17735 |
-| `pain-point` | 4862 | 4821 | 0 | 0 | 1 | 39 | 9723 |
+| `feature` | 12115 | 3602 | 0 | 0 | 1875 | 158 | 17750 |
+| `pain-point` | 4872 | 4821 | 0 | 0 | 1 | 39 | 9733 |
 | `feature-request` | 0 | 160 | 0 | 0 | 85 | 18 | 263 |
 | `anti-feature` | 0 | 0 | 0 | 0 | 0 | 18 | 18 |
-| **Total** | **16962** | **8583** | **0** | **0** | **1961** | **233** | **27739** |
+| **Total** | **16987** | **8583** | **0** | **0** | **1961** | **233** | **27764** |
 
 ---
 
 ## 2. Pending Approval Queue
 
-16962 items wait for maintainer approval before implementation.
+16987 items wait for maintainer approval before implementation.
 Run `cargo xtask track approve <ID>` to approve an item or `cargo xtask track reject <ID> --note <reason>` to reject it.
 
 | ID | Kind | Source | Title | Origin | Approve Command |
@@ -15641,6 +15641,21 @@ Run `cargo xtask track approve <ID>` to approve an item or `cargo xtask track re
 | `FEAT-LIGHTDASH-010` | `feature` | [lightdash](../dossiers/lightdash/README.md) | Nix & container packaging (flake.nix, docker/, docker-compose.yml, dockerfile) | `dossier` | `cargo xtask track approve FEAT-LIGHTDASH-010` |
 | `FEAT-LIGHTDASH-011` | `feature` | [lightdash](../dossiers/lightdash/README.md) | Why Sharbh marks it Disqualified | `dossier` | `cargo xtask track approve FEAT-LIGHTDASH-011` |
 | `FEAT-LIGHTDASH-012` | `feature` | [lightdash](../dossiers/lightdash/README.md) | Connects dbt models directly to fast self-serve dashboards, CLI previews, and agentic B... | `dossier` | `cargo xtask track approve FEAT-LIGHTDASH-012` |
+| `FEAT-LISPM-001` | `feature` | [lispm](../dossiers/lispm/README.md) | Emacs-as-harness live image (lispm-core.el, lispm-defrole, lispm-defagent) | `dossier` | `cargo xtask track approve FEAT-LISPM-001` |
+| `FEAT-LISPM-002` | `feature` | [lispm](../dossiers/lispm/README.md) | Buffer-as-context Org transcripts (lispm-transcript.el) | `dossier` | `cargo xtask track approve FEAT-LISPM-002` |
+| `FEAT-LISPM-003` | `feature` | [lispm](../dossiers/lispm/README.md) | Derived chat view (lispm-chat.el) | `dossier` | `cargo xtask track approve FEAT-LISPM-003` |
+| `FEAT-LISPM-004` | `feature` | [lispm](../dossiers/lispm/README.md) | Genera-style typed presentations (lispm-inspect.el, lispm-hyperbole.el) | `dossier` | `cargo xtask track approve FEAT-LISPM-004` |
+| `FEAT-LISPM-005` | `feature` | [lispm](../dossiers/lispm/README.md) | Live-image reply grounding (lispm-ground.el) | `dossier` | `cargo xtask track approve FEAT-LISPM-005` |
+| `FEAT-LISPM-006` | `feature` | [lispm](../dossiers/lispm/README.md) | Condition/restart recovery (lispm-signal, lispm-restart) | `dossier` | `cargo xtask track approve FEAT-LISPM-006` |
+| `FEAT-LISPM-007` | `feature` | [lispm](../dossiers/lispm/README.md) | Replayable policy-mediated execution (lispm-lisp.el) | `dossier` | `cargo xtask track approve FEAT-LISPM-007` |
+| `FEAT-LISPM-008` | `feature` | [lispm](../dossiers/lispm/README.md) | Definition-level editing (lispm-develop.el) | `dossier` | `cargo xtask track approve FEAT-LISPM-008` |
+| `FEAT-LISPM-009` | `feature` | [lispm](../dossiers/lispm/README.md) | Mandatory why and TODO approvals (lispm-deftool, lispm-agenda) | `dossier` | `cargo xtask track approve FEAT-LISPM-009` |
+| `FEAT-LISPM-010` | `feature` | [lispm](../dossiers/lispm/README.md) | Background SBCL sidecar (lispm-kernel) | `dossier` | `cargo xtask track approve FEAT-LISPM-010` |
+| `FEAT-LISPM-011` | `feature` | [lispm](../dossiers/lispm/README.md) | Defense-in-depth guard (lispm-security) | `dossier` | `cargo xtask track approve FEAT-LISPM-011` |
+| `FEAT-LISPM-012` | `feature` | [lispm](../dossiers/lispm/README.md) | Server socket confinement (lispm-sandbox--server-places) | `dossier` | `cargo xtask track approve FEAT-LISPM-012` |
+| `FEAT-LISPM-013` | `feature` | [lispm](../dossiers/lispm/README.md) | Single-declaration UI kit (lispm-kit, lispm-ui) | `dossier` | `cargo xtask track approve FEAT-LISPM-013` |
+| `FEAT-LISPM-014` | `feature` | [lispm](../dossiers/lispm/README.md) | Sans-I/O P2P remote and ACP (lispm-remote, lispm-acp) | `dossier` | `cargo xtask track approve FEAT-LISPM-014` |
+| `FEAT-LISPM-015` | `feature` | [lispm](../dossiers/lispm/README.md) | Formal conjugacy theorem (harness-conjugacy) | `dossier` | `cargo xtask track approve FEAT-LISPM-015` |
 | `FEAT-LLAMA-CPP-007` | `feature` | [llama-cpp](../dossiers/llama-cpp/README.md) | Continuous batching and templates | `dossier` | `cargo xtask track approve FEAT-LLAMA-CPP-007` |
 | `FEAT-LLAMA-CPP-008` | `feature` | [llama-cpp](../dossiers/llama-cpp/README.md) | Day-zero model coverage | `dossier` | `cargo xtask track approve FEAT-LLAMA-CPP-008` |
 | `FEAT-LLAMA-CPP-009` | `feature` | [llama-cpp](../dossiers/llama-cpp/README.md) | Cross-vendor hardware backends | `dossier` | `cargo xtask track approve FEAT-LLAMA-CPP-009` |
@@ -16748,6 +16763,16 @@ Run `cargo xtask track approve <ID>` to approve an item or `cargo xtask track re
 | `PAIN-LIGHTDASH-003` | `pain-point` | [lightdash](../dossiers/lightdash/README.md) | Mixing MIT files with a source-available ee/LICENSE requiring paid production rights an... | `dossier` | `cargo xtask track approve PAIN-LIGHTDASH-003` |
 | `PAIN-LIGHTDASH-004` | `pain-point` | [lightdash](../dossiers/lightdash/README.md) | Processing webhooks silently without signatures when secrets are unset (GHSA-m3qf-9qjp-... | `dossier` | `cargo xtask track approve PAIN-LIGHTDASH-004` |
 | `PAIN-LIGHTDASH-005` | `pain-point` | [lightdash](../dossiers/lightdash/README.md) | Allowing CLI download commands or embedded data apps to escape target paths or route al... | `dossier` | `cargo xtask track approve PAIN-LIGHTDASH-005` |
+| `PAIN-LISPM-001` | `pain-point` | [lispm](../dossiers/lispm/README.md) | Shared mutable host image | `dossier` | `cargo xtask track approve PAIN-LISPM-001` |
+| `PAIN-LISPM-002` | `pain-point` | [lispm](../dossiers/lispm/README.md) | Polyglot stack complexity | `dossier` | `cargo xtask track approve PAIN-LISPM-002` |
+| `PAIN-LISPM-003` | `pain-point` | [lispm](../dossiers/lispm/README.md) | Flat Org-file ceiling | `dossier` | `cargo xtask track approve PAIN-LISPM-003` |
+| `PAIN-LISPM-004` | `pain-point` | [lispm](../dossiers/lispm/README.md) | Retro chrome trade-off | `dossier` | `cargo xtask track approve PAIN-LISPM-004` |
+| `PAIN-LISPM-005` | `pain-point` | [lispm](../dossiers/lispm/README.md) | Copyleft license block | `dossier` | `cargo xtask track approve PAIN-LISPM-005` |
+| `PAIN-LISPM-006` | `pain-point` | [lispm](../dossiers/lispm/README.md) | No AGPL-3.0 contamination | `dossier` | `cargo xtask track approve PAIN-LISPM-006` |
+| `PAIN-LISPM-007` | `pain-point` | [lispm](../dossiers/lispm/README.md) | No shared mutable host address space | `dossier` | `cargo xtask track approve PAIN-LISPM-007` |
+| `PAIN-LISPM-008` | `pain-point` | [lispm](../dossiers/lispm/README.md) | No polyglot runtime sprawl | `dossier` | `cargo xtask track approve PAIN-LISPM-008` |
+| `PAIN-LISPM-009` | `pain-point` | [lispm](../dossiers/lispm/README.md) | No retro skeuomorphic chrome | `dossier` | `cargo xtask track approve PAIN-LISPM-009` |
+| `PAIN-LISPM-010` | `pain-point` | [lispm](../dossiers/lispm/README.md) | No flat-file scaling bottleneck | `dossier` | `cargo xtask track approve PAIN-LISPM-010` |
 | `PAIN-LITELLM-007` | `pain-point` | [litellm](../dossiers/litellm/README.md) | Repeated supply-chain failures (pain point) | `dossier` | `cargo xtask track approve PAIN-LITELLM-007` |
 | `PAIN-LITELLM-008` | `pain-point` | [litellm](../dossiers/litellm/README.md) | Critical runtime attack surface (pain point) | `dossier` | `cargo xtask track approve PAIN-LITELLM-008` |
 | `PAIN-LLAMA-CPP-007` | `pain-point` | [llama-cpp](../dossiers/llama-cpp/README.md) | No C/C++ ggml or llama.cpp FFI linked directly into srxd, srx-pty, or srx-ui. | `dossier` | `cargo xtask track approve PAIN-LLAMA-CPP-007` |
@@ -17030,7 +17055,7 @@ Run `cargo xtask track approve <ID>` to approve an item or `cargo xtask track re
 
 Features are grouped by canonical Sharbh domain across every analyzed dossier.
 
-### 3.1 Terminal and Multiplexer (1526 features)
+### 3.1 Terminal and Multiplexer (1527 features)
 
 | ID | Source | Feature | Verdict | Status | Sharbh Owner |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -17833,6 +17858,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-KODE-CLI-011` | [kode-cli](../dossiers/kode-cli/README.md) | Sample projects and docs | `Supersede` | `pending-approval` | `srx-pty` |
 | `FEAT-KODE-CLI-013` | [kode-cli](../dossiers/kode-cli/README.md) | Rolling branch distribution | `Supersede` | `pending-approval` | `srx-pty` |
 | `FEAT-LAZYGIT-004` | [lazygit](../dossiers/lazygit/README.md) | Shelling out over git CLI (creack/pty) | `Supersede` | `pending-approval` | `srx-vcs` |
+| `FEAT-LISPM-015` | [lispm](../dossiers/lispm/README.md) | Formal conjugacy theorem (harness-conjugacy) | `Disqualified` | `pending-approval` | `srx-kernel` |
 | `FEAT-LLXPRT-CODE-001` | [llxprt-code](../dossiers/llxprt-code/README.md) | Multi-provider terminal coding CLI | `Supersede` | `pending-approval` | `srxd` |
 | `FEAT-LLXPRT-CODE-002` | [llxprt-code](../dossiers/llxprt-code/README.md) | Multi-account OAuth failover | `Supersede` | `pending-approval` | `srxd` |
 | `FEAT-LLXPRT-CODE-003` | [llxprt-code](../dossiers/llxprt-code/README.md) | Load balancer profiles | `Supersede` | `pending-approval` | `srxd` |
@@ -19150,7 +19176,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-ZENTERM-009` | [zenterm](../dossiers/zenterm/README.md) | [v2.1.0] Add a Linux machine over SSH, and work in its workspaces, panes and agents fro... | `Supersede` | `approved` | `srx-ui` |
 | `FEAT-ZENTERM-010` | [zenterm](../dossiers/zenterm/README.md) | [v2.1.0] Open a site, a local dev server or a file as a page in a pane, tab, drawer or ... | `Supersede` | `approved` | `srx-ui` |
 
-### 3.3 Multi-Agent Orchestration (1270 features)
+### 3.3 Multi-Agent Orchestration (1283 features)
 
 | ID | Source | Feature | Verdict | Status | Sharbh Owner |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -19862,6 +19888,19 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-LIBRECHAT-014` | [librechat](../dossiers/librechat/README.md) | Background and resumable agents | `Supersede` | `pending-approval` | `srxd` |
 | `FEAT-LIBRECHAT-015` | [librechat](../dossiers/librechat/README.md) | Event-driven and BYOM workflows | `Supersede` | `pending-approval` | `srxd` |
 | `FEAT-LIBRECHAT-016` | [librechat](../dossiers/librechat/README.md) | Multi-user security controls | `Supersede` | `pending-approval` | `srxd` |
+| `FEAT-LISPM-001` | [lispm](../dossiers/lispm/README.md) | Emacs-as-harness live image (lispm-core.el, lispm-defrole, lispm-defagent) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-002` | [lispm](../dossiers/lispm/README.md) | Buffer-as-context Org transcripts (lispm-transcript.el) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-003` | [lispm](../dossiers/lispm/README.md) | Derived chat view (lispm-chat.el) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-004` | [lispm](../dossiers/lispm/README.md) | Genera-style typed presentations (lispm-inspect.el, lispm-hyperbole.el) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-005` | [lispm](../dossiers/lispm/README.md) | Live-image reply grounding (lispm-ground.el) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-006` | [lispm](../dossiers/lispm/README.md) | Condition/restart recovery (lispm-signal, lispm-restart) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-007` | [lispm](../dossiers/lispm/README.md) | Replayable policy-mediated execution (lispm-lisp.el) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-008` | [lispm](../dossiers/lispm/README.md) | Definition-level editing (lispm-develop.el) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-009` | [lispm](../dossiers/lispm/README.md) | Mandatory why and TODO approvals (lispm-deftool, lispm-agenda) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-010` | [lispm](../dossiers/lispm/README.md) | Background SBCL sidecar (lispm-kernel) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-011` | [lispm](../dossiers/lispm/README.md) | Defense-in-depth guard (lispm-security) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-013` | [lispm](../dossiers/lispm/README.md) | Single-declaration UI kit (lispm-kit, lispm-ui) | `Disqualified` | `pending-approval` | `srx-kernel` |
+| `FEAT-LISPM-014` | [lispm](../dossiers/lispm/README.md) | Sans-I/O P2P remote and ACP (lispm-remote, lispm-acp) | `Disqualified` | `pending-approval` | `srx-kernel` |
 | `FEAT-LOBEHUB-001` | [lobehub](../dossiers/lobehub/README.md) | Rebrand from LobeChat to LobeHub | `Disqualified` | `pending-approval` | `srx-collab` |
 | `FEAT-LOBEHUB-002` | [lobehub](../dossiers/lobehub/README.md) | Long-horizon team onboarding model | `Disqualified` | `pending-approval` | `srx-collab` |
 | `FEAT-LOBEHUB-003` | [lobehub](../dossiers/lobehub/README.md) | Marketplace, Skills, and MCP | `Disqualified` | `pending-approval` | `srx-collab` |
@@ -20981,7 +21020,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-OPENCODE-AUTH-PLUGINS-016` | [opencode-auth-plugins](../dossiers/opencode-auth-plugins/README.md) | Keeps multi-agent runs alive across HTTP 429 and 5xx outages via cooldown quarantine an... | `Supersede` | `approved` | `srx-llm` |
 | `FEAT-OPENCODE-AUTH-PLUGINS-023` | [opencode-auth-plugins](../dossiers/opencode-auth-plugins/README.md) | Concurrent OAuth refresh race | `Supersede` | `pending-approval` | `srx-sandbox` |
 
-### 3.6 Security and Sandboxing (1895 features)
+### 3.6 Security and Sandboxing (1896 features)
 
 | ID | Source | Feature | Verdict | Status | Sharbh Owner |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -22061,6 +22100,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-LINUX-LANDLOCK-SECCOMPILER-019` | [linux-landlock-seccompiler](../dossiers/linux-landlock-seccompiler/README.md) | Async-signal-safe trampoline | `Foundation` | `pending-approval` | `srx-sandbox` |
 | `FEAT-LINUX-LANDLOCK-SECCOMPILER-020` | [linux-landlock-seccompiler](../dossiers/linux-landlock-seccompiler/README.md) | Unprivileged, daemonless Linux confinement with sub-millisecond startup overhead—ideal ... | `Foundation` | `pending-approval` | `srx-sandbox` |
 | `FEAT-LINUX-LANDLOCK-SECCOMPILER-021` | [linux-landlock-seccompiler](../dossiers/linux-landlock-seccompiler/README.md) | Permissive Rust crates (MIT OR Apache-2.0 and Apache-2.0 OR BSD-3-Clause) compile strai... | `Foundation` | `pending-approval` | `srx-sandbox` |
+| `FEAT-LISPM-012` | [lispm](../dossiers/lispm/README.md) | Server socket confinement (lispm-sandbox--server-places) | `Disqualified` | `pending-approval` | `srx-kernel` |
 | `FEAT-LLGUIDANCE-023` | [llguidance](../dossiers/llguidance/README.md) | Syntax-only security boundary | `Foundation` | `pending-approval` | `srx-llm` |
 | `FEAT-LLM-D-008` | [llm-d](../dossiers/llm-d/README.md) | EPP SSRF scrape fix (GHSA-7gm2-g83j-3h8h, 1.1.0-rc.1) | `Interop` | `pending-approval` | `unassigned` |
 | `FEAT-LLXPRT-CODE-011` | [llxprt-code](../dossiers/llxprt-code/README.md) | Sharbh parity boundary | `Supersede` | `pending-approval` | `srxd` |
@@ -34844,7 +34884,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 
 ## 4. Unified ADE Pain-Points Register
 
-This register lists 9723 pain points across analyzed ADEs, community reports, and upstream bug issues.
+This register lists 9733 pain points across analyzed ADEs, community reports, and upstream bug issues.
 
 | ID | Source | Pain Point | Status | Sharbh Owner |
 | :--- | :--- | :--- | :--- | :--- |
@@ -39980,6 +40020,16 @@ This register lists 9723 pain points across analyzed ADEs, community reports, an
 | `PAIN-LIQO-004` | [liqo](../dossiers/liqo/README.md) | Reflecting cluster secrets unconditionally across remote peering boundaries. | `pending-approval` | `srx-verify` |
 | `PAIN-LIQO-005` | [liqo](../dossiers/liqo/README.md) | Running multi-cluster gateway or VPN daemons locally on developer laptops. | `pending-approval` | `srx-verify` |
 | `PAIN-LIQO-006` | [liqo](../dossiers/liqo/README.md) | Skipping CIDR and RBAC preflight checks before pairing clusters. | `pending-approval` | `srx-verify` |
+| `PAIN-LISPM-001` | [lispm](../dossiers/lispm/README.md) | Shared mutable host image | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-002` | [lispm](../dossiers/lispm/README.md) | Polyglot stack complexity | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-003` | [lispm](../dossiers/lispm/README.md) | Flat Org-file ceiling | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-004` | [lispm](../dossiers/lispm/README.md) | Retro chrome trade-off | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-005` | [lispm](../dossiers/lispm/README.md) | Copyleft license block | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-006` | [lispm](../dossiers/lispm/README.md) | No AGPL-3.0 contamination | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-007` | [lispm](../dossiers/lispm/README.md) | No shared mutable host address space | `pending-approval` | `srxd` |
+| `PAIN-LISPM-008` | [lispm](../dossiers/lispm/README.md) | No polyglot runtime sprawl | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-009` | [lispm](../dossiers/lispm/README.md) | No retro skeuomorphic chrome | `pending-approval` | `srx-kernel` |
+| `PAIN-LISPM-010` | [lispm](../dossiers/lispm/README.md) | No flat-file scaling bottleneck | `pending-approval` | `srx-kernel` |
 | `PAIN-LITELLM-001` | [litellm](../dossiers/litellm/README.md) | Repeated supply-chain failures | `approved` | `srx-llm` |
 | `PAIN-LITELLM-002` | [litellm](../dossiers/litellm/README.md) | Critical runtime attack surface | `approved` | `srx-llm` |
 | `PAIN-LITELLM-003` | [litellm](../dossiers/litellm/README.md) | Python + PostgreSQL footprint & enterprise/ split | `approved` | `srx-llm` |
@@ -44873,7 +44923,7 @@ Sharbh rejects these 18 patterns based on developer feedback and security rules.
 
 ---
 
-## 7. Complete 1230-Tool Design Coverage Matrix
+## 7. Complete 1231-Tool Design Coverage Matrix
 
 Every analyzed dossier in `dossiers/` has one row below with live counts from `features/ledger.yaml`.
 
@@ -45549,6 +45599,7 @@ Every analyzed dossier in `dossiers/` has one row below with live counts from `f
 | [linkerd2-proxy](../dossiers/linkerd2-proxy/README.md) | `Interop` | [linkerd/linkerd2-proxy](https://github.com/linkerd/linkerd2-proxy) | `tier4-interop` | 12 | 6 | 0 | 18 | 0 |
 | [linux-landlock-seccompiler](../dossiers/linux-landlock-seccompiler/README.md) | `Foundation` | [landlock-lsm/linux](https://github.com/landlock-lsm/linux) | `tier3-foundation` | 21 | 10 | 0 | 15 | 16 |
 | [liqo](../dossiers/liqo/README.md) | `Interop` | [liqotech/liqo](https://github.com/liqotech/liqo) | `tier4-interop` | 12 | 6 | 0 | 18 | 0 |
+| [lispm](../dossiers/lispm/README.md) | `Disqualified` | [LispMachineLab/lispm](https://github.com/LispMachineLab/lispm) | `none` | 15 | 10 | 0 | 25 | 0 |
 | [litellm](../dossiers/litellm/README.md) | `Disqualified` | [BerriAI/litellm](https://github.com/BerriAI/litellm) | `none` | 17 | 8 | 0 | 2 | 8 |
 | [litmus](../dossiers/litmus/README.md) | `Interop` | [litmuschaos/litmus](https://github.com/litmuschaos/litmus) | `tier4-interop` | 12 | 6 | 0 | 18 | 0 |
 | [livekit-agents](../dossiers/livekit-agents/README.md) | `Interop` | [livekit/agents](https://github.com/livekit/agents) | `tier4-interop` | 19 | 16 | 0 | 0 | 16 |
