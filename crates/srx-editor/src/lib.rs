@@ -16,6 +16,7 @@ pub mod formatter;
 pub mod fs_source;
 pub mod height;
 pub mod history;
+pub mod hooks;
 pub mod ide;
 pub mod json_edit;
 pub mod macros;
@@ -24,6 +25,7 @@ pub mod modal;
 pub mod modeline;
 pub mod multibuffer;
 pub mod notebook;
+pub mod offsets;
 pub mod outliner;
 pub mod paged;
 pub mod search;
@@ -88,6 +90,11 @@ pub use history::{
     MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_LABEL_BYTES, MAX_UNDO_BYTES, ReadOnlyGuard,
     SaveConflictStatus, detect_save_conflict,
 };
+pub use hooks::{
+    DenyAllGate, EngineClock, EngineDiagEvent, EngineEffectIntent, EngineTelemetrySink,
+    FALLBACK_SECRET_PREFIXES, LinearFallbackRedactor, MonotonicClockAdapter, NoopTelemetrySink,
+    PolicyDecision, PolicyGate, RedactOutcome, SecretRedactor, StaticClock,
+};
 pub use ide::{
     AutoImportEdit, CodeLensAction, CodeLensItem, DiagnosticAutoFixPlan, DiagnosticSeverity,
     EditorDiagnostic, IdeCompletionState, IdeError, InlineCommandSession, InlineCommandStatus,
@@ -129,6 +136,11 @@ pub use notebook::{
     MAX_OUTPUTS_PER_CELL, NotebookCell, NotebookCellKind, NotebookDocument, NotebookError,
     NotebookTrustGrant, SanitizedCellOutput,
 };
+pub use offsets::{
+    BufferRev, ByteOffset, ByteSpan, CharOffset, LspPosition, LspRange, Oid, PositionEncoding,
+    RepoHashAlgo, TrustRank, Utf16UnitOffset, is_bidi_override, is_invisible_format,
+    is_invisible_or_control,
+};
 pub use outliner::{
     BlockPreview, BlockProperty, BlockTree, CalloutBlock, CalloutKind, DocumentGrammar, InlineSpan,
     LogbookSummary, MAX_OUTLINER_BYTES, MAX_TRANSCLUSION_DEPTH, OutlinerBlock, OutlinerError,
@@ -162,7 +174,6 @@ pub use session::{
     EditorSession, LARGE_FILE_FALLBACK_BYTES, LARGE_FILE_FALLBACK_LINES, MAX_SESSION_BATCH_EDITS,
     compute_streamed_blake3,
 };
-pub use srx_proto::{BufferRev, ByteOffset, ByteSpan, CharOffset, Utf16UnitOffset};
 pub use tabular::{
     MAX_TABULAR_CELL_BYTES, MAX_TABULAR_COLS, MAX_TABULAR_SCAN_BYTES, MAX_TABULAR_WINDOW_ROWS,
     TabularCell, TabularDelimiter, TabularError, TabularWindow, parse_tabular_window,

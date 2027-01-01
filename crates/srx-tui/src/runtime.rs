@@ -12620,7 +12620,7 @@ mod sublime_runtime_tests {
 
         // Ctrl+D twice from bare caret selects both `alpha` words; typing replaces both.
         app.editor.session.cursors = srx_editor::MultiCursorState::new(
-            srx_editor::CursorSelection::caret(srx_proto::CharOffset(2)),
+            srx_editor::CursorSelection::caret(srx_editor::CharOffset(2)),
         );
         let _ = handle_key_event(
             &mut app,
@@ -12919,7 +12919,7 @@ mod sublime_runtime_tests {
         );
         assert_eq!(
             app.editor.session.cursors.selections[0].ordered(),
-            (srx_proto::CharOffset(0), srx_proto::CharOffset(6))
+            (srx_editor::CharOffset(0), srx_editor::CharOffset(6))
         );
 
         let _ = app.editor.goto_compound(":1:1");

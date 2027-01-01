@@ -4,8 +4,8 @@
 //! re-anchors `HashAnchoredAnnotation` (`design/roadmap.md` §3.2, `FF-041`).
 
 use crate::buffer::TextBuffer;
+use crate::offsets::{ByteOffset, Oid, TrustRank};
 use serde::{Deserialize, Serialize};
-use srx_proto::{ByteOffset, Oid, TrustRank};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;

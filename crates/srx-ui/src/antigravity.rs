@@ -2188,8 +2188,8 @@ fn short_session_id_prefix(id: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use srx_editor::{BufferRev, ByteOffset};
     use srx_editor::{DiagnosticSeverity, RopeBuffer, TextBuffer};
-    use srx_proto::{BufferRev, ByteOffset};
 
     #[test]
     fn antigravity_desk_state_settings_aux_and_code_lenses() {

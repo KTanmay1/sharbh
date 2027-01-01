@@ -2859,7 +2859,10 @@ impl SharbhDesktopView {
             .nth(clamped_col)
             .map(|(b, _)| b)
             .unwrap_or(trimmed.len());
-        let line_start_char = doc.buffer.byte_to_char(range.start).unwrap_or(CharOffset(0));
+        let line_start_char = doc
+            .buffer
+            .byte_to_char(range.start)
+            .unwrap_or(CharOffset(0));
         let pos_byte = ByteOffset(range.start.0.saturating_add(rel_byte as u64));
         let pos_char = doc.buffer.byte_to_char(pos_byte).unwrap_or(line_start_char);
         let line_end_char = CharOffset(line_start_char.0.saturating_add(max_col as u64));
@@ -3264,7 +3267,7 @@ impl SharbhDesktopView {
             .to_owned();
         let text = doc
             .buffer
-            .slice_utf8(srx_proto::ByteOffset(0)..doc.buffer.len_bytes())
+            .slice_utf8(srx_editor::ByteOffset(0)..doc.buffer.len_bytes())
             .unwrap_or_default();
         self.ide_assist.refresh_code_lenses(&text, &ext);
     }
@@ -3281,7 +3284,7 @@ impl SharbhDesktopView {
         let offset = doc
             .buffer
             .line_byte_range(doc.cursor_line as u64)
-            .map_or(srx_proto::ByteOffset(0), |r| r.start);
+            .map_or(srx_editor::ByteOffset(0), |r| r.start);
         let rev = doc.buffer.rev();
         let mut session = srx_editor::InlineCommandSession::open_at_cursor(offset, rev, "");
         session.capture_span_anchor(&doc.buffer, &doc.rel_path);
@@ -3320,7 +3323,7 @@ impl SharbhDesktopView {
         let line_end = line_start;
         let full_text = doc
             .buffer
-            .slice_utf8(srx_proto::ByteOffset(0)..doc.buffer.len_bytes())
+            .slice_utf8(srx_editor::ByteOffset(0)..doc.buffer.len_bytes())
             .unwrap_or_default();
         let mut context_window = String::new();
         for ch in full_text.chars() {
@@ -3416,7 +3419,7 @@ impl SharbhDesktopView {
             let offset = doc
                 .buffer
                 .line_byte_range(doc.cursor_line as u64)
-                .map_or(srx_proto::ByteOffset(0), |r| r.start);
+                .map_or(srx_editor::ByteOffset(0), |r| r.start);
             let mut s = srx_editor::InlineCommandSession::open_at_cursor(
                 offset,
                 doc.buffer.rev(),
@@ -3557,7 +3560,7 @@ impl SharbhDesktopView {
         let replacement = overlay.materialize_text();
         let rev = doc.buffer.rev();
         let edit = srx_editor::TextEdit {
-            range: srx_proto::ByteOffset(0)..doc.buffer.len_bytes(),
+            range: srx_editor::ByteOffset(0)..doc.buffer.len_bytes(),
             replacement,
         };
         match doc.record_change("editor.inline_diff", |doc| {

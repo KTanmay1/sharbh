@@ -4,9 +4,9 @@
 
 use crate::buffer::{CursorSelection, MultiCursorState, RopeBuffer, TextBuffer, TextEdit};
 use crate::folding::find_matching_bracket;
+use crate::offsets::{BufferRev, ByteOffset, CharOffset};
 use crate::undo_tree::UndoTree;
 use serde::{Deserialize, Serialize};
-use srx_proto::{BufferRev, ByteOffset, CharOffset};
 use std::collections::BTreeMap;
 
 /// Maximum numeric count prefix accepted by the Vim/Helix engine.

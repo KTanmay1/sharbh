@@ -1,8 +1,8 @@
 //! Wave 1 Zed Editor parity tests for `srx-ui` (`FF-145`..`FF-150`, `FF-156`).
 
+use srx_editor::ByteOffset;
 use srx_editor::{KeymapMode, ModalKey, TextBuffer};
 use srx_kit::{DockPanelKind, DockSide, PaneSplitAxis, SurfaceError};
-use srx_proto::ByteOffset;
 use srx_ui::{EditorDocument, WorkspaceWorkbenchState};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -7,11 +7,11 @@
 pub use crate::csp::{FORBIDDEN_WASM_RUNTIME_TOKENS, validate_bundle_hygiene, validate_relay_url};
 use crate::error::WebError;
 use srx_editor::{
-    ByteOffset, CaseTransform, CompoundGotoQuery, CopyCutPayload, CursorSelection, EditorSession,
-    FindError, FoldIndex, IndentationStyle, LineEnding, LinePermuteOp, MAX_MULTI_CURSOR_LIMIT,
-    MAX_REPLACE_EXPANDED_COMPACT_BYTES, MAX_UNDO_BYTES, MultiCursorState, RopeBuffer,
-    SnippetContext, TextBuffer, TextCodecOp, TextEdit, TextStats, build_convert_indentation_edits,
-    build_ensure_final_newline_edit, build_regex_replace_edits,
+    ByteOffset, CaseTransform, CharOffset, CompoundGotoQuery, CopyCutPayload, CursorSelection,
+    EditorSession, FindError, FoldIndex, IndentationStyle, LineEnding, LinePermuteOp,
+    MAX_MULTI_CURSOR_LIMIT, MAX_REPLACE_EXPANDED_COMPACT_BYTES, MAX_UNDO_BYTES, MultiCursorState,
+    RopeBuffer, SnippetContext, TextBuffer, TextCodecOp, TextEdit, TextStats,
+    build_convert_indentation_edits, build_ensure_final_newline_edit, build_regex_replace_edits,
     build_trim_trailing_whitespace_edits, comment_prefix_for_path, detect_indentation,
     expand_snippet, find_regex_in_buffer, permute_lines_edits,
 };
@@ -21,7 +21,7 @@ use srx_kit::{
     ProbeHealthMap, RemoteKind, SurfaceError, ThermalLevel, TierRange, TvFocusProfile,
     WebGpuFailoverState, WebRenderBackend,
 };
-use srx_proto::{CharOffset, EgressTier};
+use srx_proto::EgressTier;
 
 /// Maximum editable buffer size inside the `wasm32` web editor island (`4 MiB`).
 pub const WEB_MAX_EDITABLE_BYTES: u64 = 4 * 1024 * 1024;

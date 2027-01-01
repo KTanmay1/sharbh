@@ -2,9 +2,9 @@
 //! Supports multi-cursor normalization, ephemeral IME preedit, grapheme steps, and `HostSync`
 //! state (`ADR-0004`, `INV-SURF-03`, `FF-041`, `FF-124`).
 
+use crate::offsets::{BufferRev, ByteOffset, ByteSpan, CharOffset, Utf16UnitOffset};
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
-use srx_proto::{BufferRev, ByteOffset, ByteSpan, CharOffset, Utf16UnitOffset};
 use std::ops::Range;
 use thiserror::Error;
 use unicode_segmentation::UnicodeSegmentation;
@@ -4792,10 +4792,10 @@ pub trait TextBuffer: Send + Sync {
     ) -> Result<BufferRev, BufferError>;
 }
 
-/// One LSP text edit interpreted under a negotiated [`srx_proto::PositionEncoding`].
+/// One LSP text edit interpreted under a negotiated [`crate::offsets::PositionEncoding`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspTextEdit {
-    pub range: srx_proto::LspRange,
+    pub range: crate::offsets::LspRange,
     pub new_text: String,
 }
 
@@ -5214,8 +5214,8 @@ impl RopeBuffer {
     /// and clamps offsets inside multi-byte scalars or UTF-16 surrogate pairs to scalar start.
     pub fn position_to_byte(
         &self,
-        pos: srx_proto::LspPosition,
-        encoding: srx_proto::PositionEncoding,
+        pos: crate::offsets::LspPosition,
+        encoding: crate::offsets::PositionEncoding,
     ) -> Result<ByteOffset, BufferError> {
         let total_lines = self.rope.len_lines();
         if total_lines == 0 {
@@ -5239,20 +5239,20 @@ impl RopeBuffer {
         let line_end_byte = self.rope.char_to_byte(line_end_char);
 
         let target_byte = match encoding {
-            srx_proto::PositionEncoding::Utf32 => {
+            crate::offsets::PositionEncoding::Utf32 => {
                 let target_char = line_start_char
                     .saturating_add(pos.character as usize)
                     .min(line_end_char);
                 self.rope.char_to_byte(target_char)
             }
-            srx_proto::PositionEncoding::Utf8 => {
+            crate::offsets::PositionEncoding::Utf8 => {
                 let raw_byte = line_start_byte
                     .saturating_add(pos.character as usize)
                     .min(line_end_byte);
                 let ch = self.rope.byte_to_char(raw_byte);
                 self.rope.char_to_byte(ch)
             }
-            srx_proto::PositionEncoding::Utf16 => {
+            crate::offsets::PositionEncoding::Utf16 => {
                 let line_start_u16 = self.rope.char_to_utf16_cu(line_start_char);
                 let line_end_u16 = self.rope.char_to_utf16_cu(line_end_char);
                 let target_u16 = line_start_u16
@@ -5270,26 +5270,26 @@ impl RopeBuffer {
     pub fn byte_to_position(
         &self,
         byte: ByteOffset,
-        encoding: srx_proto::PositionEncoding,
-    ) -> Result<srx_proto::LspPosition, BufferError> {
+        encoding: crate::offsets::PositionEncoding,
+    ) -> Result<crate::offsets::LspPosition, BufferError> {
         let idx = self.byte_to_usize(byte)?;
         self.ensure_char_boundary(idx, byte)?;
         let line = self.rope.byte_to_line(idx);
         let line_start_byte = self.rope.line_to_byte(line);
         let line_start_char = self.rope.line_to_char(line);
         let col = match encoding {
-            srx_proto::PositionEncoding::Utf8 => idx.saturating_sub(line_start_byte),
-            srx_proto::PositionEncoding::Utf32 => {
+            crate::offsets::PositionEncoding::Utf8 => idx.saturating_sub(line_start_byte),
+            crate::offsets::PositionEncoding::Utf32 => {
                 self.rope.byte_to_char(idx).saturating_sub(line_start_char)
             }
-            srx_proto::PositionEncoding::Utf16 => {
+            crate::offsets::PositionEncoding::Utf16 => {
                 let ch = self.rope.byte_to_char(idx);
                 let u16_off = self.rope.char_to_utf16_cu(ch);
                 let line_start_u16 = self.rope.char_to_utf16_cu(line_start_char);
                 u16_off.saturating_sub(line_start_u16)
             }
         };
-        Ok(srx_proto::LspPosition {
+        Ok(crate::offsets::LspPosition {
             line: u32::try_from(line).unwrap_or(u32::MAX),
             character: u32::try_from(col).unwrap_or(u32::MAX),
         })
@@ -5300,7 +5300,7 @@ impl RopeBuffer {
         &mut self,
         expected: BufferRev,
         edits: &[LspTextEdit],
-        encoding: srx_proto::PositionEncoding,
+        encoding: crate::offsets::PositionEncoding,
     ) -> Result<BufferRev, BufferError> {
         if self.read_only {
             return Err(BufferError::ReadOnlyBuffer);
@@ -5571,7 +5571,7 @@ fn detect_line_ending(text: &str) -> LineEnding {
 #[cfg(test)]
 mod lsp_offset_tests {
     use super::*;
-    use srx_proto::{LspPosition, LspRange, PositionEncoding};
+    use crate::offsets::{LspPosition, LspRange, PositionEncoding};
 
     #[test]
     fn lsp_positions_handle_utf8_utf16_surrogates_and_crlf() {
@@ -13185,7 +13185,7 @@ mod wave5h_tests {
             .iter()
             .map(|s| {
                 let (sc, ec) = s.ordered();
-                Ok::<_, BufferError>(wb.slice_utf8(wb.char_to_byte(sc)?..wb.char_to_byte(ec)?)?)
+                wb.slice_utf8(wb.char_to_byte(sc)?..wb.char_to_byte(ec)?)
             })
             .collect::<Result<_, _>>()?;
         assert_eq!(words, vec!["foo", "bar_baz", "qux"]);

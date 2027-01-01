@@ -5,7 +5,7 @@
 //! and a native `tree-sitter` bridge (no `wasmtime`, no `onig`, `wasm32`-safe).
 
 use crate::buffer::{BufferError, TextBuffer, TextEdit};
-use srx_proto::{BufferRev, ByteOffset};
+use crate::offsets::{BufferRev, ByteOffset};
 use std::ops::Range;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
@@ -639,7 +639,7 @@ impl TokenStore {
 pub mod native_ts {
     use super::{SyntaxNodeSpan, TokenSpan, extract_syntax_tokens};
     use crate::buffer::{BufferError, TextBuffer, TextEdit};
-    use srx_proto::ByteOffset;
+    use crate::offsets::ByteOffset;
     use std::ops::Range;
 
     /// Converts a typed [`TextEdit`] into a `tree_sitter::InputEdit` for incremental reparse.
@@ -816,7 +816,8 @@ pub struct PluginScmOverlay {
 }
 
 fn is_forbidden_overlay_char(ch: char) -> bool {
-    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) || srx_proto::is_invisible_format(ch)
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        || crate::offsets::is_invisible_format(ch)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

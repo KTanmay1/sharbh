@@ -4,8 +4,8 @@
 //! [`PagedReader`]. Checks [`FileFingerprint`] on each page fault so external truncation or
 //! replacement fails closed with [`PagedError::ExternalChange`].
 
+use crate::offsets::ByteOffset;
 use regex::Regex;
-use srx_proto::ByteOffset;
 use std::collections::VecDeque;
 use std::ops::Range;
 use thiserror::Error;

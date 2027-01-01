@@ -804,9 +804,12 @@ fn desktop_view_antigravity_chat_inline_cmd_and_tab_shortcuts() {
         Some(doc) => doc.buffer.rev(),
         None => panic!("active doc missing"),
     };
-    view.ide_assist
-        .ide_completion
-        .propose_inline(srx_proto::ByteOffset(16), 0, "/*a*/ /*b*/", rev);
+    view.ide_assist.ide_completion.propose_inline(
+        srx_editor::ByteOffset(16),
+        0,
+        "/*a*/ /*b*/",
+        rev,
+    );
     assert!(view.handle_key_input_with_modifiers("right", None, true, false, false));
     assert!(
         view.workspace
@@ -836,7 +839,7 @@ fn desktop_view_antigravity_chat_inline_cmd_and_tab_shortcuts() {
             .as_ref()
             .and_then(|d| d
                 .buffer
-                .slice_utf8(srx_proto::ByteOffset(0)..d.buffer.len_bytes())
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
                 .ok())
             .unwrap_or_default()
             .contains("TODO(inline)")
@@ -5009,7 +5012,7 @@ fn inline_quickfix_reanchors_across_edits_and_blocks_kiosk() {
         let _ = doc.buffer.apply_batch(
             rev,
             &[srx_editor::TextEdit {
-                range: srx_proto::ByteOffset(0)..srx_proto::ByteOffset(0),
+                range: srx_editor::ByteOffset(0)..srx_editor::ByteOffset(0),
                 replacement: "// prepended\n".to_owned(),
             }],
         );
@@ -5029,7 +5032,7 @@ fn inline_quickfix_reanchors_across_edits_and_blocks_kiosk() {
             .as_ref()
             .and_then(|d| d
                 .buffer
-                .slice_utf8(srx_proto::ByteOffset(0)..d.buffer.len_bytes())
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
                 .ok())
             .is_some_and(|t| t.contains("/// Target doc."))
     );
@@ -6580,8 +6583,8 @@ fn gpui_sublime_wave5g_live_imported_keymap_dispatch_and_primary_i_incremental_f
     // Custom imported super+d selects the next match of `alpha`.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(5),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(5),
             preferred_col: None,
         });
     }
@@ -6835,7 +6838,7 @@ fn gpui_sublime_wave5h_multicursor_edit_selection_tab_snippet_and_palette() {
     // Place bare caret inside first `alpha`, press Primary+D twice -> selects 2 occurrences.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(2),
+            srx_editor::CharOffset(2),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -6897,7 +6900,7 @@ fn gpui_sublime_wave5h_multicursor_edit_selection_tab_snippet_and_palette() {
     // Shift+Right extends selection and typing replaces selected chars.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(0),
+            srx_editor::CharOffset(0),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -7414,7 +7417,7 @@ fn prangri_live_escape_cancels_ime_preedit_before_closing_overlays() {
     let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
     view.palette_open = true;
     view.ime_state.preedit = Some(srx_editor::ImePreedit {
-        anchor: srx_proto::CharOffset(0),
+        anchor: srx_editor::CharOffset(0),
         text: "あ".to_owned(),
         cursor_range: None,
     });
@@ -7426,7 +7429,7 @@ fn prangri_live_escape_cancels_ime_preedit_before_closing_overlays() {
 
     view.settings_open = true;
     view.ime_state.preedit = Some(srx_editor::ImePreedit {
-        anchor: srx_proto::CharOffset(0),
+        anchor: srx_editor::CharOffset(0),
         text: "い".to_owned(),
         cursor_range: None,
     });
@@ -9803,8 +9806,8 @@ fn gpui_sublime_wave5o_block_comment_expansion_file_lifecycle_and_viewport()
     // 1. Block comment toggle via Primary+Alt+/ wraps and unwraps.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(8),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(8),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -9831,7 +9834,7 @@ fn gpui_sublime_wave5o_block_comment_expansion_file_lifecycle_and_viewport()
     // 2. Escape-aware quote expansion (Primary+Alt+') selects inside then including quotes.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(24),
+            srx_editor::CharOffset(24),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -9865,7 +9868,7 @@ fn gpui_sublime_wave5o_block_comment_expansion_file_lifecycle_and_viewport()
     // 3. Indentation expansion (Primary+Alt+J).
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(15),
+            srx_editor::CharOffset(15),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -10557,7 +10560,7 @@ fn gpui_sublime_wave5p_delete_word_slurp_find_bookmarks_and_column_select()
     // 1. Delete word left (Alt+Backspace) and delete word right (Alt+Delete).
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(10),
+            srx_editor::CharOffset(10),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -10583,7 +10586,7 @@ fn gpui_sublime_wave5p_delete_word_slurp_find_bookmarks_and_column_select()
     // 2. Delete subword left/right (Ctrl+Alt+Backspace / Ctrl+Alt+Delete).
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(17),
+            srx_editor::CharOffset(17),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -10611,7 +10614,7 @@ fn gpui_sublime_wave5p_delete_word_slurp_find_bookmarks_and_column_select()
         doc.cursor_line = 2;
         doc.cursor_col = 2;
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(17),
+            srx_editor::CharOffset(17),
         ));
     }
     assert!(view.handle_key_input_full("e", None, true, false, false, false));
@@ -10626,8 +10629,8 @@ fn gpui_sublime_wave5p_delete_word_slurp_find_bookmarks_and_column_select()
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.buffer = srx_editor::RopeBuffer::from_str(&secret);
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(secret.len() as u64),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(secret.len() as u64),
             preferred_col: None,
         });
     }
@@ -10817,7 +10820,7 @@ fn gpui_sublime_wave5q_tab_index_cleanup_invert_paragraph_numbers_and_ci_sort()
     // 4. Paragraph expansion, invert selection, CI sort, descending sort.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(2),
+            srx_editor::CharOffset(2),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -10857,8 +10860,8 @@ fn gpui_sublime_wave5q_tab_index_cleanup_invert_paragraph_numbers_and_ci_sort()
 
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(20),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(20),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -10892,10 +10895,14 @@ fn gpui_sublime_wave5q_tab_index_cleanup_invert_paragraph_numbers_and_ci_sort()
     view.open_workspace_file("src/two.rs")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         let mut c = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(0),
+            srx_editor::CharOffset(0),
         ));
-        c.add_cursor(srx_editor::CursorSelection::caret(srx_proto::CharOffset(2)));
-        c.add_cursor(srx_editor::CursorSelection::caret(srx_proto::CharOffset(4)));
+        c.add_cursor(srx_editor::CursorSelection::caret(srx_editor::CharOffset(
+            2,
+        )));
+        c.add_cursor(srx_editor::CursorSelection::caret(srx_editor::CharOffset(
+            4,
+        )));
         doc.cursors = c;
     }
     assert!(
@@ -11509,7 +11516,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     view.open_workspace_file("src/one.rs")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(2),
+            srx_editor::CharOffset(2),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -11517,7 +11524,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     assert!(view.handle_key_input_full(" ", None, false, false, false, false));
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(7),
+            srx_editor::CharOffset(7),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -11526,9 +11533,12 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     let doc_ref = view.workspace.active_doc.as_ref().ok_or("missing doc")?;
     assert_eq!(
         doc_ref.cursors.selections[0].anchor,
-        srx_proto::CharOffset(2)
+        srx_editor::CharOffset(2)
     );
-    assert_eq!(doc_ref.cursors.selections[0].head, srx_proto::CharOffset(7));
+    assert_eq!(
+        doc_ref.cursors.selections[0].head,
+        srx_editor::CharOffset(7)
+    );
     assert!(view.handle_key_input_full("k", None, true, false, false, false));
     assert!(view.handle_key_input_full("x", None, false, false, false, false));
     assert_eq!(
@@ -11536,7 +11546,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
             .active_doc
             .as_ref()
             .map(|d| d.cursors.selections[0].head),
-        Some(srx_proto::CharOffset(2))
+        Some(srx_editor::CharOffset(2))
     );
     assert!(
         view.execute_palette_action("editor: delete to mark")
@@ -11572,7 +11582,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.buffer = srx_editor::RopeBuffer::from_str("{\n    \n}");
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(6),
+            srx_editor::CharOffset(6),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -11598,7 +11608,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     view.open_workspace_file("src/two.html")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(9),
+            srx_editor::CharOffset(9),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -11608,7 +11618,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
             .active_doc
             .as_ref()
             .map(|d| d.cursors.selections[0].ordered()),
-        Some((srx_proto::CharOffset(8), srx_proto::CharOffset(10)))
+        Some((srx_editor::CharOffset(8), srx_editor::CharOffset(10)))
     );
     assert!(view.handle_key_input_full("a", None, true, false, true, false));
     assert_eq!(
@@ -11616,7 +11626,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
             .active_doc
             .as_ref()
             .map(|d| d.cursors.selections[0].ordered()),
-        Some((srx_proto::CharOffset(5), srx_proto::CharOffset(14)))
+        Some((srx_editor::CharOffset(5), srx_editor::CharOffset(14)))
     );
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.buffer = srx_editor::RopeBuffer::from_str("<section><br>");
@@ -11642,8 +11652,8 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     view.open_workspace_file("src/three.rs")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(10),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(10),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -11659,8 +11669,8 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     );
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(11),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(11),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -11676,8 +11686,8 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     );
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(10),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(10),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -11693,8 +11703,8 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     );
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(10),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(10),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -11710,7 +11720,7 @@ fn gpui_sublime_wave5r_marks_paste_indent_tags_cases_remove_empty_and_close_left
     );
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(0),
+            srx_editor::CharOffset(0),
         ));
         doc.set_indentation(true, 2);
         doc.sync_cursor_line_col_from_state();
@@ -11794,8 +11804,8 @@ fn gpui_sublime_wave5s_wrap_tag_flip_align_natural_number_and_rulers()
     view.open_workspace_file("src/one.html")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(5),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(5),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -11830,8 +11840,8 @@ fn gpui_sublime_wave5s_wrap_tag_flip_align_natural_number_and_rulers()
     // 2. Flip selection swaps anchor and head.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(1),
-            head: srx_proto::CharOffset(4),
+            anchor: srx_editor::CharOffset(1),
+            head: srx_editor::CharOffset(4),
             preferred_col: None,
         });
         doc.sync_cursor_line_col_from_state();
@@ -11845,16 +11855,16 @@ fn gpui_sublime_wave5s_wrap_tag_flip_align_natural_number_and_rulers()
             .active_doc
             .as_ref()
             .map(|d| (d.cursors.selections[0].anchor, d.cursors.selections[0].head)),
-        Some((srx_proto::CharOffset(4), srx_proto::CharOffset(1)))
+        Some((srx_editor::CharOffset(4), srx_editor::CharOffset(1)))
     );
 
     // 3. Align cursors pads uneven multi-line cursors.
     view.open_workspace_file("src/two.txt")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         let mut c = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(2),
+            srx_editor::CharOffset(2),
         ));
-        c.add_cursor(srx_editor::CursorSelection::caret(srx_proto::CharOffset(
+        c.add_cursor(srx_editor::CursorSelection::caret(srx_editor::CharOffset(
             13,
         )));
         doc.cursors = c;
@@ -11892,7 +11902,7 @@ fn gpui_sublime_wave5s_wrap_tag_flip_align_natural_number_and_rulers()
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.buffer = srx_editor::RopeBuffer::from_str("a\n\n   \n\nb\n");
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(0),
+            srx_editor::CharOffset(0),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -11916,12 +11926,12 @@ fn gpui_sublime_wave5s_wrap_tag_flip_align_natural_number_and_rulers()
     view.open_workspace_file("src/four.txt")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         let mut c = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(5),
+            srx_editor::CharOffset(5),
         ));
-        c.add_cursor(srx_editor::CursorSelection::caret(srx_proto::CharOffset(
+        c.add_cursor(srx_editor::CursorSelection::caret(srx_editor::CharOffset(
             14,
         )));
-        c.add_cursor(srx_editor::CursorSelection::caret(srx_proto::CharOffset(
+        c.add_cursor(srx_editor::CursorSelection::caret(srx_editor::CharOffset(
             24,
         )));
         doc.cursors = c;
@@ -12258,7 +12268,7 @@ fn gpui_sublime_wave5t_arithmetic_unwrap_sort_length_trim_pop_cursor_and_copy()
     // 1. Evaluate inline arithmetic expression and multi-cursor formula.
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
+            anchor: srx_editor::CharOffset(0),
             head: doc.buffer.len_chars(),
             preferred_col: None,
         });
@@ -12282,18 +12292,18 @@ fn gpui_sublime_wave5t_arithmetic_unwrap_sort_length_trim_pop_cursor_and_copy()
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.buffer = srx_editor::RopeBuffer::from_str("10\n20\n30");
         let mut c = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(0),
-            head: srx_proto::CharOffset(2),
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(2),
             preferred_col: None,
         });
         c.add_cursor(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(3),
-            head: srx_proto::CharOffset(5),
+            anchor: srx_editor::CharOffset(3),
+            head: srx_editor::CharOffset(5),
             preferred_col: None,
         });
         c.add_cursor(srx_editor::CursorSelection {
-            anchor: srx_proto::CharOffset(6),
-            head: srx_proto::CharOffset(8),
+            anchor: srx_editor::CharOffset(6),
+            head: srx_editor::CharOffset(8),
             preferred_col: None,
         });
         doc.cursors = c;
@@ -12835,7 +12845,7 @@ fn gpui_sublime_wave5u_shuffle_word_brackets_codecs_and_kiosk()
     let select_all = |v: &mut SharbhDesktopView| {
         if let Some(doc) = v.workspace.active_doc.as_mut() {
             doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
-                anchor: srx_proto::CharOffset(0),
+                anchor: srx_editor::CharOffset(0),
                 head: doc.buffer.len_chars(),
                 preferred_col: None,
             });
@@ -12875,7 +12885,7 @@ fn gpui_sublime_wave5u_shuffle_word_brackets_codecs_and_kiosk()
     view.open_workspace_file("src/word.txt")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(8),
+            srx_editor::CharOffset(8),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -13248,7 +13258,7 @@ fn gpui_sublime_wave5w_rot13_hex_reverse_dups_quotes_whitespace_and_bookmarks()
     view.open_workspace_file("src/q.txt")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(10),
+            srx_editor::CharOffset(10),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -13381,7 +13391,7 @@ fn gpui_sublime_wave5x_cases_sorts_unwrap_toggle_selections_bookmarks_and_bol_eo
     view.open_workspace_file("src/wrap.txt")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(3),
+            srx_editor::CharOffset(3),
         ));
         doc.sync_cursor_line_col_from_state();
     }
@@ -13401,18 +13411,18 @@ fn gpui_sublime_wave5x_cases_sorts_unwrap_toggle_selections_bookmarks_and_bol_eo
             primary: 0,
             selections: vec![
                 srx_editor::CursorSelection {
-                    anchor: srx_proto::CharOffset(0),
-                    head: srx_proto::CharOffset(6),
+                    anchor: srx_editor::CharOffset(0),
+                    head: srx_editor::CharOffset(6),
                     preferred_col: None,
                 },
                 srx_editor::CursorSelection {
-                    anchor: srx_proto::CharOffset(7),
-                    head: srx_proto::CharOffset(8),
+                    anchor: srx_editor::CharOffset(7),
+                    head: srx_editor::CharOffset(8),
                     preferred_col: None,
                 },
                 srx_editor::CursorSelection {
-                    anchor: srx_proto::CharOffset(9),
-                    head: srx_proto::CharOffset(11),
+                    anchor: srx_editor::CharOffset(9),
+                    head: srx_editor::CharOffset(11),
                     preferred_col: None,
                 },
             ],
@@ -13448,7 +13458,7 @@ fn gpui_sublime_wave5x_cases_sorts_unwrap_toggle_selections_bookmarks_and_bol_eo
     view.open_workspace_file("src/bol.txt")?;
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(
-            srx_proto::CharOffset(3),
+            srx_editor::CharOffset(3),
         ));
         doc.sync_cursor_line_col_from_state();
     }

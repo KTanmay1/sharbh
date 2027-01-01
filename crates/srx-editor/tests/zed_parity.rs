@@ -1,15 +1,14 @@
 //! Clean-room Zed Editor parity tests for `srx-editor` (`FF-145`, `FF-149`, `FF-150`, `FF-156`).
 
 use srx_editor::{
-    BufferError, CursorSelection, DefaultModalEngine, FoldIndex, KeymapMode, MAX_UNDO_NODES,
-    ModalEngine, ModalKey, MultiBuffer, MultiCursorState, ReplaceOptions, RopeBuffer, TextBuffer,
-    TextEdit, UndoTree, WorkspaceSearchMatch, auto_close_pair, compute_auto_indent,
-    compute_inverse_edits, find_matching_bracket,
+    BufferError, ByteOffset, CharOffset, CursorSelection, DefaultModalEngine, FoldIndex,
+    KeymapMode, MAX_UNDO_NODES, ModalEngine, ModalKey, MultiBuffer, MultiCursorState,
+    ReplaceOptions, RopeBuffer, TextBuffer, TextEdit, UndoTree, WorkspaceSearchMatch,
+    auto_close_pair, compute_auto_indent, compute_inverse_edits, find_matching_bracket,
     modeline::{MAX_MODELINE_LINE_BYTES, MAX_SNIPPET_OUTPUT_BYTES},
     parse_and_expand_snippet, parse_modeline,
     undo_tree::MAX_COALESCED_EDIT_BYTES,
 };
-use srx_proto::{ByteOffset, CharOffset};
 use std::collections::BTreeMap;
 
 fn keys(seq: &str) -> Vec<ModalKey> {

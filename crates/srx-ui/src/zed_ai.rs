@@ -2,14 +2,13 @@
 //! and Cedar-gated Agent Panel profiles (`FF-160`, `FF-161`, `FF-165`).
 
 use serde::{Deserialize, Serialize};
-use srx_editor::{RopeBuffer, TextBuffer, TextEdit};
+use srx_editor::{BufferRev, ByteOffset, RopeBuffer, TextBuffer, TextEdit};
 use srx_kit::SurfaceError;
 use srx_policy::{
     ActionRisk, AgentMode, AutonomyMode, CedarPolicyEngine, EgressTier, LinearSecretMatcher,
     PolicyContext, PolicyEngine, PolicyRequest, PolicyVerdict, SandboxTier, ScrubStatus,
     SecretMatcher, SessionId, SurfaceKind, TrustRank,
 };
-use srx_proto::{BufferRev, ByteOffset};
 use std::collections::VecDeque;
 
 /// Maximum retained edit prediction history entries.

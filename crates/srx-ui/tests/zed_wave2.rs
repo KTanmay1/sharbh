@@ -1,9 +1,9 @@
 //! Wave 2 Zed AI workbench tests: Edit Prediction, Inline Assistant, Agent Panel (`FF-160`, `FF-161`).
 
+use srx_editor::ByteOffset;
 use srx_editor::{RopeBuffer, TextBuffer};
 use srx_kit::SurfaceError;
 use srx_policy::PolicyVerdict;
-use srx_proto::ByteOffset;
 use srx_ui::{
     AgentPanelController, AgentProfileKind, ContextMention, EditPredictionController,
     EditPredictionMode, InlineAssistantController,

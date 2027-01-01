@@ -5,6 +5,7 @@
 //! splits, compact `srx_kit::hotexit` recovery (`4 MiB`/buffer), and passive Sublime import.
 
 use crate::app::TuiError;
+use srx_editor::CharOffset;
 use srx_editor::{
     ByteOffset, CompoundGotoQuery, CursorSelection, DeclarativeMacro, EditorMacroOp, EditorSession,
     FindError, MAX_MULTI_CURSOR_LIMIT, MAX_REPLACE_EXPANDED_COMPACT_BYTES, MAX_UNDO_BYTES,
@@ -20,7 +21,6 @@ use srx_kit::{
     profile_hash_8hex, read_manifest_or_quarantine, write_manifest_atomic,
 };
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
-use srx_proto::CharOffset;
 use std::path::Path;
 
 /// Static default ESC disambiguation timeout in milliseconds (`50 ms`; `0` bypasses timeout).

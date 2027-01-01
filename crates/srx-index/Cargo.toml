@@ -25,7 +25,7 @@ workspace = true
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
 srx-policy = { workspace = true }
-srx-editor = { workspace = true }
+srx-editor = { workspace = true, features = ["ade"] }
 srx-sandbox = { workspace = true, default-features = false }
 srx-store = { workspace = true }
 srx-sys = { workspace = true }

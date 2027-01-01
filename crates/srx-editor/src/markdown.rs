@@ -12,7 +12,7 @@ pub const MAX_MARKDOWN_WYSIWYG_BYTES: usize = 600 * 1024;
 pub const MAX_LATEX_NESTING_DEPTH: usize = 32;
 
 /// Returns `true` for Unicode BiDi overrides and invisible spoofing controls.
-pub(crate) use srx_proto::is_invisible_format as is_unsafe_invisible_or_bidi;
+pub(crate) use crate::offsets::is_invisible_format as is_unsafe_invisible_or_bidi;
 
 /// Strips 7-bit and 8-bit ANSI/C1 escape sequences (`CSI`, `OSC`, `DCS`/`SOS`/`PM`/`APC`, and `ESC`).
 pub(crate) fn strip_ansi_escapes(input: &str) -> String {

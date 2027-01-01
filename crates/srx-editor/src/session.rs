@@ -11,8 +11,8 @@ use crate::editing::{
 use crate::height::FenwickHeightIndex;
 use crate::macros::{BookmarkSet, SoftUndoStack};
 use crate::modal::DefaultModalEngine;
+use crate::offsets::{BufferRev, ByteOffset};
 use crate::undo_tree::{MAX_UNDO_BYTES, UndoTree};
-use srx_proto::{BufferRev, ByteOffset};
 use std::ops::Range;
 
 /// File size above which `TokenStore`, modal full-text clones, Quick Diff, and full fold
@@ -42,7 +42,7 @@ pub struct EditorSession {
     pub outliner_raw_source: bool,
     pub outliner_vault_marked: bool,
     pub outliner_tree: Option<crate::outliner::BlockTree>,
-    pub marks: Vec<srx_proto::CharOffset>,
+    pub marks: Vec<crate::offsets::CharOffset>,
     #[cfg(feature = "native-ts")]
     pub tokens: Option<crate::tokens::TokenStore>,
 }
@@ -61,7 +61,7 @@ impl EditorSession {
         let large_file_readonly = len > max_editable_bytes;
         let expected_blake3 = compute_streamed_blake3(&buffer);
         let cursors = MultiCursorState::new(crate::buffer::CursorSelection::caret(
-            srx_proto::CharOffset(0),
+            crate::offsets::CharOffset(0),
         ));
         Self {
             buffer,
@@ -293,7 +293,7 @@ pub fn compute_streamed_blake3(buf: &RopeBuffer) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::buffer::CursorSelection;
-    use srx_proto::CharOffset;
+    use crate::offsets::CharOffset;
 
     #[test]
     fn session_converges_edits_undo_soft_undo_and_blake3() {

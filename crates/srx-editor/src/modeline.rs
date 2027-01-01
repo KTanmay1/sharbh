@@ -24,7 +24,7 @@ pub const MAX_SNIPPET_RANGES_PER_STOP: usize = 64;
 pub const MAX_SNIPPET_CHOICES: usize = 32;
 
 fn is_invisible_or_control_modeline(c: char) -> bool {
-    (c.is_control() && c != '\t') || srx_proto::is_invisible_format(c)
+    (c.is_control() && c != '\t') || crate::offsets::is_invisible_format(c)
 }
 
 fn push_capped(out: &mut String, s: &str, max_bytes: usize) -> usize {

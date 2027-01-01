@@ -4,8 +4,8 @@
 
 use crate::buffer::{MultiCursorState, TextEdit};
 use crate::markdown::is_unsafe_invisible_or_bidi;
+use crate::offsets::ByteOffset;
 use serde::{Deserialize, Serialize};
-use srx_proto::ByteOffset;
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Bound;
 use thiserror::Error;
@@ -456,7 +456,7 @@ impl BookmarkSet {
 mod tests {
     use super::*;
     use crate::buffer::CursorSelection;
-    use srx_proto::CharOffset;
+    use crate::offsets::CharOffset;
     use std::cell::Cell;
 
     struct StepClock(Cell<u64>, u64);

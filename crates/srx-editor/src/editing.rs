@@ -7,9 +7,9 @@
 
 use crate::buffer::{RopeBuffer, TextBuffer, TextEdit};
 use crate::height::{FenwickHeightIndex, HeightIndex};
+use crate::offsets::ByteOffset;
 use regex::{Captures, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use srx_proto::ByteOffset;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use thiserror::Error;

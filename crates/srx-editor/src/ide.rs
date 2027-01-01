@@ -14,8 +14,8 @@ use crate::modal::{
     GhostPredictionState, PartialAcceptKind, TabArbitrationPolicy, TabDecision,
     accept_prediction_partial, arbitrate_tab,
 };
+use crate::offsets::{BufferRev, ByteOffset, ByteSpan};
 use serde::{Deserialize, Serialize};
-use srx_proto::{BufferRev, ByteOffset, ByteSpan};
 use thiserror::Error;
 
 /// Maximum inline code lenses extracted per buffer.
@@ -450,14 +450,14 @@ impl InlineCommandSession {
         self.anchor = Some(crate::diff::HashAnchoredAnnotation {
             annotation_id: [0u8; 16],
             file_path: file_path.into(),
-            base_oid: srx_proto::Oid {
-                algo: srx_proto::RepoHashAlgo::Sha256,
+            base_oid: crate::offsets::Oid {
+                algo: crate::offsets::RepoHashAlgo::Sha256,
                 bytes: [0u8; 32],
             },
             line_start,
             line_end,
             line_blake3_prefix: prefix,
-            trust_rank: srx_proto::TrustRank::OperatorSigned,
+            trust_rank: crate::offsets::TrustRank::OperatorSigned,
             body: String::new(),
         });
     }

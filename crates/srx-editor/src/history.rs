@@ -4,8 +4,8 @@
 
 use crate::buffer::BufferError;
 use crate::diff::{DiffReport, compute_line_diff};
+use crate::offsets::BufferRev;
 use serde::{Deserialize, Serialize};
-use srx_proto::BufferRev;
 use std::collections::VecDeque;
 
 /// Re-exported authoritative undo byte budget (`16 MiB`, owned by [`crate::undo_tree`]).

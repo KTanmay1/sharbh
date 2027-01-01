@@ -2,16 +2,14 @@
 
 use proptest::prelude::*;
 use srx_editor::{
-    AnnotationAnchorStatus, BoundedFallbackHighlighter, BufferError, CursorSelection,
-    DefaultModalEngine, DiffOp, FenwickHeightIndex, GhostPredictionState, GlobPattern, GotoQuery,
-    HashAnchoredAnnotation, HeightIndex, HelixSubMode, ImePreedit, KeymapMode, LineEnding,
-    MirrorText, ModalEngine, PartialAcceptKind, RopeBuffer, SearchQuery, SyntaxFallback,
-    TabArbitrationPolicy, TabDecision, TextBuffer, TextEdit, TokenQuality, TokenSpan, TokenStore,
-    VimSubMode, accept_prediction_partial, arbitrate_tab, compute_buffer_diff,
+    AnnotationAnchorStatus, BoundedFallbackHighlighter, BufferError, BufferRev, ByteOffset,
+    ByteSpan, CharOffset, CursorSelection, DefaultModalEngine, DiffOp, FenwickHeightIndex,
+    GhostPredictionState, GlobPattern, GotoQuery, HashAnchoredAnnotation, HeightIndex,
+    HelixSubMode, ImePreedit, KeymapMode, LineEnding, MirrorText, ModalEngine, Oid,
+    PartialAcceptKind, RepoHashAlgo, RopeBuffer, SearchQuery, SyntaxFallback, TabArbitrationPolicy,
+    TabDecision, TextBuffer, TextEdit, TokenQuality, TokenSpan, TokenStore, TrustRank,
+    Utf16UnitOffset, VimSubMode, accept_prediction_partial, arbitrate_tab, compute_buffer_diff,
     compute_line_blake3_prefix, compute_line_diff, reanchor_annotation, score_fuzzy, search_buffer,
-};
-use srx_proto::{
-    BufferRev, ByteOffset, ByteSpan, CharOffset, Oid, RepoHashAlgo, TrustRank, Utf16UnitOffset,
 };
 use std::time::Duration;
 

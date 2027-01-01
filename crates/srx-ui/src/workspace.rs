@@ -1,6 +1,7 @@
 //! Fail-closed workspace explorer, fuzzy quick-open, `RopeBuffer` editor, and pure-Rust previews.
 
 use crate::security::{MAX_MARKDOWN_PREVIEW_BYTES, PreviewRenderOutput, PreviewRenderer};
+use srx_editor::CharOffset;
 #[cfg(not(target_arch = "wasm32"))]
 use srx_editor::search_workspace_fs;
 use srx_editor::syntax::{Grammar, analyze};
@@ -19,7 +20,6 @@ use srx_editor::{
 };
 use srx_kit::{SurfaceError, WorkspaceSplitState};
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
-use srx_proto::CharOffset;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -1755,9 +1755,7 @@ impl EditorDocument {
                 .line_utf8(line)
                 .map(|s| s.trim_end_matches(['\r', '\n']).chars().count())
                 .unwrap_or(0);
-            let ch = srx_proto::CharOffset(
-                line_start.saturating_add(self.cursor_col.min(line_end)) as u64,
-            );
+            let ch = CharOffset(line_start.saturating_add(self.cursor_col.min(line_end)) as u64);
             cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection::caret(ch));
         }
         cursors.extract_find_target(&self.buffer).ok().flatten()

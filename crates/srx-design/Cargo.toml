@@ -27,7 +27,7 @@ required-features = ["webview", "editor"]
 [dependencies]
 srx-kernel.workspace = true
 srx-webview = { workspace = true, optional = true }
-srx-editor = { workspace = true, features = ["native-ts"], optional = true }
+srx-editor = { workspace = true, features = ["ade", "native-ts"], optional = true }
 srx-policy = { workspace = true, optional = true }
 srx-proto = { workspace = true, features = ["std"], optional = true }
 serde = { workspace = true, features = ["std"] }

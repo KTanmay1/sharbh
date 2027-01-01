@@ -3,9 +3,9 @@
 //! The `grammars` feature gates this module, so binaries without an editor link no parser tables.
 //! Each call parses the whole source again; incremental reparse is not implemented.
 
+use crate::offsets::ByteOffset;
 use crate::session::LARGE_FILE_FALLBACK_BYTES;
 use crate::tokens::{TokenQuality, TokenSpan, scope_id_for_name};
-use srx_proto::ByteOffset;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::OnceLock;

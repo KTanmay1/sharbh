@@ -7,9 +7,9 @@ use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, Pixels, Point, ShapedLine, TextRun,
     UTF16Selection, Window, hsla, point, px, size,
 };
+use srx_editor::{CharOffset, Utf16UnitOffset};
 use srx_editor::{CursorSelection, ImePreedit, MultiCursorState, TextBuffer, TextEdit};
 use srx_kit::SurfaceError;
-use srx_proto::{CharOffset, Utf16UnitOffset};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -234,7 +234,7 @@ impl SharbhDesktopView {
             InputTarget::EditorCanvas => {
                 let doc = self.workspace.active_doc.as_ref()?;
                 let end = doc.buffer.len_bytes();
-                doc.buffer.slice_utf8(srx_proto::ByteOffset(0)..end).ok()
+                doc.buffer.slice_utf8(srx_editor::ByteOffset(0)..end).ok()
             }
             InputTarget::TerminalLive => Some(String::new()),
         }
@@ -360,7 +360,7 @@ impl SharbhDesktopView {
                     let s_byte = doc
                         .buffer
                         .char_to_byte(s_ch)
-                        .unwrap_or(srx_proto::ByteOffset(0));
+                        .unwrap_or(srx_editor::ByteOffset(0));
                     let e_byte = doc.buffer.char_to_byte(e_ch).unwrap_or(s_byte);
                     let before = doc.cursors.clone();
                     let new_head = CharOffset(s_ch.0.saturating_add(clean.chars().count() as u64));

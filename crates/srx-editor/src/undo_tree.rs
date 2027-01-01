@@ -3,7 +3,7 @@
 //! Pure Rust, `#![forbid(unsafe_code)]`, and `wasm32`-clean (caller supplies `timestamp_ms`).
 
 use crate::buffer::{BufferError, MultiCursorState, RopeBuffer, TextBuffer, TextEdit};
-use srx_proto::ByteOffset;
+use crate::offsets::ByteOffset;
 use std::collections::BTreeMap;
 
 /// Maximum number of edit transactions retained inside one [`UndoTree`].
@@ -661,7 +661,7 @@ fn merge_single_edit(
 mod tests {
     use super::*;
     use crate::buffer::CursorSelection;
-    use srx_proto::CharOffset;
+    use crate::offsets::CharOffset;
 
     #[test]
     fn undo_merges_touching_deletions_without_overlapping_point_error() -> Result<(), BufferError> {

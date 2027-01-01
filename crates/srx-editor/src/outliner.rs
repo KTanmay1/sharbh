@@ -5,8 +5,8 @@
 //! Keeps non-bullet repository Markdown (`README.md`, `design/*.md`, `plan/**`) untouched.
 
 use crate::buffer::TextEdit;
+use crate::offsets::ByteOffset;
 use serde::{Deserialize, Serialize};
-use srx_proto::ByteOffset;
 use std::ops::Range;
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
@@ -310,7 +310,7 @@ pub fn normalize_page_slug(raw: &str) -> Result<String, OutlinerError> {
     if trimmed.is_empty() {
         return Err(OutlinerError::EmptySlug);
     }
-    if trimmed.chars().any(srx_proto::is_invisible_or_control) {
+    if trimmed.chars().any(crate::offsets::is_invisible_or_control) {
         return Err(OutlinerError::InvalidSlugChars);
     }
     if trimmed.contains('\\')
@@ -1742,7 +1742,9 @@ pub fn insert_child_block_edit(
     }
     if initial_body.contains('\n')
         || initial_body.contains('\r')
-        || initial_body.chars().any(srx_proto::is_invisible_or_control)
+        || initial_body
+            .chars()
+            .any(crate::offsets::is_invisible_or_control)
     {
         return None;
     }
@@ -2596,6 +2598,7 @@ pub fn format_epoch_ns_ymd(ns: i64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
+#[cfg(feature = "ade")]
 fn format_priority_cell(priority: Option<u8>) -> &'static str {
     match priority {
         Some(1) => "[#A]",
@@ -2621,6 +2624,7 @@ fn sanitize_table_cell(raw: &str) -> String {
 }
 
 /// Projects and sorts query rows according to `config`, capped at [`MAX_QUERY_TABLE_ROWS`].
+#[cfg(feature = "ade")]
 pub fn project_query_table(
     rows: &[srx_proto::GraphQueryRow],
     config: &QueryTableConfig,
@@ -2766,7 +2770,7 @@ pub fn extract_page_aliases(tree: &BlockTree) -> Vec<String> {
             let alias = raw.trim();
             if alias.is_empty()
                 || alias.len() > 120
-                || alias.chars().any(srx_proto::is_invisible_or_control)
+                || alias.chars().any(crate::offsets::is_invisible_or_control)
                 || alias.contains('[')
                 || alias.contains(']')
             {
@@ -2913,7 +2917,7 @@ pub fn namespace_slug_from_rel_path(rel_path: &str) -> Option<String> {
     let trimmed = rel_path.trim();
     if trimmed.is_empty()
         || trimmed.contains('\\')
-        || trimmed.chars().any(srx_proto::is_invisible_or_control)
+        || trimmed.chars().any(crate::offsets::is_invisible_or_control)
         || trimmed.starts_with('/')
         || trimmed.ends_with('/')
     {
@@ -4179,8 +4183,8 @@ pub fn set_block_planning_edit(
     if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
         return None;
     }
-    if date_ymd.is_some_and(|s| s.chars().any(srx_proto::is_invisible_or_control))
-        || repeater.is_some_and(|s| s.chars().any(srx_proto::is_invisible_or_control))
+    if date_ymd.is_some_and(|s| s.chars().any(crate::offsets::is_invisible_or_control))
+        || repeater.is_some_and(|s| s.chars().any(crate::offsets::is_invisible_or_control))
     {
         return None;
     }
@@ -4289,8 +4293,8 @@ pub fn set_block_property_edit(
     if tree.grammar == DocumentGrammar::ProseSections {
         return None;
     }
-    if key.chars().any(srx_proto::is_invisible_or_control)
-        || value.is_some_and(|v| v.chars().any(srx_proto::is_invisible_or_control))
+    if key.chars().any(crate::offsets::is_invisible_or_control)
+        || value.is_some_and(|v| v.chars().any(crate::offsets::is_invisible_or_control))
     {
         return None;
     }
@@ -4468,8 +4472,8 @@ pub fn set_page_property_edit(
     if tree.grammar == DocumentGrammar::ProseSections {
         return None;
     }
-    if key.chars().any(srx_proto::is_invisible_or_control)
-        || value.is_some_and(|v| v.chars().any(srx_proto::is_invisible_or_control))
+    if key.chars().any(crate::offsets::is_invisible_or_control)
+        || value.is_some_and(|v| v.chars().any(crate::offsets::is_invisible_or_control))
     {
         return None;
     }
@@ -5120,7 +5124,7 @@ pub fn is_safe_macro_template(tpl: &str) -> bool {
         || tpl.contains('\r')
         || tpl.contains('<')
         || tpl.contains('>')
-        || tpl.chars().any(srx_proto::is_invisible_or_control)
+        || tpl.chars().any(crate::offsets::is_invisible_or_control)
     {
         return false;
     }
@@ -5189,7 +5193,7 @@ pub fn expand_outliner_macro(
             let idx = usize::from(d - b'1');
             if let Some(arg) = args.get(idx) {
                 for ch in arg.chars() {
-                    if srx_proto::is_invisible_or_control(ch) {
+                    if crate::offsets::is_invisible_or_control(ch) {
                         continue;
                     }
                     if out.len() + ch.len_utf8() > 512 {
@@ -5215,7 +5219,7 @@ pub fn expand_outliner_macro(
 
 /// Validates and normalizes a vault-local raster asset path (`assets/<name>.(png|jpg|jpeg|webp)`).
 pub fn normalize_vault_asset_rel_path(raw: &str) -> Option<String> {
-    if raw.chars().any(srx_proto::is_invisible_or_control) {
+    if raw.chars().any(crate::offsets::is_invisible_or_control) {
         return None;
     }
     let mut s = raw.trim();
@@ -6772,6 +6776,7 @@ mod tests {
         }));
     }
 
+    #[cfg(feature = "ade")]
     #[test]
     fn query_table_config_parses_logseq_properties_sorts_and_formats_markdown() {
         let doc = "- {{query (task TODO)}}\n  query-table:: true\n  query-properties:: [:page :priority :due :block]\n  query-sort-by:: priority\n  query-sort-desc:: false\n";

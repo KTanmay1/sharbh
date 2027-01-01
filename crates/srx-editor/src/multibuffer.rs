@@ -3,8 +3,8 @@
 //! Pure Rust, `#![forbid(unsafe_code)]`, and `wasm32`-clean.
 
 use crate::buffer::{BufferError, RopeBuffer, TextBuffer, TextEdit};
+use crate::offsets::ByteOffset;
 use crate::search::WorkspaceSearchMatch;
-use srx_proto::ByteOffset;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -99,7 +99,7 @@ pub struct ReplacePreviewItem {
 pub struct ReplacePreview {
     pub items: Vec<ReplacePreviewItem>,
     pub buffers_affected: usize,
-    pub base_revs: BTreeMap<BufferId, srx_proto::BufferRev>,
+    pub base_revs: BTreeMap<BufferId, crate::offsets::BufferRev>,
 }
 
 /// Editable multi-file view mapping virtual lines back to backing [`RopeBuffer`]s.
@@ -224,11 +224,11 @@ impl MultiBuffer {
                 .base_revs
                 .get(&buf_id)
                 .copied()
-                .unwrap_or(srx_proto::BufferRev(0));
+                .unwrap_or(crate::offsets::BufferRev(0));
             let Some(buf) = self.buffers.get(&buf_id) else {
                 return Err(BufferError::RevisionMismatch {
                     expected,
-                    actual: srx_proto::BufferRev(0),
+                    actual: crate::offsets::BufferRev(0),
                 });
             };
             let actual = buf.rev();

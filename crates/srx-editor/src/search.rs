@@ -2,7 +2,7 @@
 //! Includes two-pass workspace search (`FF-043`, `wasm32`-clean, no `std::fs`).
 
 use crate::buffer::{BufferError, TextBuffer};
-use srx_proto::ByteOffset;
+use crate::offsets::ByteOffset;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use thiserror::Error;
@@ -1282,7 +1282,7 @@ fn is_unsafe_workspace_rel_path(rel_clean: &str) -> bool {
     }
     rel_clean
         .chars()
-        .any(|c| c.is_control() || srx_proto::is_invisible_format(c))
+        .any(|c| c.is_control() || crate::offsets::is_invisible_format(c))
 }
 
 fn has_hidden_component(rel_clean: &str) -> bool {

@@ -3,7 +3,7 @@
 //! Pure Rust, `#![forbid(unsafe_code)]`, and `wasm32`-clean.
 
 use crate::buffer::{RopeBuffer, TextBuffer};
-use srx_proto::ByteOffset;
+use crate::offsets::ByteOffset;
 use std::collections::BTreeSet;
 
 /// Maximum bytes scanned when searching for a matching bracket pair.

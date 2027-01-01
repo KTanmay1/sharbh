@@ -9,10 +9,11 @@ use gpui::{
     Bounds, Context, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Window,
     canvas, div, px,
 };
+use srx_editor::{ByteOffset, CharOffset};
 use srx_editor::{CursorSelection, ImePreedit, RopeBuffer, TextBuffer, TextEdit};
 use srx_kit::SurfaceError;
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
-use srx_proto::{ByteOffset, CHAT_INLINE_PROMPT_MAX_BYTES, CharOffset, EgressTier};
+use srx_proto::{CHAT_INLINE_PROMPT_MAX_BYTES, EgressTier};
 use std::cell::Cell;
 use std::rc::Rc;
 
