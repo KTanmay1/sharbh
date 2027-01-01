@@ -5,7 +5,7 @@
 * **Status:** Draft (`v0.2.0` / `v0.3.0` Track A RFC)
 * **Date:** `2026-12-31`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **References:** [Design Index](./README.md) | [HAVO Umbrella](./havo.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [Convergence](./convergence.md) | [Frontier](./frontier.md) | [Review Units (RFC-A)](./review.md) | [Reproducers (RFC-C1)](./repro.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [ADR-0007: Sandbox](../adr/0007-sandbox.md) | [ADR-0009: Shulni](../adr/0009-shulini.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
+* **References:** [Design Index](./README.md) | [HAVO Umbrella](./havo.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [RFC-H2 Envelopes](./envelopes.md) | [Convergence](./convergence.md) | [Frontier](./frontier.md) | [Review Units (RFC-A)](./review.md) | [Reproducers (RFC-C1)](./repro.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [ADR-0007: Sandbox](../adr/0007-sandbox.md) | [ADR-0009: Shulni](../adr/0009-shulini.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0049: Speculate](../adr/0049-speculate.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
 
 ---
 
@@ -33,7 +33,7 @@
 2. **Canonical `ReplayTapeV2` unification:** Merge the parallel `ReplayTapeV2` definitions in `crates/srx-verify/src/replay.rs` and `crates/srx-verify/src/replay_tape.rs`.
 3. **Contention-gated symbol-level OCC:** Broker `symbol_edit_leases` through `L0` `srxd` only when `tier01_leaf_conflicts_total()` crosses threshold and `GraphCompleteness == Exact`.
 
-All work stays inside the frozen `44` Track A crates, respects `L0`–`L4` Cargo walls, spends `0` primary `CapFlags` bits, targets `KERNEL_V24_DDL` (`98` tables, additive after `RFC-H1B` `KERNEL_V23_DDL`), and keeps `srx-audit.db` frozen at `user_version = 1`.
+All work stays inside the frozen `44` Track A crates, respects `L0`–`L4` Cargo walls, spends `0` primary `CapFlags` bits, targets `KERNEL_V25_DDL` (`99` tables, additive after `RFC-H1B` `KERNEL_V24_DDL` = `97` tables), and keeps `srx-audit.db` frozen at `user_version = 1`.
 
 ---
 
@@ -109,7 +109,7 @@ flowchart LR
     subgraph L0["L0 Core Broker"]
         DMN["srxd (0x0DF6..0x0DF8, IPC Broker)"]
         POL["srx-policy (TwoHalvesLivenessReceipt, inv-checker-1..3)"]
-        DB["srx-store (KERNEL_V24_DDL, 98 Tables)"]
+        DB["srx-store (KERNEL_V25_DDL, 99 Tables)"]
     end
     subgraph L1["L1 VCS and Verify"]
         VCS["srx-vcs (tier01_leaf_conflicts_total, Refinery)"]
@@ -144,9 +144,9 @@ flowchart LR
 
 * **Versioned DTOs (`#[serde(deny_unknown_fields)]`):** `CheckerLifecycleState` (`Draft | Active | Quarantined | Retired`), `CheckerLibraryStatV1`, `CheckerMutateReqV1`, `SymbolEditLeaseV1`.
 
-### 2. Storage Contract (`KERNEL_V24_DDL`, `98` Tables)
+### 2. Storage Contract (`KERNEL_V25_DDL`, `99` Tables)
 
-Add two `STRICT` tables in `crates/srx-store/src/ddl.rs` after `KERNEL_V23_DDL` (omits `IF NOT EXISTS`; CoW `.pre-v24.bak` backup with synced regular-copy fallback on ext4 and Windows).
+Add two `STRICT` tables in `crates/srx-store/src/ddl.rs` after `KERNEL_V24_DDL` (omits `IF NOT EXISTS`; CoW `.pre-v25.bak` backup with synced regular-copy fallback on ext4 and Windows).
 
 ```sql
 CREATE TABLE checker_library_stats (
@@ -302,7 +302,7 @@ CREATE TABLE symbol_edit_leases (
 
 1. `crates/srx-proto/src/checkers.rs` (`Create`), `version.rs` (`Modify`), `lib.rs` (`Modify`): `EXT_CAP_CHECKER_LIB_V1`, `0x0DF6..=0x0DF8`, and versioned DTOs.
 2. `crates/srx-policy/schema/srx.cedarschema`, `policies/baseline.cedar`, `tests/checker_policy.rs` (`Modify`/`Create`): `CheckerMutate` action and `inv-checker-1..3`.
-3. `crates/srx-store/src/ddl.rs` and `checkers.rs` (`Modify`/`Create`): `KERNEL_V24_DDL` (`98` tables), `checker_library_stats`, `symbol_edit_leases`, transactional `cas_pins`.
+3. `crates/srx-store/src/ddl.rs` and `checkers.rs` (`Modify`/`Create`): `KERNEL_V25_DDL` (`99` tables), `checker_library_stats`, `symbol_edit_leases`, transactional `cas_pins`.
 4. `crates/srx-kernel/src/audit.rs` (`Modify`): `"srx_checker_lib_v1"` `ext_jcs` namespace (`<= 2048` bytes).
 5. `crates/srx-verify/src/replay_tape.rs`, `replay.rs`, `tests/replay_v2.rs`, `tests/replay_tape_v2.rs` (`Modify`): Canonical `ReplayTapeV2` merge with `shadow_outbox` digests, `TrustRank`, and crypto-shredding key ID.
 6. `crates/srxd/src/rpc_lanes.rs` and `checkers.rs` (`Modify`/`Create`): Route `0x0DF6` (`Review`), `0x0DF7` (`Serial`), `0x0DF8` (`Review`), broker `srx-index` symbol cone, lazy `L4` `srx-wasm`, and contention-gated OCC.
@@ -313,5 +313,5 @@ CREATE TABLE symbol_edit_leases (
 * Run `cargo test -p srx-verify --test replay_v2 --test replay_tape_v2` and `proptest` round-trip checks on unified `ReplayTapeV2`.
 * Run `cargo test -p srx-policy --test checker_policy` verifying `inv-checker-1..3` deny agents, tainted promotes, and unapproved retires.
 * Run `cargo test -p srx-wasm --test eval_mvp` confirming zero host/WASI imports.
-* Add migration test `KERNEL_V23_DDL -> KERNEL_V24_DDL` verifying `CHECK (graph_completeness = 'Exact')` and `CHECK (retry_count BETWEEN 0 AND 2)`.
+* Add migration test `KERNEL_V24_DDL -> KERNEL_V25_DDL` verifying `CHECK (graph_completeness = 'Exact')` and `CHECK (retry_count BETWEEN 0 AND 2)`.
 * Confirm `srx-xtask arch check --strict` passes with zero `srx-vcs -> srx-index` or `srxd -> wasmtime` edges.

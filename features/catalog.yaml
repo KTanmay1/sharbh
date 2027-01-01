@@ -1204,6 +1204,7 @@ capabilities:
       - design/havo.md
       - design/speculate.md
       - design/checkers.md
+      - design/envelopes.md
     adrs:
       - ADR-0038
       - ADR-0042
