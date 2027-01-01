@@ -697,6 +697,28 @@ fn halt_reason_from_events(events: &[serde_json::Value]) -> Option<String> {
     })
 }
 
+/// Reports whether the agent compacted the chat during the turn and the pass
+/// shrank the transcript. The agent emits a `CompactionTriggered` event for each
+/// pass; a pass counts only when `tokens_after` is below `tokens_before`. The
+/// event is already on the run stream, so this adds no wire field.
+fn chat_was_compacted(events: &[serde_json::Value]) -> bool {
+    events.iter().any(|ev| {
+        ev.get("CompactionTriggered")
+            .map(|c| {
+                let before = c
+                    .get("tokens_before")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let after = c
+                    .get("tokens_after")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(before);
+                after < before
+            })
+            .unwrap_or(false)
+    })
+}
+
 /// Reads the detail string of a `GoalHaltReason::TransportError` from its `Debug`
 /// form `TransportError { detail: "<X>" }`. The detail begins with a fixed
 /// `LlmError` phrase; any server text comes after it. Returns `None` for a halt
@@ -2416,6 +2438,19 @@ impl DaemonRuntime {
             }
         }
 
+        // The agent compacted the chat to stay inside the model context window.
+        // Compaction ran silently before, so a healthy turn dropped older context
+        // with no sign to the user. Report it on the same channel as the other
+        // turn notes. A turn that could not shrink ends in `model_note`, which
+        // already explains the full chat, so this runs only on a healthy turn.
+        if model_note.is_none() && chat_was_compacted(&parsed.events) {
+            let note = "\nThe chat was compacted to fit the model context window.";
+            assistant.push_str(note);
+            if streamed_live {
+                emit_cuj1_text_delta(self, session_id, turn_id, note);
+            }
+        }
+
         // Tell the user the model failed, next to any apply or verify note, so
         // both facts reach every surface. The note goes in before the apply path
         // so it reaches the user on each exit, while the verify, apply, and
@@ -3636,8 +3671,9 @@ pub fn session_action_bucket(state_dir: &Path, session_id: &str, tainted: bool) 
 #[cfg(test)]
 mod tests {
     use super::{
-        diff_paths, empty_laptop_guidance, halt_reason_from_events, llm_endpoint_from_state,
-        model_failure_note, read_vault_credential, saved_mode_is_offline, transport_detail,
+        chat_was_compacted, diff_paths, empty_laptop_guidance, halt_reason_from_events,
+        llm_endpoint_from_state, model_failure_note, read_vault_credential, saved_mode_is_offline,
+        transport_detail,
     };
     use std::fs;
 
@@ -3720,6 +3756,41 @@ mod tests {
             Some("TransportError { detail: \"x\" }"),
         );
         assert!(halt_reason_from_events(&[]).is_none());
+    }
+
+    #[test]
+    fn chat_was_compacted_reports_only_a_shrinking_pass() {
+        // A pass that cut the transcript must read as a real compaction, so the
+        // user sees the note. A pass that did not shrink, a growing pass, and an
+        // unrelated event must not, so a healthy turn reports a true fact only.
+        let shrank = vec![
+            serde_json::json!({"TurnStarted": {"turn": 1}}),
+            serde_json::json!({"CompactionTriggered": {"turn": 1, "tokens_before": 180000, "tokens_after": 90000}}),
+        ];
+        assert!(
+            chat_was_compacted(&shrank),
+            "a shrinking pass must report true"
+        );
+        let no_shrink = vec![
+            serde_json::json!({"CompactionTriggered": {"turn": 1, "tokens_before": 90000, "tokens_after": 90000}}),
+        ];
+        assert!(
+            !chat_was_compacted(&no_shrink),
+            "an equal pass must report false"
+        );
+        let grew = vec![
+            serde_json::json!({"CompactionTriggered": {"turn": 1, "tokens_before": 90000, "tokens_after": 95000}}),
+        ];
+        assert!(
+            !chat_was_compacted(&grew),
+            "a growing pass must report false"
+        );
+        let unrelated = vec![serde_json::json!({"Halted": {"turn": 1, "reason": "Cancelled"}})];
+        assert!(
+            !chat_was_compacted(&unrelated),
+            "an unrelated event must report false"
+        );
+        assert!(!chat_was_compacted(&[]), "no events must report false");
     }
 
     #[test]
