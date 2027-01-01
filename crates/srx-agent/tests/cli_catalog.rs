@@ -683,5 +683,102 @@ fn verify_managed_cli_tuf_bundle_enforces_cli_catalog_targets_and_rollback() -> 
         Err(CliCatalogError::SignatureInvalid(_))
     ));
 
+    // Empty bundle_json and non-positive now_utc_secs fail closed with InvalidInput.
+    assert!(matches!(
+        srx_agent::verify_managed_cli_tuf_bundle(
+            b"",
+            "claude-code",
+            "1.2.3",
+            &cli_sha,
+            &root,
+            None,
+            &state,
+            now + 60,
+            opts,
+        ),
+        Err(CliCatalogError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        srx_agent::verify_managed_cli_tuf_bundle(
+            &bundle_json,
+            "claude-code",
+            "1.2.3",
+            &cli_sha,
+            &root,
+            None,
+            &state,
+            0,
+            opts,
+        ),
+        Err(CliCatalogError::InvalidInput(_))
+    ));
+
+    // UnknownTool strips ANSI and BiDi control sequences.
+    let dirty_slug = "evil\x1b[31m\u{202e}slug";
+    let err = srx_agent::verify_managed_cli_tuf_bundle(
+        &bundle_json,
+        dirty_slug,
+        "1.2.3",
+        &cli_sha,
+        &root,
+        None,
+        &state,
+        now + 60,
+        opts,
+    );
+    match err {
+        Err(CliCatalogError::UnknownTool(s)) => {
+            assert!(!s.contains('\x1b'));
+            assert!(!s.contains('\u{202e}'));
+            assert_eq!(s, "evilslug");
+        }
+        other => panic!("expected sanitized UnknownTool, got {other:?}"),
+    }
+
+    // Expired cli_catalog targets fail closed in Online mode (now past expires_utc_secs).
+    assert!(matches!(
+        srx_agent::verify_managed_cli_tuf_bundle(
+            &bundle_json,
+            "claude-code",
+            "1.2.3",
+            &cli_sha,
+            &root,
+            None,
+            &state,
+            now + 86_400 * 31,
+            opts,
+        ),
+        Err(CliCatalogError::SignatureInvalid(_))
+    ));
+
     Ok(())
+}
+
+#[test]
+fn compute_cli_bundle_merkle_rejects_unsafe_and_duplicate_paths() {
+    for bad in [
+        "",
+        "/abs/bin",
+        "trailing/",
+        "a\\b",
+        "./bin",
+        "a//b",
+        "a/../b",
+        "C:bin",
+        "a\x1b[31mb",
+        "a\u{202e}b",
+    ] {
+        assert!(
+            matches!(
+                srx_agent::compute_cli_bundle_merkle(&[(bad, b"x")]),
+                Err(CliCatalogError::InvalidInput(_))
+            ),
+            "expected InvalidInput for path {bad:?}"
+        );
+    }
+    assert!(matches!(
+        srx_agent::compute_cli_bundle_merkle(&[("bin/a", b"1"), ("bin/a", b"2")]),
+        Err(CliCatalogError::InvalidInput(_))
+    ));
+    assert!(srx_agent::compute_cli_bundle_merkle(&[("bin/a", b"1"), ("bin/b", b"2")]).is_ok());
 }

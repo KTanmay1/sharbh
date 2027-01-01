@@ -52,6 +52,73 @@ pub struct ManagedCliCveAdvisory {
     pub min_release_age_secs: u64,
 }
 
+fn sanitize_catalog_text(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if c.is_control() || srx_proto::is_invisible_or_control(c) {
+            continue;
+        }
+        if out.len().saturating_add(c.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+const MAX_CLI_BUNDLE_REL_PATH_BYTES: usize = 1024;
+
+fn validate_cli_bundle_rel_path(rel_path: &str) -> Result<(), CliCatalogError> {
+    if rel_path.is_empty()
+        || rel_path.len() > MAX_CLI_BUNDLE_REL_PATH_BYTES
+        || rel_path.starts_with('/')
+        || rel_path.ends_with('/')
+        || rel_path.contains('\\')
+        || rel_path.contains(':')
+        || rel_path
+            .chars()
+            .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+        || rel_path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(CliCatalogError::InvalidInput(
+            "CLI bundle contains unsafe relative path".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Computes a deterministic BLAKE3 Merkle root over sorted `(rel_path, bytes)` entries
 /// using `srx_kernel::plugin::manifest` domain prefixes with CLI-specific size caps.
 pub fn compute_cli_bundle_merkle(entries: &[(&str, &[u8])]) -> Result<String, CliCatalogError> {
@@ -61,11 +128,13 @@ pub fn compute_cli_bundle_merkle(entries: &[(&str, &[u8])]) -> Result<String, Cl
         )));
     }
     let mut total_bytes = 0u64;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut leaves: Vec<(&str, [u8; 32])> = Vec::with_capacity(entries.len());
     for &(rel_path, bytes) in entries {
-        if rel_path.is_empty() || rel_path.contains("..") || rel_path.starts_with('/') {
+        validate_cli_bundle_rel_path(rel_path)?;
+        if !seen.insert(rel_path) {
             return Err(CliCatalogError::InvalidInput(
-                "CLI bundle contains unsafe relative path".to_owned(),
+                "CLI bundle contains duplicate relative path".to_owned(),
             ));
         }
         total_bytes = total_bytes.saturating_add(bytes.len() as u64);
@@ -552,9 +621,12 @@ pub fn evaluate_managed_cli_install(
     now_unix_secs: u64,
 ) -> Result<ManagedCliInstallPlan, CliCatalogError> {
     let entry = find_managed_cli(&candidate.slug)
-        .ok_or_else(|| CliCatalogError::UnknownTool(candidate.slug.clone()))?;
+        .ok_or_else(|| CliCatalogError::UnknownTool(sanitize_catalog_text(&candidate.slug, 128)))?;
     if !opt_in_enabled {
-        return Err(CliCatalogError::OptInRequired(candidate.slug.clone()));
+        return Err(CliCatalogError::OptInRequired(sanitize_catalog_text(
+            &candidate.slug,
+            128,
+        )));
     }
     if egress_tier == EgressTier::AirgapLocal {
         return Err(CliCatalogError::AirgapBlocked);
@@ -631,12 +703,22 @@ pub fn evaluate_managed_cli_install(
         &vk_hex,
         MAX_MANAGED_CLI_DSSE_PAYLOAD_BYTES,
     )
-    .map_err(|e| CliCatalogError::SignatureInvalid(e.to_string()))?;
-    let payload: ManagedCliReleasePayload = serde_json::from_slice(&payload_bytes)
-        .map_err(|e| CliCatalogError::PayloadMismatch(format!("invalid payload JSON: {e}")))?;
+    .map_err(|e| CliCatalogError::SignatureInvalid(sanitize_catalog_text(&e.to_string(), 256)))?;
+    let payload: ManagedCliReleasePayload =
+        serde_json::from_slice(&payload_bytes).map_err(|e| {
+            CliCatalogError::PayloadMismatch(format!(
+                "invalid payload JSON: {}",
+                sanitize_catalog_text(&e.to_string(), 256)
+            ))
+        })?;
     if payload.slug != candidate.slug
         || payload.version != candidate.version
-        || payload.artifact_sha256_hex != candidate.artifact_sha256_hex
+        || !bool::from(
+            payload
+                .artifact_sha256_hex
+                .as_bytes()
+                .ct_eq(candidate.artifact_sha256_hex.as_bytes()),
+        )
     {
         return Err(CliCatalogError::PayloadMismatch(
             "DSSE payload fields do not match release candidate".to_owned(),
@@ -710,14 +792,16 @@ pub fn pin_managed_cli_binary(
     now_secs: u64,
 ) -> Result<BinLockEntry, CliCatalogError> {
     if find_managed_cli(slug).is_none() {
-        return Err(CliCatalogError::UnknownTool(slug.to_owned()));
+        return Err(CliCatalogError::UnknownTool(sanitize_catalog_text(
+            slug, 128,
+        )));
     }
     let pinned = store
         .pin_explicit(slug, binary_path, false, now_secs)
-        .map_err(|e| CliCatalogError::BinLock(e.to_string()))?;
+        .map_err(|e| CliCatalogError::BinLock(sanitize_catalog_text(&e.to_string(), 256)))?;
     store
         .save(lock_path)
-        .map_err(|e| CliCatalogError::BinLock(e.to_string()))?;
+        .map_err(|e| CliCatalogError::BinLock(sanitize_catalog_text(&e.to_string(), 256)))?;
     Ok(pinned)
 }
 
@@ -730,7 +814,9 @@ pub fn build_sandboxed_acp_config(
     args: Vec<String>,
 ) -> Result<AcpClientConfig, CliCatalogError> {
     if find_managed_cli(slug).is_none() {
-        return Err(CliCatalogError::UnknownTool(slug.to_owned()));
+        return Err(CliCatalogError::UnknownTool(sanitize_catalog_text(
+            slug, 128,
+        )));
     }
     if cwd.as_os_str().is_empty()
         || cwd
@@ -760,7 +846,7 @@ pub fn build_sandboxed_acp_config(
         )));
     };
     verify_canonical_binary_nofollow(&entry.canonical_path, &entry.sha256)
-        .map_err(|e| CliCatalogError::BinLock(e.to_string()))?;
+        .map_err(|e| CliCatalogError::BinLock(sanitize_catalog_text(&e.to_string(), 256)))?;
     let tier = if egress_tier == EgressTier::AirgapLocal {
         ByoExecutionTier::ByoProxyInjected
     } else {
@@ -837,10 +923,22 @@ pub fn verify_managed_cli_tuf_bundle(
     opts: ReleaseVerifyOptions,
 ) -> Result<(VerifiedReleaseBundle, TufTargetsMetadata), CliCatalogError> {
     if find_managed_cli(slug).is_none() {
-        return Err(CliCatalogError::UnknownTool(slug.to_owned()));
+        return Err(CliCatalogError::UnknownTool(sanitize_catalog_text(
+            slug, 128,
+        )));
     }
     validate_safe_version(version)?;
     validate_sha256_hex(expected_sha256_hex)?;
+    if bundle_json.is_empty() {
+        return Err(CliCatalogError::InvalidInput(
+            "cli_catalog bundle_json must not be empty".to_owned(),
+        ));
+    }
+    if now_utc_secs <= 0 {
+        return Err(CliCatalogError::InvalidInput(
+            "now_utc_secs must be positive".to_owned(),
+        ));
+    }
     let (verified, targets) = verify_cli_catalog_bundle(
         bundle_json,
         compiled_root,
@@ -849,7 +947,7 @@ pub fn verify_managed_cli_tuf_bundle(
         now_utc_secs,
         opts,
     )
-    .map_err(|e| CliCatalogError::SignatureInvalid(e.to_string()))?;
+    .map_err(|e| CliCatalogError::SignatureInvalid(sanitize_catalog_text(&e.to_string(), 256)))?;
     let manifest_key = format!("cli-catalog/{slug}/{version}");
     let Some(digest) = targets.manifests.get(&manifest_key) else {
         return Err(CliCatalogError::PayloadMismatch(format!(
