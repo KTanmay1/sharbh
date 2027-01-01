@@ -145,6 +145,7 @@ pub const CMD_DUPLICATE_SELECTIONS: u32 = 93;
 pub const CMD_SELECT_TO_DOC_BOUNDARY: u32 = 94;
 pub const CMD_COLLAPSE_SELECTIONS_TO_EDGE: u32 = 95;
 pub const CMD_DROP_FIRST_CURSOR: u32 = 96;
+pub const CMD_KEEP_ALTERNATING_CURSORS: u32 = 97;
 
 #[derive(Default)]
 struct WasmEditorHost {
@@ -1481,6 +1482,10 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     39 => LinePermuteOp::JoinLinesPipe,
                     40 => LinePermuteOp::SortByLastWord,
                     41 => LinePermuteOp::TrimEmptyEdgeLines,
+                    42 => LinePermuteOp::SortByLastWordDesc,
+                    43 => LinePermuteOp::SplitOnTab,
+                    44 => LinePermuteOp::ToggleNumberedList,
+                    45 => LinePermuteOp::SortByExtension,
                     _ => LinePermuteOp::SortAscIgnoreCase,
                 };
                 island
@@ -1791,6 +1796,12 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     49 => TextCodecOp::StripNonAscii,
                     50 => TextCodecOp::CollapseSpaces,
                     51 => TextCodecOp::ReverseCharsPerLine,
+                    52 => TextCodecOp::HexToBin,
+                    53 => TextCodecOp::BinToHex,
+                    54 => TextCodecOp::StripControlChars,
+                    55 => TextCodecOp::KeepLettersOnly,
+                    56 => TextCodecOp::KeepAlphanumeric,
+                    57 => TextCodecOp::SortWordsPerLine,
                     _ => return RC_OUT_OF_RANGE,
                 };
                 island
@@ -1891,7 +1902,13 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                 })
                 .map_err(|e| e.to_string()),
             CMD_ALIGN_ON_DELIMITER => {
-                let delim = if arg == 0 { '=' } else { ':' };
+                let delim = match arg {
+                    0 => '=',
+                    1 => ':',
+                    2 => '|',
+                    3 => ',',
+                    _ => return RC_OUT_OF_RANGE,
+                };
                 island
                     .align_on_delimiter(delim)
                     .map(|n| {
@@ -2009,6 +2026,11 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
             }
             CMD_DROP_FIRST_CURSOR => {
                 host.last_count = u32::from(island.drop_first_cursor());
+                Ok(None)
+            }
+            CMD_KEEP_ALTERNATING_CURSORS => {
+                host.last_count =
+                    u32::try_from(island.keep_alternating_cursors(arg != 0)).unwrap_or(u32::MAX);
                 Ok(None)
             }
             _ => return RC_OUT_OF_RANGE,
@@ -2999,6 +3021,40 @@ mod tests {
             assert_eq!(srx_web_editor_exec_command(CMD_WRAP_SELECTIONS, arg), RC_OK);
         }
         assert_eq!(srx_web_editor_exec_command(CMD_DROP_FIRST_CURSOR, 0), RC_OK);
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+    }
+
+    #[test]
+    fn wave6f_wasm_abi_last_word_desc_tab_numbered_ext_radix_filter_sort_words_align_alt() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+        let init = b"f.txta | 1\nlong | 2\n";
+        assert_eq!(wasm_abi_write_input(init), RC_OK);
+        assert_eq!(srx_web_editor_open(5, (init.len() - 5) as u32), RC_OK);
+        for op in 42..=45 {
+            assert_eq!(srx_web_editor_exec_command(CMD_SORT_LINES, op), RC_OK);
+        }
+        for op in 52..=57 {
+            assert_eq!(srx_web_editor_exec_command(CMD_TEXT_CODEC, op), RC_OK);
+        }
+        for arg in 2..=3 {
+            assert_eq!(
+                srx_web_editor_exec_command(CMD_ALIGN_ON_DELIMITER, arg),
+                RC_OK
+            );
+        }
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_ALIGN_ON_DELIMITER, 4),
+            RC_OUT_OF_RANGE
+        );
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_KEEP_ALTERNATING_CURSORS, 0),
+            RC_OK
+        );
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_KEEP_ALTERNATING_CURSORS, 1),
+            RC_OK
+        );
         assert_eq!(srx_web_editor_reset(), RC_OK);
     }
 }

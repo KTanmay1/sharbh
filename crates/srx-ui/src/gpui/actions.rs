@@ -560,6 +560,24 @@ impl SharbhDesktopView {
             ),
             ("Editor: Drop First Cursor", "Sublime", "list"),
             (
+                "Editor: Sort Lines by Last Word Descending",
+                "Sublime",
+                "list",
+            ),
+            ("Editor: Split Lines on Tab", "Sublime", "code"),
+            ("Editor: Toggle Markdown Numbered List", "Sublime", "list"),
+            ("Editor: Sort Lines by File Extension", "Sublime", "list"),
+            ("Editor: Hex to Binary", "Sublime", "code"),
+            ("Editor: Binary to Hex", "Sublime", "code"),
+            ("Editor: Strip Control Characters", "Sublime", "trash"),
+            ("Editor: Keep Letters Only", "Sublime", "code"),
+            ("Editor: Keep Alphanumeric Only", "Sublime", "code"),
+            ("Editor: Sort Words per Line", "Sublime", "list"),
+            ("Editor: Keep Even Cursors", "Sublime", "list"),
+            ("Editor: Keep Odd Cursors", "Sublime", "list"),
+            ("Editor: Align Lines on Pipe", "Sublime", "code"),
+            ("Editor: Align Lines on Comma", "Sublime", "code"),
+            (
                 "Editor: Convert Indentation to Spaces",
                 "Sublime",
                 "chevron-right",
@@ -2278,6 +2296,62 @@ impl SharbhDesktopView {
             }
             "Editor: Drop First Cursor" => {
                 let res = self.execute_palette_action("editor: drop first cursor");
+                self.apply_action_status(res);
+            }
+            "Editor: Sort Lines by Last Word Descending" => {
+                let res = self.execute_palette_action("editor: sort lines by last word descending");
+                self.apply_action_status(res);
+            }
+            "Editor: Split Lines on Tab" => {
+                let res = self.execute_palette_action("editor: split lines on tab");
+                self.apply_action_status(res);
+            }
+            "Editor: Toggle Markdown Numbered List" => {
+                let res = self.execute_palette_action("editor: toggle markdown numbered list");
+                self.apply_action_status(res);
+            }
+            "Editor: Sort Lines by File Extension" => {
+                let res = self.execute_palette_action("editor: sort lines by file extension");
+                self.apply_action_status(res);
+            }
+            "Editor: Hex to Binary" => {
+                let res = self.execute_palette_action("editor: hex to binary");
+                self.apply_action_status(res);
+            }
+            "Editor: Binary to Hex" => {
+                let res = self.execute_palette_action("editor: binary to hex");
+                self.apply_action_status(res);
+            }
+            "Editor: Strip Control Characters" => {
+                let res = self.execute_palette_action("editor: strip control characters");
+                self.apply_action_status(res);
+            }
+            "Editor: Keep Letters Only" => {
+                let res = self.execute_palette_action("editor: keep letters only");
+                self.apply_action_status(res);
+            }
+            "Editor: Keep Alphanumeric Only" => {
+                let res = self.execute_palette_action("editor: keep alphanumeric only");
+                self.apply_action_status(res);
+            }
+            "Editor: Sort Words per Line" => {
+                let res = self.execute_palette_action("editor: sort words per line");
+                self.apply_action_status(res);
+            }
+            "Editor: Keep Even Cursors" => {
+                let res = self.execute_palette_action("editor: keep even cursors");
+                self.apply_action_status(res);
+            }
+            "Editor: Keep Odd Cursors" => {
+                let res = self.execute_palette_action("editor: keep odd cursors");
+                self.apply_action_status(res);
+            }
+            "Editor: Align Lines on Pipe" => {
+                let res = self.execute_palette_action("editor: align lines on pipe");
+                self.apply_action_status(res);
+            }
+            "Editor: Align Lines on Comma" => {
+                let res = self.execute_palette_action("editor: align lines on comma");
                 self.apply_action_status(res);
             }
             "Editor: Delete Unbookmarked Lines" => {
@@ -4202,6 +4276,48 @@ impl SharbhDesktopView {
             }
             "editor: drop first cursor" => {
                 let _ = self.drop_first_cursor()?;
+            }
+            "editor: sort lines by last word descending" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByLastWordDesc)?;
+            }
+            "editor: split lines on tab" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnTab)?;
+            }
+            "editor: toggle markdown numbered list" => {
+                self.sort_lines(srx_editor::LinePermuteOp::ToggleNumberedList)?;
+            }
+            "editor: sort lines by file extension" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByExtension)?;
+            }
+            "editor: hex to binary" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::HexToBin)?;
+            }
+            "editor: binary to hex" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::BinToHex)?;
+            }
+            "editor: strip control characters" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripControlChars)?;
+            }
+            "editor: keep letters only" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepLettersOnly)?;
+            }
+            "editor: keep alphanumeric only" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepAlphanumeric)?;
+            }
+            "editor: sort words per line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLine)?;
+            }
+            "editor: keep even cursors" => {
+                let _ = self.keep_alternating_cursors(false)?;
+            }
+            "editor: keep odd cursors" => {
+                let _ = self.keep_alternating_cursors(true)?;
+            }
+            "editor: align lines on pipe" => {
+                let _ = self.align_on_delimiter('|')?;
+            }
+            "editor: align lines on comma" => {
+                let _ = self.align_on_delimiter(',')?;
             }
             "editor: unwrap delimiters" => {
                 let _ = self.unwrap_delimiters()?;

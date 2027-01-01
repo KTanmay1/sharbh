@@ -17466,8 +17466,7 @@ fn zed_phase45_antigravity_internal_tools_processes_output_plugins_workspace_pro
 }
 
 #[test]
-fn zed_phase46_marketplace_notebook_and_debug_console()
--> Result<(), Box<dyn std::error::Error>> {
+fn zed_phase46_marketplace_notebook_and_debug_console() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p46-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
@@ -17502,10 +17501,17 @@ fn zed_phase46_marketplace_notebook_and_debug_console()
     );
     view.execute_palette_action("marketplace: shard:shard-01")?;
     assert_eq!(
-        view.shell.subsystems().marketplace.selected_shard.as_deref(),
+        view.shell
+            .subsystems()
+            .marketplace
+            .selected_shard
+            .as_deref(),
         Some("shard-01")
     );
-    assert!(view.execute_palette_action("marketplace: tap:../bad").is_err());
+    assert!(
+        view.execute_palette_action("marketplace: tap:../bad")
+            .is_err()
+    );
     view.execute_palette_action("marketplace: clear search")?;
     assert!(view.shell.subsystems().marketplace.query.is_empty());
     assert_eq!(view.shell.subsystems().marketplace.selected_tap, None);
@@ -17527,7 +17533,10 @@ fn zed_phase46_marketplace_notebook_and_debug_console()
         "notebook: open:notes.txt",
         "notebook: open:bad.ipynb",
     ] {
-        assert!(view.execute_palette_action(bad).is_err(), "expected err: {bad}");
+        assert!(
+            view.execute_palette_action(bad).is_err(),
+            "expected err: {bad}"
+        );
     }
 
     // Debug console append, empty refusal, and clear.
@@ -17557,6 +17566,171 @@ fn zed_phase46_marketplace_notebook_and_debug_console()
             "expected kiosk refusal for {cmd}"
         );
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn gpui_sublime_wave6f_last_word_desc_tab_numbered_ext_radix_filter_sort_words_align_alt()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-wave6f-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("src/lwd.txt"), "z Beta\na alpha\nm Gamma\n")?;
+    std::fs::write(dir.join("src/tb.txt"), "a\t b\t\tc\n")?;
+    std::fs::write(dir.join("src/nl.txt"), "  alpha\n\n  beta\n")?;
+    std::fs::write(
+        dir.join("src/ex.txt"),
+        "Makefile\nsrc/main.rs\nweb/app.css\nCargo.toml\n",
+    )?;
+    std::fs::write(dir.join("src/hx.txt"), "0x0a")?;
+    std::fs::write(dir.join("src/cc.txt"), "a\x07b\x1bc\te\n")?;
+    std::fs::write(dir.join("src/kl.txt"), "a1-b2! c")?;
+    std::fs::write(dir.join("src/ka.txt"), "a1-b2! c")?;
+    std::fs::write(dir.join("src/sw.txt"), "pear Apple banana\n2 1")?;
+    std::fs::write(dir.join("src/ap.txt"), "a | 1\nlong | 2\n")?;
+    std::fs::write(dir.join("src/ac.txt"), "a, 1\nlong, 2\n")?;
+    std::fs::write(dir.join("src/cur.txt"), "aa bb cc dd")?;
+
+    let active_text = |v: &SharbhDesktopView| -> String {
+        v.workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| {
+                d.buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .ok()
+            })
+            .unwrap_or_default()
+    };
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    view.open_workspace_file("src/lwd.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.sort_lines_by_last_word_desc")?);
+    assert_eq!(active_text(&view), "m Gamma\nz Beta\na alpha\n");
+
+    view.open_workspace_file("src/tb.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.split_lines_on_tab")?);
+    assert_eq!(active_text(&view), "a\nb\nc\n");
+
+    view.open_workspace_file("src/nl.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.toggle_numbered_list")?);
+    assert_eq!(active_text(&view), "  1. alpha\n\n  2. beta\n");
+    assert!(
+        view.execute_palette_action("editor: toggle markdown numbered list")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "  alpha\n\n  beta\n");
+
+    view.open_workspace_file("src/ex.txt")?;
+    assert!(
+        view.execute_palette_action("editor: sort lines by file extension")
+            .is_ok()
+    );
+    assert_eq!(
+        active_text(&view),
+        "web/app.css\nsrc/main.rs\nCargo.toml\nMakefile\n"
+    );
+
+    view.open_workspace_file("src/hx.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.hex_to_bin")?);
+    assert_eq!(active_text(&view), "0b1010");
+    assert!(view.select_all_in_active_doc());
+    assert!(view.execute_palette_action("editor: binary to hex").is_ok());
+    assert_eq!(active_text(&view), "0xa");
+
+    view.open_workspace_file("src/cc.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.strip_control_chars")?);
+    assert_eq!(active_text(&view), "abc\te\n");
+
+    view.open_workspace_file("src/kl.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.keep_letters_only")?);
+    assert_eq!(active_text(&view), "abc");
+
+    view.open_workspace_file("src/ka.txt")?;
+    assert!(
+        view.execute_palette_action("editor: keep alphanumeric only")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "a1b2c");
+
+    view.open_workspace_file("src/sw.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.sort_words_per_line")?);
+    assert_eq!(active_text(&view), "Apple banana pear\n1 2");
+
+    view.open_workspace_file("src/ap.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.align_on_pipe")?);
+    assert_eq!(active_text(&view), "a    | 1\nlong | 2\n");
+
+    view.open_workspace_file("src/ac.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(
+        view.execute_palette_action("editor: align lines on comma")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "a   , 1\nlong, 2\n");
+
+    view.open_workspace_file("src/cur.txt")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursors.selections = (0..4)
+            .map(|i| srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(i * 3),
+                head: srx_editor::CharOffset(i * 3 + 2),
+                preferred_col: None,
+            })
+            .collect();
+    }
+    assert!(view.dispatch_sublime_command_id("editor.keep_even_cursors")?);
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(2)
+    );
+    assert!(
+        view.execute_palette_action("editor: keep odd cursors")
+            .is_ok()
+    );
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| (
+            d.cursors.selections.len(),
+            d.cursors.selections[0].ordered()
+        )),
+        Some((1, (srx_editor::CharOffset(6), srx_editor::CharOffset(8))))
+    );
+
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/cur.txt")?;
+    assert!(kiosk.keep_alternating_cursors(false).is_ok());
+    assert_eq!(
+        kiosk.dispatch_sublime_command_id("editor.align_on_pipe"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.dispatch_sublime_command_id("editor.toggle_numbered_list"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.execute_palette_action("editor: keep alphanumeric only"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

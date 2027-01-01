@@ -762,6 +762,16 @@ impl SharbhDesktopView {
             srx_editor::LinePermuteOp::TrimEmptyEdgeLines => {
                 "Trimmed leading and trailing blank lines.".to_owned()
             }
+            srx_editor::LinePermuteOp::SortByLastWordDesc => {
+                "Sorted lines by last word descending.".to_owned()
+            }
+            srx_editor::LinePermuteOp::SplitOnTab => "Split lines on tab.".to_owned(),
+            srx_editor::LinePermuteOp::ToggleNumberedList => {
+                "Toggled markdown numbered list.".to_owned()
+            }
+            srx_editor::LinePermuteOp::SortByExtension => {
+                "Sorted lines by file extension.".to_owned()
+            }
         };
         Ok(())
     }
@@ -2047,6 +2057,62 @@ impl SharbhDesktopView {
             }
             "editor.drop_first_cursor" => {
                 let _ = self.drop_first_cursor()?;
+                Ok(true)
+            }
+            "editor.sort_lines_by_last_word_desc" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByLastWordDesc)?;
+                Ok(true)
+            }
+            "editor.split_lines_on_tab" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnTab)?;
+                Ok(true)
+            }
+            "editor.toggle_numbered_list" => {
+                self.sort_lines(srx_editor::LinePermuteOp::ToggleNumberedList)?;
+                Ok(true)
+            }
+            "editor.sort_lines_by_extension" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByExtension)?;
+                Ok(true)
+            }
+            "editor.hex_to_bin" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::HexToBin)?;
+                Ok(true)
+            }
+            "editor.bin_to_hex" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::BinToHex)?;
+                Ok(true)
+            }
+            "editor.strip_control_chars" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripControlChars)?;
+                Ok(true)
+            }
+            "editor.keep_letters_only" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepLettersOnly)?;
+                Ok(true)
+            }
+            "editor.keep_alphanumeric" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepAlphanumeric)?;
+                Ok(true)
+            }
+            "editor.sort_words_per_line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLine)?;
+                Ok(true)
+            }
+            "editor.keep_even_cursors" => {
+                let _ = self.keep_alternating_cursors(false)?;
+                Ok(true)
+            }
+            "editor.keep_odd_cursors" => {
+                let _ = self.keep_alternating_cursors(true)?;
+                Ok(true)
+            }
+            "editor.align_on_pipe" => {
+                let _ = self.align_on_delimiter('|')?;
+                Ok(true)
+            }
+            "editor.align_on_comma" => {
+                let _ = self.align_on_delimiter(',')?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -4862,6 +4928,12 @@ impl SharbhDesktopView {
                 srx_editor::TextCodecOp::StripNonAscii => "Stripped non-ASCII characters.",
                 srx_editor::TextCodecOp::CollapseSpaces => "Collapsed spaces on each line.",
                 srx_editor::TextCodecOp::ReverseCharsPerLine => "Reversed characters on each line.",
+                srx_editor::TextCodecOp::HexToBin => "Converted hex to binary.",
+                srx_editor::TextCodecOp::BinToHex => "Converted binary to hex.",
+                srx_editor::TextCodecOp::StripControlChars => "Stripped control characters.",
+                srx_editor::TextCodecOp::KeepLettersOnly => "Kept letters only.",
+                srx_editor::TextCodecOp::KeepAlphanumeric => "Kept alphanumeric characters only.",
+                srx_editor::TextCodecOp::SortWordsPerLine => "Sorted words on each line.",
             }
             .to_owned()
         } else {
@@ -5422,6 +5494,23 @@ impl SharbhDesktopView {
             "Only one cursor active.".to_owned()
         };
         Ok(changed)
+    }
+
+    /// Keeps only even-indexed (`keep_odd == false`) or odd-indexed (`keep_odd == true`)
+    /// cursors in 0-based order.
+    pub fn keep_alternating_cursors(&mut self, keep_odd: bool) -> Result<usize, SurfaceError> {
+        let dropped = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            doc.keep_alternating_cursors(keep_odd)
+        } else {
+            0
+        };
+        self.workspace.sync_active_doc_into_map();
+        self.status_message = if keep_odd {
+            format!("Kept odd cursors (dropped {dropped}).")
+        } else {
+            format!("Kept even cursors (dropped {dropped}).")
+        };
+        Ok(dropped)
     }
 
     /// Duplicates each non-empty non-overlapping selection inline right after itself.

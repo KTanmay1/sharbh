@@ -1733,6 +1733,18 @@ impl TuiEditorState {
         changed
     }
 
+    /// Keeps only even-indexed (`keep_odd == false`) or odd-indexed (`keep_odd == true`)
+    /// cursors in 0-based order, returning how many cursors were dropped.
+    pub fn keep_alternating_cursors(&mut self, keep_odd: bool) -> usize {
+        let dropped = self.session.cursors.keep_alternating_cursors(keep_odd);
+        self.status_message = if keep_odd {
+            format!("Kept odd cursors (dropped {dropped}).")
+        } else {
+            format!("Kept even cursors (dropped {dropped}).")
+        };
+        dropped
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, TuiError> {
         if self.is_large_file_mode() {
@@ -3667,6 +3679,48 @@ impl TuiEditorState {
             "editor.drop_first_cursor" => {
                 let _ = self.drop_first_cursor();
             }
+            "editor.sort_lines_by_last_word_desc" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByLastWordDesc)?;
+            }
+            "editor.split_lines_on_tab" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnTab)?;
+            }
+            "editor.toggle_numbered_list" => {
+                self.sort_lines(srx_editor::LinePermuteOp::ToggleNumberedList)?;
+            }
+            "editor.sort_lines_by_extension" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByExtension)?;
+            }
+            "editor.hex_to_bin" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::HexToBin)?;
+            }
+            "editor.bin_to_hex" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::BinToHex)?;
+            }
+            "editor.strip_control_chars" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::StripControlChars)?;
+            }
+            "editor.keep_letters_only" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepLettersOnly)?;
+            }
+            "editor.keep_alphanumeric" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::KeepAlphanumeric)?;
+            }
+            "editor.sort_words_per_line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLine)?;
+            }
+            "editor.keep_even_cursors" => {
+                let _ = self.keep_alternating_cursors(false);
+            }
+            "editor.keep_odd_cursors" => {
+                let _ = self.keep_alternating_cursors(true);
+            }
+            "editor.align_on_pipe" => {
+                let _ = self.align_on_delimiter('|')?;
+            }
+            "editor.align_on_comma" => {
+                let _ = self.align_on_delimiter(',')?;
+            }
             "file.copy_filename" => {
                 let name = self
                     .rel_path
@@ -5568,6 +5622,129 @@ ensure_newline_at_eof_on_save = true
                 .is_err()
         );
         assert!(ro.wrap_selections('"', '"').is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tui_editor_sublime_wave6f_last_word_desc_tab_numbered_ext_radix_filter_sort_words_align_alt()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut lwd = TuiEditorState::open_text("lwd.txt", "z Beta\na alpha\nm Gamma\n");
+        lwd.sort_lines(srx_editor::LinePermuteOp::SortByLastWordDesc)?;
+        assert_eq!(lwd.text(), "m Gamma\nz Beta\na alpha\n");
+
+        let mut tb = TuiEditorState::open_text("tb.txt", "a\t b\t\tc\n");
+        tb.sort_lines(srx_editor::LinePermuteOp::SplitOnTab)?;
+        assert_eq!(tb.text(), "a\nb\nc\n");
+
+        let mut nl = TuiEditorState::open_text("nl.txt", "  alpha\n\n  beta\n");
+        nl.sort_lines(srx_editor::LinePermuteOp::ToggleNumberedList)?;
+        assert_eq!(nl.text(), "  1. alpha\n\n  2. beta\n");
+        nl.sort_lines(srx_editor::LinePermuteOp::ToggleNumberedList)?;
+        assert_eq!(nl.text(), "  alpha\n\n  beta\n");
+
+        let mut ex =
+            TuiEditorState::open_text("ex.txt", "Makefile\nsrc/main.rs\nweb/app.css\nCargo.toml\n");
+        ex.sort_lines(srx_editor::LinePermuteOp::SortByExtension)?;
+        assert_eq!(
+            ex.text(),
+            "web/app.css\nsrc/main.rs\nCargo.toml\nMakefile\n"
+        );
+
+        let mut cc = TuiEditorState::open_text("cc.txt", "a\0b\x07c\te\n");
+        assert!(cc.transform_text_codec(srx_editor::TextCodecOp::StripControlChars)?);
+        assert_eq!(cc.text(), "abc\te\n");
+
+        let mut kl = TuiEditorState::open_text("kl.txt", "a1-b2! c");
+        assert!(kl.transform_text_codec(srx_editor::TextCodecOp::KeepLettersOnly)?);
+        assert_eq!(kl.text(), "abc");
+
+        let mut ka = TuiEditorState::open_text("ka.txt", "a1-b2! c");
+        assert!(ka.transform_text_codec(srx_editor::TextCodecOp::KeepAlphanumeric)?);
+        assert_eq!(ka.text(), "a1b2c");
+
+        let mut sw = TuiEditorState::open_text("sw.txt", "pear Apple banana\n2 1");
+        assert!(sw.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLine)?);
+        assert_eq!(sw.text(), "Apple banana pear\n1 2");
+
+        let mut km = TuiEditorState::open_text("km.txt", "0x0a");
+        km.import_sublime_keymap(
+            r#"[
+                { "keys": ["super+alt+b"], "command": "hex_to_bin" },
+                { "keys": ["super+alt+h"], "command": "bin_to_hex" },
+                { "keys": ["super+alt+p"], "command": "align_on_pipe" },
+                { "keys": ["super+alt+c"], "command": "align_on_comma" },
+                { "keys": ["super+alt+e"], "command": "keep_even_cursors" },
+                { "keys": ["super+alt+o"], "command": "keep_odd_cursors" }
+            ]"#,
+        )?;
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+b")?,
+            Some("editor.hex_to_bin".to_owned())
+        );
+        assert_eq!(km.text(), "0b1010");
+        km.select_all();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+h")?,
+            Some("editor.bin_to_hex".to_owned())
+        );
+        assert_eq!(km.text(), "0xa");
+
+        let mut ap = TuiEditorState::open_text("ap.txt", "a | 1\nlong | 2\n");
+        ap.import_sublime_keymap(r#"[{ "keys": ["super+alt+p"], "command": "align_on_pipe" }]"#)?;
+        ap.select_all();
+        assert_eq!(
+            ap.dispatch_imported_sublime_chord("Primary+Alt+p")?,
+            Some("editor.align_on_pipe".to_owned())
+        );
+        assert_eq!(ap.text(), "a    | 1\nlong | 2\n");
+
+        let mut ac = TuiEditorState::open_text("ac.txt", "a, 1\nlong, 2\n");
+        ac.import_sublime_keymap(r#"[{ "keys": ["super+alt+c"], "command": "align_on_comma" }]"#)?;
+        ac.select_all();
+        assert_eq!(
+            ac.dispatch_imported_sublime_chord("Primary+Alt+c")?,
+            Some("editor.align_on_comma".to_owned())
+        );
+        assert_eq!(ac.text(), "a   , 1\nlong, 2\n");
+
+        km.session.cursors.selections = (0..4)
+            .map(|i| srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(i),
+                head: srx_editor::CharOffset(i),
+                preferred_col: None,
+            })
+            .collect();
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+e")?,
+            Some("editor.keep_even_cursors".to_owned())
+        );
+        assert_eq!(km.session.cursors.selections.len(), 2);
+        assert_eq!(
+            km.dispatch_imported_sublime_chord("Primary+Alt+o")?,
+            Some("editor.keep_odd_cursors".to_owned())
+        );
+        assert_eq!(km.session.cursors.selections.len(), 1);
+        assert_eq!(
+            km.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(2), srx_editor::CharOffset(2))
+        );
+
+        let mut ro = TuiEditorState::open_text("ro.txt", "a | 1\nlong | 2\n");
+        ro.session.large_file_readonly = true;
+        ro.session.cursors.selections = (0..2)
+            .map(|i| srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(i),
+                head: srx_editor::CharOffset(i),
+                preferred_col: None,
+            })
+            .collect();
+        assert_eq!(ro.keep_alternating_cursors(false), 1);
+        assert!(ro.align_on_delimiter('|').is_err());
+        assert!(
+            ro.sort_lines(srx_editor::LinePermuteOp::ToggleNumberedList)
+                .is_err()
+        );
         Ok(())
     }
 }

@@ -2820,6 +2820,18 @@ impl EditorDocument {
         changed
     }
 
+    /// Keeps only even-indexed (`keep_odd == false`) or odd-indexed (`keep_odd == true`)
+    /// cursors in 0-based order, returning how many cursors were dropped.
+    pub fn keep_alternating_cursors(&mut self, keep_odd: bool) -> usize {
+        self.sync_single_caret_if_line_col_moved();
+        self.push_soft_undo();
+        let dropped = self.cursors.keep_alternating_cursors(keep_odd);
+        if dropped > 0 {
+            self.sync_cursor_line_col_from_state();
+        }
+        dropped
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self, kiosk_tv: bool) -> Result<usize, SurfaceError> {
         if kiosk_tv {

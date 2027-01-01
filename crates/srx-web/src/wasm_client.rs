@@ -1476,6 +1476,12 @@ impl WebEditorIsland {
         self.session.cursors.drop_first_cursor()
     }
 
+    /// Keeps only even-indexed (`keep_odd == false`) or odd-indexed (`keep_odd == true`)
+    /// cursors in 0-based order, returning how many cursors were dropped.
+    pub fn keep_alternating_cursors(&mut self, keep_odd: bool) -> usize {
+        self.session.cursors.keep_alternating_cursors(keep_odd)
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, WebError> {
         let (edits, after) = self
@@ -3366,6 +3372,86 @@ mod issue_1291_tests {
         assert_eq!(
             dc.session.cursors.selections[0].ordered(),
             (srx_editor::CharOffset(3), srx_editor::CharOffset(5))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wave6f_web_editor_island_last_word_desc_tab_numbered_ext_radix_filter_sort_words_align_alt()
+    -> Result<(), WebError> {
+        let mut lwd = WebEditorIsland::open_text("lwd.txt", "z Beta\na alpha\nm Gamma\n");
+        lwd.sort_lines(LinePermuteOp::SortByLastWordDesc)?;
+        assert_eq!(lwd.text(), "m Gamma\nz Beta\na alpha\n");
+
+        let mut tb = WebEditorIsland::open_text("tb.txt", "a\t b\t\tc\n");
+        tb.sort_lines(LinePermuteOp::SplitOnTab)?;
+        assert_eq!(tb.text(), "a\nb\nc\n");
+
+        let mut nl = WebEditorIsland::open_text("nl.txt", "  alpha\n\n  beta\n");
+        nl.sort_lines(LinePermuteOp::ToggleNumberedList)?;
+        assert_eq!(nl.text(), "  1. alpha\n\n  2. beta\n");
+        nl.sort_lines(LinePermuteOp::ToggleNumberedList)?;
+        assert_eq!(nl.text(), "  alpha\n\n  beta\n");
+
+        let mut ex = WebEditorIsland::open_text(
+            "ex.txt",
+            "Makefile\nsrc/main.rs\nweb/app.css\nCargo.toml\n",
+        );
+        ex.sort_lines(LinePermuteOp::SortByExtension)?;
+        assert_eq!(
+            ex.text(),
+            "web/app.css\nsrc/main.rs\nCargo.toml\nMakefile\n"
+        );
+
+        let mut hx = WebEditorIsland::open_text("hx.txt", "0x0a");
+        hx.select_all();
+        assert!(hx.transform_text_codec(TextCodecOp::HexToBin)?);
+        assert_eq!(hx.text(), "0b1010");
+        hx.select_all();
+        assert!(hx.transform_text_codec(TextCodecOp::BinToHex)?);
+        assert_eq!(hx.text(), "0xa");
+
+        let mut cc = WebEditorIsland::open_text("cc.txt", "a\0b\x07c\te\n");
+        assert!(cc.transform_text_codec(TextCodecOp::StripControlChars)?);
+        assert_eq!(cc.text(), "abc\te\n");
+
+        let mut kl = WebEditorIsland::open_text("kl.txt", "a1-b2! c");
+        assert!(kl.transform_text_codec(TextCodecOp::KeepLettersOnly)?);
+        assert_eq!(kl.text(), "abc");
+
+        let mut ka = WebEditorIsland::open_text("ka.txt", "a1-b2! c");
+        assert!(ka.transform_text_codec(TextCodecOp::KeepAlphanumeric)?);
+        assert_eq!(ka.text(), "a1b2c");
+
+        let mut sw = WebEditorIsland::open_text("sw.txt", "pear Apple banana\n2 1");
+        assert!(sw.transform_text_codec(TextCodecOp::SortWordsPerLine)?);
+        assert_eq!(sw.text(), "Apple banana pear\n1 2");
+
+        let mut ap = WebEditorIsland::open_text("ap.txt", "a | 1\nlong | 2\n");
+        ap.select_all();
+        assert_eq!(ap.align_on_delimiter('|')?, 1);
+        assert_eq!(ap.text(), "a    | 1\nlong | 2\n");
+
+        let mut ac = WebEditorIsland::open_text("ac.txt", "a, 1\nlong, 2\n");
+        ac.select_all();
+        assert_eq!(ac.align_on_delimiter(',')?, 1);
+        assert_eq!(ac.text(), "a   , 1\nlong, 2\n");
+
+        let mut mc = WebEditorIsland::open_text("mc.txt", "aa bb cc dd");
+        mc.session.cursors.selections = (0..4)
+            .map(|i| srx_editor::CursorSelection {
+                anchor: srx_editor::CharOffset(i * 3),
+                head: srx_editor::CharOffset(i * 3 + 2),
+                preferred_col: None,
+            })
+            .collect();
+        assert_eq!(mc.keep_alternating_cursors(false), 2);
+        assert_eq!(mc.session.cursors.selections.len(), 2);
+        assert_eq!(mc.keep_alternating_cursors(true), 1);
+        assert_eq!(mc.session.cursors.selections.len(), 1);
+        assert_eq!(
+            mc.session.cursors.selections[0].ordered(),
+            (srx_editor::CharOffset(6), srx_editor::CharOffset(8))
         );
         Ok(())
     }
