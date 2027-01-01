@@ -1683,6 +1683,30 @@ async fn handle_client(
     }
 
     if req.method == "POST"
+        && (req.path == "/api/v1/schedules" || req.path.starts_with("/api/v1/schedules/"))
+        && let Err(msg) = validate_gateway_schedule_body(&req.path, &req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
+        && req.path.starts_with("/api/v1/subagents/")
+        && let Err(msg) = validate_gateway_subagent_body(&req.path, &req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
+        && req.path.starts_with("/api/v1/learn/")
+        && let Err(msg) = validate_gateway_learn_body(&req.path, &req.body)
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
         && req.path == "/api/v1/approvals/decide"
         && let Err(msg) = validate_gateway_approval_decide_body(&req.body)
     {
@@ -7193,6 +7217,239 @@ fn validate_gateway_browser_body(path: &str, body: &[u8]) -> Result<(), &'static
     Ok(())
 }
 
+fn has_unsafe_gateway_multiline_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\t' && c != '\r') || crate::is_invisible_format(c)
+    })
+}
+
+fn is_valid_gateway_uuid(raw: &str) -> bool {
+    if has_unsafe_gateway_field_char(raw) {
+        return false;
+    }
+    let t = raw.trim();
+    let bytes = t.as_bytes();
+    if bytes.len() == 36 {
+        return bytes[8] == b'-'
+            && bytes[13] == b'-'
+            && bytes[18] == b'-'
+            && bytes[23] == b'-'
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit());
+    }
+    bytes.len() == 32 && bytes.iter().all(u8::is_ascii_hexdigit)
+}
+
+fn is_valid_gateway_subagent_id(raw: &str) -> bool {
+    if has_unsafe_gateway_field_char(raw) {
+        return false;
+    }
+    let t = raw.trim();
+    !t.is_empty()
+        && t.len() <= 64
+        && !t.starts_with('-')
+        && !t.contains('/')
+        && !t.contains('\\')
+        && !t.contains("..")
+        && !t.chars().any(char::is_whitespace)
+}
+
+fn is_valid_gateway_learn_target(kind: &str, slug: &str) -> bool {
+    if has_unsafe_gateway_field_char(kind) || has_unsafe_gateway_field_char(slug) {
+        return false;
+    }
+    if !matches!(kind.trim().to_ascii_lowercase().as_str(), "rule" | "skill") {
+        return false;
+    }
+    let s = slug.trim();
+    !s.is_empty()
+        && s.len() <= 48
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn validate_gateway_schedule_body(path: &str, body: &[u8]) -> Result<(), &'static str> {
+    match path {
+        "/api/v1/schedules" => {
+            let req: srx_proto::ScheduleCreateReq =
+                serde_json::from_slice(body).map_err(|_| "invalid schedule create payload")?;
+            match (&req.cron_expr, req.one_shot_delay_secs) {
+                (Some(c), None) => {
+                    let trimmed = c.trim();
+                    if has_unsafe_gateway_field_char(c) || trimmed.is_empty() || trimmed.len() > 128
+                    {
+                        return Err("schedule cron_expr is invalid");
+                    }
+                }
+                (None, Some(secs)) => {
+                    if !(1..=31_536_000).contains(&secs) {
+                        return Err("one_shot_delay_secs must be within 1..=31536000");
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    return Err("set either cron_expr or one_shot_delay_secs, not both");
+                }
+                (None, None) => {
+                    return Err("schedule requires cron_expr or one_shot_delay_secs");
+                }
+            }
+            if req.prompt_text.trim().is_empty()
+                || req.prompt_text.len() > 8_192
+                || req.prompt_text.chars().any(|c| {
+                    (c.is_control() && c != '\n' && c != '\t') || crate::is_invisible_format(c)
+                })
+            {
+                return Err("schedule prompt_text is invalid");
+            }
+            if req.repo_root.len() > 1_024
+                || has_unsafe_gateway_field_char(&req.repo_root)
+                || std::path::Path::new(req.repo_root.trim())
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err("schedule repo_root is invalid");
+            }
+        }
+        "/api/v1/schedules/delete" | "/api/v1/schedules/run-now" => {
+            let req: srx_proto::ScheduleIdReq =
+                serde_json::from_slice(body).map_err(|_| "invalid schedule id payload")?;
+            if !is_valid_gateway_uuid(&req.automation_id) {
+                return Err("schedule automation_id is invalid");
+            }
+        }
+        "/api/v1/schedules/toggle" => {
+            let req: srx_proto::ScheduleToggleReq =
+                serde_json::from_slice(body).map_err(|_| "invalid schedule toggle payload")?;
+            if !is_valid_gateway_uuid(&req.automation_id) {
+                return Err("schedule automation_id is invalid");
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_gateway_subagent_body(path: &str, body: &[u8]) -> Result<(), &'static str> {
+    match path {
+        "/api/v1/subagents/spawn" => {
+            let req: srx_proto::SubagentSpawnReq =
+                serde_json::from_slice(body).map_err(|_| "invalid subagent spawn payload")?;
+            if has_unsafe_gateway_field_char(&req.type_name)
+                || has_unsafe_gateway_field_char(&req.role)
+                || has_unsafe_gateway_multiline_char(&req.prompt)
+            {
+                return Err("subagent spawn contains invalid characters");
+            }
+            let type_name = req.type_name.trim();
+            let role = req.role.trim();
+            let prompt = req.prompt.trim();
+            if type_name.is_empty()
+                || type_name.len() > 64
+                || type_name.starts_with('-')
+                || type_name.contains('/')
+                || type_name.contains('\\')
+                || type_name.contains("..")
+                || type_name.chars().any(char::is_whitespace)
+            {
+                return Err("subagent type_name is invalid");
+            }
+            if role.is_empty() || role.len() > 96 {
+                return Err("subagent role is invalid");
+            }
+            if prompt.is_empty() || prompt.len() > 8_192 {
+                return Err("subagent prompt is invalid");
+            }
+            if let Some(mode) = req.workspace_mode.as_deref()
+                && !matches!(mode, "inherit" | "share" | "branch")
+            {
+                return Err("subagent workspace_mode is invalid");
+            }
+        }
+        "/api/v1/subagents/message" => {
+            let req: srx_proto::SubagentMessageReq =
+                serde_json::from_slice(body).map_err(|_| "invalid subagent message payload")?;
+            if !is_valid_gateway_subagent_id(&req.conversation_id) {
+                return Err("subagent conversation_id is invalid");
+            }
+            let msg = req.message.trim();
+            if msg.is_empty()
+                || msg.len() > 8_192
+                || has_unsafe_gateway_multiline_char(&req.message)
+            {
+                return Err("subagent message is invalid");
+            }
+        }
+        "/api/v1/subagents/kill" => {
+            let req: srx_proto::SubagentKillReq =
+                serde_json::from_slice(body).map_err(|_| "invalid subagent kill payload")?;
+            if req.kill_all && req.conversation_id.is_some() {
+                return Err("set either conversation_id or kill_all, not both");
+            }
+            if let Some(cid) = req.conversation_id.as_deref() {
+                if !is_valid_gateway_subagent_id(cid) {
+                    return Err("subagent conversation_id is invalid");
+                }
+            } else if !req.kill_all {
+                return Err("set conversation_id or kill_all");
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_gateway_learn_body(path: &str, body: &[u8]) -> Result<(), &'static str> {
+    match path {
+        "/api/v1/learn/draft" => {
+            let req: srx_proto::LearnDraftReq =
+                serde_json::from_slice(body).map_err(|_| "invalid learn draft payload")?;
+            if !is_valid_gateway_learn_target(&req.kind, &req.slug) {
+                return Err("learn kind or slug is invalid");
+            }
+            if has_unsafe_gateway_field_char(&req.title)
+                || has_unsafe_gateway_multiline_char(&req.body)
+            {
+                return Err("learn draft contains invalid characters");
+            }
+            let title = req.title.trim();
+            let content = req.body.trim();
+            if title.is_empty() || title.len() > 160 {
+                return Err("learn title is invalid");
+            }
+            if content.is_empty() || content.len() > 64 * 1024 {
+                return Err("learn body is invalid");
+            }
+        }
+        "/api/v1/learn/apply" => {
+            let req: srx_proto::LearnApplyReq =
+                serde_json::from_slice(body).map_err(|_| "invalid learn apply payload")?;
+            if !is_valid_gateway_learn_target(&req.kind, &req.slug) {
+                return Err("learn kind or slug is invalid");
+            }
+            if req.markdown.is_empty()
+                || req.markdown.len() > 64 * 1024
+                || has_unsafe_gateway_multiline_char(&req.markdown)
+            {
+                return Err("learn markdown is invalid");
+            }
+            if has_unsafe_gateway_field_char(&req.confirmed_sha256_hex) {
+                return Err("confirmed_sha256_hex contains invalid characters");
+            }
+            let digest = req.confirmed_sha256_hex.trim();
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("confirmed_sha256_hex must be a 64-character hex digest");
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod opencode_tests {
     use super::*;
@@ -10282,6 +10539,131 @@ mod opencode_tests {
             ("/api/v1/browser/close", br#"{"profile":"a/b"}"#.as_slice()),
         ] {
             assert!(validate_gateway_browser_body(path, bad_body).is_err());
+        }
+    }
+
+    #[test]
+    fn wave34_gateway_validates_schedules_subagents_and_learn_fail_closed() {
+        let valid_uuid = "01940000-0000-7000-8000-000000000001";
+        let valid_hex = "0".repeat(64);
+        let ok_sched_create =
+            br#"{"repo_root":".","cron_expr":"0 * * * *","prompt_text":"Ping","enabled":true}"#
+                .to_vec();
+        let ok_sched_id = format!(r#"{{"automation_id":"{valid_uuid}"}}"#).into_bytes();
+        let ok_sched_toggle =
+            format!(r#"{{"automation_id":"{valid_uuid}","enabled":false}}"#).into_bytes();
+
+        assert!(validate_gateway_schedule_body("/api/v1/schedules", &ok_sched_create).is_ok());
+        assert!(validate_gateway_schedule_body("/api/v1/schedules/delete", &ok_sched_id).is_ok());
+        assert!(validate_gateway_schedule_body("/api/v1/schedules/run-now", &ok_sched_id).is_ok());
+        assert!(
+            validate_gateway_schedule_body("/api/v1/schedules/toggle", &ok_sched_toggle).is_ok()
+        );
+
+        for (path, bad) in [
+            (
+                "/api/v1/schedules",
+                br#"{"repo_root":".","cron_expr":"0 * * * *","one_shot_delay_secs":60,"prompt_text":"Ping"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/schedules",
+                br#"{"repo_root":"../escape","cron_expr":"0 * * * *","prompt_text":"Ping"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/schedules",
+                br#"{"repo_root":".","cron_expr":"0 * * * *\u202e","prompt_text":"Ping"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/schedules/delete",
+                br#"{"automation_id":"bad-uuid"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/schedules/toggle",
+                br#"{"automation_id":"01940000-0000-7000-8000-000000000001\u202e","enabled":true}"#.as_slice(),
+            ),
+            (
+                "/api/v1/schedules/run-now",
+                br#"{"automation_id":"01940000-0000-7000-8000-000000000001\n"}"#.as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_schedule_body(path, bad).is_err());
+        }
+
+        for (path, ok) in [
+            (
+                "/api/v1/subagents/spawn",
+                br#"{"type_name":"research","role":"Auditor","prompt":"Check code","workspace_mode":"inherit"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/subagents/message",
+                br#"{"conversation_id":"sa-019400000001","message":"Continue"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/subagents/kill",
+                br#"{"conversation_id":"sa-019400000001","kill_all":false}"#.as_slice(),
+            ),
+            (
+                "/api/v1/subagents/kill",
+                br#"{"kill_all":true}"#.as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_subagent_body(path, ok).is_ok());
+        }
+
+        for (path, bad) in [
+            (
+                "/api/v1/subagents/spawn",
+                br#"{"type_name":"../bad","role":"Auditor","prompt":"Check"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/subagents/spawn",
+                br#"{"type_name":"research","role":"Auditor","prompt":"Check","workspace_mode":"root"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/subagents/message",
+                br#"{"conversation_id":"sa-1\u202e","message":"Hi"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/subagents/kill",
+                br#"{"conversation_id":"sa-1","kill_all":true}"#.as_slice(),
+            ),
+            (
+                "/api/v1/subagents/kill",
+                br#"{"kill_all":false}"#.as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_subagent_body(path, bad).is_err());
+        }
+
+        let ok_learn_draft =
+            br#"{"kind":"rule","slug":"retry-policy","title":"Retry","body":"Use backoff"}"#;
+        let ok_learn_apply = format!(
+            r#"{{"kind":"skill","slug":"my-skill","markdown":"\# Skill\n\nBody\n","confirmed_sha256_hex":"{valid_hex}"}}"#
+        )
+        .replace("\\#", "#")
+        .into_bytes();
+        assert!(validate_gateway_learn_body("/api/v1/learn/draft", ok_learn_draft).is_ok());
+        assert!(validate_gateway_learn_body("/api/v1/learn/apply", &ok_learn_apply).is_ok());
+
+        for (path, bad) in [
+            (
+                "/api/v1/learn/draft",
+                br#"{"kind":"other","slug":"retry-policy","title":"Retry","body":"Body"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/learn/draft",
+                br#"{"kind":"rule","slug":"Bad_Slug","title":"Retry","body":"Body"}"#.as_slice(),
+            ),
+            (
+                "/api/v1/learn/apply",
+                br##"{"kind":"rule","slug":"retry-policy","markdown":"# Bad\u202e","confirmed_sha256_hex":"0000000000000000000000000000000000000000000000000000000000000000"}"##.as_slice(),
+            ),
+            (
+                "/api/v1/learn/apply",
+                br##"{"kind":"rule","slug":"retry-policy","markdown":"# Ok\n","confirmed_sha256_hex":"not-hex"}"##.as_slice(),
+            ),
+        ] {
+            assert!(validate_gateway_learn_body(path, bad).is_err());
         }
     }
 }

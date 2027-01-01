@@ -23134,6 +23134,8 @@ fn dispatch(
             let parsed: Result<ScheduleCreateReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid schedule create JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_schedule_create(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -23195,6 +23197,8 @@ fn dispatch(
             let parsed: Result<ScheduleIdReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid schedule delete JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_schedule_id(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -23251,6 +23255,8 @@ fn dispatch(
             let parsed: Result<ScheduleToggleReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid schedule toggle JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_schedule_toggle(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -23312,6 +23318,8 @@ fn dispatch(
             let parsed: Result<ScheduleIdReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid schedule run JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_schedule_id(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -25320,41 +25328,45 @@ fn dispatch(
                             .cloned()
                             .unwrap_or_else(|| "Researcher".to_owned());
                         let prompt = form.get("prompt").cloned().unwrap_or_default();
-                        match spawn_daemon_subagent(
-                            sd,
-                            &SubagentSpawnReq {
-                                type_name,
-                                role,
-                                prompt,
-                                workspace_mode: Some("inherit".to_owned()),
-                            },
-                        ) {
-                            Ok(sa) => (
-                                "alert-ok",
-                                format!("Spawned subagent {}.", sa.conversation_id),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let spawn_req = SubagentSpawnReq {
+                            type_name,
+                            role,
+                            prompt,
+                            workspace_mode: Some("inherit".to_owned()),
+                        };
+                        if let Err(msg) = validate_web_subagent_spawn(&spawn_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match spawn_daemon_subagent(sd, &spawn_req) {
+                                Ok(sa) => (
+                                    "alert-ok",
+                                    format!("Spawned subagent {}.", sa.conversation_id),
+                                ),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/subagents/message" => {
                         let conversation_id =
                             form.get("conversation_id").cloned().unwrap_or_default();
                         let message = form.get("message").cloned().unwrap_or_default();
-                        match message_daemon_subagent(
-                            sd,
-                            &SubagentMessageReq {
-                                conversation_id,
-                                message,
-                            },
-                        ) {
-                            Ok(r) => (
-                                "alert-ok",
-                                format!(
-                                    "Delivered to {} (inbox={}).",
-                                    r.conversation_id, r.inbox_len
+                        let msg_req = SubagentMessageReq {
+                            conversation_id,
+                            message,
+                        };
+                        if let Err(msg) = validate_web_subagent_message(&msg_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match message_daemon_subagent(sd, &msg_req) {
+                                Ok(r) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Delivered to {} (inbox={}).",
+                                        r.conversation_id, r.inbox_len
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/subagents/kill" => {
@@ -25363,18 +25375,20 @@ fn dispatch(
                             .filter(|s| !s.is_empty())
                             .cloned();
                         let kill_all = conversation_id.is_none();
-                        match kill_daemon_subagent(
-                            sd,
-                            &SubagentKillReq {
-                                conversation_id,
-                                kill_all,
-                            },
-                        ) {
-                            Ok(r) => (
-                                "alert-ok",
-                                format!("Killed {} subagent(s).", r.killed_count),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let kill_req = SubagentKillReq {
+                            conversation_id,
+                            kill_all,
+                        };
+                        if let Err(msg) = validate_web_subagent_kill(&kill_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match kill_daemon_subagent(sd, &kill_req) {
+                                Ok(r) => (
+                                    "alert-ok",
+                                    format!("Killed {} subagent(s).", r.killed_count),
+                                ),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/schedules/create" => {
@@ -25383,57 +25397,73 @@ fn dispatch(
                             .filter(|s| !s.trim().is_empty())
                             .cloned();
                         let prompt_text = form.get("prompt_text").cloned().unwrap_or_default();
-                        match create_daemon_schedule(
-                            sd,
-                            &ScheduleCreateReq {
-                                repo_root: form
-                                    .get("repo_root")
-                                    .cloned()
-                                    .unwrap_or_else(|| ".".to_owned()),
-                                cron_expr,
-                                one_shot_delay_secs: None,
-                                prompt_text,
-                                autonomy_mode: None,
-                                egress_tier: None,
-                                enabled: true,
-                            },
-                        ) {
-                            Ok(s) => ("alert-ok", format!("Created schedule {}.", s.automation_id)),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let create_req = ScheduleCreateReq {
+                            repo_root: form
+                                .get("repo_root")
+                                .cloned()
+                                .unwrap_or_else(|| ".".to_owned()),
+                            cron_expr,
+                            one_shot_delay_secs: None,
+                            prompt_text,
+                            autonomy_mode: None,
+                            egress_tier: None,
+                            enabled: true,
+                        };
+                        if let Err(msg) = validate_web_schedule_create(&create_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match create_daemon_schedule(sd, &create_req) {
+                                Ok(s) => {
+                                    ("alert-ok", format!("Created schedule {}.", s.automation_id))
+                                }
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/schedules/toggle" => {
                         let automation_id = form.get("id").cloned().unwrap_or_default();
                         let enabled = form.get("enabled").is_some_and(|v| v == "1" || v == "true");
-                        match toggle_daemon_schedule(
-                            sd,
-                            &ScheduleToggleReq {
-                                automation_id,
-                                enabled,
-                            },
-                        ) {
-                            Ok(s) => (
-                                "alert-ok",
-                                format!("Schedule {} enabled={}.", s.automation_id, s.enabled),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let toggle_req = ScheduleToggleReq {
+                            automation_id,
+                            enabled,
+                        };
+                        if let Err(msg) = validate_web_schedule_toggle(&toggle_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match toggle_daemon_schedule(sd, &toggle_req) {
+                                Ok(s) => (
+                                    "alert-ok",
+                                    format!("Schedule {} enabled={}.", s.automation_id, s.enabled),
+                                ),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/schedules/run-now" => {
                         let automation_id = form.get("id").cloned().unwrap_or_default();
-                        match run_daemon_schedule_now(sd, &ScheduleIdReq { automation_id }) {
-                            Ok(s) => (
-                                "alert-ok",
-                                format!("Triggered schedule {}.", s.automation_id),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let id_req = ScheduleIdReq { automation_id };
+                        if let Err(msg) = validate_web_schedule_id(&id_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match run_daemon_schedule_now(sd, &id_req) {
+                                Ok(s) => (
+                                    "alert-ok",
+                                    format!("Triggered schedule {}.", s.automation_id),
+                                ),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/schedules/delete" => {
                         let automation_id = form.get("id").cloned().unwrap_or_default();
-                        match delete_daemon_schedule(sd, &ScheduleIdReq { automation_id }) {
-                            Ok(_) => ("alert-ok", "Deleted schedule.".to_owned()),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let id_req = ScheduleIdReq { automation_id };
+                        if let Err(msg) = validate_web_schedule_id(&id_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match delete_daemon_schedule(sd, &id_req) {
+                                Ok(_) => ("alert-ok", "Deleted schedule.".to_owned()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/learn/draft" => {
@@ -25444,24 +25474,26 @@ fn dispatch(
                         let slug = form.get("slug").cloned().unwrap_or_default();
                         let title = slug.replace('-', " ");
                         let body = form.get("body").cloned().unwrap_or_default();
-                        match draft_daemon_learn(
-                            sd,
-                            &LearnDraftReq {
-                                kind,
-                                slug,
-                                title,
-                                body,
-                            },
-                        ) {
-                            Ok(d) => (
-                                "alert-ok",
-                                format!(
-                                    "Drafted {} (sha256={}).",
-                                    d.target_rel_path,
-                                    &d.content_sha256_hex[..d.content_sha256_hex.len().min(12)]
+                        let draft_req = LearnDraftReq {
+                            kind,
+                            slug,
+                            title,
+                            body,
+                        };
+                        if let Err(msg) = validate_web_learn_draft(&draft_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match draft_daemon_learn(sd, &draft_req) {
+                                Ok(d) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Drafted {} (sha256={}).",
+                                        d.target_rel_path,
+                                        &d.content_sha256_hex[..d.content_sha256_hex.len().min(12)]
+                                    ),
                                 ),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/learn/apply" => {
@@ -25475,20 +25507,25 @@ fn dispatch(
                             .get("confirmed_sha256_hex")
                             .cloned()
                             .unwrap_or_default();
-                        match apply_daemon_learn(
-                            sd,
-                            &LearnApplyReq {
-                                kind,
-                                slug,
-                                markdown,
-                                confirmed_sha256_hex,
-                            },
-                        ) {
-                            Ok(r) => (
-                                "alert-ok",
-                                format!("Applied {} ({} B).", r.target_rel_path, r.bytes_written),
-                            ),
-                            Err(e) => ("alert-bad", e.to_string()),
+                        let apply_req = LearnApplyReq {
+                            kind,
+                            slug,
+                            markdown,
+                            confirmed_sha256_hex,
+                        };
+                        if let Err(msg) = validate_web_learn_apply(&apply_req) {
+                            ("alert-bad", msg.to_owned())
+                        } else {
+                            match apply_daemon_learn(sd, &apply_req) {
+                                Ok(r) => (
+                                    "alert-ok",
+                                    format!(
+                                        "Applied {} ({} B).",
+                                        r.target_rel_path, r.bytes_written
+                                    ),
+                                ),
+                                Err(e) => ("alert-bad", e.to_string()),
+                            }
                         }
                     }
                     "/workspace/daemon/browser/open" => {
@@ -27245,6 +27282,8 @@ fn dispatch(
             let parsed: Result<SubagentSpawnReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid subagent spawn JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_subagent_spawn(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -27292,6 +27331,8 @@ fn dispatch(
             let parsed: Result<SubagentMessageReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid subagent message JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_subagent_message(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -27339,6 +27380,8 @@ fn dispatch(
             let parsed: Result<SubagentKillReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid subagent kill JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_subagent_kill(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -27386,6 +27429,8 @@ fn dispatch(
             let parsed: Result<LearnDraftReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid learn draft JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_learn_draft(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -27433,6 +27478,8 @@ fn dispatch(
             let parsed: Result<LearnApplyReq, WebError> = serde_json::from_slice(&req.body)
                 .map_err(|e| WebError::BadRequest(format!("Invalid learn apply JSON: {e}")));
             match parsed.and_then(|req_body| {
+                validate_web_learn_apply(&req_body)
+                    .map_err(|msg| WebError::BadRequest(msg.to_owned()))?;
                 let sd = cfg
                     .state_dir
                     .as_deref()
@@ -32129,6 +32176,144 @@ mod editor_web_tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn wave34_web_validates_schedules_subagents_and_learn_fail_closed() {
+        let valid_uuid = "01940000-0000-7000-8000-000000000001";
+        let valid_hex = "0".repeat(64);
+        assert!(
+            validate_web_schedule_create(&ScheduleCreateReq {
+                repo_root: ".".to_owned(),
+                cron_expr: Some("0 * * * *".to_owned()),
+                one_shot_delay_secs: None,
+                prompt_text: "Ping".to_owned(),
+                autonomy_mode: None,
+                egress_tier: None,
+                enabled: true,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_schedule_create(&ScheduleCreateReq {
+                repo_root: "../escape".to_owned(),
+                cron_expr: Some("0 * * * *".to_owned()),
+                one_shot_delay_secs: None,
+                prompt_text: "Ping".to_owned(),
+                autonomy_mode: None,
+                egress_tier: None,
+                enabled: true,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_schedule_id(&ScheduleIdReq {
+                automation_id: valid_uuid.to_owned(),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_schedule_id(&ScheduleIdReq {
+                automation_id: format!("{valid_uuid}\u{202E}"),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_schedule_toggle(&ScheduleToggleReq {
+                automation_id: valid_uuid.to_owned(),
+                enabled: false,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_schedule_toggle(&ScheduleToggleReq {
+                automation_id: "bad-id".to_owned(),
+                enabled: true,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_subagent_spawn(&SubagentSpawnReq {
+                type_name: "research".to_owned(),
+                role: "Auditor".to_owned(),
+                prompt: "Audit".to_owned(),
+                workspace_mode: Some("inherit".to_owned()),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_subagent_spawn(&SubagentSpawnReq {
+                type_name: "../escape".to_owned(),
+                role: "Auditor".to_owned(),
+                prompt: "Audit".to_owned(),
+                workspace_mode: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_subagent_message(&SubagentMessageReq {
+                conversation_id: "sa-019400000001".to_owned(),
+                message: "Proceed".to_owned(),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_subagent_message(&SubagentMessageReq {
+                conversation_id: "sa-1\u{202E}".to_owned(),
+                message: "Proceed".to_owned(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_subagent_kill(&SubagentKillReq {
+                conversation_id: None,
+                kill_all: true,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_subagent_kill(&SubagentKillReq {
+                conversation_id: Some("sa-1".to_owned()),
+                kill_all: true,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_learn_draft(&LearnDraftReq {
+                kind: "rule".to_owned(),
+                slug: "retry-policy".to_owned(),
+                title: "Retry".to_owned(),
+                body: "Use backoff.".to_owned(),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_learn_draft(&LearnDraftReq {
+                kind: "rule".to_owned(),
+                slug: "Bad_Slug".to_owned(),
+                title: "Retry".to_owned(),
+                body: "Use backoff.".to_owned(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_web_learn_apply(&LearnApplyReq {
+                kind: "skill".to_owned(),
+                slug: "my-skill".to_owned(),
+                markdown: "# Skill\n\nBody\n".to_owned(),
+                confirmed_sha256_hex: valid_hex,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_web_learn_apply(&LearnApplyReq {
+                kind: "skill".to_owned(),
+                slug: "my-skill".to_owned(),
+                markdown: "# Skill\u{202E}\n".to_owned(),
+                confirmed_sha256_hex: "0".repeat(64),
+            })
+            .is_err()
+        );
+    }
 }
 
 fn extract_outliner_page_title(content: &str, is_org: bool, fallback: &str) -> String {
@@ -33117,6 +33302,213 @@ fn validate_web_browser_history(req: &BrowserHistoryReq) -> Result<(), &'static 
 
 fn validate_web_browser_close(req: &BrowserCloseReq) -> Result<(), &'static str> {
     validate_web_browser_profile(&req.profile)
+}
+
+fn has_unsafe_web_multiline_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\t' && c != '\r')
+            || srx_policy::is_invisible_format(c)
+    })
+}
+
+fn is_valid_web_uuid(raw: &str) -> bool {
+    if has_unsafe_web_form_char(raw) {
+        return false;
+    }
+    let t = raw.trim();
+    let bytes = t.as_bytes();
+    if bytes.len() == 36 {
+        return bytes[8] == b'-'
+            && bytes[13] == b'-'
+            && bytes[18] == b'-'
+            && bytes[23] == b'-'
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit());
+    }
+    bytes.len() == 32 && bytes.iter().all(u8::is_ascii_hexdigit)
+}
+
+fn is_valid_web_subagent_id(raw: &str) -> bool {
+    if has_unsafe_web_form_char(raw) {
+        return false;
+    }
+    let t = raw.trim();
+    !t.is_empty()
+        && t.len() <= 64
+        && !t.starts_with('-')
+        && !t.contains('/')
+        && !t.contains('\\')
+        && !t.contains("..")
+        && !t.chars().any(char::is_whitespace)
+}
+
+fn is_valid_web_learn_target(kind: &str, slug: &str) -> bool {
+    if has_unsafe_web_form_char(kind) || has_unsafe_web_form_char(slug) {
+        return false;
+    }
+    if !matches!(kind.trim().to_ascii_lowercase().as_str(), "rule" | "skill") {
+        return false;
+    }
+    let s = slug.trim();
+    !s.is_empty()
+        && s.len() <= 48
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn validate_web_schedule_create(req: &ScheduleCreateReq) -> Result<(), &'static str> {
+    match (&req.cron_expr, req.one_shot_delay_secs) {
+        (Some(c), None) => {
+            let trimmed = c.trim();
+            if has_unsafe_web_form_char(c) || trimmed.is_empty() || trimmed.len() > 128 {
+                return Err("schedule cron_expr is invalid.");
+            }
+        }
+        (None, Some(secs)) => {
+            if !(1..=31_536_000).contains(&secs) {
+                return Err("one_shot_delay_secs must be within 1..=31536000.");
+            }
+        }
+        (Some(_), Some(_)) => {
+            return Err("Set either cron_expr or one_shot_delay_secs, not both.");
+        }
+        (None, None) => {
+            return Err("Schedule requires cron_expr or one_shot_delay_secs.");
+        }
+    }
+    if req.prompt_text.trim().is_empty()
+        || req.prompt_text.len() > 8_192
+        || req.prompt_text.chars().any(|c| {
+            (c.is_control() && c != '\n' && c != '\t') || srx_policy::is_invisible_format(c)
+        })
+    {
+        return Err("schedule prompt_text is invalid.");
+    }
+    if req.repo_root.len() > 1_024
+        || has_unsafe_web_form_char(&req.repo_root)
+        || Path::new(req.repo_root.trim())
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("schedule repo_root is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_schedule_id(req: &ScheduleIdReq) -> Result<(), &'static str> {
+    if !is_valid_web_uuid(&req.automation_id) {
+        return Err("schedule automation_id is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_schedule_toggle(req: &ScheduleToggleReq) -> Result<(), &'static str> {
+    if !is_valid_web_uuid(&req.automation_id) {
+        return Err("schedule automation_id is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_subagent_spawn(req: &SubagentSpawnReq) -> Result<(), &'static str> {
+    if has_unsafe_web_form_char(&req.type_name)
+        || has_unsafe_web_form_char(&req.role)
+        || has_unsafe_web_multiline_char(&req.prompt)
+    {
+        return Err("subagent spawn contains invalid characters.");
+    }
+    let type_name = req.type_name.trim();
+    let role = req.role.trim();
+    let prompt = req.prompt.trim();
+    if type_name.is_empty()
+        || type_name.len() > 64
+        || type_name.starts_with('-')
+        || type_name.contains('/')
+        || type_name.contains('\\')
+        || type_name.contains("..")
+        || type_name.chars().any(char::is_whitespace)
+    {
+        return Err("subagent type_name is invalid.");
+    }
+    if role.is_empty() || role.len() > 96 {
+        return Err("subagent role is invalid.");
+    }
+    if prompt.is_empty() || prompt.len() > 8_192 {
+        return Err("subagent prompt is invalid.");
+    }
+    if let Some(mode) = req.workspace_mode.as_deref()
+        && !matches!(mode, "inherit" | "share" | "branch")
+    {
+        return Err("subagent workspace_mode is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_subagent_message(req: &SubagentMessageReq) -> Result<(), &'static str> {
+    if !is_valid_web_subagent_id(&req.conversation_id) {
+        return Err("subagent conversation_id is invalid.");
+    }
+    let msg = req.message.trim();
+    if msg.is_empty() || msg.len() > 8_192 || has_unsafe_web_multiline_char(&req.message) {
+        return Err("subagent message is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_subagent_kill(req: &SubagentKillReq) -> Result<(), &'static str> {
+    if req.kill_all && req.conversation_id.is_some() {
+        return Err("Set either conversation_id or kill_all, not both.");
+    }
+    if let Some(cid) = req.conversation_id.as_deref() {
+        if !is_valid_web_subagent_id(cid) {
+            return Err("subagent conversation_id is invalid.");
+        }
+    } else if !req.kill_all {
+        return Err("Set conversation_id or kill_all.");
+    }
+    Ok(())
+}
+
+fn validate_web_learn_draft(req: &LearnDraftReq) -> Result<(), &'static str> {
+    if !is_valid_web_learn_target(&req.kind, &req.slug) {
+        return Err("learn kind or slug is invalid.");
+    }
+    if has_unsafe_web_form_char(&req.title) || has_unsafe_web_multiline_char(&req.body) {
+        return Err("learn draft contains invalid characters.");
+    }
+    let title = req.title.trim();
+    let content = req.body.trim();
+    if title.is_empty() || title.len() > 160 {
+        return Err("learn title is invalid.");
+    }
+    if content.is_empty() || content.len() > 64 * 1024 {
+        return Err("learn body is invalid.");
+    }
+    Ok(())
+}
+
+fn validate_web_learn_apply(req: &LearnApplyReq) -> Result<(), &'static str> {
+    if !is_valid_web_learn_target(&req.kind, &req.slug) {
+        return Err("learn kind or slug is invalid.");
+    }
+    if req.markdown.is_empty()
+        || req.markdown.len() > 64 * 1024
+        || has_unsafe_web_multiline_char(&req.markdown)
+    {
+        return Err("learn markdown is invalid.");
+    }
+    if has_unsafe_web_form_char(&req.confirmed_sha256_hex) {
+        return Err("confirmed_sha256_hex contains invalid characters.");
+    }
+    let digest = req.confirmed_sha256_hex.trim();
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("confirmed_sha256_hex must be a 64-character hex digest.");
+    }
+    Ok(())
 }
 
 fn map_frontier_status_code(raw: &str) -> Option<&'static str> {

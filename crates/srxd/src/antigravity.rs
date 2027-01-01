@@ -424,6 +424,36 @@ fn validate_browser_profile(raw: &str) -> Result<String, DaemonError> {
     Ok(profile)
 }
 
+fn has_unsafe_multiline_char(s: &str) -> bool {
+    s.chars()
+        .any(|c| (c.is_control() && c != '\n' && c != '\t' && c != '\r') || is_invisible_or_bidi(c))
+}
+
+fn validate_subagent_conversation_id(raw: &str) -> Result<String, DaemonError> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
+        return Err(DaemonError::BadRequest(
+            "Invalid conversation_id: contains control or invisible characters.".to_owned(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.starts_with('-')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(DaemonError::BadRequest(
+            "Invalid conversation_id: must be a safe single identifier.".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn validate_settings_list(items: &[String], label: &str) -> Result<Vec<String>, DaemonError> {
     if items.len() > MAX_SETTINGS_LIST_ENTRIES {
         return Err(DaemonError::BadRequest(format!(
@@ -1024,6 +1054,17 @@ pub(crate) struct SubagentEntry {
 }
 
 fn validate_learn_target(kind: &str, slug: &str) -> Result<(&'static str, String), DaemonError> {
+    if kind
+        .chars()
+        .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        || slug
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
+        return Err(DaemonError::BadRequest(
+            "Learn kind and slug must not contain control or invisible characters.".to_owned(),
+        ));
+    }
     let norm_kind = match kind.trim().to_ascii_lowercase().as_str() {
         "rule" => "rule",
         "skill" => "skill",
@@ -1069,8 +1110,16 @@ const VAULT_BLOCKED_DOMAINS: &[&str] = &[
 
 /// Validates either a standard 5-field cron expression or a one-shot `@once:<seconds>` timer.
 pub fn validate_cron_or_oneshot_expr(expr: &str) -> Result<String, DaemonError> {
+    if expr
+        .chars()
+        .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
+        return Err(DaemonError::BadRequest(
+            "Schedule expression must not contain control or invisible characters.".to_owned(),
+        ));
+    }
     let trimmed = expr.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty() || trimmed.len() > 128 {
         return Err(DaemonError::BadRequest(
             "Schedule expression must be 1..=128 printable bytes.".to_owned(),
         ));
@@ -1194,6 +1243,14 @@ fn to_schedule_record(rec: LocalAutomationRecord) -> ScheduleRecord {
 }
 
 fn parse_uuid_bytes(raw: &str, label: &str) -> Result<[u8; 16], DaemonError> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
+        return Err(DaemonError::BadRequest(format!(
+            "Invalid {label} UUID: contains control or invisible characters."
+        )));
+    }
     let parsed = uuid::Uuid::parse_str(raw.trim())
         .map_err(|_| DaemonError::BadRequest(format!("Invalid {label} UUID '{raw}'.")))?;
     Ok(*parsed.as_bytes())
@@ -1255,6 +1312,15 @@ impl DaemonRuntime {
         let egress_tier = i64::from(req.egress_tier.unwrap_or(0).min(max_egress));
         let now_ns = SystemClock.now_ns();
         let aid = *uuid::Uuid::now_v7().as_bytes();
+        if req
+            .repo_root
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        {
+            return Err(DaemonError::BadRequest(
+                "Schedule repo_root must not contain control or invisible characters.".to_owned(),
+            ));
+        }
         let repo_root = if req.repo_root.trim().is_empty() {
             self.config.workspace_root.to_string_lossy().into_owned()
         } else {
@@ -3060,6 +3126,21 @@ impl DaemonRuntime {
         &self,
         req: &SubagentSpawnReq,
     ) -> Result<SubagentDto, DaemonError> {
+        if req
+            .type_name
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+            || req
+                .role
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi(c))
+            || has_unsafe_multiline_char(&req.prompt)
+        {
+            return Err(DaemonError::BadRequest(
+                "Subagent type_name, role, and prompt must not contain control or invisible characters."
+                    .to_owned(),
+            ));
+        }
         let type_name = req.type_name.trim();
         let role = req.role.trim();
         let prompt = req.prompt.trim();
@@ -3069,11 +3150,11 @@ impl DaemonRuntime {
             || type_name.len() > 64
             || role.len() > 96
             || prompt.len() > 8192
-            || type_name.chars().any(char::is_control)
-            || role.chars().any(char::is_control)
-            || prompt
-                .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\t')
+            || type_name.starts_with('-')
+            || type_name.contains('/')
+            || type_name.contains('\\')
+            || type_name.contains("..")
+            || type_name.chars().any(char::is_whitespace)
         {
             return Err(DaemonError::BadRequest(
                 "Subagent type_name, role, and prompt must be non-empty and bounded.".to_owned(),
@@ -3135,13 +3216,9 @@ impl DaemonRuntime {
         &self,
         req: &SubagentMessageReq,
     ) -> Result<SubagentMessageResp, DaemonError> {
+        let cid = validate_subagent_conversation_id(&req.conversation_id)?;
         let msg = req.message.trim();
-        if msg.is_empty()
-            || msg.len() > 8192
-            || msg
-                .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\t')
-        {
+        if msg.is_empty() || msg.len() > 8192 || has_unsafe_multiline_char(&req.message) {
             return Err(DaemonError::BadRequest(
                 "Subagent message must be 1..=8192 printable bytes.".to_owned(),
             ));
@@ -3152,13 +3229,9 @@ impl DaemonRuntime {
                 .subagents
                 .lock()
                 .map_err(|_| DaemonError::Store("subagents lock poisoned".to_owned()))?;
-            let Some(entry) = guard
-                .iter_mut()
-                .find(|e| e.dto.conversation_id == req.conversation_id)
-            else {
+            let Some(entry) = guard.iter_mut().find(|e| e.dto.conversation_id == cid) else {
                 return Err(DaemonError::BadRequest(format!(
-                    "Subagent '{}' not found.",
-                    req.conversation_id
+                    "Subagent '{cid}' not found."
                 )));
             };
             if entry.inbox.len() >= MAX_SUBAGENT_INBOX {
@@ -3175,13 +3248,13 @@ impl DaemonRuntime {
             "srxd:subagent",
             "subagent_messaged",
             &serde_json::json!({
-                "conversation_id": req.conversation_id,
+                "conversation_id": cid,
                 "inbox_len": inbox_len,
             })
             .to_string(),
         );
         Ok(SubagentMessageResp {
-            conversation_id: req.conversation_id.clone(),
+            conversation_id: cid,
             inbox_len,
         })
     }
@@ -3191,6 +3264,15 @@ impl DaemonRuntime {
         &self,
         req: &SubagentKillReq,
     ) -> Result<SubagentKillResp, DaemonError> {
+        if req.kill_all && req.conversation_id.is_some() {
+            return Err(DaemonError::BadRequest(
+                "Set either conversation_id or kill_all=true, not both.".to_owned(),
+            ));
+        }
+        let validated_cid = match req.conversation_id.as_deref() {
+            Some(cid_raw) => Some(validate_subagent_conversation_id(cid_raw)?),
+            None => None,
+        };
         let killed_count = {
             let mut guard = self
                 .subagents
@@ -3200,7 +3282,7 @@ impl DaemonRuntime {
                 let n = guard.len();
                 guard.clear();
                 u32::try_from(n).unwrap_or(u32::MAX)
-            } else if let Some(cid) = req.conversation_id.as_deref() {
+            } else if let Some(cid) = validated_cid.as_deref() {
                 let before = guard.len();
                 guard.retain(|e| e.dto.conversation_id != cid);
                 u32::try_from(before.saturating_sub(guard.len())).unwrap_or(u32::MAX)
@@ -3221,12 +3303,22 @@ impl DaemonRuntime {
     /// Handles `CMD_LEARN_DRAFT` (`0x0074`), scrubbing secrets and pinning SHA-256.
     pub fn handle_learn_draft(&self, req: &LearnDraftReq) -> Result<LearnDraftResp, DaemonError> {
         let (norm_kind, target_rel_path) = validate_learn_target(&req.kind, &req.slug)?;
+        if req
+            .title
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+            || has_unsafe_multiline_char(&req.body)
+        {
+            return Err(DaemonError::BadRequest(
+                "Learn title and body must not contain control or invisible characters.".to_owned(),
+            ));
+        }
         let raw_title = req.title.trim();
         let raw_body = req.body.trim();
         if raw_title.is_empty()
             || raw_body.is_empty()
             || raw_title.len() > 160
-            || raw_title.chars().any(char::is_control)
+            || raw_body.len() > MAX_LEARN_MARKDOWN_BYTES
         {
             return Err(DaemonError::BadRequest(
                 "Learn title and body must be non-empty and bounded.".to_owned(),
@@ -3256,10 +3348,28 @@ impl DaemonRuntime {
     /// Handles `CMD_LEARN_APPLY` (`0x0075`), failing closed on digest mismatch, secrets, or symlinks.
     pub fn handle_learn_apply(&self, req: &LearnApplyReq) -> Result<LearnApplyResp, DaemonError> {
         let (norm_kind, target_rel_path) = validate_learn_target(&req.kind, &req.slug)?;
-        if req.markdown.is_empty() || req.markdown.len() > MAX_LEARN_MARKDOWN_BYTES {
+        if req.markdown.is_empty()
+            || req.markdown.len() > MAX_LEARN_MARKDOWN_BYTES
+            || has_unsafe_multiline_char(&req.markdown)
+        {
             return Err(DaemonError::BadRequest(format!(
-                "Learn markdown must be 1..={MAX_LEARN_MARKDOWN_BYTES} bytes."
+                "Learn markdown must be 1..={MAX_LEARN_MARKDOWN_BYTES} printable bytes."
             )));
+        }
+        if req
+            .confirmed_sha256_hex
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        {
+            return Err(DaemonError::BadRequest(
+                "confirmed_sha256_hex must not contain control or invisible characters.".to_owned(),
+            ));
+        }
+        let confirmed_hex = req.confirmed_sha256_hex.trim();
+        if confirmed_hex.len() != 64 || !confirmed_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(DaemonError::BadRequest(
+                "confirmed_sha256_hex must be a 64-character hex SHA-256 digest.".to_owned(),
+            ));
         }
         let (_, secret_hits) = LinearSecretMatcher::new().redact(&req.markdown);
         if secret_hits > 0 {
@@ -3268,7 +3378,7 @@ impl DaemonRuntime {
             ));
         }
         let actual_sha = sha256_hex_lower(req.markdown.as_bytes());
-        if actual_sha != req.confirmed_sha256_hex.trim().to_ascii_lowercase() {
+        if actual_sha != confirmed_hex.to_ascii_lowercase() {
             return Err(DaemonError::Policy(
                 "Learn apply rejected: confirmed_sha256_hex does not match markdown digest."
                     .to_owned(),
@@ -5561,6 +5671,201 @@ mod tests {
                 payload_json: "{\"t\":\"\u{202E}\"}".to_owned(),
             }),
             Err(DaemonError::BadRequest(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn wave34_daemon_schedule_subagent_and_learn_rpcs_validate_fail_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::env::temp_dir().join(format!("srxd-wave34-{}", uuid::Uuid::now_v7()));
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws)?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(base.join("state"), ws))?;
+        let valid_uuid = uuid::Uuid::now_v7().to_string();
+
+        assert!(matches!(
+            rt.handle_schedule_create(&ScheduleCreateReq {
+                repo_root: ".".to_owned(),
+                cron_expr: Some("0 * * * *\u{202E}".to_owned()),
+                one_shot_delay_secs: None,
+                prompt_text: "Check status".to_owned(),
+                autonomy_mode: None,
+                egress_tier: None,
+                enabled: true,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_schedule_create(&ScheduleCreateReq {
+                repo_root: " \u{202E} ".to_owned(),
+                cron_expr: Some("0 * * * *".to_owned()),
+                one_shot_delay_secs: None,
+                prompt_text: "Check status".to_owned(),
+                autonomy_mode: None,
+                egress_tier: None,
+                enabled: true,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        let bad_uuid_bidi = format!("{valid_uuid}\u{202E}");
+        let bad_uuid_nl = format!("{valid_uuid}\n");
+        assert!(matches!(
+            rt.handle_schedule_delete(&ScheduleIdReq {
+                automation_id: bad_uuid_bidi.clone(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_schedule_toggle(&ScheduleToggleReq {
+                automation_id: bad_uuid_nl.clone(),
+                enabled: false,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_schedule_run_now(&ScheduleIdReq {
+                automation_id: bad_uuid_nl,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        assert!(matches!(
+            rt.handle_subagent_spawn(&SubagentSpawnReq {
+                type_name: "../escape".to_owned(),
+                role: "Researcher".to_owned(),
+                prompt: "Audit".to_owned(),
+                workspace_mode: None,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_subagent_spawn(&SubagentSpawnReq {
+                type_name: "research".to_owned(),
+                role: "Bad\u{202E}Role".to_owned(),
+                prompt: "Audit".to_owned(),
+                workspace_mode: None,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_subagent_spawn(&SubagentSpawnReq {
+                type_name: "research".to_owned(),
+                role: "Researcher".to_owned(),
+                prompt: "Audit\u{202E}".to_owned(),
+                workspace_mode: None,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        for bad_cid in ["", "../bad", "sa-1\u{202E}", "-flag"] {
+            assert!(matches!(
+                rt.handle_subagent_message(&SubagentMessageReq {
+                    conversation_id: bad_cid.to_owned(),
+                    message: "Hello".to_owned(),
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+        assert!(matches!(
+            rt.handle_subagent_message(&SubagentMessageReq {
+                conversation_id: "sa-000000000001".to_owned(),
+                message: "Hello\u{202E}".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        assert!(matches!(
+            rt.handle_subagent_kill(&SubagentKillReq {
+                conversation_id: Some("sa-000000000001".to_owned()),
+                kill_all: true,
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        for bad_cid in ["", "../bad", "sa-1\u{202E}"] {
+            assert!(matches!(
+                rt.handle_subagent_kill(&SubagentKillReq {
+                    conversation_id: Some(bad_cid.to_owned()),
+                    kill_all: false,
+                }),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+
+        assert!(matches!(
+            rt.handle_learn_draft(&LearnDraftReq {
+                kind: "rule\u{202E}".to_owned(),
+                slug: "valid-slug".to_owned(),
+                title: "Title".to_owned(),
+                body: "Body".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_learn_draft(&LearnDraftReq {
+                kind: "rule".to_owned(),
+                slug: "valid-slug\u{202E}".to_owned(),
+                title: "Title".to_owned(),
+                body: "Body".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_learn_draft(&LearnDraftReq {
+                kind: "rule".to_owned(),
+                slug: "valid-slug".to_owned(),
+                title: "Bad\u{202E}Title".to_owned(),
+                body: "Body".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_learn_draft(&LearnDraftReq {
+                kind: "rule".to_owned(),
+                slug: "valid-slug".to_owned(),
+                title: "Title".to_owned(),
+                body: "Bad\u{202E}Body".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        assert!(matches!(
+            rt.handle_learn_apply(&LearnApplyReq {
+                kind: "rule".to_owned(),
+                slug: "valid-slug".to_owned(),
+                markdown: "# Bad\u{202E}\n".to_owned(),
+                confirmed_sha256_hex: "0".repeat(64),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_learn_apply(&LearnApplyReq {
+                kind: "rule".to_owned(),
+                slug: "valid-slug".to_owned(),
+                markdown: "# Good\n\nBody\n".to_owned(),
+                confirmed_sha256_hex: "not-hex".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_learn_apply(&LearnApplyReq {
+                kind: "rule".to_owned(),
+                slug: "valid-slug".to_owned(),
+                markdown: "# Good\n\nBody\n".to_owned(),
+                confirmed_sha256_hex: format!("{}\u{202E}", "0".repeat(63)),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_learn_apply(&LearnApplyReq {
+                kind: "rule".to_owned(),
+                slug: "valid-slug".to_owned(),
+                markdown: "# Good\n\nBody\n".to_owned(),
+                confirmed_sha256_hex: "0".repeat(64),
+            }),
+            Err(DaemonError::Policy(_))
         ));
 
         let _ = std::fs::remove_dir_all(&base);
