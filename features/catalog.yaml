@@ -1760,6 +1760,7 @@ capabilities:
       - /showcase/
     design_docs:
       - design/morph.md
+      - design/graphics.md
     specs:
       - specs/surfaces.md
       - features/surfaces.md
@@ -2228,6 +2229,9 @@ non_product_design_docs:
   - path: design/critique.md
     category: meta
     reason: "Consolidated 5-stage EGM Goldfish review report for design/autodetect.md."
+  - path: design/graphics-review.md
+    category: meta
+    reason: "Consolidated 5-stage EGM review report for design/graphics.md."
   - path: design/sharbh.md
     category: meta
     reason: "High-level concept brief and strategic frameworks."
