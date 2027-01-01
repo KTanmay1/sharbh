@@ -1525,6 +1525,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Achieves 44/44 workspace clippy-ratchet clean (headroom=88, 5988b08c1, 645a90f0f), ships Wave 6E editor line/codec/wrap ops (79ea009e9, 1d44ae830), outliner page aliases (263e5615c), Allow session (S) approvals (33406256d), crash-safe DAP recovery (6fcf3a9d4), fail-fast Orca worktree/run guards (421e6e066), OpenCode Wave 33 (0359f2d36), and srxd/srx security hardening (a8bb48759, e6eddbc05, 86bd80581).",
         local_cmd: "cargo test -p srx-tui --lib",
     },
+    Act1ProofAnchor {
+        title: "608 Verified Papers, 52 ADRs, nx.css v3.3, Brand v4 Shields, & Wave 35 Dive (164 Games)",
+        commit_ref: "1688053a8",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 24 peer-reviewed T1 DOIs (0ee20733d 596, 1688053a8 608 verified research papers, 396 peer-reviewed, 728 claims, >=47 papers, >=32 peer-reviewed, >=33 recent, >=9 threat per domain), reaches 52 ADRs (ADR-0050..ADR-0052), ships nx.css v3.3 tonal elevation (012ae13d2), brand v4 Trio shields (9bc1cff37), and Wave 35 Dive Kata 41 (164-game quartet parity, ade62363b).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "RFC-H1C Checkers (ADR-0050), Host Discovery, Live /btw, & Tier A CDP AX Refs",
+        commit_ref: "f2673b74d",
+        anchor_rel: "adr/0050-checkers.md",
+        boundary: "Accepts ADR-0050 RFC-H1C checkers (f2673b74d) with /checkers and /speculate Operator nav (102b5a81b), ships offline host discovery across wire, srxd, CLI, srx-tui, and srx-ui (e4b973257, 6fb8439f4, 3c45a847b, 227a5de0e, f63ddb003), wires live read-only /btw, fast/agent modes, and safe SKILL.md expansion (fb63f4963), and adds Tier A CDP binary discovery and read-only AX snapshot refs (3ec596881).",
+        local_cmd: "cargo test -p srx-verify --lib",
+    },
+    Act1ProofAnchor {
+        title: "ADR-0051 Chrome Governance, Track A Gfx-M1 Opacity, & Cross-Surface Pool Unpin",
+        commit_ref: "9e582a039",
+        anchor_rel: "adr/0051-chrome.md",
+        boundary: "Ships Stage 2 ADR-0051 chrome governance, 8-bit Zone0PinReason, and OrgMdm chrome_posture (9e582a039), implements Track A Gfx-M1 chrome opacity, INV-SURF-02, and K-INV-15 wall (babb9f80e, d7ee973e7), extends tonal elevation across srx-ui (0f0eb8f9b), and exposes session_overrides with Unpin controls across CLI, TUI, GPUI, Web, Apple, and Android (9362d16e8, 1d90a2677, a8c9e279c).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
+    Act1ProofAnchor {
+        title: "RFC-H2 Delegated Envelopes (ADR-0052), /envelopes 0 B JS UI, & Wave 6G Editor",
+        commit_ref: "e02a64918",
+        anchor_rel: "adr/0052-envelopes.md",
+        boundary: "Implements RFC-H2 delegated envelopes end-to-end with Cedar inv-envelope-1..5, EnvelopeExtV1, KERNEL_V26_DDL (2f47903a0), tighten-only verifier and A2A TrustRank 0 helper (d30c3afed), ratification/negotiation RPCs (d66561740), srx envelope/ratify CLI, 0 B JS /envelopes UI (0b45f2761), accepted ADR-0052 (e02a64918), and Wave 6G editor ops (cb75cdd1c).",
+        local_cmd: "cargo test -p srx-policy --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1571,7 +1599,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 216);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 220);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -1848,6 +1876,10 @@ mod tests {
             "ADR-0049",
             "ruzstd",
             "44/44",
+            "608 verified research papers",
+            "ADR-0050",
+            "ADR-0051",
+            "ADR-0052",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
