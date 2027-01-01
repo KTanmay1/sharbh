@@ -3504,6 +3504,7 @@ impl DaemonRuntime {
             },
             agent_mode: None,
             parent_session_id: parent_sid_opt,
+            worktree_id: created_wt_id.clone(),
         }) {
             Ok(rec) => rec,
             Err(err) => {
@@ -4326,6 +4327,7 @@ mod tests {
             title: Some("Original".to_owned()),
             agent_mode: Some("Build".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
         let uuid_fork = runtime.handle_session_fork(&SessionForkReq {
             session_id: parent.session_id.clone(),
@@ -4359,6 +4361,23 @@ mod tests {
             matches!(fork_err, Err(DaemonError::BadRequest(ref m)) if m.contains("session not found"))
         );
         assert!(runtime.orch.worktree_list()?.is_empty());
+
+        // An isolated fork is bound to its own new worktree.
+        let isolated = runtime.handle_session_fork(&SessionForkReq {
+            session_id: parent.session_id.clone(),
+            turn_index: None,
+            isolated_worktree: true,
+            worktree_slug: Some("fork-binding".to_owned()),
+        })?;
+        let isolated_detail = runtime.handle_chat_session_get(&srx_proto::ChatSessionIdReq {
+            session_id: isolated.new_session_id.clone(),
+        })?;
+        let worktrees = runtime.orch.worktree_list()?;
+        assert_eq!(worktrees.len(), 1);
+        assert_eq!(
+            isolated_detail.session.worktree_id.as_deref(),
+            Some(worktrees[0].id.as_str())
+        );
 
         assert!(runtime.handle_schedule_delete(&ScheduleIdReq {
             automation_id: created.automation_id,
