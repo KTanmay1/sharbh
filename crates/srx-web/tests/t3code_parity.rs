@@ -640,12 +640,14 @@ fn browser_takeover_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(html.contains("href=\"/assets/app.css\""));
     assert!(html.contains("Operator session active"));
     let tok_input = format!("<input type=\"hidden\" name=\"session_token\" value=\"{op_tok}\">");
-    assert_eq!(html.matches(&tok_input).count(), 14);
+    assert_eq!(html.matches(&tok_input).count(), 16);
     for action in [
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
+        "action=\"/speculate\"",
+        "action=\"/checkers\"",
     ] {
         assert!(html.contains(action), "missing {action} on /browser");
     }
@@ -739,12 +741,14 @@ fn browser_takeover_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(ok_page.contains("href=\"/assets/app.css\""));
     assert!(ok_page.contains("Operator session active"));
     assert!(ok_page.contains("requires connected srxd daemon"));
-    assert_eq!(ok_page.matches(&tok_input).count(), 14);
+    assert_eq!(ok_page.matches(&tok_input).count(), 16);
     for action in [
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
+        "action=\"/speculate\"",
+        "action=\"/checkers\"",
     ] {
         assert!(
             ok_page.contains(action),
@@ -800,7 +804,7 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     let obs_tok = extract_hidden_token(&obs_html);
     let obs_form = format!("session_token={}", url_encode_simple(&obs_tok));
 
-    // POST /spaces with Operator token -> styled page with 12 hidden session_token inputs (5 action + 7 nav).
+    // POST /spaces with Operator token -> styled page with 14 hidden session_token inputs (5 action + 9 nav).
     let h = spawn_one_shot(Arc::clone(&server));
     let (sp_st, sp_page) = send_http(
         addr,
@@ -813,12 +817,14 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert_eq!(sp_st, 200);
     assert!(sp_page.contains("href=\"/assets/app.css\""));
     assert!(sp_page.contains("Operator session active"));
-    assert_eq!(sp_page.matches(&tok_input).count(), 12);
+    assert_eq!(sp_page.matches(&tok_input).count(), 14);
     for action in [
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
+        "action=\"/speculate\"",
+        "action=\"/checkers\"",
     ] {
         assert!(sp_page.contains(action), "missing {action} on /spaces");
     }
@@ -868,9 +874,9 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(sp_ok_page.contains("href=\"/assets/app.css\""));
     assert!(sp_ok_page.contains("Operator session active"));
     assert!(sp_ok_page.contains("requires connected srxd daemon"));
-    assert_eq!(sp_ok_page.matches(&tok_input).count(), 12);
+    assert_eq!(sp_ok_page.matches(&tok_input).count(), 14);
 
-    // POST /frontier with Operator token -> styled page with 10 hidden session_token inputs (3 action + 7 nav).
+    // POST /frontier with Operator token -> styled page with 12 hidden session_token inputs (3 action + 9 nav).
     let h = spawn_one_shot(Arc::clone(&server));
     let (fr_st, fr_page) = send_http(
         addr,
@@ -883,12 +889,14 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert_eq!(fr_st, 200);
     assert!(fr_page.contains("href=\"/assets/app.css\""));
     assert!(fr_page.contains("Operator session active"));
-    assert_eq!(fr_page.matches(&tok_input).count(), 10);
+    assert_eq!(fr_page.matches(&tok_input).count(), 12);
     for action in [
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
+        "action=\"/speculate\"",
+        "action=\"/checkers\"",
     ] {
         assert!(fr_page.contains(action), "missing {action} on /frontier");
     }
@@ -938,7 +946,7 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(fr_ok_page.contains("href=\"/assets/app.css\""));
     assert!(fr_ok_page.contains("Operator session active"));
     assert!(fr_ok_page.contains("requires connected srxd daemon"));
-    assert_eq!(fr_ok_page.matches(&tok_input).count(), 10);
+    assert_eq!(fr_ok_page.matches(&tok_input).count(), 12);
 }
 
 #[test]
@@ -1100,6 +1108,14 @@ fn review_and_contract_renderers_use_unified_sharbh_dark_theme_shell() {
             "missing /twin nav link on {label}"
         );
         assert!(
+            html.contains("href=\"/speculate\""),
+            "missing /speculate nav link on {label}"
+        );
+        assert!(
+            html.contains("href=\"/checkers\""),
+            "missing /checkers nav link on {label}"
+        );
+        assert!(
             html.contains("class=\"footer\""),
             "missing footer on {label}"
         );
@@ -1181,6 +1197,14 @@ fn repro_renderers_use_unified_sharbh_dark_theme_shell() {
         assert!(
             html.contains("href=\"/twin\""),
             "missing /twin nav link on {label}"
+        );
+        assert!(
+            html.contains("href=\"/speculate\""),
+            "missing /speculate nav link on {label}"
+        );
+        assert!(
+            html.contains("href=\"/checkers\""),
+            "missing /checkers nav link on {label}"
         );
         assert!(
             html.contains("class=\"footer\""),
@@ -1316,6 +1340,8 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
+        "action=\"/speculate\"",
+        "action=\"/checkers\"",
     ] {
         assert!(
             op_html.contains(action),
@@ -1326,7 +1352,14 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
     let op_form = format!("session_token={}", url_encode_simple(&op_tok));
 
     // 2. Unauthenticated and invalid POSTs fail closed with 401 and no Set-Cookie.
-    for path in ["/review", "/contracts", "/repro", "/twin"] {
+    for path in [
+        "/review",
+        "/contracts",
+        "/repro",
+        "/twin",
+        "/speculate",
+        "/checkers",
+    ] {
         for body in ["", "session_token=invalid-token"] {
             let h = spawn_one_shot(Arc::clone(&server));
             let (st, hdrs, _) = send_http_raw_with_headers(
@@ -1348,6 +1381,8 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
         ("/contracts", "Cross-Repo Contracts"),
         ("/repro", "Incident Replays"),
         ("/twin", "Live Incident Twins"),
+        ("/speculate", "Speculative Draft"),
+        ("/checkers", "Lane 1 Checkers"),
     ] {
         let h = spawn_one_shot(Arc::clone(&server));
         let (st, hdrs, _) = send_http_raw_with_headers(
@@ -1452,4 +1487,40 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
     assert_eq!(obs_twin_get_st, 200);
     assert!(obs_twin_body.contains("Read-only session: stop actions are disabled."));
     assert!(!obs_twin_body.contains("<form method=\"post\""));
+
+    // 6. Observer handoff succeeds into read-only /speculate and /checkers views with zero POST forms.
+    for (path, expected) in [
+        (
+            "/speculate",
+            "Read-only session: open, discard, and freeze actions are disabled.",
+        ),
+        ("/checkers", "Lane 1 Checkers"),
+    ] {
+        let h = spawn_one_shot(Arc::clone(&server));
+        let (post_st, hdrs, _) = send_http_raw_with_headers(
+            addr,
+            "POST",
+            path,
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &obs_form,
+        );
+        let _ = h.join();
+        assert_eq!(post_st, 303, "expected 303 for Observer {path}");
+        let cookie = hdrs
+            .get("set-cookie")
+            .unwrap_or_else(|| panic!("missing Set-Cookie for Observer {path}"))
+            .split(';')
+            .next()
+            .unwrap_or("");
+        let h = spawn_one_shot(Arc::clone(&server));
+        let (get_st, _, body) =
+            send_http_raw_with_headers(addr, "GET", path, &[("Cookie", cookie)], "");
+        let _ = h.join();
+        assert_eq!(get_st, 200, "expected 200 for Observer GET {path}");
+        assert!(body.contains(expected), "missing expected text on {path}");
+        assert!(
+            !body.contains("<form method=\"post\""),
+            "unexpected POST form on read-only {path}"
+        );
+    }
 }
