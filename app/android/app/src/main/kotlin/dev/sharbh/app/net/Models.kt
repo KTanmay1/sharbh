@@ -2494,16 +2494,37 @@ data class PoolAccountDto(
     }
 }
 
+data class PoolSessionOverrideDto(
+    val sessionId: String,
+    val provider: String,
+    val accountFp: String,
+    val scope: String,
+) {
+    companion object {
+        fun fromJson(json: JSONObject) = PoolSessionOverrideDto(
+            sessionId = json.optString("session_id"),
+            provider = json.optString("provider"),
+            accountFp = json.optString("account_fp"),
+            scope = json.optString("scope"),
+        )
+    }
+}
+
 data class PoolStatusDto(
     val quotaRevision: Long,
     val accounts: List<PoolAccountDto>,
+    val sessionOverrides: List<PoolSessionOverrideDto> = emptyList(),
 ) {
     companion object {
         fun fromJson(json: JSONObject): PoolStatusDto {
             val arr = json.optJSONArray("accounts") ?: org.json.JSONArray()
+            val ovArr = json.optJSONArray("session_overrides") ?: org.json.JSONArray()
             return PoolStatusDto(
                 quotaRevision = json.optLong("quota_revision", 0L),
                 accounts = (0 until arr.length()).map { PoolAccountDto.fromJson(arr.getJSONObject(it)) },
+                sessionOverrides = (0 until ovArr.length()).map {
+                    PoolSessionOverrideDto.fromJson(ovArr.getJSONObject(it))
+                },
             )
         }
     }

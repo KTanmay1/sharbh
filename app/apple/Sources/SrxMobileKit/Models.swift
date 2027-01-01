@@ -2794,14 +2794,55 @@ public struct PoolAccountDto: Codable, Equatable, Sendable {
     }
 }
 
+/// Active per-session account override (`pin_thread` or `next_turn`) returned in `PoolStatusDto`.
+public struct PoolSessionOverrideDto: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let provider: String
+    public let accountFp: String
+    public let scope: String
+
+    enum CodingKeys: String, CodingKey {
+        case provider, scope
+        case sessionId = "session_id"
+        case accountFp = "account_fp"
+    }
+
+    public init(sessionId: String, provider: String, accountFp: String, scope: String) {
+        self.sessionId = sessionId
+        self.provider = provider
+        self.accountFp = accountFp
+        self.scope = scope
+    }
+}
+
 /// Credential pool status returned by `GET /api/v1/auth/pool`.
 public struct PoolStatusDto: Codable, Equatable, Sendable {
     public let quotaRevision: UInt64
     public let accounts: [PoolAccountDto]
+    public let sessionOverrides: [PoolSessionOverrideDto]
 
     enum CodingKeys: String, CodingKey {
         case accounts
         case quotaRevision = "quota_revision"
+        case sessionOverrides = "session_overrides"
+    }
+
+    public init(
+        quotaRevision: UInt64,
+        accounts: [PoolAccountDto],
+        sessionOverrides: [PoolSessionOverrideDto] = []
+    ) {
+        self.quotaRevision = quotaRevision
+        self.accounts = accounts
+        self.sessionOverrides = sessionOverrides
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        quotaRevision = try c.decode(UInt64.self, forKey: .quotaRevision)
+        accounts = try c.decode([PoolAccountDto].self, forKey: .accounts)
+        sessionOverrides =
+            try c.decodeIfPresent([PoolSessionOverrideDto].self, forKey: .sessionOverrides) ?? []
     }
 }
 

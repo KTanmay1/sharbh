@@ -5640,6 +5640,13 @@ private fun QuotaScreen(
             }
             items(pool.accounts) { acct ->
                 val effStatus = dev.sharbh.app.net.QuotaFormatting.effectiveAccountStatus(acct, nowNs)
+                val activeOverride = activeSessionId?.let { sid ->
+                    pool.sessionOverrides.firstOrNull { ov ->
+                        ov.sessionId == sid &&
+                            ov.provider.equals(acct.provider, ignoreCase = true) &&
+                            ov.accountFp == acct.accountFp
+                    }
+                }
                 val drainLabel = if (acct.draining) "Undrain" else "Drain"
                 val drainAction = if (acct.draining) "undrain" else "drain"
                 val resetLabel = if ((effStatus != "active" && effStatus != "healthy") || acct.consecutiveFaults > 0) "Test & Restore" else "Reset"
@@ -5650,6 +5657,12 @@ private fun QuotaScreen(
                             "$effStatus · ${dev.sharbh.app.net.QuotaFormatting.accountFaultSummary(acct, nowNs)}",
                             fontFamily = FontFamily.Monospace,
                         )
+                        if (activeOverride != null) {
+                            Text(
+                                if (activeOverride.scope == "next_turn") "Queued: Next turn" else "Pinned: This thread",
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                        }
                         if (!client.tvKiosk) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -5678,6 +5691,19 @@ private fun QuotaScreen(
                                         )
                                     },
                                 ) { Text("Switch") }
+                                if (activeOverride != null && activeSessionId != null) {
+                                    OutlinedButton(
+                                        modifier = Modifier.minimumInteractiveComponentSize(),
+                                        onClick = {
+                                            dispatchPoolAction(
+                                                "unpin",
+                                                acct.provider,
+                                                acct.accountFp,
+                                                sessionId = activeSessionId,
+                                            )
+                                        },
+                                    ) { Text("Unpin") }
+                                }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf("local", "org_zdr", "personal", "mesh").forEach { ring ->

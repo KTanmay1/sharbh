@@ -1060,6 +1060,25 @@ fn native_ui_wires_quota_pool_and_tv_kiosk_guard() {
         sharbh_kt.contains("\"pin_thread\"") && sharbh_kt.contains("\"next_turn\""),
         "SharbhApp.kt missing scoped switch controls"
     );
+    for (name, src) in [("Models.swift", &models_swift), ("Models.kt", &models_kt)] {
+        for token in [
+            "PoolSessionOverrideDto",
+            "session_overrides",
+            "sessionOverrides",
+        ] {
+            assert!(src.contains(token), "{name} missing {token}");
+        }
+    }
+    for (name, src) in [("Screens.swift", &screens_swift), ("SharbhApp.kt", &sharbh_kt)] {
+        for token in [
+            "\"unpin\"",
+            "\"Unpin\"",
+            "\"Pinned: This thread\"",
+            "\"Queued: Next turn\"",
+        ] {
+            assert!(src.contains(token), "{name} missing {token}");
+        }
+    }
     let swift_detect = models_swift
         .find("func detectRotation(")
         .map(|i| &models_swift[i..])

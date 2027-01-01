@@ -1450,6 +1450,14 @@ final class SrxMobileKitTests: XCTestCase {
         {"quota_revision":4,"accounts":[{"account_fp":"fp1","provider":"openai","handle_label":"work","auth_kind":"oauth","trust_ring":"org_zdr","status":"cooldown","draining":false,"reason_code":"429_rate_limit","consecutive_faults":2,"weight":100,"token_epoch":1,"cooldown_until_ns":601000000000,"updated_ns":1000000000}]}
         """.data(using: .utf8)!
         let exhaustedPool = try JSONDecoder().decode(PoolStatusDto.self, from: exhaustedPoolJson)
+        XCTAssertTrue(exhaustedPool.sessionOverrides.isEmpty)
+        let overridesPoolJson = Data(#"""
+        {"quota_revision":6,"accounts":[],"session_overrides":[{"session_id":"sess-a","provider":"openai","account_fp":"fp1","scope":"pin_thread"},{"session_id":"sess-b","provider":"anthropic","account_fp":"fp2","scope":"next_turn"}]}
+        """#.utf8)
+        let overridesPool = try JSONDecoder().decode(PoolStatusDto.self, from: overridesPoolJson)
+        XCTAssertEqual(overridesPool.sessionOverrides.count, 2)
+        XCTAssertEqual(overridesPool.sessionOverrides[0].scope, "pin_thread")
+        XCTAssertEqual(overridesPool.sessionOverrides[1].scope, "next_turn")
         let exhausted = QuotaFormatting.tvWallboardQuotaLine(
             summary: summary,
             pool: exhaustedPool,

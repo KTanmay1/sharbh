@@ -1248,6 +1248,15 @@ class GatewayAndThemeTest {
             showTelemetry = true,
             nowNs = nowNs,
         )
+        assertTrue(exhaustedPool.sessionOverrides.isEmpty())
+        val overridesPool = dev.sharbh.app.net.PoolStatusDto.fromJson(
+            org.json.JSONObject(
+                """{"quota_revision":6,"accounts":[],"session_overrides":[{"session_id":"sess-a","provider":"openai","account_fp":"fp1","scope":"pin_thread"},{"session_id":"sess-b","provider":"anthropic","account_fp":"fp2","scope":"next_turn"}]}""",
+            ),
+        )
+        assertEquals(2, overridesPool.sessionOverrides.size)
+        assertEquals("pin_thread", overridesPool.sessionOverrides[0].scope)
+        assertEquals("next_turn", overridesPool.sessionOverrides[1].scope)
         assertEquals("QUOTA ALERT", exhausted.alertBadge)
         assertTrue(exhausted.line?.contains("Quota Exhausted: All 1 accounts unavailable") == true)
 

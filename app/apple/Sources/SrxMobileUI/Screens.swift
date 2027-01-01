@@ -3170,6 +3170,13 @@ struct QuotaScreen: View {
                     }
                     ForEach(pool.accounts, id: \.accountFp) { acct in
                         let effStatus = QuotaFormatting.effectiveAccountStatus(acct, nowNs: nowNs)
+                        let activeOverride = activeSessionId.flatMap { sid in
+                            pool.sessionOverrides.first { ov in
+                                ov.sessionId == sid
+                                    && ov.provider.caseInsensitiveCompare(acct.provider) == .orderedSame
+                                    && ov.accountFp == acct.accountFp
+                            }
+                        }
                         let drainLabel = acct.draining ? "Undrain" : "Drain"
                         let drainAction = acct.draining ? "undrain" : "drain"
                         let resetLabel = ((effStatus != "active" && effStatus != "healthy") || acct.consecutiveFaults > 0) ? "Test & Restore" : "Reset"
@@ -3178,6 +3185,11 @@ struct QuotaScreen: View {
                                 .font(.subheadline.bold())
                             Text("\(effStatus) · \(QuotaFormatting.accountFaultSummary(acct, nowNs: nowNs))")
                                 .font(.caption.monospaced())
+                            if let ov = activeOverride {
+                                Text(ov.scope == "next_turn" ? "Queued: Next turn" : "Pinned: This thread")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(Color(srxHex: palette.warningHex))
+                            }
                             if !store.client.tvKiosk {
                                 HStack(spacing: 8) {
                                     Button(drainLabel) {
@@ -3205,6 +3217,20 @@ struct QuotaScreen: View {
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .frame(minHeight: minTarget)
+                                    if activeOverride != nil, let sid = activeSessionId {
+                                        Button("Unpin") {
+                                            Task {
+                                                await store.runPoolAction(
+                                                    action: "unpin",
+                                                    provider: acct.provider,
+                                                    accountFp: acct.accountFp,
+                                                    sessionId: sid
+                                                )
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .frame(minHeight: minTarget)
+                                    }
                                 }
                                 Menu("Ring: \(acct.trustRing)") {
                                     ForEach(["local", "org_zdr", "personal", "mesh"], id: \.self) { ring in
