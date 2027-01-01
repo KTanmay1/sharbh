@@ -78,7 +78,8 @@ pub use daemon::{
     create_daemon_pair, create_daemon_run, create_daemon_schedule, create_daemon_worktree,
     decide_daemon_approval, delegated_envelope_list, delegated_envelope_revoke,
     delete_daemon_schedule, dispatch_daemon_work, draft_daemon_learn, evolution_candidate_list,
-    evolution_freeze, explain_daemon_blob_target, explain_daemon_plugin, fetch_daemon_pool_status,
+    evolution_freeze, explain_daemon_blob_target, explain_daemon_plugin,
+    fetch_daemon_config_explain, fetch_daemon_host_discovery, fetch_daemon_pool_status,
     fetch_daemon_quota_summary, fetch_daemon_usage, fetch_daemon_worktree_diff,
     fork_daemon_session, frontier_daemon_call_json, get_daemon_plan_item, get_daemon_settings,
     grant_daemon_mcp_tool, kill_daemon_session, kill_daemon_subagent, list_daemon_customizations,
@@ -105,8 +106,11 @@ pub use daemon::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use envelopes::{EnvelopesPageModel, render_envelopes_page};
 #[cfg(not(target_arch = "wasm32"))]
+<<<<<<< HEAD
 pub use evolution::{EvolutionPageModel, render_evolution_page};
 #[cfg(not(target_arch = "wasm32"))]
+=======
+>>>>>>> ddaf978ce (feat(web): add zero-JS host discovery SSR card and kiosk-guarded routes)
 pub use speculate::{SpeculatePageModel, render_speculate_page};
 #[cfg(not(target_arch = "wasm32"))]
 pub use twin::{TwinStatusPageModel, render_twin_status_page};

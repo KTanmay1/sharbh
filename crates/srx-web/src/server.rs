@@ -18,12 +18,13 @@ use crate::daemon::{
     dispatch_daemon_mesh_intent, dispatch_daemon_work, draft_daemon_learn,
     draft_daemon_worktree_pr, enable_daemon_plugin, enable_daemon_proximity,
     enqueue_daemon_proximity, explain_daemon_blob_target, explain_daemon_plugin,
-    export_daemon_chat, fetch_daemon_collab_cursors, fetch_daemon_delta_snapshot,
-    fetch_daemon_pool_status, fetch_daemon_quota_summary, fetch_daemon_usage,
-    fetch_daemon_worktree_diff, finish_daemon_worker, fork_daemon_delta_worktree,
-    fork_daemon_session, frontier_daemon_call_json, get_daemon_chat_session, get_daemon_plan_item,
-    get_daemon_settings, get_daemon_tasks_summary, get_daemon_webview_health,
-    grant_daemon_mcp_tool, handoff_daemon_thread, import_daemon_chat, interrupt_daemon_chat,
+    export_daemon_chat, fetch_daemon_collab_cursors, fetch_daemon_config_explain,
+    fetch_daemon_delta_snapshot, fetch_daemon_host_discovery, fetch_daemon_pool_status,
+    fetch_daemon_quota_summary, fetch_daemon_usage, fetch_daemon_worktree_diff,
+    finish_daemon_worker, fork_daemon_delta_worktree, fork_daemon_session,
+    frontier_daemon_call_json, get_daemon_chat_session, get_daemon_plan_item, get_daemon_settings,
+    get_daemon_tasks_summary, get_daemon_webview_health, grant_daemon_mcp_tool,
+    handoff_daemon_thread, import_daemon_chat, interrupt_daemon_chat,
     invoke_daemon_plugin_slot_action, invoke_daemon_ptc_read_span, invoke_daemon_ptc_resume,
     invoke_daemon_ptc_rollback, invoke_daemon_ptc_status, kill_daemon_session,
     kill_daemon_subagent, link_daemon_identity_tv, list_daemon_chat_sessions_with_archived,
@@ -23312,6 +23313,149 @@ fn dispatch(
                 Err(err) => HttpResponse::err_json(&err),
             }
         }
+        ("GET", "/api/v1/daemon/host-discovery") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if is_kiosk_role(&session.role) {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "host_discovery_read",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Kiosk sessions cannot read host discovery state.".to_owned(),
+                ));
+            }
+            let Some(sd) = cfg.state_dir.as_deref() else {
+                return HttpResponse::err_json(&WebError::BadRequest(
+                    "No --state-dir configured.".to_owned(),
+                ));
+            };
+            match fetch_daemon_host_discovery(sd, false) {
+                Ok(Some(resp)) => HttpResponse::json(200, json!(resp)),
+                Ok(None) => HttpResponse::json(
+                    501,
+                    json!({ "error": "Connected srxd does not advertise host_discovery_v1." }),
+                ),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
+        ("POST", "/api/v1/daemon/host-discovery/rescan") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "host_discovery_rescan",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can trigger host discovery rescans.".to_owned(),
+                ));
+            }
+            let Some(sd) = cfg.state_dir.as_deref() else {
+                return HttpResponse::err_json(&WebError::BadRequest(
+                    "No --state-dir configured.".to_owned(),
+                ));
+            };
+            match fetch_daemon_host_discovery(sd, true) {
+                Ok(Some(resp)) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "host_discovery_rescan",
+                        &session.role,
+                        "api",
+                        "OK",
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Ok(None) => HttpResponse::json(
+                    501,
+                    json!({ "error": "Connected srxd does not advertise host_discovery_v1." }),
+                ),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
+        ("POST", "/api/v1/daemon/config/explain") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if is_kiosk_role(&session.role) {
+                record_audit(auth, now_ns, "config_explain", &session.role, "api", "DENY");
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Kiosk sessions cannot read config provenance.".to_owned(),
+                ));
+            }
+            if req.body.len() > 16 * 1024 {
+                return HttpResponse::err_json(&WebError::PayloadTooLarge(
+                    "Config explain payload exceeds 16 KiB cap.".to_owned(),
+                ));
+            }
+            let parsed: Result<srx_proto::ConfigExplainReq, WebError> = if req.body.is_empty() {
+                Ok(srx_proto::ConfigExplainReq::default())
+            } else {
+                serde_json::from_slice(&req.body)
+                    .map_err(|e| WebError::BadRequest(format!("Invalid config explain JSON: {e}")))
+            };
+            match parsed.and_then(|body| {
+                body.validate_bounds()
+                    .map_err(|e| WebError::BadRequest(e.to_owned()))?;
+                let sd = cfg
+                    .state_dir
+                    .as_deref()
+                    .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
+                fetch_daemon_config_explain(sd, &body)
+            }) {
+                Ok(Some(resp)) => HttpResponse::json(200, json!(resp)),
+                Ok(None) => HttpResponse::json(
+                    501,
+                    json!({ "error": "Connected srxd does not advertise host_discovery_v1." }),
+                ),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
         ("POST", "/api/v1/daemon/pool/action") => {
             let Some(token) = bearer_token(&req.headers) else {
                 return HttpResponse::err_json(&WebError::Unauthorized(
@@ -25105,6 +25249,7 @@ fn dispatch(
         | ("POST", "/workspace/daemon/question/answer")
         | ("POST", "/workspace/daemon/settings")
         | ("POST", "/workspace/daemon/pool/action")
+        | ("POST", "/workspace/daemon/host-discovery/rescan")
         | ("POST", "/workspace/daemon/plugins/approve")
         | ("POST", "/workspace/daemon/plugins/enable")
         | ("POST", "/workspace/daemon/plugins/disable")
@@ -26498,6 +26643,44 @@ fn dispatch(
                                     ),
                                 ),
                                 Err(e) => ("alert-bad", e.to_string()),
+                            }
+                        }
+                    }
+                    "/workspace/daemon/host-discovery/rescan" => {
+                        match fetch_daemon_host_discovery(sd, true) {
+                            Ok(Some(r)) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "ssr_host_discovery_rescan",
+                                    &session.role,
+                                    "host_discovery",
+                                    "OK",
+                                );
+                                (
+                                    "alert-ok",
+                                    format!(
+                                        "Host discovery updated (stage={:?}, epoch={}, accounts={}).",
+                                        r.probe_stage,
+                                        r.discovery_epoch,
+                                        r.accounts.len()
+                                    ),
+                                )
+                            }
+                            Ok(None) => (
+                                "alert-bad",
+                                "Connected srxd does not advertise host_discovery_v1.".to_owned(),
+                            ),
+                            Err(e) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "ssr_host_discovery_rescan",
+                                    &session.role,
+                                    "host_discovery",
+                                    "DENY",
+                                );
+                                ("alert-bad", e.to_string())
                             }
                         }
                     }
@@ -34687,6 +34870,61 @@ mod antigravity_workbench_tests {
         );
         assert!(ok_body.contains("event: snapshot\n"));
         assert!(!ok_body.to_ascii_lowercase().contains("<script"));
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn host_discovery_routes_enforce_kiosk_and_operator_guards() {
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            egress: EgressTier::AirgapLocal,
+            ..WebSecurityConfig::default()
+        };
+        let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+        let addr = server.local_addr();
+        let now_ns = system_now_ns();
+        let kiosk_tok = match server.auth.lock() {
+            Ok(mut auth) => auth.insert_test_kiosk_session(now_ns),
+            Err(_) => panic!("auth mutex poisoned"),
+        };
+        let srv = Arc::clone(&server);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let _ = srv.serve_once();
+            }
+        });
+
+        let (kiosk_get, _, _) = http_get(addr, "/api/v1/daemon/host-discovery", Some(&kiosk_tok));
+        assert_eq!(kiosk_get, 403);
+
+        let post_req = |path: &str, tok: &str, body: &str| -> u16 {
+            let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
+            let raw_req = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(raw_req.as_bytes())
+                .unwrap_or_else(|e| panic!("write: {e}"));
+            let mut raw = String::new();
+            stream
+                .read_to_string(&mut raw)
+                .unwrap_or_else(|e| panic!("read: {e}"));
+            raw.lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0)
+        };
+
+        assert_eq!(
+            post_req("/api/v1/daemon/config/explain", &kiosk_tok, "{}"),
+            403
+        );
+        assert_eq!(
+            post_req("/api/v1/daemon/host-discovery/rescan", &kiosk_tok, "{}"),
+            403
+        );
         let _ = handle.join();
     }
 }

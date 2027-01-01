@@ -6307,6 +6307,8 @@ pub fn render_antigravity_workbench_html(
         String::new()
     };
     let pool_card_html = render_quota_pool_card(daemon, tok, cur_dir_esc, is_operator);
+    let host_discovery_card_html =
+        render_host_discovery_card(daemon, tok, cur_dir_esc, is_operator);
 
     let selected = |cur: &str, opt: &str| if cur == opt { " selected" } else { "" };
     let checked = |on: bool| if on { " checked" } else { "" };
@@ -7003,6 +7005,7 @@ pub fn render_antigravity_workbench_html(
 <span class=\"badge\">Customizations: {}</span>\
 </div>\
 {pool_card_html}
+{host_discovery_card_html}
 {custom_summary}\
 </div>\
 <div class=\"grid grid-2 card-spacer\">\
@@ -10523,13 +10526,12 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
 
         // Active pin_thread override renders badge + operator-only Unpin form; viewer sees badge only.
         if let Some(p) = scoped_daemon.pool_status.as_mut() {
-            p.session_overrides
-                .push(srx_proto::PoolSessionOverrideDto {
-                    session_id: "sess-web-1".to_owned(),
-                    provider: "openai".to_owned(),
-                    account_fp: "a1b2c3d4e5f6".to_owned(),
-                    scope: "pin_thread".to_owned(),
-                });
+            p.session_overrides.push(srx_proto::PoolSessionOverrideDto {
+                session_id: "sess-web-1".to_owned(),
+                provider: "openai".to_owned(),
+                account_fp: "a1b2c3d4e5f6".to_owned(),
+                scope: "pin_thread".to_owned(),
+            });
         }
         let pinned_op = render_quota_pool_card(&scoped_daemon, "tok123", "", true);
         assert!(pinned_op.contains("data-pool-override=\"true\""));
@@ -11017,6 +11019,99 @@ fn render_quota_pill_html(daemon: &DaemonSnapshot, tv_kiosk: bool) -> String {
     format!(
         "<span class=\"{cls}\" data-quota-pill=\"true\">{}</span>",
         html_escape(&text)
+    )
+}
+
+fn render_host_discovery_card(
+    daemon: &DaemonSnapshot,
+    tok: &str,
+    cur_dir_esc: &str,
+    is_operator: bool,
+) -> String {
+    let Some(snap) = daemon.host_discovery.as_ref() else {
+        return String::new();
+    };
+    let d = &snap.defaults;
+    let git_label = match (d.git_user_name.as_deref(), d.git_user_email.as_deref()) {
+        (Some(name), Some(email)) => format!("{name} <{email}>"),
+        (Some(name), None) => name.to_owned(),
+        (None, Some(email)) => email.to_owned(),
+        (None, None) => "none".to_owned(),
+    };
+    let mut defaults_rows = format!(
+        "<div class=\"audit-row\"><span class=\"badge\">Stage: {}</span>\
+<span class=\"badge\">Epoch: {}</span>\
+<span class=\"badge\">PATH: {}</span>\
+<span class=\"badge\">SSH keys: {}</span>\
+<span class=\"badge\">Git: {}</span></div>",
+        html_escape(&format!("{:?}", snap.probe_stage)),
+        snap.discovery_epoch,
+        d.path_entries.len(),
+        d.ssh_pub_keys.len(),
+        html_escape(&git_label),
+    );
+    for hint in d.proxy_hints.iter().take(6) {
+        let stripped = if hint.credentials_stripped {
+            " <span class=\"badge\">creds stripped</span>"
+        } else {
+            ""
+        };
+        defaults_rows.push_str(&format!(
+            "<div class=\"audit-row\"><span>{}: {}</span>{stripped}</div>",
+            html_escape(&hint.env_key),
+            html_escape(&hint.redacted_url),
+        ));
+    }
+    let mut account_rows = String::new();
+    let mut has_active = false;
+    for acct in snap.accounts.iter().take(16) {
+        if matches!(
+            acct.observed,
+            srx_proto::ObservedState::ActiveLocal | srx_proto::ObservedState::Promoted
+        ) && acct.verdict == srx_proto::PolicyVerdict::Allowed
+        {
+            has_active = true;
+        }
+        let usage = if acct.usage_source.is_empty() {
+            "none"
+        } else {
+            acct.usage_source.as_str()
+        };
+        account_rows.push_str(&format!(
+            "<div class=\"audit-row\"><span>{} ({})</span>\
+<span class=\"badge\">{}</span>\
+<span class=\"badge\">{}</span>\
+<span class=\"badge\">usage: {}</span></div>",
+            html_escape(&acct.provider),
+            html_escape(&acct.account_fp),
+            html_escape(&format!("{:?}", acct.observed)),
+            html_escape(&format!("{:?}", acct.verdict)),
+            html_escape(usage),
+        ));
+    }
+    if !has_active {
+        account_rows.push_str(
+            "<div class=\"audit-row\" data-host-discovery-recovery=\"true\">\
+<span class=\"badge\">No active accounts detected. Run srx auth activate or srx wrap.</span></div>",
+        );
+    }
+    let rescan_form = if is_operator {
+        format!(
+            "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/host-discovery/rescan\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<button class=\"btn\" type=\"submit\">Rescan host accounts</button></form>"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<section class=\"card card-spacer\" data-host-discovery-card=\"true\">\
+<h4>Shadow Defaults (HostDetected)</h4>\
+<div class=\"audit-list\">{defaults_rows}</div>\
+<h4>Detected Accounts (Live Inventory)</h4>\
+<div class=\"audit-list\">{account_rows}</div>\
+{rescan_form}</section>"
     )
 }
 
@@ -12193,5 +12288,74 @@ mod chat_text_wrap_tests {
             "the end of a long message must stay"
         );
         assert!(hub.contains("    indented code"), "indentation must stay");
+    }
+
+    #[test]
+    fn host_discovery_card_is_zero_js_escapes_html_and_gates_rescan_form() {
+        let mut daemon = DaemonSnapshot {
+            host_discovery: Some(srx_proto::HostDiscoveryStatusResp {
+                discovery_epoch: 4,
+                probe_stage: srx_proto::ProbeStage::FullReady,
+                debounced: false,
+                retry_after_ms: 0,
+                defaults: srx_proto::HostDetectedDefaultsDto {
+                    path_entries: vec!["/usr/bin".to_owned()],
+                    git_user_name: Some("<script>alert(1)</script>".to_owned()),
+                    git_user_email: None,
+                    git_signing_key: None,
+                    gpg_format: None,
+                    ssh_pub_keys: vec!["id_ed25519.pub".to_owned()],
+                    proxy_hints: vec![srx_proto::ProxyHintDto {
+                        env_key: "HTTPS_PROXY".to_owned(),
+                        redacted_url: "http://proxy.internal:8080".to_owned(),
+                        credentials_stripped: true,
+                        verdict: srx_proto::PolicyVerdict::Allowed,
+                    }],
+                },
+                accounts: Vec::new(),
+                diagnostics: srx_proto::HostDiscoveryDiagnostics {
+                    discovery_epoch: 4,
+                    ..srx_proto::HostDiscoveryDiagnostics::default()
+                },
+            }),
+            ..DaemonSnapshot::default()
+        };
+
+        let op_html = render_host_discovery_card(&daemon, "tok123", "", true);
+        assert!(op_html.contains("Shadow Defaults (HostDetected)"));
+        assert!(op_html.contains("Detected Accounts (Live Inventory)"));
+        assert!(op_html.contains("creds stripped"));
+        assert!(op_html.contains("data-host-discovery-recovery=\"true\""));
+        assert!(op_html.contains("/workspace/daemon/host-discovery/rescan"));
+        assert!(op_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!op_html.to_ascii_lowercase().contains("<script"));
+        assert!(!op_html.to_ascii_lowercase().contains("style="));
+
+        let viewer_html = render_host_discovery_card(&daemon, "tok123", "", false);
+        assert!(!viewer_html.contains("/workspace/daemon/host-discovery/rescan"));
+
+        let kiosk_snap = daemon.for_kiosk();
+        assert!(kiosk_snap.host_discovery.is_none());
+        assert_eq!(
+            render_host_discovery_card(&kiosk_snap, "tok123", "", false),
+            ""
+        );
+
+        if let Some(ref mut hd) = daemon.host_discovery {
+            hd.accounts.push(srx_proto::ShadowAccountDto {
+                account_fp: "fp-claude".to_owned(),
+                provider: "anthropic".to_owned(),
+                handle_label: "work".to_owned(),
+                default_billing_class: "api".to_owned(),
+                trust_ring_hint: "personal".to_owned(),
+                observed: srx_proto::ObservedState::ActiveLocal,
+                verdict: srx_proto::PolicyVerdict::Allowed,
+                source_kind: "env".to_owned(),
+                usage_source: "none".to_owned(),
+            });
+        }
+        let active_html = render_host_discovery_card(&daemon, "tok123", "", true);
+        assert!(active_html.contains("anthropic (fp-claude)"));
+        assert!(!active_html.contains("data-host-discovery-recovery=\"true\""));
     }
 }

@@ -493,6 +493,7 @@ pub struct DaemonSnapshot {
     pub usage_summary: Option<UsageSummaryResp>,
     pub quota_summary: Option<srx_proto::QuotaSummaryResp>,
     pub pool_status: Option<srx_proto::PoolStatusResp>,
+    pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
     pub schedule_count: usize,
     pub subagent_count: usize,
     pub customization_count: usize,
@@ -528,6 +529,7 @@ impl DaemonSnapshot {
         Self {
             identity_view: self.identity_view.for_kiosk(),
             identity_detail: self.identity_detail.for_kiosk(),
+            host_discovery: None,
             ..self.clone()
         }
     }
@@ -1546,6 +1548,8 @@ mod unix {
                     sanitize_pool_status(&mut p);
                     p
                 });
+        let host_discovery =
+            state_dir.and_then(|sd| fetch_host_discovery(sd, false).ok().flatten());
         let schedules = call_json::<Vec<ScheduleRecord>>(&mut client, CMD_SCHEDULE_LIST, &[])
             .unwrap_or_default();
         let schedule_count = schedules.len();
@@ -1771,6 +1775,7 @@ mod unix {
             usage_summary,
             quota_summary,
             pool_status,
+            host_discovery,
             schedule_count,
             subagent_count,
             customization_count,
@@ -3077,6 +3082,107 @@ mod unix {
             call_json(&mut client, rpc_kind::CMD_POOL_STATUS, &[])?;
         sanitize_pool_status(&mut resp);
         Ok(resp)
+    }
+
+    fn sanitize_host_discovery(resp: &mut srx_proto::HostDiscoveryStatusResp) {
+        let max_b = srx_proto::MAX_DISCOVERY_TEXT_BYTES;
+        resp.defaults.path_entries = resp
+            .defaults
+            .path_entries
+            .iter()
+            .take(srx_proto::MAX_DISCOVERY_PATH_ENTRIES)
+            .map(|s| srx_proto::sanitize_discovery_text(s, max_b))
+            .collect();
+        resp.defaults.git_user_name = resp
+            .defaults
+            .git_user_name
+            .as_deref()
+            .map(|s| srx_proto::sanitize_discovery_text(s, max_b));
+        resp.defaults.git_user_email = resp
+            .defaults
+            .git_user_email
+            .as_deref()
+            .map(|s| srx_proto::sanitize_discovery_text(s, max_b));
+        resp.defaults.git_signing_key = resp
+            .defaults
+            .git_signing_key
+            .as_deref()
+            .map(|s| srx_proto::sanitize_discovery_text(s, max_b));
+        resp.defaults.gpg_format = resp
+            .defaults
+            .gpg_format
+            .as_deref()
+            .map(|s| srx_proto::sanitize_discovery_text(s, 64));
+        resp.defaults.ssh_pub_keys = resp
+            .defaults
+            .ssh_pub_keys
+            .iter()
+            .take(64)
+            .map(|s| srx_proto::sanitize_discovery_text(s, max_b))
+            .collect();
+        resp.defaults
+            .proxy_hints
+            .truncate(srx_proto::MAX_DISCOVERY_PROXY_HINTS);
+        for hint in &mut resp.defaults.proxy_hints {
+            hint.env_key = srx_proto::sanitize_discovery_text(&hint.env_key, 64);
+            hint.redacted_url = srx_proto::sanitize_discovery_text(&hint.redacted_url, max_b);
+        }
+        resp.accounts.truncate(srx_proto::MAX_DISCOVERY_ACCOUNTS);
+        for acct in &mut resp.accounts {
+            acct.account_fp = srx_proto::sanitize_discovery_text(&acct.account_fp, 128);
+            acct.provider = srx_proto::sanitize_discovery_text(&acct.provider, 64);
+            acct.handle_label = srx_proto::sanitize_discovery_text(&acct.handle_label, 128);
+            acct.default_billing_class =
+                srx_proto::sanitize_discovery_text(&acct.default_billing_class, 64);
+            acct.trust_ring_hint = srx_proto::sanitize_discovery_text(&acct.trust_ring_hint, 64);
+            acct.source_kind = srx_proto::sanitize_discovery_text(&acct.source_kind, 64);
+            acct.usage_source = srx_proto::sanitize_discovery_text(&acct.usage_source, 64);
+        }
+    }
+
+    pub fn fetch_host_discovery(
+        state_dir: &Path,
+        force_refresh: bool,
+    ) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, WebError> {
+        let mut client = connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1])?;
+        if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+            return Ok(None);
+        }
+        let body = serde_json::to_vec(&srx_proto::HostDiscoveryStatusReq {
+            force_refresh,
+            wait_budget_ms: None,
+            surface_kind: Some("web".to_owned()),
+        })
+        .map_err(|e| WebError::BadRequest(format!("Invalid host discovery payload: {e}")))?;
+        let mut resp: srx_proto::HostDiscoveryStatusResp =
+            call_json(&mut client, srx_proto::CMD_HOST_DISCOVERY_STATUS, &body)?;
+        sanitize_host_discovery(&mut resp);
+        Ok(Some(resp))
+    }
+
+    pub fn fetch_config_explain(
+        state_dir: &Path,
+        req: &srx_proto::ConfigExplainReq,
+    ) -> Result<Option<srx_proto::ConfigExplainResp>, WebError> {
+        req.validate_bounds()
+            .map_err(|e| WebError::BadRequest(e.to_owned()))?;
+        let mut client = connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1])?;
+        if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+            return Ok(None);
+        }
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid config explain payload: {e}")))?;
+        let mut resp: srx_proto::ConfigExplainResp =
+            call_json(&mut client, srx_proto::CMD_CONFIG_EXPLAIN, &body)?;
+        for entry in &mut resp.entries {
+            entry.key =
+                srx_proto::sanitize_discovery_text(&entry.key, srx_proto::MAX_DISCOVERY_TEXT_BYTES);
+            entry.value_redacted = srx_proto::sanitize_discovery_text(
+                &entry.value_redacted,
+                srx_proto::MAX_DISCOVERY_TEXT_BYTES,
+            );
+        }
+        Ok(Some(resp))
     }
 
     pub fn run_pool_action(
@@ -6228,6 +6334,42 @@ pub fn fetch_daemon_pool_status(state_dir: &Path) -> Result<srx_proto::PoolStatu
         Err(WebError::Forbidden(
             "Local Unix IPC unavailable on this target.".to_owned(),
         ))
+    }
+}
+
+/// Fetches or refreshes offline host discovery state from `srxd` (`0x0381`).
+/// Returns `Ok(None)` when the daemon does not advertise `EXT_CAP_HOST_DISCOVERY_V1`.
+pub fn fetch_daemon_host_discovery(
+    state_dir: &Path,
+    force_refresh: bool,
+) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, WebError> {
+    #[cfg(unix)]
+    {
+        unix::fetch_host_discovery(state_dir, force_refresh)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, force_refresh);
+        Ok(None)
+    }
+}
+
+/// Fetches redacted configuration provenance from `srxd` (`0x0382`).
+/// Returns `Ok(None)` when the daemon does not advertise `EXT_CAP_HOST_DISCOVERY_V1`.
+pub fn fetch_daemon_config_explain(
+    state_dir: &Path,
+    req: &srx_proto::ConfigExplainReq,
+) -> Result<Option<srx_proto::ConfigExplainResp>, WebError> {
+    req.validate_bounds()
+        .map_err(|e| WebError::BadRequest(e.to_owned()))?;
+    #[cfg(unix)]
+    {
+        unix::fetch_config_explain(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Ok(None)
     }
 }
 
