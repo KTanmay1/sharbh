@@ -48,6 +48,20 @@ fn proto_error_message(err: ProtoError) -> String {
     parse_proto_error(err).message
 }
 
+/// Reports whether a raw transport error shows that `srxd` dropped the socket.
+///
+/// A daemon that stops during a turn closes the connection. The client read
+/// then ends in one of these low-level states, not in a server error envelope.
+#[cfg(unix)]
+fn connection_lost_during_turn(raw: &str) -> bool {
+    let low = raw.to_ascii_lowercase();
+    low.contains("failed to fill whole buffer")
+        || low.contains("unexpected end of file")
+        || low.contains("connection reset")
+        || low.contains("broken pipe")
+        || low.contains("connection closed")
+}
+
 /// Converts a transport error to display text for a chat prompt send.
 ///
 /// For `CMD_CHAT_PROMPT`, it replaces the raw inline frame-cap error with a
@@ -65,6 +79,16 @@ fn frame_error_message(kind: u16, err: ProtoError) -> String {
              newlines, and Unicode makes the encoded request larger than the text. \
              Shorten the prompt, or split the work into smaller prompts."
         );
+    }
+    if kind == srx_proto::CMD_CHAT_PROMPT
+        && let ProtoError::Io(ref raw) = err
+        && serde_json::from_str::<ErrorPayload>(raw).is_err()
+        && connection_lost_during_turn(raw)
+    {
+        return "The srxd daemon stopped during the turn, so the turn may be incomplete. \
+                It may have changed files. \
+                Check your files before you send the prompt again."
+            .to_owned();
     }
     proto_error_message(err)
 }
@@ -869,6 +893,45 @@ mod tests {
         );
         let safe = build_srxd_spawn_args(state, ws, true);
         assert_eq!(safe.last().and_then(|s| s.to_str()), Some("--safe-mode"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chat_turn_daemon_drop_frame_error_is_clear() {
+        // srxd dying mid-turn closes the socket; read_exact reports UnexpectedEof.
+        let err = ProtoError::Io("failed to fill whole buffer".to_owned());
+        let msg = frame_error_message(srx_proto::CMD_CHAT_PROMPT, err);
+        let low = msg.to_lowercase();
+        assert!(
+            low.contains("daemon") && low.contains("stopped"),
+            "cause missing: {msg}"
+        );
+        assert!(msg.contains("Check your files"), "next step missing: {msg}");
+        assert!(
+            !msg.contains("failed to fill whole buffer"),
+            "raw io leaked: {msg}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chat_turn_server_error_envelope_is_not_remapped() {
+        // A real daemon error arrives as a JSON ErrorPayload, not a transport drop.
+        let err = ProtoError::Io(r#"{"code":"denied","message":"policy denied"}"#.to_owned());
+        let msg = frame_error_message(srx_proto::CMD_CHAT_PROMPT, err);
+        assert_eq!(msg, "policy denied");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_chat_daemon_drop_keeps_raw_io_text() {
+        // The clear-message remap is scoped to the chat turn only.
+        let err = ProtoError::Io("failed to fill whole buffer".to_owned());
+        let msg = frame_error_message(srx_proto::CMD_PING, err);
+        assert!(
+            msg.contains("failed to fill whole buffer"),
+            "non-chat should stay raw: {msg}"
+        );
     }
 
     #[cfg(unix)]
