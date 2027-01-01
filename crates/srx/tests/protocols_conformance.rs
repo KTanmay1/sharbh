@@ -190,6 +190,131 @@ fn acp_live_stdio_initialize_and_session_new() -> Result<(), String> {
 }
 
 #[test]
+fn acp_resolves_default_state_dir_and_bans_silent_offline_success() -> Result<(), String> {
+    let empty_home = temp_dir("acp-default-state-empty")?;
+    let mut child = Command::new(srx_bin())
+        .args(["acp"])
+        .env("XDG_STATE_HOME", &empty_home)
+        .env("HOME", &empty_home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn srx acp: {e}"))?;
+    {
+        let stdin = child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "missing srx acp stdin".to_owned())?;
+        for msg in [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": 1 }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "learn/apply",
+                "params": {
+                    "kind": "rule",
+                    "slug": "demo",
+                    "markdown": "# Demo\n",
+                    "confirmed_sha256_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "schedule/create",
+                "params": {
+                    "repo_root": "/repo",
+                    "cron_expr": "0 * * * *",
+                    "prompt_text": "check",
+                    "enabled": true
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "browser/navigate",
+                "params": {
+                    "profile": "default",
+                    "url": "https://example.com"
+                }
+            }),
+        ] {
+            writeln!(stdin, "{msg}").map_err(|e| e.to_string())?;
+        }
+        stdin.flush().map_err(|e| e.to_string())?;
+    }
+    drop(child.stdin.take());
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("wait srx acp: {e}"))?;
+    let _ = fs::remove_dir_all(&empty_home);
+    assert!(
+        out.status.success(),
+        "srx acp exited non-zero: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let resps: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(resps[0]["id"], 1);
+    assert_eq!(resps[0]["result"]["protocolVersion"], 1);
+    for id in [2, 3, 4] {
+        let resp = resps
+            .iter()
+            .find(|v| v["id"] == id)
+            .ok_or_else(|| format!("missing response for id={id}: {resps:?}"))?;
+        assert_eq!(
+            resp["error"]["code"],
+            json!(srx_proto::JSONRPC_ERR_DAEMON_UNAVAILABLE),
+            "expected -32003 for id={id}, got {resp}"
+        );
+    }
+    assert!(
+        !resps.iter().any(|v| v["result"]["offline"] == true),
+        "silent offline:true reply leaked: {resps:?}"
+    );
+
+    let manifest = srx_proto::McpAppManifest {
+        mcp_server_id: "github".to_owned(),
+        widget_uri: "ui://github/panel".to_owned(),
+        title: "Panel".to_owned(),
+        max_payload_bytes: 65_536,
+        requires_iframe: true,
+        fallback_schema_ver: 1,
+    };
+    assert_eq!(
+        srx_proto::project_mcp_app_fallback(&manifest, srx_proto::SurfaceKind::DesktopGui, &[])
+            .kind,
+        srx_proto::McpAppFallbackKind::WebviewIframe
+    );
+    assert_eq!(
+        srx_proto::project_mcp_app_fallback(&manifest, srx_proto::SurfaceKind::Web, &[]).kind,
+        srx_proto::McpAppFallbackKind::WebviewIframe
+    );
+    assert_eq!(
+        srx_proto::project_mcp_app_fallback(&manifest, srx_proto::SurfaceKind::Tui, &["Open"]).kind,
+        srx_proto::McpAppFallbackKind::StructuredTextMenu
+    );
+    assert_eq!(
+        srx_proto::project_mcp_app_fallback(&manifest, srx_proto::SurfaceKind::Cli, &[]).kind,
+        srx_proto::McpAppFallbackKind::MetadataNotice
+    );
+    assert_eq!(
+        srx_proto::project_mcp_app_fallback(&manifest, srx_proto::SurfaceKind::TvKiosk, &[]).kind,
+        srx_proto::McpAppFallbackKind::ReadOnlySummary
+    );
+    Ok(())
+}
+
+#[test]
 fn mcp_serve_live_stdio_fail_closed_and_enabled_roundtrip() -> Result<(), String> {
     let ws = temp_dir("mcp")?;
     let state = temp_dir("mcp-state")?;

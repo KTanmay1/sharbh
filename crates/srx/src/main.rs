@@ -3042,7 +3042,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             OpsCommands::Scout { args } => Ok(cmd_xtask_passthrough("scout", &args)),
             OpsCommands::Acp { state_dir, sandbox } => {
                 acp::run_acp_stdio(acp::AcpServerConfig {
-                    state_dir,
+                    state_dir: Some(state_dir.unwrap_or_else(default_state_dir)),
                     sandbox: sandbox || cli.sandbox,
                     add_dirs: cli.add_dirs,
                 })

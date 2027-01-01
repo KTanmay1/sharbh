@@ -361,6 +361,22 @@ impl AcpServer {
         id
     }
 
+    fn acp_daemon_rpc_err(id: Option<Value>, err: String) -> Vec<Value> {
+        vec![Self::err_response(
+            id,
+            srx_proto::classify_jsonrpc_error_code(&err),
+            err,
+        )]
+    }
+
+    fn acp_daemon_unavailable_err(id: Option<Value>, method: &str) -> Vec<Value> {
+        vec![Self::err_response(
+            id,
+            srx_proto::JSONRPC_ERR_DAEMON_UNAVAILABLE,
+            format!("{method} requires a running srxd daemon (state_dir not configured)"),
+        )]
+    }
+
     fn ok_response(id: Option<Value>, result: Value) -> Value {
         json!({
             "jsonrpc": "2.0",
@@ -1115,18 +1131,12 @@ impl AcpServer {
                         &apply_req,
                     ) {
                         Ok(r) => serde_json::to_value(r).unwrap_or_else(|_| json!({})),
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "target_rel_path": format!(".agents/rules/{slug}.md"),
-                        "bytes_written": 0,
-                        "content_sha256_hex": apply_req.confirmed_sha256_hex,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "learn/apply");
                 };
+                let _ = slug;
                 vec![Self::ok_response(id, val)]
             }
             "schedule/create" => {
@@ -1149,18 +1159,10 @@ impl AcpServer {
                         &sched_req,
                     ) {
                         Ok(r) => serde_json::to_value(r).unwrap_or_else(|_| json!({})),
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "automation_id": "offline",
-                        "cron_expr": sched_req.cron_expr.unwrap_or_default(),
-                        "prompt_text": sched_req.prompt_text,
-                        "enabled": sched_req.enabled,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "schedule/create");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1184,16 +1186,10 @@ impl AcpServer {
                         &toggle_req,
                     ) {
                         Ok(r) => serde_json::to_value(r).unwrap_or_else(|_| json!({})),
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "automation_id": toggle_req.automation_id,
-                        "enabled": toggle_req.enabled,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "schedule/toggle");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1217,16 +1213,10 @@ impl AcpServer {
                         &run_req,
                     ) {
                         Ok(r) => serde_json::to_value(r).unwrap_or_else(|_| json!({})),
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "automation_id": run_req.automation_id,
-                        "triggered": true,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "schedule/run_now");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1250,16 +1240,10 @@ impl AcpServer {
                         &del_req,
                     ) {
                         Ok(v) => v,
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "automation_id": del_req.automation_id,
-                        "deleted": true,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "schedule/delete");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1286,16 +1270,10 @@ impl AcpServer {
                         &open_req,
                     ) {
                         Ok(v) => v,
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "profile": open_req.profile,
-                        "opened": true,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "browser/open");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1319,15 +1297,10 @@ impl AcpServer {
                         &add_req,
                     ) {
                         Ok(v) => serde_json::to_value(v).unwrap_or_else(|_| json!({})),
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "handle": add_req.handle,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "browser/add_to_chat");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1351,16 +1324,10 @@ impl AcpServer {
                         &logs_req,
                     ) {
                         Ok(v) => serde_json::to_value(v).unwrap_or_else(|_| json!({})),
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "console_lines": [],
-                        "network_lines": [],
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "browser/logs");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1387,16 +1354,10 @@ impl AcpServer {
                         &nav_req,
                     ) {
                         Ok(v) => v,
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({
-                        "frame_epoch": 1,
-                        "url": nav_req.url,
-                        "offline": true,
-                    })
+                    return Self::acp_daemon_unavailable_err(id, "browser/navigate");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -1420,12 +1381,10 @@ impl AcpServer {
                         &act_req,
                     ) {
                         Ok(v) => v,
-                        Err(e) => {
-                            return vec![Self::err_response(id, JSONRPC_INVALID_PARAMS, e)];
-                        }
+                        Err(e) => return Self::acp_daemon_rpc_err(id, e),
                     }
                 } else {
-                    json!({ "ok": true, "offline": true })
+                    return Self::acp_daemon_unavailable_err(id, "browser/act");
                 };
                 vec![Self::ok_response(id, val)]
             }
@@ -2512,20 +2471,18 @@ mod tests {
                 .iter()
                 .any(|v| v["id"] == 18 && v["result"]["conversation_id"] == "sa-1")
         );
+        assert!(lines.iter().any(|v| {
+            v["id"] == 19 && v["error"]["code"] == srx_proto::JSONRPC_ERR_DAEMON_UNAVAILABLE
+        }));
+        assert!(lines.iter().any(|v| {
+            v["id"] == 20 && v["error"]["code"] == srx_proto::JSONRPC_ERR_DAEMON_UNAVAILABLE
+        }));
+        assert!(lines.iter().any(|v| {
+            v["id"] == 21 && v["error"]["code"] == srx_proto::JSONRPC_ERR_DAEMON_UNAVAILABLE
+        }));
         assert!(
-            lines
-                .iter()
-                .any(|v| v["id"] == 19 && v["result"]["target_rel_path"] == ".agents/rules/demo.md")
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|v| v["id"] == 20 && v["result"]["prompt_text"] == "check")
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|v| v["id"] == 21 && v["result"]["url"] == "https://example.com")
+            !lines.iter().any(|v| v["result"]["offline"] == true),
+            "silent offline:true reply must never be emitted: {lines:?}"
         );
         assert!(
             lines
@@ -3054,5 +3011,43 @@ mod tests {
         });
         assert!(extract_acp_trace_ext(&invalid).is_empty());
         assert!(extract_acp_trace_ext(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn acp_bans_silent_offline_success_and_maps_distinct_error_codes() {
+        let requests = [
+            json!({"jsonrpc":"2.0","id":1,"method":"learn/apply","params":{"kind":"rule","slug":"demo","markdown":"# Demo\n","confirmed_sha256_hex":"0000000000000000000000000000000000000000000000000000000000000000"}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"schedule/create","params":{"repo_root":"/repo","cron_expr":"0 * * * *","prompt_text":"check","enabled":true}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"schedule/toggle","params":{"automation_id":"a1","enabled":false}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"schedule/run_now","params":{"automation_id":"a1"}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"schedule/delete","params":{"automation_id":"a1"}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"browser/open","params":{"profile":"default"}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"browser/add_to_chat","params":{"profile":"default","handle":"h1","frame_epoch":1}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"browser/logs","params":{"profile":"default"}}),
+            json!({"jsonrpc":"2.0","id":9,"method":"browser/navigate","params":{"profile":"default","url":"https://example.com"}}),
+            json!({"jsonrpc":"2.0","id":10,"method":"browser/act","params":{"profile":"default","target":{"handle":"h1","frame_epoch":1,"role":"button","accessible_name":"OK"},"action_json":"{\"kind\":\"click\"}"}}),
+        ];
+
+        for state_dir in [
+            None,
+            Some(PathBuf::from("/nonexistent-srxd-state-dir-batch37")),
+        ] {
+            let mut server = AcpServer::new(AcpServerConfig {
+                state_dir,
+                sandbox: true,
+                add_dirs: Vec::new(),
+            });
+            for req in &requests {
+                let resps = server.handle_line(&req.to_string());
+                assert_eq!(resps.len(), 1, "expected 1 response for {req}");
+                assert_eq!(
+                    resps[0]["error"]["code"],
+                    srx_proto::JSONRPC_ERR_DAEMON_UNAVAILABLE,
+                    "expected -32003 for {req}, got {:?}",
+                    resps[0]
+                );
+                assert_ne!(resps[0]["result"]["offline"], true);
+            }
+        }
     }
 }

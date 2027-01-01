@@ -190,6 +190,7 @@ flowchart TD
 * `srx-debug` adds crash-safe recovery manifests that reap only `launch` targets and mark edited probe files `DirtyConflict`.
 * `srxd` hosts the unified human interaction queue on `Lane::Safety` (`0x0363..=0x0365`). `srx protocols check` verifies `15` pillars.
 * `srx policy explain` queries live `Cedar`, `srx config show` reports layer provenance, and CLI parsers accept kebab-case aliases.
+* `srx acp` resolves `default_state_dir()`, bans silent offline replies, emits `-32001..-32004` codes, and projects `MCP Apps` fallbacks.
 * Updated [design/README.md](./README.md), [adr/README.md](../adr/README.md), [specs/README.md](../specs/README.md), [specs/proto.md](../specs/proto.md), [specs/compute.md](../specs/compute.md), [specs/agent.md](../specs/agent.md), [specs/sandbox.md](../specs/sandbox.md), [features/freeze.md](../features/freeze.md), [design/roadmap.md](./roadmap.md), [design/settings.md](./settings.md), and `.agents/rules/sharbh.md` (rendered to [AGENTS.md](../AGENTS.md)).
 * Aligned core protocol dossiers (`a2a`, `acp`, `lsp-dap`, `mcp`, `scip`, `wasm-wasi`), refreshed `features/ledger.yaml`, and exposed unified `srx protocols`, `srx index`, and `srx relay` CLI commands.
 

@@ -38,6 +38,56 @@ pub const MAX_PROVENANCE_NAME_BYTES: usize = 64;
 /// Maximum UTF-8 bytes retained for an interaction decision JSON answer.
 pub const MAX_INTERACTION_ANSWER_BYTES: usize = 4096;
 
+/// Part C Sharbh JSON-RPC error code: policy denied (`ADR-0035`).
+pub const JSONRPC_ERR_POLICY_DENIED: i32 = -32001;
+/// Part C Sharbh JSON-RPC error code: human approval or receipt required (`ADR-0035`).
+pub const JSONRPC_ERR_APPROVAL_REQUIRED: i32 = -32002;
+/// Part C Sharbh JSON-RPC error code: `srxd` daemon unavailable (`ADR-0035`).
+pub const JSONRPC_ERR_DAEMON_UNAVAILABLE: i32 = -32003;
+/// Part C Sharbh JSON-RPC error code: blocked by `AirgapLocal` egress policy (`ADR-0035`).
+pub const JSONRPC_ERR_AIRGAP_BLOCKED: i32 = -32004;
+
+/// Maximum actions included inside a projected MCP App fallback menu or sheet.
+pub const MAX_MCP_APP_FALLBACK_ITEMS: usize = 16;
+
+/// Classifies a daemon or policy error string into Part C JSON-RPC error codes
+/// (`-32001` policy, `-32002` approval, `-32003` daemon, `-32004` airgap).
+#[must_use]
+pub fn classify_jsonrpc_error_code(err: &str) -> i32 {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("airgap")
+        || (lower.contains("egress")
+            && (lower.contains("block") || lower.contains("denied") || lower.contains("forbid")))
+    {
+        JSONRPC_ERR_AIRGAP_BLOCKED
+    } else if lower.contains("approval")
+        || lower.contains("receipt")
+        || lower.contains("elicitation")
+        || lower.contains("consent")
+    {
+        JSONRPC_ERR_APPROVAL_REQUIRED
+    } else if lower.contains("policy")
+        || lower.contains("cedar")
+        || lower.contains("forbid")
+        || lower.contains("denied")
+        || lower.contains("unauthorized")
+    {
+        JSONRPC_ERR_POLICY_DENIED
+    } else if lower.contains("daemon")
+        || lower.contains("srxd")
+        || lower.contains("socket")
+        || lower.contains("connect")
+        || lower.contains("offline")
+        || lower.contains("unreachable")
+        || lower.contains("no such file")
+        || lower.contains("not running")
+    {
+        JSONRPC_ERR_DAEMON_UNAVAILABLE
+    } else {
+        -32602
+    }
+}
+
 fn sanitize_protocol_text(raw: &str, max_bytes: usize) -> String {
     let mut out = String::new();
     for ch in raw.chars() {
@@ -655,6 +705,115 @@ impl HumanInteractionQueue {
     }
 }
 
+/// Surface-specific fallback renderer kind for an MCP App `ui://` widget (`ADR-0035` Part C).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize_repr, Deserialize_repr)]
+pub enum McpAppFallbackKind {
+    WebviewIframe = 0,
+    StructuredTextMenu = 1,
+    MetadataNotice = 2,
+    ReadOnlySummary = 3,
+    CompactSheet = 4,
+}
+
+impl McpAppFallbackKind {
+    /// Returns a stable lowercase label for telemetry and UI surfaces.
+    #[must_use]
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::WebviewIframe => "srx-webview/iframe",
+            Self::StructuredTextMenu => "structured-text-menu",
+            Self::MetadataNotice => "metadata-notice",
+            Self::ReadOnlySummary => "read-only-summary",
+            Self::CompactSheet => "compact-sheet",
+        }
+    }
+}
+
+/// Sanitized cross-surface fallback projection for a [`crate::McpAppManifest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAppSurfaceFallback {
+    pub surface: crate::SurfaceKind,
+    pub kind: McpAppFallbackKind,
+    pub interactive: bool,
+    pub server_id: String,
+    pub widget_uri: String,
+    pub title: String,
+    pub summary_line: String,
+    pub menu_items: Vec<String>,
+}
+
+/// Projects an [`crate::McpAppManifest`] into the explicit `ADR-0035` fallback for `surface`.
+#[must_use]
+pub fn project_mcp_app_fallback(
+    manifest: &crate::McpAppManifest,
+    surface: crate::SurfaceKind,
+    actions: &[&str],
+) -> McpAppSurfaceFallback {
+    let server_id = sanitize_protocol_text(&manifest.mcp_server_id, 128);
+    let widget_uri = sanitize_protocol_text(&manifest.widget_uri, MAX_PROTOCOL_TEXT_BYTES);
+    let title = sanitize_protocol_text(&manifest.title, 128);
+    let clean_actions: Vec<String> = actions
+        .iter()
+        .map(|a| sanitize_protocol_text(a, 128))
+        .filter(|a| !a.is_empty())
+        .take(MAX_MCP_APP_FALLBACK_ITEMS)
+        .collect();
+
+    let (kind, interactive, summary_line, menu_items) = match surface {
+        crate::SurfaceKind::DesktopGui | crate::SurfaceKind::Web => (
+            McpAppFallbackKind::WebviewIframe,
+            true,
+            alloc::format!("[MCP App: {title}] {widget_uri} via srx-webview/iframe"),
+            Vec::new(),
+        ),
+        crate::SurfaceKind::Tui => {
+            let numbered = clean_actions
+                .iter()
+                .enumerate()
+                .map(|(i, label)| alloc::format!("{}. {label}", i + 1))
+                .collect();
+            (
+                McpAppFallbackKind::StructuredTextMenu,
+                true,
+                alloc::format!("[MCP App TUI Menu: {title}] ({server_id})"),
+                numbered,
+            )
+        }
+        crate::SurfaceKind::Cli => (
+            McpAppFallbackKind::MetadataNotice,
+            false,
+            alloc::format!(
+                "[MCP App Notice] server={server_id} uri={widget_uri} title={title} (non-interactive CLI)"
+            ),
+            Vec::new(),
+        ),
+        crate::SurfaceKind::TvKiosk => (
+            McpAppFallbackKind::ReadOnlySummary,
+            false,
+            alloc::format!("[MCP App Read-Only] {title} ({server_id})"),
+            Vec::new(),
+        ),
+        crate::SurfaceKind::Mobile | crate::SurfaceKind::Tablet => (
+            McpAppFallbackKind::CompactSheet,
+            true,
+            alloc::format!("[MCP App Sheet: {title}] ({server_id})"),
+            clean_actions,
+        ),
+    };
+
+    McpAppSurfaceFallback {
+        surface,
+        kind,
+        interactive,
+        server_id,
+        widget_uri,
+        title,
+        summary_line,
+        menu_items,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,6 +1167,83 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<InteractionQueueSnapshotResp>(&bin).ok(),
             Some(snap)
+        );
+    }
+
+    #[test]
+    fn jsonrpc_error_classification_and_mcp_app_surface_fallbacks() {
+        assert_eq!(
+            classify_jsonrpc_error_code("blocked by AirgapLocal egress"),
+            JSONRPC_ERR_AIRGAP_BLOCKED
+        );
+        assert_eq!(
+            classify_jsonrpc_error_code("egress policy denied outbound call"),
+            JSONRPC_ERR_AIRGAP_BLOCKED
+        );
+        assert_eq!(
+            classify_jsonrpc_error_code("human approval receipt required"),
+            JSONRPC_ERR_APPROVAL_REQUIRED
+        );
+        assert_eq!(
+            classify_jsonrpc_error_code("Cedar policy forbid"),
+            JSONRPC_ERR_POLICY_DENIED
+        );
+        assert_eq!(
+            classify_jsonrpc_error_code("connect srxd socket: No such file or directory"),
+            JSONRPC_ERR_DAEMON_UNAVAILABLE
+        );
+        assert_eq!(classify_jsonrpc_error_code("malformed input"), -32602);
+
+        let manifest = crate::McpAppManifest {
+            mcp_server_id: "git\u{202e}hub".to_string(),
+            widget_uri: "ui://github/review".to_string(),
+            title: "PR\x1b Review".to_string(),
+            max_payload_bytes: 65_536,
+            requires_iframe: true,
+            fallback_schema_ver: 1,
+        };
+        let many_actions: Vec<&str> = (0..20).map(|_| "act").collect();
+
+        let gui = project_mcp_app_fallback(&manifest, crate::SurfaceKind::DesktopGui, &["Open"]);
+        assert_eq!(gui.kind, McpAppFallbackKind::WebviewIframe);
+        assert_eq!(gui.kind.as_label(), "srx-webview/iframe");
+        assert!(gui.interactive);
+        assert_eq!(gui.server_id, "github");
+        assert_eq!(gui.title, "PR Review");
+
+        let web = project_mcp_app_fallback(&manifest, crate::SurfaceKind::Web, &[]);
+        assert_eq!(web.kind, McpAppFallbackKind::WebviewIframe);
+
+        let tui = project_mcp_app_fallback(&manifest, crate::SurfaceKind::Tui, &many_actions);
+        assert_eq!(tui.kind, McpAppFallbackKind::StructuredTextMenu);
+        assert_eq!(tui.menu_items.len(), MAX_MCP_APP_FALLBACK_ITEMS);
+        assert_eq!(tui.menu_items[0], "1. act");
+
+        let cli = project_mcp_app_fallback(&manifest, crate::SurfaceKind::Cli, &["Open"]);
+        assert_eq!(cli.kind, McpAppFallbackKind::MetadataNotice);
+        assert!(!cli.interactive);
+        assert!(cli.menu_items.is_empty());
+
+        let tv = project_mcp_app_fallback(&manifest, crate::SurfaceKind::TvKiosk, &["Open"]);
+        assert_eq!(tv.kind, McpAppFallbackKind::ReadOnlySummary);
+        assert!(!tv.interactive);
+
+        let mobile = project_mcp_app_fallback(&manifest, crate::SurfaceKind::Mobile, &["Tap"]);
+        assert_eq!(mobile.kind, McpAppFallbackKind::CompactSheet);
+        assert_eq!(mobile.menu_items, alloc::vec!["Tap".to_string()]);
+
+        let tablet = project_mcp_app_fallback(&manifest, crate::SurfaceKind::Tablet, &["Tap"]);
+        assert_eq!(tablet.kind, McpAppFallbackKind::CompactSheet);
+
+        let json = serde_json::to_string(&tui).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<McpAppSurfaceFallback>(&json).ok(),
+            Some(tui.clone())
+        );
+        let bin = postcard::to_allocvec(&tui).unwrap_or_default();
+        assert_eq!(
+            postcard::from_bytes::<McpAppSurfaceFallback>(&bin).ok(),
+            Some(tui)
         );
     }
 }
