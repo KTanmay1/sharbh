@@ -1679,9 +1679,10 @@ pub fn handle_key_event(
                 && buf.starts_with('/')
                 && !buf.chars().any(char::is_whitespace)
             {
-                let hits = crate::antigravity::slash_completions(&buf);
-                if let Some(first) = hits.first() {
-                    app.composer.buffer = format!("{} ", first.command);
+                let hits =
+                    crate::antigravity::slash_completions_with_skills(&buf, &app.discovered_skills);
+                if let Some((first_cmd, _)) = hits.first() {
+                    app.composer.buffer = format!("{first_cmd} ");
                     app.composer.slash_popup_open = false;
                     return TuiLoopAction::Continue;
                 }
@@ -2655,6 +2656,41 @@ pub fn dispatch_submitted_line(
         Some((c, r)) => (c, r.trim()),
         None => (trimmed, ""),
     };
+
+    if let Some(fwd) = crate::antigravity::classify_slash_forward(trimmed, &app.discovered_skills)
+    {
+        let (mode, prompt, display) = match fwd {
+            crate::antigravity::SlashForward::Plan(p) => {
+                app.active_mode = "Plan".to_owned();
+                ("Plan".to_owned(), p, trimmed)
+            }
+            crate::antigravity::SlashForward::Fast(p) => {
+                app.active_mode = "Fast".to_owned();
+                ("Fast".to_owned(), p, trimmed)
+            }
+            crate::antigravity::SlashForward::Skill { prompt: p, .. } => {
+                (app.active_mode.clone(), p, trimmed)
+            }
+        };
+        app.push_chat_line(&format!("> {display}"));
+        app.chat_scroll_to_bottom();
+        if let Some(b) = bridge {
+            let repo_id = canonical_tui_repo_id(workspace_root);
+            match b.send_chat_prompt_with_options(
+                app.active_chat_session_id.as_deref(),
+                &prompt,
+                srx_proto::InboxDeliveryMode::Steer,
+                false,
+                &mode,
+                Some(app.active_model.as_str()),
+                repo_id.as_deref(),
+            ) {
+                Ok(resp) => app.push_chat_line(&resp.assistant_text),
+                Err(err) => app.push_chat_line(&format!("[chat error] {err}")),
+            }
+        }
+        return TuiLoopAction::Continue;
+    }
 
     match cmd {
         "/editor" => {
@@ -9288,6 +9324,9 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     app.surface_config_path = srx_kit::user_global_surface_config_path();
 
     let workspace_root = env::current_dir().ok();
+    if let Some(root) = workspace_root.as_deref() {
+        app.discovered_skills = crate::antigravity::discover_workspace_skills(root);
+    }
     let default_ctx = PathRedactionContext {
         repo_root: workspace_root
             .as_ref()

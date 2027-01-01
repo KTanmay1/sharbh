@@ -2834,6 +2834,158 @@ fn render_shell(
     )
 }
 
+/// Maximum durable chat sessions rendered in the `GET /workspace` session rail.
+pub const MAX_WORKBENCH_SESSIONS: usize = 64;
+/// Maximum transcript nodes rendered in the `GET /workspace` chat pane.
+pub const MAX_WORKBENCH_NODES: usize = 64;
+
+/// View model rendered by the zero-JS Antigravity-style `GET /workspace` SSR workbench.
+pub struct WorkbenchPageModel<'a> {
+    pub egress: EgressTier,
+    pub session: &'a WebSessionSummary,
+    pub workspace_label: &'a str,
+    pub chat_sessions: &'a [srx_proto::ChatSessionRecord],
+    pub active_session_id: &'a str,
+    pub nodes: &'a [srx_proto::ChatNodeRecord],
+    pub notice: Option<(&'a str, &'a str)>,
+}
+
+/// Renders the minimalist two-pane zero-JS SSR workbench (`GET /workspace`).
+pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String {
+    let notice_html = match model.notice {
+        Some((cls, msg)) => format!(
+            "<div class=\"alert {}\"><strong>{}</strong></div>\n",
+            html_escape(cls),
+            html_escape(msg)
+        ),
+        None => String::new(),
+    };
+    let tok_esc = html_escape(&model.session.session_token);
+    let active_esc = html_escape(model.active_session_id);
+    let mut session_items = String::new();
+    for rec in model.chat_sessions.iter().take(MAX_WORKBENCH_SESSIONS) {
+        let sid_esc = html_escape(&rec.session_id);
+        let label = if rec.title.trim().is_empty() {
+            rec.session_id.as_str()
+        } else {
+            rec.title.as_str()
+        };
+        let label_esc = html_escape(&sanitize_terminal_output(label));
+        let mode_esc = html_escape(&rec.agent_mode);
+        let active_cls = if rec.session_id == model.active_session_id {
+            " file-row file-row--dir"
+        } else {
+            " file-row"
+        };
+        session_items.push_str(&format!(
+            "<a class=\"{active_cls}\" href=\"/workspace?session_id={sid_esc}\"><span>{label_esc}</span><span class=\"file-size\">{mode_esc}</span></a>\n"
+        ));
+    }
+    if session_items.is_empty() {
+        session_items.push_str("<div class=\"term-empty\">No durable chat sessions yet.</div>\n");
+    }
+
+    let mut transcript_html = String::new();
+    let skip = model.nodes.len().saturating_sub(MAX_WORKBENCH_NODES);
+    for node in model.nodes.iter().skip(skip) {
+        let role_esc = html_escape(&node.role);
+        let content_esc = html_escape(&sanitize_terminal_output(&node.content));
+        let taint_badge = if node.tainted {
+            " <span class=\"badge badge-warn\">tainted</span>"
+        } else {
+            ""
+        };
+        let model_badge = match node.model_id.as_deref() {
+            Some(m) if !m.trim().is_empty() => {
+                format!(" <span class=\"badge\">{}</span>", html_escape(m))
+            }
+            _ => String::new(),
+        };
+        transcript_html.push_str(&format!(
+            "<article class=\"card card-spacer\"><div class=\"pills\"><span class=\"badge badge-info\">{role_esc}</span>{model_badge}{taint_badge}</div><p class=\"chat-text\">{content_esc}</p></article>\n"
+        ));
+    }
+    if transcript_html.is_empty() {
+        transcript_html.push_str(
+            "<div class=\"term-empty\">Send a message below or use /plan, /fast, /btw, or /&lt;skill&gt;.</div>\n",
+        );
+    }
+
+    let body = format!(
+        "<section class=\"ws-topbar\">\
+<div class=\"ws-topbar-left\">\
+<h1>{}</h1>\
+<div class=\"pills\">\
+<span class=\"badge badge-ok\">Zero-JS SSR</span>\
+<span class=\"badge\">Role: {}</span>\
+<span class=\"badge\">Egress: {:?}</span>\
+</div>\
+</div>\
+<nav class=\"nav-primary\" aria-label=\"Workspace tools\">\
+<a href=\"/review\">Review</a>\
+<a href=\"/browser\">Browser</a>\
+<a href=\"/delta\">Delta</a>\
+<a href=\"/spaces\">Spaces</a>\
+<a href=\"/\">Pairing</a>\
+</nav>\
+</section>\n\
+{notice_html}\
+<div class=\"ws-grid\">\
+<aside class=\"card\" aria-label=\"Sessions\">\
+<h2>Sessions</h2>\
+<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/chat/create\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<button class=\"btn btn-primary\" type=\"submit\">New Session</button>\
+</form>\
+<div class=\"file-list\">\n{session_items}</div>\
+</aside>\
+<section class=\"ws-main-col\" aria-label=\"Chat workbench\">\
+<div class=\"card\">\
+<h2>Transcript</h2>\
+{transcript_html}\
+</div>\
+<div class=\"card card-hi\">\
+<h2>Composer</h2>\
+<p>Supports <code>/plan</code>, <code>/fast</code>, <code>/btw</code>, and workspace <code>/&lt;skill&gt;</code> commands.</p>\
+<form method=\"post\" action=\"/workspace/daemon/chat/prompt\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<label class=\"field-lbl\" for=\"wb-session-id\">Session ID</label>\
+<input id=\"wb-session-id\" type=\"text\" name=\"session_id\" value=\"{active_esc}\" placeholder=\"session-id\" required>\
+<div class=\"row\">\
+<div>\
+<label class=\"field-lbl\" for=\"wb-agent-mode\">Mode</label>\
+<select id=\"wb-agent-mode\" name=\"agent_mode\">\
+<option value=\"Build\">Build</option>\
+<option value=\"Plan\">Plan (/plan)</option>\
+<option value=\"General\">General (/fast)</option>\
+<option value=\"Explore\">Explore</option>\
+</select>\
+</div>\
+<div>\
+<label class=\"field-lbl\" for=\"wb-delivery\">Delivery</label>\
+<select id=\"wb-delivery\" name=\"delivery\">\
+<option value=\"steer\">Steer</option>\
+<option value=\"queue\">Queue</option>\
+</select>\
+</div>\
+</div>\
+<label class=\"field-lbl\" for=\"wb-prompt\">Prompt</label>\
+<textarea id=\"wb-prompt\" name=\"prompt\" placeholder=\"/plan, /fast, /btw, /&lt;skill&gt;, or message...\" required></textarea>\
+<div class=\"btn-row\">\
+<button class=\"btn btn-primary\" type=\"submit\">Send Prompt</button>\
+<button class=\"btn\" type=\"submit\" formaction=\"/workspace/daemon/chat/btw\">Ask /btw</button>\
+</div>\
+</form>\
+</div>\
+</section>\
+</div>\n",
+        html_escape(model.workspace_label),
+        html_escape(&model.session.role),
+        model.egress,
+    );
+    page_shell("Workspace", model.egress, &body)
+}
+
 /// Renders the unauthenticated origin-isolated pairing screen (`GET /`).
 pub fn render_pairing_page(
     egress: EgressTier,
@@ -2893,6 +3045,7 @@ pub fn render_pairing_page(
 <span class=\"badge\">connect-src 'self'</span>\
 <span class=\"badge\">Relays: {relay_count}</span>\
 </div>\
+<div class=\"btn-row\"><a class=\"btn\" href=\"/workspace\">Open Workspace</a></div>\
 </section>\n\
 <div class=\"pair-shell\">\
 {notice_html}\

@@ -1604,13 +1604,14 @@ fn render_typeahead_popup(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         && buf.starts_with('/')
         && !buf.chars().any(char::is_whitespace)
     {
-        let hits = crate::antigravity::slash_completions(buf);
+        let hits =
+            crate::antigravity::slash_completions_with_skills(buf, &app.discovered_skills);
         if hits.is_empty() {
             return;
         }
         hits.iter()
             .take(5)
-            .map(|h| format!("{} ({})", h.command, h.summary))
+            .map(|(cmd, summary)| format!("{cmd} ({summary})"))
             .collect::<Vec<_>>()
             .join(" | ")
     } else if let Some(at_pos) = buf.rfind('@')

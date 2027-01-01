@@ -141,9 +141,9 @@ pub use server::WebServer;
 pub use spaces::{SpacesSupervisionViewModel, render_spaces_page};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ui::{
-    PolicyProbeInput, TRINITY_FAMILIES, TvWallboardView, WorkspaceView, build_app_css,
-    build_icons_sprite_svg, build_theme_css, parse_theme_css_route, render_editor_island_page,
-    render_file_icon_use, render_icon_use, render_marketplace_page,
+    PolicyProbeInput, TRINITY_FAMILIES, TvWallboardView, WorkbenchPageModel, WorkspaceView,
+    build_app_css, build_icons_sprite_svg, build_theme_css, parse_theme_css_route,
+    render_editor_island_page, render_file_icon_use, render_icon_use, render_marketplace_page,
     render_marketplace_page_for_tap, render_optical_frontier_card_html, render_plugin_catalog_html,
     render_posture_badges_html, render_protocol_events_card_html,
     render_proximity_disclosure_card_html, render_ptc_trace_card_html,
@@ -151,7 +151,8 @@ pub use ui::{
     render_tv_plugin_approval_chip_html, render_tv_protocol_badge_html, render_tv_wallboard,
     render_tv_wallboard_with_ptc_trace, render_web_canvas_zone0_banner, render_workspace_page,
     render_workspace_page_for_view, render_workspace_page_with_protocols,
-    render_workspace_page_with_ptc_trace, resolve_web_chrome_policy, theme_css_href,
+    render_workspace_page_with_ptc_trace, render_workspace_workbench_page,
+    resolve_web_chrome_policy, theme_css_href,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use viewport::{

@@ -36,8 +36,9 @@ pub use opencode::{
 pub use outliner::{TUI_OUTLINER_SIDEBAR_MIN_COLS, TuiOutlinerState};
 
 pub use antigravity::{
-    MentionCandidate, SLASH_COMMAND_CATALOG, SlashCommandSpec, mention_completions,
-    slash_completions,
+    DiscoveredSkill, MAX_DISCOVERED_SKILLS, MentionCandidate, SLASH_COMMAND_CATALOG,
+    SlashCommandSpec, SlashForward, classify_slash_forward, discover_workspace_skills,
+    is_valid_skill_slug, mention_completions, slash_completions, slash_completions_with_skills,
 };
 pub use app::{
     ApprovalDecisionOption, ApprovalModal, CANVAS_TURN0_HINT_TEXT, ComposerCycleMode,

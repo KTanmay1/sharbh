@@ -613,6 +613,10 @@ fn handle_connection(
             handle_sse_connection(&req, &mut write_stream, cfg, auth, active_sse);
             return;
         }
+        Ok(req) if req.method == "GET" && req.path == "/api/v1/chat/stream" => {
+            handle_chat_sse_connection(&req, &mut write_stream, cfg, auth, active_sse);
+            return;
+        }
         Ok(req) => dispatch(&req, peer, cfg, auth, app_css, icons_sprite),
         Err(err) => HttpResponse::err_json(&err),
     };
@@ -888,6 +892,171 @@ fn handle_sse_connection(
             }
         }
     });
+}
+
+const MAX_CHAT_SSE_EVENTS: usize = 64;
+const MAX_CHAT_SSE_NODES: usize = 32;
+const MAX_CHAT_SSE_NODE_BYTES: usize = 4_096;
+
+fn validate_chat_session_id_query(raw: &str) -> Result<String, WebError> {
+    let sid = raw.trim();
+    if sid.is_empty()
+        || sid.chars().count() > 128
+        || sid.chars().any(char::is_whitespace)
+        || has_unsafe_web_form_char(raw)
+    {
+        return Err(WebError::BadRequest(
+            "Invalid session_id query parameter.".to_owned(),
+        ));
+    }
+    Ok(sid.to_owned())
+}
+
+fn handle_chat_sse_connection(
+    req: &HttpRequest,
+    stream: &mut TcpStream,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    active_sse: &Arc<AtomicUsize>,
+) {
+    let now_ns = system_now_ns();
+    let Some(token) = bearer_token(&req.headers)
+        .or_else(|| crate::security::extract_session_cookie(&req.headers))
+    else {
+        let _ = write_response(
+            stream,
+            &HttpResponse::err_json(&WebError::Unauthorized(
+                "Missing Bearer token or session cookie.".to_owned(),
+            )),
+        );
+        return;
+    };
+    let Some(session) = auth
+        .lock()
+        .ok()
+        .and_then(|mut a| a.get_session(token, now_ns))
+    else {
+        let _ = write_response(
+            stream,
+            &HttpResponse::err_json(&WebError::Unauthorized(
+                "Invalid or revoked session token.".to_owned(),
+            )),
+        );
+        return;
+    };
+    let Some(_sse_guard) = SseSlotGuard::try_acquire(active_sse) else {
+        let _ = write_response(
+            stream,
+            &HttpResponse::json(
+                503,
+                json!({
+                    "error_code": "SRX-WEB-OVERLOADED",
+                    "message": "Too many concurrent SSE streams.",
+                }),
+            ),
+        );
+        return;
+    };
+    let session_id = match req.query.get("session_id") {
+        Some(raw) => match validate_chat_session_id_query(raw) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                let _ = write_response(stream, &HttpResponse::err_json(&err));
+                return;
+            }
+        },
+        None => None,
+    };
+    let max_events = match req.query.get("max_events") {
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(n) if (1..=MAX_CHAT_SSE_EVENTS).contains(&n) => n,
+            _ => {
+                let _ = write_response(
+                    stream,
+                    &HttpResponse::err_json(&WebError::BadRequest(format!(
+                        "Invalid max_events: must be 1..={MAX_CHAT_SSE_EVENTS}."
+                    ))),
+                );
+                return;
+            }
+        },
+        None => 16,
+    };
+    record_audit(
+        auth,
+        now_ns,
+        "chat_sse",
+        &session.role,
+        "/api/v1/chat/stream",
+        "OK",
+    );
+
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-store\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nX-Accel-Buffering: no\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: keep-alive\r\n\r\n";
+    if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+
+    let detail = cfg.state_dir.as_deref().and_then(|sd| {
+        let target_id = session_id.clone().or_else(|| {
+            list_daemon_chat_sessions_with_archived(sd, false)
+                .ok()
+                .and_then(|rows| rows.first().map(|r| r.session_id.clone()))
+        })?;
+        get_daemon_chat_session(
+            sd,
+            &ChatSessionIdReq {
+                session_id: target_id,
+            },
+        )
+        .ok()
+    });
+    let connected = detail.is_some();
+    let resolved_sid = detail
+        .as_ref()
+        .map(|d| d.session.session_id.clone())
+        .or(session_id)
+        .unwrap_or_default();
+    let nodes: Vec<serde_json::Value> = detail
+        .as_ref()
+        .map(|d| {
+            let skip = d.nodes.len().saturating_sub(MAX_CHAT_SSE_NODES);
+            d.nodes
+                .iter()
+                .skip(skip)
+                .map(|n| {
+                    let clean = sanitize_terminal_output(&n.content);
+                    let mut end = clean.len().min(MAX_CHAT_SSE_NODE_BYTES);
+                    while !clean.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    json!({
+                        "node_id": n.node_id,
+                        "role": n.role,
+                        "content": &clean[..end],
+                        "tainted": n.tainted,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let snapshot = json!({
+        "session_id": resolved_sid,
+        "connected": connected,
+        "node_count": nodes.len(),
+        "nodes": nodes,
+    });
+    if write_sse_frame(stream, "snapshot", &snapshot.to_string()).is_err() {
+        return;
+    }
+    if max_events > 1 {
+        let done = json!({
+            "session_id": resolved_sid,
+            "connected": connected,
+            "bounded": true,
+        });
+        let _ = write_sse_frame(stream, "done", &done.to_string());
+    }
 }
 
 fn read_request(mut stream: TcpStream) -> Result<HttpRequest, WebError> {
@@ -1842,6 +2011,66 @@ fn dispatch(
                 200,
                 render_pairing_page(cfg.egress, loopback, &node_hex, None, cfg.relay_urls.len()),
             )
+        }
+        ("GET", "/workspace") => {
+            let (_token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+                Ok(res) => res,
+                Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+            };
+            let requested_sid = match req.query.get("session_id") {
+                Some(raw) if !raw.trim().is_empty() => match validate_chat_session_id_query(raw) {
+                    Ok(id) => Some(id),
+                    Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+                },
+                _ => None,
+            };
+            let chat_sessions = cfg
+                .state_dir
+                .as_deref()
+                .and_then(|sd| list_daemon_chat_sessions_with_archived(sd, false).ok())
+                .unwrap_or_default();
+            let active_session_id = requested_sid
+                .or_else(|| chat_sessions.first().map(|r| r.session_id.clone()))
+                .unwrap_or_default();
+            let nodes = if !active_session_id.is_empty() {
+                cfg.state_dir
+                    .as_deref()
+                    .and_then(|sd| {
+                        get_daemon_chat_session(
+                            sd,
+                            &ChatSessionIdReq {
+                                session_id: active_session_id.clone(),
+                            },
+                        )
+                        .ok()
+                    })
+                    .map(|d| d.nodes)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let ws_label = cfg
+                .workspace_dir
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Sharbh Workspace".to_owned());
+            let html = crate::ui::render_workspace_workbench_page(&crate::ui::WorkbenchPageModel {
+                egress: cfg.egress,
+                session: &session,
+                workspace_label: &ws_label,
+                chat_sessions: &chat_sessions,
+                active_session_id: &active_session_id,
+                nodes: &nodes,
+                notice: None,
+            });
+            HttpResponse {
+                status: 200,
+                reason: "OK",
+                content_type: "text/html; charset=utf-8",
+                headers: document_headers(),
+                body: html.into_bytes(),
+            }
         }
         ("GET", "/editor" | "/ide") => {
             let rel_path = req.query.get("path").map(String::as_str);
@@ -34196,5 +34425,149 @@ mod notes_decode_tests {
         assert_eq!(post_resp.status, 405);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod antigravity_workbench_tests {
+    use super::*;
+
+    fn http_get(addr: SocketAddr, path: &str, bearer: Option<&str>) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
+        let auth_hdr = match bearer {
+            Some(tok) => format!("Authorization: Bearer {tok}\r\n"),
+            None => String::new(),
+        };
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth_hdr}Connection: close\r\n\r\n"
+        );
+        stream
+            .write_all(req.as_bytes())
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .unwrap_or_else(|e| panic!("read: {e}"));
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    fn pair_local(addr: SocketAddr) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
+        let req = "POST /pair/local HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream
+            .write_all(req.as_bytes())
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .unwrap_or_else(|e| panic!("read: {e}"));
+        let marker = "name=\"session_token\" value=\"";
+        let start = raw
+            .find(marker)
+            .unwrap_or_else(|| panic!("session_token missing in pairing response"))
+            + marker.len();
+        let end = raw[start..]
+            .find('"')
+            .unwrap_or_else(|| panic!("unterminated session_token"));
+        raw[start..start + end].to_owned()
+    }
+
+    #[test]
+    fn pairing_links_to_workspace_and_workspace_is_zero_js_with_tool_links() {
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            egress: EgressTier::AirgapLocal,
+            ..WebSecurityConfig::default()
+        };
+        let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+        let addr = server.local_addr();
+        let srv = Arc::clone(&server);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let _ = srv.serve_once();
+            }
+        });
+
+        let (root_status, root_hdrs, root_body) = http_get(addr, "/", None);
+        assert_eq!(root_status, 200);
+        assert!(root_body.contains("href=\"/workspace\""));
+        assert!(root_body.contains("Open Workspace"));
+        assert!(!root_body.to_ascii_lowercase().contains("<script"));
+        assert!(!root_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+
+        let (unauth_status, _, unauth_body) = http_get(addr, "/workspace", None);
+        assert_eq!(unauth_status, 401);
+        assert!(!unauth_body.to_ascii_lowercase().contains("<script"));
+
+        let tok = pair_local(addr);
+        let (ws_status, ws_hdrs, ws_body) = http_get(addr, "/workspace", Some(&tok));
+        assert_eq!(ws_status, 200);
+        assert!(!ws_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+        assert!(
+            ws_hdrs
+                .to_ascii_lowercase()
+                .contains("script-src 'none'")
+        );
+        assert!(!ws_body.to_ascii_lowercase().contains("<script"));
+        assert!(!ws_body.to_ascii_lowercase().contains("style=\""));
+        for link in [
+            "href=\"/review\"",
+            "href=\"/browser\"",
+            "href=\"/delta\"",
+            "href=\"/spaces\"",
+            "href=\"/\"",
+        ] {
+            assert!(ws_body.contains(link), "missing link {link}");
+        }
+        assert!(ws_body.contains("action=\"/workspace/daemon/chat/prompt\""));
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn chat_sse_stream_enforces_auth_bounds_and_event_stream_content_type() {
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            egress: EgressTier::AirgapLocal,
+            ..WebSecurityConfig::default()
+        };
+        let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+        let addr = server.local_addr();
+        let srv = Arc::clone(&server);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let _ = srv.serve_once();
+            }
+        });
+
+        let (unauth_status, _, _) = http_get(addr, "/api/v1/chat/stream", None);
+        assert_eq!(unauth_status, 401);
+
+        let tok = pair_local(addr);
+        let (bad_tok_status, _, _) =
+            http_get(addr, "/api/v1/chat/stream", Some("deadbeefdeadbeef"));
+        assert_eq!(bad_tok_status, 401);
+
+        let (bad_bounds_status, _, _) =
+            http_get(addr, "/api/v1/chat/stream?max_events=999", Some(&tok));
+        assert_eq!(bad_bounds_status, 400);
+
+        let (ok_status, ok_hdrs, ok_body) =
+            http_get(addr, "/api/v1/chat/stream?max_events=1", Some(&tok));
+        assert_eq!(ok_status, 200);
+        assert!(
+            ok_hdrs
+                .to_ascii_lowercase()
+                .contains("content-type: text/event-stream; charset=utf-8")
+        );
+        assert!(ok_body.contains("event: snapshot\n"));
+        assert!(!ok_body.to_ascii_lowercase().contains("<script"));
+        let _ = handle.join();
     }
 }

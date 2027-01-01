@@ -449,6 +449,207 @@ pub const SLASH_COMMAND_CATALOG: &[SlashCommandSpec] = &[
     },
 ];
 
+/// Maximum workspace skills loaded into the `/` slash palette.
+pub const MAX_DISCOVERED_SKILLS: usize = 64;
+const MAX_SKILL_SCAN_ENTRIES: usize = 512;
+const MAX_SKILL_HEADER_BYTES: u64 = 4_096;
+
+/// Validated workspace skill discovered under `.agents/skills/<slug>/SKILL.md`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredSkill {
+    pub slug: String,
+    pub command: String,
+    pub summary: String,
+}
+
+/// Returns `true` when `slug` matches `[a-z0-9_-]+` with length `1..=64`.
+pub fn is_valid_skill_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+}
+
+fn extract_skill_summary(skill_file: &std::path::Path) -> String {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(skill_file) else {
+        return "Workspace skill".to_owned();
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_SKILL_HEADER_BYTES)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return "Workspace skill".to_owned();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut picked: Option<String> = None;
+    for line in text.lines().take(32) {
+        let trimmed = line.trim();
+        if let Some(desc) = trimmed.strip_prefix("description:") {
+            let val = desc.trim().trim_matches('"').trim_matches('\'').trim();
+            if !val.is_empty() {
+                picked = Some(val.to_owned());
+                break;
+            }
+        } else if picked.is_none() && trimmed.starts_with("# ") {
+            let val = trimmed.trim_start_matches('#').trim();
+            if !val.is_empty() {
+                picked = Some(val.to_owned());
+            }
+        }
+    }
+    let raw = picked.unwrap_or_else(|| "Workspace skill".to_owned());
+    let clean: String = raw
+        .chars()
+        .filter(|c| !srx_proto::is_invisible_or_control(*c) && !c.is_control())
+        .take(72)
+        .collect();
+    if clean.trim().is_empty() {
+        "Workspace skill".to_owned()
+    } else {
+        clean.trim().to_owned()
+    }
+}
+
+/// Safely discovers non-symlink workspace skills under `.agents/skills/*/SKILL.md`.
+pub fn discover_workspace_skills(workspace_root: &std::path::Path) -> Vec<DiscoveredSkill> {
+    let Ok(root_meta) = std::fs::symlink_metadata(workspace_root) else {
+        return Vec::new();
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let agents_dir = workspace_root.join(".agents");
+    let Ok(agents_meta) = std::fs::symlink_metadata(&agents_dir) else {
+        return Vec::new();
+    };
+    if agents_meta.file_type().is_symlink() || !agents_meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let skills_dir = agents_dir.join("skills");
+    let Ok(skills_meta) = std::fs::symlink_metadata(&skills_dir) else {
+        return Vec::new();
+    };
+    if skills_meta.file_type().is_symlink() || !skills_meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let Ok(canon_root) = std::fs::canonicalize(workspace_root) else {
+        return Vec::new();
+    };
+    let Ok(canon_skills) = std::fs::canonicalize(&skills_dir) else {
+        return Vec::new();
+    };
+    if !canon_skills.starts_with(&canon_root) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&canon_skills) else {
+        return Vec::new();
+    };
+    let mut slugs = Vec::new();
+    for entry in entries.take(MAX_SKILL_SCAN_ENTRIES).flatten() {
+        let name = entry.file_name();
+        let Some(slug) = name.to_str() else {
+            continue;
+        };
+        if !is_valid_skill_slug(slug) {
+            continue;
+        }
+        let dir_path = entry.path();
+        let Ok(dir_meta) = std::fs::symlink_metadata(&dir_path) else {
+            continue;
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            continue;
+        }
+        let skill_file = dir_path.join("SKILL.md");
+        let Ok(file_meta) = std::fs::symlink_metadata(&skill_file) else {
+            continue;
+        };
+        if file_meta.file_type().is_symlink() || !file_meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(canon_file) = std::fs::canonicalize(&skill_file) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_skills) {
+            continue;
+        }
+        slugs.push((slug.to_owned(), canon_file));
+    }
+    slugs.sort_by(|a, b| a.0.cmp(&b.0));
+    slugs.truncate(MAX_DISCOVERED_SKILLS);
+    slugs
+        .into_iter()
+        .map(|(slug, file)| DiscoveredSkill {
+            command: format!("/{slug}"),
+            summary: extract_skill_summary(&file),
+            slug,
+        })
+        .collect()
+}
+
+/// Returns slash command completions combining built-in commands and discovered workspace skills.
+pub fn slash_completions_with_skills(
+    prefix: &str,
+    skills: &[DiscoveredSkill],
+) -> Vec<(String, String)> {
+    let trimmed = prefix.trim().to_ascii_lowercase();
+    let needle = if trimmed.starts_with('/') {
+        trimmed
+    } else {
+        format!("/{trimmed}")
+    };
+    let mut out: Vec<(String, String)> = SLASH_COMMAND_CATALOG
+        .iter()
+        .filter(|spec| spec.command.starts_with(&needle))
+        .map(|spec| (spec.command.to_owned(), spec.summary.to_owned()))
+        .collect();
+    for skill in skills {
+        if skill.command.starts_with(&needle) && !out.iter().any(|(c, _)| c == &skill.command) {
+            out.push((skill.command.clone(), skill.summary.clone()));
+        }
+    }
+    out
+}
+
+/// Classification for slash commands forwarded live to `srxd` via `CMD_CHAT_PROMPT`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlashForward {
+    Plan(String),
+    Fast(String),
+    Skill { slug: String, prompt: String },
+}
+
+/// Classifies `/plan <prompt>`, `/fast <prompt>`, or `/<skill> [args]` for live `CMD_CHAT_PROMPT` forwarding.
+pub fn classify_slash_forward(trimmed: &str, skills: &[DiscoveredSkill]) -> Option<SlashForward> {
+    let (cmd, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((c, r)) => (c, r.trim()),
+        None => (trimmed, ""),
+    };
+    if cmd == "/plan" && !rest.is_empty() {
+        return Some(SlashForward::Plan(rest.to_owned()));
+    }
+    if cmd == "/fast" && !rest.is_empty() {
+        return Some(SlashForward::Fast(rest.to_owned()));
+    }
+    let slug = cmd.strip_prefix('/')?;
+    if is_valid_skill_slug(slug) && skills.iter().any(|s| s.slug == slug) {
+        let prompt = if rest.is_empty() {
+            cmd.to_owned()
+        } else {
+            format!("{cmd} {rest}")
+        };
+        return Some(SlashForward::Skill {
+            slug: slug.to_owned(),
+            prompt,
+        });
+    }
+    None
+}
+
 /// Returns slash command completions matching `prefix` (case-insensitive).
 pub fn slash_completions(prefix: &str) -> Vec<&'static SlashCommandSpec> {
     let trimmed = prefix.trim().to_ascii_lowercase();
@@ -1079,5 +1280,81 @@ mod tests {
                 .iter()
                 .any(|s| s.command == "/viewport")
         );
+    }
+
+    #[test]
+    fn workspace_skill_discovery_rejects_symlinks_and_bad_slugs() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-tui-skills-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let skills_root = base.join(".agents").join("skills");
+        let valid_dir = skills_root.join("my_skill-1");
+        let bad_slug_dir = skills_root.join("Bad.Slug");
+        let missing_md_dir = skills_root.join("empty-skill");
+        std::fs::create_dir_all(&valid_dir).unwrap_or_else(|e| panic!("mkdir valid: {e}"));
+        std::fs::create_dir_all(&bad_slug_dir).unwrap_or_else(|e| panic!("mkdir bad: {e}"));
+        std::fs::create_dir_all(&missing_md_dir).unwrap_or_else(|e| panic!("mkdir empty: {e}"));
+        std::fs::write(
+            valid_dir.join("SKILL.md"),
+            "---\ndescription: Run repo audit\n---\n# My Skill\n",
+        )
+        .unwrap_or_else(|e| panic!("write valid: {e}"));
+        std::fs::write(bad_slug_dir.join("SKILL.md"), "# Bad Slug\n")
+            .unwrap_or_else(|e| panic!("write bad: {e}"));
+
+        #[cfg(unix)]
+        {
+            let outside = base.join("outside-skill");
+            std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("mkdir outside: {e}"));
+            std::fs::write(outside.join("SKILL.md"), "# Outside\n")
+                .unwrap_or_else(|e| panic!("write outside: {e}"));
+            let _ = std::os::unix::fs::symlink(&outside, skills_root.join("linked-dir"));
+            let _ = std::os::unix::fs::symlink(
+                outside.join("SKILL.md"),
+                missing_md_dir.join("SKILL.md"),
+            );
+        }
+
+        let found = discover_workspace_skills(&base);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].slug, "my_skill-1");
+        assert_eq!(found[0].command, "/my_skill-1");
+        assert_eq!(found[0].summary, "Run repo audit");
+
+        let palette = slash_completions_with_skills("/my_", &found);
+        assert_eq!(palette.len(), 1);
+        assert_eq!(palette[0].0, "/my_skill-1");
+
+        assert!(!is_valid_skill_slug(""));
+        assert!(!is_valid_skill_slug("../evil"));
+        assert!(!is_valid_skill_slug("UPPER"));
+        assert!(!is_valid_skill_slug("has.dot"));
+        assert!(is_valid_skill_slug("valid_slug-42"));
+
+        assert_eq!(classify_slash_forward("/plan", &found), None);
+        assert_eq!(classify_slash_forward("/fast", &found), None);
+        assert_eq!(
+            classify_slash_forward("/plan build feature x", &found),
+            Some(SlashForward::Plan("build feature x".to_owned()))
+        );
+        assert_eq!(
+            classify_slash_forward("/fast fix typo", &found),
+            Some(SlashForward::Fast("fix typo".to_owned()))
+        );
+        assert_eq!(
+            classify_slash_forward("/my_skill-1 --dry-run", &found),
+            Some(SlashForward::Skill {
+                slug: "my_skill-1".to_owned(),
+                prompt: "/my_skill-1 --dry-run".to_owned(),
+            })
+        );
+        assert_eq!(classify_slash_forward("/unknown-skill arg", &found), None);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

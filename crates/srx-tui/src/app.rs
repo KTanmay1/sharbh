@@ -1235,6 +1235,7 @@ pub struct TuiApp {
     pub active_viewport_tiles: usize,
     pub active_viewport_bytes: u64,
     pub last_live_approval_poll: Option<std::time::Instant>,
+    pub discovered_skills: Vec<crate::antigravity::DiscoveredSkill>,
     secrets: LinearSecretMatcher,
 }
 
@@ -1531,6 +1532,7 @@ impl TuiApp {
             active_viewport_tiles: 0,
             active_viewport_bytes: 0,
             last_live_approval_poll: None,
+            discovered_skills: Vec::new(),
             secrets: LinearSecretMatcher::new(),
         }
     }

@@ -528,6 +528,17 @@ enum PlatformCommands {
         #[command(subcommand)]
         action: Box<WebAction>,
     },
+    /// Auto-start srxd and launch the desktop UI (srx-ui) or web console (srx-web).
+    App {
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        theme: Option<String>,
+        #[arg(long)]
+        web: bool,
+    },
     /// Import or inspect local GGUF model weights via srxd.
     Model {
         #[command(subcommand)]
@@ -2948,6 +2959,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 &topic,
             ),
             PlatformCommands::Web { action } => cmd_web(*action).map(|()| ExitCode::SUCCESS),
+            PlatformCommands::App {
+                workspace,
+                state_dir,
+                theme,
+                web,
+            } => cmd_app(workspace, state_dir, theme, web, cli.safe_mode)
+                .map(|()| ExitCode::SUCCESS),
             PlatformCommands::Model { action } => Ok(cmd_model(*action)),
             PlatformCommands::Hub { action } => Ok(hub::cmd_hub(*action)),
             PlatformCommands::Plugin { action } => {
@@ -3896,6 +3914,70 @@ fn cmd_import_sublime(
         );
     }
     Ok(())
+}
+
+fn cmd_app(
+    workspace: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+    theme: Option<String>,
+    web: bool,
+    safe_mode: bool,
+) -> Result<(), String> {
+    let ws = match workspace {
+        Some(p) => p,
+        None => std::env::current_dir().map_err(|e| format!("failed to resolve cwd: {e}"))?,
+    };
+    let sd = state_dir.unwrap_or_else(default_state_dir);
+    let _ = client::ensure_daemon_running_with_options(&sd, &ws, safe_mode)?;
+    let (stem, build_cmd, later_layer) = if web {
+        (
+            "srx-web",
+            "cargo build -p srx-web --bin srx-web",
+            "the web workbench ships as a sibling binary",
+        )
+    } else {
+        (
+            "srx-ui",
+            "cargo build -p srx-ui --bin srx-ui",
+            "the native desktop UI ships as a sibling binary",
+        )
+    };
+    let bin = drill::resolve_sibling_bin(stem, None)?
+        .ok_or_else(|| drill::unavailable_helper_message(stem, later_layer, build_cmd))?;
+    let mut cmd = std::process::Command::new(&bin);
+    if web {
+        cmd.arg("serve")
+            .arg("--bind")
+            .arg("127.0.0.1:3773")
+            .arg("--workspace")
+            .arg(&ws)
+            .arg("--state-dir")
+            .arg(&sd)
+            .arg("--egress")
+            .arg("AirgapLocal")
+            .arg("--banner")
+            .arg("web");
+    } else {
+        cmd.arg("--window")
+            .arg("--workspace")
+            .arg(&ws)
+            .arg("--state-dir")
+            .arg(&sd);
+        if let Some(t) = theme {
+            cmd.arg("--theme").arg(t);
+        }
+    }
+    let status = cmd
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .map_err(|e| format!("failed to launch sibling '{stem}': {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{stem} exited with status {status}"))
+    }
 }
 
 fn cmd_web(action: WebAction) -> Result<(), String> {
@@ -10380,5 +10462,32 @@ mod llm_pool_cli_tests {
             format_cli_tool_event_record(denied, "sess-1", "text"),
             Some("[tool denied] exec: policy denied".to_owned())
         );
+    }
+
+    #[test]
+    fn cli_parses_srx_app_flags() {
+        let parsed = Cli::try_parse_from([
+            "srx",
+            "app",
+            "--workspace",
+            "/tmp/ws",
+            "--state-dir",
+            "/tmp/sd",
+            "--theme",
+            "sharbh-dark",
+            "--web",
+        ])
+        .unwrap_or_else(|e| panic!("parse srx app: {e}"));
+        assert!(matches!(
+            parsed.command.as_deref(),
+            Some(Commands::Platform(PlatformCommands::App {
+                workspace: Some(ws),
+                state_dir: Some(sd),
+                theme: Some(theme),
+                web: true,
+            })) if ws == std::path::Path::new("/tmp/ws")
+                && sd == std::path::Path::new("/tmp/sd")
+                && theme == "sharbh-dark"
+        ));
     }
 }
