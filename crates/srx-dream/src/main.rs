@@ -210,10 +210,60 @@ struct ServeCliArgs {
     json_output: bool,
 }
 
+fn is_bidi_or_invisible_cli(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E01EF}'
+    )
+}
+
+fn sanitize_cli_token(raw: &str) -> String {
+    const MAX_LEN: usize = 96;
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_or_invisible_cli(*c))
+        .enumerate()
+    {
+        if count >= MAX_LEN {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
+fn is_safe_mode_env_value(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 fn parse_serve_args(args: &[&str]) -> Result<ServeCliArgs, String> {
     let mut opt_in = false;
     let mut allow_headless_mains = false;
-    let mut safe_mode = std::env::var("SRX_SAFE_MODE").ok().as_deref() == Some("1");
+    let mut safe_mode = std::env::var("SRX_SAFE_MODE")
+        .ok()
+        .is_some_and(|v| is_safe_mode_env_value(&v));
     let mut json_output = false;
     for arg in args {
         match *arg {
@@ -222,7 +272,12 @@ fn parse_serve_args(args: &[&str]) -> Result<ServeCliArgs, String> {
             "--allow-headless-mains" => allow_headless_mains = true,
             "--safe-mode" => safe_mode = true,
             "--json" => json_output = true,
-            other => return Err(format!("unknown flag '{other}' for --serve")),
+            other => {
+                return Err(format!(
+                    "unknown flag '{}' for --serve",
+                    sanitize_cli_token(other)
+                ));
+            }
         }
     }
     Ok(ServeCliArgs {
@@ -290,7 +345,8 @@ fn parse_trust_rank(raw: &str) -> Result<TrustRank, String> {
         "3" => Ok(TrustRank::VerifiedArtifact),
         "4" => Ok(TrustRank::OperatorSigned),
         other => Err(format!(
-            "invalid --min-trust-rank '{other}'; expected 0..=4"
+            "invalid --min-trust-rank '{}'; expected 0..=4",
+            sanitize_cli_token(other)
         )),
     }
 }
@@ -339,7 +395,7 @@ fn parse_idle_args(args: &[&str]) -> Result<IdleCliArgs, String> {
                     .ok_or_else(|| "missing value for --idle-secs".to_owned())?;
                 gate.idle_secs = val
                     .parse::<u64>()
-                    .map_err(|e| format!("invalid --idle-secs '{val}': {e}"))?;
+                    .map_err(|e| format!("invalid --idle-secs '{}': {e}", sanitize_cli_token(val)))?;
                 idx += 2;
             }
             "--min-idle-secs" => {
@@ -348,7 +404,12 @@ fn parse_idle_args(args: &[&str]) -> Result<IdleCliArgs, String> {
                     .ok_or_else(|| "missing value for --min-idle-secs".to_owned())?;
                 gate.min_idle_secs = val
                     .parse::<u64>()
-                    .map_err(|e| format!("invalid --min-idle-secs '{val}': {e}"))?;
+                    .map_err(|e| {
+                        format!(
+                            "invalid --min-idle-secs '{}': {e}",
+                            sanitize_cli_token(val)
+                        )
+                    })?;
                 idx += 2;
             }
             "--available-ram-mib" => {
@@ -357,7 +418,12 @@ fn parse_idle_args(args: &[&str]) -> Result<IdleCliArgs, String> {
                     .ok_or_else(|| "missing value for --available-ram-mib".to_owned())?;
                 gate.available_ram_mib = val
                     .parse::<u64>()
-                    .map_err(|e| format!("invalid --available-ram-mib '{val}': {e}"))?;
+                    .map_err(|e| {
+                        format!(
+                            "invalid --available-ram-mib '{}': {e}",
+                            sanitize_cli_token(val)
+                        )
+                    })?;
                 idx += 2;
             }
             "--required-headroom-mib" => {
@@ -366,7 +432,12 @@ fn parse_idle_args(args: &[&str]) -> Result<IdleCliArgs, String> {
                     .ok_or_else(|| "missing value for --required-headroom-mib".to_owned())?;
                 gate.required_headroom_mib = val
                     .parse::<u64>()
-                    .map_err(|e| format!("invalid --required-headroom-mib '{val}': {e}"))?;
+                    .map_err(|e| {
+                        format!(
+                            "invalid --required-headroom-mib '{}': {e}",
+                            sanitize_cli_token(val)
+                        )
+                    })?;
                 idx += 2;
             }
             "--active-sessions" => {
@@ -375,7 +446,12 @@ fn parse_idle_args(args: &[&str]) -> Result<IdleCliArgs, String> {
                     .ok_or_else(|| "missing value for --active-sessions".to_owned())?;
                 gate.active_foreground_sessions = val
                     .parse::<u32>()
-                    .map_err(|e| format!("invalid --active-sessions '{val}': {e}"))?;
+                    .map_err(|e| {
+                        format!(
+                            "invalid --active-sessions '{}': {e}",
+                            sanitize_cli_token(val)
+                        )
+                    })?;
                 idx += 2;
             }
             "--json" => {
@@ -383,7 +459,10 @@ fn parse_idle_args(args: &[&str]) -> Result<IdleCliArgs, String> {
                 idx += 1;
             }
             other => {
-                return Err(format!("unknown flag '{other}' for --run-idle"));
+                return Err(format!(
+                    "unknown flag '{}' for --run-idle",
+                    sanitize_cli_token(other)
+                ));
             }
         }
     }
@@ -745,7 +824,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("invalid arguments: {}", refs.join(" "));
+            eprintln!("invalid arguments: {}", sanitize_cli_token(&refs.join(" ")));
             print_help();
             ExitCode::FAILURE
         }
@@ -786,5 +865,23 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serve_args_sanitize_unknown_flags_and_parse_safe_mode_env() {
+        let err = parse_serve_args(&["--bad\x1b[31m\u{202E}"])
+            .err()
+            .unwrap_or_default();
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(err.contains("--bad[31m"));
+
+        assert!(is_safe_mode_env_value("1"));
+        assert!(is_safe_mode_env_value("true"));
+        assert!(is_safe_mode_env_value(" YES "));
+        assert!(is_safe_mode_env_value("on"));
+        assert!(!is_safe_mode_env_value(""));
+        assert!(!is_safe_mode_env_value("0"));
+        assert!(!is_safe_mode_env_value("false"));
     }
 }

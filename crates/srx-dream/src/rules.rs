@@ -413,6 +413,47 @@ pub enum SpeculateAdmissionVerdict {
     Blocked(String),
 }
 
+fn is_bidi_or_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E01EF}'
+    )
+}
+
+fn sanitize_speculate_reason(raw: &str) -> String {
+    const MAX_LEN: usize = 256;
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_or_invisible_format(*c))
+        .enumerate()
+    {
+        if count >= MAX_LEN {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
 /// Checks whether a speculative build tick may start or continue under `RFC-H1B` bounds.
 pub fn check_speculate_admission(
     cfg: &SpeculateIdleConfig,
@@ -457,16 +498,19 @@ pub fn check_speculate_admission(
         ));
     }
     let ram_cap = cfg.max_ram_mib.min(srx_proto::MAX_SPECULATE_RAM_MIB);
-    if input.aggregate_ram_mib > ram_cap {
+    if ram_cap == 0 || input.aggregate_ram_mib > ram_cap {
         return SpeculateAdmissionVerdict::Blocked(format!(
             "aggregate RAM {} MiB exceeds cap {ram_cap} MiB",
             input.aggregate_ram_mib
         ));
     }
-    if input.input_idle_ms < cfg.min_input_idle_ms {
+    let min_idle_ms = cfg
+        .min_input_idle_ms
+        .max(DEFAULT_SPECULATE_MIN_INPUT_IDLE_MS);
+    if input.input_idle_ms < min_idle_ms {
         return SpeculateAdmissionVerdict::Yielded(format!(
-            "foreground input idle {} ms below {} ms",
-            input.input_idle_ms, cfg.min_input_idle_ms
+            "foreground input idle {} ms below {min_idle_ms} ms",
+            input.input_idle_ms
         ));
     }
     if input.projected_cloud_spend_micro_usd > cfg.cloud_spend_cap_micro_usd {
@@ -537,7 +581,9 @@ where
 
     if let Err(err) = work() {
         return SpeculateServeTick {
-            verdict: SpeculateAdmissionVerdict::Blocked(err.to_string()),
+            verdict: SpeculateAdmissionVerdict::Blocked(sanitize_speculate_reason(
+                &err.to_string(),
+            )),
             work_executed: true,
             aborted_mid_tick: true,
             power_state: format!("{power_state:?}"),
@@ -737,5 +783,55 @@ mod speculate_tests {
             tick_freeze.verdict,
             SpeculateAdmissionVerdict::Blocked(_)
         ));
+    }
+
+    #[test]
+    fn admission_gate_enforces_ram_zero_idle_floor_and_sanitizes_work_errors() {
+        let mut zero_ram_cfg = base_cfg();
+        zero_ram_cfg.max_ram_mib = 0;
+        let mut zero_ram_input = base_input();
+        zero_ram_input.aggregate_ram_mib = 0;
+        assert!(matches!(
+            check_speculate_admission(&zero_ram_cfg, &zero_ram_input),
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+
+        let mut zero_idle_cfg = base_cfg();
+        zero_idle_cfg.min_input_idle_ms = 0;
+        let mut busy = base_input();
+        busy.input_idle_ms = 49;
+        assert!(matches!(
+            check_speculate_admission(&zero_idle_cfg, &busy),
+            SpeculateAdmissionVerdict::Yielded(_)
+        ));
+
+        let cfg = base_cfg();
+        let ac_probe = SeqProbe {
+            states: vec![(RawPowerState::Ac, RawProbeStatus::Live)],
+            idx: AtomicUsize::new(0),
+        };
+        let huge_dirty = format!("boom\x1b[31m\n\u{202E}{}", "x".repeat(400));
+        let tick = run_speculate_serve_tick(
+            &cfg,
+            &ac_probe,
+            || false,
+            0,
+            512,
+            100,
+            false,
+            0,
+            || Err(DreamError::Verifier(huge_dirty.clone())),
+        );
+        assert!(tick.aborted_mid_tick);
+        match tick.verdict {
+            SpeculateAdmissionVerdict::Blocked(msg) => {
+                assert!(!msg.contains('\x1b'));
+                assert!(!msg.contains('\n'));
+                assert!(!msg.contains('\u{202E}'));
+                assert!(msg.ends_with("..."));
+                assert!(msg.len() <= 259);
+            }
+            other => panic!("expected Blocked verdict, got {other:?}"),
+        }
     }
 }
