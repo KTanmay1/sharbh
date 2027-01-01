@@ -473,3 +473,62 @@ fn krn_ff_06_concurrent_profile_roots_isolate_and_reject_traversal()
     let _ = std::fs::remove_dir_all(&workspace);
     Ok(())
 }
+
+#[test]
+fn check_state_dir_socket_length_rejects_a_too_long_path_and_names_the_fix() {
+    // A Unix socket path must fit in sun_path. A state directory this long makes client.sock
+    // exceed the limit, so the serving daemon must refuse it before it opens any database.
+    let long = temp_dir("sunlen").join("x".repeat(160));
+    match srxd::server::check_state_dir_socket_length(&long) {
+        Err(srxd::DaemonError::Config(msg)) => assert!(
+            msg.contains("too long") && msg.contains("--state-dir"),
+            "message must state the problem and the fix; got: {msg}"
+        ),
+        Ok(()) => panic!("a too-long state directory must be rejected"),
+        Err(other) => panic!("expected DaemonError::Config, got: {other}"),
+    }
+    // A short state directory is accepted.
+    assert!(srxd::server::check_state_dir_socket_length(std::path::Path::new("/tmp/s")).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn check_state_dir_socket_length_uses_the_platform_sun_path_limit() {
+    // sun_path has 108 bytes on Linux and Android, and 104 bytes on macOS and the BSD
+    // systems. The longest socket path that fits is one byte shorter.
+    let capacity = if cfg!(any(target_os = "linux", target_os = "android")) {
+        108usize
+    } else {
+        104usize
+    };
+
+    // Build a state directory whose <dir>/worker.sock path is exactly capacity - 1 bytes.
+    // "/" (1) + dir body + "/worker.sock" (12) == capacity - 1.
+    let body = capacity - 1 - 1 - "/worker.sock".len();
+    let ok_dir = std::path::PathBuf::from(format!("/{}", "a".repeat(body)));
+    assert_eq!(
+        ok_dir.join("worker.sock").as_os_str().len(),
+        capacity - 1,
+        "test should build a path at the accept boundary"
+    );
+    assert!(
+        srxd::server::check_state_dir_socket_length(&ok_dir).is_ok(),
+        "a socket path of capacity - 1 bytes must be accepted"
+    );
+
+    // One byte longer must be refused and must name the problem and the fix.
+    let long_dir = std::path::PathBuf::from(format!("/{}", "a".repeat(body + 1)));
+    assert_eq!(
+        long_dir.join("worker.sock").as_os_str().len(),
+        capacity,
+        "test should build a path one byte over the limit"
+    );
+    match srxd::server::check_state_dir_socket_length(&long_dir) {
+        Err(srxd::DaemonError::Config(msg)) => assert!(
+            msg.contains("too long") && msg.contains("--state-dir"),
+            "message must state the problem and the fix; got: {msg}"
+        ),
+        Ok(()) => panic!("a socket path of capacity bytes must be refused"),
+        Err(other) => panic!("expected DaemonError::Config, got: {other}"),
+    }
+}

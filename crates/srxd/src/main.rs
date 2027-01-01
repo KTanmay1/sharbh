@@ -218,6 +218,15 @@ async fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // srxd opens its sockets after the databases. Check the paths before, so that a path that
+    // is too long makes no database. --once-ready-print opens no socket. The watchdog counts
+    // this start first, as it does for each other start that fails.
+    if !once_ready_print && let Err(err) = srxd::server::check_state_dir_socket_length(&state_dir) {
+        record_boot_fault(&boot_log_dir, &format!("srxd boot failed: {err}"));
+        eprintln!("ERROR: {err}");
+        return ExitCode::FAILURE;
+    }
+
     let mut cfg = DaemonConfig::zero_config(state_dir.clone(), workspace_root);
     cfg.cli_overrides_jcs = egress_override;
     cfg.safe_mode = safe_mode;

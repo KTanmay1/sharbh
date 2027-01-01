@@ -559,6 +559,47 @@ fn validate_socket_path(path: &Path) -> Result<(), DaemonError> {
     Ok(())
 }
 
+/// Capacity of the Unix-socket `sun_path` field, in bytes, including the final NUL.
+///
+/// Linux and Android use 108. macOS and the BSD systems use 104. A bind writes the path
+/// plus one NUL byte into `sun_path`, so the usable path length is one byte less.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SUN_PATH_CAPACITY: usize = 108;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const SUN_PATH_CAPACITY: usize = 104;
+
+/// Checks that the daemon socket paths fit inside the platform `sun_path` limit.
+///
+/// The daemon binds `client.sock`, `worker.sock`, and `admin.sock` in the state directory.
+/// A too-long state directory makes these socket paths exceed `sun_path`, so the bind fails
+/// after the databases are open. The serving binary calls this first, before it opens any
+/// database, so a too-long `--state-dir` fails early with a clear message. Non-serving callers
+/// of `DaemonRuntime::open` never bind a socket, so they do not need this check. The check
+/// runs on unix only, because only unix binds a Unix-domain socket.
+#[cfg(unix)]
+pub fn check_state_dir_socket_length(state_dir: &std::path::Path) -> Result<(), DaemonError> {
+    // The bind writes the path and one NUL byte into sun_path, so the usable path
+    // length is SUN_PATH_CAPACITY - 1 bytes. On unix, OsStr length is the byte count.
+    let max_path_bytes = SUN_PATH_CAPACITY - 1;
+    for name in ["client.sock", "worker.sock", "admin.sock"] {
+        let sock = state_dir.join(name);
+        let len = sock.as_os_str().len();
+        if len > max_path_bytes {
+            return Err(DaemonError::Config(format!(
+                "state directory path is too long: the daemon socket \"{}\" is {len} bytes, but a Unix socket path must be at most {max_path_bytes} bytes on this platform. Use a shorter --state-dir.",
+                sock.display(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Non-unix platforms bind no Unix-domain socket, so the state directory needs no length check.
+#[cfg(not(unix))]
+pub fn check_state_dir_socket_length(_state_dir: &std::path::Path) -> Result<(), DaemonError> {
+    Ok(())
+}
+
 #[cfg(unix)]
 fn bind_private_socket(path: &Path) -> Result<UnixListener, DaemonError> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};

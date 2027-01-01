@@ -1798,4 +1798,55 @@ mod unix_cli_tests {
         let _ = std::fs::remove_dir_all(&state_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
     }
+
+    #[test]
+    fn daemon_start_rejects_a_too_long_state_dir_before_creating_databases() {
+        if find_srxd().is_none() {
+            eprintln!("skipping too-long state-dir test: sibling srxd binary not yet built");
+            return;
+        }
+        // A Unix socket path must fit in sun_path. Make the state directory long enough that
+        // "<state_dir>/client.sock" is over the limit, so the daemon must refuse it early,
+        // before it creates any database.
+        let base = temp_dir("sunlen-s");
+        let work_dir = temp_dir("sunlen-w");
+        let state_dir = base.join("x".repeat(160));
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let work_str = work_dir.to_string_lossy().into_owned();
+        let out = Command::new(srx_bin())
+            .args([
+                "daemon",
+                "start",
+                "--state-dir",
+                &state_str,
+                "--workspace",
+                &work_str,
+            ])
+            .env("HOME", &work_str)
+            .output()
+            .unwrap_or_else(|e| panic!("run srx daemon start: {e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "daemon start must fail on a too-long state_dir; stderr={stderr}"
+        );
+        assert!(
+            stderr.contains("too long") && stderr.contains("--state-dir"),
+            "stderr must name the problem and the fix, got: {stderr}"
+        );
+        // The early rejection must not create any database in the state directory.
+        for db in [
+            "srx-kernel.db",
+            "srx-audit.db",
+            "srx-orchestration.db",
+            "srx-collab.db",
+        ] {
+            assert!(
+                !state_dir.join(db).exists(),
+                "{db} must not be created when the state_dir is rejected early"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
 }
