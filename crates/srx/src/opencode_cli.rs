@@ -923,12 +923,15 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
         } => {
             let session_id = validate_cli_session_id(&session_id)?;
             let dir = default_state_dir(state_dir);
-            let _: serde_json::Value = client::rpc_call(
+            let resp: serde_json::Value = client::rpc_call(
                 &dir,
                 SocketPlane::Client,
                 CMD_CHAT_SESSION_DELETE,
-                &ChatSessionIdReq { session_id },
+                &ChatSessionIdReq {
+                    session_id: session_id.clone(),
+                },
             )?;
+            parse_session_delete_resp(&session_id, &resp)?;
             println!("Session archived.");
         }
         SessionsAction::Move {
@@ -2038,7 +2041,11 @@ fn build_machine_devcontainer_check_args(
     if !trust_grant && (approved_by.is_some() || workspace_digest.is_some()) {
         return Err("--approved-by and --workspace-digest require --trust-grant".to_owned());
     }
-    let mut out = vec!["devcontainer-check".to_owned(), "--file".to_owned(), file_str];
+    let mut out = vec![
+        "devcontainer-check".to_owned(),
+        "--file".to_owned(),
+        file_str,
+    ];
     if trust_grant {
         let approver = approved_by
             .ok_or_else(|| "missing required --approved-by <id> for --trust-grant".to_owned())?;
@@ -4032,6 +4039,18 @@ fn validate_cli_diff_comment_add(
     })
 }
 
+fn parse_session_delete_resp(session_id: &str, resp: &serde_json::Value) -> Result<(), String> {
+    if resp
+        .get("deleted")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        Ok(())
+    } else {
+        Err(format!("session not found: {session_id}"))
+    }
+}
+
 fn validate_cli_session_import(req: &ChatSessionExportResp) -> Result<(), String> {
     if req.schema_version != 1 {
         return Err("Unsupported snapshot schema_version.".to_owned());
@@ -4041,12 +4060,9 @@ fn validate_cli_session_import(req: &ChatSessionExportResp) -> Result<(), String
     }
     let repo = req.session.repo_id.trim();
     if repo.is_empty()
-        || repo.chars().count() > 96
+        || repo.chars().count() > 256
         || repo.starts_with('-')
         || repo.contains("..")
-        || repo.contains('/')
-        || repo.contains('\\')
-        || repo.chars().any(char::is_whitespace)
         || has_unsafe_cli_char(&req.session.repo_id)
     {
         return Err("Snapshot repo_id is invalid.".to_owned());
@@ -4662,9 +4678,37 @@ mod tests {
             sha256_hex: "a".repeat(64),
         };
         assert!(super::validate_cli_session_import(&ok_snap).is_ok());
+        let mut abs_snap = ok_snap.clone();
+        abs_snap.session.repo_id = "/Users/sarvex/Knowledge/sharbh".to_owned();
+        assert!(super::validate_cli_session_import(&abs_snap).is_ok());
+        let mut spaced_abs_snap = ok_snap.clone();
+        spaced_abs_snap.session.repo_id = "/Users/sarvex/My Workspace/repo".to_owned();
+        assert!(super::validate_cli_session_import(&spaced_abs_snap).is_ok());
         let mut bad_snap = ok_snap.clone();
         bad_snap.session.repo_id = "../escape".to_owned();
         assert!(super::validate_cli_session_import(&bad_snap).is_err());
+        let mut empty_repo = ok_snap.clone();
+        empty_repo.session.repo_id = "   ".to_owned();
+        assert!(super::validate_cli_session_import(&empty_repo).is_err());
+        let mut flag_repo = ok_snap.clone();
+        flag_repo.session.repo_id = "-flag".to_owned();
+        assert!(super::validate_cli_session_import(&flag_repo).is_err());
+        let mut bidi_repo = ok_snap.clone();
+        bidi_repo.session.repo_id = "/Users/dev/\u{202E}repo".to_owned();
+        assert!(super::validate_cli_session_import(&bidi_repo).is_err());
+        assert!(
+            super::parse_session_delete_resp("s-1", &serde_json::json!({ "deleted": true }))
+                .is_ok()
+        );
+        let del_err =
+            super::parse_session_delete_resp("s-missing", &serde_json::json!({ "deleted": false }));
+        assert!(
+            del_err
+                .as_ref()
+                .is_err_and(|m| m.contains("session not found")),
+            "expected session not found, got {del_err:?}"
+        );
+        assert!(super::parse_session_delete_resp("s-empty", &serde_json::json!({})).is_err());
         let mut bad_hash = ok_snap;
         bad_hash.sha256_hex = "bad".to_owned();
         assert!(super::validate_cli_session_import(&bad_hash).is_err());
