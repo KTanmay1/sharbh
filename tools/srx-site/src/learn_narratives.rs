@@ -62,7 +62,7 @@ macro_rules! rec {
     };
 }
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 42;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 43;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -1172,6 +1172,29 @@ pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify drill"
     ),
+    rec!(
+        "fort",
+        Flagship,
+        "Fortress Altitude Gate Guard",
+        "Containment and Policy",
+        "Checks ship altitude against barrier gate windows while metering fuel budget.",
+        "P-02",
+        "principles/confinement.md",
+        "specs/sandbox.md",
+        "adr/0034-rings.md",
+        "crates/srx-sandbox/src/lib.rs",
+        "security",
+        "10.1145/3381052.3381315",
+        "Containers and VMs (2020)",
+        [
+            ("Gate window", "Inclusive altitude bounds check"),
+            ("Fuel budget", "Bounded resource consumption"),
+            ("Cedar Phase", "Audited barrier override window")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx verify drill"
+    ),
 ];
 
 pub fn find_game_narrative(slug: &str) -> Option<&'static GameNarrativeRecord> {
@@ -1331,7 +1354,7 @@ mod tests {
     fn all_46_game_narratives_validate_against_live_repo() {
         let res = validate_flagship_narratives(&repo_root());
         assert!(res.is_ok(), "validation failed: {:?}", res.err());
-        assert_eq!(GAME_NARRATIVES.len(), 48);
+        assert_eq!(GAME_NARRATIVES.len(), 49);
     }
 
     #[test]

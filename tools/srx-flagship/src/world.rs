@@ -3,11 +3,11 @@
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
     CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiveMutator, DomeMutator,
-    DriftMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator,
-    LanderMutator, LiftMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator,
-    MissileMutator, PinballMutator, PoolMutator, RaidMutator, RollMutator, RoverMutator,
-    RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator,
-    TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
+    DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator,
+    JoustMutator, LanderMutator, LiftMutator, LodeMutator, Match3Mutator, MazeMutator,
+    MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator, RollMutator,
+    RoverMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator,
+    TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -183,6 +183,10 @@ impl WorldPack for SharbhWorld {
         "CYBER DOME"
     }
 
+    fn fort_title(self) -> &'static str {
+        "CYBER FORT"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -349,6 +353,10 @@ impl WorldPack for SharbhWorld {
 
     fn dome_mutator(self) -> DomeMutator {
         DomeMutator::CedarLance
+    }
+
+    fn fort_mutator(self) -> FortMutator {
+        FortMutator::CedarPhase
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -588,6 +596,10 @@ impl WorldPack for SharbhWorld {
 
     fn dome_caption_start(self) -> &'static str {
         "A/D rotate, W/Up thrust, Space fires plasma, B triggers Cedar Lance."
+    }
+
+    fn fort_caption_start(self) -> &'static str {
+        "A/D bank, W/Up climb altitude, Space fires plasma, B triggers Cedar Phase."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -84,3 +84,5 @@ kata: 41-oxygen-surface-step|developer|beginner|rustc_test|main.rs|steps_sub_oxy
 hint: 41-oxygen-surface-step|Branch on surfaced early, then return o2.min(100).saturating_sub(drain).
 kata: 42-ring-sector-hit|developer|beginner|rustc_test|main.rs|maps_angle_to_rotating_ring_sector|Map Angle to Rotating Ring Sector|Return None when sectors is 0, else wrap angle_deg minus rot_deg with rem_euclid(360) and map into 0..sectors.
 hint: 42-ring-sector-hit|Guard sectors == 0 early, compute rel = (angle_deg - rot_deg).rem_euclid(360) as u32, then divide rel * sectors by 360.
+kata: 43-gate-altitude-clear|developer|beginner|rustc_test|main.rs|checks_ship_altitude_inside_barrier_gate_window|Check Barrier Gate Altitude Window|Return true when gap_low <= gap_high and alt lies inclusively within [gap_low, gap_high].
+hint: 43-gate-altitude-clear|Combine gap_low <= gap_high && alt >= gap_low && alt <= gap_high.
