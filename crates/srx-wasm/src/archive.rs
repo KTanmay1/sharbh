@@ -129,12 +129,7 @@ fn validate_tar_path(raw: &str) -> Result<String, WasmError> {
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".."
-            || seg.starts_with(' ')
-            || seg.ends_with('.')
-            || seg.ends_with(' ')
-            || is_windows_reserved_name(seg)
-        {
+        if seg == ".." || seg.trim() != seg || seg.ends_with('.') || is_windows_reserved_name(seg) {
             return Err(WasmError::InvalidModule(format!(
                 "forbidden path segment rejected in tar entry `{raw}`"
             )));
@@ -236,6 +231,13 @@ pub fn extract_extension_tar_confined(
                     "unsupported tar entry type `{other}`"
                 )));
             }
+        }
+
+        let linkname = parse_cstr(&header[157..257])?;
+        if !linkname.is_empty() {
+            return Err(WasmError::InvalidModule(format!(
+                "non-empty linkname rejected on non-link tar entry `{raw_path}`"
+            )));
         }
 
         if typeflag == b'5' && size != 0 {
@@ -375,18 +377,42 @@ const UNIX_O_NOFOLLOW: i32 = 0;
 ))]
 const UNIX_O_NONBLOCK: i32 = 0;
 
+fn validate_archive_dest_ancestors(dest_dir: &Path) -> Result<(), WasmError> {
+    for ancestor in dest_dir.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor == Path::new("/")
+            || ancestor == Path::new(".")
+        {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(WasmError::InvalidModule(
+                "dest_dir or ancestor is a symlink or non-directory".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Extracts and writes an extension tarball into `dest_dir`, verifying every path component
 /// is symlink-free and confined inside `dest_dir`.
 pub fn stage_extension_archive_to_dir(
     tar_bytes: &[u8],
     dest_dir: &Path,
 ) -> Result<ExtractedExtensionArchive, WasmError> {
+    let dest_raw = dest_dir.to_string_lossy();
     if dest_dir.as_os_str().is_empty()
+        || dest_raw.trim() != dest_raw.as_ref()
         || dest_dir
             .components()
             .any(|c| matches!(c, Component::ParentDir))
-        || dest_dir
-            .to_string_lossy()
+        || dest_raw
             .chars()
             .any(|c| c.is_control() || crate::is_bidi_override(c) || crate::is_invisible_format(c))
     {
@@ -394,6 +420,7 @@ pub fn stage_extension_archive_to_dir(
             "invalid destination directory for extension archive".to_owned(),
         ));
     }
+    validate_archive_dest_ancestors(dest_dir)?;
     if let Ok(meta) = fs::symlink_metadata(dest_dir)
         && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
     {
@@ -404,6 +431,7 @@ pub fn stage_extension_archive_to_dir(
     let archive = extract_extension_tar_confined(tar_bytes)?;
     fs::create_dir_all(dest_dir)
         .map_err(|e| WasmError::InvalidModule(format!("cannot create dest dir: {e}")))?;
+    validate_archive_dest_ancestors(dest_dir)?;
     let post_meta = fs::symlink_metadata(dest_dir)
         .map_err(|e| WasmError::InvalidModule(format!("cannot stat dest dir: {e}")))?;
     if post_meta.file_type().is_symlink() || !post_meta.file_type().is_dir() {
@@ -503,6 +531,15 @@ pub fn stage_extension_archive_to_dir(
                     )));
                 }
                 drop(file);
+                if let Ok(meta) = fs::symlink_metadata(&cursor)
+                    && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+                {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(WasmError::InvalidModule(format!(
+                        "symlink or non-regular target rejected at `{}`",
+                        cursor.display()
+                    )));
+                }
                 if let Err(e) = fs::rename(&tmp_path, &cursor) {
                     let _ = fs::remove_file(&tmp_path);
                     return Err(WasmError::InvalidModule(format!(
@@ -576,6 +613,20 @@ mod archive_hardening_tests {
 
         let leading_space = build_test_tar(&[(" bad/file.wasm", b'0', b"x")]);
         assert!(extract_extension_tar_confined(&leading_space).is_err());
+
+        let nbsp_space = build_test_tar(&[("\u{00A0}bad/file.wasm", b'0', b"x")]);
+        assert!(extract_extension_tar_confined(&nbsp_space).is_err());
+
+        let mut linkname_tar = build_test_tar(&[("ok.wasm", b'0', b"")]);
+        linkname_tar[157..167].copy_from_slice(b"/etc/pass\0");
+        linkname_tar[148..156].copy_from_slice(b"        ");
+        let checksum: usize = linkname_tar[..TAR_BLOCK]
+            .iter()
+            .map(|&b| usize::from(b))
+            .sum();
+        let chk_oct = format!("{checksum:06o}\0 ");
+        linkname_tar[148..156].copy_from_slice(chk_oct.as_bytes());
+        assert!(extract_extension_tar_confined(&linkname_tar).is_err());
     }
 
     #[test]
@@ -590,6 +641,7 @@ mod archive_hardening_tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         let tar1 = build_test_tar(&[("sub/mod.wasm", b'0', b"v1")]);
+        assert!(stage_extension_archive_to_dir(&tar1, Path::new(" /tmp/padded-stage")).is_err());
         assert!(stage_extension_archive_to_dir(&tar1, &dir).is_ok());
         assert_eq!(
             fs::read(dir.join("sub/mod.wasm")).ok(),
@@ -613,6 +665,16 @@ mod archive_hardening_tests {
             let tar_link = build_test_tar(&[("sub/linked.wasm", b'0', b"overwrite")]);
             assert!(stage_extension_archive_to_dir(&tar_link, &dir).is_err());
             assert_eq!(fs::read(&outside).ok(), Some(b"keep".to_vec()));
+
+            let sym_root = std::env::temp_dir().join(format!(
+                "srx-wasm-archive-symroot-{}-{nanos}",
+                std::process::id()
+            ));
+            let _ = fs::remove_file(&sym_root);
+            let _ = symlink(&dir, &sym_root);
+            assert!(stage_extension_archive_to_dir(&tar1, &sym_root.join("nested")).is_err());
+            assert!(!dir.join("nested").exists());
+            let _ = fs::remove_file(&sym_root);
         }
 
         let _ = fs::remove_dir_all(&dir);
