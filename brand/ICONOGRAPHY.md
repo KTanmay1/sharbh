@@ -97,19 +97,19 @@ Store active Sharbh and shared Trika assets in `brand/assets/` per `brand/manife
 <!-- srx:brand:start:inventory_assets -->
 | Path | Size | Bytes | SHA-256 |
 | :--- | :--- | ---: | :--- |
-| `brand/assets/apple-touch-icon.png` | 180x180 | 28531 | `0372e7b91ce0` |
-| `brand/assets/favicon-32x32.png` | 32x32 | 1711 | `03b519252383` |
-| `brand/assets/favicon.ico` | 32x32 | 1733 | `28185a800970` |
-| `brand/assets/foundry-hero.jpg` | 1344x756 | 82299 | `9f51ee40541e` |
-| `brand/assets/icon.jpg` | 512x512 | 42113 | `f630b4d55a51` |
+| `brand/assets/apple-touch-icon.png` | 180x180 | 30684 | `20acd31e5a7e` |
+| `brand/assets/favicon-32x32.png` | 32x32 | 1817 | `177214b88089` |
+| `brand/assets/favicon.ico` | 32x32 | 1839 | `fcae72ed49e4` |
+| `brand/assets/foundry-hero.jpg` | 1344x756 | 82957 | `9b242aaea14e` |
+| `brand/assets/icon.jpg` | 512x512 | 42841 | `dd90cae4ecd2` |
 | `brand/assets/lockup-dark.svg` | vector | 18723 | `676f118a9497` |
 | `brand/assets/lockup-light.svg` | vector | 18724 | `c1f65a3fd9d2` |
 | `brand/assets/mark-light.svg` | vector | 1430 | `ec1aa8a86f71` |
 | `brand/assets/mark-sm.svg` | vector | 1161 | `dc57714365e2` |
 | `brand/assets/mark.svg` | vector | 1430 | `6ad3a7929e68` |
 | `brand/assets/mono.svg` | vector | 1071 | `9746645a841f` |
-| `brand/assets/social-banner.jpg` | 1200x630 | 69439 | `6f4702d452b3` |
-| `brand/assets/social-preview.png` | 1280x640 | 146045 | `ea00dd4838f0` |
+| `brand/assets/social-banner.jpg` | 1200x630 | 69922 | `2210b0ca6b94` |
+| `brand/assets/social-preview.png` | 1280x640 | 150661 | `762858d8af67` |
 | `brand/assets/trinity-lockup-dark.svg` | vector | 44424 | `f9c6318ac199` |
 | `brand/assets/trinity-lockup-light.svg` | vector | 44425 | `aa4ebf1ca9ac` |
 <!-- srx:brand:end:inventory_assets -->

@@ -12,9 +12,9 @@ This directory stores desktop, ultrawide, and mobile wallpapers built from Sharb
 <!-- srx:brand:start:inventory_wallpapers -->
 | Path | Class | Size | Bytes |
 | :--- | :--- | :--- | ---: |
-| `brand/wallpapers/desktop-sharbh-foundry-2560x1440.jpg` | generated | 2560x1440 | 227267 |
-| `brand/wallpapers/mobile-sharbh-foundry-1290x2796.jpg` | generated | 1290x2796 | 208847 |
-| `brand/wallpapers/ultrawide-sharbh-foundry-3440x1440.jpg` | generated | 3440x1440 | 262973 |
+| `brand/wallpapers/desktop-sharbh-foundry-2560x1440.jpg` | generated | 2560x1440 | 229235 |
+| `brand/wallpapers/mobile-sharbh-foundry-1290x2796.jpg` | generated | 1290x2796 | 210543 |
+| `brand/wallpapers/ultrawide-sharbh-foundry-3440x1440.jpg` | generated | 3440x1440 | 264963 |
 | `brand/wallpapers/desktop-sharbh-2560x1440.jpg` | curated | 2560x1440 | 675742 |
 | `brand/wallpapers/desktop-sharbh-mandara-2560x1440.jpg` | curated | 2560x1440 | 514140 |
 | `brand/wallpapers/desktop-sharbh-obsidian-2560x1440.jpg` | curated | 2560x1440 | 640482 |
