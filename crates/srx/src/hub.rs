@@ -1345,12 +1345,14 @@ fn is_unsafe_hub_char(c: char) -> bool {
 }
 
 fn validate_hub_path(path: &Path, label: &str) -> Result<(), String> {
+    let raw = path.to_string_lossy();
     if path.as_os_str().is_empty()
-        || path.to_string_lossy().chars().any(is_unsafe_hub_char)
+        || raw.trim() != raw.as_ref()
+        || raw.chars().any(is_unsafe_hub_char)
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return Err(format!(
-            "{label} path is empty, contains control/BiDi characters, or traverses '..'"
+            "{label} path is empty, padded, contains control/BiDi characters, or traverses '..'"
         ));
     }
     Ok(())
@@ -1385,6 +1387,11 @@ pub(crate) fn read_regular_bounded(
     label: &str,
 ) -> Result<Vec<u8>, String> {
     validate_hub_path(path, label)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        validate_hub_ancestors_not_symlink(parent, label)?;
+    }
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| format!("cannot stat {label} {}: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -5406,6 +5413,8 @@ mod tests {
 
         assert!(validate_hub_path(Path::new("snap\u{E0001}.json"), "test").is_err());
         assert!(validate_hub_path(Path::new("snap\u{FE0F}.json"), "test").is_err());
+        assert!(validate_hub_path(Path::new(" /tmp/snap.json"), "test").is_err());
+        assert!(validate_hub_path(Path::new("/tmp/snap.json "), "test").is_err());
 
         #[cfg(unix)]
         {
@@ -5422,6 +5431,12 @@ mod tests {
             assert!(ensure_hub_cache_dir(&sym_dir, "hub").is_err());
             assert!(ensure_hub_cache_dir(&sym_dir.join("nested"), "hub").is_err());
             assert!(validate_output_target(&sym_dir.join("nested/state.json"), "test").is_err());
+            let real_nested = real_dir.join("nested");
+            assert!(std::fs::create_dir_all(&real_nested).is_ok());
+            let real_file = real_nested.join("state.json");
+            assert!(std::fs::write(&real_file, b"{}").is_ok());
+            assert!(read_regular_bounded(&real_file, 64, "test").is_ok());
+            assert!(read_regular_bounded(&sym_dir.join("nested/state.json"), 64, "test").is_err());
 
             let _ = std::fs::remove_dir_all(&tmp);
         }

@@ -147,12 +147,11 @@ fn validate_plugin_parent_not_symlink(parent: &Path, label: &str) -> Result<(), 
 }
 
 fn ensure_plugin_dir_no_symlink(dir: &Path, label: &str) -> Result<(), String> {
+    let raw = dir.to_string_lossy();
     if dir.as_os_str().is_empty()
+        || raw.trim() != raw.as_ref()
         || dir.components().any(|c| matches!(c, Component::ParentDir))
-        || dir
-            .to_string_lossy()
-            .chars()
-            .any(is_unsafe_plugin_path_char)
+        || raw.chars().any(is_unsafe_plugin_path_char)
     {
         return Err(format!(
             "{label} path must be non-empty, safe, and must not contain '..'"
@@ -175,12 +174,11 @@ fn ensure_plugin_dir_no_symlink(dir: &Path, label: &str) -> Result<(), String> {
 }
 
 fn write_plugin_file_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> Result<(), String> {
+    let raw = path.to_string_lossy();
     if path.as_os_str().is_empty()
+        || raw.trim() != raw.as_ref()
         || path.components().any(|c| matches!(c, Component::ParentDir))
-        || path
-            .to_string_lossy()
-            .chars()
-            .any(is_unsafe_plugin_path_char)
+        || raw.chars().any(is_unsafe_plugin_path_char)
     {
         return Err(format!(
             "{label} path must be non-empty, safe, and must not contain '..'"
@@ -3603,7 +3601,10 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
             let spec_str = spec
                 .to_str()
                 .ok_or_else(|| "hub-verify-spec path must be valid UTF-8".to_owned())?;
-            if spec_str.starts_with('-') || spec_str.chars().any(is_unsafe_hub_wasi_char) {
+            if spec_str.starts_with('-')
+                || spec_str.trim() != spec_str
+                || spec_str.chars().any(is_unsafe_hub_wasi_char)
+            {
                 return Err("hub-verify-spec path contains forbidden characters".to_owned());
             }
             let wasm_bin = crate::drill::resolve_sibling_bin("srx-wasm", bin_dir.as_deref())?
@@ -3664,7 +3665,10 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
             let spec_str = spec
                 .to_str()
                 .ok_or_else(|| "hub-verify-spec path must be valid UTF-8".to_owned())?;
-            if spec_str.starts_with('-') || spec_str.chars().any(is_unsafe_hub_wasi_char) {
+            if spec_str.starts_with('-')
+                || spec_str.trim() != spec_str
+                || spec_str.chars().any(is_unsafe_hub_wasi_char)
+            {
                 return Err("hub-verify-spec path contains forbidden characters".to_owned());
             }
             if export.is_empty()
@@ -4634,6 +4638,7 @@ fn validate_cwasm_cache_dir_arg(dir: &Path) -> Result<&str, String> {
     {
         return Err("--cwasm-cache-dir contains unsafe path components or characters".to_owned());
     }
+    validate_plugin_parent_not_symlink(dir, "--cwasm-cache-dir")?;
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| format!("cannot stat --cwasm-cache-dir '{}': {e}", dir.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -4829,8 +4834,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn validate_plugin_parent_not_symlink_rejects_nested_symlink_ancestor() {
-        use super::{now_unix_ns, validate_plugin_parent_not_symlink};
+        use super::{
+            now_unix_ns, validate_cwasm_cache_dir_arg, validate_plugin_parent_not_symlink,
+        };
         use std::fs;
+        use std::path::Path;
 
         let root = std::env::temp_dir().join(format!(
             "srx-plugin-ancestor-test-{}-{}",
@@ -4845,6 +4853,12 @@ mod tests {
         assert!(validate_plugin_parent_not_symlink(&sym_dir, "test").is_err());
         assert!(validate_plugin_parent_not_symlink(&sym_dir.join("nested/sub"), "test").is_err());
         assert!(validate_plugin_parent_not_symlink(&real_dir.join("nested/sub"), "test").is_ok());
+
+        let real_nested = real_dir.join("nested");
+        assert!(fs::create_dir_all(&real_nested).is_ok());
+        assert!(validate_cwasm_cache_dir_arg(&real_nested).is_ok());
+        assert!(validate_cwasm_cache_dir_arg(&sym_dir.join("nested")).is_err());
+        assert!(validate_cwasm_cache_dir_arg(Path::new(" /tmp/cache")).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
