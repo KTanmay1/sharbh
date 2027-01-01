@@ -407,6 +407,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `1dd999e65` | Hardened core `widgets.rs` presenters across `srx-tui`, `srx-web`, and `srx-mobile` against ANSI, BiDi, and unbounded items, completing presenter hardening across all surfaces. |
 | `Tantrh/sharbh` | `8c8fd737c` | Consolidated 33 duplicate presenter sanitizers into `srx_kit::sanitize_presenter_text` across `srx-tui`, `srx-web`, and `srx-mobile`. |
 | `Tantrh/sharbh` | `dc2aa2923` | Closed M38 bare-CSI, hyphen/colon/PEM CSI, and unterminated C1-OSC K-INV-12 redaction bypasses in `srx-policy` and `srx-kit` (`c9bb499b`/`d3a0b93c`). |
+| `Tantrh/sharbh` | `060063028` | Hardened GPUI Desktop Batches 10-12 presenters in `srx-ui` against ANSI, BiDi, unsafe links, unclamped gauges, and unbounded items. |
 
 ---
 
