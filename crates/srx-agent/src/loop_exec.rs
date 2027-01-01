@@ -2567,6 +2567,7 @@ pub struct AgentLoopRunner<T: LlmTransport> {
     approval_gate: Option<Arc<dyn ApprovalGate>>,
     approval_seq: u64,
     session_approved_scopes: BTreeSet<String>,
+    project_rules_loaded: bool,
 }
 
 impl<T: LlmTransport> AgentLoopRunner<T> {
@@ -2630,6 +2631,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             approval_gate: None,
             approval_seq: 0,
             session_approved_scopes: BTreeSet::new(),
+            project_rules_loaded: false,
         })
     }
 
@@ -3376,6 +3378,44 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 })
             })
             .collect();
+        let has_system = self
+            .transcript
+            .first()
+            .is_some_and(|entry| entry.role == "system");
+        if !has_system {
+            messages.insert(
+                0,
+                serde_json::json!({
+                    "role": "system",
+                    "content": matcher.redact(&self.config.system_prompt).0,
+                }),
+            );
+        }
+        let has_rules = self
+            .transcript
+            .iter()
+            .any(|entry| entry.content.starts_with(WORKSPACE_RULES_HEADER));
+        if !has_rules
+            && let Some(rules_ctx) =
+                self.load_workspace_rules_context(&extract_at_file_mentions(question))
+        {
+            let current_len: usize =
+                serde_json::to_string(&messages).map_or(usize::MAX, |s| s.len());
+            if current_len
+                .saturating_add(rules_ctx.len())
+                .saturating_add(64)
+                <= MAX_BTW_CONTEXT_BYTES
+            {
+                let insert_idx = usize::from(!messages.is_empty());
+                messages.insert(
+                    insert_idx,
+                    serde_json::json!({
+                        "role": "user",
+                        "content": rules_ctx,
+                    }),
+                );
+            }
+        }
         messages.push(serde_json::json!({
             "role": "user",
             "content": format!("[btw read-only side query; do not invoke tools]\n{safe_q}"),
@@ -4237,6 +4277,188 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         }
     }
 
+    fn load_workspace_rules_context(&self, mentioned_paths: &[String]) -> Option<String> {
+        let root = self.tools.confined_root().ok()?;
+        let mut candidates: Vec<(String, bool)> = vec![
+            ("AGENTS.md".to_owned(), true),
+            ("CLAUDE.md".to_owned(), true),
+        ];
+        let rules_dir = self.tools.root.join(".srx").join("rules");
+        if let Ok(srx_meta) = std::fs::symlink_metadata(self.tools.root.join(".srx"))
+            && srx_meta.is_dir()
+            && !srx_meta.file_type().is_symlink()
+            && let Ok(rules_meta) = std::fs::symlink_metadata(&rules_dir)
+            && rules_meta.is_dir()
+            && !rules_meta.file_type().is_symlink()
+            && let Ok(entries) = std::fs::read_dir(&rules_dir)
+        {
+            let mut extra: Vec<String> = entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let ft = entry.file_type().ok()?;
+                    if ft.is_symlink() || !ft.is_file() {
+                        return None;
+                    }
+                    let name = entry.file_name().to_str()?.to_owned();
+                    if !name.ends_with(".md")
+                        || name.chars().any(srx_proto::is_invisible_or_control)
+                    {
+                        return None;
+                    }
+                    Some(format!(".srx/rules/{name}"))
+                })
+                .collect();
+            extra.sort();
+            extra.truncate(MAX_WORKSPACE_RULE_FILES);
+            for rel in extra {
+                candidates.push((rel, false));
+            }
+        }
+
+        let mut sections: Vec<String> = Vec::new();
+        let mut seen_bodies: BTreeSet<String> = BTreeSet::new();
+        let mut total_bytes = WORKSPACE_RULES_HEADER.len();
+        for (rel, force_always) in candidates {
+            if total_bytes >= MAX_TOTAL_RULES_BYTES {
+                break;
+            }
+            let Ok((abs, rel_norm)) = self.tools.confine_path_with_rel(&rel, true, true) else {
+                continue;
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&abs) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(mut raw_bytes) = srx_sys::OsFs::read_capped_under(
+                &srx_sys::NativeFs,
+                &root,
+                &rel_norm,
+                (MAX_RULE_FILE_BYTES + 1) as u64,
+            ) else {
+                continue;
+            };
+            let ro_truncated = raw_bytes.len() > MAX_RULE_FILE_BYTES;
+            if ro_truncated {
+                raw_bytes.truncate(MAX_RULE_FILE_BYTES);
+                let valid = match std::str::from_utf8(&raw_bytes) {
+                    Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                    _ => raw_bytes.len(),
+                };
+                raw_bytes.truncate(valid);
+            }
+            let Ok(content) = String::from_utf8(raw_bytes) else {
+                continue;
+            };
+            let (mode, body_raw) = parse_rule_frontmatter(&content);
+            let include = if force_always {
+                true
+            } else {
+                match &mode {
+                    crate::RuleApplyMode::AlwaysApply => true,
+                    crate::RuleApplyMode::GlobMatch { .. } => {
+                        let rule = crate::prompt::RuleLoader::from_committed_head(
+                            &rel_norm, mode, body_raw,
+                        );
+                        mentioned_paths
+                            .iter()
+                            .any(|p| crate::prompt::RuleLoader::matches_path(&rule, p))
+                    }
+                    crate::RuleApplyMode::Relevance | crate::RuleApplyMode::Manual => false,
+                }
+            };
+            if !include {
+                continue;
+            }
+            let cleaned = strip_invisible_and_redact(body_raw.trim());
+            if cleaned.is_empty() || !seen_bodies.insert(cleaned.clone()) {
+                continue;
+            }
+            let header = format!("--- {rel_norm} ---\n");
+            let remaining = MAX_TOTAL_RULES_BYTES.saturating_sub(total_bytes + header.len() + 1);
+            if remaining == 0 {
+                break;
+            }
+            let per_file_cap = remaining.min(MAX_RULE_FILE_BYTES);
+            let (mut body, capped) = truncate_utf8_bytes(&cleaned, per_file_cap);
+            if (ro_truncated || capped) && body.len() + 12 <= remaining {
+                body.push_str("\n[truncated]");
+            }
+            let section = format!("{header}{body}");
+            total_bytes = total_bytes.saturating_add(section.len() + 1);
+            sections.push(section);
+        }
+        if sections.is_empty() {
+            None
+        } else {
+            Some(format!("{WORKSPACE_RULES_HEADER}{}", sections.join("\n")))
+        }
+    }
+
+    fn build_at_file_context(&mut self, prompt: &str) -> Option<String> {
+        let root = self.tools.confined_root().ok()?;
+        let mentions = extract_at_file_mentions(prompt);
+        if mentions.is_empty() {
+            return None;
+        }
+        let mut sections: Vec<String> = Vec::new();
+        let mut seen_paths: BTreeSet<String> = BTreeSet::new();
+        let mut total_bytes = ATTACHED_FILES_HEADER.len();
+        for cand in mentions {
+            if sections.len() >= MAX_AT_FILE_ATTACHMENTS || total_bytes >= MAX_AT_FILES_TOTAL_BYTES
+            {
+                break;
+            }
+            let Ok((abs, rel_norm)) = self.tools.confine_path_with_rel(&cand, true, true) else {
+                continue;
+            };
+            if is_protected_path(&rel_norm) || !seen_paths.insert(rel_norm.clone()) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&abs) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(ro) = read_file_ro(&root, &rel_norm, None, None, MAX_AT_FILE_BYTES as u64)
+            else {
+                continue;
+            };
+            self.tools.record_observed_digest(&rel_norm, &abs);
+            let mut numbered = String::new();
+            for (idx, line) in ro.content.lines().enumerate() {
+                let line_no = ro.start_line.saturating_add(idx);
+                let (_hash, tag) = compute_line_anchor(line);
+                let tag_str = std::str::from_utf8(&tag).unwrap_or("000");
+                numbered.push_str(&format!("{line_no}:{tag_str}| {line}\n"));
+            }
+            let sanitized = strip_invisible_and_redact(&numbered);
+            if sanitized.trim().is_empty() {
+                continue;
+            }
+            let header = format!("--- {rel_norm} ---\n");
+            let remaining = MAX_AT_FILES_TOTAL_BYTES.saturating_sub(total_bytes + header.len() + 1);
+            if remaining == 0 {
+                break;
+            }
+            let (mut body, capped) = truncate_utf8_bytes(&sanitized, remaining);
+            if (ro.truncated || capped) && body.len() + 12 <= remaining {
+                body.push_str("\n[truncated]");
+            }
+            let section = format!("{header}{body}");
+            total_bytes = total_bytes.saturating_add(section.len() + 1);
+            sections.push(section);
+        }
+        if sections.is_empty() {
+            None
+        } else {
+            self.taint.observe(TrustRank::RepoUnverified);
+            Some(format!("{ATTACHED_FILES_HEADER}{}", sections.join("\n")))
+        }
+    }
+
     fn ensure_zone0_and_prompt(&mut self, user_prompt: &str) -> Result<(), AgentError> {
         // The Zone 0 system entry must lead every turn. A resumed turn seeds the prior
         // user and assistant history first, so the transcript is not empty, and it carries
@@ -4265,6 +4487,23 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 },
             );
         }
+        let mentioned_paths = extract_at_file_mentions(user_prompt);
+        if !self.project_rules_loaded {
+            self.project_rules_loaded = true;
+            if let Some(rules_ctx) = self.load_workspace_rules_context(&mentioned_paths) {
+                self.transcript.insert(
+                    1,
+                    TranscriptEntry {
+                        role: "user".to_owned(),
+                        content: rules_ctx,
+                        pinned_zone0: false,
+                        taint_lane: TaintLane::LaneB,
+                        trust_rank: TrustRank::RepoUnverified,
+                        cas_digest: None,
+                    },
+                );
+            }
+        }
         // Web frames of earlier prompts go back to CAS stubs before the new prompt.
         for entry in &mut self.transcript {
             if entry.taint_lane == TaintLane::LaneC {
@@ -4273,6 +4512,16 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         }
         let (safe_prompt, _) = cached_secret_matcher().redact(user_prompt);
         self.push_operator_input("", &safe_prompt);
+        if let Some(attached_ctx) = self.build_at_file_context(user_prompt) {
+            self.transcript.push(TranscriptEntry {
+                role: "user".to_owned(),
+                content: attached_ctx,
+                pinned_zone0: false,
+                taint_lane: TaintLane::LaneB,
+                trust_rank: TrustRank::RepoUnverified,
+                cas_digest: None,
+            });
+        }
         Ok(())
     }
 
@@ -7188,6 +7437,386 @@ mod cut_tool_call_tests {
         // No per-call detail: a dropped tool name could carry injected text.
         assert!(!note.contains("read_file"));
     }
+
+    #[tokio::test]
+    async fn workspace_rules_loader_loads_agents_claude_and_srx_rules_respecting_frontmatter_and_symlinks()
+     {
+        use std::sync::Mutex;
+
+        struct CaptureTransport {
+            seen_messages: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmTransport for CaptureTransport {
+            async fn complete(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+
+            async fn stream(
+                &self,
+                _account: &AccountHandle,
+                req: LlmRequest,
+                _cancel: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                if let Ok(mut guard) = self.seen_messages.lock() {
+                    guard.push(req.messages_json);
+                }
+                Ok((
+                    vec![crate::StreamChunk {
+                        seq: 0,
+                        text_delta: "done".to_owned(),
+                        done: true,
+                        usage: None,
+                    }],
+                    crate::LlmUsage {
+                        input_tokens: 1,
+                        cached_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                        output_tokens: 1,
+                        cache_miss_reason: None,
+                        estimated_usd_micros: 0,
+                    },
+                ))
+            }
+
+            async fn soft_unload(&self, _timeout_ms: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("srx-agent-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let rules_dir = root.join(".srx").join("rules");
+        let _ = std::fs::create_dir_all(&rules_dir);
+        let _ = std::fs::create_dir_all(root.join("src"));
+        let secret = format!("sk-ant-{}", "q".repeat(28));
+        let _ = std::fs::write(
+            root.join("AGENTS.md"),
+            format!("Use pure Rust. token={secret}\n"),
+        );
+        let _ = std::fs::write(root.join("CLAUDE.md"), "Keep functions short.\n");
+        let _ = std::fs::write(rules_dir.join("always.md"), "Always rule body.\n");
+        let _ = std::fs::write(
+            rules_dir.join("rust.md"),
+            "---\nglobs: [\"src/**/*.rs\"]\n---\nRust glob rule body.\n",
+        );
+        let _ = std::fs::write(
+            rules_dir.join("manual.md"),
+            "---\napply: manual\n---\nManual rule body.\n",
+        );
+        let _ = std::fs::write(root.join("src").join("lib.rs"), "pub fn ok() {}\n");
+        #[cfg(unix)]
+        let outside = std::env::temp_dir().join(format!("srx-agent-out-{}", std::process::id()));
+        #[cfg(unix)]
+        {
+            let _ = std::fs::write(&outside, "SECRET_OUTSIDE_RULE");
+            let _ = std::os::unix::fs::symlink(&outside, rules_dir.join("link.md"));
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "m".to_owned());
+        let mut runner = AgentLoopRunner::new(
+            CaptureTransport {
+                seen_messages: seen.clone(),
+            },
+            cfg,
+        )
+        .unwrap_or_else(|e| panic!("runner: {e}"));
+        let _ = runner
+            .run_prompt("check @src/lib.rs", CancelToken::new(), |_| {})
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+
+        assert!(runner.transcript[0].pinned_zone0);
+        assert_eq!(runner.transcript[0].role, "system");
+        assert_eq!(runner.transcript[1].taint_lane, TaintLane::LaneB);
+        assert_eq!(runner.transcript[1].trust_rank, TrustRank::RepoUnverified);
+        let rules_text = &runner.transcript[1].content;
+        assert!(rules_text.starts_with(WORKSPACE_RULES_HEADER));
+        assert!(rules_text.contains("Use pure Rust."));
+        assert!(!rules_text.contains(&secret));
+        assert!(rules_text.contains("Keep functions short."));
+        assert!(rules_text.contains("Always rule body."));
+        assert!(rules_text.contains("Rust glob rule body."));
+        assert!(!rules_text.contains("Manual rule body."));
+        assert!(!rules_text.contains("SECRET_OUTSIDE_RULE"));
+
+        let _ = std::fs::remove_dir_all(&root);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[tokio::test]
+    async fn at_file_mentions_attach_confined_files_ignore_emails_and_block_protected_or_symlinks()
+    {
+        struct StubTransport;
+
+        #[async_trait::async_trait]
+        impl LlmTransport for StubTransport {
+            async fn complete(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+
+            async fn stream(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+                _cancel: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                Ok((
+                    vec![crate::StreamChunk {
+                        seq: 0,
+                        text_delta: "ok".to_owned(),
+                        done: true,
+                        usage: None,
+                    }],
+                    crate::LlmUsage {
+                        input_tokens: 1,
+                        cached_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                        output_tokens: 1,
+                        cache_miss_reason: None,
+                        estimated_usd_micros: 0,
+                    },
+                ))
+            }
+
+            async fn soft_unload(&self, _timeout_ms: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("srx-agent-atfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(root.join("src"));
+        let secret = format!("ghp_{}", "Z".repeat(36));
+        let _ = std::fs::write(
+            root.join("src").join("lib.rs"),
+            format!("pub fn answer() -> u32 {{ 42 }} // {secret}\n"),
+        );
+        let _ = std::fs::write(root.join(".env"), "TOP_SECRET=123\n");
+        #[cfg(unix)]
+        let outside = std::env::temp_dir().join(format!("srx-agent-atout-{}", std::process::id()));
+        #[cfg(unix)]
+        {
+            let _ = std::fs::write(&outside, "OUTSIDE_LEAK");
+            let _ = std::os::unix::fs::symlink(&outside, root.join("src").join("escape.rs"));
+        }
+
+        let extracted = extract_at_file_mentions(
+            "mail user@example.com, inspect @src/lib.rs, @.env, @../outside, @src/escape.rs, @missing",
+        );
+        assert!(!extracted.iter().any(|m| m.contains("example.com")));
+        assert!(!extracted.iter().any(|m| m.contains("..")));
+        assert!(extracted.contains(&"src/lib.rs".to_owned()));
+
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "m".to_owned());
+        let mut runner =
+            AgentLoopRunner::new(StubTransport, cfg).unwrap_or_else(|e| panic!("runner: {e}"));
+        let _ = runner
+            .run_prompt(
+                "mail user@example.com, inspect @src/lib.rs, @.env, @../outside, @src/escape.rs, @missing",
+                CancelToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+
+        let attached = runner
+            .transcript
+            .iter()
+            .find(|e| e.content.starts_with(ATTACHED_FILES_HEADER))
+            .unwrap_or_else(|| panic!("expected attached-files entry"));
+        assert_eq!(attached.taint_lane, TaintLane::LaneB);
+        assert_eq!(attached.trust_rank, TrustRank::RepoUnverified);
+        assert!(attached.content.contains("pub fn answer()"));
+        assert!(!attached.content.contains(&secret));
+        assert!(!attached.content.contains("TOP_SECRET"));
+        assert!(!attached.content.contains("OUTSIDE_LEAK"));
+        assert!(runner.tools.read_digests_by_file.contains_key("src/lib.rs"));
+
+        let _ = std::fs::remove_dir_all(&root);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&outside);
+    }
+}
+
+const WORKSPACE_RULES_HEADER: &str = "[workspace-rules:v1]\n";
+const ATTACHED_FILES_HEADER: &str = "[attached-files:v1]\n";
+const MAX_WORKSPACE_RULE_FILES: usize = 8;
+const MAX_RULE_FILE_BYTES: usize = 8 * 1024;
+const MAX_TOTAL_RULES_BYTES: usize = 16 * 1024;
+const MAX_AT_FILE_ATTACHMENTS: usize = 4;
+const MAX_AT_FILE_BYTES: usize = 8 * 1024;
+const MAX_AT_FILES_TOTAL_BYTES: usize = 24 * 1024;
+
+fn strip_invisible_and_redact(raw: &str) -> String {
+    let (redacted, _) = cached_secret_matcher().redact(raw);
+    let mut out = String::with_capacity(redacted.len());
+    for c in redacted.chars() {
+        if srx_proto::is_invisible_format(c) {
+            continue;
+        }
+        if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s.to_owned(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (s[..end].to_owned(), true)
+}
+
+fn parse_rule_frontmatter(raw: &str) -> (crate::RuleApplyMode, &str) {
+    let rest = if let Some(r) = raw.strip_prefix("---\n") {
+        r
+    } else if let Some(r) = raw.strip_prefix("---\r\n") {
+        r
+    } else {
+        return (crate::RuleApplyMode::AlwaysApply, raw);
+    };
+    let mut end_idx = None;
+    let mut body_start = None;
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == "---" {
+            end_idx = Some(offset);
+            body_start = Some(offset + line.len());
+            break;
+        }
+        offset += line.len();
+    }
+    let (Some(fm_end), Some(b_start)) = (end_idx, body_start) else {
+        return (crate::RuleApplyMode::AlwaysApply, raw);
+    };
+    let fm = &rest[..fm_end];
+    let body = &rest[b_start..];
+    let mut globs: Vec<String> = Vec::new();
+    let mut manual = false;
+    let mut relevance = false;
+    let mut always_false = false;
+    let mut in_globs_list = false;
+    for line in fm.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if in_globs_list {
+            if let Some(item) = t.strip_prefix('-') {
+                let pat = item.trim().trim_matches(['"', '\'']);
+                if !pat.is_empty() {
+                    globs.push(pat.to_owned());
+                }
+                continue;
+            }
+            in_globs_list = false;
+        }
+        if let Some(val) = t.strip_prefix("apply:") {
+            match val.trim().to_ascii_lowercase().as_str() {
+                "manual" => manual = true,
+                "relevance" => relevance = true,
+                _ => {}
+            }
+        } else if let Some(val) = t.strip_prefix("alwaysApply:") {
+            if val.trim().eq_ignore_ascii_case("false") {
+                always_false = true;
+            }
+        } else if let Some(val) = t.strip_prefix("globs:") {
+            let v = val.trim();
+            if v.is_empty() {
+                in_globs_list = true;
+            } else if let Some(inner) = v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                for part in inner.split(',') {
+                    let pat = part.trim().trim_matches(['"', '\'']);
+                    if !pat.is_empty() {
+                        globs.push(pat.to_owned());
+                    }
+                }
+            } else {
+                let pat = v.trim_matches(['"', '\'']);
+                if !pat.is_empty() {
+                    globs.push(pat.to_owned());
+                }
+            }
+        }
+    }
+    let mode = if !globs.is_empty() {
+        crate::RuleApplyMode::GlobMatch { globs }
+    } else if manual || always_false {
+        crate::RuleApplyMode::Manual
+    } else if relevance {
+        crate::RuleApplyMode::Relevance
+    } else {
+        crate::RuleApplyMode::AlwaysApply
+    };
+    (mode, body)
+}
+
+fn extract_at_file_mentions(prompt: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let bytes = prompt.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let boundary_ok = if i == 0 {
+                true
+            } else {
+                prompt[..i].chars().next_back().is_some_and(|ch| {
+                    ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | '"' | '\'')
+                })
+            };
+            if boundary_ok {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() {
+                    let ch = prompt[end..].chars().next().unwrap_or(' ');
+                    if ch.is_whitespace() {
+                        break;
+                    }
+                    end += ch.len_utf8();
+                }
+                let raw_tok = &prompt[start..end];
+                let cand = raw_tok
+                    .trim_end_matches([',', '.', ';', ':', ')', ']', '}', '"', '\'', '?', '!']);
+                let valid = !cand.is_empty()
+                    && !cand.starts_with('/')
+                    && !cand.contains("://")
+                    && !cand.chars().any(srx_proto::is_invisible_or_control)
+                    && !cand.split(['/', '\\']).any(|seg| seg == "..");
+                if valid && seen.insert(cand.to_owned()) {
+                    out.push(cand.to_owned());
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += prompt[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    out
 }
 
 /// Builds a `K-INV-12` redacted [`srx_kernel::ContextReceiptExtV1`] using `BLAKE3` (`ADR-0044`).
