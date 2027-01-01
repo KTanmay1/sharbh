@@ -4267,6 +4267,26 @@ fn dual_targets_emit_all_specs_adrs_features_and_principles() {
             "{out_name} search directory missing Principle rows"
         );
 
+        let features_html = fs::read_to_string(out.join("features/index.html"))
+            .unwrap_or_else(|e| panic!("read {out_name} features/index.html failed: {e}"));
+        let feat_css_href = features_html
+            .lines()
+            .find(|line| {
+                line.contains("<link rel=\"stylesheet\"") && line.contains("/assets/features.")
+            })
+            .and_then(|line| line.split("href=\"").nth(1))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| {
+                panic!("{out_name} features/index.html missing hashed /assets/features. stylesheet link")
+            });
+        let feat_css_name = feat_css_href.rsplit('/').next().unwrap_or(feat_css_href);
+        let feat_css = fs::read_to_string(out.join("assets").join(feat_css_name))
+            .unwrap_or_else(|e| panic!("read {out_name} assets/{feat_css_name} failed: {e}"));
+        assert!(
+            feat_css.contains(".feat-item") && feat_css.contains("--srx-panel"),
+            "{out_name} assets/{feat_css_name} missing .feat-item or --srx-panel token"
+        );
+
         for (section, slugs) in [
             ("specs", &specs),
             ("adr", &adrs),

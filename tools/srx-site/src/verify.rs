@@ -879,6 +879,18 @@ pub fn verify_site_all(
     let features_gzip = if features_path.is_file() {
         let bytes =
             crate::read_regular_bytes_capped(&features_path, crate::MAX_SITE_BINARY_FILE_BYTES)?;
+        let html = std::str::from_utf8(&bytes).map_err(|e| {
+            SiteError::InvalidManifest(format!("features/index.html is not valid UTF-8: {e}"))
+        })?;
+        let has_features_css_link = html.lines().any(|line| {
+            line.contains("<link rel=\"stylesheet\"") && line.contains("/assets/features.")
+        });
+        if html.contains("class=\"feat-wrap\"") && !has_features_css_link {
+            return Err(SiteError::InvalidManifest(
+                "features/index.html renders .feat-wrap without linking a hashed /assets/features.<sha12>.css stylesheet."
+                    .to_owned(),
+            ));
+        }
         let gz = deterministic_gzip_len(&bytes)?;
         if gz > PAGE_GZIP_SOFT_WARN {
             eprintln!(

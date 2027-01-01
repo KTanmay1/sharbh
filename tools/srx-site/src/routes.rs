@@ -594,28 +594,29 @@ fn page_shell_with_meta(
     } else {
         robots_meta(target).to_owned()
     };
-    let studio_css_link = if route == "/features/" && resolver.css_files.contains_key("features") {
-        format!(
-            "<link rel=\"stylesheet\" href=\"{}\">\n",
-            html_escape(&resolver.asset("features.css"))
-        )
-    } else if matches!(route, "/brand/" | "/learn/studio/" | "/fonts/") {
-        let mut s = format!(
-            "<link rel=\"stylesheet\" href=\"{}\">\n",
-            html_escape(&resolver.asset("studio.css"))
-        );
-        if route == "/learn/studio/" {
-            use std::fmt::Write;
-            let _ = writeln!(
-                s,
-                "<link rel=\"stylesheet\" href=\"{}\">",
-                html_escape(&resolver.asset("interactive.css"))
+    let studio_css_link =
+        if route == "/features/" && resolver.css_files.contains_key("features.css") {
+            format!(
+                "<link rel=\"stylesheet\" href=\"{}\">\n",
+                html_escape(&resolver.asset("features.css"))
+            )
+        } else if matches!(route, "/brand/" | "/learn/studio/" | "/fonts/") {
+            let mut s = format!(
+                "<link rel=\"stylesheet\" href=\"{}\">\n",
+                html_escape(&resolver.asset("studio.css"))
             );
-        }
-        s
-    } else {
-        String::new()
-    };
+            if route == "/learn/studio/" {
+                use std::fmt::Write;
+                let _ = writeln!(
+                    s,
+                    "<link rel=\"stylesheet\" href=\"{}\">",
+                    html_escape(&resolver.asset("interactive.css"))
+                );
+            }
+            s
+        } else {
+            String::new()
+        };
     let arcade_game_id = match route {
         "/learn/play/cedar/" => Some(1u32),
         "/learn/play/undo/" => Some(2u32),

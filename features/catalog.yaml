@@ -1534,9 +1534,9 @@ capabilities:
     design_docs:
       - design/evolution.md
     specs:
+      - features/evolution.md
       - specs/verify.md
       - features/frontier.md
-      - features/evolution.md
     freeze_ids:
       - FF-282
     crates:

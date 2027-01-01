@@ -10,36 +10,39 @@ use std::collections::BTreeMap;
 pub fn render_features_css(catalog: &FeatureCatalog) -> String {
     let mut css = String::from(
         ".feat-wrap{display:flex;flex-direction:column;gap:1.25rem;margin-top:1rem}\n\
-.feat-legend{display:flex;flex-wrap:wrap;gap:.5rem 1rem;padding:.75rem 1rem;border:1px solid var(--border);border-radius:6px;background:var(--surface);font-size:.875rem}\n\
+.feat-legend{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;padding:.75rem 1rem;border:1px solid var(--srx-border);border-radius:6px;background:var(--srx-panel);font-size:.875rem}\n\
+.feat-legend>span{display:inline-flex;align-items:center;gap:.35rem}\n\
 .feat-filters{display:flex;flex-direction:column;gap:.75rem}\n\
 .feat-fs{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}\n\
-.feat-fs legend{font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:.35rem;width:100%}\n\
-.feat-pill{display:inline-flex;align-items:center;gap:.35rem;padding:.35rem .7rem;min-height:2.25rem;border:1px solid var(--border);border-radius:5px;background:var(--surface);color:var(--fg);font-size:.875rem;cursor:pointer;user-select:none}\n\
-.feat-pill:hover{border-color:var(--accent)}\n\
-.feat-pill:has(input:checked){background:var(--accent);color:#fff;border-color:var(--accent)}\n\
-.feat-pill:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}\n\
+.feat-fs legend{font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--srx-muted);margin-bottom:.35rem;width:100%}\n\
+.feat-pill{position:relative;display:inline-flex;align-items:center;gap:.35rem;padding:.35rem .7rem;min-height:2.25rem;border:1px solid var(--srx-border);border-radius:5px;background:var(--srx-panel);color:var(--srx-ink);font-size:.875rem;cursor:pointer;user-select:none}\n\
+.feat-pill:hover{border-color:var(--srx-accent)}\n\
+.feat-pill:has(input:checked){background:var(--srx-accent);color:var(--srx-accent-ink);border-color:var(--srx-accent)}\n\
+.feat-pill:has(input:focus-visible){outline:2px solid var(--srx-focus);outline-offset:2px}\n\
 .feat-pill input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}\n\
 .feat-cnt{font-variant-numeric:tabular-nums;opacity:.8;font-size:.8rem}\n\
-.feat-dom-drawer{border:1px solid var(--border);border-radius:6px;padding:.55rem .8rem;background:var(--surface)}\n\
-.feat-dom-drawer>summary{cursor:pointer;font-size:.8rem;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);list-style:none}\n\
+.feat-dom-drawer{border:1px solid var(--srx-border);border-radius:6px;padding:.65rem .9rem;background:var(--srx-panel)}\n\
+.feat-dom-drawer>summary{cursor:pointer;font-size:.8rem;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--srx-muted);list-style:none}\n\
 .feat-dom-drawer[open]>summary{margin-bottom:.55rem}\n\
 .feat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(19rem,1fr));gap:1rem;counter-reset:feat-shown}\n\
-.feat-item{display:flex;flex-direction:column;gap:.5rem;padding:1rem;border:1px solid var(--border);border-radius:6px;background:var(--surface);counter-increment:feat-shown}\n\
+.feat-item{display:flex;flex-direction:column;gap:.5rem;padding:1rem;border:1px solid var(--srx-border);border-radius:6px;background:var(--srx-panel);counter-increment:feat-shown}\n\
 .feat-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem}\n\
-.feat-title{margin:0;font-size:1rem;line-height:1.3}\n\
-.feat-dom-tag{font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}\n\
-.feat-summary{margin:0;font-size:.9rem;line-height:1.45;color:var(--fg)}\n\
-.feat-meta{display:flex;flex-wrap:wrap;gap:.35rem;font-size:.78rem;color:var(--muted)}\n\
-.feat-surf{padding:.12rem .4rem;border:1px solid var(--border);border-radius:4px}\n\
-.feat-badge{display:inline-flex;align-items:center;white-space:nowrap;padding:.18rem .45rem;border-radius:4px;font-size:.72rem;font-weight:600;border:1px solid var(--border)}\n\
-.feat-badge--built-today{background:rgba(22,163,74,.12);border-color:rgba(22,163,74,.4)}\n\
-.feat-badge--v0-1-0{background:rgba(2,132,199,.12);border-color:rgba(2,132,199,.4)}\n\
-.feat-badge--staged{background:rgba(217,119,6,.12);border-color:rgba(217,119,6,.4)}\n\
-.feat-badge--draft-rfc{background:rgba(100,116,139,.14);border-color:rgba(100,116,139,.4)}\n\
-.feat-links{display:flex;flex-wrap:wrap;gap:.65rem;margin-top:auto;padding-top:.4rem;font-size:.82rem}\n\
-.feat-empty{display:none;padding:1.25rem;border:1px dashed var(--border);border-radius:6px;color:var(--muted);text-align:center}\n\
-.feat-anchors{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem;font-size:.82rem}\n\
-.feat-spec-list{margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--border)}\n\
+.feat-title{margin:0;font-size:1rem;line-height:1.3;color:var(--srx-ink)}\n\
+.feat-dom-tag{font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--srx-muted)}\n\
+.feat-summary{margin:0;font-size:.9rem;line-height:1.45;color:var(--srx-prose)}\n\
+.feat-meta{display:flex;flex-wrap:wrap;gap:.35rem;font-size:.78rem;color:var(--srx-muted)}\n\
+.feat-surf{padding:.12rem .45rem;border:1px solid var(--srx-border);border-radius:4px;background:var(--srx-elevated)}\n\
+.feat-badge{display:inline-flex;align-items:center;white-space:nowrap;padding:.18rem .5rem;border-radius:4px;font-size:.72rem;font-weight:600;border:1px solid var(--srx-border);color:var(--srx-ink)}\n\
+.feat-badge--built-today{background:var(--srx-ok-soft);border-color:var(--srx-ok);color:var(--srx-ok)}\n\
+.feat-badge--v0-1-0{background:var(--srx-info-soft);border-color:var(--srx-info);color:var(--srx-info)}\n\
+.feat-badge--staged{background:var(--srx-warn-soft);border-color:var(--srx-warn);color:var(--srx-warn)}\n\
+.feat-badge--draft-rfc{background:var(--srx-elevated);border-color:var(--srx-border-strong);color:var(--srx-muted)}\n\
+.feat-links{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:auto;padding-top:.45rem;border-top:1px solid var(--srx-border);font-size:.82rem}\n\
+.feat-links a{color:var(--srx-link);text-decoration:none;font-weight:500}\n\
+.feat-links a:hover{color:var(--srx-link-hover);text-decoration:underline}\n\
+.feat-empty{display:none;padding:1.25rem;border:1px dashed var(--srx-border-strong);border-radius:6px;color:var(--srx-muted);text-align:center}\n\
+.feat-anchors{display:flex;flex-wrap:wrap;gap:.65rem;margin-top:.5rem;font-size:.82rem}\n\
+.feat-spec-list{margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--srx-border)}\n\
 @media (max-width:768px){.feat-pill{min-height:44px;padding:.5rem .8rem}.feat-grid{grid-template-columns:1fr}}\n",
     );
 
@@ -366,4 +369,70 @@ pub fn render_home_band5_rows(catalog: &FeatureCatalog, resolver: &UrlResolver) 
         ));
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_features_css;
+    use srx_docgen::features::{
+        CapabilityMaturity, CatalogCapability, CatalogDomain, FeatureCatalog,
+    };
+
+    #[test]
+    fn features_css_uses_srx_theme_tokens_only() {
+        let catalog = FeatureCatalog {
+            schema_version: 1,
+            domains: vec![CatalogDomain {
+                id: "verification".to_owned(),
+                title: "Verification".to_owned(),
+                summary: "Proofs and gates.".to_owned(),
+                parity_page: "/benchmarks/".to_owned(),
+                band5_order: Some(1),
+                line: 1,
+            }],
+            capabilities: vec![CatalogCapability {
+                id: "sample".to_owned(),
+                domain: "verification".to_owned(),
+                title: "Sample".to_owned(),
+                summary: "Sample capability.".to_owned(),
+                maturity: CapabilityMaturity::BuiltToday,
+                target_release: "v0.1.0".to_owned(),
+                surfaces: vec!["cli".to_owned()],
+                parity_pages: vec!["/benchmarks/".to_owned()],
+                adrs: vec![],
+                design_docs: vec![],
+                specs: vec![],
+                freeze_ids: vec![],
+                crates: vec![],
+                evidence: vec![],
+                line: 1,
+            }],
+            non_product_design_docs: vec![],
+            non_product_adrs: vec![],
+        };
+        let css = render_features_css(&catalog);
+        for required in [
+            ".feat-wrap",
+            ".feat-empty",
+            "--srx-border",
+            "--srx-panel",
+            "--srx-accent-ink",
+            ".feat-wrap:has(#fm-built-today:checked)",
+            ".feat-wrap:has(#fd-verification:checked)",
+        ] {
+            assert!(css.contains(required), "missing {required} in features.css");
+        }
+        for forbidden in [
+            "var(--border)",
+            "var(--surface)",
+            "var(--fg)",
+            "var(--muted)",
+            "var(--accent)",
+        ] {
+            assert!(
+                !css.contains(forbidden),
+                "unexpected undefined token {forbidden} in features.css"
+            );
+        }
+    }
 }
