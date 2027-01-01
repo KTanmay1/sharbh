@@ -724,7 +724,7 @@ pub fn search_workspace_files_scoped(
         }
         resolved
     };
-    let needle_lower = needle.to_ascii_lowercase();
+    let needle_lower = needle.to_lowercase();
     let matcher = LinearSecretMatcher::new();
 
     let mut queue = VecDeque::from([(start_dir, clean_scope.to_owned())]);
@@ -810,7 +810,7 @@ pub fn search_workspace_files_scoped(
                 if hits.len() + file_hits.len() >= MAX_SEARCH_MATCHES {
                     break;
                 }
-                if line.to_ascii_lowercase().contains(&needle_lower) {
+                if line.to_lowercase().contains(&needle_lower) {
                     let (scrubbed, _) = matcher.redact(&truncate_chars(line, 180));
                     file_hits.push(WorkspaceSearchHit {
                         rel_path: rel_child.clone(),
@@ -1259,6 +1259,35 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rel_path, "src/main.rs");
         assert_eq!(hits[0].line_number, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_folds_case_for_non_ascii_letters() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("srx-ws-fold-{nanos}"));
+        let _ = fs::create_dir_all(root.join("pages"));
+        let _ = fs::write(root.join("pages/note.md"), "- café in München\n");
+
+        let upper = search_workspace_files(&root, "CAFÉ", EgressTier::AirgapLocal)
+            .unwrap_or_else(|e| panic!("accented search failed: {e}"));
+        assert_eq!(
+            upper.len(),
+            1,
+            "uppercase accented query must match lowercase content"
+        );
+        assert_eq!(upper[0].rel_path, "pages/note.md");
+
+        let city = search_workspace_files(&root, "MÜNCHEN", EgressTier::AirgapLocal)
+            .unwrap_or_else(|e| panic!("umlaut search failed: {e}"));
+        assert_eq!(
+            city.len(),
+            1,
+            "uppercase umlaut query must match lowercase content"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
