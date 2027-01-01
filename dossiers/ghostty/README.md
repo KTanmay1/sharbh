@@ -136,11 +136,11 @@ flowchart LR
 
 | Dimension | Ghostty / `libghostty-vt` | Direct Category Rivals (`alacritty_terminal`, `wezterm-term`, `Kitty`) | Sharbh Target |
 | :--- | :--- | :--- | :--- |
-| **Pricing / TCO** | Free `MIT` OSS (extra Zig CI build cost) | `alacritty_terminal`/`wezterm-term` `MIT` pure Rust; Kitty `GPL-3.0` | `MIT` free core; zero-Zig default build |
+| **Pricing / TCO** | Free `MIT` OSS (extra Zig CI build cost) | `alacritty_terminal`/`wezterm-term` `MIT` pure Rust; Kitty `GPL-3.0` | `Apache-2.0` free core; zero-Zig default build |
 | **Idle Footprint** | `10,000` headless sessions on `8 GB` RAM (desktop RSS `Unmeasured` here) | `Unmeasured` side-by-side until Checkpoint `0B` | `<15 MB` `srx-pty` base target |
 | **Offline / Air-Gap** | Full offline; freestanding C/ARM/RISC-V builds | Full offline | `AirgapLocal` default |
 | **Extensibility** | Stable C ABI (`vt.h`), `wasm32`, `xcframework`, shell integration | Rust crate APIs (`alacritty`, `wezterm`); Kitty socket API | `VtBackend` trait + `WASI 0.3` + `MCP` |
-| **Governance / License** | `MIT` (+ permissive `simdutf`/Highway/Wuffs) | `alacritty` `Apache-2.0`/`MIT`; Kitty `GPL-3.0` | `MIT` core + non-Cargo SBOM gate |
+| **Governance / License** | `MIT` (+ permissive `simdutf`/Highway/Wuffs) | `alacritty` `Apache-2.0`/`MIT`; Kitty `GPL-3.0` | `Apache-2.0` core + non-Cargo SBOM gate |
 
 ---
 
@@ -194,9 +194,9 @@ flowchart LR
 
 ### Sharbh Counter-GTM Playbook
 
-* **Upstream trust & trait-wrapper attribution:** Treat `libghostty-vt` (`MIT`, `vt-1.1.0`) as an optional `Foundation` backend behind Sharbh's `VtBackend` trait inside `srx-pty` (`ADR-0002`, `FF-004`), preserving upstream credit. Keep `alacritty_terminal` as the zero-Zig default offline Cargo build.
+* **Upstream trust & trait-wrapper attribution:** Treat `libghostty-vt` (`MIT`, `vt-1.1.0`) as an optional `Foundation` backend behind Sharbh's `VtBackend` trait inside `srx-pty` ([ADR-0005](../../adr/0005-vt.md), `FF-004`), preserving upstream credit. Keep `alacritty_terminal` as the zero-Zig default offline Cargo build.
 * **Fork/fallback hedge & supply-chain governance:** Pin every `libghostty-vt` handle to one dedicated actor thread with owned snapshots to isolate `!Send`/`!Sync` FFI state. Require `simdutf`, Highway, and Wuffs to pass Sharbh's non-Cargo SBOM gate alongside `cargo-deny` before shipping optional binaries.
-* **Boundary messaging:** Sharbh wraps rather than forks `libghostty-vt` so downstream `vt-1.x` agent-stream memory fixes flow cleanly without maintenance drift. Meanwhile, Sharbh owns persistence (`srx-pty`), `srx-ui`, `srx-editor`, `srx-sandbox`, and `Cedar` policies under `MIT`.
+* **Boundary messaging:** Sharbh wraps rather than forks `libghostty-vt` so downstream `vt-1.x` agent-stream memory fixes flow cleanly without maintenance drift. Meanwhile, Sharbh owns persistence (`srx-pty`), `srx-ui`, `srx-editor`, `srx-sandbox`, and `Cedar` policies under `Apache-2.0`.
 
 ---
 
@@ -209,10 +209,10 @@ flowchart LR
 
 ### How Sharbh Outperforms or Uses It
 
-* **Optional `Foundation` behind `VtBackend` (`srx-pty`):** Sharbh keeps pure-Rust `alacritty_terminal` as the default offline Cargo build backend and gates `libghostty-vt` behind an optional feature flag implementing the exact same `VtBackend` trait (`ADR-0002`, `FF-004`).
+* **Optional `Foundation` behind `VtBackend` (`srx-pty`):** Sharbh keeps pure-Rust `alacritty_terminal` as the default offline Cargo build backend and gates `libghostty-vt` behind an optional feature flag implementing the exact same `VtBackend` trait ([ADR-0005](../../adr/0005-vt.md), `FF-004`).
 * **Single-actor FFI confinement:** When enabled, `srx-pty` isolates every `libghostty-vt` handle on one dedicated actor thread with zero borrowed pointers crossing threads and zero blocking IPC inside parser callbacks.
 * **Non-Cargo SBOM enforcement:** Bundles `simdutf`, Highway, and Wuffs only after passing Sharbh's non-Cargo SBOM and license gate alongside `cargo-deny`.
-* **Full ADE layer above the VT core:** Wraps the VT engine with crash-isolated PTY persistence (`<15 MB` base RSS), `srx-ui` GPU rendering, `srx-editor`, CoW worktrees, and `Cedar`-enforced `srx-sandbox`. Core Sharbh code stays `MIT`.
+* **Full ADE layer above the VT core:** Wraps the VT engine with crash-isolated PTY persistence (`<15 MB` base RSS), `srx-ui` GPU rendering, `srx-editor`, CoW worktrees, and `Cedar`-enforced `srx-sandbox`. Core Sharbh code stays `Apache-2.0`.
 
 ### Structural Weaknesses Sharbh Refuses to Inherit
 
