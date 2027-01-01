@@ -82,3 +82,5 @@ kata: 40-shaft-floor-snap|developer|beginner|rustc_test|main.rs|snaps_elevator_c
 hint: 40-shaft-floor-snap|Guard non-positive inputs first, then compute (y_tenths.saturating_add(floor_height / 2) / floor_height).min(max_floor).
 kata: 41-oxygen-surface-step|developer|beginner|rustc_test|main.rs|steps_sub_oxygen_drain_and_surface_refill|Step Submarine Oxygen Drain and Surface Refill|Return 100 when surfaced is true, otherwise clamp o2 to 100 and subtract drain with saturating_sub.
 hint: 41-oxygen-surface-step|Branch on surfaced early, then return o2.min(100).saturating_sub(drain).
+kata: 42-ring-sector-hit|developer|beginner|rustc_test|main.rs|maps_angle_to_rotating_ring_sector|Map Angle to Rotating Ring Sector|Return None when sectors is 0, else wrap angle_deg minus rot_deg with rem_euclid(360) and map into 0..sectors.
+hint: 42-ring-sector-hit|Guard sectors == 0 early, compute rel = (angle_deg - rot_deg).rem_euclid(360) as u32, then divide rel * sectors by 360.

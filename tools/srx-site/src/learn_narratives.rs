@@ -62,7 +62,7 @@ macro_rules! rec {
     };
 }
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 41;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 42;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -1149,6 +1149,29 @@ pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify drill"
     ),
+    rec!(
+        "dome",
+        Flagship,
+        "Orbital Shield Ring Verification",
+        "Containment and Policy",
+        "Guards the central reactor behind 3 rotating concentric ring layers and deterministic sector hit tests.",
+        "P-02",
+        "principles/confinement.md",
+        "specs/sandbox.md",
+        "adr/0034-rings.md",
+        "crates/srx-sandbox/src/lib.rs",
+        "security",
+        "10.1145/3381052.3381315",
+        "Containers and VMs (2020)",
+        [
+            ("Concentric rings", "Layered defense-in-depth rings"),
+            ("Sector hit wrap", "Bounded modular angle indexing"),
+            ("Cedar Lance", "Explicit audited breach override")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx verify drill"
+    ),
 ];
 
 pub fn find_game_narrative(slug: &str) -> Option<&'static GameNarrativeRecord> {
@@ -1308,7 +1331,7 @@ mod tests {
     fn all_46_game_narratives_validate_against_live_repo() {
         let res = validate_flagship_narratives(&repo_root());
         assert!(res.is_ok(), "validation failed: {:?}", res.err());
-        assert_eq!(GAME_NARRATIVES.len(), 47);
+        assert_eq!(GAME_NARRATIVES.len(), 48);
     }
 
     #[test]
