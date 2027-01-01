@@ -200,6 +200,28 @@ impl LocalEndpointProbe {
     }
 }
 
+fn is_valid_llama_health_json(val: &serde_json::Value) -> bool {
+    val.get("slots_idle")
+        .and_then(serde_json::Value::as_i64)
+        .is_some()
+        || val
+            .get("slots_processing")
+            .and_then(serde_json::Value::as_i64)
+            .is_some()
+}
+
+fn has_valid_openai_models(data: &[serde_json::Value]) -> bool {
+    !data.is_empty()
+        && data.iter().any(|item| {
+            let has_id = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty());
+            let is_model = item.get("object").and_then(serde_json::Value::as_str) == Some("model");
+            has_id && is_model
+        })
+}
+
 async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Option<String> {
     let lower = target_name.to_ascii_lowercase();
     if port == 11434 || lower.contains("ollama") {
@@ -231,7 +253,7 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
         if let Some((status, body)) = http_get_bounded(ip, port, "/health").await
             && status == 200
             && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body)
-            && val.get("status").is_some()
+            && is_valid_llama_health_json(&val)
         {
             return Some("llama-server".to_owned());
         }
@@ -241,6 +263,9 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
         }
         let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
         let data = val.get("data")?.as_array()?;
+        if !has_valid_openai_models(data) {
+            return None;
+        }
         return detect_owned_by_runner(
             data,
             &[
@@ -270,6 +295,9 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
         }
         let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
         let data = val.get("data")?.as_array()?;
+        if !has_valid_openai_models(data) {
+            return None;
+        }
         if detect_owned_by_runner(
             data,
             &[
@@ -293,6 +321,9 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
         }
         let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
         let data = val.get("data")?.as_array()?;
+        if !has_valid_openai_models(data) {
+            return None;
+        }
         if let Some(runner) = detect_owned_by_runner(
             data,
             &[
@@ -320,10 +351,8 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
             return None;
         }
         let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
-        return val
-            .get("data")
-            .is_some_and(serde_json::Value::is_array)
-            .then(|| "sglang".to_owned());
+        let data = val.get("data")?.as_array()?;
+        return has_valid_openai_models(data).then(|| "sglang".to_owned());
     }
 
     if port == 12434
@@ -335,7 +364,10 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
             if let Some((status, body)) = http_get_bounded(ip, port, path).await
                 && status == 200
                 && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body)
-                && val.get("data").is_some_and(serde_json::Value::is_array)
+                && val
+                    .get("data")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|d| has_valid_openai_models(d))
             {
                 return Some("docker-model-runner".to_owned());
             }
@@ -349,10 +381,8 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
             return None;
         }
         let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
-        return val
-            .get("data")
-            .is_some_and(serde_json::Value::is_array)
-            .then(|| "ktransformers".to_owned());
+        let data = val.get("data")?.as_array()?;
+        return has_valid_openai_models(data).then(|| "ktransformers".to_owned());
     }
 
     None
@@ -644,5 +674,142 @@ mod tests {
         assert!(decode_simple_chunked(b"2\r\nhi\r\n0\r\nX-Tag: ok\r\n\r\nEXTRA\r\n\r\n").is_none());
         let nbsp = "2\u{00A0}\r\nhi\r\n0\r\n\r\n";
         assert!(decode_simple_chunked(nbsp.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn llama_health_and_openai_models_reject_false_positives() {
+        assert!(!is_valid_llama_health_json(
+            &serde_json::json!({"status": "ok"})
+        ));
+        assert!(!is_valid_llama_health_json(
+            &serde_json::json!({"status": "ok", "slots_idle": "none"})
+        ));
+        assert!(is_valid_llama_health_json(
+            &serde_json::json!({"status": "ok", "slots_idle": 1, "slots_processing": 0})
+        ));
+        assert!(is_valid_llama_health_json(
+            &serde_json::json!({"slots_processing": 2})
+        ));
+
+        assert!(!has_valid_openai_models(&[]));
+        assert!(!has_valid_openai_models(&[
+            serde_json::json!({"id": "", "object": "model"})
+        ]));
+        assert!(!has_valid_openai_models(&[
+            serde_json::json!({"id": "x", "object": "user"})
+        ]));
+        assert!(!has_valid_openai_models(&[
+            serde_json::json!({"id": "qwen2.5"})
+        ]));
+        assert!(has_valid_openai_models(&[
+            serde_json::json!({"id": "qwen2.5", "object": "model"})
+        ]));
+    }
+
+    async fn serve_scripted_http(
+        responses: Vec<(&'static str, &'static str)>,
+    ) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let handle = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    continue;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let body = responses
+                    .iter()
+                    .find(|(path, _)| first.contains(path))
+                    .map_or("{}", |(_, b)| *b);
+                let status = if responses.iter().any(|(path, _)| first.contains(path)) {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
+                let resp = format!(
+                    "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        Ok((port, handle))
+    }
+
+    #[tokio::test]
+    async fn fingerprint_endpoint_hardens_health_and_models_across_ports() -> Result<(), String> {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+        let (p_bad_health, h1) =
+            serve_scripted_http(vec![("/health", r#"{"status":"ok"}"#)]).await?;
+        assert_eq!(
+            fingerprint_endpoint(ip, p_bad_health, "llama-server").await,
+            None
+        );
+        h1.abort();
+
+        let (p_good_health, h2) = serve_scripted_http(vec![(
+            "/health",
+            r#"{"status":"ok","slots_idle":1,"slots_processing":0}"#,
+        )])
+        .await?;
+        assert_eq!(
+            fingerprint_endpoint(ip, p_good_health, "llama-server").await,
+            Some("llama-server".to_owned())
+        );
+        h2.abort();
+
+        let (p_empty_vllm, h3) =
+            serve_scripted_http(vec![("/v1/models", r#"{"data":[]}"#)]).await?;
+        assert_eq!(fingerprint_endpoint(ip, p_empty_vllm, "vllm").await, None);
+        h3.abort();
+
+        let (p_bad_obj, h4) = serve_scripted_http(vec![(
+            "/v1/models",
+            r#"{"data":[{"id":"x","object":"user"}]}"#,
+        )])
+        .await?;
+        assert_eq!(fingerprint_endpoint(ip, p_bad_obj, "vllm").await, None);
+        h4.abort();
+
+        let (p_good_vllm, h5) = serve_scripted_http(vec![(
+            "/v1/models",
+            r#"{"data":[{"id":"qwen2.5","object":"model"}]}"#,
+        )])
+        .await?;
+        assert_eq!(
+            fingerprint_endpoint(ip, p_good_vllm, "vllm").await,
+            Some("vllm".to_owned())
+        );
+        h5.abort();
+
+        for target in [
+            "lm-studio",
+            "sglang",
+            "docker-model-runner",
+            "ktransformers",
+        ] {
+            let (p_empty, h) = serve_scripted_http(vec![
+                ("/v1/models", r#"{"data":[]}"#),
+                ("/engines/llama.cpp/v1/models", r#"{"data":[]}"#),
+                ("/engines/v1/models", r#"{"data":[]}"#),
+            ])
+            .await?;
+            assert_eq!(
+                fingerprint_endpoint(ip, p_empty, target).await,
+                None,
+                "target={target}"
+            );
+            h.abort();
+        }
+        Ok(())
     }
 }

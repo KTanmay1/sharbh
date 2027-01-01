@@ -894,35 +894,35 @@ async fn probe_fingerprints_2026_runners_within_budget_and_rejects_spoofs() {
         "GET /v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"qwen","owned_by":"sglang"}]}"#,
+        r#"{"data":[{"id":"qwen","object":"model","owned_by":"sglang"}]}"#,
     )
     .await;
     let (dmr_port, t2) = spawn_mock_http_json(
         "GET /engines/llama.cpp/v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"ai/qwen2.5-coder","owned_by":"docker"}]}"#,
+        r#"{"data":[{"id":"ai/qwen2.5-coder","object":"model","owned_by":"docker"}]}"#,
     )
     .await;
     let (kt_port, t3) = spawn_mock_http_json(
         "GET /v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"deepseek-r1","owned_by":"ktransformers"}]}"#,
+        r#"{"data":[{"id":"deepseek-r1","object":"model","owned_by":"ktransformers"}]}"#,
     )
     .await;
     let (omlx_port, t4) = spawn_mock_http_json(
         "GET /v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"qwen3-4b","owned_by":"omlx"}]}"#,
+        r#"{"data":[{"id":"qwen3-4b","object":"model","owned_by":"omlx"}]}"#,
     )
     .await;
     let (vmlx_port, t5) = spawn_mock_http_json(
         "GET /v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"qwen3-4b","owned_by":"vllm-mlx"}]}"#,
+        r#"{"data":[{"id":"qwen3-4b","object":"model","owned_by":"vllm-mlx"}]}"#,
     )
     .await;
     let (spoof_port, t6) = spawn_mock_http_json(
@@ -1059,21 +1059,21 @@ async fn probe_and_http_client_support_mistral_rs_without_shadowing_lm_studio() 
         "GET /v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"default","owned_by":"mistral.rs"}]}"#,
+        r#"{"data":[{"id":"default","object":"model","owned_by":"mistral.rs"}]}"#,
     )
     .await;
     let (lms_port, t2) = spawn_mock_http_json(
         "GET /v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"qwen","owned_by":"organization_owner"}]}"#,
+        r#"{"data":[{"id":"qwen","object":"model","owned_by":"organization_owner"}]}"#,
     )
     .await;
     let (mrs_hint_port, t3) = spawn_mock_http_json(
         "GET /v1/models ",
         "200 OK",
         "application/json",
-        r#"{"data":[{"id":"default","owned_by":"local"}]}"#,
+        r#"{"data":[{"id":"default","object":"model","owned_by":"local"}]}"#,
     )
     .await;
 

@@ -14,6 +14,7 @@ pub mod cuj1;
 pub mod dap;
 pub mod deep_link;
 pub mod delta;
+pub mod discovery;
 pub mod eval;
 pub mod frontier;
 pub mod handshake;
@@ -1248,6 +1249,7 @@ pub struct DaemonRuntime {
     pub occ_graph_exact: std::sync::atomic::AtomicBool,
     pub occ_tier2_fallbacks_total: AtomicU64,
     pub(crate) workflow_parity: workflow_parity::WorkflowParityState,
+    pub(crate) host_discovery: Arc<discovery::HostDiscoveryState>,
     liveness_cache: Mutex<LivenessCache>,
     pub(crate) restore_keys: Arc<dyn srx_store::CheckpointKeyStore>,
 }
@@ -1761,6 +1763,18 @@ impl DaemonRuntime {
         let delta_state = delta::DeltaDaemonState::load_or_init(&config.state_dir)?;
         let frontier_state =
             frontier::FrontierState::load(&config.state_dir, &config.workspace_root)?;
+        let host_discovery_cfg = DefaultConfigResolver::resolve_host_discovery_config(
+            None,
+            None,
+            false,
+            None,
+            org_mdm_jcs.as_deref(),
+        )
+        .unwrap_or_default();
+        let host_discovery = Arc::new(discovery::HostDiscoveryState::init_phase0(
+            host_discovery_cfg,
+            axes.egress,
+        ));
         let index_db_path = config.state_dir.join("srx-index.db");
         let runtime = Self {
             config,
@@ -1864,6 +1878,7 @@ impl DaemonRuntime {
             occ_graph_exact: std::sync::atomic::AtomicBool::new(true),
             occ_tier2_fallbacks_total: AtomicU64::new(0),
             workflow_parity: workflow_parity::WorkflowParityState::default(),
+            host_discovery,
             liveness_cache: Mutex::new(LivenessCache::default()),
             restore_keys: restore::os_restore_keys(),
         };
@@ -2628,6 +2643,7 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_SPECULATE_V1,
         srx_proto::EXT_CAP_EDGE_INGRESS_V1,
         srx_proto::EXT_CAP_CHECKER_LIB_V1,
+        srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
     ];
 
     /// Capability bits currently implemented by `srxd`.
@@ -5754,6 +5770,16 @@ impl DaemonRuntime {
                 checkers::require_checker_lib_cap(negotiated_ext_caps)?;
                 let req: srx_proto::CheckerLibListReqV1 = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_checker_lib_list(plane, &req)?)
+            }
+            rpc_kind::CMD_HOST_DISCOVERY_STATUS => {
+                discovery::require_host_discovery_cap(negotiated_ext_caps)?;
+                let req: srx_proto::HostDiscoveryStatusReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_host_discovery_status(plane, &req)?)
+            }
+            rpc_kind::CMD_CONFIG_EXPLAIN => {
+                discovery::require_host_discovery_cap(negotiated_ext_caps)?;
+                let req: srx_proto::ConfigExplainReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_config_explain(plane, &req)?)
             }
             rpc_kind::CMD_CHECKER_LIB_MUTATE => {
                 checkers::require_checker_lib_cap(negotiated_ext_caps)?;

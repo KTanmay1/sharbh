@@ -315,6 +315,12 @@ pub async fn serve_daemon(
 
     let boot_now_ns = srx_sys::OsClock::now_ns(&srx_sys::SystemClock);
     let _ = runtime.prune_stale_taste_dedup(boot_now_ns);
+    tokio::spawn(crate::discovery::run_phase1a_for_runtime(Arc::clone(
+        &runtime,
+    )));
+    tokio::spawn(crate::discovery::run_phase1b_for_runtime(Arc::clone(
+        &runtime,
+    )));
 
     let tick_runtime = Arc::clone(&runtime);
     let tick_shutdown = Arc::clone(&shutdown_notify);
