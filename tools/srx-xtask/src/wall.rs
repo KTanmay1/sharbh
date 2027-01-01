@@ -36,7 +36,13 @@ pub const FORBIDDEN_LAYER0_CRATES: &[&str] = &[
 ];
 
 /// `Core 4` crates that have completed Layer 0 extraction (`--no-default-features`, zero `srx-*`).
-pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor"];
+pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor", "srx-pty"];
+
+/// Layer 0 fallback redactor hook files checked for `K-INV-12` marker parity.
+pub const LAYER0_HOOK_FILES: &[&str] = &[
+    "crates/srx-editor/src/hooks.rs",
+    "crates/srx-pty/src/hooks.rs",
+];
 
 /// Canonical `K-INV-12` secret prefixes required in Layer 0 fallback redactors.
 pub const REQUIRED_K_INV_12_MARKERS: &[&str] = &["SRX-RK1-", "Bearer ", "sk-", "ghp_", "AKIA"];
@@ -83,9 +89,6 @@ pub fn check_k_inv_12_parity(repo_root: &Path) -> Result<(), String> {
     let policy_path = repo_root.join("crates/srx-policy/src/secrets.rs");
     let policy_text = fs::read_to_string(&policy_path)
         .map_err(|e| format!("read {}: {e}", policy_path.display()))?;
-    let hooks_path = repo_root.join("crates/srx-editor/src/hooks.rs");
-    let hooks_text = fs::read_to_string(&hooks_path)
-        .map_err(|e| format!("read {}: {e}", hooks_path.display()))?;
 
     let mut missing = Vec::new();
     for &marker in REQUIRED_K_INV_12_MARKERS {
@@ -93,8 +96,16 @@ pub fn check_k_inv_12_parity(repo_root: &Path) -> Result<(), String> {
         if !policy_text.contains(&needle) {
             missing.push(format!("srx-policy/src/secrets.rs missing marker {needle}"));
         }
-        if !hooks_text.contains(&needle) {
-            missing.push(format!("srx-editor/src/hooks.rs missing marker {needle}"));
+    }
+    for &rel in LAYER0_HOOK_FILES {
+        let hooks_path = repo_root.join(rel);
+        let hooks_text = fs::read_to_string(&hooks_path)
+            .map_err(|e| format!("read {}: {e}", hooks_path.display()))?;
+        for &marker in REQUIRED_K_INV_12_MARKERS {
+            let needle = format!("\"{marker}\"");
+            if !hooks_text.contains(&needle) {
+                missing.push(format!("{rel} missing marker {needle}"));
+            }
         }
     }
     if missing.is_empty() {
@@ -173,6 +184,20 @@ srx-editor v0.0.1 (/repo/crates/srx-editor)
 └── srx-icons v0.0.1 (/repo/crates/srx-icons)
 ";
         assert!(check_layer0_tree_text("srx-editor", with_other_srx).is_err());
+
+        let clean_pty = "\
+srx-pty v0.0.1 (/repo/crates/srx-pty)
+├── alacritty_terminal v0.26.0
+│   └── vte v0.15.0
+└── vte v0.15.0 (*)
+";
+        assert!(check_layer0_tree_text("srx-pty", clean_pty).is_ok());
+
+        let pty_with_policy = "\
+srx-pty v0.0.1 (/repo/crates/srx-pty)
+└── srx-policy v0.0.1 (/repo/crates/srx-policy)
+";
+        assert!(check_layer0_tree_text("srx-pty", pty_with_policy).is_err());
     }
 
     #[test]
@@ -181,6 +206,8 @@ srx-editor v0.0.1 (/repo/crates/srx-editor)
             .parent()
             .and_then(Path::parent)
             .unwrap_or_else(|| Path::new("."));
+        assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-editor"));
+        assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-pty"));
         assert_eq!(check_k_inv_12_parity(repo_root), Ok(()));
     }
 }
