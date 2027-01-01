@@ -10380,6 +10380,7 @@ dependencies = [
  "sha2 0.10.9",
  "srx-editor",
  "srx-icons",
+ "srx-kit",
  "srx-policy",
  "srx-proto",
  "srx-sys",

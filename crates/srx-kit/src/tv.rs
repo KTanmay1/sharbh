@@ -1,7 +1,7 @@
 //! Zero-`taffy` TV kiosk tile grid, overscan safe area, OLED shift, and D-pad reachability (`VER-SURF-15, 49, 50`).
 
-use crate::SurfaceError;
 use crate::secret_compat::LinearSecretMatcher;
+use crate::{DpadDir, SurfaceError};
 use srx_proto::StepUpChallenge;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,15 +16,6 @@ pub const MAX_TV_TEXT_CHARS: usize = 160;
 
 /// Disconnect threshold before TV wallboards escalate to `MutedAsh STALE` (`VER-SURF-49`).
 pub const TV_STALE_THRESHOLD_SECS: u64 = 60;
-
-/// Cardinal D-pad direction for TV kiosk navigation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DpadDir {
-    Up,
-    Down,
-    Left,
-    Right,
-}
 
 /// Safe viewport rectangle inset by `5%` overscan on all four edges (`INV-SURF-11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

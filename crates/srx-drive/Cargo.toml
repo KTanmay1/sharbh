@@ -24,7 +24,7 @@ index-workloads = ["dep:srx-index"]
 
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
-srx-kit = { workspace = true, features = ["std", "editor"] }
+srx-kit = { workspace = true, features = ["std", "editor", "tv", "mcp-host"] }
 srx-ui = { workspace = true }
 srx-tui = { workspace = true }
 srx-editor = { workspace = true, default-features = false, features = ["ade"] }

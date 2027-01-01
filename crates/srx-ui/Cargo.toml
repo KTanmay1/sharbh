@@ -39,7 +39,7 @@ srx-kernel.workspace = true
 srx-icons = { workspace = true }
 srx-editor = { workspace = true, default-features = false, features = ["ade", "grammars"] }
 srx-pty = { workspace = true, default-features = false }
-srx-kit = { workspace = true, features = ["std", "editor"] }
+srx-kit = { workspace = true, features = ["std", "editor", "tv", "mcp-host"] }
 srx-sys = { workspace = true, features = ["desktop"] }
 blake3 = { workspace = true, features = ["std"] }
 image = { workspace = true }

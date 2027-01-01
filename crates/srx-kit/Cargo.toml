@@ -12,6 +12,8 @@ description = "Headless wasm32-clean UI models, LayoutTree, breakpoints, TV grid
 default = ["std", "editor"]
 std = ["srx-proto/std", "serde/std", "sha2/std", "thiserror/std"]
 editor = ["dep:srx-editor"]
+tv = []
+mcp-host = []
 
 [lints]
 workspace = true
@@ -34,3 +36,4 @@ toml_edit.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+srx-kit = { path = ".", features = ["tv", "mcp-host"] }

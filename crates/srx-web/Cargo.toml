@@ -28,7 +28,7 @@ disallowed_methods = "allow"
 
 [dependencies]
 srx-proto = { workspace = true, default-features = false }
-srx-kit = { workspace = true, default-features = false, features = ["editor"] }
+srx-kit = { workspace = true, default-features = false, features = ["editor", "tv", "mcp-host"] }
 srx-editor = { workspace = true, default-features = false, features = ["ade"] }
 srx-icons = { workspace = true, default-features = false }
 serde = { workspace = true, features = ["std"] }

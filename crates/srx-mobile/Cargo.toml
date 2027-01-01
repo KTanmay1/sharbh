@@ -26,7 +26,7 @@ disallowed_methods = "allow"
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
-srx-kit = { workspace = true, default-features = false, features = ["std"] }
+srx-kit = { workspace = true, default-features = false, features = ["std", "mcp-host"] }
 srx-icons = { workspace = true, default-features = false }
 ed25519-dalek.workspace = true
 ring = "0.17"

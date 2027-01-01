@@ -23,6 +23,15 @@ pub const UNIFIED_MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum parsed diff hunks retained inside one interactive review projection.
 pub const MAX_PARSED_HUNKS: usize = 512;
 
+/// Cardinal D-pad direction for overlay and TV kiosk navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DpadDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 /// Typed error shared across UI, widget host, design preview, and mobile bridge traits.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]

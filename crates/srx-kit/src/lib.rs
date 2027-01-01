@@ -41,6 +41,7 @@ pub mod i18n;
 pub mod identity;
 #[cfg(all(not(target_arch = "wasm32"), feature = "editor"))]
 pub mod logseq;
+#[cfg(feature = "mcp-host")]
 pub mod mcp_host;
 pub mod mesh;
 pub mod morph;
@@ -64,6 +65,7 @@ pub mod tabs;
 pub mod term_import;
 pub mod terminal_cursor;
 pub mod text;
+#[cfg(feature = "tv")]
 pub mod tv;
 pub mod types;
 #[cfg(feature = "editor")]
@@ -261,6 +263,7 @@ pub use logseq::{
     LogseqImportError, LogseqImportOutcome, MAX_LOGSEQ_EDN_DEPTH, MAX_LOGSEQ_ENTRIES,
     MAX_LOGSEQ_IMPORT_BYTES, import_logseq_config_edn, import_logseq_vault_dir,
 };
+#[cfg(feature = "mcp-host")]
 pub use mcp_host::{
     DefaultMcpAppHost, MAX_ACTIVE_WIDGET_MOUNTS, MAX_SHELL_PERF_RECORDS, MAX_SRXCAP_DIR_BYTES,
     MAX_SRXCAP_RING_BYTES, MAX_WIDGET_FRAME_BYTES, MAX_WIDGET_MSGS_PER_SEC, McpAppCapability,
@@ -387,26 +390,28 @@ pub use text::{
     display_cell_width, expand_tabs, pack_overflow_bar, sanitize_presenter_text,
     truncate_to_display_width, utf16_len, utf16_to_byte_offset,
 };
+#[cfg(feature = "tv")]
 pub use tv::{
-    DpadDir, NormalizedTileGrid, SafeViewportRect, TV_OVERSCAN_PERCENT, TV_STALE_THRESHOLD_SECS,
-    TileSlot, TvEnrollmentView, TvFocusProfile, TvSanitizedView, TvTileNeighbors,
-    canonical_wallboard_grid, overscan_safe_rect,
+    NormalizedTileGrid, SafeViewportRect, TV_OVERSCAN_PERCENT, TV_STALE_THRESHOLD_SECS, TileSlot,
+    TvEnrollmentView, TvFocusProfile, TvSanitizedView, TvTileNeighbors, canonical_wallboard_grid,
+    overscan_safe_rect,
 };
 pub use types::{
     AccessPolicyMode, AllowScopedSession, ApprovalDecisionOption, ChatComposerState, ChatMode,
     CommandBlockCard, ComposerCycleMode, ContextAuditSnapshot, ContextSegment, ContextSegmentKind,
     CssTokenControl, DEFAULT_UNDO_TOAST_TTL_MS, DiffHunkRisk, DiffReviewController, DiffScopeMode,
-    HeadlessDiffReview, MAX_NAV_HISTORY_ENTRIES, MAX_PARSED_HUNKS, MAX_SLASH_COMMAND_BYTES,
-    MAX_SLASH_ROUNDS, MAX_UI_STATE_BYTES, MIN_MERMAID_CONTRAST_PCT, MediaAttachment, MentionKind,
-    MermaidThemeTokens, NavHistory, PaneId, PaneKind, PermissionPreset, PreviewPinAnnotation,
-    ProjectSettingsOverride, ResourceMetricKind, ResourceSparkline, ReviewFindingCard,
-    ReviewHunkEntry, ReviewWalkthroughModel, RowPosition, SettingsSection, SlashCommandArgs,
-    SlashDispatchEnvelope, SparklineProvider, StreamLayoutBudget, SurfaceChoice, SurfaceError,
-    SurfaceSelector, SwarmSlashCommand, ThreadCardKind, UNIFIED_MAX_DIFF_BYTES, UiStateStore,
-    UndoToast, VirtualDiffProjection, VirtualDiffRow, VirtualDiffRowKind, WEB_GPU_REINIT_BUDGET_MS,
-    WebGpuFailoverState, WebGpuFallbackReason, WebRenderBackend, WorkspaceMode,
-    WorkspaceSettingsModel, classify_hunk_risk, format_ambient_usage_badge,
-    parse_swarm_slash_command, standardized_risk_label,
+    DpadDir, HeadlessDiffReview, MAX_NAV_HISTORY_ENTRIES, MAX_PARSED_HUNKS,
+    MAX_SLASH_COMMAND_BYTES, MAX_SLASH_ROUNDS, MAX_UI_STATE_BYTES, MIN_MERMAID_CONTRAST_PCT,
+    MediaAttachment, MentionKind, MermaidThemeTokens, NavHistory, PaneId, PaneKind,
+    PermissionPreset, PreviewPinAnnotation, ProjectSettingsOverride, ResourceMetricKind,
+    ResourceSparkline, ReviewFindingCard, ReviewHunkEntry, ReviewWalkthroughModel, RowPosition,
+    SettingsSection, SlashCommandArgs, SlashDispatchEnvelope, SparklineProvider,
+    StreamLayoutBudget, SurfaceChoice, SurfaceError, SurfaceSelector, SwarmSlashCommand,
+    ThreadCardKind, UNIFIED_MAX_DIFF_BYTES, UiStateStore, UndoToast, VirtualDiffProjection,
+    VirtualDiffRow, VirtualDiffRowKind, WEB_GPU_REINIT_BUDGET_MS, WebGpuFailoverState,
+    WebGpuFallbackReason, WebRenderBackend, WorkspaceMode, WorkspaceSettingsModel,
+    classify_hunk_risk, format_ambient_usage_badge, parse_swarm_slash_command,
+    standardized_risk_label,
 };
 #[cfg(feature = "editor")]
 pub use vscode_import::{
