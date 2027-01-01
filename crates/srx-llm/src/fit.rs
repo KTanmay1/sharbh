@@ -2167,7 +2167,7 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
     let block_count = if arch == "nanbeige" {
         let loops = find_arch_u32("num_loops").unwrap_or(1).max(1);
         raw_block_count.map(|b| b.saturating_mul(loops))
-    } else if arch == "hy_v3" {
+    } else if matches!(arch.as_str(), "hy_v3" | "mimo2") {
         let nextn = find_arch_u32("nextn_predict_layers").unwrap_or(0);
         raw_block_count.map(|b| if nextn < b { b - nextn } else { b })
     } else {
@@ -4127,6 +4127,34 @@ mod tests {
         let hy_summary = parse_gguf_header(&hy_path).unwrap_or_else(|e| panic!("parse hy_v3: {e}"));
         let _ = std::fs::remove_file(&hy_path);
         assert_eq!(hy_summary.block_count, Some(3));
+
+        let mimo_path = tmp_path("mimo2-nextn-swa");
+        write_synthetic_gguf(
+            &mimo_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("mimo2")),
+                ("mimo2.block_count", KvVal::U32(5)),
+                ("mimo2.nextn_predict_layers", KvVal::U32(2)),
+                ("mimo2.embedding_length", KvVal::U32(1_024)),
+                ("mimo2.attention.head_count", KvVal::U32(8)),
+                ("mimo2.attention.head_count_kv", KvVal::U32(2)),
+                ("mimo2.attention.sliding_window", KvVal::U32(1_024)),
+                (
+                    "mimo2.attention.sliding_window_pattern",
+                    KvVal::BoolArr(&[true, false, true, true, false]),
+                ),
+            ],
+        );
+        let mimo_summary =
+            parse_gguf_header(&mimo_path).unwrap_or_else(|e| panic!("parse mimo2: {e}"));
+        let _ = std::fs::remove_file(&mimo_path);
+        assert_eq!(mimo_summary.block_count, Some(3));
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&mimo_summary, 0, 3, 16_384),
+            2 * swa_cap_1024 + 16_384
+        );
     }
 
     #[test]

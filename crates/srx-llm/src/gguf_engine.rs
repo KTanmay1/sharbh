@@ -128,6 +128,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "spark2_5"
             | "hy_v3"
             | "muse-glimmer"
+            | "domynedge"
+            | "muse-spark"
+            | "mimo2"
     )
 }
 
@@ -1700,6 +1703,9 @@ fn load_weights_on_device(
         "spark2_5" => Some("spark2_5"),
         "hy_v3" => Some("hy_v3"),
         "muse-glimmer" => Some("muse-glimmer"),
+        "domynedge" => Some("domynedge"),
+        "muse-spark" => Some("muse-spark"),
+        "mimo2" => Some("mimo2"),
         _ => None,
     };
     let n_expert = prefix
@@ -1783,6 +1789,9 @@ fn load_weights_on_device(
                     | "spark2_5"
                     | "hy_v3"
                     | "muse-glimmer"
+                    | "domynedge"
+                    | "muse-spark"
+                    | "mimo2"
             )
             || n_expert > 1)
     {

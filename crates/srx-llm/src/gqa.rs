@@ -181,12 +181,15 @@ fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
         "spark2_5" => Some("spark2_5"),
         "hy_v3" => Some("hy_v3"),
         "muse-glimmer" => Some("muse-glimmer"),
+        "domynedge" => Some("domynedge"),
+        "muse-spark" => Some("muse-spark"),
+        "mimo2" => Some("mimo2"),
         _ => None,
     }
 }
 
 impl ArchSpec {
-    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`).
+    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`, `domynedge`, `muse-spark`, `mimo2`).
     pub fn from_gguf(arch: &str, ct: &gguf_file::Content) -> candle_core::Result<Self> {
         let Some(prefix) = arch_meta_prefix(arch) else {
             candle_core::bail!("native gqa unsupported architecture: {arch}");
@@ -224,6 +227,8 @@ impl ArchSpec {
                 | "maple"
                 | "grovemoe"
                 | "hy_v3"
+                | "muse-spark"
+                | "mimo2"
         ) && raw_expert_count <= 1
         {
             candle_core::bail!("{arch} requires expert_count > 1, got {raw_expert_count}");
@@ -238,9 +243,11 @@ impl ArchSpec {
                     "invalid expert_used_count={used} for expert_count={raw_expert_count}"
                 );
             }
-            let norm = if matches!(
+            let norm = if arch == "mimo2" {
+                true
+            } else if matches!(
                 arch,
-                "flint" | "bienenelfe1" | "minicpm5_moe" | "ergo" | "beam"
+                "flint" | "bienenelfe1" | "minicpm5_moe" | "ergo" | "beam" | "muse-spark"
             ) {
                 let key = format!("{prefix}.expert_weights_norm");
                 meta_bool(ct, &key)
@@ -296,11 +303,12 @@ impl ArchSpec {
                 );
             }
             total
-        } else if arch == "hy_v3" {
-            let nextn = meta_u32(ct, "hy_v3.nextn_predict_layers").unwrap_or(0) as usize;
+        } else if matches!(arch, "hy_v3" | "mimo2") {
+            let nextn =
+                meta_u32(ct, &format!("{prefix}.nextn_predict_layers")).unwrap_or(0) as usize;
             if nextn >= raw_block_count {
                 candle_core::bail!(
-                    "invalid hy_v3.nextn_predict_layers={nextn} >= block_count={raw_block_count}"
+                    "invalid {prefix}.nextn_predict_layers={nextn} >= block_count={raw_block_count}"
                 );
             }
             raw_block_count - nextn
@@ -509,6 +517,9 @@ impl ArchSpec {
                 | "maple"
                 | "spark2_5"
                 | "muse-glimmer"
+                | "domynedge"
+                | "muse-spark"
+                | "mimo2"
         ) {
             match meta_u32(ct, &format!("{prefix}.attention.sliding_window")) {
                 Some(v) if v > 0 && (arch != "aion" || v <= i32::MAX as u32) => Some(v as usize),
@@ -528,6 +539,8 @@ impl ArchSpec {
                 | "beam"
                 | "maple"
                 | "spark2_5"
+                | "domynedge"
+                | "muse-spark"
         ) {
             let mask = meta_bool_array_req(
                 ct,
@@ -536,6 +549,111 @@ impl ArchSpec {
             )?;
             if arch == "beam" && !mask.iter().any(|&b| b) {
                 candle_core::bail!("beam: sliding window pattern has no sliding window layer");
+            }
+            if arch == "domynedge" {
+                let rope_mask =
+                    meta_bool_array_req(ct, "domynedge.attention.rope_pattern", block_count)?;
+                let n_rot_swa = meta_u32_req(ct, "domynedge.rope.dimension_count_swa")? as usize;
+                if n_rot_swa > head_dim || !n_rot_swa.is_multiple_of(2) {
+                    candle_core::bail!(
+                        "invalid domynedge.rope.dimension_count_swa={n_rot_swa} (0..={head_dim}, even)"
+                    );
+                }
+                if n_rot_swa == 0
+                    && mask
+                        .iter()
+                        .zip(rope_mask.iter())
+                        .any(|(&swa, &rp)| swa && rp)
+                {
+                    candle_core::bail!(
+                        "domynedge requires rope.dimension_count_swa > 0 when SWA layers use RoPE"
+                    );
+                }
+                if let Some(k_swa) = meta_u32(ct, "domynedge.attention.key_length_swa")
+                    && k_swa as usize != head_dim
+                {
+                    candle_core::bail!(
+                        "domynedge heterogeneous attention.key_length_swa={k_swa} != head_dim={head_dim} unsupported"
+                    );
+                }
+                if let Some(v_swa) = meta_u32(ct, "domynedge.attention.value_length_swa")
+                    && v_swa as usize != head_dim
+                {
+                    candle_core::bail!(
+                        "domynedge heterogeneous attention.value_length_swa={v_swa} != head_dim={head_dim} unsupported"
+                    );
+                }
+            }
+        }
+        if arch == "mimo2" {
+            let _ = meta_bool_array_req_prefix(
+                ct,
+                "mimo2.attention.sliding_window_pattern",
+                block_count,
+                raw_block_count,
+            )?;
+            let eff_val = ct
+                .metadata
+                .get("mimo2.expert_feed_forward_length")
+                .ok_or_else(|| {
+                    candle_core::Error::Msg(
+                        "mimo2 requires mimo2.expert_feed_forward_length".to_owned(),
+                    )
+                })?;
+            let valid_eff = match eff_val {
+                gguf_file::Value::U8(v) => *v > 0,
+                gguf_file::Value::U16(v) => *v > 0,
+                gguf_file::Value::U32(v) => *v > 0,
+                gguf_file::Value::U64(v) => *v > 0,
+                gguf_file::Value::I8(v) => *v > 0,
+                gguf_file::Value::I16(v) => *v > 0,
+                gguf_file::Value::I32(v) => *v > 0,
+                gguf_file::Value::I64(v) => *v > 0,
+                gguf_file::Value::Array(arr) => {
+                    !arr.is_empty()
+                        && arr.iter().all(|item| match item {
+                            gguf_file::Value::U8(v) => *v > 0,
+                            gguf_file::Value::U16(v) => *v > 0,
+                            gguf_file::Value::U32(v) => *v > 0,
+                            gguf_file::Value::U64(v) => *v > 0,
+                            gguf_file::Value::I8(v) => *v > 0,
+                            gguf_file::Value::I16(v) => *v > 0,
+                            gguf_file::Value::I32(v) => *v > 0,
+                            gguf_file::Value::I64(v) => *v > 0,
+                            _ => false,
+                        })
+                }
+                _ => false,
+            };
+            if !valid_eff {
+                candle_core::bail!("invalid mimo2.expert_feed_forward_length");
+            }
+            if let Some(vs) = meta_f32(ct, "mimo2.attention.value_scale")
+                && (!vs.is_finite() || vs <= 0.0)
+            {
+                candle_core::bail!("invalid mimo2.attention.value_scale={vs}");
+            }
+        }
+        if arch == "muse-spark" {
+            let pne = meta_f32(ct, "muse-spark.post_norm_epsilon").ok_or_else(|| {
+                candle_core::Error::Msg(
+                    "muse-spark requires muse-spark.post_norm_epsilon".to_owned(),
+                )
+            })?;
+            if !pne.is_finite() || pne <= 0.0 {
+                candle_core::bail!("invalid muse-spark.post_norm_epsilon={pne}");
+            }
+            let latent = meta_u32_req(ct, "muse-spark.moe_latent_size")?;
+            if latent == 0 {
+                candle_core::bail!("invalid muse-spark.moe_latent_size=0");
+            }
+            let cap = meta_f32(ct, "muse-spark.final_logit_softcapping").ok_or_else(|| {
+                candle_core::Error::Msg(
+                    "muse-spark requires muse-spark.final_logit_softcapping".to_owned(),
+                )
+            })?;
+            if !cap.is_finite() || cap < 0.0 {
+                candle_core::bail!("invalid muse-spark.final_logit_softcapping={cap}");
             }
         }
         if matches!(arch, "ergo" | "muse-glimmer")
@@ -642,16 +760,17 @@ impl ArchSpec {
                 candle_core::bail!("invalid rope_freq_base_local={local}");
             }
             Some(local)
-        } else if arch == "aion" {
-            let local = meta_f32(ct, "aion.rope.freq_base_swa")
-                .ok_or_else(|| {
-                    candle_core::Error::Msg("aion requires aion.rope.freq_base_swa".to_owned())
-                })
+        } else if matches!(arch, "aion" | "muse-spark") {
+            let key = format!("{prefix}.rope.freq_base_swa");
+            let local = meta_f32(ct, &key)
+                .ok_or_else(|| candle_core::Error::Msg(format!("{arch} requires {key}")))
                 .map(f64::from)?;
             if !local.is_finite() || local <= 0.0 {
                 candle_core::bail!("invalid rope_freq_base_local={local}");
             }
             Some(local)
+        } else if arch == "domynedge" {
+            Some(rope_freq_base)
         } else if arch == "beam" {
             match meta_f32(ct, "beam.rope.freq_base_swa") {
                 Some(v) => {
@@ -676,6 +795,7 @@ impl ArchSpec {
                 | "maple"
                 | "spark2_5"
                 | "muse-glimmer"
+                | "mimo2"
         ) && sliding_window.is_some()
         {
             let local = meta_f32(ct, &format!("{prefix}.rope.freq_base_swa"))
@@ -758,14 +878,16 @@ impl ArchSpec {
                 | "grovemoe"
                 | "spark2_5"
                 | "hy_v3"
+                | "domynedge"
+                | "mimo2"
         );
         let expert_gating_func = match meta_u32(ct, &format!("{prefix}.expert_gating_func")) {
             None | Some(0) => match arch {
-                "exaone-moe" | "bailingmoe2" | "flint" | "bienenelfe1" => {
+                "exaone-moe" | "bailingmoe2" | "flint" | "bienenelfe1" | "muse-spark" => {
                     candle_core::bail!("{arch} requires expert_gating_func (1..=3)")
                 }
                 "glm4moe" | "llama4" | "minimax-m2" | "afmoe" | "cohere2moe" | "minicpm5_moe"
-                | "ergo" | "beam" | "hy_v3" => MoeGatingFunc::Sigmoid,
+                | "ergo" | "beam" | "hy_v3" | "mimo2" => MoeGatingFunc::Sigmoid,
                 "gpt-oss" => MoeGatingFunc::SoftmaxWeight,
                 _ => MoeGatingFunc::Softmax,
             },
@@ -774,13 +896,14 @@ impl ArchSpec {
             Some(3) => MoeGatingFunc::SoftmaxWeight,
             Some(other) => candle_core::bail!("unsupported expert_gating_func={other}"),
         };
-        let expert_weights_scale = if matches!(arch, "minicpm5_moe" | "ergo" | "beam") {
-            let key = format!("{prefix}.expert_weights_scale");
-            meta_f32(ct, &key)
-                .ok_or_else(|| candle_core::Error::Msg(format!("{arch} requires {key}")))?
-        } else {
-            meta_f32(ct, &format!("{prefix}.expert_weights_scale")).unwrap_or(1.0)
-        };
+        let expert_weights_scale =
+            if matches!(arch, "minicpm5_moe" | "ergo" | "beam" | "muse-spark") {
+                let key = format!("{prefix}.expert_weights_scale");
+                meta_f32(ct, &key)
+                    .ok_or_else(|| candle_core::Error::Msg(format!("{arch} requires {key}")))?
+            } else {
+                meta_f32(ct, &format!("{prefix}.expert_weights_scale")).unwrap_or(1.0)
+            };
         if !expert_weights_scale.is_finite() || expert_weights_scale <= 0.0 {
             candle_core::bail!("invalid expert_weights_scale={expert_weights_scale}");
         }
@@ -1047,10 +1170,10 @@ impl ArchSpec {
                 candle_core::bail!("invalid logit_scale={ls}");
             }
             ls
-        } else if arch == "muse-glimmer" {
-            let ls = meta_f32(ct, "muse-glimmer.logit_scale").ok_or_else(|| {
-                candle_core::Error::Msg("muse-glimmer requires muse-glimmer.logit_scale".to_owned())
-            })?;
+        } else if matches!(arch, "muse-glimmer" | "muse-spark") {
+            let key = format!("{prefix}.logit_scale");
+            let ls = meta_f32(ct, &key)
+                .ok_or_else(|| candle_core::Error::Msg(format!("{arch} requires {key}")))?;
             if !ls.is_finite() || ls <= 0.0 {
                 candle_core::bail!("invalid logit_scale={ls}");
             }
@@ -1066,7 +1189,7 @@ impl ArchSpec {
         };
         let logit_scale_is_mult = matches!(
             arch,
-            "command-r" | "cohere2" | "cohere2moe" | "muse-glimmer"
+            "command-r" | "cohere2" | "cohere2moe" | "muse-glimmer" | "muse-spark"
         );
         let parallel_residual = if arch == "gptneox" {
             meta_bool(ct, "gptneox.use_parallel_residual").unwrap_or(true)
@@ -1132,7 +1255,7 @@ fn parse_final_logit_softcap(
     spec: &ArchSpec,
     ct: &gguf_file::Content,
 ) -> candle_core::Result<Option<f32>> {
-    if matches!(spec.arch.as_str(), "beam" | "muse-glimmer") {
+    if matches!(spec.arch.as_str(), "beam" | "muse-glimmer" | "muse-spark") {
         let key = format!("{}.final_logit_softcapping", spec.arch);
         match meta_f32(ct, &key) {
             Some(v) if !v.is_finite() || v < 0.0 => {
@@ -1535,7 +1658,9 @@ struct MoeFfn {
     experts_up_b: Option<Vec<Tensor>>,
     experts_down: Vec<QMatMul>,
     experts_down_b: Option<Vec<Tensor>>,
+    pre_exp_norm: Option<RmsNorm>,
     post_exp_norm: Option<Vec<RmsNorm>>,
+    post_exp_scale_norm: Option<(Tensor, RmsNorm)>,
     top_k: usize,
     norm_topk_prob: bool,
     gating_func: MoeGatingFunc,
@@ -1645,6 +1770,9 @@ impl MoeFfn {
         if let Some(ref norms) = self.post_exp_norm {
             out = norms[idx].forward(&out.contiguous()?)?;
         }
+        if let Some((ref scale_w, ref unit_norm)) = self.post_exp_scale_norm {
+            out = unit_norm.forward(&out.broadcast_mul(scale_w)?.contiguous()?)?;
+        }
         Ok(out)
     }
 
@@ -1695,10 +1823,13 @@ impl MoeFfn {
             MoeGatingFunc::SoftmaxWeight => logits,
         };
         let probs_vec = probs.to_vec2::<f32>()?;
-        let expert_in_2d = match self.latent_down.as_ref() {
+        let mut expert_in_2d = match self.latent_down.as_ref() {
             Some(ldown) => ldown.forward(&x_2d)?,
             None => x_2d.clone(),
         };
+        if let Some(ref pre_norm) = self.pre_exp_norm {
+            expert_in_2d = pre_norm.forward(&expert_in_2d)?;
+        }
 
         let mut out_2d = if seq_len == 1 {
             let scores_row = scores_vec
@@ -1848,6 +1979,7 @@ enum QkvProj {
 
 #[derive(Debug)]
 struct RopeTables {
+    rope_dim: usize,
     cos: Tensor,
     sin: Tensor,
     cos_f16: Option<Tensor>,
@@ -1855,6 +1987,7 @@ struct RopeTables {
 }
 
 struct RopeSlice {
+    rope_dim: usize,
     cos: Tensor,
     sin: Tensor,
     cos_f16: Option<Tensor>,
@@ -1887,6 +2020,7 @@ impl RopeTables {
             (None, None)
         };
         Ok(Self {
+            rope_dim,
             cos,
             sin,
             cos_f16,
@@ -1906,6 +2040,7 @@ impl RopeTables {
             None => None,
         };
         Ok(RopeSlice {
+            rope_dim: self.rope_dim,
             cos,
             sin,
             cos_f16,
@@ -1916,6 +2051,7 @@ impl RopeTables {
 
 fn build_local_rope_tables(
     spec: &ArchSpec,
+    ct: &gguf_file::Content,
     max_rope_len: usize,
     has_global_factors: bool,
     device: &Device,
@@ -1923,16 +2059,25 @@ fn build_local_rope_tables(
     let Some(local_f) = spec.rope_freq_base_local else {
         return Ok(None);
     };
+    let local_rope_dim = if spec.arch == "domynedge" {
+        meta_u32_req(ct, "domynedge.rope.dimension_count_swa")? as usize
+    } else {
+        spec.rope_dim
+    };
+    if local_rope_dim == 0 {
+        return Ok(None);
+    }
     let differs_base = (local_f - spec.rope_freq_base).abs() > f64::EPSILON;
     let differs_scaling = spec.rope_scaling != RopeScaling::None;
-    if differs_base || differs_scaling || has_global_factors {
-        let local_scaling = if spec.arch == "spark2_5" {
+    let differs_dim = local_rope_dim != spec.rope_dim;
+    if differs_base || differs_scaling || has_global_factors || differs_dim {
+        let local_scaling = if matches!(spec.arch.as_str(), "spark2_5" | "domynedge") {
             &spec.rope_scaling
         } else {
             &RopeScaling::None
         };
         Ok(Some(RopeTables::new(
-            spec.rope_dim,
+            local_rope_dim,
             local_f,
             local_scaling,
             None,
@@ -2027,6 +2172,8 @@ struct GqaLayer {
     attn_gate: Option<QMatMul>,
     attn_gate_b: Option<Tensor>,
     attn_gate_per_head: bool,
+    attn_o_norm_per_head: Option<RmsNorm>,
+    attn_out_scale: f32,
     attn_sub_norm: Option<NormLayer>,
     attn_sinks: Option<Tensor>,
     q_norm: Option<QkNorm>,
@@ -2035,10 +2182,13 @@ struct GqaLayer {
     post_attn_norm: Option<NormLayer>,
     ffn_norm: Option<NormLayer>,
     post_ffn_norm: Option<NormLayer>,
+    post_ffn_scale_norm: Option<(Tensor, RmsNorm)>,
     attn_resid_scale: Option<Tensor>,
     ffn_resid_scale: Option<Tensor>,
     attn_resid_blend: Option<(f32, f32)>,
     ffn_resid_blend: Option<(f32, f32)>,
+    attn_resid_alpha_beta: Option<(Tensor, Tensor)>,
+    ffn_resid_alpha_beta: Option<(Tensor, Tensor)>,
     loop_norm: Option<NormLayer>,
     sliding_window: Option<usize>,
     use_local_rope: bool,
@@ -2047,7 +2197,7 @@ struct GqaLayer {
     ffn: LayerFfn,
 }
 
-/// First-party pure-Rust quantized GQA decoder shared across Llama, Mistral, Qwen2, Qwen3, Phi3, Gemma3, Granite, GraniteMoE, OLMo 2, OLMoE, SmolLM3, Mistral3, GLM-4, GLM-4-MoE, StarCoder2, EXAONE 4, gpt-oss, Seed-OSS, Command-R, Cohere2, PhiMoE, Arcee, Llama 4, Nemotron, InternLM2, MiniCPM, DeepSeek, Gemma, Phi-2, StableLM, Qwen, PLaMo, XVERSE, Mellum, MainCoder, CodeShell, JAIS-2, GPT-NeoX, OLMo, DBRX, Falcon, Apertus, PLaMo-3, Arctic, ChatGLM, AFMoE, SmallThinker, Cohere2MoE, Aion, Flint, Maion-Coder, Granite-SWA, Bienenelfe-1, Nanbeige, MiniCPM5-MoE, Ergo, Beam, BitNet, Maple, GroveMoE, Spark 2.5, HY-V3, and Muse-Glimmer (77 architectures total).
+/// First-party pure-Rust quantized GQA decoder shared across Llama, Mistral, Qwen2, Qwen3, Phi3, Gemma3, Granite, GraniteMoE, OLMo 2, OLMoE, SmolLM3, Mistral3, GLM-4, GLM-4-MoE, StarCoder2, EXAONE 4, gpt-oss, Seed-OSS, Command-R, Cohere2, PhiMoE, Arcee, Llama 4, Nemotron, InternLM2, MiniCPM, DeepSeek, Gemma, Phi-2, StableLM, Qwen, PLaMo, XVERSE, Mellum, MainCoder, CodeShell, JAIS-2, GPT-NeoX, OLMo, DBRX, Falcon, Apertus, PLaMo-3, Arctic, ChatGLM, AFMoE, SmallThinker, Cohere2MoE, Aion, Flint, Maion-Coder, Granite-SWA, Bienenelfe-1, Nanbeige, MiniCPM5-MoE, Ergo, Beam, BitNet, Maple, GroveMoE, Spark 2.5, HY-V3, Muse-Glimmer, DomynEdge, Muse-Spark, and MiMo2 (80 architectures total).
 #[derive(Debug)]
 pub struct GqaModel {
     spec: ArchSpec,
@@ -2102,7 +2252,7 @@ impl GqaModel {
             QMatMul::from_qtensor(ct.tensor(reader, "output.weight", device)?)?
         } else if matches!(
             spec.arch.as_str(),
-            "bienenelfe1" | "ergo" | "maple" | "muse-glimmer"
+            "bienenelfe1" | "ergo" | "maple" | "muse-glimmer" | "muse-spark" | "mimo2"
         ) {
             candle_core::bail!("{} requires output.weight", spec.arch);
         } else {
@@ -2158,9 +2308,9 @@ impl GqaModel {
             device,
         )?;
         let rope_local =
-            build_local_rope_tables(&spec, max_rope_len, rope_factors.is_some(), device)?;
+            build_local_rope_tables(&spec, ct, max_rope_len, rope_factors.is_some(), device)?;
 
-        let embed_norm = if spec.arch == "muse-glimmer" {
+        let embed_norm = if matches!(spec.arch.as_str(), "muse-glimmer" | "muse-spark") {
             Some(RmsNorm::unit(
                 spec.embedding_length,
                 spec.rms_norm_eps,
@@ -2806,7 +2956,7 @@ impl GqaStage {
                 QMatMul::from_qtensor(ct.tensor(reader, "output.weight", device)?)?
             } else if matches!(
                 spec.arch.as_str(),
-                "bienenelfe1" | "ergo" | "maple" | "muse-glimmer"
+                "bienenelfe1" | "ergo" | "maple" | "muse-glimmer" | "muse-spark" | "mimo2"
             ) {
                 candle_core::bail!("{} requires output.weight", spec.arch);
             } else {
@@ -2841,8 +2991,10 @@ impl GqaStage {
             device,
         )?;
         let rope_local =
-            build_local_rope_tables(&spec, max_rope_len, rope_factors.is_some(), device)?;
-        let embed_norm = if stage.owns_embedding && spec.arch == "muse-glimmer" {
+            build_local_rope_tables(&spec, ct, max_rope_len, rope_factors.is_some(), device)?;
+        let embed_norm = if stage.owns_embedding
+            && matches!(spec.arch.as_str(), "muse-glimmer" | "muse-spark")
+        {
             Some(RmsNorm::unit(
                 spec.embedding_length,
                 spec.rms_norm_eps,
@@ -3775,6 +3927,36 @@ fn load_gqa_layers<R: Read + Seek>(
     } else {
         0
     };
+    let muse_spark_cfg = if spec.arch == "muse-spark" {
+        let pne = meta_f32(ct, "muse-spark.post_norm_epsilon")
+            .ok_or_else(|| {
+                candle_core::Error::Msg(
+                    "muse-spark requires muse-spark.post_norm_epsilon".to_owned(),
+                )
+            })
+            .map(f64::from)?;
+        let latent = meta_u32_req(ct, "muse-spark.moe_latent_size")? as usize;
+        if latent == 0 {
+            candle_core::bail!("invalid muse-spark.moe_latent_size=0");
+        }
+        if !pne.is_finite() || pne <= 0.0 {
+            candle_core::bail!("invalid muse-spark.post_norm_epsilon={pne}");
+        }
+        Some((pne, latent))
+    } else {
+        None
+    };
+    let mimo2_attn_out_scale = if spec.arch == "mimo2" {
+        match meta_f32(ct, "mimo2.attention.value_scale") {
+            Some(vs) if !vs.is_finite() || vs <= 0.0 => {
+                candle_core::bail!("invalid mimo2.attention.value_scale={vs}");
+            }
+            Some(vs) => vs,
+            None => 1.0,
+        }
+    } else {
+        1.0
+    };
     let swa_layer_mask = if matches!(
         spec.arch.as_str(),
         "aion"
@@ -3785,6 +3967,8 @@ fn load_gqa_layers<R: Read + Seek>(
             | "beam"
             | "maple"
             | "spark2_5"
+            | "domynedge"
+            | "muse-spark"
     ) {
         let mask = meta_bool_array_req(
             ct,
@@ -3795,6 +3979,14 @@ fn load_gqa_layers<R: Read + Seek>(
             candle_core::bail!("beam: sliding window pattern has no sliding window layer");
         }
         Some(mask)
+    } else if spec.arch == "mimo2" {
+        let raw_bc = meta_u32_req(ct, "mimo2.block_count")? as usize;
+        Some(meta_bool_array_req_prefix(
+            ct,
+            "mimo2.attention.sliding_window_pattern",
+            spec.block_count,
+            raw_bc,
+        )?)
     } else if matches!(spec.arch.as_str(), "ergo" | "muse-glimmer")
         && matches!(
             ct.metadata
@@ -3814,6 +4006,12 @@ fn load_gqa_layers<R: Read + Seek>(
         Some(meta_bool_array_req(
             ct,
             "flint.attention.rope_pattern",
+            spec.block_count,
+        )?)
+    } else if spec.arch == "domynedge" {
+        Some(meta_bool_array_req(
+            ct,
+            "domynedge.attention.rope_pattern",
             spec.block_count,
         )?)
     } else if spec.arch == "granite_swa"
@@ -3895,7 +4093,7 @@ fn load_gqa_layers<R: Read + Seek>(
         }
         let (attn_gate, attn_gate_per_head) = if matches!(
             spec.arch.as_str(),
-            "afmoe" | "minicpm5_moe" | "beam" | "muse-glimmer"
+            "afmoe" | "minicpm5_moe" | "beam" | "muse-glimmer" | "muse-spark"
         ) {
             let gate_name = format!("{pfx}.attn_gate.weight");
             let gate_info = ct.tensor_infos.get(&gate_name).ok_or_else(|| {
@@ -4082,7 +4280,28 @@ fn load_gqa_layers<R: Read + Seek>(
 
         let q_norm_name = format!("{pfx}.attn_q_norm.weight");
         let k_norm_name = format!("{pfx}.attn_k_norm.weight");
-        let (q_norm, k_norm) = if matches!(spec.arch.as_str(), "command-r" | "stablelm") {
+        let (q_norm, k_norm) = if spec.arch == "domynedge" {
+            let kn_info = ct.tensor_infos.get(&k_norm_name).ok_or_else(|| {
+                candle_core::Error::Msg(format!("domynedge requires {k_norm_name}"))
+            })?;
+            if kn_info.shape.dims() != [spec.head_dim] {
+                candle_core::bail!(
+                    "{k_norm_name} shape mismatch: expected [{}], got {:?}",
+                    spec.head_dim,
+                    kn_info.shape.dims()
+                );
+            }
+            let qn = Some(QkNorm::Rms(RmsNorm::unit(
+                spec.head_dim,
+                spec.rms_norm_eps,
+                device,
+            )?));
+            let kn = Some(QkNorm::Rms(RmsNorm::from_qtensor(
+                ct.tensor(reader, &k_norm_name, device)?,
+                spec.rms_norm_eps,
+            )?));
+            (qn, kn)
+        } else if matches!(spec.arch.as_str(), "command-r" | "stablelm") {
             let qn = load_opt_per_head_layer_norm(
                 ct,
                 reader,
@@ -4157,6 +4376,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "grovemoe"
                     | "hy_v3"
                     | "muse-glimmer"
+                    | "muse-spark"
             ) && (qn.is_none() || kn.is_none())
             {
                 candle_core::bail!("{} requires {q_norm_name} and {k_norm_name}", spec.arch);
@@ -4413,6 +4633,7 @@ fn load_gqa_layers<R: Read + Seek>(
                         | "beam"
                         | "maple"
                         | "grovemoe"
+                        | "muse-spark"
                 ) || ct
                     .tensor_infos
                     .contains_key(&format!("{pfx}.ffn_gate_inp.weight")))
@@ -4467,7 +4688,13 @@ fn load_gqa_layers<R: Read + Seek>(
                 Some(vals)
             } else if matches!(
                 spec.arch.as_str(),
-                "minimax-m2" | "afmoe" | "bienenelfe1" | "minicpm5_moe" | "ergo" | "beam"
+                "minimax-m2"
+                    | "afmoe"
+                    | "bienenelfe1"
+                    | "minicpm5_moe"
+                    | "ergo"
+                    | "beam"
+                    | "muse-spark"
             ) {
                 candle_core::bail!(
                     "{} MoE layer {layer_idx} requires {exp_probs_b_name}",
@@ -4581,6 +4808,25 @@ fn load_gqa_layers<R: Read + Seek>(
                     norms.push(RmsNorm::from_weight_tensor(row, spec.rms_norm_eps)?);
                 }
                 Some(norms)
+            } else {
+                None
+            };
+            let post_exp_scale_norm = if let Some((post_eps, latent)) = muse_spark_cfg {
+                let norm_name = format!("{pfx}.ffn_post_exp_norm.weight");
+                let w = ct
+                    .tensor(reader, &norm_name, device)?
+                    .dequantize(device)?
+                    .to_dtype(DType::F32)?;
+                if w.dims() != [latent] {
+                    candle_core::bail!(
+                        "{norm_name} shape mismatch: expected [{latent}], got {:?}",
+                        w.dims()
+                    );
+                }
+                Some((
+                    w.reshape((1, latent))?.contiguous()?,
+                    RmsNorm::unit(latent, post_eps, device)?,
+                ))
             } else {
                 None
             };
@@ -4762,10 +5008,12 @@ fn load_gqa_layers<R: Read + Seek>(
                 expert_inter,
                 device,
             )?;
-            let (latent_down, latent_up, down_out_dim) = if let Some(latent) = maion_latent_size {
+            let (latent_down, latent_up, pre_exp_norm, down_out_dim) = if let Some(latent) =
+                maion_latent_size.or(muse_spark_cfg.map(|(_, l)| l))
+            {
                 let ldown_name = format!("{pfx}.ffn_latent_down.weight");
                 let ldown_info = ct.tensor_infos.get(&ldown_name).ok_or_else(|| {
-                    candle_core::Error::Msg(format!("maion-coder requires {ldown_name}"))
+                    candle_core::Error::Msg(format!("{} requires {ldown_name}", spec.arch))
                 })?;
                 if ldown_info.shape.dims() != [latent, spec.embedding_length] {
                     candle_core::bail!(
@@ -4776,7 +5024,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 }
                 let lup_name = format!("{pfx}.ffn_latent_up.weight");
                 let lup_info = ct.tensor_infos.get(&lup_name).ok_or_else(|| {
-                    candle_core::Error::Msg(format!("maion-coder requires {lup_name}"))
+                    candle_core::Error::Msg(format!("{} requires {lup_name}", spec.arch))
                 })?;
                 if lup_info.shape.dims() != [spec.embedding_length, latent] {
                     candle_core::bail!(
@@ -4801,6 +5049,24 @@ fn load_gqa_layers<R: Read + Seek>(
                         info.shape.dims()
                     );
                 }
+                let pre_exp_norm = if muse_spark_cfg.is_some() {
+                    let pre_name = format!("{pfx}.ffn_pre_exp_norm.weight");
+                    let pre_info = ct.tensor_infos.get(&pre_name).ok_or_else(|| {
+                        candle_core::Error::Msg(format!("muse-spark requires {pre_name}"))
+                    })?;
+                    if pre_info.shape.dims() != [latent] {
+                        candle_core::bail!(
+                            "{pre_name} shape mismatch: expected [{latent}], got {:?}",
+                            pre_info.shape.dims()
+                        );
+                    }
+                    Some(RmsNorm::from_qtensor(
+                        ct.tensor(reader, &pre_name, device)?,
+                        spec.rms_norm_eps,
+                    )?)
+                } else {
+                    None
+                };
                 (
                     Some(QMatMul::from_qtensor(ct.tensor(
                         reader,
@@ -4810,10 +5076,11 @@ fn load_gqa_layers<R: Read + Seek>(
                     Some(QMatMul::from_qtensor(
                         ct.tensor(reader, &lup_name, device)?,
                     )?),
+                    pre_exp_norm,
                     latent,
                 )
             } else {
-                (None, None, spec.embedding_length)
+                (None, None, None, spec.embedding_length)
             };
             let experts_down_b = load_opt_stacked_expert_biases(
                 ct,
@@ -4902,7 +5169,9 @@ fn load_gqa_layers<R: Read + Seek>(
                 experts_up_b,
                 experts_down,
                 experts_down_b,
+                pre_exp_norm,
                 post_exp_norm,
+                post_exp_scale_norm,
                 top_k: spec.expert_used_count,
                 norm_topk_prob: spec.norm_topk_prob,
                 gating_func: spec.expert_gating_func,
@@ -5161,115 +5430,146 @@ fn load_gqa_layers<R: Read + Seek>(
             })
         };
 
-        let (post_attn_norm, post_ffn_norm) = if matches!(
-            spec.arch.as_str(),
-            "olmo2"
-                | "glm4"
-                | "exaone4"
-                | "afmoe"
-                | "maion-coder"
-                | "bienenelfe1"
-                | "ergo"
-                | "beam"
-                | "muse-glimmer"
-        ) {
-            let post_eps = if spec.arch == "muse-glimmer" {
-                1e-8_f64
+        let (post_attn_norm, post_ffn_norm, post_ffn_scale_norm) =
+            if let Some((post_eps, _)) = muse_spark_cfg {
+                let pf_name = format!("{pfx}.post_ffw_norm.weight");
+                let pf_w = ct
+                    .tensor(reader, &pf_name, device)?
+                    .dequantize(device)?
+                    .to_dtype(DType::F32)?;
+                if pf_w.dims() != [spec.embedding_length] {
+                    candle_core::bail!(
+                        "{pf_name} shape mismatch: expected [{}], got {:?}",
+                        spec.embedding_length,
+                        pf_w.dims()
+                    );
+                }
+                (
+                    Some(NormLayer::Rms(RmsNorm::unit(
+                        spec.embedding_length,
+                        post_eps,
+                        device,
+                    )?)),
+                    None,
+                    Some((
+                        pf_w.reshape((1, 1, spec.embedding_length))?.contiguous()?,
+                        RmsNorm::unit(spec.embedding_length, post_eps, device)?,
+                    )),
+                )
+            } else if matches!(
+                spec.arch.as_str(),
+                "olmo2"
+                    | "glm4"
+                    | "exaone4"
+                    | "afmoe"
+                    | "maion-coder"
+                    | "bienenelfe1"
+                    | "ergo"
+                    | "beam"
+                    | "muse-glimmer"
+                    | "domynedge"
+            ) {
+                let post_eps = if spec.arch == "muse-glimmer" {
+                    1e-8_f64
+                } else {
+                    spec.rms_norm_eps
+                };
+                (
+                    Some(NormLayer::Rms(RmsNorm::from_qtensor(
+                        ct.tensor(reader, &format!("{pfx}.post_attention_norm.weight"), device)?,
+                        post_eps,
+                    )?)),
+                    Some(NormLayer::Rms(RmsNorm::from_qtensor(
+                        ct.tensor(reader, &format!("{pfx}.post_ffw_norm.weight"), device)?,
+                        post_eps,
+                    )?)),
+                    None,
+                )
+            } else if spec.arch == "plamo3" {
+                let pa_bare = format!("{pfx}.post_attention_norm");
+                let pa_wt = format!("{pfx}.post_attention_norm.weight");
+                let pa_name = if ct.tensor_infos.contains_key(&pa_bare) {
+                    pa_bare
+                } else if ct.tensor_infos.contains_key(&pa_wt) {
+                    pa_wt
+                } else {
+                    candle_core::bail!("plamo3 requires {pfx}.post_attention_norm");
+                };
+                let pf_bare = format!("{pfx}.post_ffw_norm");
+                let pf_wt = format!("{pfx}.post_ffw_norm.weight");
+                let pf_name = if ct.tensor_infos.contains_key(&pf_bare) {
+                    pf_bare
+                } else if ct.tensor_infos.contains_key(&pf_wt) {
+                    pf_wt
+                } else {
+                    candle_core::bail!("plamo3 requires {pfx}.post_ffw_norm");
+                };
+                (
+                    Some(NormLayer::Rms(RmsNorm::from_qtensor(
+                        ct.tensor(reader, &pa_name, device)?,
+                        spec.rms_norm_eps,
+                    )?)),
+                    Some(NormLayer::Rms(RmsNorm::from_qtensor(
+                        ct.tensor(reader, &pf_name, device)?,
+                        spec.rms_norm_eps,
+                    )?)),
+                    None,
+                )
+            } else if matches!(
+                spec.arch.as_str(),
+                "glm4moe"
+                    | "starcoder2"
+                    | "gpt-oss"
+                    | "seed_oss"
+                    | "nemotron"
+                    | "phi2"
+                    | "stablelm"
+                    | "codeshell"
+                    | "jais2"
+                    | "gptneox"
+                    | "olmo"
+                    | "dbrx"
+                    | "falcon"
+                    | "apertus"
+                    | "arctic"
+                    | "chatglm"
+                    | "smallthinker"
+                    | "cohere2moe"
+                    | "aion"
+                    | "flint"
+                    | "granite_swa"
+                    | "nanbeige"
+                    | "minicpm5_moe"
+                    | "bitnet"
+                    | "maple"
+                    | "grovemoe"
+                    | "spark2_5"
+                    | "hy_v3"
+                    | "mimo2"
+            ) {
+                // These arches reuse post_attention_norm as pre-FFN norm or are pure pre-norm.
+                (None, None, None)
             } else {
-                spec.rms_norm_eps
+                (
+                    load_opt_rms_norm(
+                        ct,
+                        reader,
+                        &format!("{pfx}.post_attention_norm.weight"),
+                        spec.rms_norm_eps,
+                        device,
+                    )?
+                    .map(NormLayer::Rms),
+                    load_opt_rms_norm(
+                        ct,
+                        reader,
+                        &format!("{pfx}.post_ffw_norm.weight"),
+                        spec.rms_norm_eps,
+                        device,
+                    )?
+                    .map(NormLayer::Rms),
+                    None,
+                )
             };
-            (
-                Some(NormLayer::Rms(RmsNorm::from_qtensor(
-                    ct.tensor(reader, &format!("{pfx}.post_attention_norm.weight"), device)?,
-                    post_eps,
-                )?)),
-                Some(NormLayer::Rms(RmsNorm::from_qtensor(
-                    ct.tensor(reader, &format!("{pfx}.post_ffw_norm.weight"), device)?,
-                    post_eps,
-                )?)),
-            )
-        } else if spec.arch == "plamo3" {
-            let pa_bare = format!("{pfx}.post_attention_norm");
-            let pa_wt = format!("{pfx}.post_attention_norm.weight");
-            let pa_name = if ct.tensor_infos.contains_key(&pa_bare) {
-                pa_bare
-            } else if ct.tensor_infos.contains_key(&pa_wt) {
-                pa_wt
-            } else {
-                candle_core::bail!("plamo3 requires {pfx}.post_attention_norm");
-            };
-            let pf_bare = format!("{pfx}.post_ffw_norm");
-            let pf_wt = format!("{pfx}.post_ffw_norm.weight");
-            let pf_name = if ct.tensor_infos.contains_key(&pf_bare) {
-                pf_bare
-            } else if ct.tensor_infos.contains_key(&pf_wt) {
-                pf_wt
-            } else {
-                candle_core::bail!("plamo3 requires {pfx}.post_ffw_norm");
-            };
-            (
-                Some(NormLayer::Rms(RmsNorm::from_qtensor(
-                    ct.tensor(reader, &pa_name, device)?,
-                    spec.rms_norm_eps,
-                )?)),
-                Some(NormLayer::Rms(RmsNorm::from_qtensor(
-                    ct.tensor(reader, &pf_name, device)?,
-                    spec.rms_norm_eps,
-                )?)),
-            )
-        } else if matches!(
-            spec.arch.as_str(),
-            "glm4moe"
-                | "starcoder2"
-                | "gpt-oss"
-                | "seed_oss"
-                | "nemotron"
-                | "phi2"
-                | "stablelm"
-                | "codeshell"
-                | "jais2"
-                | "gptneox"
-                | "olmo"
-                | "dbrx"
-                | "falcon"
-                | "apertus"
-                | "arctic"
-                | "chatglm"
-                | "smallthinker"
-                | "cohere2moe"
-                | "aion"
-                | "flint"
-                | "granite_swa"
-                | "nanbeige"
-                | "minicpm5_moe"
-                | "bitnet"
-                | "maple"
-                | "grovemoe"
-                | "spark2_5"
-                | "hy_v3"
-        ) {
-            // These arches reuse post_attention_norm as pre-FFN norm or are pure pre-norm.
-            (None, None)
-        } else {
-            (
-                load_opt_rms_norm(
-                    ct,
-                    reader,
-                    &format!("{pfx}.post_attention_norm.weight"),
-                    spec.rms_norm_eps,
-                    device,
-                )?
-                .map(NormLayer::Rms),
-                load_opt_rms_norm(
-                    ct,
-                    reader,
-                    &format!("{pfx}.post_ffw_norm.weight"),
-                    spec.rms_norm_eps,
-                    device,
-                )?
-                .map(NormLayer::Rms),
-            )
-        };
         let swa_dense_first = matches!(spec.arch.as_str(), "smallthinker" | "cohere2moe");
         let is_sliding = if let Some(ref mask) = swa_layer_mask {
             mask[layer_idx]
@@ -5292,7 +5592,13 @@ fn load_gqa_layers<R: Read + Seek>(
             !mask[layer_idx]
         } else if matches!(
             spec.arch.as_str(),
-            "maion-coder" | "bienenelfe1" | "ergo" | "beam" | "maple" | "muse-glimmer"
+            "maion-coder"
+                | "bienenelfe1"
+                | "ergo"
+                | "beam"
+                | "maple"
+                | "muse-glimmer"
+                | "muse-spark"
         ) {
             !is_sliding
         } else if spec.arch == "cohere2moe" {
@@ -5359,6 +5665,40 @@ fn load_gqa_layers<R: Read + Seek>(
             (None, None)
         };
 
+        let (attn_resid_alpha_beta, ffn_resid_alpha_beta) = if spec.arch == "muse-spark" {
+            let mut load_vec = |name: &str| -> candle_core::Result<Tensor> {
+                let s = ct
+                    .tensor(reader, name, device)?
+                    .dequantize(device)?
+                    .to_dtype(DType::F32)?;
+                if s.dims() != [spec.embedding_length] {
+                    candle_core::bail!(
+                        "{name} shape mismatch: expected [{}], got {:?}",
+                        spec.embedding_length,
+                        s.dims()
+                    );
+                }
+                s.reshape((1, 1, spec.embedding_length))?.contiguous()
+            };
+            (
+                Some((
+                    load_vec(&format!("{pfx}.attn_resid_alpha.weight"))?,
+                    load_vec(&format!("{pfx}.attn_resid_beta.weight"))?,
+                )),
+                Some((
+                    load_vec(&format!("{pfx}.ffn_resid_alpha.weight"))?,
+                    load_vec(&format!("{pfx}.ffn_resid_beta.weight"))?,
+                )),
+            )
+        } else {
+            (None, None)
+        };
+        let attn_o_norm_per_head = if spec.arch == "muse-spark" {
+            Some(RmsNorm::unit(spec.head_dim, spec.rms_norm_eps, device)?)
+        } else {
+            None
+        };
+
         layers.push(GqaLayer {
             qkv,
             wo,
@@ -5366,6 +5706,8 @@ fn load_gqa_layers<R: Read + Seek>(
             attn_gate,
             attn_gate_b,
             attn_gate_per_head,
+            attn_o_norm_per_head,
+            attn_out_scale: mimo2_attn_out_scale,
             attn_sub_norm,
             attn_sinks,
             q_norm,
@@ -5374,10 +5716,13 @@ fn load_gqa_layers<R: Read + Seek>(
             post_attn_norm,
             ffn_norm,
             post_ffn_norm,
+            post_ffn_scale_norm,
             attn_resid_scale,
             ffn_resid_scale,
             attn_resid_blend,
             ffn_resid_blend,
+            attn_resid_alpha_beta,
+            ffn_resid_alpha_beta,
             loop_norm,
             sliding_window,
             use_local_rope,
@@ -5572,7 +5917,8 @@ fn run_gqa_layers(
                         1,
                         head_dim,
                     ))?;
-                    let qk_rope = apply_rope(&qk_f16, c16, s16, spec.rope_dim, spec.rope_is_neox)?;
+                    let qk_rope =
+                        apply_rope(&qk_f16, c16, s16, layer_rope.rope_dim, spec.rope_is_neox)?;
                     let q_sdpa = qk_rope.narrow(1, 0, n_head)?;
                     let k_kv = qk_rope.narrow(1, n_head, n_kv_head)?;
                     let v_kv = qkv_f16
@@ -5594,7 +5940,8 @@ fn run_gqa_layers(
                         qk.to_dtype(DType::F16)?
                             .reshape((1, n_head + n_kv_head, 1, head_dim))?;
                     let _ = (q_dim, kv_dim);
-                    let qk_rope = apply_rope(&qk_f16, c16, s16, spec.rope_dim, spec.rope_is_neox)?;
+                    let qk_rope =
+                        apply_rope(&qk_f16, c16, s16, layer_rope.rope_dim, spec.rope_is_neox)?;
                     let q_sdpa = qk_rope.narrow(1, 0, n_head)?;
                     let k_kv = qk_rope.narrow(1, n_head, n_kv_head)?;
                     let v_kv = v
@@ -5718,14 +6065,14 @@ fn run_gqa_layers(
                         &q,
                         &layer_rope.cos,
                         &layer_rope.sin,
-                        spec.rope_dim,
+                        layer_rope.rope_dim,
                         spec.rope_is_neox,
                     )?,
                     apply_rope(
                         &k,
                         &layer_rope.cos,
                         &layer_rope.sin,
-                        spec.rope_dim,
+                        layer_rope.rope_dim,
                         spec.rope_is_neox,
                     )?,
                 )
@@ -5827,6 +6174,12 @@ fn run_gqa_layers(
                 .contiguous()?
                 .reshape((1, seq_len, attn_out_dim))?
         };
+        let y = if let Some(ref onorm) = layer.attn_o_norm_per_head {
+            let y_h = y.reshape((1, seq_len, n_head, head_dim))?.contiguous()?;
+            onorm.forward(&y_h)?.reshape((1, seq_len, attn_out_dim))?
+        } else {
+            y
+        };
         let y = if let Some(ref gate_proj) = layer.attn_gate {
             let raw_gate = gate_proj.forward(&x)?;
             if layer.attn_gate_per_head {
@@ -5856,6 +6209,9 @@ fn run_gqa_layers(
             y
         };
         let mut proj = add_bias(layer.wo.forward(&y)?, layer.wo_b.as_ref(), seq_len)?;
+        if layer.attn_out_scale != 1.0 {
+            proj = (proj * f64::from(layer.attn_out_scale))?;
+        }
         if let Some(ref pan) = layer.post_attn_norm {
             proj = pan.forward(&proj)?;
         }
@@ -5873,7 +6229,9 @@ fn run_gqa_layers(
             }
             h = ((residual + proj)? + mlp_out)?;
         } else {
-            let ffn_inp = if let Some((h_s, r_s)) = layer.attn_resid_blend {
+            let ffn_inp = if let Some((ref alpha, ref beta)) = layer.attn_resid_alpha_beta {
+                (residual.broadcast_mul(alpha)? + proj.broadcast_mul(beta)?)?
+            } else if let Some((h_s, r_s)) = layer.attn_resid_blend {
                 ((proj * f64::from(h_s))? + (residual * f64::from(r_s))?)?
             } else if let Some(ref rs) = layer.attn_resid_scale {
                 (proj + residual.broadcast_mul(rs)?)?
@@ -5901,13 +6259,18 @@ fn run_gqa_layers(
                 }
                 other => other.forward(&norm2)?,
             };
+            if let Some((ref scale_w, ref unit_norm)) = layer.post_ffn_scale_norm {
+                mlp_out = unit_norm.forward(&mlp_out.broadcast_mul(scale_w)?.contiguous()?)?;
+            }
             if let Some(ref pfn) = layer.post_ffn_norm {
                 mlp_out = pfn.forward(&mlp_out)?;
             }
             if spec.residual_scale != 1.0 {
                 mlp_out = (mlp_out * f64::from(spec.residual_scale))?;
             }
-            h = if let Some((h_s, r_s)) = layer.ffn_resid_blend {
+            h = if let Some((ref alpha, ref beta)) = layer.ffn_resid_alpha_beta {
+                (ffn_inp.broadcast_mul(alpha)? + mlp_out.broadcast_mul(beta)?)?
+            } else if let Some((h_s, r_s)) = layer.ffn_resid_blend {
                 ((mlp_out * f64::from(h_s))? + (ffn_inp * f64::from(r_s))?)?
             } else if let Some(ref rs) = layer.ffn_resid_scale {
                 (mlp_out + ffn_inp.broadcast_mul(rs)?)?
@@ -6821,6 +7184,15 @@ fn meta_bool_array_req(
     key: &str,
     expected_len: usize,
 ) -> candle_core::Result<Vec<bool>> {
+    meta_bool_array_req_prefix(ct, key, expected_len, expected_len)
+}
+
+fn meta_bool_array_req_prefix(
+    ct: &gguf_file::Content,
+    key: &str,
+    keep_len: usize,
+    max_len: usize,
+) -> candle_core::Result<Vec<bool>> {
     let val = ct
         .metadata
         .get(key)
@@ -6828,14 +7200,20 @@ fn meta_bool_array_req(
     let gguf_file::Value::Array(arr) = val else {
         candle_core::bail!("invalid {key}: expected array");
     };
-    if arr.len() != expected_len {
+    if arr.len() != keep_len && arr.len() != max_len {
+        if keep_len == max_len {
+            candle_core::bail!(
+                "invalid {key}: expected {keep_len} values, got {}",
+                arr.len()
+            );
+        }
         candle_core::bail!(
-            "invalid {key}: expected {expected_len} values, got {}",
+            "invalid {key}: expected {keep_len} or {max_len} values, got {}",
             arr.len()
         );
     }
-    let mut out = Vec::with_capacity(expected_len);
-    for (idx, item) in arr.iter().enumerate() {
+    let mut out = Vec::with_capacity(keep_len);
+    for (idx, item) in arr.iter().take(keep_len).enumerate() {
         let b = match item {
             gguf_file::Value::Bool(v) => *v,
             gguf_file::Value::U8(0)
