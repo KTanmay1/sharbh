@@ -1152,6 +1152,28 @@ pub fn verify_relay_arrival_attestation_envelope(
             "relay arrival attestation metadata invalid".to_owned(),
         ));
     }
+    if WebhookProviderProfile::parse_str(&att.provider).is_none() {
+        return Err(BotError::SignatureInvalid(
+            "relay arrival attestation provider invalid".to_owned(),
+        ));
+    }
+    if att.route_slug.is_empty()
+        || att.route_slug.len() > 64
+        || !att
+            .route_slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(BotError::SignatureInvalid(
+            "relay arrival attestation route_slug invalid".to_owned(),
+        ));
+    }
+    let provider_len = u16::try_from(att.provider.len()).map_err(|_| {
+        BotError::SignatureInvalid("relay arrival attestation provider too long".to_owned())
+    })?;
+    let route_slug_len = u16::try_from(att.route_slug.len()).map_err(|_| {
+        BotError::SignatureInvalid("relay arrival attestation route_slug too long".to_owned())
+    })?;
     let body_hash = Sha256::digest(raw_body);
     if !bool::from(body_hash.as_slice().ct_eq(&att.body_sha256)) {
         return Err(BotError::SignatureInvalid(
@@ -1175,13 +1197,9 @@ pub fn verify_relay_arrival_attestation_envelope(
     msg.extend_from_slice(&att.endpoint_id);
     msg.extend_from_slice(&att.arrival_secs.to_le_bytes());
     msg.extend_from_slice(&att.body_sha256);
-    msg.extend_from_slice(&u16::try_from(att.provider.len()).unwrap_or(0).to_le_bytes());
+    msg.extend_from_slice(&provider_len.to_le_bytes());
     msg.extend_from_slice(att.provider.as_bytes());
-    msg.extend_from_slice(
-        &u16::try_from(att.route_slug.len())
-            .unwrap_or(0)
-            .to_le_bytes(),
-    );
+    msg.extend_from_slice(&route_slug_len.to_le_bytes());
     msg.extend_from_slice(att.route_slug.as_bytes());
     vk.verify_strict(&msg, &Signature::from_bytes(&sig_arr))
         .map_err(|_| {
@@ -1404,6 +1422,16 @@ impl RelayWebhookDrainer {
                 return;
             }
         };
+        if payload.received_ns < 0 {
+            let err = BotError::SignatureInvalid(
+                "relay payload received_ns must be non-negative".to_owned(),
+            );
+            self.verifier
+                .record_dlq_best_effort(payload.provider, &err, &payload.raw_body, 0);
+            outcome.rejected_envelope_ids.extend_from_slice(env_ids);
+            outcome.ackable_envelope_ids.extend_from_slice(env_ids);
+            return;
+        }
         let arrival_secs = payload.received_ns.div_euclid(1_000_000_000);
         let attest_check = match (
             self.trusted_relay_pubkey,
@@ -1421,13 +1449,30 @@ impl RelayWebhookDrainer {
                     att,
                     &payload.raw_body,
                     arrival_secs,
-                )
+                )?;
+                if att.provider != payload.provider.as_str() {
+                    return Err(BotError::SignatureInvalid(
+                        "relay arrival attestation provider mismatch".to_owned(),
+                    ));
+                }
+                Ok(())
             }),
             (Some(_), _, _) => Err(BotError::SignatureInvalid(
                 "missing required relay arrival attestation".to_owned(),
             )),
             (None, Some(pk_hex), Some(att)) => decode_hex_32(pk_hex).and_then(|pk| {
-                verify_relay_arrival_attestation_envelope(&pk, att, &payload.raw_body, arrival_secs)
+                verify_relay_arrival_attestation_envelope(
+                    &pk,
+                    att,
+                    &payload.raw_body,
+                    arrival_secs,
+                )?;
+                if att.provider != payload.provider.as_str() {
+                    return Err(BotError::SignatureInvalid(
+                        "relay arrival attestation provider mismatch".to_owned(),
+                    ));
+                }
+                Ok(())
             }),
             (None, None, Some(_)) => Err(BotError::SignatureInvalid(
                 "relay arrival attestation missing relay_pubkey_hex".to_owned(),
@@ -1922,5 +1967,114 @@ mod tests {
         non_canon[..4].copy_from_slice(&(raw.len() as u32).to_le_bytes());
         non_canon[4..4 + raw.len()].copy_from_slice(raw);
         assert!(unpad_mailbox_ciphertext(&non_canon).is_err());
+    }
+
+    #[test]
+    fn relay_arrival_attestation_rejects_bad_provider_slug_and_mismatch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let sk = SigningKey::from_bytes(&[0x42u8; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let body = br#"{"action":"opened"}"#;
+        let body_sha256: [u8; 32] = Sha256::digest(body).into();
+        let arrival_secs = 1_700_000_000i64;
+        let endpoint_id = [0x11u8; 16];
+
+        let sign_att = |provider: &str, route_slug: &str| -> RelayArrivalAttestationEnvelope {
+            let mut msg = Vec::new();
+            msg.extend_from_slice(RELAY_ARRIVAL_DOMAIN);
+            msg.extend_from_slice(&endpoint_id);
+            msg.extend_from_slice(&arrival_secs.to_le_bytes());
+            msg.extend_from_slice(&body_sha256);
+            msg.extend_from_slice(&(provider.len() as u16).to_le_bytes());
+            msg.extend_from_slice(provider.as_bytes());
+            msg.extend_from_slice(&(route_slug.len() as u16).to_le_bytes());
+            msg.extend_from_slice(route_slug.as_bytes());
+            RelayArrivalAttestationEnvelope {
+                endpoint_id,
+                provider: provider.to_owned(),
+                route_slug: route_slug.to_owned(),
+                arrival_secs,
+                body_sha256,
+                signature: sk.sign(&msg).to_bytes().to_vec(),
+            }
+        };
+
+        // Valid canonical provider & slug succeeds.
+        let ok_att = sign_att("slack", "hooks-main");
+        assert!(
+            verify_relay_arrival_attestation_envelope(&pk, &ok_att, body, arrival_secs).is_ok()
+        );
+
+        // Non-canonical provider and oversized/invalid route_slug fail closed.
+        let bad_provider = sign_att("unknown_provider", "hooks-main");
+        assert!(matches!(
+            verify_relay_arrival_attestation_envelope(&pk, &bad_provider, body, arrival_secs),
+            Err(BotError::SignatureInvalid(_))
+        ));
+        let bad_slug = sign_att("slack", "bad/slug");
+        assert!(matches!(
+            verify_relay_arrival_attestation_envelope(&pk, &bad_slug, body, arrival_secs),
+            Err(BotError::SignatureInvalid(_))
+        ));
+        let long_slug = "a".repeat(u16::MAX as usize + 1);
+        let overflow_att = RelayArrivalAttestationEnvelope {
+            route_slug: long_slug,
+            ..ok_att.clone()
+        };
+        assert!(matches!(
+            verify_relay_arrival_attestation_envelope(&pk, &overflow_att, body, arrival_secs),
+            Err(BotError::SignatureInvalid(_))
+        ));
+
+        // Provider mismatch between signed slack attestation and GitHub payload is rejected.
+        let cfg = WebhookConfig::new(b"whsec_provider_mismatch_test".to_vec())?;
+        let mut drainer =
+            RelayWebhookDrainer::new(WebhookVerifier::new(cfg)).with_trusted_relay_pubkey(pk);
+        let pk_hex: String = pk.iter().map(|b| format!("{b:02x}")).collect();
+        let mismatch_payload = RelayedWebhookPayload {
+            provider: WebhookProviderProfile::GitHub,
+            signature_header: "sha256=00".to_owned(),
+            timestamp_secs: None,
+            delivery_key: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+            received_ns: arrival_secs * 1_000_000_000,
+            raw_body: body.to_vec(),
+            relay_pubkey_hex: Some(pk_hex.clone()),
+            relay_arrival_attestation: Some(ok_att.clone()),
+        };
+        let item = PeekedMailboxItem {
+            envelope_id: [1u8; 16],
+            seq: 1,
+            plaintext_bytes: serde_json::to_vec(&mismatch_payload)?,
+            manifest_sha256: None,
+            chunk_index: None,
+            chunk_count: None,
+        };
+        let out = drainer.drain_peeked_batch(&[item], arrival_secs * 1_000_000_000)?;
+        assert_eq!(out.rejected_envelope_ids, vec![[1u8; 16]]);
+
+        // Negative received_ns is rejected.
+        let neg_payload = RelayedWebhookPayload {
+            provider: WebhookProviderProfile::Slack,
+            signature_header: "v0=00".to_owned(),
+            timestamp_secs: Some(arrival_secs),
+            delivery_key: None,
+            received_ns: -1,
+            raw_body: body.to_vec(),
+            relay_pubkey_hex: Some(pk_hex),
+            relay_arrival_attestation: Some(ok_att),
+        };
+        let neg_item = PeekedMailboxItem {
+            envelope_id: [2u8; 16],
+            seq: 2,
+            plaintext_bytes: serde_json::to_vec(&neg_payload)?,
+            manifest_sha256: None,
+            chunk_index: None,
+            chunk_count: None,
+        };
+        let neg_out = drainer.drain_peeked_batch(&[neg_item], arrival_secs * 1_000_000_000)?;
+        assert_eq!(neg_out.rejected_envelope_ids, vec![[2u8; 16]]);
+        Ok(())
     }
 }

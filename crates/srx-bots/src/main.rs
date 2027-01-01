@@ -1149,7 +1149,7 @@ fn run(action: BotsAction) -> ExitCode {
                 }
                 let secret_trimmed = Zeroizing::new(secret_trimmed);
                 let recipient_node_id =
-                    match decode_hex_fixed::<32>(&recipient_hex, "recipient_hex") {
+                    match parse_nonzero_hex_32(&recipient_hex, "recipient_hex") {
                         Ok(v) => v,
                         Err(e) => {
                             eprintln!("ERROR: {e}");
@@ -1157,15 +1157,13 @@ fn run(action: BotsAction) -> ExitCode {
                         }
                     };
                 let trusted_relay_pubkey = match trusted_relay_pubkey_hex.as_deref() {
-                    Some(pk_hex) => {
-                        match decode_hex_fixed::<32>(pk_hex, "trusted_relay_pubkey_hex") {
-                            Ok(v) => Some(v),
-                            Err(e) => {
-                                eprintln!("ERROR: {e}");
-                                return ExitCode::FAILURE;
-                            }
+                    Some(pk_hex) => match parse_trusted_relay_pubkey_hex(pk_hex) {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            eprintln!("ERROR: {e}");
+                            return ExitCode::FAILURE;
                         }
-                    }
+                    },
                     None => None,
                 };
 
@@ -1216,7 +1214,7 @@ fn run(action: BotsAction) -> ExitCode {
                 };
                 let now_ns = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as i64)
+                    .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
                     .unwrap_or(0);
                 match drain_relay_to_profile(&drain_cfg, &handle, &subkey, &mut drainer, now_ns) {
                     Ok(report) => {
@@ -1319,9 +1317,30 @@ fn main() -> ExitCode {
     run(Cli::parse().action)
 }
 
+fn parse_nonzero_hex_32(raw: &str, label: &str) -> Result<[u8; 32], String> {
+    let bytes = decode_hex_fixed::<32>(raw, label)?;
+    if bytes.iter().all(|&b| b == 0) {
+        return Err(format!("{label} must not be all-zero"));
+    }
+    Ok(bytes)
+}
+
+fn parse_trusted_relay_pubkey_hex(raw: &str) -> Result<[u8; 32], String> {
+    let bytes = parse_nonzero_hex_32(raw, "trusted_relay_pubkey_hex")?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&bytes)
+        .map_err(|_| "trusted_relay_pubkey_hex is not a valid Ed25519 public key".to_owned())?;
+    if vk.is_weak() {
+        return Err("trusted_relay_pubkey_hex must not be a weak small-order Ed25519 key".to_owned());
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod adr0034_tests {
-    use super::{parse_trust_rank, read_regular_bounded};
+    use super::{
+        parse_nonzero_hex_32, parse_trust_rank, parse_trusted_relay_pubkey_hex,
+        read_regular_bounded,
+    };
     use srx_proto::TrustRank;
     use std::path::Path;
 
@@ -1348,5 +1367,23 @@ mod adr0034_tests {
                 "expected reject for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn webhook_drain_cli_rejects_zero_recipient_and_weak_relay_pubkey() {
+        let zero = "0".repeat(64);
+        assert!(parse_nonzero_hex_32(&zero, "recipient_hex").is_err());
+        assert!(parse_trusted_relay_pubkey_hex(&zero).is_err());
+        // Canonical small-order Ed25519 identity point (0x01 followed by zeros).
+        let weak_hex = format!("01{}", "0".repeat(62));
+        assert!(parse_trusted_relay_pubkey_hex(&weak_hex).is_err());
+        let valid_sk = ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]);
+        let valid_hex: String = valid_sk
+            .verifying_key()
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(parse_trusted_relay_pubkey_hex(&valid_hex).is_ok());
     }
 }
