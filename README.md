@@ -608,6 +608,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/attention.md](./design/attention.md) — Lexicographic `HAVO`, `Lane 0` `Checkers-First`, and future-cost badges (`RFC-H1`).
 * [design/speculate.md](./design/speculate.md) — Opt-in AC-only Speculative Drafts and bounded `srx-dream` worker (`RFC-H1B`, draft).
 * [design/checkers.md](./design/checkers.md) — `Lane 1` `.wasm` checker lifecycle, canonical `ReplayTapeV2`, and gated OCC (`RFC-H1C`, draft).
+* [design/envelopes.md](./design/envelopes.md) — Delegated Policy Envelopes, dev/prod loops, and ratified A2A contracts (`RFC-H2`, draft).
 * [design/storage.md](./design/storage.md) — Lean disk-bounded developer workflow across the four repositories.
 * [design/switchblade.md](./design/switchblade.md) — Deep-link ingress and fast palette summon.
 * [design/contracts.md](./design/contracts.md) — Cross-repo contracts and expand-migrate-contract DAGs.
