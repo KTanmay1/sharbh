@@ -5578,6 +5578,87 @@ fn render_inline_spans(
     row
 }
 
+/// One built-in Logseq `/` slash command surfaced inside the desktop outliner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutlinerSlashCommand {
+    pub command: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+const OUTLINER_SLASH_COMMANDS: &[OutlinerSlashCommand] = &[
+    OutlinerSlashCommand {
+        command: "todo",
+        label: "TODO",
+        description: "Task TODO",
+    },
+    OutlinerSlashCommand {
+        command: "doing",
+        label: "DOING",
+        description: "Task DOING",
+    },
+    OutlinerSlashCommand {
+        command: "done",
+        label: "DONE",
+        description: "Task DONE",
+    },
+    OutlinerSlashCommand {
+        command: "later",
+        label: "LATER",
+        description: "Task LATER",
+    },
+    OutlinerSlashCommand {
+        command: "now",
+        label: "NOW",
+        description: "Task NOW",
+    },
+    OutlinerSlashCommand {
+        command: "scheduled",
+        label: "SCHEDULED",
+        description: "Schedule today",
+    },
+    OutlinerSlashCommand {
+        command: "deadline",
+        label: "DEADLINE",
+        description: "Deadline today",
+    },
+    OutlinerSlashCommand {
+        command: "card",
+        label: "#card",
+        description: "Flashcard #card",
+    },
+    OutlinerSlashCommand {
+        command: "note",
+        label: "NOTE",
+        description: "Note callout",
+    },
+    OutlinerSlashCommand {
+        command: "tip",
+        label: "TIP",
+        description: "Tip callout",
+    },
+    OutlinerSlashCommand {
+        command: "warn",
+        label: "WARN",
+        description: "Warning callout",
+    },
+    OutlinerSlashCommand {
+        command: "quote",
+        label: "QUOTE",
+        description: "Quote callout",
+    },
+    OutlinerSlashCommand {
+        command: "child",
+        label: "Child",
+        description: "Insert child block",
+    },
+    OutlinerSlashCommand {
+        command: "zoom",
+        label: "Zoom",
+        description: "Zoom into block",
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7234,84 +7315,3 @@ pub struct BlockRefCandidate {
     pub label: String,
     pub src_slug: String,
 }
-
-/// One built-in Logseq `/` slash command surfaced inside the desktop outliner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutlinerSlashCommand {
-    pub command: &'static str,
-    pub label: &'static str,
-    pub description: &'static str,
-}
-
-const OUTLINER_SLASH_COMMANDS: &[OutlinerSlashCommand] = &[
-    OutlinerSlashCommand {
-        command: "todo",
-        label: "TODO",
-        description: "Task TODO",
-    },
-    OutlinerSlashCommand {
-        command: "doing",
-        label: "DOING",
-        description: "Task DOING",
-    },
-    OutlinerSlashCommand {
-        command: "done",
-        label: "DONE",
-        description: "Task DONE",
-    },
-    OutlinerSlashCommand {
-        command: "later",
-        label: "LATER",
-        description: "Task LATER",
-    },
-    OutlinerSlashCommand {
-        command: "now",
-        label: "NOW",
-        description: "Task NOW",
-    },
-    OutlinerSlashCommand {
-        command: "scheduled",
-        label: "SCHEDULED",
-        description: "Schedule today",
-    },
-    OutlinerSlashCommand {
-        command: "deadline",
-        label: "DEADLINE",
-        description: "Deadline today",
-    },
-    OutlinerSlashCommand {
-        command: "card",
-        label: "#card",
-        description: "Flashcard #card",
-    },
-    OutlinerSlashCommand {
-        command: "note",
-        label: "NOTE",
-        description: "Note callout",
-    },
-    OutlinerSlashCommand {
-        command: "tip",
-        label: "TIP",
-        description: "Tip callout",
-    },
-    OutlinerSlashCommand {
-        command: "warn",
-        label: "WARN",
-        description: "Warning callout",
-    },
-    OutlinerSlashCommand {
-        command: "quote",
-        label: "QUOTE",
-        description: "Quote callout",
-    },
-    OutlinerSlashCommand {
-        command: "child",
-        label: "Child",
-        description: "Insert child block",
-    },
-    OutlinerSlashCommand {
-        command: "zoom",
-        label: "Zoom",
-        description: "Zoom into block",
-    },
-];
