@@ -2719,8 +2719,10 @@ object QuotaFormatting {
         previous: QuotaActiveRef?,
         summary: QuotaSummaryDto,
         pool: PoolStatusDto?,
+        nowNs: Long? = null,
     ): Pair<QuotaRotationNotice?, QuotaActiveRef?> {
         val fp = summary.activeAccountFp?.takeIf { it.isNotEmpty() } ?: return Pair(null, previous)
+        val resolvedNow = nowNs ?: currentNowNs(pool, summary)
         val provider = summary.activeProvider ?: "provider"
         val label = pool?.accounts?.firstOrNull { it.accountFp == fp && it.provider == provider }?.handleLabel
             ?: pool?.accounts?.firstOrNull { it.accountFp == fp }?.handleLabel
@@ -2729,11 +2731,12 @@ object QuotaFormatting {
             val prevAcct = pool?.accounts?.firstOrNull { it.accountFp == previous.fp && it.provider == previous.provider }
                 ?: pool?.accounts?.firstOrNull { it.accountFp == previous.fp }
             val trigger = if (prevAcct != null) {
+                val eff = effectiveAccountStatus(prevAcct, resolvedNow)
                 when {
                     !prevAcct.reasonCode.isNullOrEmpty() -> prevAcct.reasonCode
-                    prevAcct.status == "quarantined" -> "403 permanent quarantine"
-                    prevAcct.status == "reauth_required" || prevAcct.status == "auth_expired" -> "401 re-auth required"
-                    prevAcct.status == "cooldown" -> "rate-limit cooldown"
+                    eff == "quarantined" -> "403 permanent quarantine"
+                    eff == "reauth_required" || eff == "auth_expired" -> "401 re-auth required"
+                    eff == "cooldown" -> "rate-limit cooldown"
                     prevAcct.draining -> "soft-cap draining"
                     else -> "pool rotation"
                 }

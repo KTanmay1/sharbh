@@ -1267,6 +1267,30 @@ class GatewayAndThemeTest {
             ),
         )
         assertTrue(dev.sharbh.app.net.QuotaFormatting.isWindowExpired(expiredSummary.windows[0], nowNs))
+        val elapsedCdPool = dev.sharbh.app.net.PoolStatusDto.fromJson(
+            org.json.JSONObject(
+                """{"quota_revision":5,"accounts":[{"account_fp":"fp1","provider":"openai","handle_label":"work","auth_kind":"oauth","trust_ring":"org_zdr","status":"cooldown","draining":false,"reason_code":null,"consecutive_faults":0,"weight":100,"token_epoch":1,"cooldown_until_ns":500,"updated_ns":100}]}""",
+            ),
+        )
+        val rotSummary = dev.sharbh.app.net.QuotaSummaryDto.fromJson(
+            org.json.JSONObject(
+                """{"quota_revision":5,"active_provider":"openai","active_account_fp":"fp2","quarantined_accounts":0,"draining_accounts":0,"windows":[]}""",
+            ),
+        )
+        val (elapsedNotice, _) = dev.sharbh.app.net.QuotaFormatting.detectRotation(
+            previous = dev.sharbh.app.net.QuotaFormatting.QuotaActiveRef("openai", "fp1", "work"),
+            summary = rotSummary,
+            pool = elapsedCdPool,
+            nowNs = 1_000L,
+        )
+        assertEquals("pool rotation", elapsedNotice?.trigger)
+        val (activeCdNotice, _) = dev.sharbh.app.net.QuotaFormatting.detectRotation(
+            previous = dev.sharbh.app.net.QuotaFormatting.QuotaActiveRef("openai", "fp1", "work"),
+            summary = rotSummary,
+            pool = elapsedCdPool,
+            nowNs = 400L,
+        )
+        assertEquals("rate-limit cooldown", activeCdNotice?.trigger)
         val resetLine = dev.sharbh.app.net.QuotaFormatting.tvWallboardQuotaLine(
             summary = expiredSummary,
             pool = null,

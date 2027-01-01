@@ -3040,11 +3040,13 @@ public enum QuotaFormatting {
     public static func detectRotation(
         previous: (provider: String, fp: String, label: String)?,
         summary: QuotaSummaryDto,
-        pool: PoolStatusDto?
+        pool: PoolStatusDto?,
+        nowNs: Int64? = nil
     ) -> (notice: QuotaRotationNotice?, nextActive: (provider: String, fp: String, label: String)?) {
         guard let fp = summary.activeAccountFp, !fp.isEmpty else {
             return (nil, previous)
         }
+        let resolvedNow = nowNs ?? currentNowNs(pool: pool, summary: summary)
         let provider = summary.activeProvider ?? "provider"
         let label = pool?.accounts.first { $0.accountFp == fp && $0.provider == provider }?.handleLabel
             ?? pool?.accounts.first { $0.accountFp == fp }?.handleLabel
@@ -3055,13 +3057,14 @@ public enum QuotaFormatting {
                 ?? pool?.accounts.first { $0.accountFp == prev.fp }
             let trigger: String
             if let acct = prevAcct {
+                let eff = effectiveAccountStatus(acct, nowNs: resolvedNow)
                 if let reason = acct.reasonCode, !reason.isEmpty {
                     trigger = reason
-                } else if acct.status == "quarantined" {
+                } else if eff == "quarantined" {
                     trigger = "403 permanent quarantine"
-                } else if acct.status == "reauth_required" || acct.status == "auth_expired" {
+                } else if eff == "reauth_required" || eff == "auth_expired" {
                     trigger = "401 re-auth required"
-                } else if acct.status == "cooldown" {
+                } else if eff == "cooldown" {
                     trigger = "rate-limit cooldown"
                 } else if acct.draining {
                     trigger = "soft-cap draining"

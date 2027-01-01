@@ -1475,6 +1475,28 @@ final class SrxMobileKitTests: XCTestCase {
         """#.utf8)
         let expiredSummary = try JSONDecoder().decode(QuotaSummaryDto.self, from: expiredJson)
         XCTAssertTrue(QuotaFormatting.isWindowExpired(expiredSummary.windows[0], nowNs: nowNs))
+        let elapsedCdPoolJson = Data(#"""
+        {"quota_revision":5,"accounts":[{"account_fp":"fp1","provider":"openai","handle_label":"work","auth_kind":"oauth","trust_ring":"org_zdr","status":"cooldown","draining":false,"reason_code":null,"consecutive_faults":0,"weight":100,"token_epoch":1,"cooldown_until_ns":500,"updated_ns":100}]}
+        """#.utf8)
+        let elapsedCdPool = try JSONDecoder().decode(PoolStatusDto.self, from: elapsedCdPoolJson)
+        let rotSummaryJson = Data(#"""
+        {"quota_revision":5,"active_provider":"openai","active_account_fp":"fp2","quarantined_accounts":0,"draining_accounts":0,"windows":[]}
+        """#.utf8)
+        let rotSummary = try JSONDecoder().decode(QuotaSummaryDto.self, from: rotSummaryJson)
+        let (elapsedNotice, _) = QuotaFormatting.detectRotation(
+            previous: (provider: "openai", fp: "fp1", label: "work"),
+            summary: rotSummary,
+            pool: elapsedCdPool,
+            nowNs: 1_000
+        )
+        XCTAssertEqual(elapsedNotice?.trigger, "pool rotation")
+        let (activeCdNotice, _) = QuotaFormatting.detectRotation(
+            previous: (provider: "openai", fp: "fp1", label: "work"),
+            summary: rotSummary,
+            pool: elapsedCdPool,
+            nowNs: 400
+        )
+        XCTAssertEqual(activeCdNotice?.trigger, "rate-limit cooldown")
         let resetLine = QuotaFormatting.tvWallboardQuotaLine(
             summary: expiredSummary,
             pool: nil,
