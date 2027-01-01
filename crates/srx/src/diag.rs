@@ -882,6 +882,24 @@ pub fn cmd_diag(action: DiagAction) -> Result<(), String> {
             };
             #[cfg(not(unix))]
             let (delegated_frozen, delegated_envelope_denials_total) = (false, 0u64);
+            #[cfg(unix)]
+            let (evolution_frozen, lora_adapters_total) = {
+                match crate::client::rpc_call_structured_with_ext_caps::<
+                    _,
+                    srx_proto::LoraAdapterListRespV1,
+                >(
+                    &sd,
+                    srx_proto::SocketPlane::Client,
+                    srx_proto::rpc_kind::CMD_LORA_ADAPTER_LIST,
+                    &srx_proto::LoraAdapterListReqV1::default(),
+                    &[srx_proto::EXT_CAP_EVOLUTION_V1],
+                ) {
+                    Ok(resp) => (resp.frozen, resp.total_count),
+                    Err(_) => (false, 0),
+                }
+            };
+            #[cfg(not(unix))]
+            let (evolution_frozen, lora_adapters_total) = (false, 0u64);
             let payload = serde_json::json!({
                 "speculate_frozen": frozen,
                 "speculative_evictions_total": evictions,
@@ -890,9 +908,11 @@ pub fn cmd_diag(action: DiagAction) -> Result<(), String> {
                 "checker_quarantined_count": checker_quarantined,
                 "delegated_frozen": delegated_frozen,
                 "delegated_envelope_denials_total": delegated_envelope_denials_total,
+                "evolution_frozen": evolution_frozen,
+                "lora_adapters_total": lora_adapters_total,
             });
             let human = format!(
-                "speculate_frozen={frozen} speculative_evictions_total={evictions} ac_power_skips_total={power_skips} checker_pruned_total={checker_pruned} checker_quarantined_count={checker_quarantined} delegated_frozen={delegated_frozen} delegated_envelope_denials_total={delegated_envelope_denials_total}"
+                "speculate_frozen={frozen} speculative_evictions_total={evictions} ac_power_skips_total={power_skips} checker_pruned_total={checker_pruned} checker_quarantined_count={checker_quarantined} delegated_frozen={delegated_frozen} delegated_envelope_denials_total={delegated_envelope_denials_total} evolution_frozen={evolution_frozen} lora_adapters_total={lora_adapters_total}"
             );
             crate::print_or_json(&payload, json, &human)
         }

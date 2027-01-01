@@ -17,6 +17,7 @@ pub mod delta;
 pub mod discovery;
 pub mod envelopes;
 pub mod eval;
+pub mod evolution;
 pub mod frontier;
 pub mod handshake;
 pub mod havo;
@@ -1247,6 +1248,8 @@ pub struct DaemonRuntime {
     pub(crate) checker_pruned_total: AtomicU64,
     pub(crate) delegated_frozen: std::sync::atomic::AtomicBool,
     pub delegated_envelope_denials_total: AtomicU64,
+    pub(crate) evolution_frozen: std::sync::atomic::AtomicBool,
+    pub lora_adapters_total: AtomicU64,
     pub occ_leaf_conflicts_in_window: AtomicU64,
     pub occ_merges_in_window: AtomicU64,
     pub occ_graph_exact: std::sync::atomic::AtomicBool,
@@ -1878,6 +1881,8 @@ impl DaemonRuntime {
             checker_pruned_total: AtomicU64::new(0),
             delegated_frozen: std::sync::atomic::AtomicBool::new(false),
             delegated_envelope_denials_total: AtomicU64::new(0),
+            evolution_frozen: std::sync::atomic::AtomicBool::new(false),
+            lora_adapters_total: AtomicU64::new(0),
             occ_leaf_conflicts_in_window: AtomicU64::new(0),
             occ_merges_in_window: AtomicU64::new(0),
             occ_graph_exact: std::sync::atomic::AtomicBool::new(true),
@@ -1911,6 +1916,25 @@ impl DaemonRuntime {
         runtime
             .delegated_frozen
             .store(init_delegated_frozen, Ordering::SeqCst);
+        let (init_evo_frozen, init_lora_total) = runtime
+            .kernel_db
+            .lock()
+            .ok()
+            .map(|db| {
+                let frozen = db.is_evolution_scope_frozen().unwrap_or(false);
+                let total = db
+                    .list_lora_adapters(None, None, srx_proto::MAX_EVOLUTION_LIST)
+                    .map(|v| v.len() as u64)
+                    .unwrap_or(0);
+                (frozen, total)
+            })
+            .unwrap_or((false, 0));
+        runtime
+            .evolution_frozen
+            .store(init_evo_frozen, Ordering::SeqCst);
+        runtime
+            .lora_adapters_total
+            .store(init_lora_total, Ordering::Relaxed);
         Ok(runtime)
     }
 
@@ -2664,6 +2688,7 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
         srx_proto::EXT_CAP_DELEGATED_POLICY_V1,
         srx_proto::EXT_CAP_A2A_CONTRACT_V1,
+        srx_proto::EXT_CAP_EVOLUTION_V1,
     ];
 
     /// Capability bits currently implemented by `srxd`.
@@ -5845,6 +5870,36 @@ impl DaemonRuntime {
                 envelopes::require_a2a_contract_cap(negotiated_ext_caps)?;
                 let req: srx_proto::A2aNegotiationStepReqV1 = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_a2a_negotiation_step(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_LORA_JOB_SUBMIT => {
+                evolution::require_evolution_cap(negotiated_ext_caps)?;
+                let req: srx_proto::LoraJobSpecV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_lora_job_submit(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_LORA_ADAPTER_LIST => {
+                evolution::require_evolution_cap(negotiated_ext_caps)?;
+                let req: srx_proto::LoraAdapterListReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_lora_adapter_list(plane, &req)?)
+            }
+            rpc_kind::CMD_LORA_ADAPTER_PROMOTE => {
+                evolution::require_evolution_cap(negotiated_ext_caps)?;
+                let req: srx_proto::LoraAdapterPromoteReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_lora_adapter_promote(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_EVOLUTION_CANDIDATE_LIST => {
+                evolution::require_evolution_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EvolutionCandidateListReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_evolution_candidate_list(plane, &req)?)
+            }
+            rpc_kind::CMD_EVOLUTION_CANDIDATE_PROMOTE => {
+                evolution::require_evolution_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EvolutionCandidatePromoteReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_evolution_candidate_promote(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_EVOLUTION_FREEZE => {
+                evolution::require_evolution_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EvolutionFreezeReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_evolution_freeze(plane, "operator", &req)?)
             }
             rpc_kind::CMD_HAVO_SUMMARY_GET => {
                 let req: srx_proto::HavoSummaryReq = decode_json(&env.body_bytes)?;

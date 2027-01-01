@@ -2143,14 +2143,15 @@ fn dispatch(
         ("POST", "/envelopes/revoke-all") => {
             handle_envelopes_revoke_all_post(req, cfg, auth, now_ns)
         }
+        ("GET", "/evolution") => handle_evolution_get(req, cfg, auth, now_ns),
+        ("POST", "/evolution") => handle_rfc_nav_post("/evolution", req, cfg, auth, now_ns),
+        ("POST", "/evolution/freeze") => handle_evolution_freeze_post(req, cfg, auth, now_ns),
         ("POST", path)
             if path
                 .strip_prefix("/ratify/")
                 .and_then(|rest| rest.split_once('/'))
                 .is_some_and(|(id, dec)| {
-                    !id.is_empty()
-                        && !dec.contains('/')
-                        && matches!(dec, "ratify" | "reject")
+                    !id.is_empty() && !dec.contains('/') && matches!(dec, "ratify" | "reject")
                 }) =>
         {
             let (id_seg, dec_seg) = path
@@ -30144,6 +30145,129 @@ fn handle_envelopes_revoke_all_post(
     HttpResponse::see_other(format!("/envelopes?notice={notice}"))
 }
 
+fn allowlisted_evolution_notice(raw: Option<&str>) -> Option<String> {
+    match raw {
+        Some("frozen") => Some("Evolution scope frozen.".to_owned()),
+        Some("unfrozen") => Some("Evolution scope unfrozen.".to_owned()),
+        Some("freeze_failed") => Some("Failed to update evolution freeze state.".to_owned()),
+        _ => None,
+    }
+}
+
+fn handle_evolution_get(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let csrf_token = match auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.mint_review_csrf_token(&token, now_ns))
+    {
+        Ok(tok) => tok,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let (adapters, candidates, frozen, total_adapters) = match cfg.state_dir.as_deref() {
+        Some(state_dir) => {
+            let lora_resp = crate::daemon::lora_adapter_list(
+                state_dir,
+                &srx_proto::LoraAdapterListReqV1::default(),
+            );
+            let cand_resp = crate::daemon::evolution_candidate_list(
+                state_dir,
+                &srx_proto::EvolutionCandidateListReqV1::default(),
+            );
+            let (adapters, frozen, total_adapters) = match lora_resp {
+                Ok(r) => (r.items, r.frozen, r.total_count),
+                Err(_) => (Vec::new(), false, 0),
+            };
+            let candidates = match cand_resp {
+                Ok(r) => r.items,
+                Err(_) => Vec::new(),
+            };
+            (adapters, candidates, frozen, total_adapters)
+        }
+        None => (Vec::new(), Vec::new(), false, 0),
+    };
+    let html = crate::evolution::render_evolution_page(&crate::evolution::EvolutionPageModel {
+        adapters,
+        candidates,
+        frozen,
+        total_adapters,
+        csrf_token,
+        notice: allowlisted_evolution_notice(req.query.get("notice").map(String::as_str)),
+        read_only: session.role != "Operator",
+    });
+    let mut headers = vec![(
+        "Content-Security-Policy",
+        crate::csp::STATIC_NO_JS_CSP.to_owned(),
+    )];
+    headers.extend(
+        document_headers()
+            .into_iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("Content-Security-Policy")),
+    );
+    if used_bearer && let Ok(set_cookie) = crate::security::build_session_set_cookie_header(&token)
+    {
+        headers.push(("Set-Cookie", set_cookie));
+    }
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/html; charset=utf-8",
+        headers,
+        body: html.into_bytes(),
+    }
+}
+
+fn handle_evolution_freeze_post(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let freeze = form.get("freeze").map(String::as_str) != Some("0");
+    let payload = srx_proto::EvolutionFreezeReqV1 {
+        freeze,
+        reason: Some("web operator freeze toggle".to_owned()),
+    };
+    let notice = if crate::daemon::evolution_freeze(state_dir, &payload).is_ok() {
+        if freeze { "frozen" } else { "unfrozen" }
+    } else {
+        "freeze_failed"
+    };
+    HttpResponse::see_other(format!("/evolution?notice={notice}"))
+}
+
 fn handle_ratify_decide_post(
     id_seg: &str,
     ratify: bool,
@@ -30173,12 +30297,11 @@ fn handle_ratify_decide_post(
         Ok(id) => id,
         Err(err) => return HttpResponse::err_html(cfg.egress, &err),
     };
-    let receipt = match parse_checker_hex_32(
-        form.get("receipt_blake3").map(String::as_str).unwrap_or(""),
-    ) {
-        Ok(d) => d,
-        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
-    };
+    let receipt =
+        match parse_checker_hex_32(form.get("receipt_blake3").map(String::as_str).unwrap_or("")) {
+            Ok(d) => d,
+            Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+        };
     let Some(state_dir) = cfg.state_dir.as_deref() else {
         return HttpResponse::err_html(
             cfg.egress,
@@ -34510,11 +34633,7 @@ mod antigravity_workbench_tests {
         let (ws_status, ws_hdrs, ws_body) = http_get(addr, "/workspace", Some(&tok));
         assert_eq!(ws_status, 200);
         assert!(!ws_hdrs.to_ascii_lowercase().contains("set-cookie:"));
-        assert!(
-            ws_hdrs
-                .to_ascii_lowercase()
-                .contains("script-src 'none'")
-        );
+        assert!(ws_hdrs.to_ascii_lowercase().contains("script-src 'none'"));
         assert!(!ws_body.to_ascii_lowercase().contains("<script"));
         assert!(!ws_body.to_ascii_lowercase().contains("style=\""));
         for link in [

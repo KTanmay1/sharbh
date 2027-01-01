@@ -21,6 +21,7 @@ mod drill;
 mod drill_card;
 mod envelopes;
 mod eval;
+mod evolution;
 mod frontier_cli;
 mod gateway;
 mod havo;
@@ -763,6 +764,11 @@ enum AgentCommands {
     Ratify {
         #[command(subcommand)]
         action: envelopes::RatifyAction,
+    },
+    /// Manage off-box GPU LoRA jobs, evolution candidates, and freeze state (`0x0BE4..=0x0BE9`).
+    Evolution {
+        #[command(subcommand)]
+        action: evolution::EvolutionAction,
     },
     /// Fork an active or completed session into the same folder or an isolated worktree.
     Fork {
@@ -2964,8 +2970,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 state_dir,
                 theme,
                 web,
-            } => cmd_app(workspace, state_dir, theme, web, cli.safe_mode)
-                .map(|()| ExitCode::SUCCESS),
+            } => {
+                cmd_app(workspace, state_dir, theme, web, cli.safe_mode).map(|()| ExitCode::SUCCESS)
+            }
             PlatformCommands::Model { action } => Ok(cmd_model(*action)),
             PlatformCommands::Hub { action } => Ok(hub::cmd_hub(*action)),
             PlatformCommands::Plugin { action } => {
@@ -3088,6 +3095,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             AgentCommands::Ratify { action } => {
                 let use_json = cli.output_format.eq_ignore_ascii_case("json");
                 envelopes::cmd_ratify(action, use_json)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::Evolution { action } => {
+                let use_json = cli.output_format.eq_ignore_ascii_case("json");
+                evolution::cmd_evolution(action, use_json)?;
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Fork {
@@ -6134,14 +6146,11 @@ fn cmd_config(
                 if !rejected.is_empty() {
                     println!("rejected_repo_keys: {}", rejected.join(", "));
                 }
-                let discovery = client::fetch_host_discovery_status(
-                    &default_state_dir(),
-                    false,
-                    Some("cli"),
-                )
-                .ok()
-                .flatten()
-                .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
+                let discovery =
+                    client::fetch_host_discovery_status(&default_state_dir(), false, Some("cli"))
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
                 println!(
                     "\nShadow Defaults (HostDetected, stage={:?}, epoch={}):",
                     discovery.probe_stage, discovery.discovery_epoch

@@ -7983,6 +7983,84 @@ pub fn ratify_proposal_decide(
     }
 }
 
+/// Calls `CMD_LORA_ADAPTER_LIST` (`0x0BE5`) after negotiating `EXT_CAP_EVOLUTION_V1`.
+pub fn lora_adapter_list(
+    state_dir: &Path,
+    req: &srx_proto::LoraAdapterListReqV1,
+) -> Result<srx_proto::LoraAdapterListRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("lora list encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_EVOLUTION_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_LORA_ADAPTER_LIST,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_EVOLUTION_CANDIDATE_LIST` (`0x0BE7`) after negotiating `EXT_CAP_EVOLUTION_V1`.
+pub fn evolution_candidate_list(
+    state_dir: &Path,
+    req: &srx_proto::EvolutionCandidateListReqV1,
+) -> Result<srx_proto::EvolutionCandidateListRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("evolution list encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_EVOLUTION_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_EVOLUTION_CANDIDATE_LIST,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_EVOLUTION_FREEZE` (`0x0BE9`) after negotiating `EXT_CAP_EVOLUTION_V1`.
+pub fn evolution_freeze(
+    state_dir: &Path,
+    req: &srx_proto::EvolutionFreezeReqV1,
+) -> Result<srx_proto::EvolutionFreezeRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("evolution freeze encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_EVOLUTION_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_EVOLUTION_FREEZE,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
 /// Calls a HAVO JSON RPC on `srxd` Client plane after negotiating `EXT_CAP_HAVO_V1`.
 fn call_daemon_havo_json<Req, Resp>(state_dir: &Path, cmd: u16, req: &Req) -> Result<Resp, WebError>
 where
