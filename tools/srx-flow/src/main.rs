@@ -1173,7 +1173,8 @@ fn dispatch_report(args: &[String]) -> Result<ExitCode, String> {
             if rest.len() > 1 {
                 return Err(format!("unknown argument: {}", rest[1]));
             }
-            print!("{}", report_schema(kind)?);
+            let repo = default_repo().unwrap_or_else(|_| PathBuf::from("."));
+            print!("{}", report_schema(&repo, kind)?);
             Ok(ExitCode::SUCCESS)
         }
         "prepare" => {

@@ -1454,13 +1454,47 @@ fn flw_swm_01_twelve_doors_disable_model_invocation_and_hook_guard() -> TestResu
 }
 
 #[test]
+fn report_surfaces_follow_the_repository_profile() -> TestResult {
+    let fix = TempGitFixture::new("report-surfaces")?;
+    fs::write(fix.repo.join("VERSION"), "0.0.1\n")?;
+    fs::create_dir_all(fix.repo.join(".srx"))?;
+    for (profile, default, surface) in [
+        ("prangri", "desktop", "sbc"),
+        ("shulni", "compiler", "stdlib"),
+        ("mandrh", "cli", "hypervisor"),
+    ] {
+        fs::write(
+            fix.repo.join(".srx/flow.yaml"),
+            format!(
+                "schema_version: 1\nrepo_id: {profile}\nworktree_prefix: {profile}\nlanding_mode: direct-main\nhooks_path: .githooks\nxtask:\n  binary: xx-xtask\n  manifest_path: crates/xx-xtask/Cargo.toml\n  source_paths:\n    - crates/xx-xtask\n"
+            ),
+        )?;
+        let skeleton = prepare_report(&fix.repo, "bug", None, None)?;
+        assert!(skeleton.contains(&format!("\"surface\": \"{default}\"")));
+        assert!(report_schema(&fix.repo, "bug")?.contains(&format!("\"{surface}\"")));
+        assert!(prepare_report(&fix.repo, "bug", Some("tui"), None).is_err());
+
+        let filled = prepare_report(&fix.repo, "bug", Some(surface), None)?.replace("TODO: ", "");
+        let report = validate_report(&fix.repo, &filled)?;
+        let issue = format!(
+            r#"{{"number": 1, "title": "{}", "body": "{}", "labels": [], "issueType": {{"name": "Bug"}}}}"#,
+            escape_json_str(&report.title),
+            escape_json_str(&report.rendered_body)
+        );
+        let intake = srx_flow::issue::validate_intake_json(&issue, profile)?;
+        assert!(intake.valid, "{profile} intake rejects its own report");
+    }
+    Ok(())
+}
+
+#[test]
 fn report_prepare_validate_secret_scan_and_offline_file() -> TestResult {
     let fix = TempGitFixture::new("report")?;
     fs::write(fix.repo.join("VERSION"), "0.0.1\n")?;
 
-    let bug_schema = report_schema("bug")?;
+    let bug_schema = report_schema(&fix.repo, "bug")?;
     assert!(bug_schema.len() <= 2048);
-    let feat_schema = report_schema("feature")?;
+    let feat_schema = report_schema(&fix.repo, "feature")?;
     assert!(feat_schema.len() <= 2048);
 
     // Unmodified skeleton fails due to TODO placeholders.

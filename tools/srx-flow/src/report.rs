@@ -2,7 +2,8 @@ use crate::issue::resolve_target_repo;
 use crate::json::{JsonValue, parse_json};
 use crate::lock::{now_epoch_secs, reject_if_symlink_or_nonfile};
 use crate::worktree::{
-    GH_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES, git_output, run_command_bounded,
+    GH_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES, git_output, repo_prefix_for,
+    run_command_bounded,
 };
 use std::env;
 use std::fmt::Write as _;
@@ -52,6 +53,12 @@ pub fn allowed_surfaces_for_profile(profile: &str) -> Result<&'static [&'static 
         )),
     }
 }
+
+/// Return the surfaces that both `report` and `issue validate-intake` accept for `repo`.
+fn allowed_surfaces_for_repo(repo: &Path) -> &'static [&'static str] {
+    allowed_surfaces_for_profile(&repo_prefix_for(repo)).unwrap_or(ALLOWED_SURFACES)
+}
+
 const ALLOWED_RELEASES: &[&str] = &["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"];
 
 const ALLOWED_EMAIL_EXACT: &[&str] = &["sarvex.jatasra@gmail.com"];
@@ -478,13 +485,14 @@ pub fn redact_local_paths_with(
 }
 
 /// Return a compact JSON schema guide (`<= 2 KiB`) for `bug` or `feature`.
-pub fn report_schema(kind: &str) -> Result<String, String> {
+pub fn report_schema(repo: &Path, kind: &str) -> Result<String, String> {
+    let surfaces = allowed_surfaces_for_repo(repo).join("\", \"");
     match kind {
         "bug" => Ok(format!(
-            "{{\n  \"schema\": \"{BUG_SCHEMA}\",\n  \"required\": [\"title\", \"surface\", \"symptom_kind\", \"os\", \"steps\", \"expected\", \"actual\"],\n  \"optional\": [\"crate\", \"diagnostics\", \"version\", \"git_head\"],\n  \"enums\": {{\n    \"surface\": [\"cli\", \"tui\", \"gui\", \"web\", \"mobile\", \"tablet\", \"tv\", \"docs\"],\n    \"symptom_kind\": [\"crash\", \"wrong-result\", \"regression\", \"doc-or-spec-defect\", \"security-policy\"]\n  }},\n  \"limits\": {{ \"title_max_chars\": {MAX_TITLE_CHARS}, \"body_max_chars\": {MAX_BODY_CHARS}, \"input_max_bytes\": {MAX_INPUT_BYTES} }}\n}}\n"
+            "{{\n  \"schema\": \"{BUG_SCHEMA}\",\n  \"required\": [\"title\", \"surface\", \"symptom_kind\", \"os\", \"steps\", \"expected\", \"actual\"],\n  \"optional\": [\"crate\", \"diagnostics\", \"version\", \"git_head\"],\n  \"enums\": {{\n    \"surface\": [\"{surfaces}\"],\n    \"symptom_kind\": [\"crash\", \"wrong-result\", \"regression\", \"doc-or-spec-defect\", \"security-policy\"]\n  }},\n  \"limits\": {{ \"title_max_chars\": {MAX_TITLE_CHARS}, \"body_max_chars\": {MAX_BODY_CHARS}, \"input_max_bytes\": {MAX_INPUT_BYTES} }}\n}}\n"
         )),
         "feature" => Ok(format!(
-            "{{\n  \"schema\": \"{FEATURE_SCHEMA}\",\n  \"required\": [\"title\", \"surface\", \"problem\", \"proposal\", \"license_impact\", \"acceptance_criteria\"],\n  \"optional\": [\"crate\", \"target_release\", \"track\", \"version\", \"git_head\"],\n  \"enums\": {{\n    \"surface\": [\"cli\", \"tui\", \"gui\", \"web\", \"mobile\", \"tablet\", \"tv\", \"docs\"],\n    \"target_release\": [\"v0.1.0\", \"v0.2.0\", \"v0.3.0\", \"v0.4.0\"]\n  }},\n  \"limits\": {{ \"title_max_chars\": {MAX_TITLE_CHARS}, \"body_max_chars\": {MAX_BODY_CHARS}, \"input_max_bytes\": {MAX_INPUT_BYTES} }}\n}}\n"
+            "{{\n  \"schema\": \"{FEATURE_SCHEMA}\",\n  \"required\": [\"title\", \"surface\", \"problem\", \"proposal\", \"license_impact\", \"acceptance_criteria\"],\n  \"optional\": [\"crate\", \"target_release\", \"track\", \"version\", \"git_head\"],\n  \"enums\": {{\n    \"surface\": [\"{surfaces}\"],\n    \"target_release\": [\"v0.1.0\", \"v0.2.0\", \"v0.3.0\", \"v0.4.0\"]\n  }},\n  \"limits\": {{ \"title_max_chars\": {MAX_TITLE_CHARS}, \"body_max_chars\": {MAX_BODY_CHARS}, \"input_max_bytes\": {MAX_INPUT_BYTES} }}\n}}\n"
         )),
         other => Err(format!(
             "unknown report kind '{other}'. Expected 'bug' or 'feature'."
@@ -499,11 +507,17 @@ pub fn prepare_report(
     surface: Option<&str>,
     crate_scope: Option<&str>,
 ) -> Result<String, String> {
-    let chosen_surface = surface.unwrap_or("cli");
-    if !ALLOWED_SURFACES.contains(&chosen_surface) {
+    let allowed_surfaces = allowed_surfaces_for_repo(repo);
+    let default_surface = if allowed_surfaces.contains(&"cli") {
+        "cli"
+    } else {
+        allowed_surfaces[0]
+    };
+    let chosen_surface = surface.unwrap_or(default_surface);
+    if !allowed_surfaces.contains(&chosen_surface) {
         return Err(format!(
             "invalid --surface '{chosen_surface}'. Allowed: {}.",
-            ALLOWED_SURFACES.join(", ")
+            allowed_surfaces.join(", ")
         ));
     }
 
@@ -691,10 +705,11 @@ pub fn validate_report(repo: &Path, raw_json: &str) -> Result<ValidatedReport, S
     }
 
     let surface = require_non_empty_field(&root, "surface", repo, &mut redactions)?;
-    if !ALLOWED_SURFACES.contains(&surface.as_str()) {
+    let allowed_surfaces = allowed_surfaces_for_repo(repo);
+    if !allowed_surfaces.contains(&surface.as_str()) {
         return Err(format!(
             "invalid 'surface' value '{surface}'. Allowed: {}.",
-            ALLOWED_SURFACES.join(", ")
+            allowed_surfaces.join(", ")
         ));
     }
 
