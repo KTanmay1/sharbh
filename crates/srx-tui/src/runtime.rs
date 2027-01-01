@@ -563,15 +563,33 @@ pub enum TuiLoopAction {
     Quit,
 }
 
+/// Writes the terminal-restore escape sequence to `writer`: pop the keyboard
+/// protocol, stop bracketed paste, leave the alternate screen, show the cursor.
+/// The raw guard and the fatal-signal handler share it, so a quit, an error, or
+/// a closed window restores the same terminal state.
+fn write_terminal_restore_escapes<W: io::Write>(writer: &mut W) {
+    let _ = apply_kkp_attach(writer, false);
+    let _ = apply_bracketed_paste(writer, false);
+    let _ = execute!(writer, LeaveAlternateScreen, crossterm::cursor::Show);
+}
+
 struct RawTerminalGuard;
 
 impl Drop for RawTerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
-        let _ = apply_kkp_attach(&mut stdout, false);
-        let _ = apply_bracketed_paste(&mut stdout, false);
-        let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
+        write_terminal_restore_escapes(&mut stdout);
+    }
+}
+
+/// Restores the default fatal-signal disposition when the interactive loop
+/// returns, so a later `SIGHUP` or `SIGTERM` ends the process as usual.
+struct FatalRestoreGuard;
+
+impl Drop for FatalRestoreGuard {
+    fn drop(&mut self) {
+        srx_sandbox_sys::disarm_terminal_restore();
     }
 }
 
@@ -9050,6 +9068,14 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     let exe_path = env::current_exe().ok();
     let search_dirs = default_sidecar_font_dirs(exe_path.as_deref());
     let resolved_font = resolve_desktop_font_profile(requested_font, &search_dirs);
+    // Restore the terminal when the window closes (SIGHUP) or a SIGTERM
+    // arrives, so the shell does not stay in raw mode. (PAIN-RATATUI-002)
+    let _fatal_guard = {
+        let mut escapes = Vec::new();
+        write_terminal_restore_escapes(&mut escapes);
+        srx_sandbox_sys::arm_terminal_restore(escapes);
+        FatalRestoreGuard
+    };
     enable_raw_mode()?;
     let _guard = RawTerminalGuard;
     let mut stdout = io::stdout();
@@ -12892,6 +12918,22 @@ mod sublime_runtime_tests {
         let last = app.chat_lines.last().cloned().unwrap_or_default();
         assert!(last.contains("msg-44"));
         assert!(!last.contains("ghp_"), "secret leaked in replay: {last}");
+    }
+
+    #[test]
+    fn terminal_restore_escapes_cover_paste_alt_screen_and_cursor() {
+        let mut buf = Vec::new();
+        write_terminal_restore_escapes(&mut buf);
+        let seq = String::from_utf8_lossy(&buf);
+        assert!(
+            seq.contains("\u{1b}[?2004l"),
+            "stops bracketed paste: {seq:?}"
+        );
+        assert!(
+            seq.contains("\u{1b}[?1049l"),
+            "leaves the alternate screen: {seq:?}"
+        );
+        assert!(seq.contains("\u{1b}[?25h"), "shows the cursor: {seq:?}");
     }
 }
 
