@@ -142,8 +142,7 @@ impl SharbhDesktopView {
         let _ = self
             .shell
             .dispatch_live_action(DesktopLiveAction::DecideApproval(req))?;
-        self.status_message =
-            approval_decision_status_message(&approval_id, allow, note.as_deref());
+        let msg = approval_decision_status_message(&approval_id, allow, note.as_deref());
         self.refresh_daemon();
         let remaining = self
             .shell
@@ -153,6 +152,7 @@ impl SharbhDesktopView {
         if remaining == 0 && self.approval_capsule_open {
             self.minimize_approval_capsule();
         }
+        self.status_message = msg;
         Ok(())
     }
 
@@ -166,7 +166,7 @@ impl SharbhDesktopView {
                 decision: decision.clone(),
                 note: None,
             }))?;
-        self.status_message = format!("Resolved gate {gate_id}: {decision}.");
+        let msg = format!("Resolved gate {gate_id}: {decision}.");
         self.refresh_daemon();
         let remaining = self
             .shell
@@ -176,6 +176,7 @@ impl SharbhDesktopView {
         if remaining == 0 && self.approval_capsule_open {
             self.minimize_approval_capsule();
         }
+        self.status_message = msg;
         Ok(())
     }
 
@@ -188,9 +189,10 @@ impl SharbhDesktopView {
                 ttl_secs: Some(300),
             }))?;
         if let DesktopLiveResult::Pair(record) = result {
-            self.status_message = format!("Pair ticket: {}", record.ticket_code);
+            self.refresh_daemon_with_status(format!("Pair ticket: {}", record.ticket_code));
+        } else {
+            self.refresh_daemon();
         }
-        self.refresh_daemon();
         Ok(())
     }
 
@@ -228,8 +230,7 @@ impl SharbhDesktopView {
                 "unexpected srxd response for CreateTask".to_owned(),
             ));
         };
-        self.status_message = format!("Created task {}.", rec.id);
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Created task {}.", rec.id));
         Ok(rec)
     }
 
@@ -268,8 +269,11 @@ impl SharbhDesktopView {
                 "unexpected srxd response for UpdateTask".to_owned(),
             ));
         };
-        self.status_message = format!("Updated task {} -> {}.", rec.id, rec.status.as_str());
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!(
+            "Updated task {} -> {}.",
+            rec.id,
+            rec.status.as_str()
+        ));
         Ok(rec)
     }
 
@@ -307,8 +311,7 @@ impl SharbhDesktopView {
                 "unexpected srxd response for CreateGate".to_owned(),
             ));
         };
-        self.status_message = format!("Created gate {}.", rec.id);
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Created gate {}.", rec.id));
         Ok(rec)
     }
 
@@ -363,8 +366,7 @@ impl SharbhDesktopView {
             let excess = self.last_orca_dispatches.len() - MAX_ORCA_DISPATCHES_CACHED;
             self.last_orca_dispatches.drain(..excess);
         }
-        self.status_message = format!("Started worker dispatch {}.", rec.dispatch_id);
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Started worker dispatch {}.", rec.dispatch_id));
         Ok(rec)
     }
 
@@ -415,11 +417,10 @@ impl SharbhDesktopView {
         };
         self.last_orca_dispatches
             .retain(|d| d.dispatch_id != rec.dispatch_id);
-        self.status_message = format!(
+        self.refresh_daemon_with_status(format!(
             "Settled worker dispatch {} ({}).",
             rec.dispatch_id, rec.status
-        );
-        self.refresh_daemon();
+        ));
         Ok(rec)
     }
 
@@ -695,8 +696,7 @@ impl SharbhDesktopView {
             .dispatch_live_action(DesktopLiveAction::RevokePair(PairRevokeReq {
                 device_id: device_id.clone(),
             }))?;
-        self.status_message = format!("Revoked pair {device_id}.");
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Revoked pair {device_id}."));
         Ok(())
     }
 
@@ -739,8 +739,7 @@ impl SharbhDesktopView {
                     actor: "desktop-ui".to_owned(),
                 },
             ))?;
-        self.status_message = format!("Approved device {device_id}.");
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Approved device {device_id}."));
         Ok(self.status_message.clone())
     }
 
@@ -1284,8 +1283,9 @@ impl SharbhDesktopView {
     pub fn apply_active_proposal(&mut self) -> Result<(), SurfaceError> {
         match self.shell.apply_active_proposal(None)? {
             PlanProposalApplyResponse::Applied { applied_count, .. } => {
-                self.status_message = format!("Applied {applied_count} proposal entry(s).");
-                self.refresh_daemon();
+                self.refresh_daemon_with_status(format!(
+                    "Applied {applied_count} proposal entry(s)."
+                ));
             }
             PlanProposalApplyResponse::Conflict { conflicts } => {
                 self.status_message = format!("Proposal conflict: {} issue(s).", conflicts.len());
@@ -1634,9 +1634,12 @@ impl SharbhDesktopView {
         self.outliner.active = true;
         self.outliner.active_tab = crate::gpui::outliner::DesktopOutlinerTab::Notes;
         self.outliner.sync_vault_settings();
-        let settings = crate::gpui::outliner::read_configured_vault_settings(
-            self.outliner.vault_root.as_deref(),
-        );
+        let read_root = self
+            .outliner
+            .vault_root
+            .clone()
+            .or_else(|| self.workspace.root.clone());
+        let settings = crate::gpui::outliner::read_configured_vault_settings(read_root.as_deref());
         let journal_prefix = format!("{}/", settings.journals_dir.trim_matches('/'));
         let make_starter = |path: &str| {
             let is_org = path.ends_with(".org");
@@ -1648,7 +1651,7 @@ impl SharbhDesktopView {
                 (false, false) => "- \n".to_owned(),
             }
         };
-        if let Some(root) = self.outliner.vault_root.clone() {
+        if let Some(root) = read_root {
             match crate::gpui::outliner::DesktopOutlinerState::safe_read_vault_file(
                 &root, &rel_path,
             ) {
@@ -1797,8 +1800,13 @@ impl SharbhDesktopView {
                 replacement: self.outliner.source_text.clone(),
             }],
         });
-        if self.submit_daemon_action(action, None, false).is_ok() {
-            self.outliner.save_in_flight = true;
+        match self.submit_daemon_action(action, None, false) {
+            Ok(_) => {
+                self.outliner.save_in_flight = true;
+            }
+            Err(err) => {
+                self.outliner.last_error = Some(format!("Outliner save dispatch failed: {err}"));
+            }
         }
     }
 

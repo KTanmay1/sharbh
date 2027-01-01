@@ -61,8 +61,10 @@ impl SharbhDesktopView {
                     card_state,
                 },
             ))?;
-        self.status_message = format!("Worktree {trimmed_id} moved to {}.", card_state.as_str());
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!(
+            "Worktree {trimmed_id} moved to {}.",
+            card_state.as_str()
+        ));
         Ok(())
     }
 
@@ -86,8 +88,7 @@ impl SharbhDesktopView {
         self.hunk_headers.clear();
         self.last_rejected_patches.clear();
         self.selected_hunk_index = 0;
-        self.status_message = format!("Removed worktree {id}.");
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Removed worktree {id}."));
         Ok(())
     }
 
@@ -128,8 +129,7 @@ impl SharbhDesktopView {
             ));
         };
         self.selected_run = Some(record.id.clone());
-        self.status_message = format!("Started run {}.", record.name);
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Started run {}.", record.name));
         Ok(record)
     }
 
@@ -172,8 +172,7 @@ impl SharbhDesktopView {
             "completed" => "Completed",
             _ => "Stopped",
         };
-        self.status_message = format!("{verb} run {}.", record.name);
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("{verb} run {}.", record.name));
         Ok(record)
     }
 
@@ -221,9 +220,10 @@ impl SharbhDesktopView {
         self.worktree_counter = self.worktree_counter.saturating_add(1);
         if let DesktopLiveResult::Worktree(record) = result {
             self.selected_worktree = Some(record.id);
-            self.status_message = format!("Created worktree {}.", record.slug);
+            self.refresh_daemon_with_status(format!("Created worktree {}.", record.slug));
+        } else {
+            self.refresh_daemon();
         }
-        self.refresh_daemon();
         Ok(())
     }
 
@@ -244,9 +244,10 @@ impl SharbhDesktopView {
         self.worktree_counter = self.worktree_counter.saturating_add(1);
         if let DesktopLiveResult::Worktree(record) = result {
             self.selected_worktree = Some(record.id);
-            self.status_message = format!("Created CoW worktree {}.", record.slug);
+            self.refresh_daemon_with_status(format!("Created CoW worktree {}.", record.slug));
+        } else {
+            self.refresh_daemon();
         }
-        self.refresh_daemon();
         Ok(())
     }
 
@@ -264,9 +265,10 @@ impl SharbhDesktopView {
             }))?;
         if let DesktopLiveResult::Session(info) = result {
             self.selected_session = Some(info.session_id.clone());
-            self.status_message = format!("Spawned session {}.", info.session_id);
+            self.refresh_daemon_with_status(format!("Spawned session {}.", info.session_id));
+        } else {
+            self.refresh_daemon();
         }
-        self.refresh_daemon();
         Ok(())
     }
 
@@ -402,8 +404,7 @@ impl SharbhDesktopView {
             self.selected_session = None;
             self.term_selection = None;
         }
-        self.status_message = format!("Killed session {session_id}.");
-        self.refresh_daemon();
+        self.refresh_daemon_with_status(format!("Killed session {session_id}."));
         Ok(())
     }
 

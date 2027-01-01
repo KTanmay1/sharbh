@@ -808,6 +808,12 @@ impl SharbhDesktopView {
         }
     }
 
+    /// Pulls fresh state from `srxd` while preserving a caller-supplied confirmation message.
+    pub(crate) fn refresh_daemon_with_status(&mut self, msg: impl Into<String>) {
+        self.refresh_daemon();
+        self.status_message = msg.into();
+    }
+
     pub(crate) fn sync_resolved_comments_from_records(&mut self) {
         self.oc.resolved_comment_ids = self
             .oc

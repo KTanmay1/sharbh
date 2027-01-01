@@ -832,6 +832,13 @@ impl SharbhDesktopView {
             chat_turn_streamed_delta: false,
             platform_subscriptions: Vec::new(),
         };
+        if !defer_initial_sync {
+            let live = view.shell.live_state();
+            view.oc.threads = live.threads.clone();
+            view.oc.thread_checkpoints = live.thread_checkpoints.clone();
+            view.oc.thread_queue = live.thread_queue.clone();
+            view.oc.active_thread_id = view.oc.threads.first().map(|t| t.id.clone());
+        }
         if let Some(dir) = view.shell.daemon_state_dir()
             && view.oc.sessions.is_empty()
         {
