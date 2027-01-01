@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Active Synthesis Reference
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **Cross-References:** [Design Directory Index](../dossiers/README.md) | [Developer Journeys](./journeys.md) | [Sharbh Concept Brief](./sharbh.md) | [Sensible Defaults](../features/defaults.md) | [Security Spec](../specs/sandbox.md) | [Kernel Spec](../specs/kernel.md)
+* **Cross-References:** [Design Directory Index](../dossiers/README.md) | [Host Auto-Discovery](./autodetect.md) | [Developer Journeys](./journeys.md) | [Sharbh Concept Brief](./sharbh.md) | [Sensible Defaults](../features/defaults.md) | [Security Spec](../specs/sandbox.md) | [Kernel Spec](../specs/kernel.md)
 
 This document synthesizes live-verified application settings, configuration precedence orders, fail-closed defaults, trust scopes, and keybindings across Tier-1 ADE rivals, terminals, editors, orchestrators, foundation protocols, and the expanded multi-wave dossier catalog (`dossiers/README.md`). It maps each proven setting category to Sharbh's canonical `.srx/config.toml` contract.
 
@@ -24,6 +24,8 @@ flowchart LR
 ```
 
 Untrusted repository files never relax sandbox boundaries, never execute hooks, and never redirect provider base URLs before explicit cryptographic trust approval. User-global `[surface]` preferences resolve from `$XDG_CONFIG_HOME/srx/config.toml` (`~/.config/srx/config.toml`, with legacy `~/.srx/config.toml` fallback). Repository `.srx/config.toml` `[surface]` and `[ui]` keys fail closed with `ConfigWeakenDenied` per `INV-SURF-02` ([morph.md](./morph.md), [ADR-0021](../adr/0021-morph.md)).
+
+Read-only `HostDetected` shadow defaults (`PATH`, Git/SSH identity, and redacted proxy hints) sit strictly below `UserGlobal` (`~/.config/srx/config.toml`) and above `BuiltIn` per [autodetect.md](./autodetect.md). Explicit allowlisted UX environment variables (`NO_COLOR`, `EDITOR`, `VISUAL`, `XDG_*`) stay separate and keep their higher precedence.
 
 ### Precedence Comparison Across ADEs
 

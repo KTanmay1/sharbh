@@ -7,7 +7,7 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Owners:** `srxd`, `srx`, `srx-ui`, `srx-tui`, `srx-sandbox`, `srx-agent`, `srx-collab`, `srx-kit`
 * **ADRs:** [ADR Index](../adr/README.md)
-* **References:** [Core Principles](../principles/README.md) | [P-14 Ergonomics](../principles/ergonomics.md) | [P-02 Confinement](../principles/confinement.md) | [Feature Matrix](./matrix.md) | [Surfaces](./surfaces.md) | [Security](./security.md) | [Editor](./editor.md) | [Tokens](./tokens.md) | [Orchestration](./orchestration.md) | [Frontier](./frontier.md) | [Workspace Rules](../AGENTS.md)
+* **References:** [Core Principles](../principles/README.md) | [Host Auto-Discovery](../design/autodetect.md) | [P-14 Ergonomics](../principles/ergonomics.md) | [P-02 Confinement](../principles/confinement.md) | [Feature Matrix](./matrix.md) | [Surfaces](./surfaces.md) | [Security](./security.md) | [Editor](./editor.md) | [Tokens](./tokens.md) | [Orchestration](./orchestration.md) | [Frontier](./frontier.md) | [Workspace Rules](../AGENTS.md)
 
 Sharbh follows the principle of sensible defaults. Users launch safely and fast with zero config files. Power users override only specific deltas.
 
@@ -34,6 +34,7 @@ flowchart TD
 | **Editor keys and layout** | Standard CUA keys plus morphing 3-pane layout; Vim and Helix one toggle away | Zero barrier on first launch; fast modal switch with `SPC` leader HUD. | `.srx/config.toml` or palette |
 | **Token budget and context** | `<1k` minimal prompt, `50–100` `SKILL.md` stubs, Stage 1–6 lossless `CAS` ON | Cuts `19.5K–120K+` hello tax from turn one with `read_cas_span` recovery. | `tokens.mode = minimal|full` |
 | **Auth and model routing** | OS-keyring vault, `sticky-cache` pin, local engine auto-detect, Lead-Worker ON | Zero plaintext keys on disk; keeps KV-cache hits and survives HTTP `429`. | `srx auth login` or user config |
+| **Host discovery (`HostDetected`)** | Offline `PATH`, Git/SSH identity, redacted proxy hints, CLI footprint `stat` ([autodetect.md](../design/autodetect.md)) | Zero startup egress, zero Keychain prompts, strictly below `UserGlobal`. | `[host_discovery]` `OrgMdm` clamps or `UserGlobal` |
 | **VCS and checkpoints** | Auto-detect repo hash (`SHA-1` for new repos), CoW worktrees, shadow `ghost_commit` ON | Protects main history; detects Git 3.0 `SHA-256` automatically. | `srx init --sha256`, `vcs.cow` |
 | **Workers and resource caps** | `L2`–`L4` workers lazy (`0 MB` idle); `compute.routes.* = local`; LRU LSP (`400 MB–2 GB`); VAD `<15 MB` | Keeps 16 GB laptops fast with zero Docker, K8s, or auto-cloud bills. | `srx compute`, user config |
 | **Collaboration and blobs** | Local Git refs (`refs/sharbh/*`), `LocalCrdtStore`, LAN `iroh` P2P, `BEP 27` `private=1` ON | Zero SaaS accounts needed; blocks public DHT metadata leaks. | `srx collab relay`, `--public` |

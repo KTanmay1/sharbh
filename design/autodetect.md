@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
 * **Date:** `2026-12-31`
-* **Status:** Draft (Post-Review Revision)
+* **Status:** Implemented
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Review Report](./critique.md) | [Settings Matrix](./settings.md) | [Quota Design](./quota.md) | [ADR-0030](../adr/0030-quota.md) | [Auth Spec](../features/auth.md) | [Defaults Spec](../features/defaults.md) | [Orca Dossier](../dossiers/orca/README.md) | [Protocol Spec](../specs/proto.md) | [Kernel Spec](../specs/kernel.md) | [Sandbox Spec](../specs/sandbox.md) | [Surfaces Spec](../specs/surfaces.md)
 
@@ -46,7 +46,7 @@ Explicit user-override env vars (`NO_COLOR`, `EDITOR`, `VISUAL`, `XDG_*`) keep t
 ## Goals
 
 * Complete Phase 0 sync probes in `< 1 ms` and overall cold start in `< 150 ms` with zero outbound packets.
-* Trigger zero macOS Keychain prompts, write zero external files, add `0` Cargo dependencies, and keep `srx-kernel.db` at `user_version = 23`.
+* Trigger zero macOS Keychain prompts, write zero external files, add `0` Cargo dependencies, and keep `srx-kernel.db` at `user_version = 26`.
 * Auto-activate same-UID loopback LLM servers under `TrustRing::Local` after hardened `/v1/models` checks and post-connect peer-UID verification.
 * Keep raw host observations (`ObservedState`) separate from query-time policy verdicts (`PolicyVerdict`) inside an ephemeral in-memory `ShadowAccountInventory`.
 * Seal shell-local API keys locally inside `srx auth activate` using 2-segment `keychain://srx/<provider>-<fp>`, then register via current `0x0094` and `0x032E`.
@@ -113,7 +113,7 @@ flowchart LR
     Snap -->|"0x0381 (force_refresh)"| Status["CMD_HOST_DISCOVERY_STATUS"]
     Snap -->|"0x0382"| Explain["CMD_CONFIG_EXPLAIN"]
     Snap -->|"DaemonEventFrame"| UI["srx / srx-tui / srx-ui"]
-    UI -->|"Local Keychain seal + 0x0094 / 0x032E"| Auth["llm_accounts (v23)"]
+    UI -->|"Local Keychain seal + 0x0094 / 0x032E"| Auth["llm_accounts (v26)"]
 ```
 
 ### 1. Minimal `v1` Crate Boundaries (Zero New Cargo Dependencies)
@@ -122,7 +122,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `srx-proto` | `EXT_CAP_HOST_DISCOVERY_V1 = "host_discovery_v1"`, `0x0381`, `0x0382`, `#![no_std]` DTOs, reuse `LocalRpcClient::connect_with_ext_caps` and `has_ext_cap()`. | Keep `CapFlags` bits `52..=63` free, `ConfigLayer` (`0..=4`), `0x0012`, `0x006D`, `0x0094`, and `srx_mobile.h` frozen. |
 | `srx-sandbox-sys` | Add `listener_uid_for_addr(addr: SocketAddr) -> PortOwnerVerdict` in `memory.rs`. | Stay a zero-workspace-dep leaf crate (`unsafe_code = "deny"` only where needed). |
-| `srx-kernel` | Canonical provider env table (with default `BillingClass`), 3-knob `[host_discovery]` clamps in `config.rs`, `HostProbeEnv`, bounded INI Git reader, RFC 3986 proxy stripper, Tier 0/0.5/1 `PATH` builder, `ShadowAccountInventory`. | Zero `gix-config` dep; zero SQLite migration (`user_version = 23`). |
+| `srx-kernel` | Canonical provider env table (with default `BillingClass`), 3-knob `[host_discovery]` clamps in `config.rs`, `HostProbeEnv`, bounded INI Git reader, RFC 3986 proxy stripper, Tier 0/0.5/1 `PATH` builder, `ShadowAccountInventory`. | Zero `gix-config` dep; zero SQLite migration (`user_version = 26`). |
 | `srx-llm` | Harden `probe.rs` across all `DEFAULT_PROBE_PORTS` (`11434`, `8080`, `1234`, `8000`, `30000`, `12434`, `10002`). | No new `srx-sandbox-sys` edge. |
 | `srxd` | Phase 0/1A/1B engine, post-connect UID check, `std::sync::RwLock<Arc<HostDiscoverySnapshot>>`, `Lane::Quota`, parity test vs `is_blocked_env_key`. | Zero `srx-llm`, `rustls`, or `iroh` linkage. |
 | `srx`, `srx-tui`, `srx-ui` | Reuse `srx-kernel` env table in `scan.rs`, local Keychain seal (`keychain://srx/<provider>-<fp>`) + `0x0094`/`0x032E`, compose diagnostics in `main.rs`/`diag.rs`, two-section views. | No edits to `srx-sandbox`, `srx-relay`, or `srx-mobile`. |
@@ -354,7 +354,7 @@ Pair `OrgMdm` 3-knob clamps and `srx doctor --json` diagnostics for enterprise s
 
 * **Security and Privacy:** Never store secret values, raw emails, or proxy `userinfo@` in snapshots, logs, or SQLite. Enforce `O_NOFOLLOW | O_NONBLOCK`, `fstat().is_file()`, and post-connect peer-UID verification. Reject `tv`/`tv_kiosk` `force_refresh` with `DaemonError::Policy`.
 * **Performance and Latency:** Complete Phase 0 in `< 1 ms` (zero subprocesses), Phase 1A in `<= 100 ms`, overall cold start in `< 150 ms`, and Phase 1B in `<= 1500 ms`. Route `0x0381` and `0x0382` on `Lane::Quota` with zero background poll loops.
-* **Rollout and Rollback:** Keep `srx-kernel.db` at `user_version = 23`, `ConfigLayer` at `0..=4`, and all `v1` RPCs frozen. Disable at runtime with `[host_discovery].enabled = false` or downgrade the binary with zero data migration.
+* **Rollout and Rollback:** Keep `srx-kernel.db` at `user_version = 26`, `ConfigLayer` at `0..=4`, and all `v1` RPCs frozen. Disable at runtime with `[host_discovery].enabled = false` or downgrade the binary with zero data migration.
 
 ## Key Decisions and Rollout Staging
 
@@ -476,7 +476,7 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
   * `CMD_CONFIG_EXPLAIN` (`0x0382`) enforces `BuiltIn < HostDetected < UserGlobal < TrustedRepoHead < Cli < OrgMdm`.
   * `0x0381` and `0x0382` route to `Lane::Quota`; `force_refresh: true` from `tv`/`tv_kiosk` returns `DaemonError::Policy` and debounces concurrent calls (`>= 2 s`).
   * `srx auth activate` seals locally into 2-segment `keychain://srx/<provider>-<fp>`, registers via `0x0094` and `0x032E`, fails closed without Secret Service on headless Linux, and uploads zero shell env maps over IPC.
-  * `N-4` clients decode `0x0012`, `0x006D`, and `0x0094` unchanged; `srx-kernel.db` stays at `user_version = 23`; `srx-sandbox::DoctorReport` stays unchanged.
+  * `N-4` clients decode `0x0012`, `0x006D`, and `0x0094` unchanged; `srx-kernel.db` stays at `user_version = 26`; `srx-sandbox::DoctorReport` stays unchanged.
 * **Coverage and Docs:**
   Run `cargo llvm-cov --package srx-kernel --package srxd --summary-only` and confirm `>= 80%` line coverage on `discovery.rs` modules.
   Run `cargo xtask docs check` and verify zero errors on modified documents.

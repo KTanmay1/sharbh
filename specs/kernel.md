@@ -2066,6 +2066,15 @@ pub trait PlanEngine: Send + Sync {
 
 ---
 
+### 6.9 Offline Host Discovery and Shadow Defaults ([autodetect.md](../design/autodetect.md))
+
+* **Policy clamps:** `HostDiscoveryConfig` defines three tighten-only `OrgMdm` booleans under `[host_discovery]`. Repository configs fail closed with `ConfigWeakenDenied` when they relax any clamp.
+* **Probe trait:** `HostProbeEnv` abstracts filesystem metadata, environment names, and safe path checks. `NativeHostProbeEnv` uses `srx-sys::fs` (`O_NOFOLLOW | O_NONBLOCK`) with zero token reads.
+* **Shadow defaults:** `srx-kernel::discovery` parses bounded Git and SSH INI files (depth `<= 2`, zero `gix-config` dependency). It strips RFC 3986 proxy `userinfo@` and runs `SecretMatcher::redact`.
+* **Inventory:** `ShadowAccountInventory` stores non-PII `account_fp` entries in memory only. It separates `ObservedState` from query-time `PolicyVerdict`. It adds zero SQLite migrations (`srx-kernel.db` stays at `user_version = 26`).
+
+---
+
 ### Release Updater Rollback and `UpdateRelease` Policy (`ADR-0043`)
 
 * **Sidecar state:** Prefix-scoped `<prefix>/.srx-update-state.toml` (`0600` / user DACL, `<= 64 KiB`, atomic writes) tracks `UpdatePhase`, `active_version`, `previous_version`, `active_schema_version`, `previous_schema_version`, `boot_attempts`, `boot_healthy`, `last_verified_utc_secs`, `min_allowed_semver`, `active_root_json`, and monotonic `TUF` counters outside `srx-kernel.db`.

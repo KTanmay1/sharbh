@@ -1435,6 +1435,15 @@ pub trait ComputerControl: Send + Sync {
 
 ---
 
+### 6.15 Offline Host Auto-Discovery Surfaces ([autodetect.md](../design/autodetect.md))
+
+* **Two-section view:** `srx`, `srx-tui`, and `srx-ui` display **Shadow Defaults (`HostDetected`)** and **Detected Accounts (Live Inventory)** separately. Each view scrubs control and invisible characters.
+* **CLI activation:** `srx auth activate <fp> --ring <local|org_zdr|personal>` seals shell-local API keys via `srx-proxy --keychain-set` into `keychain://srx/<provider>-<fp>`. It registers references via `0x0094` and `0x032E`.
+* **Recovery card:** When zero active accounts pass policy, surfaces show a turn-one recovery hint for `srx auth activate`, `srx wrap`, or API key env vars.
+* **Capability and kiosk guards:** `srx`, `srx-tui`, and `srx-ui` negotiate `EXT_CAP_HOST_DISCOVERY_V1` and return `Ok(None)` on older daemons. `srxd` and `DesktopShell` reject `0x0381` and `0x0382` on `tv` and `tv_kiosk` surfaces.
+
+---
+
 ## Research Evidence Base
 
 | Paper | Relation | Domain | Normative Grounding in This Spec |

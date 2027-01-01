@@ -1124,6 +1124,14 @@ CI enforces every row below before merging changes to `srx-policy`, `srx-sandbox
 
 ---
 
+### Loopback Port Owner Verification ([autodetect.md](../design/autodetect.md))
+
+* `srx-sandbox-sys::memory` defines `PortOwnerVerdict` (`SameUid`, `OtherUid`, `Unknown`) and `listener_uid_for_addr(SocketAddr)`.
+* On macOS, it inspects `PROC_PIDTBSDINFO` (`136 B`). On Linux, it parses `/proc/net/tcp` and `/proc/net/tcp6` column `7` (`uid`).
+* `srxd` runs `listener_uid_for_addr` after TCP connect and before any HTTP byte leaves the process. It sends zero bytes to `OtherUid` or `Unknown` sockets.
+
+---
+
 ## Research Evidence Base
 
 | Paper | Relation | Domain | Normative Grounding in This Spec |
