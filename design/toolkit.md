@@ -409,6 +409,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `dc2aa2923` | Closed M38 bare-CSI, hyphen/colon/PEM CSI, and unterminated C1-OSC K-INV-12 redaction bypasses in `srx-policy` and `srx-kit` (`c9bb499b`/`d3a0b93c`). |
 | `Tantrh/sharbh` | `060063028` | Hardened GPUI Desktop Batches 10-12 presenters in `srx-ui` against ANSI, BiDi, unsafe links, unclamped gauges, and unbounded items. |
 | `Tantrh/sharbh` | `d266a2828` | Closed M40 bare-ESC, inline-CSI token, multi-secret `raw_soft` CSI, and preallocation cap gaps in `srx-policy` and `srx-kit` (`739990f9`/`44825344`). |
+| `Tantrh/sharbh` | `2b886a6e0` | Hardened GPUI Desktop Batches 7-9 presenters in `srx-ui` against ANSI, BiDi, and unbounded items. |
 
 ---
 
