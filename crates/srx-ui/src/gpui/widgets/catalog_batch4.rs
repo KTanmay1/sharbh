@@ -7,6 +7,10 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_RADIO_OPTIONS: usize = 64;
+const MAX_PROPERTY_ROWS: usize = 128;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -25,7 +29,7 @@ pub fn render_range_slider_div(
 ) -> Div {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let id = id.into();
-    let selector = format!("range-slider:{id}");
+    let selector = sanitized_selector("range-slider", &id);
     let ring = model.is_focused() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
@@ -33,11 +37,12 @@ pub fn render_range_slider_div(
         style.fg
     };
     let start_pct = if model.is_range() {
-        f32::from(model.thumb_ratio_bps(model.low())) / 10_000.0
+        (f32::from(model.thumb_ratio_bps(model.low()).min(10_000)) / 10_000.0).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let end_pct = f32::from(model.thumb_ratio_bps(model.high())) / 10_000.0;
+    let end_pct =
+        (f32::from(model.thumb_ratio_bps(model.high()).min(10_000)) / 10_000.0).clamp(0.0, 1.0);
     let width_pct = (end_pct - start_pct).clamp(0.0, 1.0);
 
     div()
@@ -65,7 +70,7 @@ pub fn render_range_slider_div(
                 .min_w_0()
                 .gap(px(6.0))
                 .text_xs()
-                .child(div().text_color(fg).child(model.label().to_owned()))
+                .child(div().text_color(fg).child(sanitize_ui_text(model.label())))
                 .child(
                     div()
                         .text_color(if model.is_read_only() {
@@ -73,7 +78,7 @@ pub fn render_range_slider_div(
                         } else {
                             style.accent
                         })
-                        .child(model.format_display()),
+                        .child(sanitize_ui_text(&model.format_display())),
                 ),
         )
         .child(
@@ -118,7 +123,7 @@ pub fn render_radio_group_div(
 ) -> Div {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let id = id.into();
-    let selector = format!("radio-group:{id}");
+    let selector = sanitized_selector("radio-group", &id);
     let selected = model.selected_index();
     let active = model.active_index();
     let ring = model.is_focused() && show_ring(style);
@@ -133,7 +138,7 @@ pub fn render_radio_group_div(
         RadioOrientation::Vertical => items.flex_col(),
         RadioOrientation::Horizontal => items.flex_row().flex_wrap(),
     };
-    for (idx, opt) in model.options().iter().enumerate() {
+    for (idx, opt) in model.options().iter().take(MAX_RADIO_OPTIONS).enumerate() {
         let is_selected = selected == Some(idx);
         let is_active = active == Some(idx);
         let border_c = if is_selected || (is_active && ring) {
@@ -162,7 +167,7 @@ pub fn render_radio_group_div(
                 .border_color(border_c)
                 .text_xs()
                 .text_color(fg_c)
-                .child(opt.format_marker(is_selected)),
+                .child(sanitize_ui_text(&opt.format_marker(is_selected))),
         );
     }
 
@@ -178,7 +183,7 @@ pub fn render_radio_group_div(
             div()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(items)
 }
@@ -201,7 +206,7 @@ pub fn render_pagination_bar_div(
 ) -> Div {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let id = id.into();
-    let selector = format!("pagination-bar:{id}");
+    let selector = sanitized_selector("pagination-bar", &id);
     let ring = model.is_focused() && show_ring(style);
 
     div()
@@ -226,12 +231,12 @@ pub fn render_pagination_bar_div(
         .child(
             div()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(
             div()
                 .text_color(style.fg)
-                .child(model.format_bar(max_chars)),
+                .child(sanitize_ui_text(&model.format_bar(max_chars.min(256)))),
         )
 }
 
@@ -253,7 +258,7 @@ pub fn render_property_inspector_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("property-inspector:{id}");
+    let selector = sanitized_selector("property-inspector", &id);
     let mut container = div()
         .debug_selector(move || selector.clone())
         .flex()
@@ -276,11 +281,12 @@ pub fn render_property_inspector_div(
                 .min_w_0()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned())
+                .child(sanitize_ui_text(model.label()))
                 .child(format!("{} rows", model.filtered_count())),
         );
 
-    for entry in model.visible_entries(max_rows) {
+    let limit = max_rows.min(MAX_PROPERTY_ROWS);
+    for entry in model.visible_entries(limit) {
         let ro_tag = if entry.read_only { " [RO]" } else { "" };
         container = container.child(
             div()
@@ -293,17 +299,17 @@ pub fn render_property_inspector_div(
                 .overflow_hidden()
                 .gap(px(6.0))
                 .text_xs()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_color(style.muted)
-                        .child(format!("[{}] {}{}", entry.section, entry.key, ro_tag)),
-                )
+                .child(div().min_w_0().text_color(style.muted).child(format!(
+                    "[{}] {}{}",
+                    sanitize_ui_text(&entry.section),
+                    sanitize_ui_text(&entry.key),
+                    ro_tag
+                )))
                 .child(
                     div()
                         .min_w_0()
                         .text_color(style.fg)
-                        .child(entry.value.clone()),
+                        .child(sanitize_ui_text(&entry.value)),
                 ),
         );
     }
@@ -327,7 +333,7 @@ pub fn render_alert_banner_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("alert-banner:{id}");
+    let selector = sanitized_selector("alert-banner", &id);
     if model.is_dismissed() {
         return div()
             .debug_selector(move || selector.clone())
@@ -363,7 +369,7 @@ pub fn render_alert_banner_div(
         .border_color(border_c)
         .text_xs()
         .text_color(fg_c)
-        .child(model.format_banner())
+        .child(sanitize_ui_text(&model.format_banner()))
 }
 
 /// Renders an inline [`AlertBannerModel`] element.
@@ -373,4 +379,44 @@ pub fn render_alert_banner(
     style: &ControlStyle,
 ) -> AnyElement {
     render_alert_banner_div(id, model, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{PropertyEntry, RadioOption};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch4_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let slider = RangeSliderModel::range(1, dirty, 0, 100, 1, 20, 80).with_unit(dirty);
+        let options = (0..100u64).map(|i| RadioOption::new(i, dirty)).collect();
+        let radio =
+            RadioGroupModel::new(2, dirty, options, RadioOrientation::Vertical).with_selected(0);
+        let pager = PaginationBarModel::new(3, dirty, 2, 10);
+        let entries = (0..200u64)
+            .map(|i| PropertyEntry::new(i, dirty, dirty, dirty))
+            .collect();
+        let inspector = PropertyInspectorModel::new(4, dirty, entries);
+        let banner =
+            AlertBannerModel::new(5, ToastSeverity::Fail, dirty, dirty).with_action_label(dirty);
+        let mut dismissed = banner.clone();
+        dismissed.dismiss();
+
+        let _ = render_range_slider_div(dirty, &slider, &style);
+        let _ = render_radio_group_div(dirty, &radio, &style);
+        let _ = render_pagination_bar_div(dirty, &pager, usize::MAX, &style);
+        let _ = render_property_inspector_div(dirty, &inspector, usize::MAX, &style);
+        let _ = render_alert_banner_div(dirty, &banner, &style);
+        let _ = render_alert_banner_div(dirty, &dismissed, &style);
+    }
 }

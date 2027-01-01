@@ -10,6 +10,12 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_CHIPS: usize = 64;
+const MAX_CONTEXT_MENU_ITEMS: usize = 64;
+const MAX_LOG_STREAM_ROWS: usize = 256;
+const MAX_SHORTCUT_ROWS: usize = 128;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -28,7 +34,7 @@ pub fn render_numeric_stepper_div(
 ) -> Div {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let id = id.into();
-    let selector = format!("numeric-stepper:{id}");
+    let selector = sanitized_selector("numeric-stepper", &id);
     let ring = model.is_focused() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
@@ -58,7 +64,7 @@ pub fn render_numeric_stepper_div(
             div()
                 .text_xs()
                 .text_color(fg)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(
             div()
@@ -86,7 +92,7 @@ pub fn render_numeric_stepper_div(
                         } else {
                             fg
                         })
-                        .child(model.format_display()),
+                        .child(sanitize_ui_text(&model.format_display())),
                 )
                 .child(
                     div()
@@ -119,7 +125,7 @@ pub fn render_chip_group_div(
 ) -> Div {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let id = id.into();
-    let selector = format!("chip-group:{id}");
+    let selector = sanitized_selector("chip-group", &id);
     let active = model.active_index();
     let ring = model.is_focused() && show_ring(style);
 
@@ -131,7 +137,7 @@ pub fn render_chip_group_div(
         .min_w_0()
         .overflow_hidden()
         .gap(px(6.0));
-    for (idx, chip) in model.chips().iter().enumerate() {
+    for (idx, chip) in model.chips().iter().take(MAX_CHIPS).enumerate() {
         let is_active = active == Some(idx);
         let border_c = if chip.selected || (is_active && ring) {
             style.accent
@@ -158,7 +164,7 @@ pub fn render_chip_group_div(
                 .border_color(border_c)
                 .text_xs()
                 .text_color(fg_c)
-                .child(chip.format_marker()),
+                .child(sanitize_ui_text(&chip.format_marker())),
         );
     }
 
@@ -174,7 +180,7 @@ pub fn render_chip_group_div(
             div()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(row)
 }
@@ -196,7 +202,7 @@ pub fn render_context_menu_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("context-menu:{id}");
+    let selector = sanitized_selector("context-menu", &id);
     if !model.is_open() || sealed {
         return div()
             .debug_selector(move || selector.clone())
@@ -224,10 +230,15 @@ pub fn render_context_menu_div(
             div()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         );
 
-    for (idx, item) in model.items().iter().enumerate() {
+    for (idx, item) in model
+        .items()
+        .iter()
+        .take(MAX_CONTEXT_MENU_ITEMS)
+        .enumerate()
+    {
         if item.kind == MenuItemKind::Separator {
             container = container.child(div().w_full().h(px(1.0)).bg(style.border));
             continue;
@@ -252,14 +263,14 @@ pub fn render_context_menu_div(
                     .min_w_0()
                     .text_xs()
                     .text_color(fg)
-                    .child(item.label.clone()),
+                    .child(sanitize_ui_text(&item.label)),
             );
         if let Some(shortcut) = &item.shortcut {
             row = row.child(
                 div()
                     .text_xs()
                     .text_color(style.muted)
-                    .child(shortcut.clone()),
+                    .child(sanitize_ui_text(shortcut)),
             );
         }
         container = container.child(row);
@@ -285,7 +296,7 @@ pub fn render_log_stream_viewer_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("log-stream-viewer:{id}");
+    let selector = sanitized_selector("log-stream-viewer", &id);
     let tail_tag = if model.follow_tail() {
         "[TAIL]"
     } else {
@@ -315,7 +326,7 @@ pub fn render_log_stream_viewer_div(
                 .gap(px(6.0))
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned())
+                .child(sanitize_ui_text(model.label()))
                 .child(format!(
                     "{} {} ({})",
                     model.min_level().marker(),
@@ -324,7 +335,8 @@ pub fn render_log_stream_viewer_div(
                 )),
         );
 
-    for entry in model.visible_entries(max_rows) {
+    let limit = max_rows.min(MAX_LOG_STREAM_ROWS);
+    for entry in model.visible_entries(limit) {
         container = container.child(
             div()
                 .flex()
@@ -336,12 +348,16 @@ pub fn render_log_stream_viewer_div(
                 .gap(px(6.0))
                 .text_xs()
                 .child(div().text_color(style.accent).child(entry.level.marker()))
-                .child(div().text_color(style.muted).child(entry.source.clone()))
+                .child(
+                    div()
+                        .text_color(style.muted)
+                        .child(sanitize_ui_text(&entry.source)),
+                )
                 .child(
                     div()
                         .min_w_0()
                         .text_color(style.fg)
-                        .child(entry.message.clone()),
+                        .child(sanitize_ui_text(&entry.message)),
                 ),
         );
     }
@@ -367,7 +383,7 @@ pub fn render_shortcut_help_sheet_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("shortcut-help-sheet:{id}");
+    let selector = sanitized_selector("shortcut-help-sheet", &id);
     if !model.is_open() || sealed {
         return div()
             .debug_selector(move || selector.clone())
@@ -375,6 +391,7 @@ pub fn render_shortcut_help_sheet_div(
             .h_0()
             .overflow_hidden();
     }
+    let limit = max_rows.min(MAX_SHORTCUT_ROWS);
     let matches = model.filtered_indices();
     let mut container = div()
         .debug_selector(move || selector.clone())
@@ -398,11 +415,11 @@ pub fn render_shortcut_help_sheet_div(
                 .min_w_0()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.title().to_owned())
-                .child(format!("{} shown", matches.len().min(max_rows))),
+                .child(sanitize_ui_text(model.title()))
+                .child(format!("{} shown", matches.len().min(limit))),
         );
 
-    for idx in matches.into_iter().take(max_rows) {
+    for idx in matches.into_iter().take(limit) {
         if let Some(entry) = model.entries().get(idx) {
             container = container.child(
                 div()
@@ -415,17 +432,16 @@ pub fn render_shortcut_help_sheet_div(
                     .overflow_hidden()
                     .gap(px(8.0))
                     .text_xs()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_color(style.fg)
-                            .child(format!("[{}] {}", entry.category, entry.chord)),
-                    )
+                    .child(div().min_w_0().text_color(style.fg).child(format!(
+                        "[{}] {}",
+                        sanitize_ui_text(&entry.category),
+                        sanitize_ui_text(&entry.chord)
+                    )))
                     .child(
                         div()
                             .min_w_0()
                             .text_color(style.muted)
-                            .child(entry.description.clone()),
+                            .child(sanitize_ui_text(&entry.description)),
                     ),
             );
         }
@@ -442,4 +458,52 @@ pub fn render_shortcut_help_sheet(
     style: &ControlStyle,
 ) -> AnyElement {
     render_shortcut_help_sheet_div(id, model, max_rows, sealed, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{ChipItem, LogEntry, LogLevel, MenuItem, ShortcutEntry};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch3_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let stepper = NumericStepperModel::new(1, dirty, 0, 100, 1, 10).with_unit(dirty);
+        let chips = (0..100u64).map(|i| ChipItem::new(i, dirty)).collect();
+        let chip_group = ChipGroupModel::new(2, dirty, chips, true);
+        let mut items = Vec::new();
+        for i in 0..100u64 {
+            if i == 1 {
+                items.push(MenuItem::separator(i));
+            } else {
+                items.push(MenuItem::action(i, dirty).with_shortcut(dirty));
+            }
+        }
+        let menu = ContextMenuModel::new(3, dirty, items, 10, 20, true);
+        let mut logs = LogStreamViewerModel::new(4, dirty);
+        for i in 0..400u64 {
+            logs.push_entry(LogEntry::new(i, i, LogLevel::Warn, dirty, dirty));
+        }
+        let shortcuts = (0..200u64)
+            .map(|i| ShortcutEntry::new(i, dirty, dirty, dirty))
+            .collect();
+        let sheet = ShortcutHelpSheetModel::new(5, dirty, shortcuts, true);
+
+        let _ = render_numeric_stepper_div(dirty, &stepper, &style);
+        let _ = render_chip_group_div(dirty, &chip_group, &style);
+        let _ = render_context_menu_div(dirty, &menu, false, &style);
+        let _ = render_context_menu_div(dirty, &menu, true, &style);
+        let _ = render_log_stream_viewer_div(dirty, &logs, usize::MAX, &style);
+        let _ = render_shortcut_help_sheet_div(dirty, &sheet, usize::MAX, false, &style);
+        let _ = render_shortcut_help_sheet_div(dirty, &sheet, usize::MAX, true, &style);
+    }
 }

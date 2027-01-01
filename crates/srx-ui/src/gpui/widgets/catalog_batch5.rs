@@ -10,6 +10,12 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_TEXT_AREA_ROWS: usize = 256;
+const MAX_COMBOBOX_ROWS: usize = 128;
+const MAX_SEGMENTED_ITEMS: usize = 32;
+const MAX_KPI_SAMPLES: usize = 64;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -28,7 +34,7 @@ pub fn render_text_area_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("text-area:{id}");
+    let selector = sanitized_selector("text-area", &id);
     let ring = model.is_focused() && !model.is_disabled() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
@@ -38,6 +44,7 @@ pub fn render_text_area_div(
     let ro_tag = if model.is_read_only() { " [RO]" } else { "" };
     let empty = model.total_bytes() == 0 && model.line_count() == 1;
 
+    let limit = max_rows.min(MAX_TEXT_AREA_ROWS);
     let mut body = div().flex().flex_col().w_full().min_w_0().gap(px(2.0));
     if empty {
         body = body.child(
@@ -45,11 +52,11 @@ pub fn render_text_area_div(
                 .min_w_0()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.placeholder().to_owned()),
+                .child(sanitize_ui_text(model.placeholder())),
         );
     } else {
-        for idx in 0..model.line_count().min(max_rows) {
-            let line = model.display_line(idx).unwrap_or_default();
+        for idx in 0..model.line_count().min(limit) {
+            let line = sanitize_ui_text(&model.display_line(idx).unwrap_or_default());
             body = body.child(
                 div()
                     .min_w_0()
@@ -87,7 +94,7 @@ pub fn render_text_area_div(
                 .min_w_0()
                 .text_xs()
                 .text_color(style.muted)
-                .child(format!("{}{}", model.label(), ro_tag))
+                .child(format!("{}{}", sanitize_ui_text(model.label()), ro_tag))
                 .child(format!(
                     "{}L · {}B",
                     model.line_count(),
@@ -117,17 +124,17 @@ pub fn render_combobox_div(
 ) -> Div {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let id = id.into();
-    let selector = format!("combobox:{id}");
+    let selector = sanitized_selector("combobox", &id);
     let ring = model.is_focused() && show_ring(style);
     let display = if !model.query().is_empty() {
-        model.query().to_owned()
+        sanitize_ui_text(model.query())
     } else if let Some(sel) = model.selected_index() {
-        model
-            .options()
-            .get(sel)
-            .map_or_else(|| model.placeholder().to_owned(), |o| o.label.clone())
+        model.options().get(sel).map_or_else(
+            || sanitize_ui_text(model.placeholder()),
+            |o| sanitize_ui_text(&o.label),
+        )
     } else {
-        model.placeholder().to_owned()
+        sanitize_ui_text(model.placeholder())
     };
 
     let mut container = div()
@@ -159,13 +166,14 @@ pub fn render_combobox_div(
                 .child(
                     div()
                         .text_color(style.muted)
-                        .child(model.label().to_owned()),
+                        .child(sanitize_ui_text(model.label())),
                 )
                 .child(div().min_w_0().text_color(style.fg).child(display)),
         );
 
     if model.is_open() && !sealed {
         let active = model.active_filtered_index();
+        let limit = max_rows.min(MAX_COMBOBOX_ROWS);
         let mut popup = div()
             .flex()
             .flex_col()
@@ -178,7 +186,7 @@ pub fn render_combobox_div(
             .bg(style.bg)
             .border_1()
             .border_color(style.border);
-        for (f_idx, &raw_idx) in model.filtered_indices().iter().take(max_rows).enumerate() {
+        for (f_idx, &raw_idx) in model.filtered_indices().iter().take(limit).enumerate() {
             if let Some(opt) = model.options().get(raw_idx) {
                 let is_active = active == Some(f_idx);
                 let is_selected = model.selected_index() == Some(raw_idx);
@@ -201,7 +209,7 @@ pub fn render_combobox_div(
                         })
                         .text_xs()
                         .text_color(fg)
-                        .child(opt.label.clone()),
+                        .child(sanitize_ui_text(&opt.label)),
                 );
             }
         }
@@ -229,7 +237,7 @@ pub fn render_segmented_control_div(
 ) -> Div {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let id = id.into();
-    let selector = format!("segmented-control:{id}");
+    let selector = sanitized_selector("segmented-control", &id);
     let selected = model.selected_index();
     let active = model.active_index();
     let ring = model.is_focused() && show_ring(style);
@@ -242,7 +250,7 @@ pub fn render_segmented_control_div(
         .min_w_0()
         .overflow_hidden()
         .gap(px(4.0));
-    for (idx, item) in model.items().iter().enumerate() {
+    for (idx, item) in model.items().iter().take(MAX_SEGMENTED_ITEMS).enumerate() {
         let is_selected = selected == Some(idx);
         let is_active = active == Some(idx);
         let border_c = if is_selected || (is_active && ring) {
@@ -270,7 +278,7 @@ pub fn render_segmented_control_div(
                 .border_color(border_c)
                 .text_xs()
                 .text_color(fg_c)
-                .child(item.format_marker(is_selected)),
+                .child(sanitize_ui_text(&item.format_marker(is_selected))),
         );
     }
 
@@ -286,7 +294,7 @@ pub fn render_segmented_control_div(
             div()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(row)
 }
@@ -308,7 +316,7 @@ pub fn render_tooltip_popover_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("tooltip-popover:{id}");
+    let selector = sanitized_selector("tooltip-popover", &id);
     if !model.is_open() || sealed {
         return div()
             .debug_selector(move || selector.clone())
@@ -335,13 +343,13 @@ pub fn render_tooltip_popover_div(
             div()
                 .min_w_0()
                 .text_color(style.fg)
-                .child(model.title().to_owned()),
+                .child(sanitize_ui_text(model.title())),
         )
         .child(
             div()
                 .min_w_0()
                 .text_color(style.muted)
-                .child(model.body().to_owned()),
+                .child(sanitize_ui_text(model.body())),
         )
 }
 
@@ -362,7 +370,7 @@ pub fn render_kpi_stat_card_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("kpi-stat-card:{id}");
+    let selector = sanitized_selector("kpi-stat-card", &id);
     let border_c = match model.severity() {
         ToastSeverity::Fail => style.danger,
         ToastSeverity::Pass | ToastSeverity::Warn => style.accent,
@@ -394,16 +402,24 @@ pub fn render_kpi_stat_card_div(
                 .child(
                     div()
                         .text_color(style.muted)
-                        .child(model.title().to_owned()),
+                        .child(sanitize_ui_text(model.title())),
                 )
-                .child(div().text_color(border_c).child(model.format_delta())),
+                .child(
+                    div()
+                        .text_color(border_c)
+                        .child(sanitize_ui_text(&model.format_delta())),
+                ),
         )
         .child(
             div()
                 .min_w_0()
                 .text_xs()
                 .text_color(style.fg)
-                .child(format!("{}{}", model.value(), model.unit())),
+                .child(format!(
+                    "{}{}",
+                    sanitize_ui_text(model.value()),
+                    sanitize_ui_text(model.unit())
+                )),
         );
 
     if !model.samples().is_empty() {
@@ -416,8 +432,8 @@ pub fn render_kpi_stat_card_div(
             .h(px(18.0))
             .gap(px(2.0))
             .overflow_hidden();
-        for &s in model.samples() {
-            let h = ((f32::from(s) / 10_000.0) * 18.0).clamp(2.0, 18.0);
+        for &s in model.samples().iter().take(MAX_KPI_SAMPLES) {
+            let h = ((f32::from(s.min(10_000)) / 10_000.0) * 18.0).clamp(2.0, 18.0);
             spark = spark.child(div().w(px(6.0)).h(px(h)).rounded(px(1.0)).bg(border_c));
         }
         card = card.child(spark);
@@ -432,4 +448,47 @@ pub fn render_kpi_stat_card(
     style: &ControlStyle,
 ) -> AnyElement {
     render_kpi_stat_card_div(id, model, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{ActionItemModel, SegmentItem};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch5_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let area = TextAreaModel::new(1, dirty, dirty).with_text(dirty);
+        let options = (0..200u64)
+            .map(|i| ActionItemModel::new(i, dirty, dirty))
+            .collect();
+        let mut combo = ComboboxModel::new(2, dirty, dirty, options).with_selected(0);
+        combo.open();
+        let segments = (0..64u64).map(|i| SegmentItem::new(i, dirty)).collect();
+        let seg = SegmentedControlModel::new(3, dirty, segments).with_selected(0);
+        let tip = TooltipPopoverModel::new(4, dirty, dirty, 10, 20, true);
+        let mut kpi = KpiStatCardModel::new(5, dirty, dirty, ToastSeverity::Pass)
+            .with_unit(dirty)
+            .with_delta_bps(250);
+        for _ in 0..200 {
+            kpi.push_sample(u16::MAX);
+        }
+
+        let _ = render_text_area_div(dirty, &area, usize::MAX, &style);
+        let _ = render_combobox_div(dirty, &combo, usize::MAX, false, &style);
+        let _ = render_combobox_div(dirty, &combo, usize::MAX, true, &style);
+        let _ = render_segmented_control_div(dirty, &seg, &style);
+        let _ = render_tooltip_popover_div(dirty, &tip, false, &style);
+        let _ = render_tooltip_popover_div(dirty, &tip, true, &style);
+        let _ = render_kpi_stat_card_div(dirty, &kpi, &style);
+    }
 }

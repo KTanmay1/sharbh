@@ -8,6 +8,11 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_TAB_PANEL_PAGES: usize = 32;
+const MAX_TAB_PANEL_ROWS: usize = 128;
+const MAX_WIZARD_STEPS: usize = 32;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -25,13 +30,13 @@ pub fn render_split_divider_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("split-divider:{id}");
+    let selector = sanitized_selector("split-divider", &id);
     let ring = model.is_focused() && show_ring(style);
     let axis = match model.orientation() {
         SplitTabOrientation::Row => "Row",
         SplitTabOrientation::Column => "Col",
     };
-    let ratio_pct = model.effective_ratio_bp() / 100;
+    let ratio_pct = model.effective_ratio_bp().min(10_000) / 100;
     let state_tag = if model.is_disabled() {
         " [-]"
     } else if model.is_dragging() {
@@ -73,7 +78,7 @@ pub fn render_split_divider_div(
                         } else {
                             style.fg
                         })
-                        .child(format!("{}{}", model.label(), state_tag)),
+                        .child(format!("{}{}", sanitize_ui_text(model.label()), state_tag)),
                 )
                 .child(
                     div()
@@ -130,7 +135,7 @@ pub fn render_search_filter_bar_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("search-filter-bar:{id}");
+    let selector = sanitized_selector("search-filter-bar", &id);
     let ring = model.is_focused() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
@@ -145,9 +150,9 @@ pub fn render_search_filter_bar_div(
         ""
     };
     let body_text = if model.query().is_empty() {
-        model.placeholder().to_owned()
+        sanitize_ui_text(model.placeholder())
     } else {
-        model.query().to_owned()
+        sanitize_ui_text(model.query())
     };
     let body_color = if model.query().is_empty() || model.is_disabled() {
         style.muted
@@ -186,7 +191,7 @@ pub fn render_search_filter_bar_div(
                 .text_xs()
                 .child(div().text_color(style.muted).child(format!(
                     "{}{}",
-                    model.label(),
+                    sanitize_ui_text(model.label()),
                     state_tag
                 )))
                 .child(div().text_color(style.muted).child(format!(
@@ -268,7 +273,7 @@ pub fn render_empty_state_card_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("empty-state:{id}");
+    let selector = sanitized_selector("empty-state", &id);
     let ring = model.is_focused() && show_ring(style);
     let accent_c = match model.severity() {
         ToastSeverity::Fail => style.danger,
@@ -299,17 +304,22 @@ pub fn render_empty_state_card_div(
                 .gap(px(6.0))
                 .text_xs()
                 .child(div().text_color(accent_c).child(model.severity().marker()))
-                .child(div().text_color(style.fg).child(model.title().to_owned())),
+                .child(
+                    div()
+                        .text_color(style.fg)
+                        .child(sanitize_ui_text(model.title())),
+                ),
         )
         .child(
             div()
                 .min_w_0()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.body().to_owned()),
+                .child(sanitize_ui_text(model.body())),
         );
 
     if let Some(action) = model.action_label() {
+        let action = sanitize_ui_text(action);
         let disabled = model.is_action_disabled();
         card = card.child(
             div()
@@ -330,7 +340,7 @@ pub fn render_empty_state_card_div(
                         .child(if disabled {
                             format!("[-] {action}")
                         } else {
-                            action.to_owned()
+                            action
                         }),
                 ),
         );
@@ -355,7 +365,7 @@ pub fn render_tab_panel_container_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("tab-panel:{id}");
+    let selector = sanitized_selector("tab-panel", &id);
     let ring = model.is_focused() && show_ring(style);
 
     let mut strip = div()
@@ -366,7 +376,7 @@ pub fn render_tab_panel_container_div(
         .min_w_0()
         .gap(px(4.0))
         .text_xs();
-    for (idx, page) in model.pages().iter().enumerate() {
+    for (idx, page) in model.pages().iter().take(MAX_TAB_PANEL_PAGES).enumerate() {
         let selected = idx == model.active_index();
         strip = strip.child(
             div()
@@ -382,18 +392,19 @@ pub fn render_tab_panel_container_div(
                 } else {
                     style.muted
                 })
-                .child(page.format_marker(selected)),
+                .child(sanitize_ui_text(&page.format_marker(selected))),
         );
     }
 
+    let limit = max_rows.min(MAX_TAB_PANEL_ROWS);
     let mut body = div().flex().flex_col().w_full().min_w_0().gap(px(2.0));
-    for line in model.visible_lines(max_rows) {
+    for line in model.visible_lines(limit) {
         body = body.child(
             div()
                 .min_w_0()
                 .text_xs()
                 .text_color(style.fg)
-                .child(line.clone()),
+                .child(sanitize_ui_text(line)),
         );
     }
 
@@ -415,7 +426,7 @@ pub fn render_tab_panel_container_div(
                 .min_w_0()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(strip)
         .child(body)
@@ -438,7 +449,7 @@ pub fn render_stepper_wizard_div(
     style: &ControlStyle,
 ) -> Div {
     let id = id.into();
-    let selector = format!("stepper-wizard:{id}");
+    let selector = sanitized_selector("stepper-wizard", &id);
     let ring = model.is_focused() && show_ring(style);
 
     let mut steps_el = div().flex().w_full().min_w_0().gap(px(4.0)).text_xs();
@@ -446,7 +457,7 @@ pub fn render_stepper_wizard_div(
         WizardOrientation::Horizontal => steps_el.flex_row().flex_wrap(),
         WizardOrientation::Vertical => steps_el.flex_col(),
     };
-    for (idx, step) in model.steps().iter().enumerate() {
+    for (idx, step) in model.steps().iter().take(MAX_WIZARD_STEPS).enumerate() {
         let active = idx == model.active_index();
         steps_el = steps_el.child(
             div()
@@ -462,7 +473,7 @@ pub fn render_stepper_wizard_div(
                 } else {
                     style.muted
                 })
-                .child(step.format_row()),
+                .child(sanitize_ui_text(&step.format_row())),
         );
     }
 
@@ -484,20 +495,21 @@ pub fn render_stepper_wizard_div(
                 .min_w_0()
                 .text_xs()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(steps_el);
 
-    if let Some(active) = model.active_step()
-        && !active.detail.is_empty()
-    {
-        root = root.child(
-            div()
-                .min_w_0()
-                .text_xs()
-                .text_color(style.muted)
-                .child(active.detail.clone()),
-        );
+    if let Some(active) = model.active_step() {
+        let detail = sanitize_ui_text(&active.detail);
+        if !detail.is_empty() {
+            root = root.child(
+                div()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(style.muted)
+                    .child(detail),
+            );
+        }
     }
     root
 }
@@ -509,4 +521,42 @@ pub fn render_stepper_wizard(
     style: &ControlStyle,
 ) -> AnyElement {
     render_stepper_wizard_div(id, model, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{TabPanelPage, WizardStep};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch6_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let split = SplitDividerModel::new(1, dirty, SplitTabOrientation::Row, u16::MAX, 4);
+        let search = SearchFilterBarModel::new(2, dirty, dirty).with_query(dirty);
+        let empty =
+            EmptyStateCardModel::new(3, ToastSeverity::Warn, dirty, dirty).with_action(dirty);
+        let pages = (0..64u64)
+            .map(|i| TabPanelPage::new(i, dirty, (0..256).map(|_| dirty.to_owned()).collect()))
+            .collect();
+        let tabs = TabPanelContainerModel::new(4, dirty, pages);
+        let steps = (0..64u64)
+            .map(|i| WizardStep::new(i, dirty, dirty))
+            .collect();
+        let wizard = StepperWizardModel::new(5, dirty, steps).with_active(0);
+
+        let _ = render_split_divider_div(dirty, &split, &style);
+        let _ = render_search_filter_bar_div(dirty, &search, &style);
+        let _ = render_empty_state_card_div(dirty, &empty, &style);
+        let _ = render_tab_panel_container_div(dirty, &tabs, usize::MAX, &style);
+        let _ = render_stepper_wizard_div(dirty, &wizard, &style);
+    }
 }
