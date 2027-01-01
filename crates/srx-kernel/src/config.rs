@@ -3453,6 +3453,384 @@ pub fn resolve_surface_config_layers(
     cfg
 }
 
+/// Result of resolving `[surface]` config against an OS `OrgMdm` policy loader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceConfigResolution {
+    pub config: SurfaceConfig,
+    pub org_mdm_loaded: bool,
+    pub org_mdm_failed_closed: bool,
+}
+
+#[derive(Default)]
+struct ExtractedMdmSurface {
+    max_fidelity: Option<String>,
+    density: Option<String>,
+    chrome_posture: Option<String>,
+    min_opacity_pct: Option<u8>,
+    disable_low_contrast_opt_in: Option<bool>,
+}
+
+impl ExtractedMdmSurface {
+    fn set_max_fidelity(&mut self, raw: &str) -> Result<(), KernelError> {
+        let parsed = srx_proto::FidelityProfile::parse_str(raw).ok_or_else(|| {
+            KernelError::ConfigWeakenDenied("invalid org mdm surface.max_fidelity".to_owned())
+        })?;
+        let canon = parsed.as_str().to_owned();
+        if self.max_fidelity.as_ref().is_some_and(|cur| cur != &canon) {
+            return Err(KernelError::ConfigWeakenDenied(
+                "conflicting org mdm surface.max_fidelity".to_owned(),
+            ));
+        }
+        self.max_fidelity = Some(canon);
+        Ok(())
+    }
+
+    fn set_density(&mut self, raw: &str) -> Result<(), KernelError> {
+        let parsed = srx_proto::UiDensity::parse_str(raw).ok_or_else(|| {
+            KernelError::ConfigWeakenDenied("invalid org mdm surface.locked_density".to_owned())
+        })?;
+        let canon = parsed.as_str().to_owned();
+        if self.density.as_ref().is_some_and(|cur| cur != &canon) {
+            return Err(KernelError::ConfigWeakenDenied(
+                "conflicting org mdm surface density lock".to_owned(),
+            ));
+        }
+        self.density = Some(canon);
+        Ok(())
+    }
+
+    fn set_chrome_posture(&mut self, raw: &str) -> Result<(), KernelError> {
+        let parsed = parse_chrome_posture_str(raw).ok_or_else(|| {
+            KernelError::ConfigWeakenDenied("invalid org mdm surface.chrome_posture".to_owned())
+        })?;
+        let canon = parsed.to_owned();
+        if self
+            .chrome_posture
+            .as_ref()
+            .is_some_and(|cur| cur != &canon)
+        {
+            return Err(KernelError::ConfigWeakenDenied(
+                "conflicting org mdm surface.chrome_posture".to_owned(),
+            ));
+        }
+        self.chrome_posture = Some(canon);
+        Ok(())
+    }
+
+    fn set_min_opacity_pct(&mut self, pct: u8) -> Result<(), KernelError> {
+        if pct > 100 {
+            return Err(KernelError::ConfigWeakenDenied(
+                "org mdm surface.org_mdm_min_opacity_pct out of range".to_owned(),
+            ));
+        }
+        if self.min_opacity_pct.is_some_and(|cur| cur != pct) {
+            return Err(KernelError::ConfigWeakenDenied(
+                "conflicting org mdm surface.org_mdm_min_opacity_pct".to_owned(),
+            ));
+        }
+        self.min_opacity_pct = Some(pct);
+        Ok(())
+    }
+
+    fn set_disable_low_contrast(&mut self, val: bool) -> Result<(), KernelError> {
+        if self
+            .disable_low_contrast_opt_in
+            .is_some_and(|cur| cur != val)
+        {
+            return Err(KernelError::ConfigWeakenDenied(
+                "conflicting org mdm surface.org_mdm_disable_low_contrast_opt_in".to_owned(),
+            ));
+        }
+        self.disable_low_contrast_opt_in = Some(val);
+        Ok(())
+    }
+
+    fn into_toml(self) -> String {
+        let mut lines = Vec::new();
+        if let Some(v) = self.max_fidelity {
+            lines.push(format!("max_fidelity = \"{v}\""));
+        }
+        if let Some(v) = self.density {
+            lines.push(format!("density = \"{v}\""));
+        }
+        if let Some(v) = self.chrome_posture {
+            lines.push(format!("chrome_posture = \"{v}\""));
+        }
+        if let Some(v) = self.min_opacity_pct {
+            lines.push(format!("org_mdm_min_opacity_pct = {v}"));
+        }
+        if let Some(v) = self.disable_low_contrast_opt_in {
+            lines.push(format!("org_mdm_disable_low_contrast_opt_in = {v}"));
+        }
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!("[surface]\n{}\n", lines.join("\n"))
+        }
+    }
+}
+
+fn reject_decoded_control_or_invisible(raw: &str, field: &str) -> Result<(), KernelError> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || crate::is_invisible_format(c))
+    {
+        return Err(KernelError::ConfigWeakenDenied(format!(
+            "org mdm {field} contains control or invisible characters"
+        )));
+    }
+    Ok(())
+}
+
+fn apply_mdm_surface_json_entry(
+    out: &mut ExtractedMdmSurface,
+    key: &str,
+    val: &serde_json::Value,
+) -> Result<(), KernelError> {
+    match key {
+        "max_fidelity" => {
+            let s = val.as_str().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.max_fidelity must be a string".to_owned(),
+                )
+            })?;
+            reject_decoded_control_or_invisible(s, "surface.max_fidelity")?;
+            out.set_max_fidelity(s)
+        }
+        "locked_density" | "density" => {
+            let s = val.as_str().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface density lock must be a string".to_owned(),
+                )
+            })?;
+            reject_decoded_control_or_invisible(s, "surface.locked_density")?;
+            out.set_density(s)
+        }
+        "chrome_posture" => {
+            let s = val.as_str().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.chrome_posture must be a string".to_owned(),
+                )
+            })?;
+            reject_decoded_control_or_invisible(s, "surface.chrome_posture")?;
+            out.set_chrome_posture(s)
+        }
+        "org_mdm_min_opacity_pct" => {
+            let n = val.as_u64().filter(|&n| n <= 100).ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.org_mdm_min_opacity_pct must be integer 0..=100".to_owned(),
+                )
+            })?;
+            out.set_min_opacity_pct(n as u8)
+        }
+        "org_mdm_disable_low_contrast_opt_in" => {
+            let b = val.as_bool().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.org_mdm_disable_low_contrast_opt_in must be a bool".to_owned(),
+                )
+            })?;
+            out.set_disable_low_contrast(b)
+        }
+        _ => Err(KernelError::ConfigWeakenDenied(
+            "unknown org mdm surface policy key".to_owned(),
+        )),
+    }
+}
+
+fn apply_mdm_surface_toml_entry(
+    out: &mut ExtractedMdmSurface,
+    key: &str,
+    item: &toml_edit::Item,
+) -> Result<(), KernelError> {
+    match key {
+        "max_fidelity" => {
+            let s = item.as_str().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.max_fidelity must be a string".to_owned(),
+                )
+            })?;
+            out.set_max_fidelity(s)
+        }
+        "locked_density" | "density" => {
+            let s = item.as_str().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface density lock must be a string".to_owned(),
+                )
+            })?;
+            out.set_density(s)
+        }
+        "chrome_posture" => {
+            let s = item.as_str().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.chrome_posture must be a string".to_owned(),
+                )
+            })?;
+            out.set_chrome_posture(s)
+        }
+        "org_mdm_min_opacity_pct" => {
+            let pct = parse_strict_pct_item(item).ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.org_mdm_min_opacity_pct must be integer 0..=100".to_owned(),
+                )
+            })?;
+            out.set_min_opacity_pct(pct)
+        }
+        "org_mdm_disable_low_contrast_opt_in" => {
+            let b = item.as_bool().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface.org_mdm_disable_low_contrast_opt_in must be a bool".to_owned(),
+                )
+            })?;
+            out.set_disable_low_contrast(b)
+        }
+        _ => Err(KernelError::ConfigWeakenDenied(
+            "unknown org mdm surface policy key".to_owned(),
+        )),
+    }
+}
+
+/// Extracts canonical `[surface]` TOML from a JSON object or direct TOML `OrgMdm` payload.
+///
+/// Note: `FsMdmPolicyLoader::load_org_policy()` accepts JSON policy objects only.
+/// Enforces `MAX_ORG_MDM_POLICY_BYTES` and rejects control, invisible, type, or duplicate errors.
+pub fn extract_mdm_surface_toml(raw: &str) -> Result<String, KernelError> {
+    if raw.len() > crate::MAX_ORG_MDM_POLICY_BYTES {
+        return Err(KernelError::ConfigWeakenDenied(
+            "org mdm policy exceeds MAX_ORG_MDM_POLICY_BYTES".to_owned(),
+        ));
+    }
+    if raw.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || crate::is_invisible_format(c)
+    }) {
+        return Err(KernelError::ConfigWeakenDenied(
+            "org mdm policy contains control or invisible characters".to_owned(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = ExtractedMdmSurface::default();
+    if trimmed.starts_with('{') {
+        let parsed = srx_policy::parse_json_no_duplicate_keys(
+            trimmed.as_bytes(),
+            srx_policy::MAX_JSON_DEPTH,
+        )
+        .map_err(|e| KernelError::ConfigWeakenDenied(format!("malformed org mdm json: {e}")))?;
+        let obj = parsed.as_object().ok_or_else(|| {
+            KernelError::ConfigWeakenDenied("org mdm json must be an object".to_owned())
+        })?;
+        if let Some(surface_val) = obj.get("surface") {
+            let surf_obj = surface_val.as_object().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied(
+                    "org mdm surface field must be an object".to_owned(),
+                )
+            })?;
+            for (k, v) in surf_obj {
+                apply_mdm_surface_json_entry(&mut out, k, v)?;
+            }
+        }
+        for (k, v) in obj {
+            if let Some(sub) = k.strip_prefix("surface.") {
+                apply_mdm_surface_json_entry(&mut out, sub, v)?;
+            }
+        }
+    } else {
+        let doc = trimmed
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| KernelError::ConfigWeakenDenied(format!("malformed org mdm toml: {e}")))?;
+        if let Some(surface_item) = doc.get("surface") {
+            let tbl = surface_item.as_table_like().ok_or_else(|| {
+                KernelError::ConfigWeakenDenied("org mdm surface field must be a table".to_owned())
+            })?;
+            for (k, item) in tbl.iter() {
+                apply_mdm_surface_toml_entry(&mut out, k, item)?;
+            }
+        }
+        for (k, item) in doc.iter() {
+            if let Some(sub) = k.strip_prefix("surface.") {
+                apply_mdm_surface_toml_entry(&mut out, sub, item)?;
+            }
+        }
+    }
+    Ok(out.into_toml())
+}
+
+fn fail_closed_surface_config(
+    mut cfg: SurfaceConfig,
+    reason: &str,
+    org_mdm_loaded: bool,
+) -> SurfaceConfigResolution {
+    cfg.safe_graphics = true;
+    cfg.profile = srx_proto::FidelityProfile::Flat.as_str().to_owned();
+    cfg.backdrop_mode = "opaque".to_owned();
+    cfg.org_mdm_max_fidelity = Some(srx_proto::FidelityProfile::Flat.as_str().to_owned());
+    cfg.org_mdm_min_opacity_pct = Some(100);
+    cfg.org_mdm_disable_low_contrast_opt_in = Some(true);
+    cfg.effective_chrome_opacity_pct = 100;
+    if cfg.chrome_opacity_clamp_reason.is_none() {
+        cfg.chrome_opacity_clamp_reason = Some(reason.to_owned());
+    }
+    SurfaceConfigResolution {
+        config: cfg,
+        org_mdm_loaded,
+        org_mdm_failed_closed: true,
+    }
+}
+
+/// Resolves `[surface]` config using a live OS [`crate::FsMdmPolicyLoader`].
+///
+/// `FsMdmPolicyLoader::load_org_policy()` enforces JSON policy objects. Fails closed to
+/// `safe_graphics = true`, `flat`, `opaque`, `100%` opacity, and disabled low-contrast opt-in.
+pub fn resolve_surface_config_with_os_mdm(
+    loader: &crate::FsMdmPolicyLoader,
+    cli_safe_graphics: bool,
+    user_global_toml: Option<&str>,
+    repo_toml: Option<&str>,
+) -> SurfaceConfigResolution {
+    match loader.load_org_policy() {
+        Ok(None) => SurfaceConfigResolution {
+            config: resolve_surface_config_layers(
+                None,
+                cli_safe_graphics,
+                user_global_toml,
+                repo_toml,
+            ),
+            org_mdm_loaded: false,
+            org_mdm_failed_closed: false,
+        },
+        Ok(Some(raw)) => match extract_mdm_surface_toml(&raw) {
+            Ok(mdm_toml) => {
+                let mdm_opt = (!mdm_toml.is_empty()).then_some(mdm_toml.as_str());
+                SurfaceConfigResolution {
+                    config: resolve_surface_config_layers(
+                        mdm_opt,
+                        cli_safe_graphics,
+                        user_global_toml,
+                        repo_toml,
+                    ),
+                    org_mdm_loaded: true,
+                    org_mdm_failed_closed: false,
+                }
+            }
+            Err(_) => {
+                let base = resolve_surface_config_layers(
+                    None,
+                    cli_safe_graphics,
+                    user_global_toml,
+                    repo_toml,
+                );
+                fail_closed_surface_config(base, "org_mdm_malformed", true)
+            }
+        },
+        Err(_) => {
+            let base =
+                resolve_surface_config_layers(None, cli_safe_graphics, user_global_toml, repo_toml);
+            fail_closed_surface_config(base, "org_mdm_load_error", false)
+        }
+    }
+}
+
 /// Validates a `workspace_env_refs` entry so zero plaintext secrets enter SQLite (`KRN-FF-01`).
 pub fn validate_workspace_env_ref(
     secret_backend: &str,

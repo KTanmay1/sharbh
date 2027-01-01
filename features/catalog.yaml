@@ -1853,6 +1853,8 @@ capabilities:
     design_docs:
       - design/morph.md
       - design/graphics.md
+    adrs:
+      - ADR-0055
     specs:
       - specs/surfaces.md
       - features/surfaces.md
@@ -1861,6 +1863,7 @@ capabilities:
       - FF-214
       - FF-215
       - FF-216
+      - FF-281
     crates:
       - srx-kit
       - srx-ui

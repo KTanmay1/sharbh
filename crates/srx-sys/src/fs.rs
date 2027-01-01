@@ -103,6 +103,158 @@ pub const UNIX_O_NOFOLLOW: i32 =
 pub const UNIX_O_NONBLOCK: i32 =
     i32::from_ne_bytes(rustix::fs::OFlags::NONBLOCK.bits().to_ne_bytes());
 
+/// Returns the current Unix effective user ID via safe `rustix`.
+#[cfg(unix)]
+#[must_use]
+pub fn current_euid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// Returns the current Unix real user ID via safe `rustix`.
+#[cfg(unix)]
+#[must_use]
+pub fn current_uid() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+#[cfg(unix)]
+fn check_dir_fd_stat(
+    fd: &rustix::fd::OwnedFd,
+    expected_uid: u32,
+    forbidden_mode_bits: u32,
+    label: &str,
+) -> Result<(), SysError> {
+    use rustix::fs::{FileType, fstat};
+    let st = fstat(fd).map_err(|e| SysError::Io(format!("fstat {label}: {e}")))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+        return Err(SysError::PathTraversal(format!(
+            "{label} must be a regular non-symlink directory"
+        )));
+    }
+    if st.st_uid != expected_uid {
+        return Err(SysError::Io(format!(
+            "{label} owner uid {} does not match current uid {expected_uid}",
+            st.st_uid
+        )));
+    }
+    let mode = u32::from(st.st_mode) & 0o7777;
+    if (mode & forbidden_mode_bits) != 0 {
+        return Err(SysError::Io(format!(
+            "{label} mode {mode:04o} violates private mask {forbidden_mode_bits:04o}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn step_dir_fd_nofollow(
+    parent: &rustix::fd::OwnedFd,
+    segment: &str,
+    expected_uid: u32,
+    forbidden_mode_bits: u32,
+    label: &str,
+) -> Result<rustix::fd::OwnedFd, SysError> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let fd = openat(
+        parent,
+        segment,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| SysError::PathTraversal(format!("openat {label} `{segment}`: {e}")))?;
+    check_dir_fd_stat(&fd, expected_uid, forbidden_mode_bits, label)?;
+    Ok(fd)
+}
+
+/// Walks `root` -> `subdirs` -> `rel_leaf_parts` on Unix with `openat(O_NOFOLLOW | O_CLOEXEC)`.
+///
+/// Checks owner UID and mode masks on every directory fd, then checks `nlink == 1`, regular file,
+/// owner UID, mode mask `0o7077`, and `max_bytes` on the opened leaf fd before reading.
+#[cfg(unix)]
+pub fn read_confined_private_file_unix(
+    root: &Path,
+    subdirs: &[(&str, u32)],
+    rel_subdirs: &[&str],
+    leaf: &str,
+    root_forbidden_mode: u32,
+    subdir_forbidden_mode: u32,
+    max_bytes: usize,
+) -> Result<Vec<u8>, SysError> {
+    use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
+    use std::io::Read;
+    let expected_uid = current_euid();
+    let mut dir_fd = openat(
+        rustix::fs::CWD,
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| SysError::PathTraversal(format!("openat root dir: {e}")))?;
+    check_dir_fd_stat(&dir_fd, expected_uid, root_forbidden_mode, "root dir")?;
+
+    for &(seg, mask) in subdirs {
+        dir_fd = step_dir_fd_nofollow(&dir_fd, seg, expected_uid, mask, "config dir")?;
+    }
+    for seg in rel_subdirs {
+        dir_fd = step_dir_fd_nofollow(
+            &dir_fd,
+            seg,
+            expected_uid,
+            subdir_forbidden_mode,
+            "shader subdir",
+        )?;
+    }
+
+    let file_fd = openat(
+        &dir_fd,
+        leaf,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| SysError::PathTraversal(format!("openat leaf `{leaf}`: {e}")))?;
+    let st = fstat(&file_fd).map_err(|e| SysError::Io(format!("fstat leaf `{leaf}`: {e}")))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(SysError::PathTraversal(format!(
+            "leaf `{leaf}` must be a regular non-symlink file"
+        )));
+    }
+    if u64::from(st.st_nlink) != 1 {
+        return Err(SysError::PathTraversal(format!(
+            "leaf `{leaf}` must not have hard links (nlink={})",
+            st.st_nlink
+        )));
+    }
+    if st.st_uid != expected_uid {
+        return Err(SysError::Io(format!(
+            "leaf `{leaf}` owner uid {} does not match current uid {expected_uid}",
+            st.st_uid
+        )));
+    }
+    let mode = u32::from(st.st_mode) & 0o7777;
+    if (mode & 0o7077) != 0 {
+        return Err(SysError::Io(format!(
+            "leaf `{leaf}` mode {mode:04o} violates private mask 7077"
+        )));
+    }
+    if st.st_size < 0 || (st.st_size as u64) > max_bytes as u64 {
+        return Err(SysError::Io(format!(
+            "leaf `{leaf}` exceeds {max_bytes} byte limit"
+        )));
+    }
+
+    let file = std::fs::File::from(file_fd);
+    let mut bytes = Vec::with_capacity((st.st_size as u64).min(max_bytes as u64) as usize);
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SysError::Io(format!("read leaf `{leaf}`: {e}")))?;
+    if bytes.len() > max_bytes {
+        return Err(SysError::Io(format!(
+            "leaf `{leaf}` exceeds {max_bytes} byte limit"
+        )));
+    }
+    Ok(bytes)
+}
+
 #[cfg(unix)]
 mod imp {
     use super::*;

@@ -326,7 +326,11 @@ impl FidelityProfile {
     }
 
     /// Parses a canonical profile name, `f0`–`f5` code, or `v0.0.1` legacy alias.
+    /// Rejects control and invisible characters.
     pub fn parse_str(s: &str) -> Option<Self> {
+        if s.chars().any(crate::unicode::is_invisible_or_control) {
+            return None;
+        }
         let trimmed = s.trim();
         if trimmed.eq_ignore_ascii_case("plain")
             || trimmed.eq_ignore_ascii_case("terminal")

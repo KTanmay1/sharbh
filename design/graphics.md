@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Draft
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Design Index](./README.md) | [Cargo.toml](../Cargo.toml) | [Morph Design](./morph.md) | [Canvas Design](./canvas.md) | [ADR-0009](../adr/0009-shulini.md) | [ADR-0021](../adr/0021-morph.md) | [Surfaces Spec](../specs/surfaces.md) | [Prangri Graphics Brief](https://github.com/Tantrh/prangri/blob/main/design/graphics.md) | [Shulni Shader Compiler RFC](https://github.com/Tantrh/shulni/blob/main/design/rfc-shaders.md) | [Review Report](./graphics-review.md)
+* **References:** [Design Index](./README.md) | [Cargo.toml](../Cargo.toml) | [Morph Design](./morph.md) | [Canvas Design](./canvas.md) | [ADR-0009](../adr/0009-shulini.md) | [ADR-0021](../adr/0021-morph.md) | [ADR-0055](../adr/0055-graphics.md) | [Surfaces Spec](../specs/surfaces.md) | [Prangri Graphics Brief](https://github.com/Tantrh/prangri/blob/main/design/graphics.md) | [Shulni Shader Compiler RFC](https://github.com/Tantrh/shulni/blob/main/design/rfc-shaders.md) | [Review Report](./graphics-review.md)
 
 ## Overview
 

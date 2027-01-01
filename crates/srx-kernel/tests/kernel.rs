@@ -2069,3 +2069,148 @@ fn resolve_surface_config_fails_closed_on_org_mdm_type_errors_and_sanitizes_repo
     assert!(!err.contains('\x1b'));
     assert!(!err.contains('\u{202E}'));
 }
+
+#[test]
+fn resolve_surface_config_with_os_mdm_handles_missing_json_toml_and_tamper() {
+    use srx_kernel::{
+        FsMdmPolicyLoader, extract_mdm_surface_toml, resolve_surface_config_with_os_mdm,
+        sign_mdm_policy_payload,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "srx-kernel-mdm-surface-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    #[cfg(unix)]
+    let uid = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .unwrap_or_else(|e| panic!("chmod dir: {e}"));
+        std::fs::symlink_metadata(&dir)
+            .unwrap_or_else(|e| panic!("stat dir: {e}"))
+            .uid()
+    };
+    let canon = std::fs::canonicalize(&dir).unwrap_or_else(|e| panic!("canon: {e}"));
+    let user_toml = "[surface]\nprofile = \"optical\"\nchrome_opacity_pct = 55\n";
+
+    // 1. Missing policy file -> nominal resolution.
+    let missing_loader = FsMdmPolicyLoader::new(canon.join("absent.json"));
+    #[cfg(unix)]
+    let missing_loader = missing_loader.with_required_uid(uid);
+    let nominal = resolve_surface_config_with_os_mdm(&missing_loader, false, Some(user_toml), None);
+    assert!(!nominal.org_mdm_loaded);
+    assert!(!nominal.org_mdm_failed_closed);
+    assert_eq!(nominal.config.effective_chrome_opacity_pct, 55);
+    assert_eq!(nominal.config.org_mdm_min_opacity_pct, None);
+
+    // 2. Valid JSON MDM policy -> clamps org_mdm_min_opacity_pct, max_fidelity, locked_density.
+    let json_path = canon.join("policy.json");
+    let json_payload = br#"{"surface":{"org_mdm_min_opacity_pct":88,"org_mdm_disable_low_contrast_opt_in":true,"max_fidelity":"balanced","locked_density":"compact"}}"#;
+    std::fs::write(&json_path, json_payload).unwrap_or_else(|e| panic!("write json: {e}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&json_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod json: {e}"));
+    }
+    let json_loader = FsMdmPolicyLoader::new(&json_path);
+    #[cfg(unix)]
+    let json_loader = json_loader.with_required_uid(uid);
+    let clamped = resolve_surface_config_with_os_mdm(&json_loader, false, Some(user_toml), None);
+    assert!(clamped.org_mdm_loaded);
+    assert!(!clamped.org_mdm_failed_closed);
+    assert_eq!(clamped.config.org_mdm_min_opacity_pct, Some(88));
+    assert_eq!(clamped.config.effective_chrome_opacity_pct, 88);
+    assert_eq!(clamped.config.profile, "balanced");
+    assert_eq!(clamped.config.density, "compact");
+    assert_eq!(
+        clamped.config.org_mdm_disable_low_contrast_opt_in,
+        Some(true)
+    );
+    assert_eq!(
+        clamped.config.chrome_opacity_clamp_reason.as_deref(),
+        Some("org_mdm_min_opacity")
+    );
+
+    // 3. Valid TOML MDM payload extracted cleanly via extract_mdm_surface_toml.
+    let toml_payload = "[surface]\norg_mdm_min_opacity_pct = 92\norg_mdm_disable_low_contrast_opt_in = true\nmax_fidelity = \"flat\"\nlocked_density = \"comfortable\"\n";
+    let extracted =
+        extract_mdm_surface_toml(toml_payload).unwrap_or_else(|e| panic!("extract toml: {e}"));
+    let from_toml =
+        srx_kernel::resolve_surface_config_layers(Some(&extracted), false, Some(user_toml), None);
+    assert_eq!(from_toml.org_mdm_min_opacity_pct, Some(92));
+    assert_eq!(from_toml.effective_chrome_opacity_pct, 92);
+    assert_eq!(from_toml.profile, "flat");
+    assert_eq!(from_toml.density, "comfortable");
+    assert_eq!(from_toml.org_mdm_disable_low_contrast_opt_in, Some(true));
+
+    // Type/range/size/escaped-control errors in extract_mdm_surface_toml fail closed.
+    assert!(extract_mdm_surface_toml(r#"{"surface":{"org_mdm_min_opacity_pct":101}}"#).is_err());
+    assert!(extract_mdm_surface_toml(r#"{"surface":{"org_mdm_min_opacity_pct":"90"}}"#).is_err());
+    assert!(
+        extract_mdm_surface_toml("[surface]\norg_mdm_disable_low_contrast_opt_in = \"yes\"\n")
+            .is_err()
+    );
+    let oversized_mdm = " ".repeat(srx_kernel::MAX_ORG_MDM_POLICY_BYTES + 1);
+    assert!(extract_mdm_surface_toml(&oversized_mdm).is_err());
+    assert!(extract_mdm_surface_toml(r#"{"surface":{"max_fidelity":"flat\u2028"}}"#).is_err());
+    assert!(extract_mdm_surface_toml(r#"{"surface":{"locked_density":"compact\u000a"}}"#).is_err());
+    assert!(srx_proto::FidelityProfile::parse_str("flat\u{2028}").is_none());
+
+    // 4. Tampered signature or symlink -> fails closed to flat / 100% / org_mdm_load_error.
+    let sig_path = canon.join("policy.sig");
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x42u8; 32]);
+    let other_sk = ed25519_dalek::SigningKey::from_bytes(&[0x77u8; 32]);
+    let good_sig = sign_mdm_policy_payload(json_payload, &sk);
+    std::fs::write(&sig_path, good_sig).unwrap_or_else(|e| panic!("write sig: {e}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sig_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod sig: {e}"));
+    }
+    let bad_sig_loader = FsMdmPolicyLoader::new(&json_path)
+        .with_ed25519_pin(&sig_path, other_sk.verifying_key().to_bytes());
+    #[cfg(unix)]
+    let bad_sig_loader = bad_sig_loader.with_required_uid(uid);
+    let failed_sig =
+        resolve_surface_config_with_os_mdm(&bad_sig_loader, false, Some(user_toml), None);
+    assert!(failed_sig.org_mdm_failed_closed);
+    assert!(failed_sig.config.safe_graphics);
+    assert_eq!(
+        failed_sig.config.org_mdm_disable_low_contrast_opt_in,
+        Some(true)
+    );
+    assert_eq!(failed_sig.config.profile, "flat");
+    assert_eq!(failed_sig.config.backdrop_mode, "opaque");
+    assert_eq!(failed_sig.config.org_mdm_min_opacity_pct, Some(100));
+    assert_eq!(failed_sig.config.effective_chrome_opacity_pct, 100);
+    assert_eq!(
+        failed_sig.config.chrome_opacity_clamp_reason.as_deref(),
+        Some("org_mdm_load_error")
+    );
+
+    #[cfg(unix)]
+    {
+        let link = canon.join("link.json");
+        std::os::unix::fs::symlink(&json_path, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        let sym_loader = FsMdmPolicyLoader::new(&link).with_required_uid(uid);
+        let failed_sym =
+            resolve_surface_config_with_os_mdm(&sym_loader, false, Some(user_toml), None);
+        assert!(failed_sym.org_mdm_failed_closed);
+        assert_eq!(failed_sym.config.profile, "flat");
+        assert_eq!(failed_sym.config.effective_chrome_opacity_pct, 100);
+        assert_eq!(
+            failed_sym.config.chrome_opacity_clamp_reason.as_deref(),
+            Some("org_mdm_load_error")
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

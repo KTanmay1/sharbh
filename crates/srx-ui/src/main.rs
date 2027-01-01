@@ -98,6 +98,51 @@ fn print_help() {
     );
 }
 
+fn clamp_fidelity_and_backdrop_with_org_mdm(
+    requested_profile: Option<srx_proto::FidelityProfile>,
+    requested_level_pct: Option<u8>,
+    backdrop: srx_kit::BackdropMode,
+    surface_cfg: &srx_kernel::SurfaceConfig,
+    org_mdm_failed_closed: bool,
+) -> (
+    Option<srx_proto::FidelityProfile>,
+    Option<u8>,
+    srx_kit::BackdropMode,
+) {
+    if surface_cfg.safe_graphics || org_mdm_failed_closed {
+        return (
+            Some(srx_proto::FidelityProfile::Flat),
+            Some(srx_proto::FidelityProfile::Flat.default_level_pct()),
+            srx_kit::BackdropMode::Opaque,
+        );
+    }
+    let Some(max_p) = surface_cfg
+        .org_mdm_max_fidelity
+        .as_deref()
+        .and_then(srx_proto::FidelityProfile::parse_str)
+    else {
+        return (requested_profile, requested_level_pct, backdrop);
+    };
+    let clamped_profile = match requested_profile {
+        Some(req) if req.to_u8() > max_p.to_u8() => Some(max_p),
+        Some(req) => Some(req),
+        None => Some(max_p),
+    };
+    let clamped_pct = match (requested_profile, requested_level_pct, clamped_profile) {
+        (Some(req), Some(pct), Some(eff)) if eff.to_u8() < req.to_u8() => {
+            Some(pct.min(eff.default_level_pct()))
+        }
+        (None, _, Some(eff)) => Some(eff.default_level_pct()),
+        (_, pct, _) => pct,
+    };
+    let clamped_backdrop = if max_p.to_u8() <= srx_proto::FidelityProfile::Flat.to_u8() {
+        srx_kit::BackdropMode::Opaque
+    } else {
+        backdrop
+    };
+    (clamped_profile, clamped_pct, clamped_backdrop)
+}
+
 fn resolve_fidelity_and_backdrop(
     cli_fidelity: Option<&str>,
     cli_backdrop: Option<&str>,
@@ -116,16 +161,16 @@ fn resolve_fidelity_and_backdrop(
             srx_sys::read_regular_file_capped(&p, 64 * 1024, "user-global surface config").ok()
         })
         .and_then(|b| String::from_utf8(b).ok());
-    // Explicit OS-loader seam: OrgMdm TOML loader is supplied as `None` until host MDM wiring lands.
-    let org_mdm_toml: Option<&str> = None;
-    let surface_cfg = srx_kernel::resolve_surface_config_layers(
-        org_mdm_toml,
+    let mdm_loader = srx_kernel::FsMdmPolicyLoader::os_default();
+    let surface_res = srx_kernel::resolve_surface_config_with_os_mdm(
+        &mdm_loader,
         cli_safe_graphics,
         user_toml.as_deref(),
         None,
     );
+    let surface_cfg = surface_res.config;
     let user_cfg = srx_kit::read_user_global_surface_config();
-    if cli_safe_graphics {
+    if cli_safe_graphics || surface_res.org_mdm_failed_closed || surface_cfg.safe_graphics {
         return Ok((
             Some(srx_proto::FidelityProfile::Flat),
             Some(srx_proto::FidelityProfile::Flat.default_level_pct()),
@@ -177,6 +222,13 @@ fn resolve_fidelity_and_backdrop(
             .backdrop_mode
             .unwrap_or(srx_kit::BackdropMode::Auto)
     };
+    let (profile, level_pct, backdrop) = clamp_fidelity_and_backdrop_with_org_mdm(
+        profile,
+        level_pct,
+        backdrop,
+        &surface_cfg,
+        surface_res.org_mdm_failed_closed,
+    );
     Ok((profile, level_pct, backdrop, surface_cfg))
 }
 
@@ -778,5 +830,49 @@ mod tests {
             resolve_default_workspace(None, Some(PathBuf::from("/")), Some(home.clone())),
             Some(home)
         );
+    }
+
+    #[test]
+    fn clamp_fidelity_and_backdrop_enforces_org_mdm_max_and_fail_closed() {
+        let cfg = srx_kernel::SurfaceConfig {
+            org_mdm_max_fidelity: Some("balanced".to_owned()),
+            ..srx_kernel::SurfaceConfig::default()
+        };
+        let (p, pct, bm) = clamp_fidelity_and_backdrop_with_org_mdm(
+            Some(srx_proto::FidelityProfile::Optical),
+            Some(100),
+            srx_kit::BackdropMode::Vibrancy,
+            &cfg,
+            false,
+        );
+        assert_eq!(p, Some(srx_proto::FidelityProfile::Balanced));
+        assert_eq!(
+            pct,
+            Some(srx_proto::FidelityProfile::Balanced.default_level_pct())
+        );
+        assert_eq!(bm, srx_kit::BackdropMode::Vibrancy);
+
+        let (auto_p, _, _) = clamp_fidelity_and_backdrop_with_org_mdm(
+            None,
+            None,
+            srx_kit::BackdropMode::Auto,
+            &cfg,
+            false,
+        );
+        assert_eq!(auto_p, Some(srx_proto::FidelityProfile::Balanced));
+
+        let (fc_p, fc_pct, fc_bm) = clamp_fidelity_and_backdrop_with_org_mdm(
+            Some(srx_proto::FidelityProfile::Optical),
+            Some(100),
+            srx_kit::BackdropMode::Vibrancy,
+            &srx_kernel::SurfaceConfig::default(),
+            true,
+        );
+        assert_eq!(fc_p, Some(srx_proto::FidelityProfile::Flat));
+        assert_eq!(
+            fc_pct,
+            Some(srx_proto::FidelityProfile::Flat.default_level_pct())
+        );
+        assert_eq!(fc_bm, srx_kit::BackdropMode::Opaque);
     }
 }

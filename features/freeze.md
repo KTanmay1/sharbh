@@ -14,7 +14,7 @@ The repository stays at the current `VERSION` until Checkpoint `0A` starts.
 
 ```mermaid
 flowchart LR
-    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-280)"]
+    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-281)"]
     R["RSCode (Apache-2.0, 1.151.0.4)"] --> F
     C["OpenCode v2.6.4 (MIT)"] --> F
     Z["Zed (Clean-Room Apache-2.0 Spec)"] --> F
@@ -504,6 +504,7 @@ Rows `FF-204`–`FF-207` cover Zed and Zed Delta parity. All rows below land cle
 | `FF-278` | `Lane 1` Wasm checker lifecycle, canonical `ReplayTapeV2`, contention-gated OCC, `KERNEL_V25_DDL`, and `0 B JS` `/checkers` | [ADR-0050](../adr/0050-checkers.md), [design/checkers.md](../design/checkers.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-verify`, `srx-wasm`, `srx-kernel`, `srxd`, `srx-web` | `v0.2.0` | Supersede. Sandbox custom checkers, gate promotions with OCC, and keep replay offline. |
 | `FF-279` | Delegated policy envelopes, dev/prod feedback loops, ratified A2A contracts, and `0 B JS` `/envelopes` | [ADR-0052](../adr/0052-envelopes.md), [design/envelopes.md](../design/envelopes.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `v0.3.0` | Supersede. Enforce non-widening delegated scopes and explicit human ratification. |
 | `FF-280` | Pointer-desktop icon-first minimal canvas and anomaly-loud chrome | [ADR-0051](../adr/0051-chrome.md), [design/canvas.md](../design/canvas.md), [design/graphics.md](../design/graphics.md) | `srx-kit`, `srx-ui`, `srxd` | `v0.1.0` | Supersede. Preserve unconditional `Zone 0` anomaly visibility and zero-reflow overlays. |
+| `FF-281` | Track A graphics opacity policy, live `OrgMdm` surface wiring, and confined `Gfx-M2` user shader path guard (`MAX_USER_SHADER_BYTES = 16_384`, `BLAKE3`) | [ADR-0055](../adr/0055-graphics.md), [design/graphics.md](../design/graphics.md) | `srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask` | `v0.1.0` | Supersede. Fail closed on `OrgMdm` errors; enforce `INV-SURF-02`, `K-INV-15`, private modes, symlink rejection, and constant-time `BLAKE3`. |
 
 ---
 

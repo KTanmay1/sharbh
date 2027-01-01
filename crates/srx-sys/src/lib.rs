@@ -87,7 +87,9 @@ pub use fs::{
     validate_clean_dir_path, write_atomic_batch_under,
 };
 #[cfg(unix)]
-pub use fs::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
+pub use fs::{
+    UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK, current_euid, current_uid, read_confined_private_file_unix,
+};
 pub use hardware::{
     NativePowerSourceProbe, PowerSourceProbe, RawGpuKind, RawHostProbes, RawPowerState,
     RawProbeStatus, RawRemoteState, RawThermalState, classify_gpu_probe, classify_remote_env,

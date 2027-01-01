@@ -5061,7 +5061,31 @@ fn resolve_density_from_layers(
     repo_toml: Option<&str>,
     kiosk_tv: bool,
 ) -> Result<ResolvedCliDensity, String> {
-    let surface_cfg = srx_kernel::parse_surface_config_layers(None, user_toml, repo_toml);
+    resolve_density_from_layers_with_mdm(
+        None,
+        cli_density,
+        env_density,
+        user_toml,
+        repo_toml,
+        kiosk_tv,
+    )
+}
+
+fn resolve_density_from_layers_with_mdm(
+    mdm_loader: Option<&srx_kernel::FsMdmPolicyLoader>,
+    cli_density: Option<&str>,
+    env_density: Option<&str>,
+    user_toml: Option<&str>,
+    repo_toml: Option<&str>,
+    kiosk_tv: bool,
+) -> Result<ResolvedCliDensity, String> {
+    let surface_cfg = match mdm_loader {
+        Some(loader) => {
+            srx_kernel::resolve_surface_config_with_os_mdm(loader, false, user_toml, repo_toml)
+                .config
+        }
+        None => srx_kernel::parse_surface_config_layers(None, user_toml, repo_toml),
+    };
     let org_mdm_locked = surface_cfg
         .org_mdm_locked_density
         .as_deref()
@@ -5128,13 +5152,47 @@ fn resolve_requested_density(
         .ok()
         .map(|d| d.join(".srx").join("config.toml"))
         .and_then(|p| read_capped_utf8(&p, 65_536));
-    resolve_density_from_layers(
+    let mdm_loader = srx_kernel::FsMdmPolicyLoader::os_default();
+    resolve_density_from_layers_with_mdm(
+        Some(&mdm_loader),
         cli_density,
         env_density.as_deref(),
         user_toml.as_deref(),
         repo_toml.as_deref(),
         kiosk_tv,
     )
+}
+
+fn apply_org_mdm_to_doctor_fidelity(
+    evaluated: srx_proto::FidelityProfile,
+    backdrop: srx_kit::BackdropMode,
+    surface_res: &srx_kernel::SurfaceConfigResolution,
+) -> (srx_proto::FidelityProfile, srx_kit::BackdropMode) {
+    if surface_res.org_mdm_failed_closed || surface_res.config.safe_graphics {
+        return (
+            srx_proto::FidelityProfile::Flat,
+            srx_kit::BackdropMode::Opaque,
+        );
+    }
+    if let Some(max_p) = surface_res
+        .config
+        .org_mdm_max_fidelity
+        .as_deref()
+        .and_then(srx_proto::FidelityProfile::parse_str)
+    {
+        let eff_p = if evaluated.to_u8() > max_p.to_u8() {
+            max_p
+        } else {
+            evaluated
+        };
+        let eff_b = if max_p.to_u8() <= srx_proto::FidelityProfile::Flat.to_u8() {
+            srx_kit::BackdropMode::Opaque
+        } else {
+            backdrop
+        };
+        return (eff_p, eff_b);
+    }
+    (evaluated, backdrop)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5297,17 +5355,22 @@ fn cmd_doctor(
                         .ok()
                 })
                 .and_then(|b| String::from_utf8(b).ok());
-            // Explicit OS-loader seam: OrgMdm TOML loader is supplied as `None` until host MDM wiring lands.
-            let org_mdm_toml: Option<&str> = None;
-            let surface_cfg = srx_kernel::resolve_surface_config_layers(
-                org_mdm_toml,
+            let mdm_loader = srx_kernel::FsMdmPolicyLoader::os_default();
+            let surface_res = srx_kernel::resolve_surface_config_with_os_mdm(
+                &mdm_loader,
                 false,
                 user_surface_toml.as_deref(),
                 None,
             );
+            let (effective_profile, effective_backdrop) = apply_org_mdm_to_doctor_fidelity(
+                morph_intent.profile,
+                backdrop_mode,
+                &surface_res,
+            );
+            let surface_cfg = surface_res.config;
             let mut diag_ring = srx_kit::SrxCapRing::default();
             diag_ring.update_morph_clamp_diagnostic(srx_kit::MorphClampDiagnostic {
-                active_profile: morph_intent.profile,
+                active_profile: effective_profile,
                 requested_ceiling: morph_slider.user_ceiling(),
                 clamp_reason: morph_diag.clamp_reason,
                 probe_health_mask: srx_kit::probe_health_mask(&morph_snap.health),
@@ -5331,7 +5394,7 @@ fn cmd_doctor(
                 "adaptive_fidelity".to_owned(),
                 serde_json::json!({
                     "requested_profile": fidelity_req,
-                    "effective_profile": morph_intent.profile.as_str(),
+                    "effective_profile": effective_profile.as_str(),
                     "clamp_reason": gfx_summary.clamp_reason,
                     "requested_chrome_opacity_pct": gfx_summary.requested_chrome_opacity_pct,
                     "chrome_opacity_pct": gfx_summary.effective_chrome_opacity_pct,
@@ -5340,7 +5403,7 @@ fn cmd_doctor(
                     "shader_pass": "none",
                     "shader_breaker_tripped": false,
                     "offscreen_targets_allocated": 0,
-                    "backdrop_mode": backdrop_mode.as_str(),
+                    "backdrop_mode": effective_backdrop.as_str(),
                     "cpu_cores": hw_probes.cpu_cores,
                     "total_ram_bytes": hw_probes.total_ram_bytes,
                     "available_ram_bytes": hw_probes.available_ram_bytes,
@@ -9795,6 +9858,39 @@ mod cli_docs_parity_tests {
             Some(srx_kit::DensityClampReason::TvKioskLocked)
         );
         Ok(())
+    }
+
+    #[test]
+    fn apply_org_mdm_to_doctor_fidelity_clamps_max_and_fail_closed() {
+        use super::apply_org_mdm_to_doctor_fidelity;
+        let max_res = srx_kernel::SurfaceConfigResolution {
+            config: srx_kernel::SurfaceConfig {
+                org_mdm_max_fidelity: Some("balanced".to_owned()),
+                ..srx_kernel::SurfaceConfig::default()
+            },
+            org_mdm_loaded: true,
+            org_mdm_failed_closed: false,
+        };
+        let (p, bm) = apply_org_mdm_to_doctor_fidelity(
+            srx_proto::FidelityProfile::Optical,
+            srx_kit::BackdropMode::Vibrancy,
+            &max_res,
+        );
+        assert_eq!(p, srx_proto::FidelityProfile::Balanced);
+        assert_eq!(bm, srx_kit::BackdropMode::Vibrancy);
+
+        let failed_res = srx_kernel::SurfaceConfigResolution {
+            config: srx_kernel::SurfaceConfig::default(),
+            org_mdm_loaded: false,
+            org_mdm_failed_closed: true,
+        };
+        let (fp, fbm) = apply_org_mdm_to_doctor_fidelity(
+            srx_proto::FidelityProfile::Optical,
+            srx_kit::BackdropMode::Vibrancy,
+            &failed_res,
+        );
+        assert_eq!(fp, srx_proto::FidelityProfile::Flat);
+        assert_eq!(fbm, srx_kit::BackdropMode::Opaque);
     }
 
     #[test]
