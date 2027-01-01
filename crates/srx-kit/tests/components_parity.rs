@@ -2455,3 +2455,62 @@ fn m38_csi_and_c1_osc_k_inv_12_parity() {
     assert_eq!(tv.title, "hello");
     assert_eq!(tv.status_badge, "hello");
 }
+
+#[test]
+fn m40_raw_soft_csi_and_bare_esc_k_inv_12_parity() {
+    use srx_kit::{
+        A11Y_MIN_INTERVAL_MS, LiveRegionPoliteness, ThrottledA11yAdapter, TvSanitizedView,
+        is_unsafe_ui_char, sanitize_bounded_ui_text,
+    };
+
+    for (sample, leaks) in [
+        (
+            "err: gh\x1bp_m40one \x1b[31;ghp_m40tail",
+            &["m40one", "m40tail"][..],
+        ),
+        (
+            "err: gh\x1b[p_m40bare \x1b[31;ghp_m40tail2",
+            &["m40bare", "m40tail2"][..],
+        ),
+        (
+            "err: sk\x1b[-ant-m40ant \x1b[31;ghp_m40tail3",
+            &["m40ant", "m40tail3"][..],
+        ),
+        (
+            "err: SRX-SECRET\x1b[:m40col \x1b[31;ghp_m40tail4",
+            &["m40col", "m40tail4"][..],
+        ),
+        (
+            "err: ghp_abc\x1b[31;1mm40semi \x1b[31;ghp_m40tail5",
+            &["m40semi", "m40tail5"][..],
+        ),
+        (
+            "err: \x1b[-----BEGIN PRIVATE KEY-----\nMIIE_m40pem\n-----END PRIVATE KEY----- \x1b[31;ghp_m40tail6",
+            &["MIIE_m40pem", "PRIVATE KEY", "m40tail6"][..],
+        ),
+    ] {
+        let ui = sanitize_bounded_ui_text(sample, 256);
+        let mut a11y = ThrottledA11yAdapter::new(A11Y_MIN_INTERVAL_MS);
+        let _ = a11y.announce_live_region(LiveRegionPoliteness::Polite, sample);
+        let msg = a11y.drain_live_announcements()[0].message.clone();
+        let tv = TvSanitizedView::new(sample, sample, 5, 0, None);
+
+        for (surface, out) in [("ui", &ui), ("a11y", &msg), ("tv", &tv.title)] {
+            assert!(
+                out.contains("[REDACTED:SRX]"),
+                "{surface} missing marker for {sample:?}: {out:?}"
+            );
+            assert!(
+                !out.contains('\x1b') && !out.contains("[31m"),
+                "{surface} leaked escape in {out:?}"
+            );
+            assert!(
+                !out.chars().any(is_unsafe_ui_char),
+                "{surface} retained unsafe char in {out:?}"
+            );
+            for leak in leaks {
+                assert!(!out.contains(leak), "{surface} leaked {leak} in {out:?}");
+            }
+        }
+    }
+}

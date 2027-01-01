@@ -67,7 +67,7 @@ pub fn strip_unsafe_ui_chars(raw: &str) -> String {
 /// Deterministic ASCII and common Latin folding for case- and diacritic-insensitive filtering.
 #[must_use]
 pub fn fold_text_ascii(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = String::with_capacity(raw.len().min(16_384));
     for ch in raw.chars() {
         match ch {
             'À'..='Å' | 'à'..='å' | 'Ā' | 'ā' | 'Ă' | 'ă' | 'Ą' | 'ą' => out.push('a'),

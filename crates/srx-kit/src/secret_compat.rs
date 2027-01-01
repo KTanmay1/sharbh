@@ -161,11 +161,64 @@ fn wasm_scan_rule(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+const MAX_SCRUB_PREALLOC_BYTES: usize = 16_384;
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn wasm_skip_inline_csi_bytes(bytes: &[u8], pos: usize) -> Option<usize> {
+    let mut i = if pos + 1 < bytes.len()
+        && ((bytes[pos] == 0x1b && bytes[pos + 1] == b'[')
+            || (bytes[pos] == 0xC2 && bytes[pos + 1] == 0x9B))
+    {
+        pos + 2
+    } else {
+        return None;
+    };
+    while i < bytes.len() && (0x30..=0x3F).contains(&bytes[i]) {
+        i += 1;
+    }
+    while i < bytes.len() && (0x20..=0x2F).contains(&bytes[i]) {
+        i += 1;
+    }
+    if i < bytes.len() && (0x40..=0x7E).contains(&bytes[i]) {
+        i += 1;
+    }
+    Some(i)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn wasm_skip_inline_csi_run(bytes: &[u8], pos: usize) -> Option<usize> {
+    let mut i = pos;
+    while let Some(next) = wasm_skip_inline_csi_bytes(bytes, i) {
+        i = next;
+    }
+    (i > pos).then_some(i)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn wasm_find_token_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() {
+        if wasm_is_token_byte(bytes[end]) {
+            end += 1;
+            continue;
+        }
+        if let Some(after_csi) = wasm_skip_inline_csi_run(bytes, end)
+            && after_csi < bytes.len()
+            && wasm_is_token_byte(bytes[after_csi])
+        {
+            end = after_csi;
+            continue;
+        }
+        break;
+    }
+    end.max(start)
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 fn wasm_redact(input: &str) -> (String, u32) {
     const REDACTION_TOKEN: &str = "[REDACTED:SRX]";
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().min(MAX_SCRUB_PREALLOC_BYTES));
     let mut count: u32 = 0;
     let mut cursor = 0usize;
 
@@ -193,16 +246,9 @@ fn wasm_redact(input: &str) -> (String, u32) {
             while end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
                 end += 1;
             }
-            while end < bytes.len() && wasm_is_token_byte(bytes[end]) {
-                end += 1;
-            }
-            cursor = end.max(abs_end);
+            cursor = wasm_find_token_end(bytes, end).max(abs_end);
         } else {
-            let mut end = abs_end;
-            while end < bytes.len() && wasm_is_token_byte(bytes[end]) {
-                end += 1;
-            }
-            cursor = end.max(abs_end);
+            cursor = wasm_find_token_end(bytes, abs_end).max(abs_end);
         }
     }
     (out, count)
@@ -312,7 +358,7 @@ fn skip_terminated_or_osc_header(
 /// Strips 7-bit/8-bit ANSI/C1 escape sequences, `\0`, bidi controls, invisible format chars,
 /// and non-whitespace control characters before secret redaction runs.
 pub(crate) fn strip_unsafe_before_redact_mode(input: &str, preserve_bare_tail: bool) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().min(MAX_SCRUB_PREALLOC_BYTES));
     let mut chars = input.chars().peekable();
     let mut unterminated_string_tail = false;
     while let Some(ch) = chars.next() {
@@ -330,7 +376,7 @@ pub(crate) fn strip_unsafe_before_redact_mode(input: &str, preserve_bare_tail: b
                     let _ = chars.next();
                     skip_terminated_or_osc_header(&mut chars, false, &mut unterminated_string_tail);
                 }
-                Some(next) if (' '..='/').contains(&next) => {
+                Some(next) if !preserve_bare_tail && (' '..='/').contains(&next) => {
                     let _ = chars.next();
                     for tail in chars.by_ref() {
                         if ('0'..='~').contains(&tail) {
@@ -338,7 +384,7 @@ pub(crate) fn strip_unsafe_before_redact_mode(input: &str, preserve_bare_tail: b
                         }
                     }
                 }
-                Some(next) if ('0'..='~').contains(&next) => {
+                Some(next) if !preserve_bare_tail && ('0'..='~').contains(&next) => {
                     let _ = chars.next();
                 }
                 _ => {}
@@ -378,7 +424,7 @@ pub(crate) fn strip_unsafe_before_redact(input: &str) -> String {
 }
 
 fn strip_around_redacted_markers(input: &str, preserve_bare_tail: bool) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().min(MAX_SCRUB_PREALLOC_BYTES));
     let mut first = true;
     for segment in input.split(REDACTION_MARKER) {
         if !first {

@@ -222,11 +222,7 @@ impl LinearSecretMatcher {
             if matched.eq_ignore_ascii_case(b"-----BEGIN ") {
                 cursor = find_pem_end(bytes, abs_end);
             } else {
-                let mut end = abs_end;
-                while end < bytes.len() && is_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                cursor = end.max(abs_end);
+                cursor = find_token_end_bytes(bytes, abs_end);
             }
         }
         hits
@@ -264,11 +260,7 @@ impl LinearSecretMatcher {
             if matched.eq_ignore_ascii_case(b"-----BEGIN ") {
                 cursor = find_pem_end(bytes, abs_end);
             } else {
-                let mut end = abs_end;
-                while end < bytes.len() && is_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                cursor = end.max(abs_end);
+                cursor = find_token_end_bytes(bytes, abs_end);
             }
         }
         if count == 0 {
@@ -280,7 +272,7 @@ impl LinearSecretMatcher {
 
     fn redact_raw(&self, input: &str) -> (String, u32) {
         let bytes = input.as_bytes();
-        let mut out = String::with_capacity(input.len());
+        let mut out = String::with_capacity(input.len().min(MAX_SECRET_PREALLOC_BYTES));
         let mut count: u32 = 0;
         let mut cursor = 0usize;
 
@@ -316,17 +308,15 @@ impl LinearSecretMatcher {
             if matched.eq_ignore_ascii_case(b"-----BEGIN ") {
                 cursor = find_pem_end(bytes, abs_end);
             } else {
-                let mut end = abs_end;
-                while end < bytes.len() && is_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                cursor = end.max(abs_end);
+                cursor = find_token_end_bytes(bytes, abs_end);
             }
         }
 
         (out, count)
     }
 }
+
+const MAX_SECRET_PREALLOC_BYTES: usize = 16_384;
 
 fn has_left_boundary(bytes: &[u8], start: usize, matched: &[u8]) -> bool {
     if matched.eq_ignore_ascii_case(b"srx-rk1-")
@@ -353,15 +343,60 @@ fn is_bearer_prefix(matched: &[u8]) -> bool {
     matched.eq_ignore_ascii_case(b"Bearer ") || matched.eq_ignore_ascii_case(b"Bearer\t")
 }
 
+fn skip_inline_csi_bytes(bytes: &[u8], pos: usize) -> Option<usize> {
+    let mut i = if pos + 1 < bytes.len()
+        && ((bytes[pos] == 0x1b && bytes[pos + 1] == b'[')
+            || (bytes[pos] == 0xC2 && bytes[pos + 1] == 0x9B))
+    {
+        pos + 2
+    } else {
+        return None;
+    };
+    while i < bytes.len() && (0x30..=0x3F).contains(&bytes[i]) {
+        i += 1;
+    }
+    while i < bytes.len() && (0x20..=0x2F).contains(&bytes[i]) {
+        i += 1;
+    }
+    if i < bytes.len() && (0x40..=0x7E).contains(&bytes[i]) {
+        i += 1;
+    }
+    Some(i)
+}
+
+fn skip_inline_csi_run(bytes: &[u8], pos: usize) -> Option<usize> {
+    let mut i = pos;
+    while let Some(next) = skip_inline_csi_bytes(bytes, i) {
+        i = next;
+    }
+    (i > pos).then_some(i)
+}
+
+fn find_token_end_bytes(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() {
+        if is_token_byte(bytes[end]) {
+            end += 1;
+            continue;
+        }
+        if let Some(after_csi) = skip_inline_csi_run(bytes, end)
+            && after_csi < bytes.len()
+            && is_token_byte(bytes[after_csi])
+        {
+            end = after_csi;
+            continue;
+        }
+        break;
+    }
+    end.max(start)
+}
+
 fn find_bearer_token_end(bytes: &[u8], after_prefix: usize) -> Option<usize> {
     let mut start = after_prefix;
     while start < bytes.len() && matches!(bytes[start], b' ' | b'\t') {
         start += 1;
     }
-    let mut end = start;
-    while end < bytes.len() && is_token_byte(bytes[end]) {
-        end += 1;
-    }
+    let end = find_token_end_bytes(bytes, start);
     (end > start).then_some(end)
 }
 
@@ -465,7 +500,7 @@ fn skip_terminated_or_osc_header(
 }
 
 fn strip_ansi_and_invisibles_mode(raw: &str, preserve_bare_tail: bool) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = String::with_capacity(raw.len().min(MAX_SECRET_PREALLOC_BYTES));
     let mut chars = raw.chars().peekable();
     let mut unterminated_string_tail = false;
     while let Some(ch) = chars.next() {
@@ -483,14 +518,14 @@ fn strip_ansi_and_invisibles_mode(raw: &str, preserve_bare_tail: bool) -> String
                     let _ = chars.next();
                     skip_terminated_or_osc_header(&mut chars, false, &mut unterminated_string_tail);
                 }
-                Some(_) => {
+                Some(_) if !preserve_bare_tail => {
                     for next in chars.by_ref() {
                         if !('\x20'..='\x2F').contains(&next) {
                             break;
                         }
                     }
                 }
-                None => {}
+                Some(_) | None => {}
             },
             '\u{009B}' => {
                 skip_csi_sequence_inner(&mut chars, preserve_bare_tail);
@@ -507,6 +542,19 @@ fn strip_ansi_and_invisibles_mode(raw: &str, preserve_bare_tail: bool) -> String
                 }
             }
         }
+    }
+    out
+}
+
+fn strip_around_redacted_markers(input: &str, preserve_bare_tail: bool) -> String {
+    let mut out = String::with_capacity(input.len().min(MAX_SECRET_PREALLOC_BYTES));
+    let mut first = true;
+    for segment in input.split(REDACTION_TOKEN) {
+        if !first {
+            out.push_str(REDACTION_TOKEN);
+        }
+        first = false;
+        out.push_str(&strip_ansi_and_invisibles_mode(segment, preserve_bare_tail));
     }
     out
 }
@@ -563,11 +611,30 @@ impl SecretMatcher for LinearSecretMatcher {
         let (std_out, std_count) = self.redact_raw(&std_stripped);
         let soft_stripped = strip_ansi_and_invisibles_mode(input, true);
         let (soft_out, soft_count) = self.redact_raw(&soft_stripped);
-        let (best_stripped, best_stripped_count, best_mode_soft) = if soft_count > std_count {
-            (soft_out, soft_count, true)
-        } else {
-            (std_out, std_count, false)
-        };
+        let (mut best_stripped, mut best_stripped_count, mut best_mode_soft) =
+            if soft_count > std_count {
+                (soft_out, soft_count, true)
+            } else {
+                (std_out, std_count, false)
+            };
+        if raw_count > 0 {
+            let raw_std_pre = strip_around_redacted_markers(&raw_out, false);
+            let (raw_std_out, raw_std_extra) = self.redact_raw(&raw_std_pre);
+            let raw_std_total = raw_count.saturating_add(raw_std_extra);
+            if raw_std_total > best_stripped_count {
+                best_stripped = raw_std_out;
+                best_stripped_count = raw_std_total;
+                best_mode_soft = false;
+            }
+            let raw_soft_pre = strip_around_redacted_markers(&raw_out, true);
+            let (raw_soft_out, raw_soft_extra) = self.redact_raw(&raw_soft_pre);
+            let raw_soft_total = raw_count.saturating_add(raw_soft_extra);
+            if raw_soft_total > best_stripped_count {
+                best_stripped = raw_soft_out;
+                best_stripped_count = raw_soft_total;
+                best_mode_soft = true;
+            }
+        }
         let raw_out_stripped = strip_ansi_and_invisibles_mode(&raw_out, best_mode_soft);
         if best_stripped_count > raw_count
             || (best_stripped_count > 0 && raw_out_stripped != best_stripped)
@@ -1113,6 +1180,85 @@ mod tests {
         let (kept_osc, osc_count) = matcher.redact(term_osc);
         assert_eq!(osc_count, 0);
         assert_eq!(kept_osc, term_osc);
+
+        // Benign ANSI styling remains preserved verbatim when no secret matches.
+        let benign_ansi = "\x1b[32mbuild passed\x1b[0m";
+        assert_eq!(matcher.scan(benign_ansi.as_bytes()), ScrubStatus::Clean);
+        let (kept, zero) = matcher.redact(benign_ansi);
+        assert_eq!(zero, 0);
+        assert_eq!(kept, benign_ansi);
+    }
+
+    #[test]
+    fn m40_closes_bare_esc_inline_csi_token_and_multi_secret_raw_soft_bypasses() {
+        let matcher = LinearSecretMatcher::new();
+        for (sample, leaks) in [
+            (
+                "err: gh\x1bp_m40one \x1b[31;ghp_m40tail",
+                &["m40one", "m40tail"][..],
+            ),
+            (
+                "err: gh\x1b[p_m40bare \x1b[31;ghp_m40tail2",
+                &["m40bare", "m40tail2"][..],
+            ),
+            (
+                "err: sk\x1b[-ant-m40ant \x1b[31;ghp_m40tail3",
+                &["m40ant", "m40tail3"][..],
+            ),
+            (
+                "err: SRX-SECRET\x1b[:m40col \x1b[31;ghp_m40tail4",
+                &["m40col", "m40tail4"][..],
+            ),
+            (
+                "err: ghp_abc\x1b[31;1mm40semi \x1b[31;ghp_m40tail5",
+                &["m40semi", "m40tail5"][..],
+            ),
+            (
+                "err: \x1b[-----BEGIN PRIVATE KEY-----\nMIIE_m40pem\n-----END PRIVATE KEY----- \x1b[31;ghp_m40tail6",
+                &["MIIE_m40pem", "m40tail6"][..],
+            ),
+        ] {
+            assert!(
+                matches!(
+                    matcher.scan(sample.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                ),
+                "expected secret detection for {sample:?}"
+            );
+            let (redacted, count) = matcher.redact(sample);
+            assert!(
+                count >= 2,
+                "expected >=2 redactions for {sample:?}, got {count} ({redacted:?})"
+            );
+            for leak in leaks {
+                assert!(!redacted.contains(leak), "leaked {leak} in {redacted:?}");
+            }
+            assert!(
+                redacted.contains(REDACTION_TOKEN),
+                "missing marker in {redacted:?}"
+            );
+        }
+
+        // Single bare-ESC split secret.
+        let single = "gh\x1bp_single99";
+        assert!(matches!(
+            matcher.scan(single.as_bytes()),
+            ScrubStatus::SecretFound { .. }
+        ));
+        let (single_out, single_count) = matcher.redact(single);
+        assert_eq!(single_count, 1);
+        assert!(!single_out.contains("single99"));
+        assert!(single_out.contains(REDACTION_TOKEN));
+
+        // Chained inline CSI inside one token preserves trailing prose.
+        let chained = "ghp_abc\x1b[1m\x1b[31mdef456 done";
+        let (chained_out, chained_count) = matcher.redact(chained);
+        assert_eq!(chained_count, 1);
+        assert!(!chained_out.contains("def456"));
+        assert!(
+            chained_out.ends_with(" done"),
+            "unexpected output: {chained_out:?}"
+        );
 
         // Benign ANSI styling remains preserved verbatim when no secret matches.
         let benign_ansi = "\x1b[32mbuild passed\x1b[0m";

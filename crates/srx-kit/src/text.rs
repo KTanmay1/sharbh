@@ -65,11 +65,13 @@ pub fn truncate_to_display_width(s: &str, max_cols: usize) -> String {
     out
 }
 
+const MAX_TEXT_PREALLOC_BYTES: usize = 16_384;
+
 /// Expands `\t` characters to spaces aligned to `tab_width.max(1)` by display column.
 #[must_use]
 pub fn expand_tabs(s: &str, tab_width: usize) -> String {
     let tw = tab_width.max(1);
-    let mut out = String::with_capacity(s.len());
+    let mut out = String::with_capacity(s.len().min(MAX_TEXT_PREALLOC_BYTES));
     let mut col = 0usize;
     for ch in s.chars() {
         if ch == '\t' {
@@ -183,10 +185,23 @@ pub fn pack_overflow_bar(
     }
 }
 
-/// Strips ANSI CSI/OSC escape sequences, bare `ESC`, and unsafe UI characters for presenters.
+fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_bel: bool) {
+    while let Some(c) = chars.next() {
+        if (allow_bel && c == '\x07') || c == '\u{009C}' {
+            break;
+        }
+        if c == '\x1b' && chars.peek() == Some(&'\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
+
+/// Strips ANSI/C1 CSI, OSC, DCS, SOS, PM, APC escape sequences, bare `ESC`, and unsafe UI
+/// characters for presenters.
 #[must_use]
 pub fn sanitize_presenter_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().min(MAX_TEXT_PREALLOC_BYTES));
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
@@ -201,18 +216,30 @@ pub fn sanitize_presenter_text(input: &str) -> String {
                 }
                 Some(']') => {
                     let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
+                    skip_st_sequence(&mut chars, true);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_st_sequence(&mut chars, false);
                 }
                 _ => {}
             }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '\u{009D}' {
+            skip_st_sequence(&mut chars, true);
+            continue;
+        }
+        if matches!(ch, '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}') {
+            skip_st_sequence(&mut chars, false);
             continue;
         }
         if crate::is_unsafe_ui_char(ch) {
@@ -250,7 +277,11 @@ mod tests {
     #[test]
     fn sanitize_presenter_text_strips_csi_osc_bare_esc_and_unsafe_chars() {
         assert_eq!(sanitize_presenter_text("\x1b[31mRed\x1b[0m"), "Red");
+        assert_eq!(sanitize_presenter_text("\u{009B}31mRed\u{009B}0m"), "Red");
         assert_eq!(sanitize_presenter_text("\x1b]0;title\x07ok"), "ok");
+        assert_eq!(sanitize_presenter_text("\u{009D}0;spoof\u{009C}ok"), "ok");
+        assert_eq!(sanitize_presenter_text("\x1bPignored\x1b\\ok"), "ok");
+        assert_eq!(sanitize_presenter_text("\u{0090}hidden\u{009C}ok"), "ok");
         assert_eq!(
             sanitize_presenter_text("\x1b]8;;https://evil\x1b\\link"),
             "link"
