@@ -1,0 +1,454 @@
+use srx_kernel::KernelError;
+use srx_kernel::shader_interop::{
+    BOOT_SENTINEL_FILENAME, BOOT_SENTINEL_SCHEMA, BootSentinelGuard, BootSentinelOutcome,
+    GraphicsKillSwitches, MAX_BOOT_SENTINEL_BYTES, MAX_SN_SHADER_ENVELOPE_BYTES, ShaderPayloadKind,
+    compile_confined_user_shader_stdio, run_confined_stdio_command,
+    validate_sn_shader_envelope_json, validate_sn_shader_envelope_json_with_source_len,
+};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_temp_dir(label: &str) -> TempDirGuard {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "srx-shader-interop-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&path).unwrap_or_else(|e| panic!("mkdir {}: {e}", path.display()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .unwrap_or_else(|e| panic!("chmod 0700 {}: {e}", path.display()));
+    }
+    TempDirGuard(path)
+}
+
+fn write_file_mode(path: &Path, content: &[u8], mode: u32) {
+    std::fs::write(path, content).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .unwrap_or_else(|e| panic!("chmod {mode:o} {}: {e}", path.display()));
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+}
+
+fn sample_utf8_envelope(source_hex: &str, payload: &str, source_bytes: u64) -> String {
+    let payload_hex = blake3::hash(payload.as_bytes()).to_hex().to_string();
+    let escaped = serde_json::to_string(payload).unwrap_or_else(|e| panic!("escape payload: {e}"));
+    format!(
+        "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"wgsl\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{payload_hex}\",\
+\"payload_utf8\":{escaped},\
+\"cost_receipt\":{{\"source_bytes\":{source_bytes},\"weighted_ir_ops\":64,\"texture_samples\":0,\
+\"uniform_bytes\":64,\"local_bytes\":128,\"max_loop_trip\":8}}}}"
+    )
+}
+
+#[test]
+fn kill_switches_parse_env_and_cli_flags() {
+    let off = GraphicsKillSwitches::from_env_and_cli(Some("0"), None, false);
+    assert!(!off.disable_shaders);
+    assert!(!off.disable_hdr);
+    assert!(!off.safe_graphics);
+
+    let on_num = GraphicsKillSwitches::from_env_and_cli(Some("1"), Some("1"), false);
+    assert!(on_num.disable_shaders);
+    assert!(on_num.disable_hdr);
+    assert!(!on_num.safe_graphics);
+
+    let on_true = GraphicsKillSwitches::from_env_and_cli(Some("TrUe"), Some("true"), true);
+    assert!(on_true.disable_shaders);
+    assert!(on_true.disable_hdr);
+    assert!(on_true.safe_graphics);
+
+    let mixed = GraphicsKillSwitches::from_env_and_cli(Some("false"), Some(" 1 "), true);
+    assert!(!mixed.disable_shaders);
+    assert!(mixed.disable_hdr);
+    assert!(mixed.safe_graphics);
+}
+
+#[test]
+fn boot_sentinel_frame0_and_dormant_clean_exits_stay_armed_next_boot() {
+    let dir = make_temp_dir("clean");
+    let sentinel = dir.0.join(BOOT_SENTINEL_FILENAME);
+
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm 1: {e}")),
+        BootSentinelOutcome::Armed
+    );
+    let armed_text = std::fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read: {e}"));
+    assert_eq!(
+        armed_text,
+        format!("schema={BOOT_SENTINEL_SCHEMA}\nstatus=armed\nboot_seq=1\n")
+    );
+
+    BootSentinelGuard::disarm_frame0_or_clean_exit(&dir.0)
+        .unwrap_or_else(|e| panic!("disarm 1: {e}"));
+    let disarmed_text = std::fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read: {e}"));
+    assert_eq!(
+        disarmed_text,
+        format!("schema={BOOT_SENTINEL_SCHEMA}\nstatus=disarmed\nboot_seq=0\n")
+    );
+
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm 2: {e}")),
+        BootSentinelOutcome::Armed
+    );
+    BootSentinelGuard::disarm_frame0_or_clean_exit(&dir.0)
+        .unwrap_or_else(|e| panic!("disarm 2: {e}"));
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm 3: {e}")),
+        BootSentinelOutcome::Armed
+    );
+}
+
+#[test]
+fn boot_sentinel_crash_quarantines_and_requires_explicit_reset() {
+    let dir = make_temp_dir("crash");
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm 1: {e}")),
+        BootSentinelOutcome::Armed
+    );
+    // Simulate crash by calling arm again without disarm.
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm 2: {e}")),
+        BootSentinelOutcome::Quarantined
+    );
+    let sentinel = dir.0.join(BOOT_SENTINEL_FILENAME);
+    let q_text = std::fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read: {e}"));
+    assert_eq!(
+        q_text,
+        format!("schema={BOOT_SENTINEL_SCHEMA}\nstatus=quarantined\nboot_seq=1\n")
+    );
+    // Clean exit must leave quarantine intact.
+    BootSentinelGuard::disarm_frame0_or_clean_exit(&dir.0)
+        .unwrap_or_else(|e| panic!("disarm while quarantined: {e}"));
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm 3: {e}")),
+        BootSentinelOutcome::Quarantined
+    );
+    // Explicit recovery clears quarantine.
+    BootSentinelGuard::reset_quarantine(&dir.0).unwrap_or_else(|e| panic!("reset: {e}"));
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm 4: {e}")),
+        BootSentinelOutcome::Armed
+    );
+}
+
+#[test]
+fn boot_sentinel_corrupt_and_oversized_fail_closed_to_quarantined() {
+    let dir = make_temp_dir("corrupt");
+    let sentinel = dir.0.join(BOOT_SENTINEL_FILENAME);
+
+    write_file_mode(&sentinel, b"garbage=yes\n", 0o600);
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm corrupt: {e}")),
+        BootSentinelOutcome::Quarantined
+    );
+
+    // Corrupt with leading zero boot_seq must also fail closed.
+    write_file_mode(
+        &sentinel,
+        format!("schema={BOOT_SENTINEL_SCHEMA}\nstatus=armed\nboot_seq=01\n").as_bytes(),
+        0o600,
+    );
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm leading zero: {e}")),
+        BootSentinelOutcome::Quarantined
+    );
+
+    // Oversized file fails closed.
+    write_file_mode(&sentinel, &vec![b'x'; MAX_BOOT_SENTINEL_BYTES + 1], 0o600);
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm oversized: {e}")),
+        BootSentinelOutcome::Quarantined
+    );
+}
+
+#[test]
+fn boot_sentinel_disarm_on_corrupt_latches_quarantined_and_missing_refuses() {
+    let dir = make_temp_dir("disarm-corrupt");
+    let sentinel = dir.0.join(BOOT_SENTINEL_FILENAME);
+
+    // Missing sentinel cannot be silently disarmed.
+    assert!(matches!(
+        BootSentinelGuard::disarm_frame0_or_clean_exit(&dir.0),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    assert!(!sentinel.exists());
+
+    // Corrupt sentinel must latch quarantined (never disarmed) and return Err.
+    write_file_mode(
+        &sentinel,
+        b"schema=wrong\nstatus=disarmed\nboot_seq=0\n",
+        0o600,
+    );
+    assert!(matches!(
+        BootSentinelGuard::disarm_frame0_or_clean_exit(&dir.0),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    let latched = std::fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read: {e}"));
+    assert_eq!(
+        latched,
+        format!("schema={BOOT_SENTINEL_SCHEMA}\nstatus=quarantined\nboot_seq=1\n")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn boot_sentinel_rejects_mode_0644_symlink_and_writes_0600_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = make_temp_dir("mode-symlink");
+    let sentinel = dir.0.join(BOOT_SENTINEL_FILENAME);
+
+    // World/group-readable 0644 sentinel must be rejected.
+    write_file_mode(
+        &sentinel,
+        format!("schema={BOOT_SENTINEL_SCHEMA}\nstatus=disarmed\nboot_seq=0\n").as_bytes(),
+        0o644,
+    );
+    assert!(matches!(
+        BootSentinelGuard::arm(&dir.0),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    std::fs::remove_file(&sentinel).unwrap_or_else(|e| panic!("remove 0644: {e}"));
+
+    let decoy = dir.0.join("decoy.txt");
+    write_file_mode(
+        &decoy,
+        format!("schema={BOOT_SENTINEL_SCHEMA}\nstatus=disarmed\nboot_seq=0\n").as_bytes(),
+        0o600,
+    );
+    std::os::unix::fs::symlink(&decoy, &sentinel).unwrap_or_else(|e| panic!("symlink: {e}"));
+
+    assert!(matches!(
+        BootSentinelGuard::arm(&dir.0),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    assert!(matches!(
+        BootSentinelGuard::disarm_frame0_or_clean_exit(&dir.0),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    assert!(matches!(
+        BootSentinelGuard::reset_quarantine(&dir.0),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    std::fs::remove_file(&sentinel).unwrap_or_else(|e| panic!("remove symlink: {e}"));
+    assert_eq!(
+        BootSentinelGuard::arm(&dir.0).unwrap_or_else(|e| panic!("arm real: {e}")),
+        BootSentinelOutcome::Armed
+    );
+    let mode = std::fs::symlink_metadata(&sentinel)
+        .unwrap_or_else(|e| panic!("stat sentinel: {e}"))
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn validate_shader_envelope_accepts_canonical_utf8_and_spv_b64_and_rejects_violations() {
+    let source_hex = "a".repeat(64);
+    let valid = sample_utf8_envelope(&source_hex, "@fragment fn main() {}\n", 128);
+    let env = validate_sn_shader_envelope_json_with_source_len(&valid, &source_hex, Some(128))
+        .unwrap_or_else(|e| panic!("valid envelope rejected: {e}"));
+    assert_eq!(env.schema_ver, 1);
+    assert!(env.no_fast_math);
+    assert_eq!(env.profile_tier, "layer0_bg_v1");
+    assert_eq!(env.payload_kind, ShaderPayloadKind::Utf8);
+    assert_eq!(env.payload_bytes, b"@fragment fn main() {}\n");
+    assert_eq!(env.cost_receipt.texture_samples, 0);
+
+    // Valid SPV base64 envelope (`"SPV!"` -> `"U1BWIQ=="`).
+    let spv_bytes = b"SPV!";
+    let spv_b64 = "U1BWIQ==";
+    let spv_hex = blake3::hash(spv_bytes).to_hex().to_string();
+    let spv_json = format!(
+        "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"spv\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{spv_hex}\",\
+\"payload_b64\":\"{spv_b64}\",\
+\"cost_receipt\":{{\"source_bytes\":128,\"weighted_ir_ops\":16,\"texture_samples\":0,\
+\"uniform_bytes\":16,\"local_bytes\":0,\"max_loop_trip\":0}}}}"
+    );
+    let spv_env = validate_sn_shader_envelope_json(&spv_json, &source_hex)
+        .unwrap_or_else(|e| panic!("valid spv envelope rejected: {e}"));
+    assert_eq!(spv_env.payload_kind, ShaderPayloadKind::Base64Spv);
+    assert_eq!(spv_env.payload_bytes, spv_bytes);
+
+    // Tampered payload_blake3 must be rejected.
+    let tampered_hex = "d".repeat(64);
+    let real_payload_hex = blake3::hash(b"@fragment fn main() {}\n")
+        .to_hex()
+        .to_string();
+    let tampered = valid.replace(&real_payload_hex, &tampered_hex);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&tampered, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Source length mismatch must be rejected.
+    assert!(matches!(
+        validate_sn_shader_envelope_json_with_source_len(&valid, &source_hex, Some(64)),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Unknown root key and unknown cost_receipt key must be rejected.
+    let unknown_root = valid.replace("\"schema_ver\":1,", "\"schema_ver\":1,\"extra\":true,");
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&unknown_root, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    let unknown_receipt =
+        valid.replace("\"max_loop_trip\":8", "\"max_loop_trip\":8,\"surprise\":1");
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&unknown_receipt, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Both payload_utf8 and payload_b64 must be rejected.
+    let both_payloads = valid.replace(
+        "\"payload_utf8\":\"@fragment fn main() {}\\n\",",
+        "\"payload_utf8\":\"@fragment fn main() {}\\n\",\"payload_b64\":\"U1BWIQ==\",",
+    );
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&both_payloads, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    let bad_ver = valid.replace("\"schema_ver\":1", "\"schema_ver\":2");
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&bad_ver, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    let bad_math = valid.replace("\"no_fast_math\":true", "\"no_fast_math\":false");
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&bad_math, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    let wrong_digest = "c".repeat(64);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&valid, &wrong_digest),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    let bad_tex = valid.replace("\"texture_samples\":0", "\"texture_samples\":1");
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&bad_tex, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    let bad_ops = valid.replace("\"weighted_ir_ops\":64", "\"weighted_ir_ops\":257");
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&bad_ops, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Disallowed control char inside payload_utf8 must be rejected.
+    let ctrl_payload = sample_utf8_envelope(&source_hex, "fn main() {}\u{0008}", 128);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&ctrl_payload, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    let oversized = " ".repeat(MAX_SN_SHADER_ENVELOPE_BYTES + 1);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&oversized, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+}
+
+#[test]
+fn compile_confined_user_shader_rejects_invalid_target() {
+    let dir = make_temp_dir("bad-target");
+    let fake_bin = dir.0.join("sn-shader");
+    write_file_mode(&fake_bin, b"#!/bin/sh\nexit 0\n", 0o700);
+    let source_hex = "a".repeat(64);
+    let err = compile_confined_user_shader_stdio(
+        &dir.0,
+        &dir.0.join("srx/shaders/bg.wgsl"),
+        &source_hex,
+        &[],
+        &fake_bin,
+        "dxil",
+        100,
+    );
+    assert!(matches!(err, Err(KernelError::PolicyDenied(ref msg)) if msg.contains("target")));
+}
+
+#[cfg(unix)]
+#[test]
+fn confined_stdio_command_kills_sleeping_subprocess_promptly() {
+    let sleep_bin = Path::new("/bin/sleep");
+    if !sleep_bin.is_file() {
+        return;
+    }
+    let start = Instant::now();
+    let err = match run_confined_stdio_command(sleep_bin, &["10"], b"", 150) {
+        Ok(out) => panic!("sleeping subprocess must time out, got {} bytes", out.len()),
+        Err(err) => err,
+    };
+    let elapsed_ms = start.elapsed().as_millis();
+    assert!(
+        matches!(err, KernelError::PolicyDenied(ref msg) if msg.contains("timeout")),
+        "unexpected error: {err:?}"
+    );
+    assert!(elapsed_ms < 1_500, "timeout took too long: {elapsed_ms} ms");
+}
+
+#[cfg(unix)]
+#[test]
+fn confined_stdio_command_scrubs_backspace_split_secret_in_stderr() {
+    let dir = make_temp_dir("scrub-stderr");
+    let script = dir.0.join("emit-secret.sh");
+    // Construct secret split with \x08 (backspace) at runtime via printf.
+    write_file_mode(
+        &script,
+        b"#!/bin/sh\nprintf 'err=sk-\\010proj-1234567890abcdefghijklmnop\\n' >&2\nexit 1\n",
+        0o700,
+    );
+    let err = match run_confined_stdio_command(&script, &[], b"", 500) {
+        Ok(_) => panic!("script must fail"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("1234567890abcdefghijklmnop"),
+        "backspace-split secret leaked in stderr: {msg}"
+    );
+    assert!(
+        msg.contains("[REDACTED:SRX]"),
+        "expected redaction marker in scrubbed stderr: {msg}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_executable_bin_rejects_group_writable_binary() {
+    let dir = make_temp_dir("group-write");
+    let script = dir.0.join("gw.sh");
+    write_file_mode(&script, b"#!/bin/sh\nexit 0\n", 0o775);
+    let err = run_confined_stdio_command(&script, &[], b"", 250);
+    assert!(
+        matches!(err, Err(KernelError::PolicyDenied(ref msg)) if msg.contains("group/other writable")),
+        "unexpected result for group-writable binary: {err:?}"
+    );
+}

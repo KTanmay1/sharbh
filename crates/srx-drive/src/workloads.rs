@@ -1207,7 +1207,21 @@ pub struct VerSurf105Report {
     pub passed: bool,
 }
 
-/// Combined report for `W1`–`W4` and all `67` `VER-SURF-*` checks (`01`..=`67`).
+/// Result of `VER-SURF-106` (graphics opacity bounds, repo rejection, OrgMdm fail-closed,
+/// boot sentinel lifecycle, shader envelope validation, kill-switches, and graphics docs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerSurf106Report {
+    pub opacity_bounds_ok: bool,
+    pub repo_rejected_ok: bool,
+    pub org_mdm_fail_closed_ok: bool,
+    pub boot_sentinel_ok: bool,
+    pub envelope_ok: bool,
+    pub kill_switches_ok: bool,
+    pub docs_present_ok: bool,
+    pub passed: bool,
+}
+
+/// Combined report for `W1`–`W4` and all `100` `VER-SURF-*` checks (`01`..=`106`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkloadsSuiteReport {
     pub w1: W1Report,
@@ -1350,6 +1364,8 @@ pub struct WorkloadsSuiteReport {
     pub ver_surf_104: VerSurf104Report,
     #[serde(default)]
     pub ver_surf_105: VerSurf105Report,
+    #[serde(default)]
+    pub ver_surf_106: VerSurf106Report,
     pub all_passed: bool,
 }
 
@@ -8772,6 +8788,136 @@ foreground = "#333333"
         })
     }
 
+    /// Runs `VER-SURF-106` (graphics opacity bounds, `INV-SURF-02` repo rejection, `OrgMdm`
+    /// fail-closed lock, `BootSentinelGuard` lifecycle, `sn-shader` envelope check,
+    /// kill-switches, and graphics docs).
+    pub fn run_ver_surf_106(&self) -> Result<VerSurf106Report, DriveError> {
+        use srx_kernel::shader_interop::{
+            BootSentinelGuard, BootSentinelOutcome, GraphicsKillSwitches, ShaderPayloadKind,
+            validate_sn_shader_envelope_json_with_source_len,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static VS106_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        struct TempSentinelDir {
+            path: std::path::PathBuf,
+            created: bool,
+        }
+        impl Drop for TempSentinelDir {
+            fn drop(&mut self) {
+                if self.created {
+                    let _ = std::fs::remove_dir_all(&self.path);
+                }
+            }
+        }
+
+        let opacity_bounds_ok = srx_kit::clamp_chrome_opacity_pct(0) == 0
+            && srx_kit::clamp_chrome_opacity_pct(75) == 75
+            && srx_kit::clamp_chrome_opacity_pct(100) == 100
+            && srx_kit::clamp_chrome_opacity_pct(101) == 100
+            && srx_kit::clamp_chrome_opacity_pct(u8::MAX) == 100;
+
+        let repo_toml = "[surface]\nprofile = \"optical\"\n[graphics]\nbackend = \"gpu\"\n[shader]\npath = \"evil.wgsl\"\n";
+        let repo_cfg = srx_kernel::parse_surface_config_layers(None, None, Some(repo_toml));
+        let repo_keys = &repo_cfg.rejected_repo_surface_keys;
+        let repo_rejected_ok = repo_keys.iter().any(|k| k.starts_with("surface"))
+            && repo_keys.iter().any(|k| k.starts_with("graphics"))
+            && repo_keys.iter().any(|k| k.starts_with("shader"))
+            && repo_cfg.profile == "auto";
+
+        let mdm_cfg = srx_kernel::parse_surface_config_layers(Some("[[[bad toml"), None, None);
+        let org_mdm_fail_closed_ok = mdm_cfg.profile == srx_proto::FidelityProfile::Flat.as_str()
+            && mdm_cfg.backdrop_mode == "opaque"
+            && mdm_cfg.org_mdm_min_opacity_pct == Some(100)
+            && mdm_cfg.effective_chrome_opacity_pct == 100;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = VS106_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir_path =
+            std::env::temp_dir().join(format!("srx-vs106-{}-{nanos}-{seq}", std::process::id()));
+        let created = std::fs::create_dir(&dir_path).is_ok();
+        let sentinel_dir = TempSentinelDir {
+            path: dir_path,
+            created,
+        };
+        let boot_sentinel_ok = sentinel_dir.created
+            && (|| -> Result<bool, srx_kernel::KernelError> {
+                let first = BootSentinelGuard::arm(&sentinel_dir.path)?;
+                BootSentinelGuard::disarm_frame0_or_clean_exit(&sentinel_dir.path)?;
+                let second = BootSentinelGuard::arm(&sentinel_dir.path)?;
+                // Leave armed to simulate crash before next startup.
+                let crashed = BootSentinelGuard::arm(&sentinel_dir.path)?;
+                BootSentinelGuard::disarm_frame0_or_clean_exit(&sentinel_dir.path)?;
+                let still_q = BootSentinelGuard::arm(&sentinel_dir.path)?;
+                BootSentinelGuard::reset_quarantine(&sentinel_dir.path)?;
+                let recovered = BootSentinelGuard::arm(&sentinel_dir.path)?;
+                BootSentinelGuard::disarm_frame0_or_clean_exit(&sentinel_dir.path)?;
+                Ok(first == BootSentinelOutcome::Armed
+                    && second == BootSentinelOutcome::Armed
+                    && crashed == BootSentinelOutcome::Quarantined
+                    && still_q == BootSentinelOutcome::Quarantined
+                    && recovered == BootSentinelOutcome::Armed)
+            })()
+            .unwrap_or(false);
+
+        let src = b"@fragment fn main() -> @location(0) vec4f { return vec4f(0.0); }\n";
+        let src_hex = blake3::hash(src).to_hex().to_string();
+        let payload = "@fragment fn main() -> @location(0) vec4f { return vec4f(0.0); }\n";
+        let payload_hex = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        let payload_json = serde_json::to_string(payload).unwrap_or_default();
+        let env_json = format!(
+            "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"wgsl\",\"source_blake3\":\"{src_hex}\",\"payload_blake3\":\"{payload_hex}\",\
+\"payload_utf8\":{payload_json},\
+\"cost_receipt\":{{\"source_bytes\":{},\"weighted_ir_ops\":16,\"texture_samples\":0,\
+\"uniform_bytes\":0,\"local_bytes\":0,\"max_loop_trip\":0}}}}",
+            src.len()
+        );
+        let envelope_ok =
+            validate_sn_shader_envelope_json_with_source_len(&env_json, &src_hex, Some(src.len()))
+                .is_ok_and(|env| {
+                    env.payload_kind == ShaderPayloadKind::Utf8
+                        && env.payload_bytes == payload.as_bytes()
+                });
+
+        let ks_on = GraphicsKillSwitches::from_env_and_cli(Some("1"), Some("1"), false);
+        let ks_off = GraphicsKillSwitches::from_env_and_cli(Some("0"), None, false);
+        let kill_switches_ok = ks_on.disable_shaders
+            && ks_on.disable_hdr
+            && !ks_on.safe_graphics
+            && !ks_off.disable_shaders
+            && !ks_off.disable_hdr
+            && !ks_off.safe_graphics;
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let docs_present_ok = root.join("adr/0055-graphics.md").is_file()
+            && root.join("design/graphics.md").is_file();
+
+        let passed = opacity_bounds_ok
+            && repo_rejected_ok
+            && org_mdm_fail_closed_ok
+            && boot_sentinel_ok
+            && envelope_ok
+            && kill_switches_ok
+            && docs_present_ok;
+
+        Ok(VerSurf106Report {
+            opacity_bounds_ok,
+            repo_rejected_ok,
+            org_mdm_fail_closed_ok,
+            boot_sentinel_ok,
+            envelope_ok,
+            kill_switches_ok,
+            docs_present_ok,
+            passed,
+        })
+    }
+
     /// Runs the full `W1`–`W4` and all `67` `VER-SURF-*` checks (`01`..=`67`).
     pub fn run_workloads_all(&self) -> Result<WorkloadsSuiteReport, DriveError> {
         let w1 = self.run_w1()?;
@@ -8882,6 +9028,7 @@ foreground = "#333333"
         let ver_surf_103 = self.run_ver_surf_103()?;
         let ver_surf_104 = self.run_ver_surf_104()?;
         let ver_surf_105 = self.run_ver_surf_105()?;
+        let ver_surf_106 = self.run_ver_surf_106()?;
         #[allow(unused_mut)]
         let mut all_passed = w1.passed
             && w2.passed
@@ -8980,7 +9127,8 @@ foreground = "#333333"
             && ver_surf_102.passed
             && ver_surf_103.passed
             && ver_surf_104.passed
-            && ver_surf_105.passed;
+            && ver_surf_105.passed
+            && ver_surf_106.passed;
         #[cfg(feature = "index-workloads")]
         {
             all_passed = all_passed
@@ -9099,6 +9247,7 @@ foreground = "#333333"
             ver_surf_103,
             ver_surf_104,
             ver_surf_105,
+            ver_surf_106,
             all_passed,
         })
     }
@@ -9750,6 +9899,13 @@ mod ver_plug_01_tests {
         assert!(runner.run_ver_surf_103()?.passed);
         assert!(runner.run_ver_surf_104()?.passed);
         assert!(runner.run_ver_surf_105()?.passed);
+        Ok(())
+    }
+
+    #[test]
+    fn ver_surf_106_graphics_gate_passes() -> Result<(), DriveError> {
+        let report = DriveRunner.run_ver_surf_106()?;
+        assert!(report.passed, "VER-SURF-106 failed: {report:?}");
         Ok(())
     }
 

@@ -21,6 +21,7 @@ mod plan;
 pub mod plugin;
 pub mod replay_outbox;
 mod report;
+pub mod shader_interop;
 mod shader_path;
 mod swarm;
 mod sync_queue;

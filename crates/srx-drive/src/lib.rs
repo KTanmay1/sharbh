@@ -56,6 +56,6 @@ pub use workloads::{
     VerSurf88Report, VerSurf89Report, VerSurf90Report, VerSurf91Report, VerSurf92Report,
     VerSurf94Report, VerSurf95Report, VerSurf96Report, VerSurf97Report, VerSurf98Report,
     VerSurf99Report, VerSurf100Report, VerSurf101Report, VerSurf102Report, VerSurf103Report,
-    VerSurf104Report, VerSurf105Report, W1Report, W2Report, W3Report, W4Report,
+    VerSurf104Report, VerSurf105Report, VerSurf106Report, W1Report, W2Report, W3Report, W4Report,
     WorkloadsSuiteReport, parse_wasm_export_names, run_ver_plug_01_plugin_ecosystem,
 };
