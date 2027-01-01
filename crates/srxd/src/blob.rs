@@ -655,11 +655,49 @@ fn is_invisible_format(c: char) -> bool {
         || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
 }
 
+fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "CONIN$"
+            | "CONOUT$"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_clean_path(path: &Path, label: &str) -> Result<(), BlobError> {
     let raw = path
         .to_str()
         .ok_or_else(|| BlobError::InvalidPath(format!("{label} must be valid UTF-8")))?;
-    if raw.is_empty() {
+    if raw.trim().is_empty() {
         return Err(BlobError::InvalidPath(format!("{label} must not be empty")));
     }
     if raw.chars().any(is_invisible_format) {
@@ -670,6 +708,16 @@ fn validate_clean_path(path: &Path, label: &str) -> Result<(), BlobError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(BlobError::InvalidPath(format!(
             "{label} must not contain parent traversal"
+        )));
+    }
+    if path.components().any(|c| {
+        matches!(
+            c,
+            Component::Normal(seg) if seg.to_str().is_some_and(is_windows_reserved_stem)
+        )
+    }) {
+        return Err(BlobError::InvalidPath(format!(
+            "{label} uses a Windows reserved device name"
         )));
     }
     Ok(())
@@ -4608,5 +4656,24 @@ mod tests {
     fn path_hardening_rejects_unicode_tags_and_variation_selectors() {
         assert!(validate_clean_path(Path::new("/tmp/a\u{E0001}b"), "test").is_err());
         assert!(validate_clean_path(Path::new("/tmp/a\u{FE0F}b"), "test").is_err());
+    }
+
+    #[test]
+    fn path_hardening_rejects_blank_and_windows_reserved_segments() {
+        for bad in [
+            "   ",
+            "/tmp/CONIN$/blob",
+            "/tmp/CONOUT$",
+            "/tmp/NUL",
+            "/tmp/COM0/x",
+            "/tmp/LPT0.torrent",
+            "/tmp/CON .bin",
+        ] {
+            assert!(
+                validate_clean_path(Path::new(bad), "test").is_err(),
+                "expected rejection for path {bad:?}"
+            );
+        }
+        assert!(validate_clean_path(Path::new("/tmp/console-01.torrent"), "test").is_ok());
     }
 }
