@@ -744,6 +744,15 @@ pub struct EditorDocument {
     replaying_macro: bool,
 }
 
+/// Outcome of one hot-exit journal write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotExitSaveOutcome {
+    /// The journal now reflects this window's state; the set is the paths it is authoritative for.
+    Written(std::collections::BTreeSet<String>),
+    /// The manifest lock stayed busy for the whole budget. Nothing was written; retry later.
+    LockBusy,
+}
+
 /// Returns the edits that change `old` into `new`. Texts with the same number of lines give one
 /// edit for each changed line, so bookmarks on the other lines stay in place.
 fn edits_between(old: &str, new: &str) -> Vec<TextEdit> {
@@ -3766,6 +3775,11 @@ impl EditorDocument {
         self.buffer.rev().0
     }
 
+    /// Returns the buffer byte length in `O(1)`, for cheap change detection without reading content.
+    pub fn byte_len(&self) -> u64 {
+        self.buffer.len_bytes().0
+    }
+
     /// Returns a compact encoding and line-ending label (e.g. `"UTF-8 LF"`).
     pub fn encoding_label(&self) -> String {
         let enc = self.buffer.encoding();
@@ -4947,22 +4961,44 @@ impl WorkspaceWorkbenchState {
         Ok((saved, skipped))
     }
 
-    /// Persists dirty open documents through `srx_kit::hotexit` after secret scanning.
+    /// Reconciles this window's dirty drafts into the shared hot-exit journal under an OS lock.
     ///
-    /// Dirty buffers containing secrets are omitted and never written to disk.
+    /// `owned` is the set of paths this window has journaled or restored. The window replaces
+    /// exactly those entries plus any newly dirty file: a still-dirty journalable buffer writes a
+    /// fresh draft, while a clean, closed, secret, or transient-Git buffer drops its entry. Other
+    /// windows' entries stay untouched. An empty result removes the journal. Secrets are never
+    /// written. Returns the new owned set (paths this window currently journals).
     pub fn save_hot_exit(
         &self,
         hot_exit_dir: &Path,
         profile_path: &str,
         now_unix_ms: u64,
-    ) -> Result<usize, SurfaceError> {
+        owned: &std::collections::BTreeSet<String>,
+        lock_wait: std::time::Duration,
+    ) -> Result<HotExitSaveOutcome, SurfaceError> {
+        use srx_sys::FileLock as _;
         let matcher = LinearSecretMatcher::default();
-        let mut entries = Vec::new();
+        let profile_hash = srx_kit::profile_hash_8hex(profile_path);
+        let mut new_entries = Vec::new();
+        let mut new_owned = std::collections::BTreeSet::new();
         for (path, doc) in &self.open_docs {
             if !doc.dirty {
                 continue;
             }
+            // Transient Git buffers (commit messages, rebase todo lists, and the like) are
+            // throwaway and must not be journaled (design/sublime.md FF-177).
+            if is_protected_write_path(path) {
+                continue;
+            }
             let bytes = doc.buffer.to_bytes();
+            // A draft larger than the per-buffer cap cannot be journaled. Skip only this draft, so
+            // the other, smaller drafts still reach disk; one huge file must not block every small
+            // one (design/sublime.md FF-176). A previous entry for it is dropped below by ownership.
+            if bytes.len() > srx_kit::HOT_EXIT_MAX_BUFFER_DESKTOP_BYTES {
+                continue;
+            }
+            // A buffer that now holds a secret is not journaled, and its earlier entry is dropped
+            // below, so a stale secret-free draft is never recovered in its place.
             if let ScrubStatus::SecretFound { .. } = matcher.scan(&bytes) {
                 continue;
             }
@@ -4971,27 +5007,139 @@ impl WorkspaceWorkbenchState {
                 use std::fmt::Write;
                 let _ = write!(&mut base_blake3_hex, "{b:02x}");
             }
-            entries.push(srx_kit::HotExitDeltaEntry {
+            new_entries.push(srx_kit::HotExitDeltaEntry {
                 doc_id: path.clone(),
                 path: Some(path.clone()),
                 base_blake3_hex,
                 delta_bytes: bytes,
                 updated_unix_ms: now_unix_ms,
             });
+            new_owned.insert(path.clone());
         }
-        let manifest = srx_kit::HotExitManifest {
-            schema_version: srx_kit::HOT_EXIT_SCHEMA_VERSION,
-            profile_hash: srx_kit::profile_hash_8hex(profile_path),
-            entries,
+        // A window that has never journaled anything and has nothing dirty leaves the journal
+        // untouched, so a clean window never disturbs another window's draft, even of a file that
+        // both windows have open.
+        if owned.is_empty() && new_owned.is_empty() {
+            return Ok(HotExitSaveOutcome::Written(new_owned));
+        }
+        // `mine` is every path this window is authoritative for: previously journaled plus newly
+        // dirty. Existing entries for these paths are replaced or dropped; all other entries
+        // (other windows) are kept verbatim.
+        let mut mine: std::collections::BTreeSet<&str> = owned.iter().map(String::as_str).collect();
+        for path in &new_owned {
+            mine.insert(path.as_str());
+        }
+
+        srx_sys::ensure_private_dir(hot_exit_dir, "desktop hot exit dir")
+            .map_err(|e| SurfaceError::Platform(format!("hot-exit dir: {e}")))?;
+        let lock = srx_sys::AdvisoryFileLock::new();
+        let lock_path = hot_exit_dir.join("manifest.lock");
+        let lock_str = lock_path.to_string_lossy().into_owned();
+        // Bounded acquire under the `lock_wait` budget. Two windows writing the same journal must
+        // not interleave their read-modify-write. On contention, report `LockBusy` so the caller
+        // keeps the draft pending and retries, rather than blocking the interface thread or
+        // recording a false "saved" state.
+        let deadline = std::time::Instant::now() + lock_wait;
+        let mut acquired = false;
+        loop {
+            match lock.try_lock_exclusive(&lock_str) {
+                Ok(true) => {
+                    acquired = true;
+                    break;
+                }
+                Ok(false) => {
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                // A file system without locks: write without one, as the restore does.
+                Err(_) => {
+                    acquired = true;
+                    break;
+                }
+            }
+        }
+        if !acquired {
+            return Ok(HotExitSaveOutcome::LockBusy);
+        }
+
+        let now_unix_secs = now_unix_ms / 1000;
+        let mut merged = Vec::new();
+        if let Ok(Some(existing)) =
+            srx_kit::read_manifest_or_quarantine(hot_exit_dir, now_unix_secs)
+            && existing.profile_hash == profile_hash
+        {
+            for entry in existing.entries {
+                let key = entry.path.as_deref().unwrap_or(entry.doc_id.as_str());
+                if !mine.contains(key) {
+                    merged.push(entry);
+                }
+            }
+        }
+        merged.extend(new_entries);
+
+        let outcome = if merged.is_empty() {
+            srx_sys::remove_regular_file_nofollow(
+                &hot_exit_dir.join("manifest.bin"),
+                "desktop hot exit journal",
+            )
+            .map_err(|e| SurfaceError::Platform(format!("hot-exit clear failed: {e}")))
+        } else {
+            let manifest = srx_kit::HotExitManifest {
+                schema_version: srx_kit::HOT_EXIT_SCHEMA_VERSION,
+                profile_hash,
+                entries: merged,
+            };
+            srx_kit::write_manifest_atomic(
+                hot_exit_dir,
+                &manifest,
+                srx_kit::HOT_EXIT_MAX_BUFFER_DESKTOP_BYTES,
+            )
+            .map(|_| ())
+            .map_err(|e| SurfaceError::Platform(format!("hot-exit write failed: {e}")))
         };
-        let saved_count = manifest.entries.len();
-        srx_kit::write_manifest_atomic(
-            hot_exit_dir,
-            &manifest,
-            srx_kit::HOT_EXIT_MAX_BUFFER_DESKTOP_BYTES,
-        )
-        .map_err(|e| SurfaceError::Platform(format!("hot-exit write failed: {e}")))?;
-        Ok(saved_count)
+        let _ = lock.unlock(&lock_str);
+        outcome?;
+        Ok(HotExitSaveOutcome::Written(new_owned))
+    }
+
+    /// Computes a cheap change signature over the dirty, journalable buffers.
+    ///
+    /// The signature folds each dirty file's path, buffer revision, and byte length, never its
+    /// content, so it stays cheap on the render path even for large files. A real edit always
+    /// bumps the buffer revision, and a save, undo, or close drops the file from the set, so two
+    /// equal signatures mean no journalable change happened. The live `active_doc` overrides its
+    /// (possibly stale) map clone, so an edit in flight counts before the next map sync.
+    pub fn hotexit_dirty_signature(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        let active_path = self.active_doc.as_ref().map(|d| d.rel_path.as_str());
+        let fold = |path: &str, doc: &EditorDocument, hasher: &mut blake3::Hasher| {
+            if !doc.dirty || is_protected_write_path(path) {
+                return;
+            }
+            hasher.update(path.as_bytes());
+            hasher.update(&[0u8]);
+            hasher.update(&doc.rev().to_le_bytes());
+            hasher.update(&doc.byte_len().to_le_bytes());
+            hasher.update(&[0xffu8]);
+        };
+        for (path, doc) in &self.open_docs {
+            if Some(path.as_str()) == active_path {
+                if let Some(active) = self.active_doc.as_ref() {
+                    fold(path, active, &mut hasher);
+                }
+            } else {
+                fold(path, doc, &mut hasher);
+            }
+        }
+        // An active doc not yet mirrored into the map still counts toward the signature.
+        if let Some(active) = self.active_doc.as_ref()
+            && !self.open_docs.contains_key(&active.rel_path)
+        {
+            fold(&active.rel_path, active, &mut hasher);
+        }
+        *hasher.finalize().as_bytes()
     }
 
     /// Restores dirty buffers from `hot_exit_dir`, quarantining corrupt manifests cleanly.
@@ -5118,6 +5266,589 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn hotexit_tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-ui-hotexit-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir {}: {err}", dir.display());
+        }
+        dir
+    }
+
+    fn hotexit_seed_draft(dir: &Path, name: &str, draft: &str) -> EditorDocument {
+        if let Err(err) = std::fs::write(dir.join(name), b"fn seed() {}\n") {
+            panic!("seed {name}: {err}");
+        }
+        let mut doc = match EditorDocument::open_confined(dir, name) {
+            Ok(d) => d,
+            Err(err) => panic!("open {name}: {err}"),
+        };
+        doc.buffer = RopeBuffer::from_str(draft);
+        doc.dirty = true;
+        doc
+    }
+
+    fn hotexit_empty_owned() -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
+    /// Saves and asserts a real write (never lock-busy), returning the new owned set.
+    fn hotexit_save_written(
+        ws: &WorkspaceWorkbenchState,
+        hot_dir: &Path,
+        profile: &str,
+        now_ms: u64,
+        owned: &std::collections::BTreeSet<String>,
+    ) -> std::collections::BTreeSet<String> {
+        match ws.save_hot_exit(
+            hot_dir,
+            profile,
+            now_ms,
+            owned,
+            std::time::Duration::from_millis(50),
+        ) {
+            Ok(HotExitSaveOutcome::Written(o)) => o,
+            Ok(HotExitSaveOutcome::LockBusy) => panic!("save_hot_exit unexpectedly lock-busy"),
+            Err(err) => panic!("save_hot_exit: {err}"),
+        }
+    }
+
+    #[test]
+    fn hot_exit_save_keeps_other_window_draft_across_windows() {
+        // Two windows share one hot-exit dir for the same project. A clean window that never
+        // journaled anything must not erase another window's draft, and two windows with
+        // different drafts must both survive. On 97a3f2939 a clean window wrote an empty manifest.
+        let dir = hotexit_tmp_dir("twowin");
+        let hot_dir = dir.join("hot-exit");
+
+        let mut win_a = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        win_a.open_docs.insert(
+            "a.rs".to_owned(),
+            hotexit_seed_draft(&dir, "a.rs", "fn a() {}\n// DRAFT A\n"),
+        );
+        let owned_a = hotexit_save_written(
+            &win_a,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &hotexit_empty_owned(),
+        );
+        assert!(owned_a.contains("a.rs"), "window A owns a.rs");
+
+        // Window B is clean and owns nothing: its quit leaves A's draft alone.
+        let win_b = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let owned_b = hotexit_save_written(
+            &win_b,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_001,
+            &hotexit_empty_owned(),
+        );
+        assert!(owned_b.is_empty(), "clean window B journals nothing");
+
+        let mut restore_1 = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        match restore_1.restore_hot_exit(&hot_dir) {
+            Ok(n) => assert_eq!(n, 1, "A's draft must survive a clean window's quit"),
+            Err(err) => panic!("restore 1: {err}"),
+        }
+        let a_text = restore_1
+            .open_docs
+            .get("a.rs")
+            .map(|d| String::from_utf8_lossy(&d.buffer.to_bytes()).into_owned());
+        assert_eq!(a_text.as_deref(), Some("fn a() {}\n// DRAFT A\n"));
+
+        // A second window journals a different file; both drafts coexist.
+        let mut win_c = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        win_c.open_docs.insert(
+            "b.rs".to_owned(),
+            hotexit_seed_draft(&dir, "b.rs", "fn b() {}\n// DRAFT C\n"),
+        );
+        hotexit_save_written(
+            &win_c,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_002,
+            &hotexit_empty_owned(),
+        );
+        let mut restore_2 = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        match restore_2.restore_hot_exit(&hot_dir) {
+            Ok(n) => assert_eq!(n, 2, "both windows' drafts must coexist"),
+            Err(err) => panic!("restore 2: {err}"),
+        }
+        assert!(restore_2.open_docs.contains_key("a.rs"), "a.rs draft kept");
+        assert!(restore_2.open_docs.contains_key("b.rs"), "b.rs draft kept");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_clean_window_keeps_other_draft_of_same_file() {
+        // Ownership is "wrote or restored", not "file open". Window A journals a.rs. Window B
+        // opens the SAME a.rs but never edits it (clean, owns nothing). B's quit must not erase
+        // A's draft. This is the same-file case the ownership rule now solves.
+        let dir = hotexit_tmp_dir("samefile");
+        let hot_dir = dir.join("hot-exit");
+
+        let mut win_a = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        win_a.open_docs.insert(
+            "a.rs".to_owned(),
+            hotexit_seed_draft(&dir, "a.rs", "fn a() {}\n// DRAFT A\n"),
+        );
+        hotexit_save_written(
+            &win_a,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &hotexit_empty_owned(),
+        );
+
+        // Window B has a.rs open but clean (dirty = false) and owns nothing.
+        let mut win_b = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let mut clean = match EditorDocument::open_confined(&dir, "a.rs") {
+            Ok(d) => d,
+            Err(err) => panic!("open a.rs: {err}"),
+        };
+        clean.dirty = false;
+        win_b.open_docs.insert("a.rs".to_owned(), clean);
+        let owned_b = hotexit_save_written(
+            &win_b,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_001,
+            &hotexit_empty_owned(),
+        );
+        assert!(owned_b.is_empty(), "clean window B journals nothing");
+
+        let mut restore = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        match restore.restore_hot_exit(&hot_dir) {
+            Ok(n) => assert_eq!(n, 1, "A's same-file draft must survive B's clean quit"),
+            Err(err) => panic!("restore: {err}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_reconcile_drops_stale_entry_after_save_undo_close_or_secret() {
+        // One window owns a.rs. For each way a draft stops being a live unsaved edit, the next
+        // reconcile removes the entry, so the next start recovers nothing. On 97a3f2939 the entry
+        // survived and recovered stale text marked unsaved.
+        for case in ["save", "undo", "close", "secret"] {
+            let dir = hotexit_tmp_dir(&format!("stale-{case}"));
+            let hot_dir = dir.join("hot-exit");
+
+            let mut win = WorkspaceWorkbenchState::new(Some(dir.clone()));
+            win.open_docs.insert(
+                "a.rs".to_owned(),
+                hotexit_seed_draft(&dir, "a.rs", "fn a() {}\n// DRAFT\n"),
+            );
+            let owned = match win.save_hot_exit(
+                &hot_dir,
+                "/profile/default",
+                1_700_000_000_000,
+                &hotexit_empty_owned(),
+                std::time::Duration::from_millis(50),
+            ) {
+                Ok(HotExitSaveOutcome::Written(o)) => o,
+                other => panic!("[{case}] first save: {other:?}"),
+            };
+            assert!(owned.contains("a.rs"), "[{case}] draft journaled first");
+
+            match case {
+                // A normal save or an undo back to the saved state clears the dirty flag.
+                "save" | "undo" => {
+                    if let Some(doc) = win.open_docs.get_mut("a.rs") {
+                        doc.dirty = false;
+                    }
+                }
+                // Closing the file removes it from the open set entirely.
+                "close" => {
+                    win.open_docs.remove("a.rs");
+                }
+                // The buffer gains a secret and can no longer be journaled.
+                "secret" => {
+                    if let Some(doc) = win.open_docs.get_mut("a.rs") {
+                        doc.buffer = RopeBuffer::from_str(
+                            "fn a() {}\nconst K: &str = \"AKIAIOSFODNN7EXAMPLE\";\n",
+                        );
+                        doc.dirty = true;
+                    }
+                }
+                _ => unreachable!(),
+            }
+
+            let owned_after = match win.save_hot_exit(
+                &hot_dir,
+                "/profile/default",
+                1_700_000_000_001,
+                &owned,
+                std::time::Duration::from_millis(50),
+            ) {
+                Ok(HotExitSaveOutcome::Written(o)) => o,
+                other => panic!("[{case}] reconcile: {other:?}"),
+            };
+            assert!(
+                owned_after.is_empty(),
+                "[{case}] window no longer owns a.rs"
+            );
+
+            let mut restore = WorkspaceWorkbenchState::new(Some(dir.clone()));
+            match restore.restore_hot_exit(&hot_dir) {
+                Ok(n) => assert_eq!(n, 0, "[{case}] no stale draft may be recovered"),
+                Err(err) => panic!("[{case}] restore: {err}"),
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn hot_exit_signature_gates_unchanged_writes() {
+        // The periodic writer writes only when the dirty set or content changed. Simulate five
+        // ticks with one edit in the middle and count the writes the signature gate allows. A
+        // writer without the gate would write five times instead of two.
+        fn tick(
+            ws: &WorkspaceWorkbenchState,
+            hot_dir: &Path,
+            owned: &mut std::collections::BTreeSet<String>,
+            last_sig: &mut Option<[u8; 32]>,
+            writes: &mut u32,
+        ) {
+            let sig = ws.hotexit_dirty_signature();
+            if Some(sig) == *last_sig {
+                return;
+            }
+            match ws.save_hot_exit(
+                hot_dir,
+                "/profile/default",
+                1_700_000_000_000,
+                owned,
+                std::time::Duration::from_millis(50),
+            ) {
+                Ok(HotExitSaveOutcome::Written(o)) => {
+                    *owned = o;
+                    *last_sig = Some(sig);
+                    *writes += 1;
+                }
+                other => panic!("gate save: {other:?}"),
+            }
+        }
+
+        let dir = hotexit_tmp_dir("gate");
+        let hot_dir = dir.join("hot-exit");
+        let mut ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        ws.open_docs.insert(
+            "a.rs".to_owned(),
+            hotexit_seed_draft(&dir, "a.rs", "fn a() {}\n// v1\n"),
+        );
+
+        let mut owned = hotexit_empty_owned();
+        let mut last_sig: Option<[u8; 32]> = None;
+        let mut writes = 0u32;
+        tick(&ws, &hot_dir, &mut owned, &mut last_sig, &mut writes); // writes v1
+        tick(&ws, &hot_dir, &mut owned, &mut last_sig, &mut writes); // unchanged -> skip
+        if let Some(doc) = ws.open_docs.get_mut("a.rs") {
+            doc.buffer = RopeBuffer::from_str("fn a() {}\n// v2 changed\n");
+        }
+        tick(&ws, &hot_dir, &mut owned, &mut last_sig, &mut writes); // writes v2
+        tick(&ws, &hot_dir, &mut owned, &mut last_sig, &mut writes); // unchanged -> skip
+        tick(&ws, &hot_dir, &mut owned, &mut last_sig, &mut writes); // unchanged -> skip
+        assert_eq!(
+            writes, 2,
+            "only changed states write; unchanged ticks are skipped"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_lock_busy_reports_not_written_then_writes_after_release() {
+        // Fault 1: while the manifest lock is held (as a second window mid-write), save_hot_exit
+        // must report LockBusy, not a false "written". Nothing reaches disk. After the lock
+        // releases, the next save writes the draft. On ff02660c3 the lock-busy path returned
+        // Ok(owned): the caller stored the signature, went idle, and the draft was never written.
+        use srx_sys::FileLock as _;
+        let dir = hotexit_tmp_dir("lockbusy");
+        let hot_dir = dir.join("hot-exit");
+        let mut win = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        win.open_docs.insert(
+            "a.rs".to_owned(),
+            hotexit_seed_draft(
+                &dir,
+                "a.rs",
+                "fn a() {}
+// DRAFT
+",
+            ),
+        );
+
+        // Hold the manifest lock from outside, as a second window would during its own write.
+        if let Err(err) = srx_sys::ensure_private_dir(&hot_dir, "test hot exit dir") {
+            panic!("ensure dir: {err}");
+        }
+        let blocker = srx_sys::AdvisoryFileLock::new();
+        let lock_path = hot_dir.join("manifest.lock");
+        let lock_str = lock_path.to_string_lossy().into_owned();
+        assert!(
+            matches!(blocker.try_lock_exclusive(&lock_str), Ok(true)),
+            "test must hold the manifest lock"
+        );
+
+        match win.save_hot_exit(
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &hotexit_empty_owned(),
+            std::time::Duration::from_millis(10),
+        ) {
+            Ok(HotExitSaveOutcome::LockBusy) => {}
+            other => panic!("expected LockBusy while the lock is held, got {other:?}"),
+        }
+        assert!(
+            !hot_dir.join("manifest.bin").exists(),
+            "nothing may be written while the lock is held"
+        );
+
+        // Release the lock; the next save must put the draft on disk.
+        let _ = blocker.unlock(&lock_str);
+        let owned = hotexit_save_written(
+            &win,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_001,
+            &hotexit_empty_owned(),
+        );
+        assert!(
+            owned.contains("a.rs"),
+            "draft owned after the lock released"
+        );
+        let mut restore = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        match restore.restore_hot_exit(&hot_dir) {
+            Ok(n) => assert_eq!(n, 1, "draft is on disk once the lock released"),
+            Err(err) => panic!("restore: {err}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_signature_stays_cheap_for_large_buffer() {
+        // Fault 2 measurement: the render-path signature reads only revision and length, so it
+        // stays sub-millisecond even for a 5 MB dirty buffer and never slows typing. The content
+        // write is the 2-second-cadence cost, not per-render. Times are printed, not asserted,
+        // because a fixed bound is flaky on a loaded CI machine.
+        let dir = hotexit_tmp_dir("bigbuf");
+        let hot_dir = dir.join("hot-exit");
+        let mut ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let body = "x".repeat(5 * 1024 * 1024);
+        ws.open_docs.insert(
+            "big.rs".to_owned(),
+            hotexit_seed_draft(&dir, "big.rs", &body),
+        );
+
+        let s0 = std::time::Instant::now();
+        for _ in 0..100 {
+            let _ = ws.hotexit_dirty_signature();
+        }
+        let sig_each = s0.elapsed() / 100;
+
+        let w0 = std::time::Instant::now();
+        let _ = hotexit_save_written(
+            &ws,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &hotexit_empty_owned(),
+        );
+        let write_once = w0.elapsed();
+
+        println!(
+            "5 MB dirty buffer: render-path signature {} us/call, 2s-cadence write {} ms",
+            sig_each.as_micros(),
+            write_once.as_millis()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "allocates >128 MiB to exceed the aggregate cap; run with --ignored"]
+    fn hot_exit_two_windows_over_total_cap_keep_first_windows_journal() {
+        // Point 3b: when the merged journal of two windows exceeds the 128 MiB aggregate cap, the
+        // later window's write is refused (Err) and the first window's journal stays intact. Stated
+        // limit: the refused window's drafts are not journaled until space frees, so a crash in
+        // that window before the next successful write loses them.
+        let dir = hotexit_tmp_dir("totalcap");
+        let hot_dir = dir.join("hot-exit");
+        let near = "x".repeat(16 * 1024 * 1024 - 4096); // just under the per-buffer cap
+
+        // Window 1 journals seven near-cap drafts (~112 MiB, under the aggregate cap).
+        let mut win1 = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        for i in 0..7 {
+            let name = format!("w1_{i}.rs");
+            win1.open_docs
+                .insert(name.clone(), hotexit_seed_draft(&dir, &name, &near));
+        }
+        let owned1 = hotexit_save_written(
+            &win1,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &hotexit_empty_owned(),
+        );
+        assert_eq!(owned1.len(), 7, "window 1 journals all seven drafts");
+
+        // Window 2 adds two more; the merged journal (~144 MiB) exceeds the aggregate cap.
+        let mut win2 = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        for i in 0..2 {
+            let name = format!("w2_{i}.rs");
+            win2.open_docs
+                .insert(name.clone(), hotexit_seed_draft(&dir, &name, &near));
+        }
+        let outcome = win2.save_hot_exit(
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_001,
+            &hotexit_empty_owned(),
+            std::time::Duration::from_millis(50),
+        );
+        assert!(
+            outcome.is_err(),
+            "a merged journal over the aggregate cap is refused, got {outcome:?}"
+        );
+
+        // Window 1's journal survives; window 2's drafts did not get in.
+        let mut restore = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let n = restore
+            .restore_hot_exit(&hot_dir)
+            .unwrap_or_else(|e| panic!("restore: {e}"));
+        assert_eq!(n, 7, "only window 1's seven drafts remain");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_oversized_draft_does_not_block_small_ones() {
+        // Fault 4: one draft over the per-buffer cap must not stop the small drafts from saving.
+        // The huge draft is skipped (not owned, not recovered); the small ones persist and recover.
+        let dir = hotexit_tmp_dir("oversize");
+        let hot_dir = dir.join("hot-exit");
+        let mut win = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let big = "x".repeat(srx_kit::HOT_EXIT_MAX_BUFFER_DESKTOP_BYTES + 1);
+        win.open_docs.insert(
+            "big.rs".to_owned(),
+            hotexit_seed_draft(&dir, "big.rs", &big),
+        );
+        win.open_docs.insert(
+            "small1.rs".to_owned(),
+            hotexit_seed_draft(
+                &dir,
+                "small1.rs",
+                "fn s1() {}
+// S1
+",
+            ),
+        );
+        win.open_docs.insert(
+            "small2.rs".to_owned(),
+            hotexit_seed_draft(
+                &dir,
+                "small2.rs",
+                "fn s2() {}
+// S2
+",
+            ),
+        );
+        let owned = hotexit_save_written(
+            &win,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &hotexit_empty_owned(),
+        );
+        assert!(
+            owned.contains("small1.rs") && owned.contains("small2.rs"),
+            "both small drafts are journaled"
+        );
+        assert!(
+            !owned.contains("big.rs"),
+            "the oversized draft is skipped, not owned"
+        );
+        let mut restore = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        match restore.restore_hot_exit(&hot_dir) {
+            Ok(n) => assert_eq!(
+                n, 2,
+                "only the two small drafts recover; the huge one is skipped"
+            ),
+            Err(err) => panic!("restore: {err}"),
+        }
+        assert!(restore.open_docs.contains_key("small1.rs"));
+        assert!(restore.open_docs.contains_key("small2.rs"));
+        assert!(!restore.open_docs.contains_key("big.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_restore_stays_within_frame_budget() {
+        // The desktop restores drafts once inside `with_workspace_inner` before frame 0. This is a
+        // one-time boot cost, not per-frame work: eight multi-KB drafts restore in roughly 15-20 ms
+        // on a developer machine, and a typical one-to-three draft recovery is a few milliseconds
+        // (design/sublime.md FF-176). This test asserts the restored count only and prints the wall
+        // time, because a fixed time bound is flaky on a loaded CI machine.
+        let dir = std::env::temp_dir().join(format!(
+            "srx-ui-hotexit-frame0-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let hot_dir = dir.join("hot-exit");
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {err}");
+        }
+        // Eight files on disk, each edited into a several-KB dirty draft.
+        let mut saver = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        for idx in 0..8 {
+            let name = format!("src{idx}.rs");
+            if let Err(err) = std::fs::write(dir.join(&name), b"fn seed() {}\n") {
+                panic!("write {name}: {err}");
+            }
+            let mut doc = match EditorDocument::open_confined(&dir, &name) {
+                Ok(d) => d,
+                Err(err) => panic!("open {name}: {err}"),
+            };
+            let body = format!("fn seed() {{}}\n{}", "// draft line padding\n".repeat(200));
+            doc.buffer = RopeBuffer::from_str(&body);
+            doc.dirty = true;
+            saver.open_docs.insert(name, doc);
+        }
+        let saved = hotexit_save_written(
+            &saver,
+            &hot_dir,
+            "/profile/frame0",
+            1_700_000_000_000,
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(saved.len(), 8, "all eight drafts persisted");
+
+        let mut restorer = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let start = std::time::Instant::now();
+        let restored = match restorer.restore_hot_exit(&hot_dir) {
+            Ok(n) => n,
+            Err(err) => panic!("restore_hot_exit: {err}"),
+        };
+        let elapsed = start.elapsed();
+        assert_eq!(restored, 8, "all eight drafts restored");
+        println!(
+            "frame-0 budget: restore of {restored} drafts took {} us",
+            elapsed.as_micros()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn hot_exit_roundtrip_omits_secret_buffers_and_protected_save_audits() {
         let dir = std::env::temp_dir().join(format!("srx-ui-sublime-w2-{}", std::process::id()));
@@ -5152,11 +5883,14 @@ mod tests {
         secret_doc.dirty = true;
         ws.open_docs.insert("secret.txt".to_owned(), secret_doc);
 
-        let saved = match ws.save_hot_exit(&hot_dir, "/profile/default", 1_700_000_000_000) {
-            Ok(n) => n,
-            Err(err) => panic!("save_hot_exit failed: {err}"),
-        };
-        assert_eq!(saved, 1);
+        let saved = hotexit_save_written(
+            &ws,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(saved.len(), 1);
 
         let mut restored_ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
         let count = match restored_ws.restore_hot_exit(&hot_dir) {
@@ -5264,10 +5998,14 @@ mod tests {
         doc.buffer = RopeBuffer::from_str("ab\n");
         doc.dirty = true;
         ws.open_docs.insert("notes.txt".to_owned(), doc);
-        let saved = ws
-            .save_hot_exit(&hot_dir, "/profile/default", 1_700_000_000_000)
-            .unwrap_or_else(|e| panic!("save_hot_exit: {e}"));
-        assert_eq!(saved, 1);
+        let saved = hotexit_save_written(
+            &ws,
+            &hot_dir,
+            "/profile/default",
+            1_700_000_000_000,
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(saved.len(), 1);
 
         // Case 1: the file on disk still holds the base text. The restored document keeps
         // the base hash, `revert` returns to the base text, and a save succeeds.

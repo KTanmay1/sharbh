@@ -22,7 +22,7 @@ use crate::state::{
     load_or_migrate_workbench_layout_v2,
 };
 use crate::terminal::TerminalScreen;
-use crate::workspace::WorkspaceWorkbenchState;
+use crate::workspace::{HotExitSaveOutcome, WorkspaceWorkbenchState};
 use crate::zed_ai::{AgentPanelController, EditPredictionController, InlineAssistantController};
 use crate::zed_collab::CollabWorkbenchModel;
 use crate::zed_delta::ZedDeltaWorkbench;
@@ -303,6 +303,233 @@ pub struct SharbhDesktopView {
     pub(crate) chat_turn_streamed_delta: bool,
     #[allow(dead_code)]
     pub(crate) platform_subscriptions: Vec<Subscription>,
+    /// Per-workspace hot-exit journal directory, set when a daemon state dir is known.
+    pub(crate) hotexit_dir: Option<PathBuf>,
+    /// Canonical profile string for the hot-exit journal (`desktop-editor:<repo>`).
+    pub(crate) hotexit_profile: String,
+    /// Paths this window has journaled or restored, and is therefore authoritative for.
+    pub(crate) hotexit_owned: BTreeSet<String>,
+    /// Digest of the last journaled dirty state, so an unchanged tick skips the write.
+    pub(crate) hotexit_last_signature: Option<[u8; 32]>,
+    /// Whether the on-demand autosave loop is alive; it self-terminates when idle.
+    pub(crate) hotexit_autosave_running: bool,
+    /// Per-profile owner lock, held for the window's life and freed by the OS on crash. Only the
+    /// holder restores drafts at boot, so a second live window never adopts another's unsaved work.
+    pub(crate) hotexit_owner_lock: srx_sys::AdvisoryFileLock,
+    /// Whether this window currently holds the owner lock. A non-owner retries it at each tick.
+    pub(crate) hotexit_is_owner: bool,
+}
+
+/// Canonical profile string for the per-workspace desktop hot-exit journal.
+fn desktop_editor_hot_exit_profile(workspace_root: Option<&std::path::Path>) -> String {
+    let canonical = workspace_root
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .filter(|p| p.parent().is_some())
+        .map(|p| p.to_string_lossy().into_owned());
+    match canonical {
+        Some(repo) => format!("desktop-editor:{repo}"),
+        None => "desktop-editor:default".to_owned(),
+    }
+}
+
+/// Per-workspace hot-exit directory under the daemon state dir, isolated by profile hash.
+fn desktop_editor_hot_exit_dir(
+    state_dir: &std::path::Path,
+    workspace_root: Option<&std::path::Path>,
+) -> PathBuf {
+    let bucket = srx_kit::profile_hash_8hex(&desktop_editor_hot_exit_profile(workspace_root));
+    state_dir
+        .join("hotexit")
+        .join("desktop-editor")
+        .join(bucket)
+}
+
+/// Wall-clock milliseconds for hot-exit entry timestamps.
+fn desktop_now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Lock-acquire budget for the periodic autosave tick: short, never blocks typing for long.
+const HOT_EXIT_TICK_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
+/// Lock-acquire budget on the final quit path: longer, since it is the last chance to persist.
+const HOT_EXIT_QUIT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Outcome of trying to claim the per-profile hot-exit owner lock.
+enum HotExitOwner {
+    /// This window holds the lock and may restore drafts.
+    Owned,
+    /// Another live window holds the lock; do not restore.
+    NotOwned,
+    /// Locking is unavailable (a filesystem without flock). Behave as owner so drafts are never
+    /// lost, accepting that two such windows may both restore.
+    Unsupported,
+}
+
+/// Tries to claim the per-profile owner lock in the hot-exit directory (under the state dir only).
+fn desktop_hotexit_try_own(
+    lock: &srx_sys::AdvisoryFileLock,
+    hot_exit_dir: &std::path::Path,
+) -> HotExitOwner {
+    use srx_sys::FileLock as _;
+    if srx_sys::ensure_private_dir(hot_exit_dir, "desktop hot exit dir").is_err() {
+        return HotExitOwner::Unsupported;
+    }
+    let lock_path = hot_exit_dir.join("owner.lock");
+    match lock.try_lock_exclusive(&lock_path.to_string_lossy()) {
+        Ok(true) => HotExitOwner::Owned,
+        Ok(false) => HotExitOwner::NotOwned,
+        Err(_) => HotExitOwner::Unsupported,
+    }
+}
+
+impl SharbhDesktopView {
+    /// Reconciles dirty editor drafts into the hot-exit journal on quit, covering every quit path.
+    ///
+    /// Ownership-replace removes entries for files this window saved, undid, closed, or filled
+    /// with a secret, keeps other windows' entries, and removes the journal when nothing remains.
+    /// A failed write keeps the last good journal.
+    pub fn persist_hotexit_on_quit(&mut self) {
+        let Some(dir) = self.hotexit_dir.clone() else {
+            return;
+        };
+        self.workspace.sync_active_doc_into_map();
+        let profile = self.hotexit_profile.clone();
+        // The quit path waits longer for the lock, because it is the last chance to persist.
+        match self.workspace.save_hot_exit(
+            &dir,
+            &profile,
+            desktop_now_unix_ms(),
+            &self.hotexit_owned,
+            HOT_EXIT_QUIT_LOCK_WAIT,
+        ) {
+            Ok(HotExitSaveOutcome::Written(owned)) => {
+                self.hotexit_owned = owned;
+                self.hotexit_last_signature = Some(self.workspace.hotexit_dirty_signature());
+            }
+            // Lock busy for the whole budget, or a write error: keep the in-memory draft and do
+            // not record a false "saved" signature. Nothing more can run on the final quit path.
+            Ok(HotExitSaveOutcome::LockBusy) | Err(_) => {}
+        }
+    }
+
+    /// Writes dirty drafts during a session, only when a buffer revision or the dirty set changed.
+    ///
+    /// Returns `true` while the autosave loop should keep waking, and `false` when the window is
+    /// idle (nothing dirty, nothing owned) or the journal already matches the current state, so
+    /// the loop stops and a later edit re-arms it through `render`.
+    pub fn hotexit_autosave_tick(&mut self) -> bool {
+        let Some(dir) = self.hotexit_dir.clone() else {
+            return false;
+        };
+        // A non-owner retries the owner lock after an edit. While it stays idle, a new window can
+        // still restore its drafts after the previous owner quits.
+        if !self.hotexit_is_owner {
+            self.hotexit_try_become_owner(&dir);
+        }
+        let has_dirty = self.workspace.active_doc.as_ref().is_some_and(|d| d.dirty)
+            || self.workspace.open_docs.values().any(|d| d.dirty);
+        if !has_dirty && self.hotexit_owned.is_empty() {
+            return false;
+        }
+        self.workspace.sync_active_doc_into_map();
+        let sig = self.workspace.hotexit_dirty_signature();
+        if Some(sig) == self.hotexit_last_signature {
+            // The journal already reflects the current state. Stop waking; an edit changes the
+            // signature and re-arms the loop through render.
+            return false;
+        }
+        let profile = self.hotexit_profile.clone();
+        match self.workspace.save_hot_exit(
+            &dir,
+            &profile,
+            desktop_now_unix_ms(),
+            &self.hotexit_owned,
+            HOT_EXIT_TICK_LOCK_WAIT,
+        ) {
+            Ok(HotExitSaveOutcome::Written(owned)) => {
+                self.hotexit_owned = owned;
+                self.hotexit_last_signature = Some(sig);
+                true
+            }
+            // Lock busy: the draft is NOT on disk. Keep the loop alive and leave the signature
+            // unset, so the next tick retries instead of treating this state as saved.
+            Ok(HotExitSaveOutcome::LockBusy) => true,
+            // A write error: keep the last good journal and retry on the next wake.
+            Err(_) => true,
+        }
+    }
+
+    /// A non-owner window retries the per-profile owner lock, becoming owner once it is free.
+    fn hotexit_try_become_owner(&mut self, hot_exit_dir: &std::path::Path) {
+        use srx_sys::FileLock as _;
+        let lock_path = hot_exit_dir.join("owner.lock");
+        if let Ok(true) = self
+            .hotexit_owner_lock
+            .try_lock_exclusive(&lock_path.to_string_lossy())
+        {
+            self.hotexit_is_owner = true;
+        }
+    }
+
+    /// Returns the hot-exit journal directory, for tests that inspect or lock the journal.
+    pub fn hotexit_journal_dir(&self) -> Option<std::path::PathBuf> {
+        self.hotexit_dir.clone()
+    }
+
+    /// Reports whether this window currently holds the per-profile owner lock (tests).
+    pub fn hotexit_is_owner(&self) -> bool {
+        self.hotexit_is_owner
+    }
+
+    /// Decides, cheaply on the render path, whether the autosave loop should start.
+    ///
+    /// Arms when a draft is dirty, or when this window still owns journal entries that a save,
+    /// undo, or close may have made stale, but only when the cheap change signature differs from
+    /// the journaled one. The signature folds revisions and lengths, never file content, so large
+    /// buffers never slow typing (design/sublime.md FF-176).
+    pub fn hotexit_should_arm(&self) -> bool {
+        if self.hotexit_dir.is_none() {
+            return false;
+        }
+        let has_dirty = self.workspace.active_doc.as_ref().is_some_and(|d| d.dirty)
+            || self.workspace.open_docs.values().any(|d| d.dirty);
+        if !has_dirty && self.hotexit_owned.is_empty() {
+            return false;
+        }
+        Some(self.workspace.hotexit_dirty_signature()) != self.hotexit_last_signature
+    }
+
+    /// Starts the on-demand autosave loop when there is new journal work and it is not running.
+    ///
+    /// Called from `render`, which runs on edits but never at rest, so an idle window does no
+    /// periodic work. The loop writes at most every two seconds and stops itself when the journal
+    /// matches, so a crash before a clean quit still leaves a recoverable journal.
+    pub(crate) fn arm_hotexit_autosave(&mut self, cx: &mut Context<'_, Self>) {
+        if self.hotexit_autosave_running || !self.hotexit_should_arm() {
+            return;
+        }
+        self.hotexit_autosave_running = true;
+        cx.spawn(
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(2))
+                        .await;
+                    match this.update(cx, |view, _| view.hotexit_autosave_tick()) {
+                        Ok(true) => continue,
+                        _ => break,
+                    }
+                }
+                let _ = this.update(cx, |view, _| {
+                    view.hotexit_autosave_running = false;
+                });
+            },
+        )
+        .detach();
+    }
 }
 
 impl SharbhDesktopView {
@@ -412,6 +639,54 @@ impl SharbhDesktopView {
         let state_dir_owned = shell.daemon_state_dir();
         let repo_root_hash =
             compute_repo_root_hash(workspace.root.as_deref(), state_dir_owned.as_deref());
+        // Recover dirty editor drafts that a previous quit, or the periodic tick before a crash,
+        // wrote to the per-workspace hot-exit journal. Restore once at boot and keep the journal
+        // until the next quit saves or clears it (design/sublime.md FF-176). The read is one
+        // capped manifest file, small enough not to delay frame 0.
+        let hotexit_owner_lock = srx_sys::AdvisoryFileLock::new();
+        let (hotexit_dir, hotexit_profile, hotexit_owned, hotexit_is_owner) =
+            if let Some(sd) = state_dir_owned.as_deref() {
+                let dir = desktop_editor_hot_exit_dir(sd, workspace.root.as_deref());
+                let profile = desktop_editor_hot_exit_profile(workspace.root.as_deref());
+                // Only the owner restores at boot, so a second live window never adopts the first
+                // window's unsaved drafts. A lockless filesystem restores as before (no draft loss).
+                let is_owner = !matches!(
+                    desktop_hotexit_try_own(&hotexit_owner_lock, &dir),
+                    HotExitOwner::NotOwned
+                );
+                let mut owned = BTreeSet::new();
+                if is_owner {
+                    if let Ok(recovered) = workspace.restore_hot_exit(&dir)
+                        && recovered > 0
+                    {
+                        // Show the first recovered draft so the user sees it at once.
+                        if workspace.active_doc.is_none()
+                            && let Some(first) = workspace.open_docs.keys().next().cloned()
+                        {
+                            workspace.activate_open_doc(&first);
+                        }
+                        status_message = format!(
+                            "Recovered {recovered} unsaved draft{} from the last session.",
+                            if recovered == 1 { "" } else { "s" }
+                        );
+                    }
+                    // This window is authoritative for exactly the paths it restored.
+                    owned = workspace
+                        .open_docs
+                        .iter()
+                        .filter(|(_, d)| d.dirty)
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                }
+                (Some(dir), profile, owned, is_owner)
+            } else {
+                (
+                    None,
+                    "desktop-editor:default".to_owned(),
+                    BTreeSet::new(),
+                    false,
+                )
+            };
         let mut layout_v2 = WorkbenchLayoutV2::default_for_repo(repo_root_hash);
         let mut layout_migration_outcome = "default";
         let mut quota_panel = QuotaPanelStateV1::default();
@@ -831,6 +1106,13 @@ impl SharbhDesktopView {
             chat_events_rx: None,
             chat_turn_streamed_delta: false,
             platform_subscriptions: Vec::new(),
+            hotexit_dir,
+            hotexit_profile,
+            hotexit_last_signature: None,
+            hotexit_owned,
+            hotexit_autosave_running: false,
+            hotexit_owner_lock,
+            hotexit_is_owner,
         };
         if let Some(dir) = view.shell.daemon_state_dir()
             && view.oc.sessions.is_empty()
@@ -844,6 +1126,9 @@ impl SharbhDesktopView {
 impl Render for SharbhDesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _ = self.flush_render_parts();
+        // Arm the editor hot-exit autosave on edits. render never runs at rest, and the loop
+        // self-terminates when idle, so an idle window does no periodic draft writes.
+        self.arm_hotexit_autosave(cx);
         if self.shell.is_kiosk_tv() {
             let win_size = window.bounds().size;
             let mut root = div()

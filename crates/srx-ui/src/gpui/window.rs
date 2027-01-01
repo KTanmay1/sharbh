@@ -128,10 +128,17 @@ impl SharbhDesktopView {
                 view.set_window_dormant(dormant);
                 cx.notify();
             });
+        // Flush dirty editor drafts to the hot-exit journal on every quit path. The write runs
+        // synchronously in the closure body, before the shutdown future timeout.
+        let quit_sub = cx.on_app_quit(|view: &mut Self, _cx: &mut Context<'_, Self>| {
+            view.persist_hotexit_on_quit();
+            async {}
+        });
         self.platform_subscriptions.push(display_sub);
         self.platform_subscriptions.push(thermal_sub);
         self.platform_subscriptions.push(activation_sub);
         self.platform_subscriptions.push(visibility_sub);
+        self.platform_subscriptions.push(quit_sub);
     }
 }
 
