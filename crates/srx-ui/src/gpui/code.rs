@@ -1075,6 +1075,7 @@ pub fn render_code_pane(
         let name = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned();
         let rel_open = rel.clone();
         let rel_close = rel.clone();
+        let rel_mid = rel.clone();
         let rel_dbg = rel.clone();
         let is_dirty = view.workspace.has_unsaved_edits(rel);
         tabs_row = tabs_row.child(
@@ -1102,6 +1103,22 @@ pub fn render_code_pane(
                     chrome.fg_muted
                 }))
                 .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.shell.is_kiosk_tv() {
+                            cx.stop_propagation();
+                            if multi_pane_active {
+                                let res =
+                                    this.close_tab_in_split_pane(focused_pane_id, &rel_mid);
+                                this.apply_action_status(res);
+                            } else {
+                                this.close_editor_tab(&rel_mid);
+                            }
+                            cx.notify();
+                        }
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let res = if multi_pane_active {
                         this.open_tab_in_split_pane(focused_pane_id, &rel_open)
@@ -2070,13 +2087,25 @@ pub fn render_code_pane(
                                             origin_x,
                                             char_w,
                                         );
-                                        let res = this.click_editor_canvas(
-                                            line_idx,
-                                            col,
-                                            ev.click_count,
-                                            ev.modifiers.shift,
-                                            ev.modifiers.alt || ev.modifiers.platform,
-                                        );
+                                        let is_sublime =
+                                            this.keymap_preset == srx_kit::KeymapPreset::Sublime;
+                                        let res = if ev.click_count == 1
+                                            && (ev.modifiers.platform || ev.modifiers.control)
+                                            && !ev.modifiers.alt
+                                            && !ev.modifiers.shift
+                                            && !is_sublime
+                                        {
+                                            this.cmd_click_editor_canvas(line_idx, col)
+                                        } else {
+                                            this.click_editor_canvas(
+                                                line_idx,
+                                                col,
+                                                ev.click_count,
+                                                ev.modifiers.shift,
+                                                ev.modifiers.alt
+                                                    || (ev.modifiers.platform && is_sublime),
+                                            )
+                                        };
                                         this.apply_action_status(res);
                                         cx.notify();
                                     }),

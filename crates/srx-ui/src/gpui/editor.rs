@@ -3090,6 +3090,18 @@ impl SharbhDesktopView {
         was_dragging
     }
 
+    /// Moves the caret to `(line_idx, col)` and triggers LSP go-to-definition (`Cmd/Ctrl+Click`).
+    pub fn cmd_click_editor_canvas(
+        &mut self,
+        line_idx: usize,
+        col: usize,
+    ) -> Result<(), SurfaceError> {
+        self.click_editor_canvas(line_idx, col, 1, false, false)?;
+        self.editor_dragging = false;
+        self.editor_drag_anchor_span = None;
+        self.execute_palette_action("lsp: goto definition")
+    }
+
     /// Selects a full line from the line-number gutter and arms line-granularity dragging.
     pub fn click_editor_gutter_line(
         &mut self,

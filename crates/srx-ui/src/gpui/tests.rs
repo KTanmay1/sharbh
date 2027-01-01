@@ -19242,3 +19242,74 @@ fn transient_status_toast_respects_ttl_escape_and_safety_capsule_priority() {
     view.sync_status_toast(250);
     assert_eq!(view.active_status_toast(250, true), None);
 }
+
+#[test]
+fn zed_phase49_editor_drag_select_and_cmd_click_goto_definition()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p49a-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "fn helper() -> i32 { 1 }\nfn caller() -> i32 { helper() }\n",
+    )?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/main.rs")?;
+
+    // Drag selection preserves anchor across lines and stops after finish_editor_drag.
+    view.click_editor_canvas(0, 3, 1, false, false)?;
+    assert!(view.editor_dragging);
+    assert!(view.drag_editor_canvas(1, 5)?);
+    let sel = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing dragged selection")?;
+    let (s, e) = sel.ordered();
+    assert_eq!(s.0, 3);
+    assert!(e.0 > 25);
+    assert!(view.finish_editor_drag());
+    assert!(!view.editor_dragging);
+    assert!(!view.drag_editor_canvas(0, 0)?);
+    let after_end = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing selection after drag end")?;
+    assert_eq!(after_end, sel);
+
+    // Cmd/Ctrl+Click on `helper` call site jumps to local `fn helper` on line 0.
+    view.cmd_click_editor_canvas(1, 22)?;
+    assert!(!view.editor_dragging);
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        Some(0)
+    );
+
+    // TV kiosk allows read-only drag selection without activating EditorCanvas input.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/main.rs")?;
+    kiosk.active_input = InputTarget::None;
+    kiosk.click_editor_canvas(0, 1, 1, false, false)?;
+    let _ = kiosk.drag_editor_canvas(0, 6)?;
+    let _ = kiosk.finish_editor_drag();
+    assert_eq!(kiosk.active_input, InputTarget::None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
