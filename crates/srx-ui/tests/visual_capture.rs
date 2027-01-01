@@ -578,6 +578,24 @@ fn main() -> Result<(), String> {
         },
     )?;
 
+    let _ = capture_frame(
+        &mut cx,
+        "thread-split-terminal",
+        ThemeId::SharbhDark,
+        workspace.clone(),
+        |view| {
+            view.sidebar_collapsed = true;
+            view.tab_strip
+                .set_orientation(TabStripOrientation::Horizontal);
+            view.tab_strip.set_visibility(TabStripVisibility::Pinned);
+            view.terminal_drawer_open = true;
+            seed_worktrees(view, &workspace);
+            seed_sessions(view);
+            seed_backends(view);
+            seed_rich_timeline(view);
+        },
+    )?;
+
     let canvas_default = capture_frame(
         &mut cx,
         "minimal-canvas-default",
@@ -735,6 +753,6 @@ fn main() -> Result<(), String> {
     );
 
     let _ = std::fs::remove_dir_all(&workspace);
-    println!("visual_capture: 21/21 Metal screenshots verified.");
+    println!("visual_capture: 22/22 Metal screenshots verified.");
     Ok(())
 }

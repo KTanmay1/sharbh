@@ -1652,6 +1652,7 @@ pub fn render_rail(
         .flex()
         .flex_col()
         .w(px(effective_width_px))
+        .h_full()
         .flex_shrink_0()
         .min_h_0()
         .bg(morph_chrome_bg_palette(spec, intent))

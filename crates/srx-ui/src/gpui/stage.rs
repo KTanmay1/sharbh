@@ -433,7 +433,7 @@ fn render_vertical_autohide_rail(
     clamped_rail_px: u32,
     theme_id: ThemeRef,
     chrome: &ChromeTokens,
-    sash_line: Rgba8,
+    _sash_line: Rgba8,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> Vec<AnyElement> {
     let mut out = Vec::new();
@@ -479,20 +479,25 @@ fn render_vertical_autohide_rail(
         view.rail_width_px
             .max(srx_kit::DESKTOP_DEFAULT_RAIL_WIDTH_PX as f32)
     };
+    let card_r = crate::gpui::tokens::morph_card_radius_px(view.shell.active_effect_intent());
     out.push(
         div()
             .id("workbench-autohide-rail-overlay")
             .debug_selector(|| "workbench-autohide-rail-overlay".to_owned())
             .absolute()
-            .top_0()
-            .bottom_0()
-            .left_0()
-            .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
+            .top_2()
+            .bottom_2()
+            .left_2()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .rounded(px(card_r))
+            .bg(crate::gpui::tokens::rgba8(chrome.bg_overlay))
+            .border_1()
+            .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
+                theme_id, chrome,
+            ))
             .shadow_lg()
-            .when(view.shell.theme_ref().is_high_contrast(), |el| {
-                el.border_r_1()
-                    .border_color(crate::gpui::tokens::rgba8(sash_line))
-            })
             .child(crate::gpui::rail::render_rail(view, overlay_rail_px, cx))
             .into_any_element(),
     );
@@ -503,7 +508,7 @@ fn render_horizontal_autohide_tabs(
     view: &mut SharbhDesktopView,
     theme_id: ThemeRef,
     chrome: &ChromeTokens,
-    sash_line: Rgba8,
+    _sash_line: Rgba8,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> Vec<AnyElement> {
     let (h_tabs, h_active_idx) = crate::gpui::tabs::build_top_bar_tabs(&view.oc);
@@ -529,20 +534,22 @@ fn render_horizontal_autohide_tabs(
         }))
         .into_any_element();
 
+    let card_r = crate::gpui::tokens::morph_card_radius_px(view.shell.active_effect_intent());
     let mut strip = div()
         .id("workbench-autohide-horizontal-overlay")
         .debug_selector(|| "workbench-autohide-horizontal-overlay".to_owned())
         .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
+        .top_2()
+        .left_3()
+        .right_3()
         .px_3()
         .py_2()
-        .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
-        .when(theme_id.is_high_contrast(), |el| {
-            el.border_b_1()
-                .border_color(crate::gpui::tokens::rgba8(sash_line))
-        })
+        .rounded(px(card_r))
+        .bg(crate::gpui::tokens::rgba8(chrome.bg_overlay))
+        .border_1()
+        .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
+            theme_id, chrome,
+        ))
         .shadow_lg()
         .flex()
         .flex_row()
@@ -715,7 +722,7 @@ fn render_approval_beacon_popover(
         .max_w(px(360.0))
         .p_3()
         .rounded(px(10.0))
-        .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
+        .bg(crate::gpui::tokens::rgba8(chrome.bg_overlay))
         .border_1()
         .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
             view.shell.theme_ref(),
@@ -772,7 +779,7 @@ fn render_tab_overflow_menu(
         .max_w(px(280.0))
         .p_1()
         .rounded(px(8.0))
-        .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
+        .bg(crate::gpui::tokens::rgba8(chrome.bg_overlay))
         .border_1()
         .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
             view.shell.theme_ref(),
