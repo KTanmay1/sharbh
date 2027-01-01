@@ -411,6 +411,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `d266a2828` | Closed M40 bare-ESC, inline-CSI token, multi-secret `raw_soft` CSI, and preallocation cap gaps in `srx-policy` and `srx-kit` (`739990f9`/`44825344`). |
 | `Tantrh/sharbh` | `2b886a6e0` | Hardened GPUI Desktop Batches 7-9 presenters in `srx-ui` against ANSI, BiDi, and unbounded items. |
 | `Tantrh/sharbh` | `c0b2d7fbc` | Hardened GPUI Desktop Batches 3-6 presenters in `srx-ui` against ANSI, BiDi, unclamped ratios, and unbounded items. |
+| `Tantrh/sharbh` | `a86f02e77` | Hardened core GPUI Desktop presenters in `srx-ui` against ANSI, BiDi, non-finite metrics, and unbounded items, completing GPUI widget presenter hardening. |
 
 ---
 
