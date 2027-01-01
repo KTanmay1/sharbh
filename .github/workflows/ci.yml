@@ -352,6 +352,121 @@ jobs:
           command-arguments: ""
           manifest-path: tools/srx-island-sys/Cargo.toml
 
+      - name: Check srx-brand against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-brand/Cargo.toml
+
+      - name: Check srx-docgen against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-docgen/Cargo.toml
+
+      - name: Check srx-dossier against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-dossier/Cargo.toml
+
+      - name: Check srx-flow against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-flow/Cargo.toml
+
+      - name: Check srx-font against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-font/Cargo.toml
+
+      - name: Check srx-pitch against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-pitch/Cargo.toml
+
+      - name: Check srx-research against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-research/Cargo.toml
+
+      - name: Check srx-site against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-site/Cargo.toml
+
+      - name: Check srx-track against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-track/Cargo.toml
+
+      - name: Check srx-xtask against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-xtask/Cargo.toml
+
+      - name: Check srx-flagship against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-flagship/Cargo.toml
+
+      - name: Check srx-flagship-sys against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: tools/srx-flagship-sys/Cargo.toml
+
+  supply-chain-track-b:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Initialize shulni submodule
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init shulni
+
+      - name: Check srx-sn against root deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: shulni/crates/srx-sn/Cargo.toml
+
   tdd-replay:
     name: tdd-replay
     runs-on: ubuntu-latest
@@ -581,15 +696,6 @@ jobs:
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}/.srx/clippy-std
         run: cargo clippy --manifest-path shulni/crates/srx-sn/Cargo.toml --all-targets -- -D warnings -A clippy::disallowed_methods
-
-      - name: Check srx-sn against root deny.toml
-        if: matrix.os == 'ubuntu-latest'
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
-        with:
-          command: check
-          arguments: --config deny.toml
-          command-arguments: ""
-          manifest-path: shulni/crates/srx-sn/Cargo.toml
 
   android-native-check:
     name: android-native-check
