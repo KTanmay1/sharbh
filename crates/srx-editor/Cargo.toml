@@ -38,6 +38,7 @@ workspace = true
 [dependencies]
 srx-proto = { workspace = true, default-features = false }
 ropey.workspace = true
+unicode-normalization.workspace = true
 unicode-segmentation.workspace = true
 regex.workspace = true
 blake3.workspace = true

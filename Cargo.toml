@@ -131,6 +131,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client", 
 http-body-util = "0.1"
 schemars = { version = "0.8", default-features = false, features = ["derive", "impl_json_schema"] }
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
+unicode-normalization = "0.1"
 unicode-segmentation = "1.12"
 regex = { version = "1", default-features = false, features = ["std", "perf-cache", "perf-dfa", "perf-onepass", "perf-inline", "unicode-perl", "unicode-case"] }
 tree-sitter = "0.25"
