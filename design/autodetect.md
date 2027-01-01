@@ -41,7 +41,7 @@ Explicit user-override env vars (`NO_COLOR`, `EDITOR`, `VISUAL`, `XDG_*`) keep t
 * Window-manager launches of `srx-ui` on macOS and Linux receive stripped `PATH` values without Git identity or proxy awareness.
 * Rival orchestrators run online `gh` or `glab auth status` calls or read third-party auth files directly, which breaks `AirgapLocal` and raises Keychain prompts.
 * `LocalEndpointProbe` (`crates/srx-llm/src/probe.rs`) accepts bare `{"status":"ok"}` on `:8080/health` and empty `{"data":[]}` on ports `8000`, `1234`, and `30000`, with zero peer-UID checks.
-* `LocalRpcClient::connect()` (`crates/srx-proto/src/ipc.rs`) sends `client_caps: 0`; callers must switch to `connect_with_caps` (`origin/main`) to negotiate `HOST_DISCOVERY_V1`.
+* `LocalRpcClient::connect()` (`crates/srx-proto/src/ipc.rs`) sends `client_caps: 0`; callers must switch to `connect_with_ext_caps` (`origin/main`) to negotiate `EXT_CAP_HOST_DISCOVERY_V1`.
 
 ## Goals
 
@@ -51,7 +51,7 @@ Explicit user-override env vars (`NO_COLOR`, `EDITOR`, `VISUAL`, `XDG_*`) keep t
 * Keep raw host observations (`ObservedState`) separate from query-time policy verdicts (`PolicyVerdict`) inside an ephemeral in-memory `ShadowAccountInventory`.
 * Seal shell-local API keys locally inside `srx auth activate` using 2-segment `keychain://srx/<provider>-<fp>`, then register via current `0x0094` and `0x032E`.
 * Keep `ConfigLayer` (`0..=4`), `0x0012`, `0x006D`, `0x0094`, `WorkbenchLayoutV1`, `DoctorReport`, and 8-symbol `srx_mobile.h` unchanged.
-* Gate `0x0381` and `0x0382` behind `CapFlags::HOST_DISCOVERY_V1` (`1 << 52`) on `Lane::Quota`, with `3` tighten-only `OrgMdm` clamps.
+* Gate `0x0381` and `0x0382` behind `EXT_CAP_HOST_DISCOVERY_V1` (`"host_discovery_v1"` over `EXT_TAG_CAP_EXT_V2`) on `Lane::Quota`, with `3` tighten-only `OrgMdm` clamps.
 
 ## Non-Goals
 
@@ -81,11 +81,11 @@ None. Decisions `D1` through `D6` align with [critique.md](./critique.md) and th
 * **When:** The user launches `srx`, sees the turn-one recovery card, and runs `srx auth activate <fp> --ring personal`.
 * **Then:** Startup makes zero outbound packets. `srx` compares local shell env names with `srxd` without any IPC upload. `srx auth activate` reads the key locally, seals it into OS Keychain at `keychain://srx/anthropic-<fp>`, and registers the opaque handle with `srxd` via `0x0094` and `0x032E`. If headless Linux lacks Secret Service, `srx` fails closed with an explicit error and zero plaintext fallback.
 
-### CUJ 3: External CLI Presence Without Token Reads
+### CUJ 3: External CLI and IDE Presence Without Token Reads
 
-* **Given:** The host has `claude`, `codex`, `gemini`, `gh`, or `glab` binaries and local metadata files.
+* **Given:** The host has any of the 13 audited external CLI or IDE tools (`claude`, `codex`, `gemini`, `copilot`, `cursor`, `antigravity`, `opencode`, `grok`, `kimi`, `zcode`, `muse`, `gh`, `glab`) and local metadata files.
 * **When:** Phase 0 finishes offline discovery.
-* **Then:** Sharbh checks regular files with `O_NOFOLLOW | O_NONBLOCK` and `fstat().is_file()` without secret reads or Keychain prompts. `srx auth list` shows `BinaryOnly` or `SessionMetadataPresent` (never logged in). Invocations run through `ByoExecutionTier::ByoOAuthEscrow` (`srx wrap`).
+* **Then:** Sharbh checks regular files with `O_NOFOLLOW | O_NONBLOCK` and `fstat().is_file()` without secret reads, `state.vscdb` reads, or Keychain prompts. `srx auth list` shows `BinaryOnly` or `SessionMetadataPresent` (never logged in) and honest `usage_source`. Invocations run through `ByoExecutionTier::ByoOAuthEscrow` (`srx wrap`).
 
 ### CUJ 4: Stripped GUI `PATH`, Git Identity, and Redacted Proxy Hints
 
@@ -120,7 +120,7 @@ flowchart LR
 
 | Crate | `v1` Responsibility | Boundary |
 | :--- | :--- | :--- |
-| `srx-proto` | `CapFlags::HOST_DISCOVERY_V1 = 1 << 52`, `0x0381`, `0x0382`, `#![no_std]` DTOs, reuse `LocalRpcClient::connect_with_caps` and `session_caps()`. | Keep `ConfigLayer` (`0..=4`), `0x0012`, `0x006D`, `0x0094`, and `srx_mobile.h` frozen. |
+| `srx-proto` | `EXT_CAP_HOST_DISCOVERY_V1 = "host_discovery_v1"`, `0x0381`, `0x0382`, `#![no_std]` DTOs, reuse `LocalRpcClient::connect_with_ext_caps` and `has_ext_cap()`. | Keep `CapFlags` bits `52..=63` free, `ConfigLayer` (`0..=4`), `0x0012`, `0x006D`, `0x0094`, and `srx_mobile.h` frozen. |
 | `srx-sandbox-sys` | Add `listener_uid_for_addr(addr: SocketAddr) -> PortOwnerVerdict` in `memory.rs`. | Stay a zero-workspace-dep leaf crate (`unsafe_code = "deny"` only where needed). |
 | `srx-kernel` | Canonical provider env table (with default `BillingClass`), 3-knob `[host_discovery]` clamps in `config.rs`, `HostProbeEnv`, bounded INI Git reader, RFC 3986 proxy stripper, Tier 0/0.5/1 `PATH` builder, `ShadowAccountInventory`. | Zero `gix-config` dep; zero SQLite migration (`user_version = 23`). |
 | `srx-llm` | Harden `probe.rs` across all `DEFAULT_PROBE_PORTS` (`11434`, `8080`, `1234`, `8000`, `30000`, `12434`, `10002`). | No new `srx-sandbox-sys` edge. |
@@ -129,7 +129,7 @@ flowchart LR
 
 ### 2. Wire Contract (`0x0381..=0x0382`, `serde_json`, `Lane::Quota`)
 
-* **Capability bit:** Add `const HOST_DISCOVERY_V1 = 1 << 52;` to `CapFlags` in `crates/srx-proto/src/version.rs` (bits `0..=51` are assigned on `origin/main`, ending with `WORKFLOW_PARITY_V1 = 1 << 51`).
+* **Capability token:** Add `pub const EXT_CAP_HOST_DISCOVERY_V1: &str = "host_discovery_v1";` in `crates/srx-proto/src/version.rs` for `EXT_TAG_CAP_EXT_V2` (`0x0009`). Keep `CapFlags` bits `52..=63` free per `ADR-0040`.
 * **Opcodes:** Define `pub const CMD_HOST_DISCOVERY_STATUS: u16 = 0x0381;` and `pub const CMD_CONFIG_EXPLAIN: u16 = 0x0382;` in `crates/srx-proto/src/discovery.rs` (avoiding `0x0360..=0x0362` `CMD_PROTOCOL_SURFACE_*` inside `ACP_RANGE` `0x0355..=0x036F`, `0x0370..=0x037F` DAP, and `0x0380` `CMD_LLM_SPEND`). Re-export in `crates/srx-proto/src/lib.rs` and mirror in `version.rs::rpc_kind`. Route both to `Lane::Quota` (4 permits, never `Lane::Serial`).
 * **Codec and event frame:** Use `serde_json` matching `0x00D0..=0x00D4`. On Phase 1A or Phase 1B completion, call `DaemonRuntime::publish_daemon_event("host_discovery.updated", payload_json)` with `{ "discovery_epoch": u64, "probe_stage": "LocalReady" | "FullReady" }`.
 * **Core `#![no_std]` (`alloc`) types in `crates/srx-proto/src/discovery.rs` (`#[serde(deny_unknown_fields)]`):**
@@ -140,7 +140,7 @@ flowchart LR
   * `PathHydrationMode`: `StaticOnly`, `LoginShell`, `TimedOut`, `SkippedNonPosix`, `DisabledByMdm`.
   * `HostDiscoveryStatusReq`: `{ force_refresh: bool, wait_budget_ms: Option<u16>, surface_kind: Option<String> }` (`wait_budget_ms` clamped to `<= 150`; `force_refresh: true` from `tv` or `tv_kiosk` returns `DaemonError::Policy`).
   * `HostDiscoveryStatusResp`: `{ discovery_epoch: u64, probe_stage: ProbeStage, debounced: bool, retry_after_ms: u32, defaults: HostDetectedDefaultsDto, accounts: Vec<ShadowAccountDto>, diagnostics: HostDiscoveryDiagnostics }` (caps: `<= 64` accounts, `<= 128` path entries, `<= 16` proxy hints).
-  * `ShadowAccountDto`: `{ account_fp: String, provider: String, handle_label: String, default_billing_class: String, trust_ring_hint: String, observed: ObservedState, verdict: PolicyVerdict, source_kind: String }` (string tags match `0x032C..=0x032F`, avoiding any `srx-llm` dependency in `srx-proto`).
+  * `ShadowAccountDto`: `{ account_fp: String, provider: String, handle_label: String, default_billing_class: String, trust_ring_hint: String, observed: ObservedState, verdict: PolicyVerdict, source_kind: String, usage_source: String }` (string tags match `0x032C..=0x032F`, avoiding any `srx-llm` dependency in `srx-proto`; `usage_source` is `"official_header"`, `"local_ledger"`, or `"none"`).
   * `HostDetectedDefaultsDto`: `{ path_entries: Vec<String>, git_user_name: Option<String>, git_user_email: Option<String>, git_signing_key: Option<String>, gpg_format: Option<String>, ssh_pub_keys: Vec<String>, proxy_hints: Vec<ProxyHintDto> }`.
   * `ProxyHintDto`: `{ env_key: String, redacted_url: String, credentials_stripped: bool, verdict: PolicyVerdict }`.
   * `HostDiscoveryDiagnostics`: `{ discovery_epoch: u64, phase0_ms: u32, phase1a_ms: u32, phase1b_ms: u32, path_hydration_mode: PathHydrationMode, local_engines_accepted: u16, local_engines_rejected_unowned_uid: u16, symlink_skips: u16, mdm_suppressed_probes: u16, counts_by_state: BTreeMap<String, u16> }`.
@@ -164,7 +164,7 @@ Reuse `srx-sys::libexec` (`is_safe_path_executable`, `is_safe_path_dir`) and `sr
   4. Check canonical provider env var names for presence only (never copy secret values into `HostDiscoverySnapshot`).
   5. Parse `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` with a bounded pure-Rust INI reader (`user.name`, `user.email`, `user.signingkey`, `gpg.format`, `include.path` depth `<= 2`). Ignore `core.fsmonitor` and `credential.helper`.
   6. Check `~/.ssh/*.pub` presence and key paths without secret reads.
-  7. Check external CLI binaries (`claude`, `codex`, `gemini`, `gh`, `glab`) and cloud/CLI metadata paths (table below) with `O_NOFOLLOW | O_NONBLOCK` and `fstat().is_file()`.
+  7. Check the 13 external CLI and IDE binaries (`claude`, `codex`, `gemini`, `copilot`, `cursor`, `antigravity`, `opencode`, `grok`, `kimi`, `zcode`, `muse`, `gh`, `glab`) and cloud/CLI metadata paths (table below) with `O_NOFOLLOW | O_NONBLOCK` and `fstat().is_file()`.
   8. Read `AMBIENT_EGRESS_KEYS` proxy vars (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and lowercase variants per `crates/srx/src/airgap.rs`).
      Strip `userinfo@` via RFC 3986 authority parse (record `credentials_stripped: bool`, run `LinearSecretMatcher` as defense-in-depth).
      Append `localhost,127.0.0.1,::1` to the hint `NO_PROXY` list.
@@ -191,13 +191,21 @@ Reuse `srx-sys::libexec` (`is_safe_path_executable`, `is_safe_path_dir`) and `sr
 
 | Target | Class | Metadata Path Checked (`O_NOFOLLOW \| O_NONBLOCK`) | `handle_label` Scheme | Observed State |
 | :--- | :--- | :--- | :--- | :--- |
-| API env var | Env | Var name only (canonical table in `srx-kernel`, matches `srx-sandbox-sys::BLOCKED_EXACT` subset of `88` keys) | `host-env:<VAR>` | `DetectedUnconfirmed` |
+| API env var | Env | Var name only (canonical table in `srx-kernel`, includes `DEEPSEEK_API_KEY`, `MINIMAX_API_KEY`, `KIMI_API_KEY`, `MOONSHOT_API_KEY`; matches `srx-sandbox-sys::BLOCKED_EXACT` subset of `88` keys) | `host-env:<VAR>` | `DetectedUnconfirmed` |
 | Loopback LLM | Local | `127.0.0.1` / `[::1]` on `11434`, `8080`, `1234`, `8000`, `30000`, `12434`, `10002` | `host-local:<engine>:<port>` | `ActiveLocal` / `RejectedUnowned` / `DetectedUnconfirmed` |
 | AWS profile | Cloud | `~/.aws/config`, `~/.aws/credentials` (reused from `HOME_CREDENTIAL_FILES`) | `host-adc:aws-<profile>` | `DetectedUnconfirmed` |
 | GCP ADC | Cloud | `~/.config/gcloud/application_default_credentials.json` | `host-adc:gcp-default` | `DetectedUnconfirmed` |
 | `claude` CLI | CLI | `~/.claude.json` or `~/.claude/` | `host-cli:claude` | `BinaryOnly` / `SessionMetadataPresent` |
 | `codex` CLI | CLI | `~/.codex/auth.json` or `~/.codex/config.toml` | `host-cli:codex` | `BinaryOnly` / `SessionMetadataPresent` |
 | `gemini` CLI | CLI | `~/.gemini/oauth_creds.json` or `~/.gemini/settings.json` | `host-cli:gemini` | `BinaryOnly` / `SessionMetadataPresent` |
+| `copilot` CLI | CLI | `~/.copilot/config.json`, `$XDG_CONFIG_HOME/copilot/config.json`, or `~/Library/Caches/copilot/copilot-user-cache.json` | `host-cli:copilot` | `BinaryOnly` / `SessionMetadataPresent` |
+| `cursor` IDE/CLI | CLI | `~/.cursor/auth.json`, `~/.cursor/cli-config.json`, or `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` (presence `stat` only) | `host-cli:cursor` | `BinaryOnly` / `SessionMetadataPresent` |
+| `antigravity` CLI | CLI | `agy` binary and `~/.gemini/` config presence (never spawn `agy -p /usage`) | `host-cli:antigravity` | `BinaryOnly` / `SessionMetadataPresent` |
+| `opencode` CLI | CLI | `$XDG_DATA_HOME/opencode/auth.json`, `~/.local/share/opencode/auth.json`, `~/Library/Application Support/opencode/auth.json`, or `opencode.db` | `host-cli:opencode` | `BinaryOnly` / `SessionMetadataPresent` |
+| `grok` CLI | CLI | `~/.grok/auth.json` | `host-cli:grok` | `BinaryOnly` / `SessionMetadataPresent` |
+| `kimi` CLI | CLI | `~/.kimi/config.toml` or `~/.kimi/credentials/` | `host-cli:kimi` | `BinaryOnly` / `SessionMetadataPresent` |
+| `zcode` CLI | CLI | `~/.zcode/cli/config.json` | `host-cli:zcode` | `BinaryOnly` / `SessionMetadataPresent` |
+| `muse` CLI | CLI | `~/.muse/` or `.muse-version` | `host-cli:muse` | `BinaryOnly` / `SessionMetadataPresent` |
 | `gh` CLI | CLI | `~/.config/gh/hosts.yml` | `host-cli:gh` | `BinaryOnly` / `SessionMetadataPresent` |
 | `glab` CLI | CLI | `~/.config/glab-cli/config.yml` | `host-cli:glab` | `BinaryOnly` / `SessionMetadataPresent` |
 
@@ -208,8 +216,16 @@ Reuse `srx-sys::libexec` (`is_safe_path_executable`, `is_safe_path_dir`) and `sr
   3. `srx` seals the secret into OS Keychain under 2-segment `keychain://srx/<provider>-<fp>` (matching `crates/srx-sandbox/src/broker.rs`).
      If headless Linux lacks Secret Service, `srx` exits with a clear error and never writes plaintext to disk.
   4. `srx` registers the opaque handle with `srxd` through current `CMD_AUTH_PROVIDER` (`0x0094`) and assigns the `TrustRing` through `CMD_POOL_ACTION` (`0x032E`).
-* **External CLI routing:** Route `claude`, `codex`, `gemini`, `gh`, and `glab` through `ByoExecutionTier::ByoOAuthEscrow` (`srx wrap`).
+* **External CLI routing:** Route external CLIs through `ByoExecutionTier::ByoOAuthEscrow` (`srx wrap`).
 * **Separated policy verdict:** Compute `PolicyVerdict` (`Allowed`, `BlockedByAirgap`, `BlockedByMdm`, `NeedsConfirmation`) at query time against live `EgressTier` and `OrgMdm` so toggling `EgressTier` never serves stale snapshot states.
+
+### 4a. Orca Usage Parity and ToS Boundary
+
+Clean-room review of Orca (`./orca/src/main/rate-limits/providers/` and `./orca/src/main/usage/`) maps into three strict tiers under [ADR-0030](../adr/0030-quota.md):
+
+* **Adopted in `v1`:** Offline `stat`-only presence across all 13 external CLI and IDE footprints, canonical API env vars (including `DEEPSEEK_API_KEY`, `MINIMAX_API_KEY`, `KIMI_API_KEY`, and `MOONSHOT_API_KEY`), cloud ADC/STS metadata, same-UID loopback LLMs, and live quota from official `2xx`/`429` headers plus the local token ledger (`usage_source`).
+* **Deferred (`v1.1` opt-in):** Read-only incremental byte-offset scan of local session JSONL files (`~/.claude/projects`, `~/.codex/sessions`) for `Estimated` offline usage rollups, with zero token reads and zero network traffic.
+* **Rejected (`ADR-0030` hard wall):** Private consumer rate-limit endpoint polling, `state.vscdb` or Keychain OAuth extraction, browser cookie scraping, and startup CLI probes (`agy -p /usage`, `gh auth status`).
 
 ### 5. `OrgMdm` 3-Knob Clamp and Surface Integration
 
@@ -251,10 +267,10 @@ allow_local_llm_probe = true
 * **Cons:** Shifts break `N-4` clients; appending `5` flips derived `Ord` (`HostDetected > OrgMdm`); changing `0x0012` breaks `deny_unknown_fields`.
 * **Reason for Rejection:** Frozen `ConfigLayer` (`0..=4`) and `EffectiveConfigSource` on `0x0382` protect `N-4` compatibility.
 
-### Alternative E: Reuse `CapFlags` `0..=51` or Opcodes `0x0350..=0x0380`
-* **Pros:** Uses lower bit positions or opcode slots.
-* **Cons:** Collides with assigned bits `0..=51` (through `WORKFLOW_PARITY_V1 = 1 << 51`), `0x0350..=0x0353` chat worker RPCs, `0x0355..=0x036F` ACP/protocol-surface RPCs (`0x0360..=0x0362`), `0x0370..=0x037F` DAP, and `0x0380` `CMD_LLM_SPEND` on `origin/main` ([design/workbench.md](./workbench.md), [design/hardening.md](./hardening.md), [design/assurance.md](./assurance.md)).
-* **Reason for Rejection:** Bit `1 << 52` and opcodes `0x0381..=0x0382` stay collision-free on `origin/main`.
+### Alternative E: Allocate `CapFlags` Bits `52..=63` or Reuse Opcodes `0x0350..=0x0380`
+* **Pros:** Uses raw `CapFlags` bit positions or lower opcode slots.
+* **Cons:** `ADR-0040` and `havo_wire.rs` reserve `CapFlags` bits `52..=63` free. Opcodes collide with `0x0350..=0x0353` chat worker RPCs, `0x0355..=0x036F` ACP/protocol-surface RPCs (`0x0360..=0x0362`), `0x0370..=0x037F` DAP, and `0x0380` `CMD_LLM_SPEND` on `origin/main` ([design/workbench.md](./workbench.md), [design/hardening.md](./hardening.md), [design/assurance.md](./assurance.md)).
+* **Reason for Rejection:** `EXT_CAP_HOST_DISCOVERY_V1` over `EXT_TAG_CAP_EXT_V2` and opcodes `0x0381..=0x0382` stay collision-free on `origin/main`.
 
 ### Alternative F: `srxd`-Side Keychain Seal via `0x0362` and `session-env`
 * **Pros:** Centralizes promotion inside one daemon RPC.
@@ -342,7 +358,7 @@ Pair `OrgMdm` 3-knob clamps and `srx doctor --json` diagnostics for enterprise s
 
 ## Key Decisions and Rollout Staging
 
-* **D1 (`ConfigLayer` compatibility):** Keep `ConfigLayer` (`0..=4`) frozen. Expose `EffectiveConfigSource` on `0x0382` behind `CapFlags::HOST_DISCOVERY_V1` (`1 << 52`).
+* **D1 (`ConfigLayer` compatibility):** Keep `ConfigLayer` (`0..=4`) frozen. Expose `EffectiveConfigSource` on `0x0382` behind `EXT_CAP_HOST_DISCOVERY_V1` (`"host_discovery_v1"` over `EXT_TAG_CAP_EXT_V2`).
 * **D2 (Custody and promotion):** Seal shell-local keys inside `srx auth activate` using 2-segment `keychain://srx/<provider>-<fp>`, then register via `0x0094` and `0x032E`. Defer `session-env` custody.
 * **D3 (Proxy hints):** Parse `userinfo@` with RFC 3986 authority stripping and keep detected proxies read-only. Actual proxy dialing stays under `[sandbox.network]`.
 * **D4 (`PATH` hydration):** Run Tier 0 plus Tier 0.5 shims synchronously (`< 1 ms`). Run Phase 1B only on stripped GUI launches with `/etc/shells` POSIX shells (`<= 1500 ms`).
@@ -357,7 +373,7 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
 ### Phase 1: Wire Contracts and Capability Negotiation (`srx-proto`)
 
 1. **`crates/srx-proto/src/version.rs` (Modify):**
-   Add `const HOST_DISCOVERY_V1 = 1 << 52;` to `CapFlags` (after `WORKFLOW_PARITY_V1 = 1 << 51`).
+   Add `pub const EXT_CAP_HOST_DISCOVERY_V1: &str = "host_discovery_v1";` for `EXT_TAG_CAP_EXT_V2` (`0x0009`) and keep `CapFlags` bits `52..=63` free.
    Mirror `CMD_HOST_DISCOVERY_STATUS` (`0x0381`) and `CMD_CONFIG_EXPLAIN` (`0x0382`) inside `rpc_kind` as `crate::discovery::CMD_*`.
    Add a unit test that asserts zero overlap with assigned bits `0..=51`.
 
@@ -367,7 +383,7 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
    Re-export via `pub use discovery::*;` in `crates/srx-proto/src/lib.rs`.
 
 3. **`crates/srx-proto/src/ipc.rs` (Verify / Reuse):**
-   Reuse existing `LocalRpcClient::connect_with_caps` and `LocalRpcClient::session_caps() -> u64` (`origin/main`) to negotiate `CapFlags::HOST_DISCOVERY_V1`.
+   Reuse existing `LocalRpcClient::connect_with_ext_caps`, `LocalRpcClient::session_ext_caps()`, and `LocalRpcClient::has_ext_cap(EXT_CAP_HOST_DISCOVERY_V1)` (`origin/main`) to negotiate `EXT_CAP_HOST_DISCOVERY_V1`.
 
 * **Phase 1 Gate:** `cargo test -p srx-proto` passes.
 
@@ -381,9 +397,9 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
    Re-export both symbols from `crates/srx-sandbox-sys/src/lib.rs`.
 
 5. **`crates/srx-kernel/src/discovery.rs` (Create) and `crates/srx-kernel/src/lib.rs` (Modify):**
-   Define one canonical provider env-key table (mapping env vars to `STATIC_PROVIDERS` IDs and default `BillingClass`, with both `HUGGINGFACE_HUB_TOKEN` and `HUGGING_FACE_HUB_TOKEN`).
+   Define one canonical provider env-key table (mapping env vars to `STATIC_PROVIDERS` IDs and default `BillingClass`, with `HUGGINGFACE_HUB_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `DEEPSEEK_API_KEY`, `MINIMAX_API_KEY`, `KIMI_API_KEY`, and `MOONSHOT_API_KEY`).
    Define `HostProbeEnv` (`env_var_present`, `stat_metadata`, `read_bounded_file`, `listener_uid_for_addr`, `tcp_probe`, `current_euid`), `ShadowAccountInventory`, `HostDetectedDefaults`, and collision-free `handle_label` builders (`host-env:<VAR>`, `host-local:<engine>:<port>`, `host-adc:<profile>`, `host-cli:<bin>`).
-   Implement Tier 0 plus Tier 0.5 `PATH` builders, the stripped-GUI predicate, the `/etc/shells` POSIX-only Tier 1 parser (`printenv PATH`, `64 KiB` cap, scrubbed loader env vars, `1500 ms` timeout), the bounded pure-Rust INI reader for Git and SSH identity (`O_NOFOLLOW | O_NONBLOCK`, `fstat().is_file()`, `<= 64 KiB`, `include.path` depth `<= 2`), the RFC 3986 proxy `userinfo@` stripper (`credentials_stripped: bool`, `LinearSecretMatcher` defense-in-depth, `localhost,127.0.0.1,::1` hint bypass), and the exact CLI/cloud metadata table.
+   Implement Tier 0 plus Tier 0.5 `PATH` builders, the stripped-GUI predicate, the `/etc/shells` POSIX-only Tier 1 parser (`printenv PATH`, `64 KiB` cap, scrubbed loader env vars, `1500 ms` timeout), the bounded pure-Rust INI reader for Git and SSH identity (`O_NOFOLLOW | O_NONBLOCK`, `fstat().is_file()`, `<= 64 KiB`, `include.path` depth `<= 2`), the RFC 3986 proxy `userinfo@` stripper (`credentials_stripped: bool`, `LinearSecretMatcher` defense-in-depth, `localhost,127.0.0.1,::1` hint bypass), and the 13-provider CLI/IDE plus cloud metadata table.
    Reuse `srx-sys::libexec` and `srx-sys::fs` helpers instead of custom symlink wrappers.
 
 6. **`crates/srx-kernel/src/config.rs` (Modify):**
@@ -400,7 +416,7 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
    Across all OpenAI-compatible `DEFAULT_PROBE_PORTS` (`8080`, `1234`, `8000`, `30000`, `12434`, `10002`), require a non-empty `data` array with at least one object holding a non-empty string `id` and `object == "model"`.
 
 8. **`crates/srxd/src/discovery.rs` (Create), `crates/srxd/src/lib.rs`, `crates/srxd/src/rpc_lanes.rs`, and `crates/srxd/src/server.rs` (Modify):**
-   Add `CapFlags::HOST_DISCOVERY_V1` to `DaemonRuntime::DAEMON_SUPPORTED_CAPS`.
+   Advertise `EXT_CAP_HOST_DISCOVERY_V1` inside `srxd`'s `EXT_TAG_CAP_EXT_V2` handshake response.
    Store `std::sync::RwLock<Arc<HostDiscoverySnapshot>>` and swap `Arc` pointers outside async probes.
    Run Phase 0 synchronously on boot (`< 1 ms`), spawn Phase 1A (`<= 100 ms` TCP connect, post-connect `listener_uid_for_addr`, hardened `/v1/models` check, zero `srx-llm` linkage), and spawn Phase 1B (`<= 1500 ms` POSIX shell `PATH` with `terminate_process_group`).
    Publish `DaemonRuntime::publish_daemon_event("host_discovery.updated", ...)` on Phase 1A and Phase 1B completion.
@@ -415,7 +431,7 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
 ### Phase 4: CLI, TUI, Desktop UI, and Specifications (`srx`, `srx-tui`, `srx-ui`, docs)
 
 9. **`crates/srx/src/client.rs` (Modify):**
-   Negotiate `CapFlags::HOST_DISCOVERY_V1` via `LocalRpcClient::connect_with_caps` and expose `session_caps()` to CLI subcommands.
+   Negotiate `EXT_CAP_HOST_DISCOVERY_V1` via `LocalRpcClient::connect_with_ext_caps` and expose `session_ext_caps()` and `has_ext_cap()` to CLI subcommands.
 
 10. **`crates/srx/src/scan.rs` (Modify):**
     Reuse the canonical provider env-key table from `srx-kernel` (merging `PROVIDER_ENV_KEYS` and `AMBIENT_EGRESS_KEYS` from `crates/srx/src/airgap.rs`).
@@ -425,16 +441,16 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
     Add `srx auth activate <fp> --ring <local|org_zdr|personal> [--billing <class>]` which reads the shell key locally, seals it into OS Keychain at 2-segment `keychain://srx/<provider>-<fp>` (failing closed on headless Linux without Secret Service), and registers the opaque handle via `0x0094` and `0x032E`.
     Add `--rescan` on `srx auth list` and `srx doctor`.
     Compose `host_discovery: Option<HostDiscoveryDiagnostics>` in `srx doctor --json` inside `crates/srx/src/main.rs` without edits to `srx-sandbox::DoctorReport` or `DiagBundleV1` (`crates/srx/src/diag.rs`).
-    Update `srx config show` and `srx auth list` to display the two-section view, local shell-delta hint (zero IPC upload), and turn-one recovery card when `HOST_DISCOVERY_V1` is negotiated.
+    Update `srx config show` and `srx auth list` to display the two-section view, local shell-delta hint (zero IPC upload), and turn-one recovery card when `EXT_CAP_HOST_DISCOVERY_V1` is negotiated.
 
 12. **`crates/srx-tui/src/daemon.rs`, `crates/srx-tui/src/app.rs`, `crates/srx-ui/src/daemon.rs`, `crates/srx-ui/src/shell.rs`, and `crates/srx-ui/src/opencode_desk.rs` (Modify):**
-    Decode `0x0381` and `0x0382` when `HOST_DISCOVERY_V1` is negotiated; fall back to `v1` RPCs on older daemons.
+    Decode `0x0381` and `0x0382` when `EXT_CAP_HOST_DISCOVERY_V1` is negotiated; fall back to `v1` RPCs on older daemons.
     Subscribe to `"host_discovery.updated"` and refresh idempotently on monotonic `discovery_epoch`.
     In `srx-ui`, render the two-section view and rescan button inside `OpenCodeSettingsPage::Providers` and the recovery card inside `shell.rs`.
     In `srx-tui`, wire `/auth` and `/config` views plus the recovery card inside `app.rs`.
 
 13. **`specs/proto.md`, `specs/kernel.md`, `specs/sandbox.md`, `specs/surfaces.md`, `design/settings.md`, `features/defaults.md`, and `design/README.md` (Modify):**
-    Document `CapFlags::HOST_DISCOVERY_V1` (`1 << 52`), opcodes `0x0381..=0x0382`, `EffectiveConfigSource`, 3-knob `[host_discovery]` clamps, `HostDetected` precedence split vs. explicit env overrides, and promote `design/autodetect.md` status in `design/README.md` after verification passes.
+    Document `EXT_CAP_HOST_DISCOVERY_V1` (`"host_discovery_v1"` over `EXT_TAG_CAP_EXT_V2`), opcodes `0x0381..=0x0382`, `EffectiveConfigSource`, 3-knob `[host_discovery]` clamps, `HostDetected` precedence split vs. explicit env overrides, and promote `design/autodetect.md` status in `design/README.md` after verification passes.
 
 * **Phase 4 Gate:** Full workspace check, clippy, coverage, and doc checks below pass.
 
@@ -455,8 +471,8 @@ All paths below are exact repository-relative paths. Zero new Cargo dependencies
   * `OrgMdm` 3-knob clamp produces `PolicyVerdict::BlockedByMdm` and rejects repo relaxations with `ConfigWeakenDenied`.
   * External CLI metadata scan checks `O_NOFOLLOW | O_NONBLOCK` with zero token reads and reports `BinaryOnly` vs. `SessionMetadataPresent`.
 * **Integration and Wire Tests:**
-  * `CapFlags::HOST_DISCOVERY_V1` equals `1 << 52` with zero overlap across `0..=51`.
-  * `LocalRpcClient::connect_with_caps` negotiates `HOST_DISCOVERY_V1` and exposes `session_caps()`.
+  * `EXT_CAP_HOST_DISCOVERY_V1` equals `"host_discovery_v1"`, round-trips through `EXT_TAG_CAP_EXT_V2`, and keeps `CapFlags` bits `52..=63` free.
+  * `LocalRpcClient::connect_with_ext_caps` negotiates `EXT_CAP_HOST_DISCOVERY_V1` and exposes `session_ext_caps()` and `has_ext_cap()`.
   * `CMD_CONFIG_EXPLAIN` (`0x0382`) enforces `BuiltIn < HostDetected < UserGlobal < TrustedRepoHead < Cli < OrgMdm`.
   * `0x0381` and `0x0382` route to `Lane::Quota`; `force_refresh: true` from `tv`/`tv_kiosk` returns `DaemonError::Policy` and debounces concurrent calls (`>= 2 s`).
   * `srx auth activate` seals locally into 2-segment `keychain://srx/<provider>-<fp>`, registers via `0x0094` and `0x032E`, fails closed without Secret Service on headless Linux, and uploads zero shell env maps over IPC.
