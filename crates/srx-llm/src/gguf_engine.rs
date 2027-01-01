@@ -122,6 +122,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "minicpm5_moe"
             | "ergo"
             | "beam"
+            | "bitnet"
+            | "maple"
+            | "grovemoe"
     )
 }
 
@@ -1688,6 +1691,9 @@ fn load_weights_on_device(
         "minicpm5_moe" => Some("minicpm5_moe"),
         "ergo" => Some("ergo"),
         "beam" => Some("beam"),
+        "bitnet" => Some("bitnet"),
+        "maple" => Some("maple"),
+        "grovemoe" => Some("grovemoe"),
         _ => None,
     };
     let n_expert = prefix
@@ -1765,6 +1771,9 @@ fn load_weights_on_device(
                     | "minicpm5_moe"
                     | "ergo"
                     | "beam"
+                    | "bitnet"
+                    | "maple"
+                    | "grovemoe"
             )
             || n_expert > 1)
     {

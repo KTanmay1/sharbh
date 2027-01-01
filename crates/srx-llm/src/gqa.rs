@@ -175,12 +175,15 @@ fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
         "minicpm5_moe" => Some("minicpm5_moe"),
         "ergo" => Some("ergo"),
         "beam" => Some("beam"),
+        "bitnet" => Some("bitnet"),
+        "maple" => Some("maple"),
+        "grovemoe" => Some("grovemoe"),
         _ => None,
     }
 }
 
 impl ArchSpec {
-    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`).
+    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`).
     pub fn from_gguf(arch: &str, ct: &gguf_file::Content) -> candle_core::Result<Self> {
         let Some(prefix) = arch_meta_prefix(arch) else {
             candle_core::bail!("native gqa unsupported architecture: {arch}");
@@ -215,6 +218,8 @@ impl ArchSpec {
                 | "minicpm5_moe"
                 | "ergo"
                 | "beam"
+                | "maple"
+                | "grovemoe"
         ) && raw_expert_count <= 1
         {
             candle_core::bail!("{arch} requires expert_count > 1, got {raw_expert_count}");
@@ -258,6 +263,8 @@ impl ArchSpec {
                             | "arctic"
                             | "smallthinker"
                             | "maion-coder"
+                            | "maple"
+                            | "grovemoe"
                     ))
             };
             (raw_expert_count, used, norm)
@@ -353,6 +360,7 @@ impl ArchSpec {
                 | "maion-coder"
                 | "granite_swa"
                 | "bienenelfe1"
+                | "grovemoe"
         ) && rope_dim != head_dim
         {
             candle_core::bail!(
@@ -478,7 +486,14 @@ impl ArchSpec {
             }
         } else if matches!(
             arch,
-            "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1" | "ergo" | "beam"
+            "aion"
+                | "flint"
+                | "maion-coder"
+                | "granite_swa"
+                | "bienenelfe1"
+                | "ergo"
+                | "beam"
+                | "maple"
         ) {
             match meta_u32(ct, &format!("{prefix}.attention.sliding_window")) {
                 Some(v) if v > 0 && (arch != "aion" || v <= i32::MAX as u32) => Some(v as usize),
@@ -490,7 +505,7 @@ impl ArchSpec {
         };
         if matches!(
             arch,
-            "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1" | "beam"
+            "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1" | "beam" | "maple"
         ) {
             let mask = meta_bool_array_req(
                 ct,
@@ -517,6 +532,37 @@ impl ArchSpec {
         }
         if arch == "minicpm5_moe" {
             let _ = meta_u32_req(ct, "minicpm5_moe.expert_shared_count")?;
+        }
+        if arch == "bitnet"
+            && let Some(val) = ct.metadata.get("bitnet.hidden_activation")
+        {
+            let s = val.to_string().map_err(|_| {
+                candle_core::Error::Msg("invalid bitnet.hidden_activation".to_owned())
+            })?;
+            let _ = parse_bitnet_hidden_activation(s)?;
+        }
+        if arch == "maple" {
+            let clamps =
+                meta_f32_per_layer_req(ct, "maple", "maple.swiglu_clamp_exp", block_count)?;
+            for (idx, &v) in clamps.iter().enumerate() {
+                if v < 0.0 {
+                    candle_core::bail!("invalid maple.swiglu_clamp_exp[{idx}]={v}");
+                }
+            }
+        }
+        if arch == "grovemoe" {
+            let epg = meta_u32_req(ct, "grovemoe.experts_per_group")? as usize;
+            if epg == 0 || !expert_count.is_multiple_of(epg) {
+                candle_core::bail!(
+                    "invalid grovemoe.experts_per_group={epg} for expert_count={expert_count}"
+                );
+            }
+            let scale = meta_f32(ct, "grovemoe.expert_group_scale").ok_or_else(|| {
+                candle_core::Error::Msg("grovemoe requires grovemoe.expert_group_scale".to_owned())
+            })?;
+            if !scale.is_finite() {
+                candle_core::bail!("invalid grovemoe.expert_group_scale={scale}");
+            }
         }
         if arch == "granite_swa" {
             if ct
@@ -600,6 +646,7 @@ impl ArchSpec {
                 | "afmoe"
                 | "smallthinker"
                 | "cohere2moe"
+                | "maple"
         ) && sliding_window.is_some()
         {
             let local = meta_f32(ct, &format!("{prefix}.rope.freq_base_swa"))
@@ -677,6 +724,9 @@ impl ArchSpec {
                 | "bienenelfe1"
                 | "minicpm5_moe"
                 | "beam"
+                | "bitnet"
+                | "maple"
+                | "grovemoe"
         );
         let expert_gating_func = match meta_u32(ct, &format!("{prefix}.expert_gating_func")) {
             None | Some(0) => match arch {
@@ -1283,6 +1333,7 @@ enum FfnActivation {
     Silu,
     GeluTanh,
     GeluErf,
+    Relu,
     ReluSqr,
     Xielu {
         alpha_n: f32,
@@ -1298,6 +1349,7 @@ impl FfnActivation {
             Self::Silu => candle_nn::ops::silu(gate),
             Self::GeluTanh => gate.gelu(),
             Self::GeluErf => gate.gelu_erf(),
+            Self::Relu => gate.relu(),
             Self::ReluSqr => gate.relu()?.sqr(),
             Self::Xielu {
                 alpha_n,
@@ -1320,6 +1372,7 @@ impl FfnActivation {
 #[derive(Debug)]
 struct DenseFfn {
     gate_up: GateUpProj,
+    sub_norm: Option<RmsNorm>,
     down: QMatMul,
     down_b: Option<Tensor>,
     activation: FfnActivation,
@@ -1364,6 +1417,11 @@ impl DenseFfn {
                 self.activation.apply(&u)?
             }
         };
+        let act = if let Some(ref sn) = self.sub_norm {
+            sn.forward(&act.contiguous()?)?
+        } else {
+            act
+        };
         add_bias(self.down.forward(&act)?, self.down_b.as_ref(), seq_len)
     }
 }
@@ -1393,9 +1451,28 @@ impl SharedExpertFfn {
 #[derive(Clone, Copy, Debug)]
 enum MoeActivation {
     Silu,
+    SiluClamped { limit: f32 },
     Relu,
     ReluSqrNonGated,
     SwigluOai { alpha: f32, limit: f32 },
+}
+
+#[derive(Debug)]
+struct AdjugateMoe {
+    experts_gate: Vec<QMatMul>,
+    experts_up: Vec<QMatMul>,
+    experts_down: Vec<QMatMul>,
+    experts_per_group: usize,
+    group_scale: f32,
+}
+
+impl AdjugateMoe {
+    fn run_chunk(&self, chunk_idx: usize, x: &Tensor) -> candle_core::Result<Tensor> {
+        let g_lin = self.experts_gate[chunk_idx].forward(x)?;
+        let u_lin = self.experts_up[chunk_idx].forward(x)?;
+        let act = (candle_nn::ops::silu(&g_lin)? * u_lin)?;
+        self.experts_down[chunk_idx].forward(&act)
+    }
 }
 
 #[derive(Debug)]
@@ -1417,6 +1494,8 @@ struct MoeFfn {
     weights_scale: f32,
     shared_expert_avg_scale: f32,
     bias_before_gating: bool,
+    select_with_sigmoid: bool,
+    adjugate: Option<AdjugateMoe>,
     shared_expert: Option<SharedExpertFfn>,
     latent_down: Option<QMatMul>,
     latent_up: Option<QMatMul>,
@@ -1494,6 +1573,11 @@ impl MoeFfn {
             }
             match self.activation {
                 MoeActivation::Silu => (candle_nn::ops::silu(&g_lin)? * u_lin)?,
+                MoeActivation::SiluClamped { limit } => {
+                    let g = g_lin.minimum(limit)?;
+                    let u = u_lin.clamp(-limit, limit)?;
+                    (candle_nn::ops::silu(&g)? * u)?
+                }
                 MoeActivation::Relu => (g_lin.relu()? * u_lin)?,
                 MoeActivation::ReluSqrNonGated => unreachable!(),
                 MoeActivation::SwigluOai { alpha, limit } => {
@@ -1548,8 +1632,10 @@ impl MoeFfn {
                 "MoE router logits shape mismatch: expected ({seq_len}, {n_expert}), got ({logit_rows}, {logit_cols})"
             );
         }
-        let raw_logits_vec = if self.bias_before_gating {
+        let scores_vec = if self.bias_before_gating {
             Some(logits.to_vec2::<f32>()?)
+        } else if self.select_with_sigmoid {
+            Some(candle_nn::ops::sigmoid(&logits)?.to_vec2::<f32>()?)
         } else {
             None
         };
@@ -1565,7 +1651,7 @@ impl MoeFfn {
         };
 
         let mut out_2d = if seq_len == 1 {
-            let scores_row = raw_logits_vec
+            let scores_row = scores_vec
                 .as_ref()
                 .map_or(probs_vec[0].as_slice(), |r| r[0].as_slice());
             let selected = self.select_topk(scores_row, &probs_vec[0])?;
@@ -1576,13 +1662,24 @@ impl MoeFfn {
                     Some(prev) => (prev + scaled)?,
                     None => scaled,
                 });
+                if let Some(ref adj) = self.adjugate {
+                    let chunk_idx = expert_idx / adj.experts_per_group;
+                    let adj_scaled = (adj.run_chunk(chunk_idx, &expert_in_2d)?
+                        * f64::from(weight * adj.group_scale))?;
+                    acc = Some(match acc {
+                        Some(prev) => (prev + adj_scaled)?,
+                        None => adj_scaled,
+                    });
+                }
             }
             acc.ok_or_else(|| candle_core::Error::Msg("MoE selected zero experts".to_owned()))?
         } else {
             let mut groups: std::collections::BTreeMap<usize, Vec<(usize, f32)>> =
                 std::collections::BTreeMap::new();
+            let mut adj_groups: std::collections::BTreeMap<usize, Vec<(usize, f32)>> =
+                std::collections::BTreeMap::new();
             for (tok_pos, row) in probs_vec.iter().enumerate() {
-                let scores_row = raw_logits_vec
+                let scores_row = scores_vec
                     .as_ref()
                     .map_or(row.as_slice(), |r| r[tok_pos].as_slice());
                 for (expert_idx, weight) in self.select_topk(scores_row, row)? {
@@ -1590,6 +1687,13 @@ impl MoeFfn {
                         .entry(expert_idx)
                         .or_default()
                         .push((tok_pos, weight));
+                    if let Some(ref adj) = self.adjugate {
+                        let chunk_idx = expert_idx / adj.experts_per_group;
+                        adj_groups
+                            .entry(chunk_idx)
+                            .or_default()
+                            .push((tok_pos, weight * adj.group_scale));
+                    }
                 }
             }
             let mut token_accum: Vec<Option<Tensor>> = (0..seq_len).map(|_| None).collect();
@@ -1604,6 +1708,22 @@ impl MoeFfn {
                         Some(prev) => (prev + row)?,
                         None => row,
                     });
+                }
+            }
+            if let Some(ref adj) = self.adjugate {
+                for (chunk_idx, assigns) in adj_groups {
+                    let tok_ids_vec: Vec<u32> =
+                        assigns.iter().map(|(pos, _)| *pos as u32).collect();
+                    let tok_ids = Tensor::from_vec(tok_ids_vec, (assigns.len(),), x.device())?;
+                    let ex_in = expert_in_2d.index_select(&tok_ids, 0)?;
+                    let ex_out = adj.run_chunk(chunk_idx, &ex_in)?;
+                    for (local_row, (tok_pos, weight)) in assigns.into_iter().enumerate() {
+                        let row = (ex_out.narrow(0, local_row, 1)? * f64::from(weight))?;
+                        token_accum[tok_pos] = Some(match token_accum[tok_pos].take() {
+                            Some(prev) => (prev + row)?,
+                            None => row,
+                        });
+                    }
                 }
             }
             let mut rows = Vec::with_capacity(seq_len);
@@ -1851,6 +1971,7 @@ struct GqaLayer {
     wo_b: Option<Tensor>,
     attn_gate: Option<QMatMul>,
     attn_gate_b: Option<Tensor>,
+    attn_sub_norm: Option<NormLayer>,
     attn_sinks: Option<Tensor>,
     q_norm: Option<QkNorm>,
     k_norm: Option<QkNorm>,
@@ -1870,7 +1991,7 @@ struct GqaLayer {
     ffn: LayerFfn,
 }
 
-/// First-party pure-Rust quantized GQA decoder shared across Llama, Mistral, Qwen2, Qwen3, Phi3, Gemma3, Granite, GraniteMoE, OLMo 2, OLMoE, SmolLM3, Mistral3, GLM-4, GLM-4-MoE, StarCoder2, EXAONE 4, gpt-oss, Seed-OSS, Command-R, Cohere2, PhiMoE, Arcee, Llama 4, Nemotron, InternLM2, MiniCPM, DeepSeek, Gemma, Phi-2, StableLM, Qwen, PLaMo, XVERSE, Mellum, MainCoder, CodeShell, JAIS-2, GPT-NeoX, OLMo, DBRX, Falcon, Apertus, PLaMo-3, Arctic, ChatGLM, AFMoE, SmallThinker, Cohere2MoE, Aion, Flint, Maion-Coder, Granite-SWA, Bienenelfe-1, Nanbeige, MiniCPM5-MoE, Ergo, and Beam (71 architectures total).
+/// First-party pure-Rust quantized GQA decoder shared across Llama, Mistral, Qwen2, Qwen3, Phi3, Gemma3, Granite, GraniteMoE, OLMo 2, OLMoE, SmolLM3, Mistral3, GLM-4, GLM-4-MoE, StarCoder2, EXAONE 4, gpt-oss, Seed-OSS, Command-R, Cohere2, PhiMoE, Arcee, Llama 4, Nemotron, InternLM2, MiniCPM, DeepSeek, Gemma, Phi-2, StableLM, Qwen, PLaMo, XVERSE, Mellum, MainCoder, CodeShell, JAIS-2, GPT-NeoX, OLMo, DBRX, Falcon, Apertus, PLaMo-3, Arctic, ChatGLM, AFMoE, SmallThinker, Cohere2MoE, Aion, Flint, Maion-Coder, Granite-SWA, Bienenelfe-1, Nanbeige, MiniCPM5-MoE, Ergo, Beam, BitNet, Maple, and GroveMoE (74 architectures total).
 #[derive(Debug)]
 pub struct GqaModel {
     spec: ArchSpec,
@@ -1918,9 +2039,11 @@ impl GqaModel {
             TokenEmbedding::Dense(emb_arc.dequantize(device)?.to_dtype(DType::F32)?)
         };
 
-        let lm_head = if !use_output_as_emb && ct.tensor_infos.contains_key("output.weight") {
+        let lm_head = if spec.arch == "bitnet" {
+            QMatMul::from_arc(Arc::clone(&emb_arc))?
+        } else if !use_output_as_emb && ct.tensor_infos.contains_key("output.weight") {
             QMatMul::from_qtensor(ct.tensor(reader, "output.weight", device)?)?
-        } else if matches!(spec.arch.as_str(), "bienenelfe1" | "ergo") {
+        } else if matches!(spec.arch.as_str(), "bienenelfe1" | "ergo" | "maple") {
             candle_core::bail!("{} requires output.weight", spec.arch);
         } else {
             QMatMul::from_arc(Arc::clone(&emb_arc))?
@@ -2531,7 +2654,8 @@ impl GqaStage {
             && spec.arch == "codeshell"
             && has_explicit_output;
         let need_emb_tensor = stage.owns_embedding
-            || (stage.owns_lm_head && (!has_explicit_output || use_output_as_emb));
+            || (stage.owns_lm_head
+                && (spec.arch == "bitnet" || !has_explicit_output || use_output_as_emb));
         let emb_arc = if need_emb_tensor {
             let emb_name = if use_output_as_emb {
                 "output.weight"
@@ -2599,9 +2723,14 @@ impl GqaStage {
             } else {
                 tok_embeddings.as_ref().map(TokenEmbedding::vocab_size)
             };
-            let head = if has_explicit_output && !use_output_as_emb {
+            let head = if spec.arch == "bitnet" {
+                let emb = emb_arc.as_ref().ok_or_else(|| {
+                    candle_core::Error::Msg("missing tied token_embd.weight".to_owned())
+                })?;
+                QMatMul::from_arc(Arc::clone(emb))?
+            } else if has_explicit_output && !use_output_as_emb {
                 QMatMul::from_qtensor(ct.tensor(reader, "output.weight", device)?)?
-            } else if matches!(spec.arch.as_str(), "bienenelfe1" | "ergo") {
+            } else if matches!(spec.arch.as_str(), "bienenelfe1" | "ergo" | "maple") {
                 candle_core::bail!("{} requires output.weight", spec.arch);
             } else {
                 let emb = emb_arc.as_ref().ok_or_else(|| {
@@ -3472,11 +3601,54 @@ fn load_gqa_layers<R: Read + Seek>(
     };
     let apertus_xielu = if spec.arch == "apertus" {
         Some((
-            meta_f32_per_layer_req(ct, "xielu.alpha_n", spec.block_count)?,
-            meta_f32_per_layer_req(ct, "xielu.alpha_p", spec.block_count)?,
-            meta_f32_per_layer_req(ct, "xielu.beta", spec.block_count)?,
-            meta_f32_per_layer_req(ct, "xielu.eps", spec.block_count)?,
+            meta_f32_per_layer_req(ct, "apertus", "xielu.alpha_n", spec.block_count)?,
+            meta_f32_per_layer_req(ct, "apertus", "xielu.alpha_p", spec.block_count)?,
+            meta_f32_per_layer_req(ct, "apertus", "xielu.beta", spec.block_count)?,
+            meta_f32_per_layer_req(ct, "apertus", "xielu.eps", spec.block_count)?,
         ))
+    } else {
+        None
+    };
+    let bitnet_act = if spec.arch == "bitnet" {
+        match ct.metadata.get("bitnet.hidden_activation") {
+            Some(val) => {
+                let s = val.to_string().map_err(|_| {
+                    candle_core::Error::Msg("invalid bitnet.hidden_activation".to_owned())
+                })?;
+                parse_bitnet_hidden_activation(s)?
+            }
+            None => FfnActivation::Silu,
+        }
+    } else {
+        FfnActivation::Silu
+    };
+    let maple_swiglu_clamp = if spec.arch == "maple" {
+        let clamps =
+            meta_f32_per_layer_req(ct, "maple", "maple.swiglu_clamp_exp", spec.block_count)?;
+        for (idx, &v) in clamps.iter().enumerate() {
+            if v < 0.0 {
+                candle_core::bail!("invalid maple.swiglu_clamp_exp[{idx}]={v}");
+            }
+        }
+        Some(clamps)
+    } else {
+        None
+    };
+    let grovemoe_cfg = if spec.arch == "grovemoe" {
+        let epg = meta_u32_req(ct, "grovemoe.experts_per_group")? as usize;
+        if epg == 0 || !spec.expert_count.is_multiple_of(epg) {
+            candle_core::bail!(
+                "invalid grovemoe.experts_per_group={epg} for expert_count={}",
+                spec.expert_count
+            );
+        }
+        let scale = meta_f32(ct, "grovemoe.expert_group_scale").ok_or_else(|| {
+            candle_core::Error::Msg("grovemoe requires grovemoe.expert_group_scale".to_owned())
+        })?;
+        if !scale.is_finite() {
+            candle_core::bail!("invalid grovemoe.expert_group_scale={scale}");
+        }
+        Some((epg, scale))
     } else {
         None
     };
@@ -3515,7 +3687,7 @@ fn load_gqa_layers<R: Read + Seek>(
     };
     let swa_layer_mask = if matches!(
         spec.arch.as_str(),
-        "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1" | "beam"
+        "aion" | "flint" | "maion-coder" | "granite_swa" | "bienenelfe1" | "beam" | "maple"
     ) {
         let mask = meta_bool_array_req(
             ct,
@@ -3655,6 +3827,25 @@ fn load_gqa_layers<R: Read + Seek>(
                 );
             }
             Some(b.reshape((1, 1, spec.head_count, 1))?.contiguous()?)
+        } else {
+            None
+        };
+        let attn_sub_norm = if spec.arch == "bitnet" {
+            let sn_name = format!("{pfx}.attn_sub_norm.weight");
+            let sn_info = ct
+                .tensor_infos
+                .get(&sn_name)
+                .ok_or_else(|| candle_core::Error::Msg(format!("bitnet requires {sn_name}")))?;
+            if sn_info.shape.dims() != [expected_q_dim] {
+                candle_core::bail!(
+                    "{sn_name} shape mismatch: expected [{expected_q_dim}], got {:?}",
+                    sn_info.shape.dims()
+                );
+            }
+            Some(NormLayer::Rms(RmsNorm::from_qtensor(
+                ct.tensor(reader, &sn_name, device)?,
+                spec.rms_norm_eps,
+            )?))
         } else {
             None
         };
@@ -3838,6 +4029,8 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "bienenelfe1"
                     | "ergo"
                     | "beam"
+                    | "maple"
+                    | "grovemoe"
             ) && (qn.is_none() || kn.is_none())
             {
                 candle_core::bail!("{} requires {q_norm_name} and {k_norm_name}", spec.arch);
@@ -4092,6 +4285,8 @@ fn load_gqa_layers<R: Read + Seek>(
                         | "minicpm5_moe"
                         | "ergo"
                         | "beam"
+                        | "maple"
+                        | "grovemoe"
                 ) || ct
                     .tensor_infos
                     .contains_key(&format!("{pfx}.ffn_gate_inp.weight")))
@@ -4286,6 +4481,7 @@ fn load_gqa_layers<R: Read + Seek>(
                             up: QMatMul::from_qtensor(up_q)?,
                             up_b: None,
                         },
+                        sub_norm: None,
                         down: QMatMul::from_qtensor(down_q)?,
                         down_b: None,
                         activation: FfnActivation::ReluSqr,
@@ -4323,6 +4519,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 Some(SharedExpertFfn {
                     ffn: DenseFfn {
                         gate_up: sh_gate_up,
+                        sub_norm: None,
                         down: sh_down,
                         down_b: None,
                         activation: FfnActivation::Silu,
@@ -4370,6 +4567,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 Some(SharedExpertFfn {
                     ffn: DenseFfn {
                         gate_up: sh_gate_up,
+                        sub_norm: None,
                         down: sh_down,
                         down_b: None,
                         activation: FfnActivation::Silu,
@@ -4491,6 +4689,56 @@ fn load_gqa_layers<R: Read + Seek>(
                 down_out_dim,
                 device,
             )?;
+            let adjugate = if let Some((epg, group_scale)) = grovemoe_cfg {
+                let n_chunk = spec.expert_count / epg;
+                let g_name = format!("{pfx}.ffn_gate_chexps.weight");
+                let u_name = format!("{pfx}.ffn_up_chexps.weight");
+                let d_name = format!("{pfx}.ffn_down_chexps.weight");
+                let g_info = ct.tensor_infos.get(&g_name).ok_or_else(|| {
+                    candle_core::Error::Msg(format!("grovemoe requires {g_name}"))
+                })?;
+                let u_info = ct.tensor_infos.get(&u_name).ok_or_else(|| {
+                    candle_core::Error::Msg(format!("grovemoe requires {u_name}"))
+                })?;
+                let d_info = ct.tensor_infos.get(&d_name).ok_or_else(|| {
+                    candle_core::Error::Msg(format!("grovemoe requires {d_name}"))
+                })?;
+                let g_dims = g_info.shape.dims();
+                let u_dims = u_info.shape.dims();
+                let d_dims = d_info.shape.dims();
+                if g_dims.len() != 3 || g_dims[0] != n_chunk || g_dims[2] != spec.embedding_length {
+                    candle_core::bail!(
+                        "{g_name} shape mismatch: expected [{n_chunk}, >0, {}], got {g_dims:?}",
+                        spec.embedding_length
+                    );
+                }
+                let chunk_inter = g_dims[1];
+                if u_dims != [n_chunk, chunk_inter, spec.embedding_length] {
+                    candle_core::bail!(
+                        "{u_name} shape mismatch: expected [{n_chunk}, {chunk_inter}, {}], got {u_dims:?}",
+                        spec.embedding_length
+                    );
+                }
+                if d_dims != [n_chunk, spec.embedding_length, chunk_inter] {
+                    candle_core::bail!(
+                        "{d_name} shape mismatch: expected [{n_chunk}, {}, {chunk_inter}], got {d_dims:?}",
+                        spec.embedding_length
+                    );
+                }
+                Some(AdjugateMoe {
+                    experts_gate: load_stacked_expert_qmatmuls(
+                        ct, reader, &g_name, n_chunk, device,
+                    )?,
+                    experts_up: load_stacked_expert_qmatmuls(ct, reader, &u_name, n_chunk, device)?,
+                    experts_down: load_stacked_expert_qmatmuls(
+                        ct, reader, &d_name, n_chunk, device,
+                    )?,
+                    experts_per_group: epg,
+                    group_scale,
+                })
+            } else {
+                None
+            };
             let activation = if spec.arch == "ergo" {
                 MoeActivation::ReluSqrNonGated
             } else if spec.arch == "smallthinker" {
@@ -4499,6 +4747,13 @@ fn load_gqa_layers<R: Read + Seek>(
                 MoeActivation::SwigluOai {
                     alpha: 1.702,
                     limit: 7.0,
+                }
+            } else if let Some(ref clamps) = maple_swiglu_clamp {
+                let limit = clamps[layer_idx];
+                if limit > 1e-6 {
+                    MoeActivation::SiluClamped { limit }
+                } else {
+                    MoeActivation::Silu
                 }
             } else {
                 MoeActivation::Silu
@@ -4522,6 +4777,8 @@ fn load_gqa_layers<R: Read + Seek>(
                 weights_scale: spec.expert_weights_scale,
                 shared_expert_avg_scale,
                 bias_before_gating: spec.arch == "bienenelfe1",
+                select_with_sigmoid: spec.arch == "grovemoe",
+                adjugate,
                 shared_expert,
                 latent_down,
                 latent_up,
@@ -4548,6 +4805,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 LayerFfn::ArcticDual {
                     dense: DenseFfn {
                         gate_up: dense_gate_up,
+                        sub_norm: None,
                         down: dense_down,
                         down_b: None,
                         activation: FfnActivation::Silu,
@@ -4627,6 +4885,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     up: QMatMul::from_qtensor(up_q)?,
                     up_b,
                 },
+                sub_norm: None,
                 down: QMatMul::from_qtensor(down_q)?,
                 down_b,
                 activation: if matches!(spec.arch.as_str(), "arcee" | "nemotron" | "jais2" | "ergo")
@@ -4719,18 +4978,47 @@ fn load_gqa_layers<R: Read + Seek>(
             } else {
                 load_gate_up_proj(ct, reader, &gate_name, &up_name, gate_b, up_b, device)?
             };
+            let sub_norm = if spec.arch == "bitnet" {
+                let sn_name = format!("{pfx}.ffn_sub_norm.weight");
+                let sn_info = ct
+                    .tensor_infos
+                    .get(&sn_name)
+                    .ok_or_else(|| candle_core::Error::Msg(format!("bitnet requires {sn_name}")))?;
+                let down_info = ct
+                    .tensor_infos
+                    .get(&format!("{pfx}.ffn_down.weight"))
+                    .ok_or_else(|| {
+                        candle_core::Error::Msg(format!("missing {pfx}.ffn_down.weight"))
+                    })?;
+                let inter = down_info.shape.dims().get(1).copied().unwrap_or(0);
+                if sn_info.shape.dims() != [inter] {
+                    candle_core::bail!(
+                        "{sn_name} shape mismatch: expected [{inter}], got {:?}",
+                        sn_info.shape.dims()
+                    );
+                }
+                Some(RmsNorm::from_qtensor(
+                    ct.tensor(reader, &sn_name, device)?,
+                    spec.rms_norm_eps,
+                )?)
+            } else {
+                None
+            };
             let down = QMatMul::from_qtensor(ct.tensor(
                 reader,
                 &format!("{pfx}.ffn_down.weight"),
                 device,
             )?)?;
-            let activation = if matches!(spec.arch.as_str(), "gemma" | "gemma3") {
+            let activation = if spec.arch == "bitnet" {
+                bitnet_act
+            } else if matches!(spec.arch.as_str(), "gemma" | "gemma3") {
                 FfnActivation::GeluTanh
             } else {
                 FfnActivation::Silu
             };
             LayerFfn::Dense(DenseFfn {
                 gate_up,
+                sub_norm,
                 down,
                 down_b,
                 activation,
@@ -4812,6 +5100,9 @@ fn load_gqa_layers<R: Read + Seek>(
                 | "granite_swa"
                 | "nanbeige"
                 | "minicpm5_moe"
+                | "bitnet"
+                | "maple"
+                | "grovemoe"
         ) {
             // These arches reuse post_attention_norm as pre-FFN norm or are pure pre-norm.
             (None, None)
@@ -4857,7 +5148,7 @@ fn load_gqa_layers<R: Read + Seek>(
             !mask[layer_idx]
         } else if matches!(
             spec.arch.as_str(),
-            "maion-coder" | "bienenelfe1" | "ergo" | "beam"
+            "maion-coder" | "bienenelfe1" | "ergo" | "beam" | "maple"
         ) {
             !is_sliding
         } else if spec.arch == "cohere2moe" {
@@ -4930,6 +5221,7 @@ fn load_gqa_layers<R: Read + Seek>(
             wo_b,
             attn_gate,
             attn_gate_b,
+            attn_sub_norm,
             attn_sinks,
             q_norm,
             k_norm,
@@ -5403,6 +5695,11 @@ fn run_gqa_layers(
                 candle_nn::ops::sigmoid(&raw_gate)?
             };
             (y * gate)?
+        } else {
+            y
+        };
+        let y = if let Some(ref sn) = layer.attn_sub_norm {
+            sn.forward(&y.contiguous()?)?
         } else {
             y
         };
@@ -6308,15 +6605,27 @@ fn meta_f32(ct: &gguf_file::Content, key: &str) -> Option<f32> {
     }
 }
 
+fn parse_bitnet_hidden_activation(s: &str) -> candle_core::Result<FfnActivation> {
+    match s.to_ascii_lowercase().as_str() {
+        "silu" | "swish" => Ok(FfnActivation::Silu),
+        "gelu" | "gelu_erf" => Ok(FfnActivation::GeluErf),
+        "gelu_tanh" | "gelu_fast" | "gelu_new" | "gelu_pytorch_tanh" => Ok(FfnActivation::GeluTanh),
+        "relu" => Ok(FfnActivation::Relu),
+        "relu2" | "relu_sqr" | "relu_squared" | "sqr_relu" => Ok(FfnActivation::ReluSqr),
+        other => candle_core::bail!("unsupported bitnet.hidden_activation={other}"),
+    }
+}
+
 fn meta_f32_per_layer_req(
     ct: &gguf_file::Content,
+    arch: &str,
     key: &str,
     block_count: usize,
 ) -> candle_core::Result<Vec<f32>> {
     let val = ct
         .metadata
         .get(key)
-        .ok_or_else(|| candle_core::Error::Msg(format!("apertus requires {key}")))?;
+        .ok_or_else(|| candle_core::Error::Msg(format!("{arch} requires {key}")))?;
     match val {
         gguf_file::Value::F32(v) if v.is_finite() => Ok(vec![*v; block_count]),
         gguf_file::Value::F64(v) if (*v as f32).is_finite() => Ok(vec![*v as f32; block_count]),
