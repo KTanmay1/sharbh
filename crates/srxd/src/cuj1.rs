@@ -803,6 +803,46 @@ fn model_failure_note(reason: &str) -> Option<String> {
     Some("The model transport failed. Retry.".to_owned())
 }
 
+/// Maps a non-transport limit halt reason to a short note for the user.
+///
+/// A step, round, repeat, spend, or breaker limit stops the turn, and the agent
+/// returns that halt with an empty final text. Without a note the turn reads as
+/// an empty success with exit 0. The note names the limit and the next step. It
+/// copies no detail from the reason, so no untrusted text reaches the user.
+fn halt_limit_note(reason: &str) -> Option<String> {
+    if let Some(rest) = reason.strip_prefix("reached max_turns (") {
+        let steps = rest.strip_suffix(')').unwrap_or(rest);
+        return Some(format!(
+            "The turn stopped at the step limit ({steps} steps), so the task may be incomplete. Send another prompt to continue."
+        ));
+    }
+    if reason.starts_with("LoopThrash") {
+        return Some(
+            "The turn stopped because the same tool error repeated, so the task may be incomplete. Change the request, then send it again."
+                .to_owned(),
+        );
+    }
+    if reason.starts_with("RoundCapExceeded") {
+        return Some(
+            "The turn stopped at the round limit. Send another prompt to continue the task."
+                .to_owned(),
+        );
+    }
+    if reason.starts_with("SpendCapExceeded") {
+        return Some(
+            "The turn stopped at the spend cap. Start a new task or raise the cap, then retry."
+                .to_owned(),
+        );
+    }
+    if reason.starts_with("BreakerTripped") {
+        return Some(
+            "The turn stopped because the safety breaker opened after repeated faults. Wait, then retry."
+                .to_owned(),
+        );
+    }
+    None
+}
+
 struct Cuj1State {
     in_flight: BTreeSet<String>,
     steers: BTreeMap<String, Vec<String>>,
@@ -2484,6 +2524,15 @@ impl DaemonRuntime {
         } else {
             model_note
         };
+        // A step, round, repeat, spend, or breaker limit also halts the turn,
+        // but with an empty final text. Without a note it reads as an empty
+        // success with exit 0. Map it like any model stop: a clear line plus a
+        // `model-error` flag, so the user learns the cause and a script sees a
+        // non-zero exit. Transport and stall halts above keep their own notes.
+        let model_note = match model_note {
+            Some(note) => Some(note),
+            None => halt_reason.as_deref().and_then(halt_limit_note),
+        };
         if !parsed.halted
             && model_note.is_none()
             && let Some(aid) = cloud_account_id
@@ -3758,9 +3807,9 @@ pub fn session_action_bucket(state_dir: &Path, session_id: &str, tainted: bool) 
 #[cfg(test)]
 mod tests {
     use super::{
-        chat_was_compacted, diff_paths, empty_laptop_guidance, halt_reason_from_events,
-        llm_endpoint_from_state, model_failure_note, read_vault_credential, saved_mode_is_offline,
-        transport_detail,
+        chat_was_compacted, diff_paths, empty_laptop_guidance, halt_limit_note,
+        halt_reason_from_events, llm_endpoint_from_state, model_failure_note,
+        read_vault_credential, saved_mode_is_offline, transport_detail,
     };
     use std::fs;
 
@@ -3870,6 +3919,25 @@ mod tests {
         assert!(model_failure_note("Cancelled").is_none());
         assert!(model_failure_note("StallCapExceeded { rounds: 3 }").is_none());
         assert!(transport_detail("Cancelled").is_none());
+    }
+
+    #[test]
+    fn halt_limit_note_reports_each_limit_and_next_step() {
+        // A limit halt must name the cause and how to continue, and it must not
+        // read as an empty success. The max_turns reason carries the step count.
+        let max = halt_limit_note("reached max_turns (8)").unwrap_or_default();
+        assert!(max.contains("step limit"), "max: {max}");
+        assert!(max.contains("8 steps"), "max step count: {max}");
+        assert!(max.contains("another prompt"), "max next step: {max}");
+        assert!(halt_limit_note("LoopThrash { reason: \"x\" }").is_some());
+        assert!(halt_limit_note("RoundCapExceeded { max_rounds: 40 }").is_some());
+        assert!(halt_limit_note("SpendCapExceeded { spent_micros: 1, cap_micros: 2 }").is_some());
+        assert!(halt_limit_note("BreakerTripped { reason: \"x\" }").is_some());
+        // A transport halt keeps its own note path, not this one.
+        assert!(halt_limit_note("TransportError { detail: \"x\" }").is_none());
+        // The note copies no detail from the reason, so no untrusted text leaks.
+        let thr = halt_limit_note("LoopThrash { reason: \"SECRET\" }").unwrap_or_default();
+        assert!(!thr.contains("SECRET"), "thrash leaked detail: {thr}");
     }
 
     #[test]
