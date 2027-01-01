@@ -2,8 +2,8 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette, rgba8,
-    surface_pane_border_ref,
+    morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette, rgba8,
+    surface_divider_ref, surface_pane_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
@@ -223,7 +223,7 @@ pub fn render_rail(
     let spec = &spec;
     let chrome = spec.chrome();
     let syn = spec.syntax();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let chip_r = morph_chip_radius_px(intent);
     let row_r = chip_r.min(6.0);
@@ -1177,8 +1177,9 @@ pub fn render_rail(
                         .flex_col()
                         .gap_1()
                         .pt_2()
-                        .border_t_1()
-                        .border_color(rgba8(border))
+                        .when(theme_id.is_high_contrast(), |el| {
+                            el.border_t_1().border_color(rgba8(border))
+                        })
                         .child(
                             div()
                                 .flex()

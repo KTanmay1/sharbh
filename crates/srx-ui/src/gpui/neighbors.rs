@@ -1,6 +1,6 @@
 //! 1–2 hop File Graph neighbor explorer strip (`design/outliner.md` Wave 2B).
 
-use crate::gpui::tokens::{chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, rgba8};
+use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -18,7 +18,7 @@ pub fn render_neighbors_strip(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
 
     let mut box_el = div()
         .flex()

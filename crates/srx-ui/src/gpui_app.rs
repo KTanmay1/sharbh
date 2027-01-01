@@ -1080,7 +1080,7 @@ impl Render for SharbhDesktopView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .bg(rgba8_to_gpui(chrome.bg_canvas))
+            .bg(rgba8_to_gpui(chrome.bg_recessed))
             .child(center);
         let _ = self.drain_chat_stream_into_timeline();
         let show_left_rail = if self.shell.layout.mode == WorkspaceMode::ThreadFirst {

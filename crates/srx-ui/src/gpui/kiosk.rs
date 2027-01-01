@@ -1,7 +1,7 @@
 //! Read-only ten-foot TV kiosk wallboard presenter (`INV-SURF-10`, `INV-SURF-11`, `VER-SURF-49`).
 
 use crate::gpui::assets::icon;
-use crate::gpui::tokens::{chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, rgba8};
+use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -280,7 +280,7 @@ pub fn render_tv_wallboard(
     let theme_id = view.shell.theme_ref();
     let chrome = view.shell.active_palette();
     let chrome = chrome.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);

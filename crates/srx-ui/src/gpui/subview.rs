@@ -69,7 +69,7 @@ pub fn render_subview_shell(
         .child(title.to_owned());
     render_subview_shell_with_header(
         id,
-        rgba8(chrome.border_subtle),
+        rgba8(crate::gpui::tokens::TRANSPARENT_RGBA8),
         header_left.into_any_element(),
         None,
         body,

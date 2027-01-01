@@ -76,6 +76,39 @@ pub(crate) fn build_approval_popover_sheet(
     )
 }
 
+fn wrap_stage_surface_card(
+    chrome: &ChromeTokens,
+    card_r: f32,
+    hc_border: Rgba8,
+    inner_pad_px: f32,
+    child: AnyElement,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .min_h_0()
+        .flex_1()
+        .p_2()
+        .bg(crate::gpui::tokens::rgba8(chrome.bg_recessed))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .min_h_0()
+                .flex_1()
+                .rounded(px(card_r))
+                .overflow_hidden()
+                .bg(crate::gpui::tokens::rgba8(chrome.bg_canvas))
+                .border_1()
+                .border_color(crate::gpui::tokens::rgba8(hc_border))
+                .when(inner_pad_px > 0.0, |el| el.p(px(inner_pad_px)))
+                .child(child),
+        )
+        .into_any_element()
+}
+
 /// Renders the primary center stage (outliner, thread stage, split code/PTY, or secondary subview).
 pub(crate) fn render_center_stage(
     view: &mut SharbhDesktopView,
@@ -83,26 +116,31 @@ pub(crate) fn render_center_stage(
     sash_line: Rgba8,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> AnyElement {
+    let card_r = crate::gpui::tokens::morph_card_radius_px(view.shell.active_effect_intent());
+    let hc_border = crate::gpui::tokens::surface_divider_ref(view.shell.theme_ref(), chrome);
     match view.active_stage_overlay {
-        None if view.outliner.active => div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .min_h_0()
-            .flex_1()
-            .child(crate::gpui::outliner::render_outliner_stage(view, cx))
-            .into_any_element(),
-        None if view.shell.layout.mode == WorkspaceMode::ThreadFirst => div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .min_h_0()
-            .flex_1()
-            .p_3()
-            .child(crate::gpui::thread::render_thread_stage(view, cx))
-            .into_any_element(),
+        None if view.outliner.active => wrap_stage_surface_card(
+            chrome,
+            card_r,
+            hc_border,
+            0.0,
+            crate::gpui::outliner::render_outliner_stage(view, cx).into_any_element(),
+        ),
+        None if view.shell.layout.mode == WorkspaceMode::ThreadFirst => wrap_stage_surface_card(
+            chrome,
+            card_r,
+            hc_border,
+            12.0,
+            crate::gpui::thread::render_thread_stage(view, cx).into_any_element(),
+        ),
         None => render_ide_split_stage(view, chrome, sash_line, cx),
-        Some(other) => render_secondary_overlay_stage(view, other, chrome, sash_line, cx),
+        Some(other) => wrap_stage_surface_card(
+            chrome,
+            card_r,
+            hc_border,
+            0.0,
+            render_secondary_overlay_stage(view, other, chrome, sash_line, cx),
+        ),
     }
 }
 

@@ -1,7 +1,7 @@
 //! Live `srxd` plugin catalog and fail-closed validated `UiSlotTree` renderer (`FF-169`, `INV-11b`).
 
 use crate::gpui::assets::icon;
-use crate::gpui::tokens::{chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, rgba8};
+use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -67,7 +67,7 @@ pub fn render_live_daemon_plugins_section(
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
