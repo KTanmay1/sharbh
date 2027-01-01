@@ -780,3 +780,168 @@ fn zstd_delta_decompressor_applies_signed_zstd_patch_and_rejects_bombs() {
         Err(OcpatchError::InvalidPatch { .. })
     ));
 }
+
+#[test]
+fn ocpatch_bundle_rejects_symlink_roots_aliasing_oversized_zstd_and_sanitizes_errors() {
+    use srx_sandbox::{DeltaDecompressor, ZstdDeltaDecompressor};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Cap raw compressed Zstd and Identity payloads at MAX_OCPATCH_TARGET_BYTES even with usize::MAX.
+    let mut oversized = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38];
+    oversized.resize(srx_sandbox::MAX_OCPATCH_TARGET_BYTES + 1, 0x41);
+    assert!(matches!(
+        ZstdDeltaDecompressor.decompress(OcpatchCompression::Zstd, &oversized, usize::MAX),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+    assert!(matches!(
+        IdentityDecompressor.decompress(OcpatchCompression::Identity, &oversized, usize::MAX),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "srx-ocpatch-bundle-hardening-{}-{nanos}",
+        std::process::id()
+    ));
+    let base_root = root.join("base");
+    let patch_dir = root.join("patches");
+    let stage_root = root.join("stage");
+    fs::create_dir_all(base_root.join("bin")).unwrap_or_else(|e| panic!("mkdir bin: {e}"));
+    fs::create_dir_all(&patch_dir).unwrap_or_else(|e| panic!("mkdir patches: {e}"));
+    fs::create_dir_all(&stage_root).unwrap_or_else(|e| panic!("mkdir stage: {e}"));
+    fs::write(base_root.join("bin/srx"), b"v1").unwrap_or_else(|e| panic!("write base: {e}"));
+    let patch = encode_ocpatch_v1(&[DeltaOp::Insert(b"v2".to_vec())])
+        .unwrap_or_else(|e| panic!("encode: {e}"));
+    fs::write(patch_dir.join("srx.ocpatch"), &patch).unwrap_or_else(|e| panic!("write patch: {e}"));
+
+    let sk = SigningKey::from_bytes(&[0x61u8; 32]);
+    let policy = UpdaterPolicy::from_verified_tuf_keys(
+        true,
+        "http://127.0.0.1:1",
+        &[sk.verifying_key().to_bytes()],
+    )
+    .unwrap_or_else(|e| panic!("policy: {e}"));
+    let mut manifest = OcpatchManifest {
+        version: "9.2.0".to_owned(),
+        base_sha256: sha256_bytes(b"v1"),
+        target_sha256: sha256_bytes(b"v2"),
+        patch_sha256: sha256_bytes(&patch),
+        target_len: 2,
+        compression: OcpatchCompression::Identity,
+        ed25519_sig: [0u8; 64],
+    };
+    sign_ocpatch_manifest(&mut manifest, &sk);
+    let bundle = srx_sandbox::OcpatchBundleManifest {
+        schema_version: srx_sandbox::OCPATCH_BUNDLE_SCHEMA_VERSION,
+        version: "9.2.0".to_owned(),
+        target: "aarch64-apple-darwin".to_owned(),
+        entries: vec![srx_sandbox::OcpatchBinaryEntry {
+            rel_path: "bin/srx".to_owned(),
+            patch_filename: "srx.ocpatch".to_owned(),
+            manifest,
+        }],
+    };
+
+    // Reject staging_root aliasing base_root or patch_dir.
+    assert!(matches!(
+        srx_sandbox::apply_ocpatch_bundle_v1(
+            &policy,
+            &bundle,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+            &base_root,
+            &patch_dir,
+            &base_root,
+            &IdentityDecompressor,
+        ),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+    assert!(matches!(
+        srx_sandbox::apply_ocpatch_bundle_v1(
+            &policy,
+            &bundle,
+            srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+            &base_root,
+            &patch_dir,
+            &patch_dir,
+            &IdentityDecompressor,
+        ),
+        Err(OcpatchError::InvalidPatch { .. })
+    ));
+
+    #[cfg(unix)]
+    {
+        let base_link = root.join("base-link");
+        let patch_link = root.join("patch-link");
+        let stage_link = root.join("stage-link");
+        std::os::unix::fs::symlink(&base_root, &base_link)
+            .unwrap_or_else(|e| panic!("symlink base: {e}"));
+        std::os::unix::fs::symlink(&patch_dir, &patch_link)
+            .unwrap_or_else(|e| panic!("symlink patch: {e}"));
+        std::os::unix::fs::symlink(&stage_root, &stage_link)
+            .unwrap_or_else(|e| panic!("symlink stage: {e}"));
+        for (b, p, s) in [
+            (&base_link, &patch_dir, &stage_root),
+            (&base_root, &patch_link, &stage_root),
+            (&base_root, &patch_dir, &stage_link),
+        ] {
+            assert!(matches!(
+                srx_sandbox::apply_ocpatch_bundle_v1(
+                    &policy,
+                    &bundle,
+                    srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+                    b,
+                    p,
+                    s,
+                    &IdentityDecompressor,
+                ),
+                Err(OcpatchError::InvalidPatch { .. })
+            ));
+        }
+    }
+
+    // Sanitize ANSI/BiDi sequences in error details.
+    let mut bad_rel = bundle.clone();
+    bad_rel.entries[0].rel_path = "bin/\x1b[31m\u{202E}evil".to_owned();
+    let err_rel = srx_sandbox::validate_ocpatch_bundle(
+        &policy,
+        &bad_rel,
+        srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+    )
+    .err()
+    .map(|e| e.to_string())
+    .unwrap_or_default();
+    assert!(!err_rel.contains('\x1b'));
+    assert!(!err_rel.contains('\u{202E}'));
+
+    let mut bad_patch = bundle.clone();
+    bad_patch.entries[0].patch_filename = "bad\x1b[31m\u{202E}.ocpatch".to_owned();
+    let err_patch = srx_sandbox::validate_ocpatch_bundle(
+        &policy,
+        &bad_patch,
+        srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+    )
+    .err()
+    .map(|e| e.to_string())
+    .unwrap_or_default();
+    assert!(!err_patch.contains('\x1b'));
+    assert!(!err_patch.contains('\u{202E}'));
+
+    let mut bad_ver = bundle;
+    bad_ver.entries[0].manifest.version = "9.9.9\x1b[31m\u{202E}".to_owned();
+    let err_ver = srx_sandbox::validate_ocpatch_bundle(
+        &policy,
+        &bad_ver,
+        srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+    )
+    .err()
+    .map(|e| e.to_string())
+    .unwrap_or_default();
+    assert!(!err_ver.contains('\x1b'));
+    assert!(!err_ver.contains('\u{202E}'));
+
+    let _ = fs::remove_dir_all(&root);
+}

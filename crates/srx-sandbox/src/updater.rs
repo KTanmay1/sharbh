@@ -251,9 +251,10 @@ impl DeltaDecompressor for IdentityDecompressor {
         raw: &[u8],
         max_out: usize,
     ) -> Result<Vec<u8>, OcpatchError> {
+        let effective_max = max_out.min(MAX_OCPATCH_TARGET_BYTES);
         match compression {
             OcpatchCompression::Identity => {
-                if raw.len() > max_out {
+                if raw.len() > effective_max {
                     return Err(OcpatchError::InvalidPatch {
                         detail: "patch exceeds maximum decompressed cap".to_owned(),
                     });
@@ -276,11 +277,19 @@ impl DeltaDecompressor for ZstdDeltaDecompressor {
         raw: &[u8],
         max_out: usize,
     ) -> Result<Vec<u8>, OcpatchError> {
+        let effective_max = max_out.min(MAX_OCPATCH_TARGET_BYTES);
         match compression {
             OcpatchCompression::Identity => {
-                IdentityDecompressor.decompress(compression, raw, max_out)
+                IdentityDecompressor.decompress(compression, raw, effective_max)
             }
             OcpatchCompression::Zstd => {
+                if raw.len() > MAX_OCPATCH_TARGET_BYTES {
+                    return Err(OcpatchError::InvalidPatch {
+                        detail: format!(
+                            "compressed zstd patch exceeds cap {MAX_OCPATCH_TARGET_BYTES}"
+                        ),
+                    });
+                }
                 if raw.len() < ZSTD_FRAME_MAGIC.len() || raw[..4] != ZSTD_FRAME_MAGIC {
                     return Err(OcpatchError::InvalidPatch {
                         detail: "missing RFC 8878 zstd frame magic".to_owned(),
@@ -290,17 +299,17 @@ impl DeltaDecompressor for ZstdDeltaDecompressor {
                     .map_err(|e| OcpatchError::InvalidPatch {
                         detail: format!("invalid zstd frame header: {e}"),
                     })?;
-                let cap = (max_out as u64).saturating_add(1);
-                let mut out = Vec::with_capacity(raw.len().min(max_out).min(1024 * 1024));
+                let cap = (effective_max as u64).saturating_add(1);
+                let mut out = Vec::with_capacity(raw.len().min(effective_max).min(1024 * 1024));
                 (&mut decoder)
                     .take(cap)
                     .read_to_end(&mut out)
                     .map_err(|e| OcpatchError::InvalidPatch {
                         detail: format!("zstd decompression failed: {e}"),
                     })?;
-                if out.len() > max_out {
+                if out.len() > effective_max {
                     return Err(OcpatchError::InvalidPatch {
-                        detail: format!("decompressed zstd patch exceeds cap {max_out}"),
+                        detail: format!("decompressed zstd patch exceeds cap {effective_max}"),
                     });
                 }
                 let cursor = decoder.into_inner();
@@ -771,6 +780,61 @@ fn is_printable_token(s: &str) -> bool {
         })
 }
 
+fn sanitize_updater_detail(raw: &str) -> String {
+    const MAX_LEN: usize = 96;
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in raw
+        .chars()
+        .filter(|c| !c.is_control() && !crate::broker::is_bidi_or_invisible_control(*c))
+        .enumerate()
+    {
+        if count >= MAX_LEN {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
+fn validate_bundle_root_dir(root: &Path, label: &str) -> Result<fs::Metadata, OcpatchError> {
+    let meta = fs::symlink_metadata(root).map_err(|e| OcpatchError::InvalidPatch {
+        detail: format!("cannot stat {label}: {e}"),
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!("refusing symlinked {label}"),
+        });
+    }
+    if !meta.file_type().is_dir() {
+        return Err(OcpatchError::InvalidPatch {
+            detail: format!("{label} must be a directory"),
+        });
+    }
+    Ok(meta)
+}
+
+fn same_directory(a: &Path, a_meta: &fs::Metadata, b: &Path, b_meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let _ = (a, b);
+        (a_meta.dev(), a_meta.ino()) == (b_meta.dev(), b_meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a_meta, b_meta);
+        match (fs::canonicalize(a), fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => a == b,
+        }
+    }
+}
+
 fn validate_bundle_rel_path(rel_path: &str) -> Result<String, OcpatchError> {
     if rel_path.is_empty()
         || rel_path.len() > 512
@@ -784,7 +848,10 @@ fn validate_bundle_rel_path(rel_path: &str) -> Result<String, OcpatchError> {
             .any(|c| c.is_control() || crate::broker::is_bidi_or_invisible_control(c))
     {
         return Err(OcpatchError::InvalidPatch {
-            detail: format!("unsafe bundle target path '{rel_path}'"),
+            detail: format!(
+                "unsafe bundle target path '{}'",
+                sanitize_updater_detail(rel_path)
+            ),
         });
     }
     let parts: Vec<&str> = rel_path.split('/').collect();
@@ -803,7 +870,11 @@ fn validate_bundle_rel_path(rel_path: &str) -> Result<String, OcpatchError> {
             || is_windows_reserved_segment(seg)
         {
             return Err(OcpatchError::InvalidPatch {
-                detail: format!("unsafe segment '{seg}' in bundle target path '{rel_path}'"),
+                detail: format!(
+                    "unsafe segment '{}' in bundle target path '{}'",
+                    sanitize_updater_detail(seg),
+                    sanitize_updater_detail(rel_path)
+                ),
             });
         }
     }
@@ -827,7 +898,10 @@ fn validate_bundle_patch_filename(filename: &str) -> Result<(), OcpatchError> {
         || is_windows_reserved_segment(filename)
     {
         return Err(OcpatchError::InvalidPatch {
-            detail: format!("unsafe bundle patch filename '{filename}'"),
+            detail: format!(
+                "unsafe bundle patch filename '{}'",
+                sanitize_updater_detail(filename)
+            ),
         });
     }
     Ok(())
@@ -878,7 +952,10 @@ pub fn validate_ocpatch_bundle(
         let folded_rel = rel.to_ascii_lowercase();
         if !seen_rel.insert(folded_rel.clone()) {
             return Err(OcpatchError::InvalidPatch {
-                detail: format!("duplicate or case-colliding bundle target '{rel}'"),
+                detail: format!(
+                    "duplicate or case-colliding bundle target '{}'",
+                    sanitize_updater_detail(&rel)
+                ),
             });
         }
         let mut prefix = String::new();
@@ -891,7 +968,11 @@ pub fn validate_ocpatch_bundle(
             if idx + 1 < parts.len() {
                 if seen_rel.contains(&prefix) {
                     return Err(OcpatchError::InvalidPatch {
-                        detail: format!("bundle target '{rel}' conflicts with file '{prefix}'"),
+                        detail: format!(
+                            "bundle target '{}' conflicts with file '{}'",
+                            sanitize_updater_detail(&rel),
+                            sanitize_updater_detail(&prefix)
+                        ),
                     });
                 }
                 dir_prefixes.insert(prefix.clone());
@@ -899,20 +980,28 @@ pub fn validate_ocpatch_bundle(
         }
         if dir_prefixes.contains(&folded_rel) {
             return Err(OcpatchError::InvalidPatch {
-                detail: format!("bundle target '{rel}' conflicts with directory prefix"),
+                detail: format!(
+                    "bundle target '{}' conflicts with directory prefix",
+                    sanitize_updater_detail(&rel)
+                ),
             });
         }
         let folded_patch = entry.patch_filename.to_ascii_lowercase();
         if !seen_patches.insert(folded_patch) {
             return Err(OcpatchError::InvalidPatch {
-                detail: format!("duplicate patch filename '{}'", entry.patch_filename),
+                detail: format!(
+                    "duplicate patch filename '{}'",
+                    sanitize_updater_detail(&entry.patch_filename)
+                ),
             });
         }
         if entry.manifest.version != bundle.version {
             return Err(OcpatchError::InvalidPatch {
                 detail: format!(
-                    "entry '{rel}' version '{}' does not match bundle version '{}'",
-                    entry.manifest.version, bundle.version
+                    "entry '{}' version '{}' does not match bundle version '{}'",
+                    sanitize_updater_detail(&rel),
+                    sanitize_updater_detail(&entry.manifest.version),
+                    sanitize_updater_detail(&bundle.version)
                 ),
             });
         }
@@ -939,28 +1028,29 @@ fn read_regular_file_nofollow_capped(
     max_bytes: usize,
     label: &str,
 ) -> Result<(Vec<u8>, bool), OcpatchError> {
+    let safe_rel = sanitize_updater_detail(rel_path);
     let mut cur = root.to_path_buf();
     let parts: Vec<&str> = rel_path.split('/').collect();
     for (idx, seg) in parts.iter().enumerate() {
         cur.push(seg);
         let meta = fs::symlink_metadata(&cur).map_err(|e| OcpatchError::InvalidPatch {
-            detail: format!("cannot stat {label} '{rel_path}': {e}"),
+            detail: format!("cannot stat {label} '{safe_rel}': {e}"),
         })?;
         if meta.file_type().is_symlink() {
             return Err(OcpatchError::InvalidPatch {
-                detail: format!("refusing to follow symlink for {label} '{rel_path}'"),
+                detail: format!("refusing to follow symlink for {label} '{safe_rel}'"),
             });
         }
         if idx + 1 < parts.len() {
             if !meta.file_type().is_dir() {
                 return Err(OcpatchError::InvalidPatch {
-                    detail: format!("non-directory ancestor for {label} '{rel_path}'"),
+                    detail: format!("non-directory ancestor for {label} '{safe_rel}'"),
                 });
             }
         } else {
             if !meta.file_type().is_file() {
                 return Err(OcpatchError::InvalidPatch {
-                    detail: format!("{label} '{rel_path}' must be a regular file"),
+                    detail: format!("{label} '{safe_rel}' must be a regular file"),
                 });
             }
             if meta.len() > max_bytes as u64 {
@@ -972,18 +1062,18 @@ fn read_regular_file_nofollow_capped(
         }
     }
     let meta = fs::symlink_metadata(&cur).map_err(|e| OcpatchError::InvalidPatch {
-        detail: format!("cannot stat {label} '{rel_path}': {e}"),
+        detail: format!("cannot stat {label} '{safe_rel}': {e}"),
     })?;
     let file =
         srx_sys::open_regular_read_nofollow(&cur).map_err(|e| OcpatchError::InvalidPatch {
-            detail: format!("cannot open {label} '{rel_path}': {e}"),
+            detail: format!("cannot open {label} '{safe_rel}': {e}"),
         })?;
     let opened_meta = file.metadata().map_err(|e| OcpatchError::InvalidPatch {
-        detail: format!("cannot stat opened {label} '{rel_path}': {e}"),
+        detail: format!("cannot stat opened {label} '{safe_rel}': {e}"),
     })?;
     if !opened_meta.file_type().is_file() {
         return Err(OcpatchError::InvalidPatch {
-            detail: format!("{label} '{rel_path}' must be a regular file"),
+            detail: format!("{label} '{safe_rel}' must be a regular file"),
         });
     }
     #[cfg(unix)]
@@ -991,7 +1081,7 @@ fn read_regular_file_nofollow_capped(
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
             return Err(OcpatchError::InvalidPatch {
-                detail: format!("{label} '{rel_path}' changed during open"),
+                detail: format!("{label} '{safe_rel}' changed during open"),
             });
         }
         (opened_meta.permissions().mode() & 0o100) != 0
@@ -1005,7 +1095,7 @@ fn read_regular_file_nofollow_capped(
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|e| OcpatchError::InvalidPatch {
-            detail: format!("cannot read {label} '{rel_path}': {e}"),
+            detail: format!("cannot read {label} '{safe_rel}': {e}"),
         })?;
     if buf.len() > max_bytes {
         return Err(OcpatchError::TargetTooLarge {
@@ -1017,6 +1107,7 @@ fn read_regular_file_nofollow_capped(
 }
 
 fn ensure_safe_stage_dirs(root: &Path, rel_dir: &str) -> Result<PathBuf, OcpatchError> {
+    let safe_dir = sanitize_updater_detail(rel_dir);
     let mut cur = root.to_path_buf();
     for seg in rel_dir.split('/') {
         cur.push(seg);
@@ -1024,7 +1115,7 @@ fn ensure_safe_stage_dirs(root: &Path, rel_dir: &str) -> Result<PathBuf, Ocpatch
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
                     return Err(OcpatchError::InvalidPatch {
-                        detail: format!("refusing symlink or non-dir in stage path '{rel_dir}'"),
+                        detail: format!("refusing symlink or non-dir in stage path '{safe_dir}'"),
                     });
                 }
             }
@@ -1038,12 +1129,12 @@ fn ensure_safe_stage_dirs(root: &Path, rel_dir: &str) -> Result<PathBuf, Ocpatch
                 builder
                     .create(&cur)
                     .map_err(|err| OcpatchError::InvalidPatch {
-                        detail: format!("cannot create staging dir '{rel_dir}': {err}"),
+                        detail: format!("cannot create staging dir '{safe_dir}': {err}"),
                     })?;
             }
             Err(e) => {
                 return Err(OcpatchError::InvalidPatch {
-                    detail: format!("cannot stat staging dir '{rel_dir}': {e}"),
+                    detail: format!("cannot stat staging dir '{safe_dir}': {e}"),
                 });
             }
         }
@@ -1057,6 +1148,7 @@ fn write_staged_delta_file(
     bytes: &[u8],
     executable: bool,
 ) -> Result<(), OcpatchError> {
+    let safe_rel = sanitize_updater_detail(rel_path);
     let parent_dir = match rel_path.rsplit_once('/') {
         Some((parent, _)) => ensure_safe_stage_dirs(staging_root, parent)?,
         None => staging_root.to_path_buf(),
@@ -1068,19 +1160,22 @@ fn write_staged_delta_file(
     let dst = parent_dir.join(name);
     if fs::symlink_metadata(&dst).is_ok() {
         return Err(OcpatchError::InvalidPatch {
-            detail: format!("refusing to overwrite existing staged target '{rel_path}'"),
+            detail: format!("refusing to overwrite existing staged target '{safe_rel}'"),
         });
     }
     let mode = if executable { 0o755 } else { 0o644 };
     let mut file = srx_sys::open_new_file_nofollow(&dst, mode, "staged target").map_err(|e| {
         OcpatchError::InvalidPatch {
-            detail: format!("cannot create staged target '{rel_path}': {e}"),
+            detail: format!("cannot create staged target '{safe_rel}': {e}"),
         }
     })?;
     file.write_all(bytes)
         .map_err(|e| OcpatchError::InvalidPatch {
-            detail: format!("cannot write staged target '{rel_path}': {e}"),
-        })
+            detail: format!("cannot write staged target '{safe_rel}': {e}"),
+        })?;
+    file.sync_all().map_err(|e| OcpatchError::InvalidPatch {
+        detail: format!("cannot sync staged target '{safe_rel}': {e}"),
+    })
 }
 
 /// Validates and applies every binary delta in `bundle` one file at a time into `staging_root`.
@@ -1094,6 +1189,16 @@ pub fn apply_ocpatch_bundle_v1(
     decompressor: &dyn DeltaDecompressor,
 ) -> Result<Vec<String>, OcpatchError> {
     let _ = validate_ocpatch_bundle(policy, bundle, mode)?;
+    let base_meta = validate_bundle_root_dir(base_root, "base_root")?;
+    let patch_meta = validate_bundle_root_dir(patch_dir, "patch_dir")?;
+    let stage_meta = validate_bundle_root_dir(staging_root, "staging_root")?;
+    if same_directory(staging_root, &stage_meta, base_root, &base_meta)
+        || same_directory(staging_root, &stage_meta, patch_dir, &patch_meta)
+    {
+        return Err(OcpatchError::InvalidPatch {
+            detail: "staging root must be distinct from base_root and patch_dir".to_owned(),
+        });
+    }
     let mut written = Vec::with_capacity(bundle.entries.len());
     for entry in &bundle.entries {
         let rel = validate_bundle_rel_path(&entry.rel_path)?;
