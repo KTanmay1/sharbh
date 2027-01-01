@@ -116,7 +116,7 @@ capabilities:
     domain: containment
     title: "Managed Organization Policy Layer"
     summary: "Applies tighten-only root-owned policy overrides so repository configs cannot weaken host security."
-    maturity: staged
+    maturity: built_today
     target_release: v0.4.0
     surfaces:
       - cli
@@ -131,6 +131,10 @@ capabilities:
     crates:
       - srx-policy
       - srx-kernel
+      - srx-proto-sys
+    evidence:
+      - crates/srx-kernel/src/mdm.rs
+      - crates/srx-proto-sys/src/mdm_acl.rs
 
   - id: microvm-sandbox-interop
     domain: containment
@@ -253,7 +257,7 @@ capabilities:
     domain: containment
     title: "Sensitive Policy, Secret, and History Vaults"
     summary: "Protects synced security policies, static keys, and scrubbed history behind approval receipts."
-    maturity: staged
+    maturity: built_today
     target_release: v0.3.0
     surfaces:
       - cli
@@ -274,12 +278,15 @@ capabilities:
       - srx-policy
       - srx-collab
       - srxd
+    evidence:
+      - crates/srx-index/src/vault.rs
+      - crates/srx-collab/tests/identity_v030_vaults.rs
 
   - id: pqc-identity-federation
     domain: containment
     title: "Stateless Federation and Isolated Profiles"
     summary: "Adds post-quantum envelopes, stateless OIDC device flow, and strictly isolated user profiles."
-    maturity: staged
+    maturity: built_today
     target_release: v0.4.0
     surfaces:
       - cli
@@ -301,11 +308,42 @@ capabilities:
       - srx-collab
       - srxd
       - srx
+    evidence:
+      - crates/srx-proto/src/identity.rs
+      - crates/srx-collab/tests/identity_v040_federation.rs
+
+  - id: self-host-bootstrap-verifier
+    domain: containment
+    title: "Self-Host Bootstrap Verifier"
+    summary: "Verifies external immutable verifier bundles with quorum-signed envelopes, protected path guards, and rapid freeze aborts."
+    maturity: built_today
+    target_release: v0.1.0
+    surfaces:
+      - cli
+      - desktop
+    parity_pages:
+      - /contain/
+    adrs:
+      - ADR-0042
+    design_docs:
+      - design/bootstrap.md
+    specs:
+      - specs/verify.md
+      - features/assurance.md
+    freeze_ids:
+      - FF-270
+    crates:
+      - srx-verify
+      - srx-policy
+      - srx-store
+      - srxd
+    evidence:
+      - crates/srx-verify/src/dsse.rs
 
   - id: signed-delta-updater
     domain: containment
     title: "Signed Delta Updates and Safe Rollback"
-    summary: "Verifies release trust roots, rolls back bad upgrades, and replays security tables without rewinding revocations."
+    summary: "Extracts verified pure-Rust archives and offline delta patches, rolls back bad upgrades, and replays security tables safely."
     maturity: built_today
     target_release: v0.2.0
     surfaces:
@@ -544,7 +582,7 @@ capabilities:
   - id: knowledge-outliner-core
     domain: editor
     title: "Dual-Grammar Outliner and Local Backlink Graph"
-    summary: "Indexes daily journals, page links, block references, and flat queries lazily inside marked vaults."
+    summary: "Indexes daily journals, page aliases, block transclusion, and flat queries lazily inside marked vaults."
     maturity: built_today
     target_release: v0.1.0
     surfaces:
@@ -583,7 +621,7 @@ capabilities:
   - id: outliner-advanced-extensions
     domain: editor
     title: "Datalog Queries, Spaced Repetition, and Whiteboards"
-    summary: "Adds bounded Datalog queries, Org-mode grammar, integer SM-2 flashcards, force graphs, and PDF ink sidecars."
+    summary: "Adds bounded Datalog queries, sortable query tables, Org-mode grammar, integer SM-2 flashcards, force graphs, and PDF ink sidecars."
     maturity: built_today
     target_release: v0.4.0
     surfaces:
@@ -703,12 +741,8 @@ capabilities:
       - web
     parity_pages:
       - /workflows/
-    design_docs:
-      - design/multica.md
     adrs:
       - ADR-0041
-      - ADR-0044
-      - ADR-0046
     specs:
       - specs/kernel.md
       - features/orchestration.md
@@ -732,6 +766,39 @@ capabilities:
       - crates/srx-kernel/src/dag.rs
       - crates/srx-kernel/src/lease.rs
       - crates/srx-kernel/src/breaker.rs
+
+  - id: step-fenced-task-wakeups
+    domain: orchestration
+    title: "Step-Fenced Task Wakeups and Solo Workflow Parity"
+    summary: "Guards runs with step fences, zero-token silent checks, loop breakers, and scrubbed task environments."
+    maturity: built_today
+    target_release: v0.1.0
+    surfaces:
+      - cli
+      - tui
+      - desktop
+      - web
+    parity_pages:
+      - /workflows/
+    adrs:
+      - ADR-0044
+    design_docs:
+      - design/multica.md
+    specs:
+      - specs/kernel.md
+      - features/orchestration.md
+    freeze_ids:
+      - FF-271
+    crates:
+      - srx-kernel
+      - srx-store
+      - srx-policy
+      - srx-sandbox
+      - srxd
+      - srx
+    evidence:
+      - crates/srx-kernel/src/lease.rs
+      - crates/srx-store/src/kernel_db.rs
 
   - id: swarm-role-coordination
     domain: orchestration
@@ -852,7 +919,6 @@ capabilities:
       - /workflows/
     design_docs:
       - design/bots.md
-      - design/ingress.md
     specs:
       - specs/agent.md
       - features/bots.md
@@ -875,6 +941,76 @@ capabilities:
       - crates/srx-bots/src/room.rs
       - crates/srx-bots/src/webhook.rs
       - crates/srx-bots/src/memory.rs
+
+  - id: edge-ingress-and-grants
+    domain: orchestration
+    title: "Edge Webhooks, Scheduled Grants, and CLI Catalog"
+    summary: "Validates signed edge triggers, enforces time-bounded grant leases, isolates OAuth tokens, and pins managed tool catalogs."
+    maturity: built_today
+    target_release: v0.2.0
+    surfaces:
+      - cli
+      - desktop
+      - web
+    parity_pages:
+      - /workflows/
+    adrs:
+      - ADR-0046
+    design_docs:
+      - design/ingress.md
+    specs:
+      - specs/agent.md
+      - features/ingress.md
+    freeze_ids:
+      - FF-273
+    crates:
+      - srx-proto
+      - srx-kernel
+      - srx-policy
+      - srx-store
+      - srx-bots
+      - srx-mcp
+      - srx-relay
+      - srx-agent
+    evidence:
+      - crates/srx-proto/src/ingress.rs
+      - crates/srx-agent/src/ingress.rs
+      - crates/srx-relay/src/edge_ingress.rs
+
+  - id: speculative-drafts-dream
+    domain: orchestration
+    title: "Speculative Background Drafts and Power-Gated Dream"
+    summary: "Prepares bounded background draft proposals only on confirmed AC power with kill-switch controls and zero-JS web review."
+    maturity: built_today
+    target_release: v0.2.0
+    surfaces:
+      - cli
+      - desktop
+      - web
+    parity_pages:
+      - /workflows/
+    adrs:
+      - ADR-0049
+    design_docs:
+      - design/speculate.md
+    specs:
+      - specs/agent.md
+      - features/speculate.md
+    freeze_ids:
+      - FF-275
+    crates:
+      - srx-proto
+      - srx-sys
+      - srx-policy
+      - srx-kernel
+      - srx-store
+      - srx-dream
+      - srxd
+      - srx
+      - srx-web
+    evidence:
+      - crates/srx-store/src/speculate.rs
+      - crates/srx-dream/src/worker.rs
 
   - id: forge-and-tracker-providers
     domain: orchestration
@@ -979,7 +1115,6 @@ capabilities:
       - ADR-0030
     design_docs:
       - design/quota.md
-      - design/autodetect.md
     specs:
       - specs/agent.md
       - features/auth.md
@@ -997,6 +1132,28 @@ capabilities:
     evidence:
       - crates/srx-llm/src/quota.rs
       - crates/srx-llm/src/pool.rs
+
+  - id: zero-config-host-autodetect
+    domain: models
+    title: "Zero-Config Host Tool and Provider Discovery"
+    summary: "Proposes safe read-only discovery of installed local runtimes and provider endpoints with zero credential harvesting."
+    maturity: draft_rfc
+    target_release: draft
+    surfaces:
+      - cli
+      - tui
+      - desktop
+    parity_pages:
+      - /config/
+    design_docs:
+      - design/autodetect.md
+    specs:
+      - specs/agent.md
+      - features/defaults.md
+    crates:
+      - srx-llm
+      - srxd
+      - srx
 
   - id: six-stage-token-compression
     domain: models
@@ -1169,11 +1326,8 @@ capabilities:
     design_docs:
       - design/contracts.md
       - design/repro.md
-      - design/twin.md
       - design/reality.md
       - design/review.md
-    adrs:
-      - ADR-0048
     specs:
       - specs/verify.md
       - features/assurance.md
@@ -1185,10 +1339,111 @@ capabilities:
       - crates/srx-verify/src/contracts.rs
       - crates/srx-verify/src/replay_tape.rs
 
-  - id: frontier-and-havo-drafts
+  - id: verified-execution-context
     domain: verification
-    title: "Verified Execution Context and Attention Routing Proposals"
-    summary: "Proposes hybrid context leases, reversibility-first review queues, and future-cost badges for later releases."
+    title: "Verified Execution Context and Prefix Leases"
+    summary: "Enforces typed context graphs, prefix cache lease budgets, and versioned checkpoint validation."
+    maturity: built_today
+    target_release: v0.1.0
+    surfaces:
+      - cli
+      - tui
+      - desktop
+    parity_pages:
+      - /benchmarks/
+    adrs:
+      - ADR-0038
+    design_docs:
+      - design/frontier.md
+    specs:
+      - specs/verify.md
+      - features/frontier.md
+    freeze_ids:
+      - FF-276
+    crates:
+      - srx-verify
+      - srx-kernel
+      - srx-store
+      - srx-llm
+      - srx-agent
+    evidence:
+      - crates/srx-verify/src/lanes.rs
+      - crates/srx-verify/src/engine.rs
+
+  - id: lexicographic-attention-havo
+    domain: verification
+    title: "Lexicographic Attention Routing and Fast Pre-Checks"
+    summary: "Orders review queues after hard correctness checks using fast pre-checks, active focus timers, and future-cost badges."
+    maturity: built_today
+    target_release: v0.1.0
+    surfaces:
+      - cli
+      - tui
+      - desktop
+      - web
+    parity_pages:
+      - /benchmarks/
+    adrs:
+      - ADR-0045
+    design_docs:
+      - design/attention.md
+      - design/havo.md
+    specs:
+      - specs/verify.md
+      - features/havo.md
+    freeze_ids:
+      - FF-272
+    crates:
+      - srx-proto
+      - srx-kernel
+      - srx-policy
+      - srx-store
+      - srx-verify
+      - srx-web
+    evidence:
+      - crates/srx-proto/src/havo.rs
+      - crates/srx-policy/tests/havo_policy.rs
+
+  - id: stateful-runtime-twins
+    domain: verification
+    title: "Stateful Runtime Twins and Scrubbed Trace Replay"
+    summary: "Runs isolated snapshot replays with scrubbed telemetry inputs, air-gapped containment, and automatic lease cleanup."
+    maturity: built_today
+    target_release: v0.4.0
+    surfaces:
+      - cli
+      - tui
+      - desktop
+      - web
+    parity_pages:
+      - /benchmarks/
+    adrs:
+      - ADR-0048
+    design_docs:
+      - design/twin.md
+    specs:
+      - specs/verify.md
+      - features/twin.md
+    freeze_ids:
+      - FF-274
+    crates:
+      - srx-proto
+      - srx-policy
+      - srx-kernel
+      - srx-store
+      - srx-sandbox
+      - srx-telemetry
+      - srx-verify
+      - srx-web
+    evidence:
+      - crates/srx-proto/src/twin.rs
+      - crates/srx-sandbox/src/twin.rs
+      - crates/srx-policy/tests/twin_policy.rs
+
+  - id: lane1-wasm-checker-lifecycle
+    domain: verification
+    title: "Sandboxed Custom Checker Lifecycle and Replay"
+    summary: "Proposes contention-gated checks, canonical replay tapes, and lifecycle management for optional custom checker modules."
     maturity: draft_rfc
     target_release: draft
     surfaces:
@@ -1198,25 +1453,15 @@ capabilities:
     parity_pages:
       - /benchmarks/
     design_docs:
-      - design/frontier.md
-      - design/attention.md
-      - design/bootstrap.md
-      - design/havo.md
-      - design/speculate.md
       - design/checkers.md
       - design/envelopes.md
-    adrs:
-      - ADR-0038
-      - ADR-0042
-      - ADR-0045
-      - ADR-0049
     specs:
       - specs/verify.md
       - features/frontier.md
     crates:
       - srx-verify
+      - srx-wasm
       - srx-kernel
-      - srx-store
       - srxd
 
   - id: git3-cow-worktrees
@@ -1418,7 +1663,7 @@ capabilities:
     domain: collaboration
     title: "Default-Off BLE Proximity Sync"
     summary: "Pairs nearby desktop devices manually over GATT for small offline sync packets when enabled."
-    maturity: staged
+    maturity: built_today
     target_release: v0.3.0
     surfaces:
       - cli
@@ -1441,6 +1686,9 @@ capabilities:
       - srx-sandbox-sys
       - srxd
       - srx
+    evidence:
+      - crates/srx-collab/src/bin/srx_proximity.rs
+      - crates/srx-sandbox-sys/src/proximity.rs
 
   - id: desktop-workbench-and-shell
     domain: surfaces
@@ -1613,7 +1861,7 @@ capabilities:
     domain: surfaces
     title: "Local Push-to-Talk Voice and Speech Gate"
     summary: "Runs local voice activity detection with approval gating for destructive commands and optional speech models."
-    maturity: staged
+    maturity: built_today
     target_release: v0.4.0
     surfaces:
       - cli
@@ -1629,12 +1877,15 @@ capabilities:
     crates:
       - srx-voice
       - srx-onnx
+    evidence:
+      - crates/srx-voice/src/lib.rs
+      - crates/srx-voice/src/safety.rs
 
   - id: computer-use-and-emulators
     domain: surfaces
     title: "Guarded Desktop Control and Mobile Emulators"
     summary: "Default-off desktop automation with window allowlists and verified simulator and emulator controls."
-    maturity: staged
+    maturity: built_today
     target_release: v0.4.0
     surfaces:
       - cli
@@ -1650,6 +1901,9 @@ capabilities:
       - srx-computer
       - srx-sys
       - srx-policy
+    evidence:
+      - crates/srx-computer/src/guard.rs
+      - crates/srx-computer/src/emulator.rs
 
   - id: clean-room-icons-and-fonts
     domain: surfaces

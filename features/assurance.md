@@ -14,6 +14,7 @@ This document summarizes preventive Track A assurance controls, offline containm
 <!-- srx:sync:start:feature_spec_assurance -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
+| Self-Host Bootstrap Verifier | Built Today (Source) | `v0.1.0` | `srx-verify`, `srx-policy`, `srx-store`, `srxd` |
 | Offline Containment Drills and Signed Proof Cards | Built Today (Source) | `v0.1.0` | `srx`, `srx-sandbox`, `srx-oracle`, `srx-verify` |
 | Preventive Assurance and Monotonic Architecture Gates | Built Today (Source) | `v0.1.0` | `srx-verify`, `srx-policy`, `srx-store`, `srx-cluster`, `srxd` |
 | Cross-Repo Contracts and Causal Incident Reproducers | Built Today (Source) | `v0.3.0` | `srx-verify`, `srx-vcs`, `srxd` |
