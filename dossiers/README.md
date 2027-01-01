@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1231 (7 manual source-level audits + 1224 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 759 | `Disqualified`: 130
+* **Total Tool Dossiers:** 1239 (7 manual source-level audits + 1232 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 66 | `Interop`: 763 | `Disqualified`: 133
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 56 ADRs | 38 feature docs (34 subsystem) | 620 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1442,3 +1442,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | cargo-modules | [cargo-modules](./cargo-modules/README.md) | Weak copyleft, **`MPL-2.0`** *(Module/dep/orphan graph CLI pinning 14 ra_ap_* crates; excluded license)* | **Disqualified** |
 | cargo-sweep | [cargo-sweep](./cargo-sweep/README.md) | Open-source, **MIT** *(Selective stale Cargo target/ artifact cleaner with dry-run and stamp modes)* | **Interop** |
 | cargo-workspaces | [cargo-workspaces](./cargo-workspaces/README.md) | Open-source, **MIT** *(Lerna-style Cargo workspace versioning and topological publish CLI)* | **Interop** |
+| notation | [notation](./notation/README.md) | Open-source, **Apache-2.0** *(CNCF Notary Project signing/verification CLI; go 1.24, 2 GHSAs, open #1378 URL password leak)* | **Interop** |
+| python-tuf | [python-tuf](./python-tuf/README.md) | Open-source, **Apache-2.0** and **MIT** *(CNCF TUF 1.0 Python reference implementation; v7.0.1, 7 GHSAs incl. CVE-2026-123806)* | **Interop** |
+| oci-spec-rs | [oci-spec-rs](./oci-spec-rs/README.md) | Open-source, **Apache-2.0** *(OCI Distribution/Image/Runtime Rust specs; v0.10.0, alias containers/oci-spec-rs)* | **Foundation** |
+| cbindgen | [cbindgen](./cbindgen/README.md) | Weak copyleft, **`MPL-2.0`** *(Rust-to-C/C++ header generator using syn 3.0; excluded license, open #1206 const bug)* | **Disqualified** |
+| uniffi-rs | [uniffi-rs](./uniffi-rs/README.md) | Weak copyleft, **`MPL-2.0`** *(Multi-language Kotlin/Swift/Python/Ruby Rust FFI; excluded license, GHSA-mrxp-mvfr-53r7)* | **Disqualified** |
+| autocxx | [autocxx](./autocxx/README.md) | Open-source, **Apache-2.0** and **MIT** *(Archived Google C++/Rust bindgen+cxx generator; Clang 22 broken #1509)* | **Disqualified** |
+| cargo-shear | [cargo-shear](./cargo-shear/README.md) | Open-source, **MIT** *(Fast AST unused/misplaced Cargo dependency and unlinked-file linter; edition 2024, v1.14.1)* | **Interop** |
+| cargo-supply-chain | [cargo-supply-chain](./cargo-supply-chain/README.md) | Open-source, **Apache-2.0**, **MIT**, and **Zlib** *(Rust Secure Code WG crates.io publisher auditor; v0.3.9)* | **Interop** |

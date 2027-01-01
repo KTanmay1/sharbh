@@ -354,6 +354,7 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `messense/cargo-xwin` | [cargo-xwin](./cargo-xwin/README.md) | Transferred to `rust-cross/cargo-xwin` (verified 2027-01-01) |
 | `passcod/cargo-watch` | [cargo-watch](./cargo-watch/README.md) | Transferred to `watchexec/cargo-watch` (verified 2027-01-01) |
 | `servo/rust-bindgen` | [bindgen](./bindgen/README.md) | Transferred to `rust-lang/rust-bindgen` (verified 2027-01-01) |
+| `containers/oci-spec-rs` | [oci-spec-rs](./oci-spec-rs/README.md) | Transferred to `youki-dev/oci-spec-rs` (verified 2027-01-01) |
 
 ---
 
