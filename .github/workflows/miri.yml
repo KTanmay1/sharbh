@@ -21,10 +21,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  miri-boundary:
-    name: miri-boundary (ubuntu-latest)
+  audit-safety:
+    name: audit-safety (ubuntu-latest)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -39,47 +44,112 @@ jobs:
           cargo build -p srx-verify
           ./target/debug/srx-verify miri --audit-safety --workspace . --json
 
+  miri-boundary:
+    name: miri-boundary (${{ matrix.lane }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        lane:
+          - srx-proto-sys
+          - srx-pty-sys
+          - srx-sandbox-sys
+          - srx-mobile 1/4
+          - srx-mobile 2/4
+          - srx-mobile 3/4
+          - srx-mobile 4/4
+          - srx-pqc-sys
+          - srx-arcade-sys
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Build srx-verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build -p srx-verify
+
       - name: Install nightly Rust toolchain with Miri
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # nightly
         with:
           toolchain: nightly
           components: miri, rust-src
 
+      - name: Install cargo-nextest for sharded lanes
+        if: contains(matrix.lane, '/')
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-nextest@0.9.154
+
       - name: Run Miri Stacked Borrows (blocking) and Tree Borrows (advisory)
         shell: bash
+        env:
+          LANE: ${{ matrix.lane }}
         run: |
           set -euo pipefail
-          run_miri_crate() {
-            local crate="$1"
-            shift
-            local sb_log="/tmp/miri-${crate}-sb.log"
-            local tb_log="/tmp/miri-${crate}-tb.log"
-            set +e
-            MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test "$@" --lib > "$sb_log" 2>&1
-            local sb_rc=$?
-            MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" cargo +nightly miri test "$@" --lib > "$tb_log" 2>&1
-            set -e
-            if [[ "$sb_rc" -ne 0 ]]; then
-              cat "$sb_log" >&2
-            fi
-            ./target/debug/srx-verify miri \
-              --crate "$crate" \
-              --exit-code "$sb_rc" \
-              --stderr "$sb_log" \
-              --tree-stderr "$tb_log" \
-              --json
-          }
-          run_miri_crate srx-proto-sys -p srx-proto-sys
-          run_miri_crate srx-pty-sys -p srx-pty-sys
-          run_miri_crate srx-sandbox-sys -p srx-sandbox-sys
-          run_miri_crate srx-mobile -p srx-mobile
-          run_miri_crate srx-pqc-sys --manifest-path tools/srx-pqc-sys/Cargo.toml
-          run_miri_crate srx-arcade-sys --manifest-path tools/srx-arcade-sys/Cargo.toml
+          read -r target shard <<<"${LANE}"
+          case "${target}" in
+            srx-pqc-sys) args=(--manifest-path tools/srx-pqc-sys/Cargo.toml --lib) ;;
+            srx-arcade-sys) args=(--manifest-path tools/srx-arcade-sys/Cargo.toml --lib) ;;
+            *) args=(-p "${target}" --lib) ;;
+          esac
+          if [[ -z "${shard}" ]]; then
+            cmd=(cargo +nightly miri test "${args[@]}")
+          else
+            cmd=(cargo +nightly miri nextest run "${args[@]}" --no-fail-fast --partition "slice:${shard}")
+          fi
+          sb_log="/tmp/miri-${target}-sb.log"
+          tb_log="/tmp/miri-${target}-tb.log"
+          set +e
+          MIRIFLAGS="-Zmiri-disable-isolation" "${cmd[@]}" > "$sb_log" 2>&1
+          sb_rc=$?
+          MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" "${cmd[@]}" > "$tb_log" 2>&1
+          set -e
+          if [[ "$sb_rc" -ne 0 ]]; then
+            cat "$sb_log" >&2
+          fi
+          ./target/debug/srx-verify miri \
+            --crate "${target}" \
+            --exit-code "$sb_rc" \
+            --stderr "$sb_log" \
+            --tree-stderr "$tb_log" \
+            --json
 
-      - name: Run Miri on pure-logic core crates (v1.0.0 gate)
+  miri-core:
+    name: miri-core (${{ matrix.pkg }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg:
+          - srx-proto
+          - srx-index-sys
+          - srx-icons
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install nightly Rust toolchain with Miri
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # nightly
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+
+      - name: Run Miri on pure-logic core crate
         shell: bash
+        env:
+          PKG: ${{ matrix.pkg }}
         run: |
           set -euo pipefail
-          MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p srx-proto --no-default-features --lib
-          MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p srx-index-sys --lib
-          MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p srx-icons --lib
+          if [[ "${PKG}" == "srx-proto" ]]; then
+            MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p "${PKG}" --no-default-features --lib
+          else
+            MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p "${PKG}" --lib
+          fi
