@@ -952,21 +952,13 @@ impl DesktopOutlinerState {
                     continue;
                 }
                 let full = entry.path();
-                let Ok(fmeta) = std::fs::symlink_metadata(&full) else {
+                let Ok(bytes) = srx_sys::read_regular_file_capped(
+                    &full,
+                    srx_editor::outliner::MAX_OUTLINER_BYTES as u64,
+                    "outliner vault note",
+                ) else {
                     continue;
                 };
-                if fmeta.file_type().is_symlink()
-                    || !fmeta.file_type().is_file()
-                    || fmeta.len() > srx_editor::outliner::MAX_OUTLINER_BYTES as u64
-                {
-                    continue;
-                }
-                let Ok(bytes) = std::fs::read(&full) else {
-                    continue;
-                };
-                if bytes.len() > srx_editor::outliner::MAX_OUTLINER_BYTES {
-                    continue;
-                }
                 let Ok(text) = String::from_utf8(bytes) else {
                     continue;
                 };
@@ -1899,25 +1891,17 @@ impl DesktopOutlinerState {
                         continue;
                     }
                     let full = entry.path();
-                    let Ok(fmeta) = std::fs::symlink_metadata(&full) else {
-                        continue;
-                    };
-                    if fmeta.file_type().is_symlink() || !fmeta.file_type().is_file() {
-                        continue;
-                    }
-                    if fmeta.len() > srx_editor::outliner::MAX_OUTLINER_BYTES as u64 {
-                        continue;
-                    }
                     let rel = format!("{dir_name}/{name}");
                     if vault_notes.contains_key(&rel) {
                         continue;
                     }
-                    let Ok(bytes) = std::fs::read(&full) else {
+                    let Ok(bytes) = srx_sys::read_regular_file_capped(
+                        &full,
+                        srx_editor::outliner::MAX_OUTLINER_BYTES as u64,
+                        "outliner vault note",
+                    ) else {
                         continue;
                     };
-                    if bytes.len() > srx_editor::outliner::MAX_OUTLINER_BYTES {
-                        continue;
-                    }
                     let Ok(text) = String::from_utf8(bytes) else {
                         continue;
                     };
@@ -6268,5 +6252,40 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         );
         assert_eq!(st.open_namespace_parent().ok(), Some(None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hardening_outliner_vault_scan_rejects_symlink_and_oversized_note()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "srx-ui-outliner-vault-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        let pages = dir.join("pages");
+        std::fs::create_dir_all(&pages)?;
+
+        let valid = pages.join("valid.md");
+        std::fs::write(&valid, "- Valid note\n")?;
+
+        let oversized = pages.join("oversized.md");
+        let file = std::fs::File::create(&oversized)?;
+        file.set_len(srx_editor::outliner::MAX_OUTLINER_BYTES as u64 + 1)?;
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&valid, pages.join("link.md"))?;
+        }
+
+        let notes = DesktopOutlinerState::read_local_vault_notes_for_aliases(&dir);
+        assert!(notes.contains_key("pages/valid.md"));
+        assert!(!notes.contains_key("pages/oversized.md"));
+        #[cfg(unix)]
+        assert!(!notes.contains_key("pages/link.md"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

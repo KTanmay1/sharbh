@@ -148,8 +148,18 @@ fn hex_lower(bytes: &[u8]) -> String {
 fn read_optional_cedar(path: Option<PathBuf>) -> Result<Option<String>, String> {
     match path {
         Some(p) => {
-            let text = std::fs::read_to_string(&p)
-                .map_err(|e| format!("read custom Cedar file '{}': {e}", p.display()))?;
+            let bytes = srx_sys::read_regular_file_capped(
+                &p,
+                srx_proto::MAX_ENVELOPE_CEDAR_BYTES as u64,
+                "custom Cedar file",
+            )
+            .map_err(|e| format!("read custom Cedar file '{}': {e}", p.display()))?;
+            let text = String::from_utf8(bytes).map_err(|e| {
+                format!(
+                    "custom Cedar file '{}' is not valid UTF-8: {e}",
+                    p.display()
+                )
+            })?;
             Ok(Some(text))
         }
         None => Ok(None),
@@ -428,5 +438,42 @@ mod tests {
         let summary = format_scope_summary(EnvelopeTemplateId::TwinReproPatch);
         assert!(summary.contains("Permission Scope [twin_repro_patch]"));
         assert!(summary.contains("isolated twin"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardening_read_optional_cedar_rejects_symlink_and_oversize()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "srx-envelopes-cedar-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let valid = dir.join("valid.cedar");
+        fs::write(&valid, "permit(principal, action, resource);\n")?;
+        assert!(read_optional_cedar(Some(valid.clone()))?.is_some());
+
+        let link = dir.join("link.cedar");
+        std::os::unix::fs::symlink(&valid, &link)?;
+        assert!(
+            read_optional_cedar(Some(link)).is_err(),
+            "expected symlink custom Cedar file to be rejected"
+        );
+
+        let oversized = dir.join("oversized.cedar");
+        let file = fs::File::create(&oversized)?;
+        file.set_len(srx_proto::MAX_ENVELOPE_CEDAR_BYTES as u64 + 1)?;
+        assert!(
+            read_optional_cedar(Some(oversized)).is_err(),
+            "expected oversized custom Cedar file to be rejected"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
