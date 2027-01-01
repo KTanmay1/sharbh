@@ -547,7 +547,7 @@ impl AgentLoopConfig {
             agent_mode: AgentMode::Build,
             session_id: generate_session_id(),
             account: AccountHandle("local-agent".to_owned()),
-            system_prompt: "You are Sharbh. Use concise tools and respond in plain English."
+            system_prompt: "You are Sharbh. Use concise tools and respond in plain English. Call search_tools to discover extra workspace tools such as run_command, list_dir, apply_patch, todo_write, and MCP tools."
                 .to_owned(),
         }
     }
@@ -2087,6 +2087,24 @@ fn builtin_dts_stubs(mode: AgentMode, egress: EgressTier, query_lower: &str) -> 
         (
             "edit_file",
             "declare function edit_file(args: { path: string; line: number; anchor: string; replacement: string }): string; // [mutating]",
+            false,
+            false,
+        ),
+        (
+            "apply_patch",
+            "declare function apply_patch(args: { path?: string; old_text?: string; new_text?: string; hunks?: { path: string; old_text: string; new_text: string }[] }): string; // [mutating]",
+            false,
+            false,
+        ),
+        (
+            "run_command",
+            "declare function run_command(args: { program: string; args?: string[] }): string; // [mutating]",
+            false,
+            false,
+        ),
+        (
+            "todo_write",
+            "declare function todo_write(args: { items: unknown[] }): string; // [mutating]",
             false,
             false,
         ),
@@ -8162,6 +8180,75 @@ mod batch_ag_tests {
                 "tainted={tainted}: the over-cap note was not added"
             );
             let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn builtin_dts_stubs_exposes_mutating_tools_in_build_and_hides_them_in_plan_explore() {
+        let build_all = builtin_dts_stubs(AgentMode::Build, EgressTier::AirgapLocal, "");
+        assert!(
+            build_all
+                .iter()
+                .any(|s| s.contains("declare function run_command(")),
+            "Build mode should expose run_command"
+        );
+        assert!(
+            build_all
+                .iter()
+                .any(|s| s.contains("declare function apply_patch(")),
+            "Build mode should expose apply_patch"
+        );
+        assert!(
+            build_all
+                .iter()
+                .any(|s| s.contains("declare function todo_write(")),
+            "Build mode should expose todo_write"
+        );
+        assert!(
+            !build_all
+                .iter()
+                .any(|s| s.contains("declare function webfetch(")),
+            "AirgapLocal should still hide webfetch"
+        );
+        assert!(
+            !build_all
+                .iter()
+                .any(|s| s.contains("declare function websearch(")),
+            "AirgapLocal should still hide websearch"
+        );
+
+        for query in ["run_command", "apply_patch", "todo_write"] {
+            let hits = builtin_dts_stubs(AgentMode::Build, EgressTier::AirgapLocal, query);
+            assert_eq!(
+                hits.len(),
+                1,
+                "filtered query '{query}' should return one stub"
+            );
+            assert!(hits[0].contains(&format!("declare function {query}(")));
+        }
+
+        for mode in [AgentMode::Plan, AgentMode::Explore] {
+            let ro = builtin_dts_stubs(mode, EgressTier::InternetRelay, "");
+            for hidden in [
+                "run_command",
+                "apply_patch",
+                "todo_write",
+                "write_file",
+                "edit_file",
+            ] {
+                assert!(
+                    !ro.iter()
+                        .any(|s| s.contains(&format!("declare function {hidden}("))),
+                    "{mode:?} mode must hide mutating tool {hidden}"
+                );
+            }
+            for kept in ["read_file", "list_dir"] {
+                assert!(
+                    ro.iter()
+                        .any(|s| s.contains(&format!("declare function {kept}("))),
+                    "{mode:?} mode must keep read-only tool {kept}"
+                );
+            }
         }
     }
 }
