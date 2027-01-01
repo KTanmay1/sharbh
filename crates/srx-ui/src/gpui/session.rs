@@ -444,6 +444,12 @@ impl SharbhDesktopView {
             resp.alive,
             resp.exit_code,
         );
+        self.shell.subsystems_mut().tests.ingest_stream_chunk(
+            &session_id,
+            &resp.data_utf8,
+            resp.alive,
+            resp.exit_code,
+        );
         let state = if resp.alive { "alive" } else { "exited" };
         if let srx_kit::CursorUpdate::Reset(reason) = update {
             self.status_message = format!(

@@ -2449,6 +2449,76 @@ impl DesktopShell {
         Ok(())
     }
 
+    /// Passively discovers Rust tests across `workspace_root` (read-only; allowed in kiosk mode).
+    pub fn discover_workspace_rust_tests(
+        &mut self,
+        workspace_root: &std::path::Path,
+    ) -> Result<usize, SurfaceError> {
+        let count = self
+            .subsystems_mut()
+            .tests
+            .discover_workspace_rust_tests(workspace_root)?;
+        self.parts.mark_dirty(PartRegion::WorkspaceRail);
+        Ok(count)
+    }
+
+    /// Runs `cargo test` in a confined `srxd` PTY session (trust- and kiosk-gated).
+    pub fn run_rust_tests(
+        &mut self,
+        scope: crate::subsystems::TestRunScope,
+        workspace_root: &std::path::Path,
+        worktree_id: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<srx_proto::LiveSessionInfo, SurfaceError> {
+        if self.kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !self.workspace_trusted {
+            return Err(SurfaceError::Platform(
+                "untrusted workspace: grant trust before running tests".to_owned(),
+            ));
+        }
+        let (req, preview) = self.subsystems().tests.build_cargo_test_spawn_request(
+            &scope,
+            workspace_root,
+            worktree_id,
+            cols,
+            rows,
+        )?;
+        let result = self.dispatch_live_action(DesktopLiveAction::SpawnSession(req))?;
+        let DesktopLiveResult::Session(info) = result else {
+            return Err(SurfaceError::Platform(
+                "unexpected srxd response for SpawnSession".to_owned(),
+            ));
+        };
+        self.subsystems_mut()
+            .tests
+            .begin_run(info.session_id.clone(), scope, preview);
+        self.parts.mark_dirty(PartRegion::WorkspaceRail);
+        self.parts.mark_dirty(PartRegion::TerminalDock);
+        Ok(info)
+    }
+
+    /// Reruns the most recent `cargo test` selection in a confined `srxd` PTY session.
+    pub fn rerun_last_rust_tests(
+        &mut self,
+        workspace_root: &std::path::Path,
+        worktree_id: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<srx_proto::LiveSessionInfo, SurfaceError> {
+        let Some(scope) = self.subsystems().tests.last_run_scope.clone() else {
+            if self.kiosk_tv {
+                return Err(SurfaceError::TvKioskReadOnly);
+            }
+            return Err(SurfaceError::Platform(
+                "no previous test run to rerun".to_owned(),
+            ));
+        };
+        self.run_rust_tests(scope, workspace_root, worktree_id, cols, rows)
+    }
+
     /// Returns the active WebView count (always `0` in `v0.1.0`).
     pub const fn webview_count(&self) -> usize {
         0

@@ -5133,8 +5133,84 @@ fn render_tests_body(
                         }))
                         .child("Run Failed"),
                 )
+                .child(
+                    div()
+                        .id("insp-tests-rerun-last")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_elevated))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let res = this.execute_palette_action("tests: rerun last");
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child("Rerun"),
+                )
             }),
     );
+
+    if let Some(run) = &tests.active_run {
+        let state_label = if run.alive {
+            "Running...".to_owned()
+        } else if let Some(code) = run.exit_code {
+            format!("Exit {code}")
+        } else {
+            "Finished".to_owned()
+        };
+        col = col.child(
+            div()
+                .id("insp-tests-run-status")
+                .px_2()
+                .py_1()
+                .rounded(px(chip_r))
+                .bg(rgba8(chrome.bg_elevated))
+                .text_xs()
+                .text_color(rgba8(if run.failed_count > 0 {
+                    chrome.status_fail
+                } else if run.alive {
+                    chrome.accent_primary
+                } else {
+                    chrome.status_pass
+                }))
+                .child(format!(
+                    "{state_label} · {} passed · {} failed · {} skipped",
+                    run.passed_count, run.failed_count, run.ignored_count
+                )),
+        );
+    }
+
+    if !tests.filter_query.is_empty() {
+        let filter_label = format!("Filter: {}", tests.filter_query);
+        col = col.child(
+            div()
+                .id("insp-tests-active-query")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .py_0p5()
+                .rounded(px(chip_r))
+                .bg(rgba8(chrome.bg_selection))
+                .text_xs()
+                .text_color(rgba8(chrome.accent_primary))
+                .child(filter_label)
+                .child(
+                    div()
+                        .id("insp-tests-clear-query")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_test_filter_query("");
+                            cx.notify();
+                        }))
+                        .child("×"),
+                ),
+        );
+    }
 
     let active_filter = tests.status_filter;
     col = col.child(

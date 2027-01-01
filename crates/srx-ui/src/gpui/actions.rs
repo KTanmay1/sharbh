@@ -5076,11 +5076,17 @@ impl SharbhDesktopView {
             "tests: discover" => {
                 let _ = self.discover_tests_in_active_file()?;
             }
+            "tests: discover workspace" => {
+                let _ = self.discover_workspace_rust_tests()?;
+            }
             "tests: run all" => {
                 let _ = self.run_tests_batch(false)?;
             }
             "tests: run failed" => {
                 let _ = self.run_tests_batch(true)?;
+            }
+            "tests: rerun last" => {
+                let _ = self.rerun_last_tests()?;
             }
             "tests: filter all" => {
                 self.shell.subsystems_mut().tests.set_status_filter(None);
@@ -7770,6 +7776,10 @@ impl SharbhDesktopView {
                     self.run_test_case_by_id(test_id.trim())?;
                 } else if let Some(test_id) = action_id.strip_prefix("tests: jump:") {
                     self.jump_to_test_case(test_id.trim())?;
+                } else if let Some(query) = action_id.strip_prefix("tests: filter:") {
+                    self.set_test_filter_query(query.trim());
+                } else if let Some(query) = action_id.strip_prefix("tests: run filter:") {
+                    let _ = self.run_filtered_tests(query.trim())?;
                 } else if let Some(spec) = action_id.strip_prefix("remote: connect:") {
                     let _ = self.connect_remote_target(spec.trim())?;
                 } else if let Some(id) = action_id.strip_prefix("remote: disconnect:") {
@@ -8847,12 +8857,99 @@ impl SharbhDesktopView {
         Ok(())
     }
 
-    /// Runs a single discovered test case in the terminal dock (trust- and kiosk-gated).
+    fn launch_rust_tests_scope(
+        &mut self,
+        scope: crate::subsystems::TestRunScope,
+        status_fallback: String,
+    ) -> Result<Option<srx_proto::LiveSessionInfo>, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !(self.shell.workspace_trusted() || self.zed_delta.workspace_trusted) {
+            return Err(SurfaceError::Platform(
+                "untrusted workspace: grant trust before running tests".to_owned(),
+            ));
+        }
+        self.terminal_drawer_open = true;
+        self.mark_region_dirty(PartRegion::TerminalDock);
+        self.mark_region_dirty(PartRegion::WorkspaceRail);
+        if self.shell.daemon_state_dir().is_some()
+            && let Some(root) = self.workspace.root.clone()
+        {
+            let (req, preview) = self
+                .shell
+                .subsystems()
+                .tests
+                .build_cargo_test_spawn_request(
+                    &scope,
+                    &root,
+                    self.selected_worktree.clone(),
+                    crate::terminal::DEFAULT_TERM_COLS as u16,
+                    crate::terminal::DEFAULT_TERM_ROWS as u16,
+                )?;
+            let result = self
+                .shell
+                .dispatch_live_action(crate::daemon::DesktopLiveAction::SpawnSession(req))?;
+            let crate::daemon::DesktopLiveResult::Session(info) = result else {
+                return Err(SurfaceError::Platform(
+                    "unexpected srxd response for SpawnSession".to_owned(),
+                ));
+            };
+            let sid = info.session_id.clone();
+            self.shell
+                .subsystems_mut()
+                .tests
+                .begin_run(sid.clone(), scope, preview.clone());
+            self.bottom_drawer_tab = srx_kit::BottomPanelTab::Terminal;
+            self.selected_session = Some(sid.clone());
+            self.terminal_emulators
+                .entry(sid.clone())
+                .or_insert_with(|| {
+                    crate::terminal::TerminalScreen::new(
+                        crate::terminal::DEFAULT_TERM_COLS,
+                        crate::terminal::DEFAULT_TERM_ROWS,
+                    )
+                });
+            self.status_message = format!("Running '{preview}' in session {sid}.");
+            return Ok(Some(info));
+        }
+        self.shell.subsystems_mut().tests.last_run_scope = Some(scope);
+        self.status_message = status_fallback;
+        Ok(None)
+    }
+
+    /// Passively discovers Rust tests across the bound workspace root.
+    pub fn discover_workspace_rust_tests(&mut self) -> Result<usize, SurfaceError> {
+        let Some(root) = self.workspace.root.clone() else {
+            return Err(SurfaceError::Platform(
+                "no workspace directory configured".to_owned(),
+            ));
+        };
+        let count = self.shell.discover_workspace_rust_tests(&root)?;
+        self.status_message = format!("Discovered {count} workspace Rust test(s).");
+        Ok(count)
+    }
+
+    /// Updates the Test Explorer substring filter query.
+    pub fn set_test_filter_query(&mut self, query: &str) {
+        self.shell
+            .subsystems_mut()
+            .tests
+            .set_filter_query(query.to_owned());
+        self.mark_region_dirty(PartRegion::WorkspaceRail);
+        self.status_message = if query.is_empty() {
+            "Cleared test filter query.".to_owned()
+        } else {
+            format!("Test query filter: '{query}'.")
+        };
+    }
+
+    /// Runs a single discovered test case in a confined `srxd` PTY session (trust- and kiosk-gated).
     pub fn run_test_case_by_id(&mut self, test_id: &str) -> Result<(), SurfaceError> {
         if self.shell.is_kiosk_tv() {
             return Err(SurfaceError::TvKioskReadOnly);
         }
-        if !self.zed_delta.workspace_trusted {
+        if !(self.shell.workspace_trusted() || self.zed_delta.workspace_trusted) {
             return Err(SurfaceError::Platform(
                 "untrusted workspace: grant trust before running tests".to_owned(),
             ));
@@ -8874,23 +8971,29 @@ impl SharbhDesktopView {
                 "test name contains unsafe characters".to_owned(),
             ));
         }
-        let cmd = if file_path.ends_with(".py") {
-            format!("pytest -k \"{name}\"\n")
-        } else if file_path.ends_with(".ts")
+        if file_path.ends_with(".py")
+            || file_path.ends_with(".ts")
             || file_path.ends_with(".tsx")
             || file_path.ends_with(".js")
             || file_path.ends_with(".jsx")
         {
-            format!("npm test -- \"{name}\"\n")
-        } else {
-            format!("cargo test {name} -- --nocapture\n")
-        };
-        self.terminal_drawer_open = true;
-        self.mark_region_dirty(PartRegion::TerminalDock);
-        if self.selected_session.is_some() {
-            let _ = self.send_session_input(cmd);
+            let cmd = if file_path.ends_with(".py") {
+                format!("pytest -k \"{name}\"\n")
+            } else {
+                format!("npm test -- \"{name}\"\n")
+            };
+            self.terminal_drawer_open = true;
+            self.mark_region_dirty(PartRegion::TerminalDock);
+            if self.selected_session.is_some() {
+                let _ = self.send_session_input(cmd);
+            }
+            self.status_message = format!("Running test '{name}'.");
+            return Ok(());
         }
-        self.status_message = format!("Running test '{name}'.");
+        let _ = self.launch_rust_tests_scope(
+            crate::subsystems::TestRunScope::Single(test_id.to_owned()),
+            format!("Running test '{name}'."),
+        )?;
         Ok(())
     }
 
@@ -8899,7 +9002,7 @@ impl SharbhDesktopView {
         if self.shell.is_kiosk_tv() {
             return Err(SurfaceError::TvKioskReadOnly);
         }
-        if !self.zed_delta.workspace_trusted {
+        if !(self.shell.workspace_trusted() || self.zed_delta.workspace_trusted) {
             return Err(SurfaceError::Platform(
                 "untrusted workspace: grant trust before running tests".to_owned(),
             ));
@@ -8909,44 +9012,61 @@ impl SharbhDesktopView {
         } else {
             None
         };
-        let names: Vec<String> = self
+        let count = self
             .shell
             .subsystems()
             .tests
             .model
             .filter(status_filter, "")
-            .into_iter()
-            .map(|c| c.name.clone())
-            .collect();
-        if failed_only && names.is_empty() {
+            .len();
+        if failed_only && count == 0 {
             return Err(SurfaceError::Platform(
                 "no failed tests to rerun".to_owned(),
             ));
         }
-        let count = names.len();
-        self.terminal_drawer_open = true;
-        self.mark_region_dirty(PartRegion::TerminalDock);
-        if self.selected_session.is_some() {
-            let cmd = if failed_only && count == 1 {
-                let single = &names[0];
-                if single.chars().any(|c| {
-                    srx_proto::is_invisible_or_control(c)
-                        || matches!(c, ';' | '|' | '&' | '`' | '$' | '\n' | '\r' | '"')
-                }) {
-                    "cargo test\n".to_owned()
-                } else {
-                    format!("cargo test {single} -- --nocapture\n")
-                }
-            } else {
-                "cargo test\n".to_owned()
-            };
-            let _ = self.send_session_input(cmd);
-        }
-        self.status_message = format!(
-            "Running {count} {}test(s).",
-            if failed_only { "failed " } else { "" }
-        );
+        let scope = if failed_only {
+            crate::subsystems::TestRunScope::FailedOnly
+        } else {
+            crate::subsystems::TestRunScope::All
+        };
+        let _ = self.launch_rust_tests_scope(
+            scope,
+            format!(
+                "Running {count} {}test(s).",
+                if failed_only { "failed " } else { "" }
+            ),
+        )?;
         Ok(count)
+    }
+
+    /// Reruns the most recent Rust test selection in a confined `srxd` PTY session.
+    pub fn rerun_last_tests(&mut self) -> Result<Option<srx_proto::LiveSessionInfo>, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !(self.shell.workspace_trusted() || self.zed_delta.workspace_trusted) {
+            return Err(SurfaceError::Platform(
+                "untrusted workspace: grant trust before running tests".to_owned(),
+            ));
+        }
+        let Some(scope) = self.shell.subsystems().tests.last_run_scope.clone() else {
+            return Err(SurfaceError::Platform(
+                "no previous test run to rerun".to_owned(),
+            ));
+        };
+        self.launch_rust_tests_scope(scope, "Rerunning last test selection.".to_owned())
+    }
+
+    /// Filters and executes matching Rust tests in a confined `srxd` PTY session.
+    pub fn run_filtered_tests(
+        &mut self,
+        query: &str,
+    ) -> Result<Option<srx_proto::LiveSessionInfo>, SurfaceError> {
+        self.set_test_filter_query(query);
+        self.launch_rust_tests_scope(
+            crate::subsystems::TestRunScope::Filter(query.to_owned()),
+            format!("Running tests matching '{query}'."),
+        )
     }
 
     fn resolve_named_layout_name(&self, raw_name: Option<&str>, fallback_first: bool) -> String {

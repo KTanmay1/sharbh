@@ -3194,6 +3194,112 @@ group = "build"
         let _ = std::fs::remove_dir_all(&state_dir);
     }
 
+    #[test]
+    fn test_explorer_runs_reruns_and_filters_under_trust_and_kiosk_guards() {
+        use srx_editor::TestCaseStatus;
+        use srx_ui::TestRunScope;
+
+        let state_dir = temp_dir("test-exp-state");
+        let ws_dir = temp_dir("test-exp-ws");
+        let src_dir = ws_dir.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap_or_else(|e| panic!("mkdir src: {e}"));
+        std::fs::write(
+            src_dir.join("lib.rs"),
+            "#[test]\nfn test_alpha() {}\n#[test]\nfn test_beta() {}\n",
+        )
+        .unwrap_or_else(|e| panic!("write lib.rs: {e}"));
+
+        spawn_mock_daemon(state_dir.clone());
+        let mut shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::SharbhDark,
+        );
+        shell.attach_daemon(state_dir.clone());
+
+        let count = shell
+            .discover_workspace_rust_tests(&ws_dir)
+            .unwrap_or_else(|e| panic!("discover: {e}"));
+        assert_eq!(count, 2);
+
+        // Untrusted workspace blocks test execution and spawns zero PTY sessions.
+        assert!(
+            shell
+                .run_rust_tests(TestRunScope::All, &ws_dir, None, 80, 24)
+                .is_err()
+        );
+        shell
+            .sync_daemon()
+            .unwrap_or_else(|e| panic!("sync_daemon: {e}"));
+        assert!(shell.live_state().sessions.is_empty());
+
+        // Grant trust and launch cargo test.
+        shell.set_workspace_trusted(true);
+        let info = shell
+            .run_rust_tests(TestRunScope::All, &ws_dir, None, 80, 24)
+            .unwrap_or_else(|e| panic!("run_rust_tests: {e}"));
+        assert_eq!(info.program, "cargo");
+        assert!(
+            shell
+                .subsystems()
+                .tests
+                .active_run
+                .as_ref()
+                .is_some_and(|r| r.session_id == info.session_id)
+        );
+
+        // Streamed libtest output updates case statuses and failure peek.
+        let updates = shell.subsystems_mut().tests.ingest_stream_chunk(
+            &info.session_id,
+            "test tests::test_alpha ... ok\ntest tests::test_beta ... FAILED\n---- tests::test_beta stdout ----\n  left: 1\n right: 2\n",
+            false,
+            Some(101),
+        );
+        assert_eq!(updates, 2);
+        shell
+            .subsystems_mut()
+            .tests
+            .set_status_filter(Some(TestCaseStatus::Failed));
+        let failed = shell.subsystems().tests.visible_cases();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].name, "test_beta");
+
+        shell.subsystems_mut().tests.set_status_filter(None);
+        shell.subsystems_mut().tests.set_filter_query("alpha");
+        let filtered = shell.subsystems().tests.visible_cases();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "test_alpha");
+
+        // Run failed and rerun last.
+        let failed_info = shell
+            .run_rust_tests(TestRunScope::FailedOnly, &ws_dir, None, 80, 24)
+            .unwrap_or_else(|e| panic!("run failed: {e}"));
+        assert_eq!(failed_info.program, "cargo");
+        let rerun_info = shell
+            .rerun_last_rust_tests(&ws_dir, None, 80, 24)
+            .unwrap_or_else(|e| panic!("rerun last: {e}"));
+        assert_eq!(rerun_info.program, "cargo");
+
+        // TV kiosk allows discovery and blocks execution.
+        let mut kiosk = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            true,
+            ThemeId::SharbhDark,
+        );
+        assert_eq!(kiosk.discover_workspace_rust_tests(&ws_dir), Ok(2));
+        assert_eq!(
+            kiosk.run_rust_tests(TestRunScope::All, &ws_dir, None, 80, 24),
+            Err(SurfaceError::TvKioskReadOnly)
+        );
+        assert_eq!(
+            kiosk.rerun_last_rust_tests(&ws_dir, None, 80, 24),
+            Err(SurfaceError::TvKioskReadOnly)
+        );
+
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
     // Connection-loss recovery for the live chat event subscriber (task/fix-chat-connection-loss).
     #[cfg(unix)]
     mod chat_loss_tests {

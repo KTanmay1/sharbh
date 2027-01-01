@@ -22,9 +22,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [desktop models](../../crates/srx-ui/src/subsystems.rs) and [notebook plans](../../crates/srx-editor/src/notebook.rs) do not establish live debug, test, notebook, browser, and plugin paths.
+The [desktop models](../../crates/srx-ui/src/subsystems.rs) now discover Rust tests, run `cargo test` in confined `srxd` PTY sessions, stream pass/fail/skip output, rerun failed or last tests, and filter results. Live tests in [live_desktop.rs](../../crates/srx-ui/tests/live_desktop.rs) and [desktop_live_e2e.rs](../../crates/srx-ui/tests/desktop_live_e2e.rs) verify this flow. The debug, notebook, browser, and plugin paths remain open.
 
-Open gaps: [#1526](https://github.com/Tantrh/sharbh/issues/1526), [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1536](https://github.com/Tantrh/sharbh/issues/1536), [#1537](https://github.com/Tantrh/sharbh/issues/1537), [#1538](https://github.com/Tantrh/sharbh/issues/1538), [#1539](https://github.com/Tantrh/sharbh/issues/1539).
+Open gaps: [#1526](https://github.com/Tantrh/sharbh/issues/1526), [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1536](https://github.com/Tantrh/sharbh/issues/1536), [#1537](https://github.com/Tantrh/sharbh/issues/1537), [#1538](https://github.com/Tantrh/sharbh/issues/1538).
 
 ## Scope
 

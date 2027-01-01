@@ -430,6 +430,28 @@ pub struct TestPeekFailure {
     pub actual: Option<String>,
 }
 
+/// Selection scope for a confined `cargo test` invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestRunScope {
+    All,
+    FailedOnly,
+    Single(String),
+    Filter(String),
+}
+
+/// Live or completed `cargo test` run tracked inside [`TestExplorerPanel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTestRun {
+    pub session_id: String,
+    pub scope: TestRunScope,
+    pub command_preview: String,
+    pub alive: bool,
+    pub exit_code: Option<i32>,
+    pub passed_count: usize,
+    pub failed_count: usize,
+    pub ignored_count: usize,
+}
+
 /// Test Explorer UI panel wrapping `srx_editor::TestExplorerModel` (`FF-054`, `FF-153`).
 #[derive(Debug, Clone, Default)]
 pub struct TestExplorerPanel {
@@ -439,6 +461,153 @@ pub struct TestExplorerPanel {
     pub continuous_watch: bool,
     pub active_peek: Option<TestPeekFailure>,
     pub coverage_gutter: BTreeMap<String, BTreeMap<u32, u64>>,
+    pub active_run: Option<ActiveTestRun>,
+    pub last_run_scope: Option<TestRunScope>,
+    output_carry: String,
+    failure_capture_test: Option<String>,
+    failure_capture_lines: Vec<String>,
+}
+
+const MAX_TEST_STREAM_CARRY_BYTES: usize = 4_096;
+const MAX_TEST_DISCOVER_DEPTH: usize = 8;
+const MAX_TEST_DISCOVER_FILES: usize = 512;
+const MAX_TEST_SOURCE_FILE_BYTES: u64 = 512 * 1024;
+const MAX_FAILED_FILTER_ARGS: usize = 64;
+
+fn validate_cargo_test_filter(raw: &str) -> Result<String, SurfaceError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err(SurfaceError::Platform(
+            "test filter must be 1..=256 bytes".to_owned(),
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err(SurfaceError::Platform(
+            "test filter must not start with '-'".to_owned(),
+        ));
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || srx_icons::is_bidi_control(c)
+            || srx_policy::is_invisible_format(c)
+            || matches!(c, ';' | '|' | '&' | '`' | '$' | '"' | '\'' | '\\')
+    }) {
+        return Err(SurfaceError::Platform(
+            "test filter contains forbidden characters".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn strip_ansi_sequences(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for next in chars.by_ref() {
+                        if next == '\x07' || (prev_esc && next == '\\') {
+                            break;
+                        }
+                        prev_esc = next == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => break,
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn discover_rust_files_walk(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    depth: usize,
+    files: &mut Vec<(String, std::path::PathBuf)>,
+) {
+    if depth > MAX_TEST_DISCOVER_DEPTH || files.len() >= MAX_TEST_DISCOVER_FILES {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut sorted = Vec::new();
+    for entry in entries.flatten() {
+        sorted.push(entry);
+    }
+    sorted.sort_by_key(|e| e.file_name());
+    for entry in sorted {
+        if files.len() >= MAX_TEST_DISCOVER_FILES {
+            break;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if meta.file_type().is_dir() {
+            if matches!(name_str.as_ref(), ".git" | "target" | "node_modules") {
+                continue;
+            }
+            discover_rust_files_walk(root, &path, depth.saturating_add(1), files);
+        } else if meta.file_type().is_file()
+            && meta.len() <= MAX_TEST_SOURCE_FILE_BYTES
+            && path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            let rel_posix = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            files.push((rel_posix, path));
+        }
+    }
+}
+
+fn finalize_failure_peek(test_id: String, lines: Vec<String>) -> TestPeekFailure {
+    let mut expected = None;
+    let mut actual = None;
+    for line in &lines {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("left:") {
+            expected = Some(sanitize_market_text(rest.trim(), 256));
+        } else if let Some(rest) = trimmed.strip_prefix("right:") {
+            actual = Some(sanitize_market_text(rest.trim(), 256));
+        }
+    }
+    let message = if lines.is_empty() {
+        "Test failed.".to_owned()
+    } else {
+        sanitize_market_text(&lines.join(" | "), 512)
+    };
+    TestPeekFailure {
+        test_id,
+        message,
+        expected,
+        actual,
+    }
 }
 
 impl TestExplorerPanel {
@@ -488,6 +657,286 @@ impl TestExplorerPanel {
             .filter(None, "")
             .into_iter()
             .find(|c| c.id == test_id)
+    }
+
+    /// Passively discovers Rust tests across `workspace_root`, skipping symlinks and `target/`.
+    pub fn discover_workspace_rust_tests(
+        &mut self,
+        workspace_root: &std::path::Path,
+    ) -> Result<usize, SurfaceError> {
+        if !workspace_root.is_dir() {
+            return Err(SurfaceError::Platform(format!(
+                "workspace root is not a directory: {}",
+                workspace_root.display()
+            )));
+        }
+        let mut files = Vec::new();
+        discover_rust_files_walk(workspace_root, workspace_root, 0, &mut files);
+        let mut total = 0usize;
+        for (rel_posix, abs_path) in files {
+            let Ok(text) = std::fs::read_to_string(&abs_path) else {
+                continue;
+            };
+            let discovered = discover_tests_in_source(&rel_posix, &text);
+            for mut case in discovered {
+                if let Some(existing) = self.find_case(&case.id) {
+                    case.status = existing.status;
+                    case.duration_ms = existing.duration_ms;
+                }
+                self.upsert_case(case);
+                total = total.saturating_add(1);
+            }
+        }
+        Ok(total)
+    }
+
+    /// Builds a direct `cargo test` [`srx_proto::SessionSpawnReq`] with explicit `argv`.
+    pub fn build_cargo_test_spawn_request(
+        &self,
+        scope: &TestRunScope,
+        workspace_root: &std::path::Path,
+        worktree_id: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(srx_proto::SessionSpawnReq, String), SurfaceError> {
+        let mut args = vec!["test".to_owned(), "--color".to_owned(), "never".to_owned()];
+        match scope {
+            TestRunScope::All => {}
+            TestRunScope::Single(test_id) => {
+                let Some(case) = self.find_case(test_id) else {
+                    return Err(SurfaceError::Platform("test case not found".to_owned()));
+                };
+                let filter = validate_cargo_test_filter(&case.name)?;
+                args.push(filter);
+            }
+            TestRunScope::Filter(query) => {
+                let filter = validate_cargo_test_filter(query)?;
+                args.push(filter);
+            }
+            TestRunScope::FailedOnly => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut failed_names = Vec::new();
+                for case in self.model.filter(Some(TestCaseStatus::Failed), "") {
+                    let clean = validate_cargo_test_filter(&case.name)?;
+                    if seen.insert(clean.clone()) {
+                        failed_names.push(clean);
+                    }
+                    if failed_names.len() >= MAX_FAILED_FILTER_ARGS {
+                        break;
+                    }
+                }
+                if failed_names.is_empty() {
+                    return Err(SurfaceError::Platform(
+                        "no failed tests to rerun".to_owned(),
+                    ));
+                }
+                args.push("--".to_owned());
+                args.extend(failed_names);
+            }
+        }
+        let preview = sanitize_market_text(&format!("cargo {}", args.join(" ")), 256);
+        let req = srx_proto::SessionSpawnReq {
+            worktree_id,
+            cwd: Some(workspace_root.display().to_string()),
+            program: Some("cargo".to_owned()),
+            args,
+            cols: Some(cols),
+            rows: Some(rows),
+        };
+        Ok((req, preview))
+    }
+
+    /// Initializes streaming state for a newly spawned `cargo test` PTY session.
+    pub fn begin_run(&mut self, session_id: String, scope: TestRunScope, command_preview: String) {
+        let rerun_scope = match &scope {
+            TestRunScope::FailedOnly => {
+                let failed = self.model.filter(Some(TestCaseStatus::Failed), "");
+                if failed.len() == 1 {
+                    TestRunScope::Single(failed[0].id.clone())
+                } else {
+                    scope.clone()
+                }
+            }
+            _ => scope.clone(),
+        };
+        self.active_run = Some(ActiveTestRun {
+            session_id,
+            scope,
+            command_preview,
+            alive: true,
+            exit_code: None,
+            passed_count: 0,
+            failed_count: 0,
+            ignored_count: 0,
+        });
+        self.last_run_scope = Some(rerun_scope);
+        self.output_carry.clear();
+        self.failure_capture_test = None;
+        self.failure_capture_lines.clear();
+        self.active_peek = None;
+    }
+
+    fn apply_parsed_case_status(&mut self, full_name: &str, status: TestCaseStatus) {
+        let short_name = full_name.rsplit("::").next().unwrap_or(full_name);
+        let existing_match = self
+            .model
+            .filter(None, "")
+            .into_iter()
+            .find(|c| {
+                c.id == full_name
+                    || c.name == full_name
+                    || c.name == short_name
+                    || c.id.ends_with(&format!("::{short_name}"))
+            })
+            .cloned();
+        if let Some(mut case) = existing_match {
+            case.status = status;
+            self.upsert_case(case);
+        } else {
+            let suite = full_name
+                .rsplit_once("::")
+                .map(|(s, _)| s)
+                .unwrap_or("cargo");
+            self.upsert_case(TestCaseNode {
+                id: full_name.to_owned(),
+                suite: suite.to_owned(),
+                name: short_name.to_owned(),
+                file_path: String::new(),
+                line: 0,
+                status,
+                duration_ms: 0,
+            });
+        }
+    }
+
+    fn process_output_line(&mut self, raw_line: &str) -> usize {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if self.failure_capture_test.is_some() {
+            if trimmed == "failures:"
+                || (trimmed.starts_with("---- ") && trimmed.ends_with(" ----"))
+            {
+                if let Some(test_id) = self.failure_capture_test.take() {
+                    let lines = std::mem::take(&mut self.failure_capture_lines);
+                    self.active_peek = Some(finalize_failure_peek(test_id, lines));
+                }
+            } else if !trimmed.is_empty() && self.failure_capture_lines.len() < 16 {
+                self.failure_capture_lines
+                    .push(sanitize_market_text(trimmed, 256));
+                return 0;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("---- ")
+            && let Some(name) = rest.strip_suffix(" stdout ----")
+        {
+            let clean = sanitize_market_text(name.trim(), 256);
+            if !clean.is_empty() {
+                self.failure_capture_test = Some(clean);
+                self.failure_capture_lines.clear();
+            }
+            return 0;
+        }
+        if let Some(rest) = trimmed.strip_prefix("test ")
+            && let Some((name, outcome_raw)) = rest.split_once(" ... ")
+        {
+            let full_name = name.trim();
+            let outcome = outcome_raw.trim();
+            let mapped = if outcome.starts_with("ok") {
+                Some(TestCaseStatus::Passed)
+            } else if outcome.starts_with("FAILED") {
+                Some(TestCaseStatus::Failed)
+            } else if outcome.starts_with("ignored") {
+                Some(TestCaseStatus::Skipped)
+            } else {
+                None
+            };
+            if let Some(status) = mapped
+                && !full_name.is_empty()
+            {
+                self.apply_parsed_case_status(full_name, status);
+                if let Some(run) = self.active_run.as_mut() {
+                    match status {
+                        TestCaseStatus::Passed => {
+                            run.passed_count = run.passed_count.saturating_add(1);
+                        }
+                        TestCaseStatus::Failed => {
+                            run.failed_count = run.failed_count.saturating_add(1);
+                        }
+                        TestCaseStatus::Skipped => {
+                            run.ignored_count = run.ignored_count.saturating_add(1);
+                        }
+                        TestCaseStatus::Unknown => {}
+                    }
+                }
+                return 1;
+            }
+        }
+        if let Some(full_name) = trimmed.strip_suffix(": test")
+            && !full_name.is_empty()
+            && !full_name.contains(' ')
+            && self.find_case(full_name).is_none()
+        {
+            self.apply_parsed_case_status(full_name, TestCaseStatus::Unknown);
+            return 1;
+        }
+        0
+    }
+
+    /// Streams raw PTY output from the active `cargo test` session into test case statuses.
+    pub fn ingest_stream_chunk(
+        &mut self,
+        session_id: &str,
+        chunk: &str,
+        alive: bool,
+        exit_code: Option<i32>,
+    ) -> usize {
+        if self
+            .active_run
+            .as_ref()
+            .is_none_or(|run| run.session_id != session_id)
+        {
+            return 0;
+        }
+        let cleaned = strip_ansi_sequences(chunk);
+        let mut combined = String::with_capacity(self.output_carry.len() + cleaned.len());
+        combined.push_str(&self.output_carry);
+        combined.push_str(&cleaned);
+        self.output_carry.clear();
+
+        let mut updates = 0usize;
+        let parts: Vec<&str> = combined.split('\n').collect();
+        let (complete, tail) = if combined.ends_with('\n') {
+            (&parts[..], "")
+        } else {
+            let split = parts.len().saturating_sub(1);
+            (&parts[..split], parts.last().copied().unwrap_or(""))
+        };
+        for line in complete {
+            updates = updates.saturating_add(self.process_output_line(line));
+        }
+        if !alive {
+            if !tail.is_empty() {
+                updates = updates.saturating_add(self.process_output_line(tail));
+            }
+            if let Some(test_id) = self.failure_capture_test.take() {
+                let lines = std::mem::take(&mut self.failure_capture_lines);
+                self.active_peek = Some(finalize_failure_peek(test_id, lines));
+            }
+        } else if tail.len() <= MAX_TEST_STREAM_CARRY_BYTES {
+            self.output_carry.push_str(tail);
+        } else {
+            let start = tail.len() - MAX_TEST_STREAM_CARRY_BYTES;
+            let mut idx = start;
+            while idx < tail.len() && !tail.is_char_boundary(idx) {
+                idx += 1;
+            }
+            self.output_carry.push_str(&tail[idx..]);
+        }
+        if let Some(run) = self.active_run.as_mut() {
+            run.alive = alive;
+            run.exit_code = exit_code;
+        }
+        updates
     }
 }
 
@@ -2362,5 +2811,157 @@ group = "build"
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_explorer_discovers_workspace_builds_argv_and_streams_cargo_output() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-test-explorer-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src_dir = dir.join("src");
+        let target_dir = dir.join("target");
+        assert!(std::fs::create_dir_all(&src_dir).is_ok());
+        assert!(std::fs::create_dir_all(&target_dir).is_ok());
+        assert!(
+            std::fs::write(
+                src_dir.join("lib.rs"),
+                "#[test]\nfn test_alpha() {}\n#[test]\nfn test_beta() {}\n#[ignore]\n#[test]\nfn test_gamma() {}\n",
+            )
+            .is_ok()
+        );
+        assert!(
+            std::fs::write(
+                target_dir.join("ignored.rs"),
+                "#[test]\nfn should_skip_target() {}\n",
+            )
+            .is_ok()
+        );
+        #[cfg(unix)]
+        let ext_file = {
+            let ext = std::env::temp_dir().join(format!("srx-test-explorer-ext-{nanos}.rs"));
+            assert!(std::fs::write(&ext, "#[test]\nfn sym_test() {}\n").is_ok());
+            assert!(std::os::unix::fs::symlink(&ext, src_dir.join("link.rs")).is_ok());
+            ext
+        };
+
+        let mut panel = super::TestExplorerPanel::default();
+        let count = panel.discover_workspace_rust_tests(&dir);
+        assert_eq!(count.ok(), Some(3));
+        assert!(panel.find_case("src/lib.rs::test_alpha").is_some());
+        assert!(panel.find_case("src/link.rs::sym_test").is_none());
+        assert!(
+            panel
+                .find_case("target/ignored.rs::should_skip_target")
+                .is_none()
+        );
+
+        // Safe argv construction and injection rejection.
+        let all_req =
+            panel.build_cargo_test_spawn_request(&super::TestRunScope::All, &dir, None, 80, 24);
+        assert!(matches!(
+            all_req,
+            Ok((ref r, _)) if r.program.as_deref() == Some("cargo") && r.args == vec!["test", "--color", "never"]
+        ));
+        let single_req = panel.build_cargo_test_spawn_request(
+            &super::TestRunScope::Single("src/lib.rs::test_beta".to_owned()),
+            &dir,
+            None,
+            80,
+            24,
+        );
+        assert!(matches!(
+            single_req,
+            Ok((ref r, _)) if r.args == vec!["test", "--color", "never", "test_beta"]
+        ));
+        for bad in ["--help", "a;id", "$(whoami)", "foo bar"] {
+            assert!(
+                panel
+                    .build_cargo_test_spawn_request(
+                        &super::TestRunScope::Filter(bad.to_owned()),
+                        &dir,
+                        None,
+                        80,
+                        24,
+                    )
+                    .is_err()
+            );
+        }
+
+        // Streamed libtest chunks across split lines with ANSI codes and failure peek.
+        panel.begin_run(
+            "sess-1".to_owned(),
+            super::TestRunScope::All,
+            "cargo test".to_owned(),
+        );
+        assert_eq!(
+            panel.ingest_stream_chunk(
+                "sess-1",
+                "running 3 tests\n\x1b[32mtest tests::test_alpha ... ok\x1b[0m\ntest tests::test_be",
+                true,
+                None,
+            ),
+            1
+        );
+        assert_eq!(
+            panel.ingest_stream_chunk(
+                "sess-1",
+                "ta ... FAILED\ntest tests::test_gamma ... ignored\n\nfailures:\n---- tests::test_beta stdout ----\nassertion `left == right` failed\n  left: 1\n right: 2\n",
+                false,
+                Some(101),
+            ),
+            2
+        );
+        assert_eq!(
+            panel.find_case("src/lib.rs::test_alpha").map(|c| c.status),
+            Some(super::TestCaseStatus::Passed)
+        );
+        assert_eq!(
+            panel.find_case("src/lib.rs::test_beta").map(|c| c.status),
+            Some(super::TestCaseStatus::Failed)
+        );
+        assert_eq!(
+            panel.find_case("src/lib.rs::test_gamma").map(|c| c.status),
+            Some(super::TestCaseStatus::Skipped)
+        );
+        assert_eq!(
+            panel
+                .active_peek
+                .as_ref()
+                .and_then(|p| p.expected.as_deref()),
+            Some("1")
+        );
+        assert_eq!(
+            panel.active_peek.as_ref().and_then(|p| p.actual.as_deref()),
+            Some("2")
+        );
+        assert_eq!(
+            panel.active_run.as_ref().map(|r| (
+                r.passed_count,
+                r.failed_count,
+                r.ignored_count,
+                r.alive,
+                r.exit_code
+            )),
+            Some((1, 1, 1, false, Some(101)))
+        );
+
+        let failed_req = panel.build_cargo_test_spawn_request(
+            &super::TestRunScope::FailedOnly,
+            &dir,
+            None,
+            80,
+            24,
+        );
+        assert!(matches!(
+            failed_req,
+            Ok((ref r, _)) if r.args == vec!["test", "--color", "never", "--", "test_beta"]
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(ext_file);
     }
 }

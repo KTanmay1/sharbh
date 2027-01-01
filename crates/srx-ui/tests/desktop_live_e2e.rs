@@ -873,3 +873,236 @@ group = "build"
         },
     );
 }
+
+#[test]
+fn e2e_test_explorer_discovers_runs_reruns_and_filters_real_cargo_tests() {
+    use srx_editor::TestCaseStatus;
+
+    let h = LiveDesktopHarness::start("test-explorer");
+    fs::write(
+        h.workspace_root.join("Cargo.toml"),
+        "[workspace]\n\n[package]\nname = \"srx_e2e_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap_or_else(|e| panic!("write Cargo.toml: {e}"));
+    let src_dir = h.workspace_root.join("src");
+    fs::create_dir_all(&src_dir).unwrap_or_else(|e| panic!("mkdir src: {e}"));
+    let lib_path = src_dir.join("lib.rs");
+    fs::write(
+        &lib_path,
+        r#"#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_alpha_pass() {
+        assert_eq!(2 + 2, 4);
+    }
+
+    #[test]
+    fn test_beta_fail() {
+        assert_eq!(1, 2);
+    }
+
+    #[ignore]
+    #[test]
+    fn test_gamma_ignored() {}
+}
+"#,
+    )
+    .unwrap_or_else(|e| panic!("write lib.rs: {e}"));
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_live_view(&mut cx, h.state_dir.clone(), h.workspace_root.clone());
+
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(10),
+        "daemon connected",
+        |v| v.shell.live_state().connected,
+    );
+
+    let discovered = view.update(vcx, |v, cx| {
+        let count = v
+            .discover_workspace_rust_tests()
+            .unwrap_or_else(|e| panic!("discover: {e}"));
+        cx.notify();
+        count
+    });
+    assert_eq!(discovered, 3);
+
+    // Untrusted workspace blocks execution and spawns zero sessions.
+    let err = view.update(vcx, |v, cx| {
+        let res = v.run_tests_batch(false);
+        cx.notify();
+        res
+    });
+    assert!(err.is_err());
+    assert!(h.client().poll().sessions.is_empty());
+
+    // Trust workspace and run all Rust tests via real srxd PTY.
+    view.update(vcx, |v, cx| {
+        v.shell.set_workspace_trusted(true);
+        let count = v
+            .run_tests_batch(false)
+            .unwrap_or_else(|e| panic!("run_tests_batch: {e}"));
+        assert_eq!(count, 3);
+        cx.notify();
+    });
+    view.read_with(vcx, |v, _| {
+        assert!(v.shell.subsystems().tests.active_run.is_some());
+        assert_eq!(v.bottom_drawer_tab, srx_kit::BottomPanelTab::Terminal);
+    });
+
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(45),
+        "cargo test run completed",
+        |v| {
+            let _ = v.poll_selected_session_incremental();
+            v.shell
+                .subsystems()
+                .tests
+                .active_run
+                .as_ref()
+                .is_some_and(|r| !r.alive)
+        },
+    );
+
+    view.update(vcx, |v, _cx| {
+        let tests = &v.shell.subsystems().tests;
+        assert_eq!(
+            tests
+                .find_case("src/lib.rs::test_alpha_pass")
+                .map(|c| c.status),
+            Some(TestCaseStatus::Passed)
+        );
+        assert_eq!(
+            tests
+                .find_case("src/lib.rs::test_beta_fail")
+                .map(|c| c.status),
+            Some(TestCaseStatus::Failed)
+        );
+        assert_eq!(
+            tests
+                .find_case("src/lib.rs::test_gamma_ignored")
+                .map(|c| c.status),
+            Some(TestCaseStatus::Skipped)
+        );
+        assert!(
+            tests
+                .active_peek
+                .as_ref()
+                .is_some_and(|p| p.test_id.contains("test_beta_fail"))
+        );
+
+        v.execute_palette_action("tests: filter failed")
+            .unwrap_or_else(|e| panic!("filter failed: {e}"));
+        let failed = v.shell.subsystems().tests.visible_cases();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].name, "test_beta_fail");
+
+        v.execute_palette_action("tests: filter all")
+            .unwrap_or_else(|e| panic!("filter all: {e}"));
+        v.execute_palette_action("tests: filter:alpha")
+            .unwrap_or_else(|e| panic!("filter alpha: {e}"));
+        let alpha = v.shell.subsystems().tests.visible_cases();
+        assert_eq!(alpha.len(), 1);
+        assert_eq!(alpha[0].name, "test_alpha_pass");
+
+        v.execute_palette_action("tests: filter:")
+            .unwrap_or_else(|e| panic!("clear filter: {e}"));
+        assert_eq!(v.shell.subsystems().tests.visible_cases().len(), 3);
+    });
+
+    // Fix test_beta_fail, run failed only, then verify it passes.
+    fs::write(
+        &lib_path,
+        r#"#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_alpha_pass() {
+        assert_eq!(2 + 2, 4);
+    }
+
+    #[test]
+    fn test_beta_fail() {
+        assert_eq!(2, 2);
+    }
+
+    #[ignore]
+    #[test]
+    fn test_gamma_ignored() {}
+}
+"#,
+    )
+    .unwrap_or_else(|e| panic!("rewrite lib.rs: {e}"));
+
+    view.update(vcx, |v, cx| {
+        let count = v
+            .run_tests_batch(true)
+            .unwrap_or_else(|e| panic!("run failed: {e}"));
+        assert_eq!(count, 1);
+        cx.notify();
+    });
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(45),
+        "failed test rerun completed",
+        |v| {
+            let _ = v.poll_selected_session_incremental();
+            v.shell
+                .subsystems()
+                .tests
+                .active_run
+                .as_ref()
+                .is_some_and(|r| !r.alive)
+        },
+    );
+    view.read_with(vcx, |v, _| {
+        assert_eq!(
+            v.shell
+                .subsystems()
+                .tests
+                .find_case("src/lib.rs::test_beta_fail")
+                .map(|c| c.status),
+            Some(TestCaseStatus::Passed)
+        );
+    });
+
+    // Rerun last test selection and verify green result.
+    view.update(vcx, |v, cx| {
+        assert!(
+            v.rerun_last_tests()
+                .unwrap_or_else(|e| panic!("rerun_last_tests: {e}"))
+                .is_some()
+        );
+        cx.notify();
+    });
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(45),
+        "rerun last completed",
+        |v| {
+            let _ = v.poll_selected_session_incremental();
+            v.shell
+                .subsystems()
+                .tests
+                .active_run
+                .as_ref()
+                .is_some_and(|r| !r.alive)
+        },
+    );
+    view.read_with(vcx, |v, _| {
+        let run = v
+            .shell
+            .subsystems()
+            .tests
+            .active_run
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected active_run"));
+        assert!(run.passed_count >= 1);
+        assert_eq!(run.failed_count, 0);
+    });
+}

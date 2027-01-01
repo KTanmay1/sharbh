@@ -121,17 +121,17 @@ pub use state::{
     save_workbench_layout_file, save_workbench_layout_v2,
 };
 pub use subsystems::{
-    BreakpointKind, DebugPanelState, DebugSessionStatus, DebugStackFrame, DebugVariableEntry,
-    DisasmLine, IdeSubsystemsState, InlineDebugValue, MAX_BREAKPOINTS, MAX_MARKETPLACE_ROWS,
-    MAX_OUTPUT_PANEL_LINE_BYTES, MAX_OUTPUT_PANEL_LINES, MAX_PDF_ZOOM_PCT, MAX_PLUGINS_LISTED,
-    MAX_SUBSYSTEM_DEBUG_CONSOLE_LINES, MAX_UI_PROCESSES, MAX_UI_TASKS, MAX_WATCH_EXPRESSIONS,
-    MIN_PDF_ZOOM_PCT, MarkdownScrollSyncState, MarketplaceCatalogEntry, MarketplacePanelState,
-    MediaCarouselItem, MediaCarouselState, NotebookOutlineEntry, NotebookPanel,
-    NotebookVariableEntry, OutputLogLevel, OutputPanelLine, OutputPanelState, PluginListEntry,
-    PluginsPanelState, PreviewSurfaceMode, ProcessExplorerPanelState, SimpleBrowserState,
-    SubsystemAction, TaskRunRequestOutcome, TaskTrustPrompt, TasksPanelState, TestExplorerPanel,
-    TestPeekFailure, UiBreakpoint, UiProcessEntry, UiTaskEntry, UiTaskRun, VisualPdfViewerState,
-    WebviewIpcEnvelope, WebviewPanelBridge, WorkspaceTrustUiState,
+    ActiveTestRun, BreakpointKind, DebugPanelState, DebugSessionStatus, DebugStackFrame,
+    DebugVariableEntry, DisasmLine, IdeSubsystemsState, InlineDebugValue, MAX_BREAKPOINTS,
+    MAX_MARKETPLACE_ROWS, MAX_OUTPUT_PANEL_LINE_BYTES, MAX_OUTPUT_PANEL_LINES, MAX_PDF_ZOOM_PCT,
+    MAX_PLUGINS_LISTED, MAX_SUBSYSTEM_DEBUG_CONSOLE_LINES, MAX_UI_PROCESSES, MAX_UI_TASKS,
+    MAX_WATCH_EXPRESSIONS, MIN_PDF_ZOOM_PCT, MarkdownScrollSyncState, MarketplaceCatalogEntry,
+    MarketplacePanelState, MediaCarouselItem, MediaCarouselState, NotebookOutlineEntry,
+    NotebookPanel, NotebookVariableEntry, OutputLogLevel, OutputPanelLine, OutputPanelState,
+    PluginListEntry, PluginsPanelState, PreviewSurfaceMode, ProcessExplorerPanelState,
+    SimpleBrowserState, SubsystemAction, TaskRunRequestOutcome, TaskTrustPrompt, TasksPanelState,
+    TestExplorerPanel, TestPeekFailure, TestRunScope, UiBreakpoint, UiProcessEntry, UiTaskEntry,
+    UiTaskRun, VisualPdfViewerState, WebviewIpcEnvelope, WebviewPanelBridge, WorkspaceTrustUiState,
 };
 pub use syntax::{MAX_SYNTAX_LINE_BYTES, SyntaxRole, tokenize_line};
 pub use terminal::{

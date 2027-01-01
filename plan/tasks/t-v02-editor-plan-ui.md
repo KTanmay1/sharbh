@@ -23,9 +23,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [plan board](../../crates/srx-kit/src/plan.rs) and [notebook code](../../crates/srx-editor/src/notebook.rs) give partial evidence. Live notebooks, test runs, and preview formats remain open.
+The [plan board](../../crates/srx-kit/src/plan.rs) and [notebook code](../../crates/srx-editor/src/notebook.rs) give partial evidence. The [test explorer](../../crates/srx-ui/src/subsystems.rs) now runs, reruns, and filters Rust tests in `srxd` PTY sessions. Live notebooks and preview formats remain open.
 
-Open gaps: [#1505](https://github.com/Tantrh/sharbh/issues/1505), [#1538](https://github.com/Tantrh/sharbh/issues/1538), [#1539](https://github.com/Tantrh/sharbh/issues/1539), [#1541](https://github.com/Tantrh/sharbh/issues/1541).
+Open gaps: [#1505](https://github.com/Tantrh/sharbh/issues/1505), [#1538](https://github.com/Tantrh/sharbh/issues/1538), [#1541](https://github.com/Tantrh/sharbh/issues/1541).
 
 ## Scope
 
