@@ -107,6 +107,7 @@ public final class SharbhStore: ObservableObject {
     @Published public var roamDocPreview: RoamDocsRespDto?
     @Published public var roamDocTitle: String?
     @Published public var roamDocOutline: Bool = false
+    @Published public var hostDiscovery: HostDiscoveryStatusDto?
     @Published public var chromeScroll: SrxMobileChromeScrollState = SrxMobileChromeScrollState()
 
     public var isChromeCollapsed: Bool {
@@ -470,6 +471,10 @@ public final class SharbhStore: ObservableObject {
                                 switch ev {
                                 case .approvalReady, .sessionDeltaBatch, .quotaRevisionChanged:
                                     needsRefresh = true
+                                case .hostDiscoveryEpochChanged:
+                                    if !self.client.tvKiosk {
+                                        await self.refreshHostDiscovery(rescan: false)
+                                    }
                                 case .networkResetRequired:
                                     self.statusBanner = "Network changed; reconnecting stream"
                                 case .lifecycleChanged, .suspendedCleanly, .terminalGridPatch, .unknown:
@@ -1491,6 +1496,46 @@ public final class SharbhStore: ObservableObject {
             if let notice = detected.notice {
                 quotaRotationNotice = notice
             }
+        }
+        await refreshHostDiscovery(rescan: false)
+    }
+
+    /// Fetches or rescans offline host discovery state (disabled and cleared in TV kiosk mode).
+    public func refreshHostDiscovery(rescan: Bool = false) async {
+        guard !client.tvKiosk else {
+            hostDiscovery = nil
+            return
+        }
+        do {
+            let next = rescan
+                ? try await client.rescanHostDiscovery()
+                : try await client.fetchHostDiscoveryStatus()
+            if let current = hostDiscovery, next.discoveryEpoch < current.discoveryEpoch {
+                return
+            }
+            hostDiscovery = next
+            let bridgeAccounts = next.accounts.prefix(64).map { acct in
+                SrxHostDiscoveryAccount(
+                    accountFp: acct.accountFp,
+                    provider: acct.provider,
+                    handleLabel: acct.handleLabel,
+                    observed: acct.observed,
+                    verdict: acct.verdict,
+                    usageSource: acct.usageSource
+                )
+            }
+            let bridgeSnap = SrxHostDiscoverySnapshot(
+                discoveryEpoch: next.discoveryEpoch,
+                probeStage: next.probeStage,
+                pathEntryCount: UInt16(min(next.defaults.pathEntries.count, Int(UInt16.max))),
+                sshKeyCount: UInt16(min(next.defaults.sshPubKeys.count, Int(UInt16.max))),
+                proxyHintCount: UInt16(min(next.defaults.proxyHints.count, Int(UInt16.max))),
+                gitIdentityPresent: next.defaults.gitUserName != nil || next.defaults.gitUserEmail != nil,
+                accounts: bridgeAccounts
+            )
+            _ = try? bridge.syncHostDiscovery(bridgeSnap)
+        } catch {
+            // Best-effort for older relays/daemons that lack host_discovery_v1.
         }
     }
 

@@ -1464,4 +1464,98 @@ class GatewayAndThemeTest {
         assertThrows(IllegalStateException::class.java) { kiosk.sendInbox("r1", "android", "@all", "hi") }
         assertThrows(IllegalStateException::class.java) { kiosk.createGate("r1", "ship?", listOf("approve")) }
     }
+
+    @Test
+    fun hostDiscoveryDtosPostcardTagsAndKioskGuards() {
+        val status = dev.sharbh.app.net.HostDiscoveryStatusDto.fromJson(
+            JSONObject(
+                """
+                {
+                  "discovery_epoch": 7,
+                  "probe_stage": "FullReady",
+                  "debounced": false,
+                  "retry_after_ms": 0,
+                  "defaults": {
+                    "path_entries": ["/usr/bin", "/opt/homebrew/bin"],
+                    "git_user_name": "Alice",
+                    "git_user_email": "alice@example.com",
+                    "ssh_pub_keys": ["id_ed25519.pub"],
+                    "proxy_hints": [
+                      {
+                        "env_key": "HTTPS_PROXY",
+                        "redacted_url": "http://proxy.internal:8080",
+                        "credentials_stripped": true,
+                        "verdict": "Allowed"
+                      }
+                    ]
+                  },
+                  "accounts": [
+                    {
+                      "account_fp": "fp-claude",
+                      "provider": "anthropic",
+                      "handle_label": "work",
+                      "default_billing_class": "api",
+                      "trust_ring_hint": "personal",
+                      "observed": "ActiveLocal",
+                      "verdict": "Allowed",
+                      "source_kind": "env",
+                      "usage_source": "none"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(7L, status.discoveryEpoch)
+        assertEquals(2, status.defaults.pathEntries.size)
+        assertTrue(status.defaults.proxyHints[0].credentialsStripped)
+        assertEquals("anthropic", status.accounts[0].provider)
+
+        val explain = dev.sharbh.app.net.ConfigExplainRespDto.fromJson(
+            JSONObject("""{"entries":[{"key":"path","value_redacted":"/usr/bin","source":1}]}"""),
+        )
+        assertEquals("host-detected", explain.entries[0].sourceLabel())
+
+        val snap = dev.sharbh.app.ffi.MobileHostDiscoverySnapshot(
+            discoveryEpoch = 7L,
+            probeStage = "FullReady",
+            pathEntryCount = 2,
+            sshKeyCount = 1,
+            proxyHintCount = 1,
+            gitIdentityPresent = true,
+            accounts = listOf(
+                dev.sharbh.app.ffi.MobileHostDiscoveryAccount(
+                    accountFp = "fp-claude",
+                    provider = "anthropic",
+                    handleLabel = "work",
+                    observed = "ActiveLocal",
+                    verdict = "Allowed",
+                    usageSource = "none",
+                ),
+            ),
+        )
+        val syncBytes = dev.sharbh.app.ffi.SrxTailPostcardCodec.encodeSyncHostDiscovery(snap)
+        assertEquals(39.toByte(), syncBytes[0])
+        val getBytes = dev.sharbh.app.ffi.SrxTailPostcardCodec.encodeGetHostDiscovery()
+        assertEquals(listOf(40.toByte()), getBytes.toList())
+
+        val updatedPayload = byteArrayOf(29, 7, 1)
+        val updated = dev.sharbh.app.ffi.SrxTailPostcardCodec.decodeHostDiscoveryUpdated(updatedPayload)
+        assertEquals(7L, updated.discoveryEpoch)
+        assertEquals(1L, updated.accountCount)
+
+        val statePayload = byteArrayOf(30) + syncBytes.copyOfRange(1, syncBytes.size)
+        assertEquals(snap, dev.sharbh.app.ffi.SrxTailPostcardCodec.decodeHostDiscoveryState(statePayload))
+
+        val ev = dev.sharbh.app.ffi.SrxTailPostcardCodec.decodeMobileEvent(byteArrayOf(14, 7, 1))
+        assertEquals(
+            dev.sharbh.app.ffi.MobileEvent.HostDiscoveryEpochChanged(discoveryEpoch = 7L, accountCount = 1),
+            ev,
+        )
+
+        val kiosk = GatewayClient(baseUrl = "http://127.0.0.1:7840", token = "tok", tvKiosk = true)
+        assertThrows(IllegalStateException::class.java) { kiosk.fetchHostDiscoveryStatus() }
+        assertThrows(IllegalStateException::class.java) { kiosk.rescanHostDiscovery() }
+        assertThrows(IllegalStateException::class.java) { kiosk.explainConfig(listOf("path")) }
+    }
 }

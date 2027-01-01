@@ -3365,3 +3365,136 @@ data class RoamDocsRespDto(
         }
     }
 }
+
+data class ProxyHintDto(
+    val envKey: String,
+    val redactedUrl: String,
+    val credentialsStripped: Boolean,
+    val verdict: String,
+) {
+    companion object {
+        fun fromJson(json: JSONObject): ProxyHintDto = ProxyHintDto(
+            envKey = json.optString("env_key"),
+            redactedUrl = json.optString("redacted_url"),
+            credentialsStripped = json.optBoolean("credentials_stripped", false),
+            verdict = json.optString("verdict"),
+        )
+    }
+}
+
+data class HostDetectedDefaultsDto(
+    val pathEntries: List<String> = emptyList(),
+    val gitUserName: String? = null,
+    val gitUserEmail: String? = null,
+    val gitSigningKey: String? = null,
+    val gpgFormat: String? = null,
+    val sshPubKeys: List<String> = emptyList(),
+    val proxyHints: List<ProxyHintDto> = emptyList(),
+) {
+    companion object {
+        fun fromJson(json: JSONObject): HostDetectedDefaultsDto {
+            val pArr = json.optJSONArray("path_entries") ?: JSONArray()
+            val pathEntries = (0 until pArr.length()).mapNotNull { pArr.optString(it).takeIf(String::isNotEmpty) }
+            val sArr = json.optJSONArray("ssh_pub_keys") ?: JSONArray()
+            val sshPubKeys = (0 until sArr.length()).mapNotNull { sArr.optString(it).takeIf(String::isNotEmpty) }
+            val hArr = json.optJSONArray("proxy_hints") ?: JSONArray()
+            val proxyHints = (0 until hArr.length()).mapNotNull { hArr.optJSONObject(it)?.let(ProxyHintDto::fromJson) }
+            return HostDetectedDefaultsDto(
+                pathEntries = pathEntries,
+                gitUserName = json.optString("git_user_name").takeIf(String::isNotEmpty),
+                gitUserEmail = json.optString("git_user_email").takeIf(String::isNotEmpty),
+                gitSigningKey = json.optString("git_signing_key").takeIf(String::isNotEmpty),
+                gpgFormat = json.optString("gpg_format").takeIf(String::isNotEmpty),
+                sshPubKeys = sshPubKeys,
+                proxyHints = proxyHints,
+            )
+        }
+    }
+}
+
+data class ShadowAccountDto(
+    val accountFp: String,
+    val provider: String,
+    val handleLabel: String,
+    val defaultBillingClass: String,
+    val trustRingHint: String,
+    val observed: String,
+    val verdict: String,
+    val sourceKind: String,
+    val usageSource: String = "none",
+) {
+    companion object {
+        fun fromJson(json: JSONObject): ShadowAccountDto = ShadowAccountDto(
+            accountFp = json.optString("account_fp"),
+            provider = json.optString("provider"),
+            handleLabel = json.optString("handle_label"),
+            defaultBillingClass = json.optString("default_billing_class"),
+            trustRingHint = json.optString("trust_ring_hint"),
+            observed = json.optString("observed"),
+            verdict = json.optString("verdict"),
+            sourceKind = json.optString("source_kind"),
+            usageSource = json.optString("usage_source").ifEmpty { "none" },
+        )
+    }
+}
+
+data class HostDiscoveryStatusDto(
+    val discoveryEpoch: Long,
+    val probeStage: String,
+    val debounced: Boolean = false,
+    val retryAfterMs: Long = 0L,
+    val defaults: HostDetectedDefaultsDto = HostDetectedDefaultsDto(),
+    val accounts: List<ShadowAccountDto> = emptyList(),
+) {
+    companion object {
+        fun fromJson(json: JSONObject): HostDiscoveryStatusDto {
+            val defaultsObj = json.optJSONObject("defaults")
+            val aArr = json.optJSONArray("accounts") ?: JSONArray()
+            val accounts = (0 until aArr.length()).mapNotNull { aArr.optJSONObject(it)?.let(ShadowAccountDto::fromJson) }
+            return HostDiscoveryStatusDto(
+                discoveryEpoch = json.optLong("discovery_epoch", 0L),
+                probeStage = json.optString("probe_stage"),
+                debounced = json.optBoolean("debounced", false),
+                retryAfterMs = json.optLong("retry_after_ms", 0L),
+                defaults = defaultsObj?.let(HostDetectedDefaultsDto::fromJson) ?: HostDetectedDefaultsDto(),
+                accounts = accounts,
+            )
+        }
+    }
+}
+
+data class ConfigExplainEntryDto(
+    val key: String,
+    val valueRedacted: String,
+    val source: Int,
+) {
+    fun sourceLabel(): String = when (source) {
+        0 -> "built-in"
+        1 -> "host-detected"
+        2 -> "user-global"
+        3 -> "trusted-repo-head"
+        4 -> "cli"
+        5 -> "org-mdm"
+        else -> "unknown"
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject): ConfigExplainEntryDto = ConfigExplainEntryDto(
+            key = json.optString("key"),
+            valueRedacted = json.optString("value_redacted"),
+            source = json.optInt("source", -1),
+        )
+    }
+}
+
+data class ConfigExplainRespDto(
+    val entries: List<ConfigExplainEntryDto> = emptyList(),
+) {
+    companion object {
+        fun fromJson(json: JSONObject): ConfigExplainRespDto {
+            val arr = json.optJSONArray("entries") ?: JSONArray()
+            val entries = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(ConfigExplainEntryDto::fromJson) }
+            return ConfigExplainRespDto(entries = entries)
+        }
+    }
+}

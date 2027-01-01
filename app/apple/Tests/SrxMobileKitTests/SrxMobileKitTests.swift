@@ -1898,4 +1898,102 @@ final class SrxMobileKitTests: XCTestCase {
         XCTAssertFalse(state.repoOverrideRejected)
         XCTAssertFalse(state.onScrollDelta(80))
     }
+
+    func testHostDiscoveryDtosPostcardTagsAndKioskGuards() async throws {
+        let statusJson = Data("""
+        {
+          "discovery_epoch": 7,
+          "probe_stage": "FullReady",
+          "debounced": false,
+          "retry_after_ms": 0,
+          "defaults": {
+            "path_entries": ["/usr/bin", "/opt/homebrew/bin"],
+            "git_user_name": "Alice",
+            "git_user_email": "alice@example.com",
+            "ssh_pub_keys": ["id_ed25519.pub"],
+            "proxy_hints": [
+              {
+                "env_key": "HTTPS_PROXY",
+                "redacted_url": "http://proxy.internal:8080",
+                "credentials_stripped": true,
+                "verdict": "Allowed"
+              }
+            ]
+          },
+          "accounts": [
+            {
+              "account_fp": "fp-claude",
+              "provider": "anthropic",
+              "handle_label": "work",
+              "default_billing_class": "api",
+              "trust_ring_hint": "personal",
+              "observed": "ActiveLocal",
+              "verdict": "Allowed",
+              "source_kind": "env",
+              "usage_source": "none"
+            }
+          ]
+        }
+        """.utf8)
+        let status = try JSONDecoder().decode(HostDiscoveryStatusDto.self, from: statusJson)
+        XCTAssertEqual(status.discoveryEpoch, 7)
+        XCTAssertEqual(status.defaults.pathEntries.count, 2)
+        XCTAssertEqual(status.defaults.proxyHints.first?.credentialsStripped, true)
+        XCTAssertEqual(status.accounts.first?.provider, "anthropic")
+
+        let explainJson = Data("""
+        {
+          "entries": [
+            {"key": "path", "value_redacted": "/usr/bin", "source": 1}
+          ]
+        }
+        """.utf8)
+        let explain = try JSONDecoder().decode(ConfigExplainRespDto.self, from: explainJson)
+        XCTAssertEqual(explain.entries.first?.sourceLabel, "host-detected")
+
+        let snap = SrxHostDiscoverySnapshot(
+            discoveryEpoch: 7,
+            probeStage: "FullReady",
+            pathEntryCount: 2,
+            sshKeyCount: 1,
+            proxyHintCount: 1,
+            gitIdentityPresent: true,
+            accounts: [
+                SrxHostDiscoveryAccount(
+                    accountFp: "fp-claude",
+                    provider: "anthropic",
+                    handleLabel: "work",
+                    observed: "ActiveLocal",
+                    verdict: "Allowed",
+                    usageSource: "none"
+                )
+            ]
+        )
+        let syncBytes = SrxTailPostcardCodec.encodeSyncHostDiscovery(snap)
+        XCTAssertEqual(syncBytes.first, 39)
+        let getBytes = SrxTailPostcardCodec.encodeGetHostDiscovery()
+        XCTAssertEqual(getBytes, Data([40]))
+
+        let bridge = SrxMobileBridge()
+        let updated = try bridge.syncHostDiscovery(snap)
+        XCTAssertEqual(updated, SrxHostDiscoveryUpdated(discoveryEpoch: 7, accountCount: 1))
+        let ev = try bridge.pollDecodedEvent()
+        XCTAssertEqual(ev, .hostDiscoveryEpochChanged(discoveryEpoch: 7, accountCount: 1))
+        let loaded = try bridge.getHostDiscovery()
+        XCTAssertEqual(loaded, snap)
+
+        let kiosk = GatewayClient(baseUrl: "http://127.0.0.1:7840", token: "tok", tvKiosk: true)
+        do {
+            _ = try await kiosk.fetchHostDiscoveryStatus()
+            XCTFail("expected tvKiosk rejection for fetchHostDiscoveryStatus")
+        } catch {}
+        do {
+            _ = try await kiosk.rescanHostDiscovery()
+            XCTFail("expected tvKiosk rejection for rescanHostDiscovery")
+        } catch {}
+        do {
+            _ = try await kiosk.explainConfig(keys: ["path"])
+            XCTFail("expected tvKiosk rejection for explainConfig")
+        } catch {}
+    }
 }

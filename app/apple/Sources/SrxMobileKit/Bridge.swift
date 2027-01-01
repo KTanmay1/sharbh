@@ -72,6 +72,132 @@ public struct SrxSseChunkApplied: Equatable, Sendable {
     }
 }
 
+/// Non-PII discovered account row carried in `MobileHostDiscoverySnapshot`.
+public struct SrxHostDiscoveryAccount: Equatable, Sendable {
+    public let accountFp: String
+    public let provider: String
+    public let handleLabel: String
+    public let observed: String
+    public let verdict: String
+    public let usageSource: String
+
+    public init(
+        accountFp: String,
+        provider: String,
+        handleLabel: String,
+        observed: String,
+        verdict: String,
+        usageSource: String
+    ) {
+        self.accountFp = accountFp
+        self.provider = provider
+        self.handleLabel = handleLabel
+        self.observed = observed
+        self.verdict = verdict
+        self.usageSource = usageSource
+    }
+
+    func encode(into out: inout Data) {
+        SrxPostcardEncoder.writeString(accountFp, into: &out)
+        SrxPostcardEncoder.writeString(provider, into: &out)
+        SrxPostcardEncoder.writeString(handleLabel, into: &out)
+        SrxPostcardEncoder.writeString(observed, into: &out)
+        SrxPostcardEncoder.writeString(verdict, into: &out)
+        SrxPostcardEncoder.writeString(usageSource, into: &out)
+    }
+
+    static func decode(from dec: inout SrxPostcardDecoder) throws -> Self {
+        Self(
+            accountFp: try dec.readString(),
+            provider: try dec.readString(),
+            handleLabel: try dec.readString(),
+            observed: try dec.readString(),
+            verdict: try dec.readString(),
+            usageSource: try dec.readString()
+        )
+    }
+}
+
+/// Ephemeral host discovery summary carried in tail-only `SyncHostDiscovery` / `GetHostDiscovery`.
+public struct SrxHostDiscoverySnapshot: Equatable, Sendable {
+    public let discoveryEpoch: UInt64
+    public let probeStage: String
+    public let pathEntryCount: UInt16
+    public let sshKeyCount: UInt16
+    public let proxyHintCount: UInt16
+    public let gitIdentityPresent: Bool
+    public let accounts: [SrxHostDiscoveryAccount]
+
+    public init(
+        discoveryEpoch: UInt64,
+        probeStage: String,
+        pathEntryCount: UInt16,
+        sshKeyCount: UInt16,
+        proxyHintCount: UInt16,
+        gitIdentityPresent: Bool,
+        accounts: [SrxHostDiscoveryAccount]
+    ) {
+        self.discoveryEpoch = discoveryEpoch
+        self.probeStage = probeStage
+        self.pathEntryCount = pathEntryCount
+        self.sshKeyCount = sshKeyCount
+        self.proxyHintCount = proxyHintCount
+        self.gitIdentityPresent = gitIdentityPresent
+        self.accounts = accounts
+    }
+
+    func encode(into out: inout Data) {
+        SrxPostcardEncoder.writeVarint(discoveryEpoch, into: &out)
+        SrxPostcardEncoder.writeString(probeStage, into: &out)
+        SrxPostcardEncoder.writeVarint(UInt64(pathEntryCount), into: &out)
+        SrxPostcardEncoder.writeVarint(UInt64(sshKeyCount), into: &out)
+        SrxPostcardEncoder.writeVarint(UInt64(proxyHintCount), into: &out)
+        SrxPostcardEncoder.writeBool(gitIdentityPresent, into: &out)
+        SrxPostcardEncoder.writeVarint(UInt64(accounts.count), into: &out)
+        for account in accounts {
+            account.encode(into: &out)
+        }
+    }
+
+    static func decode(from dec: inout SrxPostcardDecoder) throws -> Self {
+        let epoch = try dec.readVarint()
+        let stage = try dec.readString()
+        let pathCount = try dec.readU16()
+        let sshCount = try dec.readU16()
+        let proxyCount = try dec.readU16()
+        let gitPresent = try dec.readBool()
+        let count = try dec.readVarint()
+        guard count <= 64 else {
+            throw SrxMobileError.decodeError
+        }
+        var accounts: [SrxHostDiscoveryAccount] = []
+        accounts.reserveCapacity(Int(count))
+        for _ in 0..<count {
+            accounts.append(try SrxHostDiscoveryAccount.decode(from: &dec))
+        }
+        return Self(
+            discoveryEpoch: epoch,
+            probeStage: stage,
+            pathEntryCount: pathCount,
+            sshKeyCount: sshCount,
+            proxyHintCount: proxyCount,
+            gitIdentityPresent: gitPresent,
+            accounts: accounts
+        )
+    }
+}
+
+/// Response returned by `MobileRequest::SyncHostDiscovery`.
+public struct SrxHostDiscoveryUpdated: Equatable, Sendable {
+    public let discoveryEpoch: UInt64
+    public let accountCount: UInt64
+
+    public init(discoveryEpoch: UInt64, accountCount: UInt64) {
+        self.discoveryEpoch = discoveryEpoch
+        self.accountCount = accountCount
+    }
+}
+
 /// Decoded `MobileEvent` frame emitted by `srx_mobile_poll_event`.
 public enum SrxMobileEvent: Equatable, Sendable {
     case lifecycleChanged(SrxLifecyclePhase)
@@ -81,6 +207,7 @@ public enum SrxMobileEvent: Equatable, Sendable {
     case quotaRevisionChanged(revision: UInt64, alertActive: Bool)
     case sessionDeltaBatch(sessionId: [UInt8], seq: UInt64, opsJson: Data)
     case terminalGridPatch(sessionId: [UInt8], rows: [SrxTerminalGridRow])
+    case hostDiscoveryEpochChanged(discoveryEpoch: UInt64, accountCount: UInt16)
     case unknown(tag: UInt64, raw: Data)
 }
 
@@ -88,7 +215,11 @@ public enum SrxMobileEvent: Equatable, Sendable {
 public enum SrxTailPostcardCodec {
     public static let reqIngestSseChunk: UInt64 = 25
     public static let reqApplyTerminalGridPatch: UInt64 = 26
+    public static let reqSyncHostDiscovery: UInt64 = 39
+    public static let reqGetHostDiscovery: UInt64 = 40
     public static let respSseChunkApplied: UInt64 = 21
+    public static let respHostDiscoveryUpdated: UInt64 = 29
+    public static let respHostDiscoveryState: UInt64 = 30
 
     public static let evLifecycleChanged: UInt64 = 0
     public static let evApprovalReady: UInt64 = 1
@@ -98,6 +229,47 @@ public enum SrxTailPostcardCodec {
     public static let evQuotaRevisionChanged: UInt64 = 5
     public static let evSessionDeltaBatch: UInt64 = 6
     public static let evTerminalGridPatch: UInt64 = 7
+    public static let evHostDiscoveryEpochChanged: UInt64 = 14
+
+    public static func encodeSyncHostDiscovery(_ snapshot: SrxHostDiscoverySnapshot) -> Data {
+        var out = Data()
+        SrxPostcardEncoder.writeVarint(reqSyncHostDiscovery, into: &out)
+        snapshot.encode(into: &out)
+        return out
+    }
+
+    public static func encodeGetHostDiscovery() -> Data {
+        var out = Data()
+        SrxPostcardEncoder.writeVarint(reqGetHostDiscovery, into: &out)
+        return out
+    }
+
+    public static func decodeHostDiscoveryUpdated(_ data: Data) throws -> SrxHostDiscoveryUpdated {
+        var dec = SrxPostcardDecoder(data)
+        let tag = try dec.readVarint()
+        guard tag == respHostDiscoveryUpdated else {
+            throw SrxMobileError.decodeError
+        }
+        let discoveryEpoch = try dec.readVarint()
+        let accountCount = try dec.readVarint()
+        guard dec.isAtEnd else {
+            throw SrxMobileError.decodeError
+        }
+        return SrxHostDiscoveryUpdated(discoveryEpoch: discoveryEpoch, accountCount: accountCount)
+    }
+
+    public static func decodeHostDiscoveryState(_ data: Data) throws -> SrxHostDiscoverySnapshot {
+        var dec = SrxPostcardDecoder(data)
+        let tag = try dec.readVarint()
+        guard tag == respHostDiscoveryState else {
+            throw SrxMobileError.decodeError
+        }
+        let snapshot = try SrxHostDiscoverySnapshot.decode(from: &dec)
+        guard dec.isAtEnd else {
+            throw SrxMobileError.decodeError
+        }
+        return snapshot
+    }
 
     public static func encodeIngestSseChunk(_ chunk: Data) -> Data {
         var out = Data()
@@ -190,6 +362,16 @@ public enum SrxTailPostcardCodec {
                 throw SrxMobileError.decodeError
             }
             return .terminalGridPatch(sessionId: sessionId, rows: rows)
+        case evHostDiscoveryEpochChanged:
+            let discoveryEpoch = try dec.readVarint()
+            let accountCount = try dec.readU16()
+            guard dec.isAtEnd else {
+                throw SrxMobileError.decodeError
+            }
+            return .hostDiscoveryEpochChanged(
+                discoveryEpoch: discoveryEpoch,
+                accountCount: accountCount
+            )
         default:
             return .unknown(tag: tag, raw: data)
         }
@@ -223,6 +405,20 @@ public extension SrxMobileBridge {
             return nil
         }
         return try SrxTailPostcardCodec.decodeEvent(raw)
+    }
+
+    /// Syncs a host discovery summary into `libsrx_mobile` (`MobileRequest::SyncHostDiscovery`).
+    func syncHostDiscovery(_ snapshot: SrxHostDiscoverySnapshot) throws -> SrxHostDiscoveryUpdated {
+        let req = SrxTailPostcardCodec.encodeSyncHostDiscovery(snapshot)
+        let resp = try sendFrame(req)
+        return try SrxTailPostcardCodec.decodeHostDiscoveryUpdated(resp)
+    }
+
+    /// Reads the stored host discovery summary from `libsrx_mobile` (`MobileRequest::GetHostDiscovery`).
+    func getHostDiscovery() throws -> SrxHostDiscoverySnapshot {
+        let req = SrxTailPostcardCodec.encodeGetHostDiscovery()
+        let resp = try sendFrame(req)
+        return try SrxTailPostcardCodec.decodeHostDiscoveryState(resp)
     }
 }
 

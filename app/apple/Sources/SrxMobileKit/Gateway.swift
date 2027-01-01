@@ -1930,6 +1930,32 @@ public final class GatewayClient: @unchecked Sendable {
         try decoder.decode(PoolStatusDto.self, from: await getData("/api/v1/auth/pool"))
     }
 
+    /// Reads offline host discovery status (`GET /api/v1/host-discovery/status`, blocked in TV kiosk mode).
+    public func fetchHostDiscoveryStatus() async throws -> HostDiscoveryStatusDto {
+        try ensureWritable()
+        return try decoder.decode(
+            HostDiscoveryStatusDto.self,
+            from: await getData("/api/v1/host-discovery/status")
+        )
+    }
+
+    /// Triggers an offline host discovery rescan (`POST /api/v1/host-discovery/rescan`, blocked in TV kiosk mode).
+    public func rescanHostDiscovery() async throws -> HostDiscoveryStatusDto {
+        try ensureWritable()
+        let data = try await postData("/api/v1/host-discovery/rescan", body: [:])
+        return try decoder.decode(HostDiscoveryStatusDto.self, from: data)
+    }
+
+    /// Explains resolved configuration provenance (`POST /api/v1/config/explain`, blocked in TV kiosk mode).
+    public func explainConfig(keys: [String] = []) async throws -> ConfigExplainRespDto {
+        try ensureWritable()
+        guard keys.count <= 64 else {
+            throw GatewayError.invalidResponse
+        }
+        let data = try await postData("/api/v1/config/explain", body: ["keys": keys])
+        return try decoder.decode(ConfigExplainRespDto.self, from: data)
+    }
+
     /// Executes an operator credential pool action (`POST /api/v1/auth/pool/action`, blocked in TV kiosk mode).
     public func runPoolAction(
         action: String,

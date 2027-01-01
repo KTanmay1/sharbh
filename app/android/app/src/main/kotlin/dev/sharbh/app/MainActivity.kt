@@ -313,6 +313,11 @@ class MainActivity : FragmentActivity() {
                                         needsRefresh = true
                                         mainHandler.post { quotaRefreshSeq += 1 }
                                     }
+                                    is MobileEvent.HostDiscoveryEpochChanged -> {
+                                        if (!tvKiosk) {
+                                            mainHandler.post { quotaRefreshSeq += 1 }
+                                        }
+                                    }
                                     is MobileEvent.NetworkResetRequired -> {
                                         mainHandler.post { statusBanner = "Network changed; reconnecting stream" }
                                     }

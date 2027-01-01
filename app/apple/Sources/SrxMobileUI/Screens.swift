@@ -3258,6 +3258,32 @@ struct QuotaScreen: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if !store.client.tvKiosk, let hd = store.hostDiscovery {
+                Section("Host Discovery") {
+                    let gitState = (hd.defaults.gitUserName != nil || hd.defaults.gitUserEmail != nil) ? "present" : "none"
+                    Text("Shadow Defaults (HostDetected): stage \(hd.probeStage) · epoch \(hd.discoveryEpoch) · PATH \(hd.defaults.pathEntries.count) · SSH \(hd.defaults.sshPubKeys.count) · git \(gitState) · proxies \(hd.defaults.proxyHints.count)")
+                        .font(.caption.monospaced())
+                    Button("Rescan host accounts") {
+                        Task { await store.refreshHostDiscovery(rescan: true) }
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: minTarget)
+                    Text("Detected Accounts (Live Inventory): \(hd.accounts.count)")
+                        .font(.caption.bold())
+                    let hasActive = hd.accounts.contains { acct in
+                        (acct.observed == "ActiveLocal" || acct.observed == "Promoted") && acct.verdict == "Allowed"
+                    }
+                    ForEach(hd.accounts) { acct in
+                        Text("\(acct.provider) · \(acct.accountFp) · \(acct.observed) · \(acct.verdict) · usage \(acct.usageSource)")
+                            .font(.caption2.monospaced())
+                    }
+                    if !hasActive {
+                        Text("No active accounts detected. Run srx auth activate or srx wrap.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
         .navigationTitle("Quota")
         .task { await store.refreshQuotaAndPool() }

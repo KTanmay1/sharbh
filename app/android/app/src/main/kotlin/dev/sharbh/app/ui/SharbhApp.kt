@@ -5446,6 +5446,7 @@ private fun QuotaScreen(
     val scope = rememberCoroutineScope()
     var quotaSummary by remember { mutableStateOf<QuotaSummaryDto?>(null) }
     var poolStatus by remember { mutableStateOf<PoolStatusDto?>(null) }
+    var hostDiscovery by remember { mutableStateOf<HostDiscoveryStatusDto?>(null) }
     var lastActiveAccount by remember { mutableStateOf<dev.sharbh.app.net.QuotaFormatting.QuotaActiveRef?>(null) }
     var rotationNotice by remember { mutableStateOf<dev.sharbh.app.net.QuotaFormatting.QuotaRotationNotice?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
@@ -5493,6 +5494,13 @@ private fun QuotaScreen(
         }
         quotaSummary = nextQuota
         poolStatus = nextPool
+        hostDiscovery = if (client.tvKiosk) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { client.fetchHostDiscoveryStatus() }.getOrNull()
+            }
+        }
         if (nextQuota != null) {
             val (notice, nextRef) = dev.sharbh.app.net.QuotaFormatting.detectRotation(
                 previous = lastActiveAccount,
@@ -5736,6 +5744,55 @@ private fun QuotaScreen(
                             }
                         } else {
                             Text("TV kiosk mode is read-only", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+        val hd = if (client.tvKiosk) null else hostDiscovery
+        if (hd != null) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Host Discovery", style = MaterialTheme.typography.titleMedium)
+                        val gitState = if (hd.defaults.gitUserName != null || hd.defaults.gitUserEmail != null) "present" else "none"
+                        Text(
+                            "Shadow Defaults (HostDetected): stage ${hd.probeStage} · epoch ${hd.discoveryEpoch} · PATH ${hd.defaults.pathEntries.size} · SSH ${hd.defaults.sshPubKeys.size} · git $gitState · proxies ${hd.defaults.proxyHints.size}",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
+                            onClick = {
+                                scope.launch {
+                                    val next = withContext(Dispatchers.IO) {
+                                        runCatching { client.rescanHostDiscovery() }.getOrNull()
+                                    }
+                                    if (next != null) {
+                                        val cur = hostDiscovery
+                                        if (cur == null || next.discoveryEpoch >= cur.discoveryEpoch) {
+                                            hostDiscovery = next
+                                        }
+                                    }
+                                }
+                            },
+                        ) { Text("Rescan host accounts") }
+                        Text("Detected Accounts (Live Inventory): ${hd.accounts.size}", style = MaterialTheme.typography.labelMedium)
+                        val hasActive = hd.accounts.any { acct ->
+                            (acct.observed == "ActiveLocal" || acct.observed == "Promoted") && acct.verdict == "Allowed"
+                        }
+                        hd.accounts.forEach { acct ->
+                            Text(
+                                "${acct.provider} · ${acct.accountFp} · ${acct.observed} · ${acct.verdict} · usage ${acct.usageSource}",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (!hasActive) {
+                            Text(
+                                "No active accounts detected. Run srx auth activate or srx wrap.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                 }

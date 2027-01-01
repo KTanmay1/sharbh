@@ -23,6 +23,33 @@ data class SseChunkApplied(
     val resyncRequired: Boolean,
 )
 
+/** Non-PII discovered account row carried in `MobileHostDiscoverySnapshot`. */
+data class MobileHostDiscoveryAccount(
+    val accountFp: String,
+    val provider: String,
+    val handleLabel: String,
+    val observed: String,
+    val verdict: String,
+    val usageSource: String,
+)
+
+/** Ephemeral host discovery summary carried in tail-only `SyncHostDiscovery` / `GetHostDiscovery`. */
+data class MobileHostDiscoverySnapshot(
+    val discoveryEpoch: Long,
+    val probeStage: String,
+    val pathEntryCount: Int,
+    val sshKeyCount: Int,
+    val proxyHintCount: Int,
+    val gitIdentityPresent: Boolean,
+    val accounts: List<MobileHostDiscoveryAccount>,
+)
+
+/** Response returned by `MobileRequest::SyncHostDiscovery`. */
+data class HostDiscoveryUpdated(
+    val discoveryEpoch: Long,
+    val accountCount: Long,
+)
+
 /** Decoded `MobileEvent` frame emitted by `srx_mobile_poll_event`. */
 sealed class MobileEvent {
     data class LifecycleChanged(val phase: LifecyclePhase) : MobileEvent()
@@ -32,6 +59,7 @@ sealed class MobileEvent {
     data class QuotaRevisionChanged(val revision: Long, val alertActive: Boolean) : MobileEvent()
     data class SessionDeltaBatch(val sessionId: ByteArray, val seq: Long, val opsJson: ByteArray) : MobileEvent()
     data class TerminalGridPatch(val sessionId: ByteArray, val rows: List<TerminalGridRow>) : MobileEvent()
+    data class HostDiscoveryEpochChanged(val discoveryEpoch: Long, val accountCount: Int) : MobileEvent()
     data class Unknown(val tag: ULong, val raw: ByteArray) : MobileEvent()
 }
 
@@ -39,7 +67,11 @@ sealed class MobileEvent {
 object SrxTailPostcardCodec {
     const val REQ_INGEST_SSE_CHUNK: ULong = 25UL
     const val REQ_APPLY_TERMINAL_GRID_PATCH: ULong = 26UL
+    const val REQ_SYNC_HOST_DISCOVERY: ULong = 39UL
+    const val REQ_GET_HOST_DISCOVERY: ULong = 40UL
     const val RESP_SSE_CHUNK_APPLIED: ULong = 21UL
+    const val RESP_HOST_DISCOVERY_UPDATED: ULong = 29UL
+    const val RESP_HOST_DISCOVERY_STATE: ULong = 30UL
 
     const val EV_LIFECYCLE_CHANGED: ULong = 0UL
     const val EV_APPROVAL_READY: ULong = 1UL
@@ -48,6 +80,81 @@ object SrxTailPostcardCodec {
     const val EV_QUOTA_REVISION_CHANGED: ULong = 5UL
     const val EV_SESSION_DELTA_BATCH: ULong = 6UL
     const val EV_TERMINAL_GRID_PATCH: ULong = 7UL
+    const val EV_HOST_DISCOVERY_EPOCH_CHANGED: ULong = 14UL
+
+    fun encodeSyncHostDiscovery(snapshot: MobileHostDiscoverySnapshot): ByteArray {
+        require(snapshot.accounts.size <= 64) { "host discovery accounts exceed 64" }
+        val enc = SrxPostcardEncoder()
+            .writeVarint(REQ_SYNC_HOST_DISCOVERY)
+            .writeVarint(snapshot.discoveryEpoch.toULong())
+            .writeString(snapshot.probeStage)
+            .writeVarint(snapshot.pathEntryCount.coerceIn(0, UShort.MAX_VALUE.toInt()).toULong())
+            .writeVarint(snapshot.sshKeyCount.coerceIn(0, UShort.MAX_VALUE.toInt()).toULong())
+            .writeVarint(snapshot.proxyHintCount.coerceIn(0, UShort.MAX_VALUE.toInt()).toULong())
+            .writeBool(snapshot.gitIdentityPresent)
+            .writeVarint(snapshot.accounts.size.toULong())
+        for (acct in snapshot.accounts) {
+            enc.writeString(acct.accountFp)
+            enc.writeString(acct.provider)
+            enc.writeString(acct.handleLabel)
+            enc.writeString(acct.observed)
+            enc.writeString(acct.verdict)
+            enc.writeString(acct.usageSource)
+        }
+        return enc.toByteArray()
+    }
+
+    fun encodeGetHostDiscovery(): ByteArray =
+        SrxPostcardEncoder()
+            .writeVarint(REQ_GET_HOST_DISCOVERY)
+            .toByteArray()
+
+    fun decodeHostDiscoveryUpdated(payload: ByteArray): HostDiscoveryUpdated {
+        val dec = SrxPostcardDecoder(payload)
+        val tag = dec.readVarint()
+        require(tag == RESP_HOST_DISCOVERY_UPDATED) { "unexpected HostDiscoveryUpdated tag: $tag" }
+        val epoch = dec.readVarint().toLong()
+        val count = dec.readVarint().toLong()
+        dec.requireEnd()
+        return HostDiscoveryUpdated(discoveryEpoch = epoch, accountCount = count)
+    }
+
+    fun decodeHostDiscoveryState(payload: ByteArray): MobileHostDiscoverySnapshot {
+        val dec = SrxPostcardDecoder(payload)
+        val tag = dec.readVarint()
+        require(tag == RESP_HOST_DISCOVERY_STATE) { "unexpected HostDiscoveryState tag: $tag" }
+        val epoch = dec.readVarint().toLong()
+        val stage = dec.readString()
+        val pathCount = dec.readU16()
+        val sshCount = dec.readU16()
+        val proxyCount = dec.readU16()
+        val gitPresent = dec.readBool()
+        val count = dec.readVarint()
+        require(count <= 64UL) { "host discovery account count exceeds bound: $count" }
+        val accounts = ArrayList<MobileHostDiscoveryAccount>(count.toInt())
+        repeat(count.toInt()) {
+            accounts.add(
+                MobileHostDiscoveryAccount(
+                    accountFp = dec.readString(),
+                    provider = dec.readString(),
+                    handleLabel = dec.readString(),
+                    observed = dec.readString(),
+                    verdict = dec.readString(),
+                    usageSource = dec.readString(),
+                ),
+            )
+        }
+        dec.requireEnd()
+        return MobileHostDiscoverySnapshot(
+            discoveryEpoch = epoch,
+            probeStage = stage,
+            pathEntryCount = pathCount,
+            sshKeyCount = sshCount,
+            proxyHintCount = proxyCount,
+            gitIdentityPresent = gitPresent,
+            accounts = accounts,
+        )
+    }
 
     fun encodeIngestSseChunk(chunk: ByteArray): ByteArray =
         SrxPostcardEncoder()
@@ -129,6 +236,12 @@ object SrxTailPostcardCodec {
                 dec.requireEnd()
                 MobileEvent.TerminalGridPatch(sessionId = sessionId, rows = rows)
             }
+            EV_HOST_DISCOVERY_EPOCH_CHANGED -> {
+                val epoch = dec.readVarint().toLong()
+                val accountCount = dec.readU16()
+                dec.requireEnd()
+                MobileEvent.HostDiscoveryEpochChanged(discoveryEpoch = epoch, accountCount = accountCount)
+            }
             else -> MobileEvent.Unknown(tag = tag, raw = payload)
         }
     }
@@ -145,6 +258,16 @@ fun SrxMobileBridge.applyTerminalGridPatch(
 ): SseChunkApplied {
     val req = SrxTailPostcardCodec.encodeApplyTerminalGridPatch(sessionId, rows)
     return SrxTailPostcardCodec.decodeSseChunkApplied(sendFrame(req))
+}
+
+fun SrxMobileBridge.syncHostDiscovery(snapshot: MobileHostDiscoverySnapshot): HostDiscoveryUpdated {
+    val req = SrxTailPostcardCodec.encodeSyncHostDiscovery(snapshot)
+    return SrxTailPostcardCodec.decodeHostDiscoveryUpdated(sendFrame(req))
+}
+
+fun SrxMobileBridge.getHostDiscovery(): MobileHostDiscoverySnapshot {
+    val req = SrxTailPostcardCodec.encodeGetHostDiscovery()
+    return SrxTailPostcardCodec.decodeHostDiscoveryState(sendFrame(req))
 }
 
 fun SrxMobileBridge.pollDecodedEvent(): MobileEvent? {

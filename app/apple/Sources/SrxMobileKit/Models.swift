@@ -3750,3 +3750,221 @@ public struct RoamDocsRespDto: Codable, Equatable, Sendable {
         self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
     }
 }
+
+/// Redacted HTTP proxy hint returned by `GET /api/v1/host-discovery/status`.
+public struct ProxyHintDto: Codable, Equatable, Sendable {
+    public let envKey: String
+    public let redactedUrl: String
+    public let credentialsStripped: Bool
+    public let verdict: String
+
+    public init(envKey: String, redactedUrl: String, credentialsStripped: Bool, verdict: String) {
+        self.envKey = envKey
+        self.redactedUrl = redactedUrl
+        self.credentialsStripped = credentialsStripped
+        self.verdict = verdict
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case verdict
+        case envKey = "env_key"
+        case redactedUrl = "redacted_url"
+        case credentialsStripped = "credentials_stripped"
+    }
+}
+
+/// Read-only `HostDetected` shadow defaults returned by `GET /api/v1/host-discovery/status`.
+public struct HostDetectedDefaultsDto: Codable, Equatable, Sendable {
+    public let pathEntries: [String]
+    public let gitUserName: String?
+    public let gitUserEmail: String?
+    public let gitSigningKey: String?
+    public let gpgFormat: String?
+    public let sshPubKeys: [String]
+    public let proxyHints: [ProxyHintDto]
+
+    public init(
+        pathEntries: [String] = [],
+        gitUserName: String? = nil,
+        gitUserEmail: String? = nil,
+        gitSigningKey: String? = nil,
+        gpgFormat: String? = nil,
+        sshPubKeys: [String] = [],
+        proxyHints: [ProxyHintDto] = []
+    ) {
+        self.pathEntries = pathEntries
+        self.gitUserName = gitUserName
+        self.gitUserEmail = gitUserEmail
+        self.gitSigningKey = gitSigningKey
+        self.gpgFormat = gpgFormat
+        self.sshPubKeys = sshPubKeys
+        self.proxyHints = proxyHints
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.pathEntries = try c.decodeIfPresent([String].self, forKey: .pathEntries) ?? []
+        self.gitUserName = try c.decodeIfPresent(String.self, forKey: .gitUserName)
+        self.gitUserEmail = try c.decodeIfPresent(String.self, forKey: .gitUserEmail)
+        self.gitSigningKey = try c.decodeIfPresent(String.self, forKey: .gitSigningKey)
+        self.gpgFormat = try c.decodeIfPresent(String.self, forKey: .gpgFormat)
+        self.sshPubKeys = try c.decodeIfPresent([String].self, forKey: .sshPubKeys) ?? []
+        self.proxyHints = try c.decodeIfPresent([ProxyHintDto].self, forKey: .proxyHints) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pathEntries = "path_entries"
+        case gitUserName = "git_user_name"
+        case gitUserEmail = "git_user_email"
+        case gitSigningKey = "git_signing_key"
+        case gpgFormat = "gpg_format"
+        case sshPubKeys = "ssh_pub_keys"
+        case proxyHints = "proxy_hints"
+    }
+}
+
+/// Non-PII discovered account row returned by `GET /api/v1/host-discovery/status`.
+public struct ShadowAccountDto: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { accountFp }
+    public let accountFp: String
+    public let provider: String
+    public let handleLabel: String
+    public let defaultBillingClass: String
+    public let trustRingHint: String
+    public let observed: String
+    public let verdict: String
+    public let sourceKind: String
+    public let usageSource: String
+
+    public init(
+        accountFp: String,
+        provider: String,
+        handleLabel: String,
+        defaultBillingClass: String,
+        trustRingHint: String,
+        observed: String,
+        verdict: String,
+        sourceKind: String,
+        usageSource: String = "none"
+    ) {
+        self.accountFp = accountFp
+        self.provider = provider
+        self.handleLabel = handleLabel
+        self.defaultBillingClass = defaultBillingClass
+        self.trustRingHint = trustRingHint
+        self.observed = observed
+        self.verdict = verdict
+        self.sourceKind = sourceKind
+        self.usageSource = usageSource
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accountFp = try c.decode(String.self, forKey: .accountFp)
+        self.provider = try c.decode(String.self, forKey: .provider)
+        self.handleLabel = try c.decode(String.self, forKey: .handleLabel)
+        self.defaultBillingClass = try c.decode(String.self, forKey: .defaultBillingClass)
+        self.trustRingHint = try c.decode(String.self, forKey: .trustRingHint)
+        self.observed = try c.decode(String.self, forKey: .observed)
+        self.verdict = try c.decode(String.self, forKey: .verdict)
+        self.sourceKind = try c.decode(String.self, forKey: .sourceKind)
+        self.usageSource = try c.decodeIfPresent(String.self, forKey: .usageSource) ?? "none"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case provider, observed, verdict
+        case accountFp = "account_fp"
+        case handleLabel = "handle_label"
+        case defaultBillingClass = "default_billing_class"
+        case trustRingHint = "trust_ring_hint"
+        case sourceKind = "source_kind"
+        case usageSource = "usage_source"
+    }
+}
+
+/// Offline host discovery snapshot returned by `GET /api/v1/host-discovery/status`.
+public struct HostDiscoveryStatusDto: Codable, Equatable, Sendable {
+    public let discoveryEpoch: UInt64
+    public let probeStage: String
+    public let debounced: Bool
+    public let retryAfterMs: UInt32
+    public let defaults: HostDetectedDefaultsDto
+    public let accounts: [ShadowAccountDto]
+
+    public init(
+        discoveryEpoch: UInt64,
+        probeStage: String,
+        debounced: Bool = false,
+        retryAfterMs: UInt32 = 0,
+        defaults: HostDetectedDefaultsDto = HostDetectedDefaultsDto(),
+        accounts: [ShadowAccountDto] = []
+    ) {
+        self.discoveryEpoch = discoveryEpoch
+        self.probeStage = probeStage
+        self.debounced = debounced
+        self.retryAfterMs = retryAfterMs
+        self.defaults = defaults
+        self.accounts = accounts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.discoveryEpoch = try c.decode(UInt64.self, forKey: .discoveryEpoch)
+        self.probeStage = try c.decode(String.self, forKey: .probeStage)
+        self.debounced = try c.decodeIfPresent(Bool.self, forKey: .debounced) ?? false
+        self.retryAfterMs = try c.decodeIfPresent(UInt32.self, forKey: .retryAfterMs) ?? 0
+        self.defaults = try c.decodeIfPresent(HostDetectedDefaultsDto.self, forKey: .defaults) ?? HostDetectedDefaultsDto()
+        self.accounts = try c.decodeIfPresent([ShadowAccountDto].self, forKey: .accounts) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case debounced, defaults, accounts
+        case discoveryEpoch = "discovery_epoch"
+        case probeStage = "probe_stage"
+        case retryAfterMs = "retry_after_ms"
+    }
+}
+
+/// Provenance entry returned by `POST /api/v1/config/explain`.
+public struct ConfigExplainEntryDto: Codable, Equatable, Sendable {
+    public let key: String
+    public let valueRedacted: String
+    public let source: UInt8
+
+    public var sourceLabel: String {
+        switch source {
+        case 0: return "built-in"
+        case 1: return "host-detected"
+        case 2: return "user-global"
+        case 3: return "trusted-repo-head"
+        case 4: return "cli"
+        case 5: return "org-mdm"
+        default: return "unknown"
+        }
+    }
+
+    public init(key: String, valueRedacted: String, source: UInt8) {
+        self.key = key
+        self.valueRedacted = valueRedacted
+        self.source = source
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case key, source
+        case valueRedacted = "value_redacted"
+    }
+}
+
+/// Response returned by `POST /api/v1/config/explain`.
+public struct ConfigExplainRespDto: Codable, Equatable, Sendable {
+    public let entries: [ConfigExplainEntryDto]
+
+    public init(entries: [ConfigExplainEntryDto] = []) {
+        self.entries = entries
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.entries = try c.decodeIfPresent([ConfigExplainEntryDto].self, forKey: .entries) ?? []
+    }
+}

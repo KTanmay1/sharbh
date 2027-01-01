@@ -2435,3 +2435,143 @@ fn native_shells_use_unique_roam_ids_guard_archived_moves_and_badge_invites()
 
     Ok(())
 }
+
+#[test]
+fn native_shells_wire_host_discovery_routes_postcard_tags_and_kiosk_guards()
+-> Result<(), Box<dyn std::error::Error>> {
+    use srx_mobile::{MobileEvent, MobileRequest, MobileResponse};
+
+    let root = repo_root();
+    let gw_swift =
+        std::fs::read_to_string(root.join("app/apple/Sources/SrxMobileKit/Gateway.swift"))?;
+    let gw_kt = std::fs::read_to_string(
+        root.join("app/android/app/src/main/kotlin/dev/sharbh/app/net/GatewayClient.kt"),
+    )?;
+    let bridge_swift =
+        std::fs::read_to_string(root.join("app/apple/Sources/SrxMobileKit/Bridge.swift"))?;
+    let bridge_kt = std::fs::read_to_string(
+        root.join("app/android/app/src/main/kotlin/dev/sharbh/app/ffi/SrxMobileBridge.kt"),
+    )?;
+    let store_swift =
+        std::fs::read_to_string(root.join("app/apple/Sources/SrxMobileKit/Store.swift"))?;
+    let screens_swift =
+        std::fs::read_to_string(root.join("app/apple/Sources/SrxMobileUI/Screens.swift"))?;
+    let main_kt = std::fs::read_to_string(
+        root.join("app/android/app/src/main/kotlin/dev/sharbh/app/MainActivity.kt"),
+    )?;
+    let sharbh_kt = std::fs::read_to_string(
+        root.join("app/android/app/src/main/kotlin/dev/sharbh/app/ui/SharbhApp.kt"),
+    )?;
+
+    for (label, src, sig, route) in [
+        (
+            "Gateway.swift",
+            &gw_swift,
+            "func fetchHostDiscoveryStatus()",
+            "/api/v1/host-discovery/status",
+        ),
+        (
+            "Gateway.swift",
+            &gw_swift,
+            "func rescanHostDiscovery()",
+            "/api/v1/host-discovery/rescan",
+        ),
+        (
+            "Gateway.swift",
+            &gw_swift,
+            "func explainConfig(",
+            "/api/v1/config/explain",
+        ),
+        (
+            "GatewayClient.kt",
+            &gw_kt,
+            "fun fetchHostDiscoveryStatus()",
+            "/api/v1/host-discovery/status",
+        ),
+        (
+            "GatewayClient.kt",
+            &gw_kt,
+            "fun rescanHostDiscovery()",
+            "/api/v1/host-discovery/rescan",
+        ),
+        (
+            "GatewayClient.kt",
+            &gw_kt,
+            "fun explainConfig(",
+            "/api/v1/config/explain",
+        ),
+    ] {
+        let start = src
+            .find(sig)
+            .ok_or_else(|| format!("{label} missing {sig}"))?;
+        let window = &src[start..src.len().min(start + 512)];
+        let guard_pos = window
+            .find("ensureWritable()")
+            .ok_or_else(|| format!("{label} {sig} missing ensureWritable()"))?;
+        let route_pos = window
+            .find(route)
+            .ok_or_else(|| format!("{label} {sig} missing {route}"))?;
+        assert!(
+            guard_pos < route_pos,
+            "{label} {sig} must call ensureWritable() before {route}"
+        );
+    }
+
+    let req_sync_tag = postcard::to_allocvec(&MobileRequest::SyncHostDiscovery {
+        snapshot: srx_mobile::MobileHostDiscoverySnapshot::default(),
+    })?[0];
+    let req_get_tag = postcard::to_allocvec(&MobileRequest::GetHostDiscovery)?[0];
+    let resp_upd_tag = postcard::to_allocvec(&MobileResponse::HostDiscoveryUpdated {
+        discovery_epoch: 0,
+        account_count: 0,
+    })?[0];
+    let resp_state_tag = postcard::to_allocvec(&MobileResponse::HostDiscoveryState {
+        snapshot: srx_mobile::MobileHostDiscoverySnapshot::default(),
+    })?[0];
+    let ev_tag = postcard::to_allocvec(&MobileEvent::HostDiscoveryEpochChanged {
+        discovery_epoch: 0,
+        account_count: 0,
+    })?[0];
+    assert_eq!(
+        (
+            req_sync_tag,
+            req_get_tag,
+            resp_upd_tag,
+            resp_state_tag,
+            ev_tag
+        ),
+        (39, 40, 29, 30, 14)
+    );
+
+    for token in [
+        "reqSyncHostDiscovery: UInt64 = 39",
+        "reqGetHostDiscovery: UInt64 = 40",
+        "respHostDiscoveryUpdated: UInt64 = 29",
+        "respHostDiscoveryState: UInt64 = 30",
+        "evHostDiscoveryEpochChanged: UInt64 = 14",
+    ] {
+        assert!(bridge_swift.contains(token), "Bridge.swift missing {token}");
+    }
+    for token in [
+        "REQ_SYNC_HOST_DISCOVERY: ULong = 39UL",
+        "REQ_GET_HOST_DISCOVERY: ULong = 40UL",
+        "RESP_HOST_DISCOVERY_UPDATED: ULong = 29UL",
+        "RESP_HOST_DISCOVERY_STATE: ULong = 30UL",
+        "EV_HOST_DISCOVERY_EPOCH_CHANGED: ULong = 14UL",
+    ] {
+        assert!(
+            bridge_kt.contains(token),
+            "SrxMobileBridge.kt missing {token}"
+        );
+    }
+
+    assert!(store_swift.contains("guard !client.tvKiosk else {"));
+    assert!(store_swift.contains("hostDiscovery = nil"));
+    assert!(store_swift.contains("case .hostDiscoveryEpochChanged:"));
+    assert!(screens_swift.contains("if !store.client.tvKiosk, let hd = store.hostDiscovery"));
+    assert!(main_kt.contains("is MobileEvent.HostDiscoveryEpochChanged"));
+    assert!(main_kt.contains("if (!tvKiosk)"));
+    assert!(sharbh_kt.contains("val hd = if (client.tvKiosk) null else hostDiscovery"));
+
+    Ok(())
+}

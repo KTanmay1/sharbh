@@ -1605,6 +1605,25 @@ class GatewayClient(
     fun fetchPoolStatus(): PoolStatusDto =
         PoolStatusDto.fromJson(JSONObject(getRaw("/api/v1/auth/pool")))
 
+    fun fetchHostDiscoveryStatus(): HostDiscoveryStatusDto {
+        ensureWritable()
+        return HostDiscoveryStatusDto.fromJson(JSONObject(getRaw("/api/v1/host-discovery/status")))
+    }
+
+    fun rescanHostDiscovery(): HostDiscoveryStatusDto {
+        ensureWritable()
+        return HostDiscoveryStatusDto.fromJson(JSONObject(postRaw("/api/v1/host-discovery/rescan", JSONObject())))
+    }
+
+    fun explainConfig(keys: List<String> = emptyList()): ConfigExplainRespDto {
+        ensureWritable()
+        require(keys.size <= 64) { "config explain keys exceed 64" }
+        val arr = JSONArray()
+        keys.forEach { arr.put(it) }
+        val body = JSONObject().put("keys", arr)
+        return ConfigExplainRespDto.fromJson(JSONObject(postRaw("/api/v1/config/explain", body)))
+    }
+
     fun runPoolAction(
         action: String,
         provider: String,
