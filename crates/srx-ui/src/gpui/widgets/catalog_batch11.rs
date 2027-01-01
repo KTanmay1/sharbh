@@ -7,6 +7,26 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_JSON_ROWS: usize = 256;
+const MAX_TRANSFER_ITEMS: usize = 128;
+
+fn safe_link_status(model: &LinkButtonModel) -> String {
+    if !model.is_valid() {
+        return "[BLOCKED]".to_owned();
+    }
+    let Some(safe_href) = model.href().and_then(srx_kit::validate_safe_href) else {
+        return "[BLOCKED]".to_owned();
+    };
+    if model.is_disabled() {
+        "[-]".to_owned()
+    } else if model.is_visited() {
+        "[VISITED]".to_owned()
+    } else {
+        sanitize_ui_text(&safe_href)
+    }
+}
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -23,8 +43,7 @@ pub fn render_copyable_code_chip_div(
     model: &CopyableCodeChipModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("copyable-code-chip:{id}");
+    let selector = sanitized_selector("copyable-code-chip", &id.into());
     let ring = model.is_focused() && !model.is_disabled() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
@@ -59,7 +78,7 @@ pub fn render_copyable_code_chip_div(
         .child(
             div()
                 .text_color(fg)
-                .child(format!("{}{status}", model.label())),
+                .child(format!("{}{status}", sanitize_ui_text(model.label()))),
         )
         .child(
             div()
@@ -69,7 +88,7 @@ pub fn render_copyable_code_chip_div(
                 .border_1()
                 .border_color(style.border)
                 .text_color(style.muted)
-                .child(model.display_value()),
+                .child(sanitize_ui_text(&model.display_value())),
         )
 }
 
@@ -88,23 +107,17 @@ pub fn render_dual_range_slider_div(
     model: &DualRangeSliderModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("dual-range-slider:{id}");
+    let selector = sanitized_selector("dual-range-slider", &id.into());
     let ring = model.is_focused() && !model.is_disabled() && show_ring(style);
     let track_w = 220.0_f32;
-    let lo_px = (f32::from(model.low_ratio_bps()) / 10_000.0) * track_w;
-    let hi_px = (f32::from(model.high_ratio_bps()) / 10_000.0) * track_w;
-    let span_w = (hi_px - lo_px).max(4.0);
-    let readout = if model.unit().is_empty() {
+    let lo_px = (f32::from(model.low_ratio_bps().min(10_000)) / 10_000.0) * track_w;
+    let hi_px = (f32::from(model.high_ratio_bps().min(10_000)) / 10_000.0) * track_w;
+    let span_w = (hi_px - lo_px).clamp(4.0, (track_w - lo_px).max(4.0));
+    let unit = sanitize_ui_text(model.unit());
+    let readout = if unit.is_empty() {
         format!("{} .. {}", model.low(), model.high())
     } else {
-        format!(
-            "{}{} .. {}{}",
-            model.low(),
-            model.unit(),
-            model.high(),
-            model.unit()
-        )
+        format!("{}{unit} .. {}{unit}", model.low(), model.high())
     };
 
     div()
@@ -128,7 +141,11 @@ pub fn render_dual_range_slider_div(
                 .flex_wrap()
                 .justify_between()
                 .gap(px(6.0))
-                .child(div().text_color(style.fg).child(model.label().to_owned()))
+                .child(
+                    div()
+                        .text_color(style.fg)
+                        .child(sanitize_ui_text(model.label())),
+                )
                 .child(div().text_color(style.muted).child(readout)),
         )
         .child(
@@ -167,23 +184,14 @@ pub fn render_link_button_div(
     model: &LinkButtonModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("link-button:{id}");
+    let selector = sanitized_selector("link-button", &id.into());
     let ring = model.is_focused() && !model.is_disabled() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
     } else {
         style.accent
     };
-    let status = if !model.is_valid() {
-        "[BLOCKED]"
-    } else if model.is_disabled() {
-        "[-]"
-    } else if model.is_visited() {
-        "[VISITED]"
-    } else {
-        model.href().unwrap_or("")
-    };
+    let status = safe_link_status(model);
 
     div()
         .debug_selector(move || selector.clone())
@@ -202,17 +210,17 @@ pub fn render_link_button_div(
         .border_1()
         .border_color(if ring { style.accent } else { style.border })
         .text_xs()
-        .child(
-            div()
-                .text_color(fg)
-                .child(format!("{} {}", model.kind().tag(), model.label())),
-        )
+        .child(div().text_color(fg).child(format!(
+            "{} {}",
+            sanitize_ui_text(model.kind().tag()),
+            sanitize_ui_text(model.label()),
+        )))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(style.muted)
-                .child(status.to_owned()),
+                .child(status),
         )
 }
 
@@ -232,8 +240,7 @@ pub fn render_json_tree_inspector_div(
     visible_rows: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("json-tree-inspector:{id}");
+    let selector = sanitized_selector("json-tree-inspector", &id.into());
     let ring = model.is_focused() && show_ring(style);
 
     let mut root = div()
@@ -256,7 +263,11 @@ pub fn render_json_tree_inspector_div(
                 .flex_row()
                 .justify_between()
                 .gap(px(6.0))
-                .child(div().text_color(style.fg).child(model.label().to_owned()))
+                .child(
+                    div()
+                        .text_color(style.fg)
+                        .child(sanitize_ui_text(model.label())),
+                )
                 .child(
                     div()
                         .text_color(style.muted)
@@ -264,13 +275,13 @@ pub fn render_json_tree_inspector_div(
                 ),
         );
 
-    for node in model.visible_nodes(visible_rows.max(1)) {
+    for node in model.visible_nodes(visible_rows.clamp(1, MAX_JSON_ROWS)) {
         root = root.child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(style.muted)
-                .child(node.format_row()),
+                .child(sanitize_ui_text(&node.format_row())),
         );
     }
     root
@@ -293,10 +304,9 @@ pub fn render_transfer_list_div(
     max_visible: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("transfer-list:{id}");
+    let selector = sanitized_selector("transfer-list", &id.into());
     let ring = model.is_focused() && !model.is_disabled() && show_ring(style);
-    let limit = max_visible.max(1);
+    let limit = max_visible.clamp(1, MAX_TRANSFER_ITEMS);
     let fg = if model.is_disabled() {
         style.muted
     } else {
@@ -321,7 +331,7 @@ pub fn render_transfer_list_div(
                 .min_w_0()
                 .truncate()
                 .text_color(fg)
-                .child(format!("[ ] {}", item.label)),
+                .child(format!("[ ] {}", sanitize_ui_text(&item.label))),
         );
     }
 
@@ -342,7 +352,7 @@ pub fn render_transfer_list_div(
                 .min_w_0()
                 .truncate()
                 .text_color(fg)
-                .child(format!("[x] {}", item.label)),
+                .child(format!("[x] {}", sanitize_ui_text(&item.label))),
         );
     }
 
@@ -363,7 +373,7 @@ pub fn render_transfer_list_div(
         .child(
             div()
                 .text_color(fg)
-                .child(format!("{}{dis}", model.label())),
+                .child(format!("{}{dis}", sanitize_ui_text(model.label()))),
         )
         .child(
             div()
@@ -384,4 +394,57 @@ pub fn render_transfer_list(
     style: &ControlStyle,
 ) -> AnyElement {
     render_transfer_list_div(id, model, max_visible, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{JsonTreeNode, JsonValueKind, LinkTargetKind, TransferItem};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch11_blocks_unsafe_hrefs_and_sanitizes_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let js_link =
+            LinkButtonModel::new(1, dirty, "javascript:alert(1)", LinkTargetKind::External);
+        assert_eq!(safe_link_status(&js_link), "[BLOCKED]");
+        let data_link =
+            LinkButtonModel::new(2, dirty, "data:text/html,x", LinkTargetKind::External);
+        assert_eq!(safe_link_status(&data_link), "[BLOCKED]");
+        let ok_link =
+            LinkButtonModel::new(3, dirty, "https://docs.sharbh.dev", LinkTargetKind::Docs);
+        assert_eq!(safe_link_status(&ok_link), "https://docs.sharbh.dev");
+
+        let style = test_style();
+        let chip = CopyableCodeChipModel::new(4, dirty, dirty);
+        let slider = DualRangeSliderModel::new(5, dirty, 0, 100, 10, 80, 5);
+        let json = JsonTreeInspectorModel::new(
+            6,
+            dirty,
+            (0..300)
+                .map(|i| JsonTreeNode::leaf(i, None, 0, dirty, JsonValueKind::String, dirty))
+                .collect(),
+        );
+        let transfer = TransferListModel::new(
+            7,
+            dirty,
+            (0..100).map(|i| TransferItem::new(i, dirty)).collect(),
+            (0..100)
+                .map(|i| TransferItem::new(i + 200, dirty))
+                .collect(),
+        );
+
+        let _ = render_copyable_code_chip_div(dirty, &chip, &style);
+        let _ = render_dual_range_slider_div(dirty, &slider, &style);
+        let _ = render_link_button_div(dirty, &js_link, &style);
+        let _ = render_link_button_div(dirty, &ok_link, &style);
+        let _ = render_json_tree_inspector_div(dirty, &json, usize::MAX, &style);
+        let _ = render_transfer_list_div(dirty, &transfer, usize::MAX, &style);
+    }
 }

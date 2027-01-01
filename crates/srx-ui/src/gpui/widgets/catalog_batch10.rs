@@ -7,6 +7,12 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_SECTION_LINES: usize = 128;
+const MAX_TAGS: usize = 64;
+const MAX_COMMAND_ITEMS: usize = 64;
+const MAX_TIMELINE_EVENTS: usize = 128;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -23,8 +29,7 @@ pub fn render_collapsible_section_div(
     model: &CollapsibleSectionModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("collapsible-section:{id}");
+    let selector = sanitized_selector("collapsible-section", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let marker = if model.is_expanded() { "[v]" } else { "[>]" };
     let dis = if model.is_disabled() { " [-]" } else { "" };
@@ -48,23 +53,20 @@ pub fn render_collapsible_section_div(
         .border_1()
         .border_color(if ring { style.accent } else { style.border })
         .text_xs()
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(fg)
-                .child(format!("{marker} {}{dis}", model.summary())),
-        );
+        .child(div().min_w_0().truncate().text_color(fg).child(format!(
+            "{marker} {}{dis}",
+            sanitize_ui_text(model.summary())
+        )));
 
     if model.is_expanded() {
-        for line in model.lines() {
+        for line in model.lines().iter().take(MAX_SECTION_LINES) {
             root = root.child(
                 div()
                     .pl(px(10.0))
                     .min_w_0()
                     .truncate()
                     .text_color(style.muted)
-                    .child(line.clone()),
+                    .child(sanitize_ui_text(line)),
             );
         }
     }
@@ -86,21 +88,15 @@ pub fn render_meter_gauge_div(
     model: &MeterGaugeModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("meter-gauge:{id}");
-    let pct = f32::from(model.ratio_bps()) / 10_000.0;
-    let fill_w = (pct * 220.0).max(0.0);
-    let readout = if model.unit().is_empty() {
-        format!("{} {} / {}", model.zone().tag(), model.value(), model.max())
+    let selector = sanitized_selector("meter-gauge", &id.into());
+    let pct = f32::from(model.ratio_bps().min(10_000)) / 10_000.0;
+    let fill_w = (pct * 220.0).clamp(0.0, 220.0);
+    let zone_tag = sanitize_ui_text(model.zone().tag());
+    let unit = sanitize_ui_text(model.unit());
+    let readout = if unit.is_empty() {
+        format!("{zone_tag} {} / {}", model.value(), model.max())
     } else {
-        format!(
-            "{} {}{} / {}{}",
-            model.zone().tag(),
-            model.value(),
-            model.unit(),
-            model.max(),
-            model.unit()
-        )
+        format!("{zone_tag} {}{unit} / {}{unit}", model.value(), model.max())
     };
 
     div()
@@ -124,7 +120,11 @@ pub fn render_meter_gauge_div(
                 .flex_wrap()
                 .justify_between()
                 .gap(px(6.0))
-                .child(div().text_color(style.fg).child(model.label().to_owned()))
+                .child(
+                    div()
+                        .text_color(style.fg)
+                        .child(sanitize_ui_text(model.label())),
+                )
                 .child(div().text_color(style.muted).child(readout)),
         )
         .child(
@@ -160,8 +160,7 @@ pub fn render_tag_input_div(
     model: &TagInputModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("tag-input:{id}");
+    let selector = sanitized_selector("tag-input", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
@@ -171,7 +170,7 @@ pub fn render_tag_input_div(
     let dis = if model.is_disabled() { " [-]" } else { "" };
 
     let mut chips = div().flex().flex_row().flex_wrap().gap(px(4.0)).min_w_0();
-    for tag in model.tags() {
+    for tag in model.tags().iter().take(MAX_TAGS) {
         chips = chips.child(
             div()
                 .px(px(6.0))
@@ -180,7 +179,7 @@ pub fn render_tag_input_div(
                 .border_1()
                 .border_color(style.border)
                 .text_color(fg)
-                .child(format!("[{tag}]")),
+                .child(format!("[{}]", sanitize_ui_text(tag))),
         );
     }
     if !model.draft().is_empty() || (model.is_focused() && !model.is_disabled()) {
@@ -192,7 +191,7 @@ pub fn render_tag_input_div(
         chips = chips.child(
             div()
                 .text_color(style.muted)
-                .child(format!("{}{cursor}", model.draft())),
+                .child(format!("{}{cursor}", sanitize_ui_text(model.draft()))),
         );
     }
 
@@ -212,7 +211,7 @@ pub fn render_tag_input_div(
         .text_xs()
         .child(div().text_color(fg).child(format!(
             "{} ({}){dis}",
-            model.label(),
+            sanitize_ui_text(model.label()),
             model.tags().len()
         )))
         .child(chips)
@@ -234,9 +233,8 @@ pub fn render_command_bar_div(
     max_visible: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("command-bar:{id}");
-    let limit = max_visible.max(1);
+    let selector = sanitized_selector("command-bar", &id.into());
+    let limit = max_visible.clamp(1, MAX_COMMAND_ITEMS);
     let overflow = model.items().len().saturating_sub(limit);
     let ring = model.is_focused() && show_ring(style);
 
@@ -263,7 +261,7 @@ pub fn render_command_bar_div(
                 .border_1()
                 .border_color(if focused { style.accent } else { style.border })
                 .text_color(color)
-                .child(item.format_chip()),
+                .child(sanitize_ui_text(&item.format_chip())),
         );
     }
 
@@ -295,7 +293,7 @@ pub fn render_command_bar_div(
         .child(
             div()
                 .text_color(style.muted)
-                .child(model.label().to_owned()),
+                .child(sanitize_ui_text(model.label())),
         )
         .child(row)
 }
@@ -317,8 +315,7 @@ pub fn render_timeline_feed_div(
     visible_rows: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("timeline-feed:{id}");
+    let selector = sanitized_selector("timeline-feed", &id.into());
     let ring = model.is_focused() && show_ring(style);
 
     let mut root = div()
@@ -341,7 +338,11 @@ pub fn render_timeline_feed_div(
                 .flex_row()
                 .justify_between()
                 .gap(px(6.0))
-                .child(div().text_color(style.fg).child(model.label().to_owned()))
+                .child(
+                    div()
+                        .text_color(style.fg)
+                        .child(sanitize_ui_text(model.label())),
+                )
                 .child(
                     div()
                         .text_color(style.muted)
@@ -349,13 +350,13 @@ pub fn render_timeline_feed_div(
                 ),
         );
 
-    for ev in model.visible_events(visible_rows.max(1)) {
+    for ev in model.visible_events(visible_rows.clamp(1, MAX_TIMELINE_EVENTS)) {
         root = root.child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(style.muted)
-                .child(ev.format_row()),
+                .child(sanitize_ui_text(&ev.format_row())),
         );
     }
     root
@@ -369,4 +370,52 @@ pub fn render_timeline_feed(
     style: &ControlStyle,
 ) -> AnyElement {
     render_timeline_feed_div(id, model, visible_rows, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{CommandBarItem, TimelineEvent, ToastSeverity};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch10_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let section = CollapsibleSectionModel::new(
+            1,
+            dirty,
+            (0..200).map(|_| dirty.to_owned()).collect(),
+            true,
+        );
+        let gauge = MeterGaugeModel::new(2, dirty, 0, 100, 150);
+        let tags = TagInputModel::new(3, dirty, (0..100).map(|_| dirty.to_owned()).collect());
+        let cmd_bar = CommandBarModel::new(
+            4,
+            dirty,
+            (0..100)
+                .map(|i| CommandBarItem::button(i, dirty).with_shortcut(dirty))
+                .collect(),
+        );
+        let timeline = TimelineFeedModel::new(
+            5,
+            dirty,
+            (0..200)
+                .map(|i| TimelineEvent::new(i, ToastSeverity::Info, dirty, dirty, dirty))
+                .collect(),
+        );
+
+        let _ = render_collapsible_section_div(dirty, &section, &style);
+        let _ = render_meter_gauge_div(dirty, &gauge, &style);
+        let _ = render_tag_input_div(dirty, &tags, &style);
+        let _ = render_command_bar_div(dirty, &cmd_bar, usize::MAX, &style);
+        let _ = render_timeline_feed_div(dirty, &timeline, usize::MAX, &style);
+    }
 }

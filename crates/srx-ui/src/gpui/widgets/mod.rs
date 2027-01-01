@@ -87,3 +87,13 @@ pub use modal::{ModalConfig, render_clamped_modal};
 pub use panels::render_focus_stable_panel;
 pub use tree::{clamped_tree_indent_px, tree_truncation_label};
 pub use zone0::{Zone0SlotMetrics, render_zone0_overlay_slot};
+
+/// Strips ANSI CSI/OSC escapes, bare `ESC`, and unsafe UI characters for GPUI presenters.
+pub(super) fn sanitize_ui_text(input: &str) -> String {
+    srx_kit::sanitize_presenter_text(input)
+}
+
+/// Builds a sanitized GPUI `debug_selector` value (`<prefix>:<clean_id>`).
+pub(super) fn sanitized_selector(prefix: &str, id: &str) -> String {
+    format!("{prefix}:{}", srx_kit::sanitize_presenter_text(id))
+}
