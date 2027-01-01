@@ -838,12 +838,19 @@ pub fn verify_site_all(
                 check_zone1_terms("index.html", &strip_style_and_svg(&index_html))?;
                 check_front_door_internal_ids("index.html", &strip_style_and_svg(&index_html))?;
                 let features_path = out_dir.join("features/index.html");
-                if features_path.is_file() {
-                    let features_html = fs::read_to_string(&features_path)?;
-                    let features_visible = strip_style_and_svg(&features_html);
-                    check_zone1_terms("features/index.html", &features_visible)?;
-                    check_front_door_internal_ids("features/index.html", &features_visible)?;
-                    check_no_legacy_org_urls("features/index.html", &features_html)?;
+                match fs::symlink_metadata(&features_path) {
+                    Ok(_) => {
+                        let features_html = crate::read_regular_utf8_capped(
+                            &features_path,
+                            crate::MAX_SITE_TEXT_FILE_BYTES,
+                        )?;
+                        let features_visible = strip_style_and_svg(&features_html);
+                        check_zone1_terms("features/index.html", &features_visible)?;
+                        check_front_door_internal_ids("features/index.html", &features_visible)?;
+                        check_no_legacy_org_urls("features/index.html", &features_html)?;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(SiteError::Io(e)),
                 }
             }
         }

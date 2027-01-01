@@ -3,7 +3,6 @@
 use crate::error::SiteError;
 use crate::markdown::html_escape;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1226,9 +1225,9 @@ pub fn render_game_brief(
 
 pub fn validate_flagship_narratives(repo_root: &Path) -> Result<(), SiteError> {
     let catalog_path = repo_root.join("research/catalog.yaml");
-    let catalog_lower = fs::read_to_string(&catalog_path)
-        .map_err(|e| SiteError::InvalidManifest(format!("read research/catalog.yaml: {e}")))?
-        .to_ascii_lowercase();
+    let catalog_lower =
+        crate::read_regular_utf8_capped(&catalog_path, crate::MAX_SITE_TEXT_FILE_BYTES)?
+            .to_ascii_lowercase();
     let mut seen = BTreeSet::new();
     let mut flagship_count = 0usize;
     let mut arcade_count = 0usize;
@@ -1323,5 +1322,30 @@ mod tests {
         assert!(html.contains("/docs/adr/0007-sandbox/"));
         assert!(html.contains("/docs/principles/confinement/"));
         assert!(!html.contains("<script"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardening_validate_flagship_narratives_rejects_symlink_catalog() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "srx-site-narratives-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        let research = base.join("research");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(std::fs::create_dir_all(&research).is_ok());
+
+        let target = base.join("real.yaml");
+        assert!(std::fs::write(&target, "papers: []\n").is_ok());
+        assert!(std::os::unix::fs::symlink(&target, research.join("catalog.yaml")).is_ok());
+        assert!(matches!(
+            validate_flagship_narratives(&base),
+            Err(SiteError::SecurityViolation(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
