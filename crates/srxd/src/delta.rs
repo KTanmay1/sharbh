@@ -40,9 +40,65 @@ pub const MAX_DAEMON_DELTA_PARENT_OPS: usize = 64;
 pub const MAX_DAEMON_DELTA_ACTIVE_FILES: usize = 4_096;
 const MAX_DAEMON_DELTA_CHANGE_ID_BYTES: usize = 256;
 
+fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn scrub_text(raw: &str, max_bytes: usize) -> String {
-    let mut cleaned = String::with_capacity(raw.len().min(max_bytes));
-    for ch in raw.chars() {
+    let stripped = strip_ansi_escapes(raw);
+    let mut cleaned = String::with_capacity(stripped.len().min(max_bytes));
+    for ch in stripped.chars() {
         if is_invisible_format(ch) || ch.is_control() {
             continue;
         }
@@ -147,12 +203,17 @@ fn validate_rel_path(path: &str) -> Result<(), DaemonError> {
 
 fn validate_self_hosted_link(thread_id: &str, relay_url: &str) -> Result<String, DaemonError> {
     validate_clean_id(thread_id, "thread_id")?;
-    let trimmed = relay_url.trim();
-    if trimmed.len() > 512 {
+    if relay_url.is_empty()
+        || relay_url.len() > 512
+        || relay_url.trim() != relay_url
+        || relay_url
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
         return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
     }
     let validated =
-        validate_relay_authority(trimmed).map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+        validate_relay_authority(relay_url).map_err(|e| DaemonError::BadRequest(e.to_string()))?;
     Ok(format!(
         "srx://thread/{thread_id}?relay={}",
         validated.canonical_url
@@ -720,6 +781,38 @@ impl DeltaDaemonState {
                 let shifted = (c.line_1based as isize).saturating_add(line_delta);
                 c.line_1based = shifted.max(1) as usize;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_scrub_text_strips_ansi_bidi_and_unicode_tags() {
+        let dirty =
+            "\x1b[31mFix\x1b[0m \x1b]0;spoof\x07\u{009B}32mbug\u{009C}\u{202E}\u{E0061} now";
+        assert_eq!(scrub_text(dirty, 128), "Fix bug now");
+    }
+
+    #[test]
+    fn delta_validate_self_hosted_link_rejects_padded_control_and_bad_ports() {
+        assert!(validate_self_hosted_link("thread-1", "https://relay.example.org:8443/v1").is_ok());
+        for bad in [
+            "",
+            " https://relay.example.org/v1",
+            "https://relay.example.org/v1 ",
+            "https://relay.example.org\u{E0061}/v1",
+            "https://relay.example.org\x07/v1",
+            "https://relay.example.org:0/v1",
+            "https://relay.example.org:99999/v1",
+            "https://127.0.0.1:8443/v1",
+        ] {
+            assert!(
+                validate_self_hosted_link("thread-1", bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
         }
     }
 }

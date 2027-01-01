@@ -30,9 +30,9 @@ fn has_bad_text(s: &str, allow_newlines: bool) -> bool {
 }
 
 fn validate_label(field: &str, s: &str, max_len: usize) -> Result<(), CollabError> {
-    if s.trim().is_empty() || s.len() > max_len || has_bad_text(s, false) {
+    if s.is_empty() || s.trim() != s || s.len() > max_len || has_bad_text(s, false) {
         return Err(CollabError::Transport(format!(
-            "invalid {field} (length 1..={max_len}, no control/BiDi)"
+            "invalid {field} (length 1..={max_len}, no padding/control/BiDi)"
         )));
     }
     Ok(())
@@ -40,6 +40,11 @@ fn validate_label(field: &str, s: &str, max_len: usize) -> Result<(), CollabErro
 
 /// Rejects external Zed/Delta Cloud and SSRF relay URLs using `srx_policy::validate_relay_authority`.
 pub fn reject_zed_cloud_endpoint(url: &str) -> Result<(), CollabError> {
+    if url.is_empty() || url.trim() != url || has_bad_text(url, false) {
+        return Err(CollabError::Transport(
+            "invalid relay URL (no padding/control/BiDi)".to_owned(),
+        ));
+    }
     srx_policy::validate_relay_authority(url)
         .map(|_| ())
         .map_err(|e| CollabError::Transport(e.to_string()))
@@ -460,5 +465,38 @@ impl AudioCallRoom {
 
     pub fn participants(&self) -> &BTreeMap<[u8; 32], AudioCallParticipant> {
         &self.participants
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_guards_reject_padded_invisible_and_malformed_endpoints() {
+        assert!(validate_label("room_id", "pair-1", 64).is_ok());
+        for bad in ["", " pair-1", "pair-1 ", "pair\u{202E}1", "pair\u{E0061}1"] {
+            assert!(
+                validate_label("room_id", bad, 64).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        assert!(reject_zed_cloud_endpoint("https://relay.example.org:8443/p2p").is_ok());
+        for bad_url in [
+            "",
+            " https://relay.example.org/p2p",
+            "https://relay.example.org/p2p ",
+            "https://relay.example.org\u{E0061}/p2p",
+            "https://relay.example.org:0/p2p",
+            "https://relay.example.org:99999/p2p",
+            "https://relay.example.org:abc/p2p",
+            "https://-bad.example.org/p2p",
+        ] {
+            assert!(
+                reject_zed_cloud_endpoint(bad_url).is_err(),
+                "expected rejection for {bad_url:?}"
+            );
+        }
     }
 }
