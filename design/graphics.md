@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2027-01-01
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Implemented ([ADR-0055](../adr/0055-graphics.md), commits `babb9f80e`, `a8e63bdb6`)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Cargo.toml](../Cargo.toml) | [Morph Design](./morph.md) | [Canvas Design](./canvas.md) | [ADR-0009](../adr/0009-shulini.md) | [ADR-0021](../adr/0021-morph.md) | [ADR-0055](../adr/0055-graphics.md) | [Surfaces Spec](../specs/surfaces.md) | [Prangri Graphics Brief](https://github.com/Tantrh/prangri/blob/main/design/graphics.md) | [Shulni Shader Compiler RFC](https://github.com/Tantrh/shulni/blob/main/design/rfc-shaders.md) | [Review Report](./graphics-review.md)
 
@@ -239,6 +239,13 @@ Precedence order: `Defaults(0)` -> `ConfigLayer::UserGlobal(1)` -> `RepoBlocked(
 * **Format and Lint:** `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
 * **Tests:** `cargo test -p srx-kit -p srx-kernel -p srx-mcp -p srx-tui -p srx-web -p srx` and `cargo test -p srx-ui --features gpui-headless`.
 * **Walls, Morph, Validation, License, Docs, Citations:** `cargo xtask gui wall`, `cargo xtask morph check`, `cargo xtask validate`, `cargo deny check`, `cargo tree -p srxd -p srx-kernel -p srx-store -p srx-sys -p srx-web`, `cargo xtask docs check`, and `cargo xtask research audit-citations`.
+
+### Delivery Status
+
+All Track A `Gfx-M1` deliverables, live `OrgMdm` surface enforcement, and confined `Gfx-M2` user shader path checks landed on `origin/main`:
+
+* **`babb9f80e`:** `chrome_opacity_pct` DTO, `INV-SURF-02` repo and plugin filters, `0x032B` `UiEffectsYieldAck` (`reclaimed_bytes = 0`), `srx doctor --json` scrubbing, and `K-INV-15` `gui.rs` wall checks.
+* **`a8e63bdb6`:** Live `FsMdmPolicyLoader` surface wiring, `load_confined_user_shader` path guard (`MAX_USER_SHADER_BYTES = 16_384`, constant-time `BLAKE3`), [ADR-0055](../adr/0055-graphics.md), `FF-281`, and `.srx/ste-glossary.toml` terms.
 
 ---
 
