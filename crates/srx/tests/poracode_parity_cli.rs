@@ -1733,6 +1733,240 @@ mod unix_mcp_live_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn srx_mcp_app_control_live_review_ship_and_pairing() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(srxd_bin) = find_sibling_bin("srxd") else {
+            eprintln!("skipping live review/pair test: sibling srxd binary not yet built");
+            return Ok(());
+        };
+        if find_sibling_bin("srx-mcp").is_none() {
+            eprintln!("skipping live review/pair test: sibling srx-mcp binary not yet built");
+            return Ok(());
+        }
+
+        let state_dir = temp_dir("rp-s")?;
+        let repo_dir = temp_dir("rp-r")?;
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+
+        // Real Git repo with an initial commit so worktree/diff/PR draft RPCs run live.
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "user.email", "test@example.com"],
+        ] {
+            let out = Command::new("git")
+                .current_dir(&repo_dir)
+                .args(&args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+        std::fs::write(repo_dir.join("README.md"), "# parity\n")?;
+        for args in [
+            vec!["add", "README.md"],
+            vec!["commit", "--no-gpg-sign", "-m", "init"],
+        ] {
+            let out = Command::new("git")
+                .current_dir(&repo_dir)
+                .args(&args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+
+        let srxd = Command::new(&srxd_bin)
+            .args(["--state-dir", &state_str, "--workspace", &repo_str])
+            .spawn()?;
+
+        struct DaemonGuard {
+            child: Option<std::process::Child>,
+            state_dir: std::path::PathBuf,
+            repo_dir: std::path::PathBuf,
+            state_str: String,
+        }
+        impl Drop for DaemonGuard {
+            fn drop(&mut self) {
+                let _ = run_srx(&["daemon", "stop", "--state-dir", &self.state_str]);
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.state_dir);
+                let _ = std::fs::remove_dir_all(&self.repo_dir);
+            }
+        }
+        let _guard = DaemonGuard {
+            child: Some(srxd),
+            state_dir: state_dir.clone(),
+            repo_dir: repo_dir.clone(),
+            state_str: state_str.clone(),
+        };
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !sock.exists() {
+            return Err("srxd did not bind client.sock within 5s".into());
+        }
+
+        let plan_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "plan",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let unapproved_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let approved_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--human-approved",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+
+        // 1. Plan mode allows approval.list & pair.list, denies pair.create/worktree.remove/session.kill.
+        let r_plan = run_app_control_ndjson(
+            &plan_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.approval.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.pair.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srx.pair.create","arguments":{"surface":"mobile"}}}"#,
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"srx.worktree.remove","arguments":{"worktree_id":"wt-x"}}}"#,
+                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"srx.session.kill","arguments":{"session_id":"sess-x"}}}"#,
+            ],
+        )?;
+        assert_eq!(r_plan.len(), 5);
+        assert!(!is_denied_response(&r_plan[0]), "approval.list failed: {}", r_plan[0]);
+        assert!(!is_denied_response(&r_plan[1]), "pair.list failed: {}", r_plan[1]);
+        assert!(is_denied_response(&r_plan[2]));
+        assert!(is_denied_response(&r_plan[3]));
+        assert!(is_denied_response(&r_plan[4]));
+
+        // 2. Worktree create -> diff_summary -> pr_draft -> deny remove -> approved remove.
+        let r_wt = run_app_control_ndjson(
+            &approved_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.worktree.create","arguments":{"slug":"rp-live","base_ref":"HEAD"}}}"#,
+            ],
+        )?;
+        assert!(!is_denied_response(&r_wt[0]), "worktree.create failed: {}", r_wt[0]);
+        let wt_id = r_wt[0]["result"]["structuredContent"]["worktree_id"]
+            .as_str()
+            .ok_or("missing worktree_id")?
+            .to_owned();
+
+        let diff_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.worktree.diff_summary","arguments":{{"worktree_id":"{wt_id}"}}}}}}"#
+        );
+        let pr_req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"srx.worktree.pr_draft","arguments":{{"worktree_id":"{wt_id}","title":"Live PR Draft"}}}}}}"#
+        );
+        let r_rev = run_app_control_ndjson(&plan_args, &[&diff_req, &pr_req])?;
+        assert!(!is_denied_response(&r_rev[0]), "diff_summary failed: {}", r_rev[0]);
+        assert!(!is_denied_response(&r_rev[1]), "pr_draft failed: {}", r_rev[1]);
+        assert_eq!(
+            r_rev[1]["result"]["structuredContent"]["title"].as_str(),
+            Some("Live PR Draft")
+        );
+
+        let rm_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.worktree.remove","arguments":{{"worktree_id":"{wt_id}","force":true}}}}}}"#
+        );
+        assert!(is_denied_response(
+            &run_app_control_ndjson(&unapproved_args, &[&rm_req])?[0]
+        ));
+        let r_rm = run_app_control_ndjson(&approved_args, &[&rm_req])?;
+        assert_eq!(
+            r_rm[0]["result"]["structuredContent"]["removed"].as_bool(),
+            Some(true)
+        );
+
+        // 3. Redacted pairing create -> list (no ticket_code!) -> deny revoke -> revoke -> list revoked=true.
+        let pair_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.pair.create","arguments":{"surface":"mobile","ttl_secs":60}}}"#;
+        assert!(is_denied_response(
+            &run_app_control_ndjson(&unapproved_args, &[pair_req])?[0]
+        ));
+        let r_pair = run_app_control_ndjson(
+            &approved_args,
+            &[
+                pair_req,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.pair.list","arguments":{}}}"#,
+            ],
+        )?;
+        assert!(!is_denied_response(&r_pair[0]), "pair.create failed: {}", r_pair[0]);
+        assert!(!r_pair[0].to_string().contains("ticket_code"));
+        assert!(!r_pair[1].to_string().contains("ticket_code"));
+        assert_eq!(
+            r_pair[0]["result"]["structuredContent"]["ticket_issued"].as_bool(),
+            Some(true)
+        );
+        let dev_id = r_pair[0]["result"]["structuredContent"]["id"]
+            .as_str()
+            .ok_or("missing pair id")?
+            .to_owned();
+        assert!(r_pair[1].to_string().contains(&dev_id));
+
+        let rev_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.pair.revoke","arguments":{{"device_id":"{dev_id}"}}}}}}"#
+        );
+        assert!(is_denied_response(
+            &run_app_control_ndjson(&unapproved_args, &[&rev_req])?[0]
+        ));
+        let r_rev_pair = run_app_control_ndjson(
+            &approved_args,
+            &[
+                &rev_req,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.pair.list","arguments":{}}}"#,
+            ],
+        )?;
+        assert_eq!(
+            r_rev_pair[0]["result"]["structuredContent"]["revoked"].as_bool(),
+            Some(true)
+        );
+        let devs = r_rev_pair[1]["result"]["structuredContent"]
+            .as_array()
+            .ok_or("pair.list missing array")?;
+        assert!(
+            devs.iter()
+                .any(|d| d["id"].as_str() == Some(dev_id.as_str())
+                    && d["revoked"].as_bool() == Some(true))
+        );
+
+        // 4. Session kill denial on unapproved build mode.
+        let r_kill_deny = run_app_control_ndjson(
+            &unapproved_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.session.kill","arguments":{"session_id":"sess-nonexistent"}}}"#,
+            ],
+        )?;
+        assert!(is_denied_response(&r_kill_deny[0]));
+
+        Ok(())
+    }
 }
 
 #[test]
