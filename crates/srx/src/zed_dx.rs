@@ -70,6 +70,17 @@ pub enum ZedCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Passively inspect `.zed/keymap.json` bindings without executing commands.
+    Keymap {
+        /// Workspace root or `.zed` directory path.
+        dir: PathBuf,
+        /// Optional context filter substring.
+        #[arg(long)]
+        context: Option<String>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Subcommands under `srx delta`.
@@ -82,6 +93,14 @@ pub enum DeltaCommand {
         /// Self-hosted relay URL (`https://...` or loopback `http://`).
         #[arg(long)]
         relay: String,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate a worktree preview URL against the `<branch>-<hash>.localhost` policy.
+    Preview {
+        /// Candidate worktree preview URL (`http://<branch>-<hash>.localhost[:port]`).
+        url: String,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
@@ -291,6 +310,149 @@ struct ZedTasksReport {
     tasks: Vec<ZedTaskSummary>,
     debug_configs: Vec<ZedDebugSummary>,
     ignored_unsafe_keys: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ZedKeymapBindingSummary {
+    context: Option<String>,
+    key_chord: String,
+    action: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ZedKeymapInspection {
+    base_dir: String,
+    count: usize,
+    bindings: Vec<ZedKeymapBindingSummary>,
+}
+
+#[derive(Debug, Serialize)]
+struct DeltaPreviewReport {
+    url: String,
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+    policy: &'static str,
+}
+
+fn inspect_zed_keymap(
+    dir: &Path,
+    context_filter: Option<&str>,
+) -> Result<ZedKeymapInspection, String> {
+    ensure_leaf_not_symlink(dir)?;
+    ensure_leaf_not_symlink(&dir.join(".zed"))?;
+    let base = resolve_zed_dir(dir);
+    let filter = context_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let mut bindings = Vec::new();
+    if let Some(raw) = read_regular_capped(&base.join("keymap.json")) {
+        let parsed = import_zed_keymap_jsonc(&raw).map_err(|e| e.to_string())?;
+        for b in parsed.into_iter().take(512) {
+            if let Some(ref needle) = filter {
+                let ctx_match = b
+                    .context
+                    .as_deref()
+                    .is_some_and(|c| c.to_ascii_lowercase().contains(needle));
+                if !ctx_match {
+                    continue;
+                }
+            }
+            bindings.push(ZedKeymapBindingSummary {
+                context: b
+                    .context
+                    .as_deref()
+                    .map(|c| sanitize_terminal_output(c, 128, false)),
+                key_chord: sanitize_terminal_output(&b.key_chord, 64, false),
+                action: b
+                    .action
+                    .as_deref()
+                    .map(|a| sanitize_terminal_output(a, 128, false)),
+            });
+        }
+    }
+    Ok(ZedKeymapInspection {
+        base_dir: sanitize_display_path(&base),
+        count: bindings.len(),
+        bindings,
+    })
+}
+
+fn validate_delta_preview_url(raw: &str) -> Result<DeltaPreviewReport, String> {
+    let url = raw.trim();
+    if url.is_empty()
+        || url.len() > 2048
+        || url.contains('\\')
+        || url
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c) || c.is_whitespace())
+    {
+        return Err("preview URL blocked: invalid characters or length".to_owned());
+    }
+    let lower = url.to_ascii_lowercase();
+    let (scheme, after_scheme) = if let Some(rest) = lower.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return Err("preview URL blocked: scheme must be http:// or https://".to_owned());
+    };
+    let path = after_scheme.find('/').map_or("", |idx| &after_scheme[idx..]);
+    if path.split('/').any(|seg| seg == "..")
+        || path.split('/').any(|seg| seg.replace("%2e", ".") == "..")
+        || ["%2f", "%5c"].iter().any(|tok| lower.contains(tok))
+    {
+        return Err("preview URL blocked: path traversal denied".to_owned());
+    }
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("preview URL blocked: userinfo denied".to_owned());
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, port_str)) => {
+            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("preview URL blocked: invalid port".to_owned());
+            }
+            let parsed = port_str
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(|| "preview URL blocked: invalid port".to_owned())?;
+            (h, Some(parsed))
+        }
+        None => (authority, None),
+    };
+    if host.is_empty()
+        || host == "127.0.0.1"
+        || host == "0.0.0.0"
+        || host == "localhost"
+        || host == "169.254.169.254"
+        || host.starts_with('[')
+    {
+        return Err("preview URL blocked: raw loopback or metadata host denied".to_owned());
+    }
+    let Some(sub) = host.strip_suffix(".localhost") else {
+        return Err("preview URL blocked: host must match <branch>-<hash>.localhost".to_owned());
+    };
+    let valid_label = !sub.is_empty()
+        && sub.len() <= 63
+        && !sub.starts_with('-')
+        && !sub.ends_with('-')
+        && sub.contains('-')
+        && sub
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !valid_label {
+        return Err("preview URL blocked: invalid worktree preview subdomain".to_owned());
+    }
+    Ok(DeltaPreviewReport {
+        url: url.to_owned(),
+        scheme: scheme.to_owned(),
+        host: host.to_owned(),
+        port,
+        policy: "worktree-localhost-only",
+    })
 }
 
 fn ensure_leaf_not_symlink(path: &Path) -> Result<(), String> {
@@ -751,6 +913,35 @@ pub fn run_zed(cmd: ZedCommand) -> i32 {
             }
             0
         }
+        ZedCommand::Keymap { dir, context, json } => {
+            let report = match inspect_zed_keymap(&dir, context.as_deref()) {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("ERROR: {err}");
+                    return 1;
+                }
+            };
+            if json {
+                match serde_json::to_string_pretty(&report) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("ERROR: failed to serialize keymap report: {e}");
+                        return 1;
+                    }
+                }
+            } else {
+                println!(
+                    "Keymap bindings: {} in {}",
+                    report.count, report.base_dir
+                );
+                for b in &report.bindings {
+                    let ctx = b.context.as_deref().unwrap_or("*");
+                    let act = b.action.as_deref().unwrap_or("null");
+                    println!("  [{ctx}] {} -> {act}", b.key_chord);
+                }
+            }
+            0
+        }
     }
 }
 
@@ -813,6 +1004,20 @@ pub fn run_delta(cmd: DeltaCommand) -> i32 {
                     println!("{link}");
                 }
                 0
+            }
+            Err(err) => {
+                eprintln!("ERROR: {err}");
+                1
+            }
+        },
+        DeltaCommand::Preview { url, json } => match validate_delta_preview_url(&url) {
+            Ok(report) => {
+                if json {
+                    print_json_or_err(&report)
+                } else {
+                    println!("OK: {} ({})", report.url, report.policy);
+                    0
+                }
             }
             Err(err) => {
                 eprintln!("ERROR: {err}");
@@ -1742,6 +1947,73 @@ mod tests {
             std::os::unix::fs::symlink(&target, link_ws.join(".zed")).map_err(|e| e.to_string())?;
             assert!(inspect_zed_snippets(&link_ws, None).is_err());
             assert!(inspect_zed_tasks(&link_ws).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn zed_dx_phase46_keymap_inspection_and_delta_preview_validation() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-zed-dx-p46-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let zed_dir = dir.join(".zed");
+        fs::create_dir_all(&zed_dir).map_err(|e| e.to_string())?;
+        fs::write(
+            zed_dir.join("keymap.json"),
+            r#"[
+                { "context": "Editor", "bindings": { "cmd-k": "editor::Cut" } },
+                { "context": "Terminal", "bindings": { "ctrl-l": "terminal::Clear" } }
+            ]"#,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let all = inspect_zed_keymap(&dir, None)?;
+        assert_eq!(all.count, 2);
+        assert_eq!(all.bindings[0].key_chord, "cmd-k");
+        assert_eq!(all.bindings[0].action.as_deref(), Some("editor::Cut"));
+
+        let filtered = inspect_zed_keymap(&dir, Some("term"))?;
+        assert_eq!(filtered.count, 1);
+        assert_eq!(filtered.bindings[0].key_chord, "ctrl-l");
+
+        // Control/ANSI characters in keymap.json fail closed at parse time.
+        let bad_dir = dir.join("bad-keymap");
+        fs::create_dir_all(bad_dir.join(".zed")).map_err(|e| e.to_string())?;
+        fs::write(
+            bad_dir.join(".zed/keymap.json"),
+            r#"[{ "context": "Editor", "bindings": { "cmd-k": "editor::Cut\u001b[31m" } }]"#,
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(inspect_zed_keymap(&bad_dir, None).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_ws = dir.join("link-ws");
+            fs::create_dir_all(&link_ws).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&zed_dir, link_ws.join(".zed")).map_err(|e| e.to_string())?;
+            assert!(inspect_zed_keymap(&link_ws, None).is_err());
+        }
+
+        let ok_http = validate_delta_preview_url("http://feat-a1b2c3.localhost:3000")?;
+        assert_eq!(ok_http.scheme, "http");
+        assert_eq!(ok_http.host, "feat-a1b2c3.localhost");
+        assert_eq!(ok_http.port, Some(3000));
+        let ok_https = validate_delta_preview_url("https://fix-9f8e7d.localhost")?;
+        assert_eq!(ok_https.scheme, "https");
+        assert_eq!(ok_https.port, None);
+
+        for bad in [
+            "",
+            "http://127.0.0.1:3000",
+            "https://example.com",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "http://169.254.169.254/latest",
+            "http://user@feat-a1b2c3.localhost:3000",
+            "http://feat-a1b2c3.localhost:3000/../etc",
+        ] {
+            assert!(validate_delta_preview_url(bad).is_err(), "expected err: {bad}");
         }
 
         let _ = fs::remove_dir_all(&dir);
