@@ -1583,6 +1583,24 @@ pub trait ConfigResolver: Send + Sync {
         Ok(cfg)
     }
 
+    /// Resolves `[host_discovery]` settings with tighten-only enforcement across repo and MDM layers.
+    fn resolve_host_discovery(
+        &self,
+        user_global_jcs: Option<&str>,
+        trusted_repo_head_jcs: Option<&str>,
+        repo_trusted: bool,
+        cli_jcs: Option<&str>,
+        org_mdm_jcs: Option<&str>,
+    ) -> Result<HostDiscoveryConfig, KernelError> {
+        DefaultConfigResolver::resolve_host_discovery_config(
+            user_global_jcs,
+            trusted_repo_head_jcs,
+            repo_trusted,
+            cli_jcs,
+            org_mdm_jcs,
+        )
+    }
+
     /// Resolves `ProximityConfig` across fail-closed layer precedence (`ADR-0018`).
     fn resolve_proximity(
         &self,
@@ -2008,6 +2026,151 @@ fn apply_mesh_layer(
     Ok(())
 }
 
+/// Tighten-only `[host_discovery]` configuration (`design/autodetect.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostDiscoveryConfig {
+    pub schema_version: u32,
+    pub enabled: bool,
+    pub allow_account_probes: bool,
+    pub allow_local_llm_probe: bool,
+}
+
+impl Default for HostDiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            enabled: true,
+            allow_account_probes: true,
+            allow_local_llm_probe: true,
+        }
+    }
+}
+
+fn apply_host_discovery_bool(
+    current: &mut bool,
+    incoming: bool,
+    key: &str,
+    mode: LayerMode,
+) -> Result<(), KernelError> {
+    match mode {
+        LayerMode::Unrestricted => {
+            *current = incoming;
+        }
+        LayerMode::TrustedRepoTightenOnly => {
+            if !*current && incoming {
+                return Err(KernelError::ConfigWeakenDenied(key.to_owned()));
+            }
+            *current = incoming;
+        }
+        LayerMode::OrgMdmTightenOnly => {
+            *current = *current && incoming;
+        }
+    }
+    Ok(())
+}
+
+fn apply_host_discovery_layer(
+    cfg: &mut HostDiscoveryConfig,
+    raw_jcs: &str,
+    mode: LayerMode,
+) -> Result<(), KernelError> {
+    let val: serde_json::Value = serde_json::from_str(raw_jcs).map_err(|e| {
+        KernelError::ConfigWeakenDenied(format!("malformed host_discovery config layer: {e}"))
+    })?;
+    let Some(obj) = val.as_object() else {
+        return Err(KernelError::ConfigWeakenDenied(
+            "host_discovery config layer must be an object".into(),
+        ));
+    };
+
+    if let Some(sv) = obj.get("schema_version") {
+        let Some(v) = sv.as_u64() else {
+            return Err(KernelError::ConfigWeakenDenied(
+                "host_discovery.schema_version must be integer".into(),
+            ));
+        };
+        if v != 1 {
+            return Err(KernelError::ConfigWeakenDenied(
+                "unsupported host_discovery schema_version".into(),
+            ));
+        }
+    }
+
+    let parse_bool = |field: &str, v: &serde_json::Value| -> Result<bool, KernelError> {
+        v.as_bool()
+            .ok_or_else(|| KernelError::ConfigWeakenDenied(format!("{field} must be boolean")))
+    };
+
+    for (key, value) in obj {
+        match key.as_str() {
+            "schema_version" => {}
+            "host_discovery.enabled" => {
+                let incoming = parse_bool(key, value)?;
+                apply_host_discovery_bool(&mut cfg.enabled, incoming, key, mode)?;
+            }
+            "host_discovery.allow_account_probes" => {
+                let incoming = parse_bool(key, value)?;
+                apply_host_discovery_bool(&mut cfg.allow_account_probes, incoming, key, mode)?;
+            }
+            "host_discovery.allow_local_llm_probe" => {
+                let incoming = parse_bool(key, value)?;
+                apply_host_discovery_bool(&mut cfg.allow_local_llm_probe, incoming, key, mode)?;
+            }
+            "host_discovery" => {
+                let Some(nested) = value.as_object() else {
+                    return Err(KernelError::ConfigWeakenDenied(
+                        "host_discovery must be a table".into(),
+                    ));
+                };
+                for (nk, nv) in nested {
+                    match nk.as_str() {
+                        "enabled" => {
+                            let incoming = parse_bool("host_discovery.enabled", nv)?;
+                            apply_host_discovery_bool(
+                                &mut cfg.enabled,
+                                incoming,
+                                "host_discovery.enabled",
+                                mode,
+                            )?;
+                        }
+                        "allow_account_probes" => {
+                            let incoming = parse_bool("host_discovery.allow_account_probes", nv)?;
+                            apply_host_discovery_bool(
+                                &mut cfg.allow_account_probes,
+                                incoming,
+                                "host_discovery.allow_account_probes",
+                                mode,
+                            )?;
+                        }
+                        "allow_local_llm_probe" => {
+                            let incoming = parse_bool("host_discovery.allow_local_llm_probe", nv)?;
+                            apply_host_discovery_bool(
+                                &mut cfg.allow_local_llm_probe,
+                                incoming,
+                                "host_discovery.allow_local_llm_probe",
+                                mode,
+                            )?;
+                        }
+                        other => {
+                            return Err(KernelError::ConfigWeakenDenied(format!(
+                                "unknown host_discovery key `{other}`"
+                            )));
+                        }
+                    }
+                }
+            }
+            other if other.starts_with("host_discovery.") => {
+                return Err(KernelError::ConfigWeakenDenied(format!(
+                    "unknown host_discovery key `{other}`"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Default daemon-wide concurrent `srx-wasm` PTC worker ceiling.
 pub const DEFAULT_PTC_MAX_WORKERS: u32 = 4;
 /// Hard ceiling on daemon-wide concurrent `srx-wasm` PTC workers.
@@ -2307,6 +2470,30 @@ impl DefaultConfigResolver {
         Ok(cfg)
     }
 
+    /// Resolves `[host_discovery]` settings with tighten-only enforcement across repo and MDM layers.
+    pub fn resolve_host_discovery_config(
+        user_global_jcs: Option<&str>,
+        trusted_repo_head_jcs: Option<&str>,
+        repo_trusted: bool,
+        cli_jcs: Option<&str>,
+        org_mdm_jcs: Option<&str>,
+    ) -> Result<HostDiscoveryConfig, KernelError> {
+        let mut cfg = HostDiscoveryConfig::default();
+        if let Some(raw) = user_global_jcs {
+            apply_host_discovery_layer(&mut cfg, raw, LayerMode::Unrestricted)?;
+        }
+        if repo_trusted && let Some(raw) = trusted_repo_head_jcs {
+            apply_host_discovery_layer(&mut cfg, raw, LayerMode::TrustedRepoTightenOnly)?;
+        }
+        if let Some(raw) = cli_jcs {
+            apply_host_discovery_layer(&mut cfg, raw, LayerMode::Unrestricted)?;
+        }
+        if let Some(raw) = org_mdm_jcs {
+            apply_host_discovery_layer(&mut cfg, raw, LayerMode::OrgMdmTightenOnly)?;
+        }
+        Ok(cfg)
+    }
+
     /// Resolves `[mesh]` settings with tighten-only enforcement for untrusted/repo and MDM layers.
     pub fn resolve_mesh_config(
         user_global_jcs: Option<&str>,
@@ -2363,6 +2550,13 @@ struct PartialConfig {
     aliases: Option<serde_json::Value>,
     presets: Option<serde_json::Value>,
     roles: Option<serde_json::Value>,
+    host_discovery: Option<serde_json::Value>,
+    #[serde(rename = "host_discovery.enabled")]
+    host_discovery_enabled: Option<bool>,
+    #[serde(rename = "host_discovery.allow_account_probes")]
+    host_discovery_allow_account_probes: Option<bool>,
+    #[serde(rename = "host_discovery.allow_local_llm_probe")]
+    host_discovery_allow_local_llm_probe: Option<bool>,
 }
 
 /// Default tighten-only configuration resolver.
@@ -2620,6 +2814,14 @@ fn apply_layer(
         }
         if parsed.roles.is_some() {
             return Err(KernelError::ConfigWeakenDenied("roles".into()));
+        }
+        if parsed.host_discovery.is_some()
+            || parsed.host_discovery_enabled.is_some()
+            || parsed.host_discovery_allow_account_probes.is_some()
+            || parsed.host_discovery_allow_local_llm_probe.is_some()
+        {
+            let mut probe = HostDiscoveryConfig::default();
+            apply_host_discovery_layer(&mut probe, raw_json, LayerMode::TrustedRepoTightenOnly)?;
         }
     }
 
@@ -4695,5 +4897,110 @@ favorites = ["Dashboard"]
                 "expected llama_server_path rejection for {bad_path}"
             );
         }
+    }
+
+    #[test]
+    fn host_discovery_config_tighten_only_and_mdm_clamps() -> Result<(), KernelError> {
+        let def =
+            DefaultConfigResolver::resolve_host_discovery_config(None, None, false, None, None)?;
+        assert_eq!(def, HostDiscoveryConfig::default());
+        assert!(def.enabled && def.allow_account_probes && def.allow_local_llm_probe);
+
+        let user_off = r#"{"host_discovery":{"allow_account_probes":false}}"#;
+        let user_cfg = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(user_off),
+            None,
+            false,
+            None,
+            None,
+        )?;
+        assert!(user_cfg.enabled);
+        assert!(!user_cfg.allow_account_probes);
+        assert!(user_cfg.allow_local_llm_probe);
+
+        let repo_tighten = r#"{"host_discovery.allow_local_llm_probe":false}"#;
+        let tightened = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(user_off),
+            Some(repo_tighten),
+            true,
+            None,
+            None,
+        )?;
+        assert!(!tightened.allow_account_probes);
+        assert!(!tightened.allow_local_llm_probe);
+
+        let repo_relax = r#"{"host_discovery.allow_account_probes":true}"#;
+        assert!(
+            DefaultConfigResolver::resolve_host_discovery_config(
+                Some(user_off),
+                Some(repo_relax),
+                true,
+                None,
+                None,
+            )
+            .is_err()
+        );
+
+        let mdm_clamp =
+            r#"{"host_discovery.enabled":false,"host_discovery.allow_account_probes":true}"#;
+        let cli_on = r#"{"host_discovery":{"enabled":true,"allow_account_probes":true}}"#;
+        let clamped = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(user_off),
+            None,
+            false,
+            Some(cli_on),
+            Some(mdm_clamp),
+        )?;
+        assert!(!clamped.enabled);
+        assert!(clamped.allow_account_probes);
+
+        // OrgMdm cannot widen a false value set by user/CLI back to true.
+        let mdm_widen = r#"{"host_discovery.allow_account_probes":true}"#;
+        let still_off = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(user_off),
+            None,
+            false,
+            None,
+            Some(mdm_widen),
+        )?;
+        assert!(!still_off.allow_account_probes);
+
+        // Unknown keys and bad types fail closed.
+        assert!(
+            DefaultConfigResolver::resolve_host_discovery_config(
+                Some(r#"{"host_discovery.extra":false}"#),
+                None,
+                false,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            DefaultConfigResolver::resolve_host_discovery_config(
+                Some(r#"{"host_discovery":{"enabled":"yes"}}"#),
+                None,
+                false,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            DefaultConfigResolver::resolve_host_discovery_config(
+                Some(r#"{"schema_version":2}"#),
+                None,
+                false,
+                None,
+                None,
+            )
+            .is_err()
+        );
+
+        // `resolve_axes` accepts combined OrgMdm JSON carrying `host_discovery` keys.
+        let combined_mdm = r#"{"egress":"AirgapLocal","host_discovery.enabled":false}"#;
+        let axes = DefaultConfigResolver.resolve(Some(combined_mdm), None, None, None, false)?;
+        assert_eq!(axes.egress, EgressTier::AirgapLocal);
+        Ok(())
     }
 }

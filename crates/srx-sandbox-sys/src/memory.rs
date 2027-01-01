@@ -163,6 +163,159 @@ pub fn proc_pidpath(pid: u32) -> Option<String> {
     }
 }
 
+/// Ownership verdict for a loopback TCP listener address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortOwnerVerdict {
+    SameUid { pid: u32, uid: u32 },
+    OtherUid { uid: u32 },
+    Unknown,
+}
+
+/// Checks whether the listener bound to loopback `addr` runs under the current effective UID.
+pub fn listener_uid_for_addr(addr: std::net::SocketAddr) -> PortOwnerVerdict {
+    if !addr.ip().is_loopback() || addr.port() == 0 {
+        return PortOwnerVerdict::Unknown;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(my_euid) = current_euid() else {
+            return PortOwnerVerdict::Unknown;
+        };
+        let Some(pid) = darwin_proc::find_listener_pid_for_addr(addr) else {
+            return PortOwnerVerdict::Unknown;
+        };
+        let Some(uid) = darwin_proc::pid_uid(pid) else {
+            return PortOwnerVerdict::Unknown;
+        };
+        if uid == my_euid {
+            PortOwnerVerdict::SameUid { pid, uid }
+        } else {
+            PortOwnerVerdict::OtherUid { uid }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(my_euid) = current_euid() else {
+            return PortOwnerVerdict::Unknown;
+        };
+        let path = match addr {
+            std::net::SocketAddr::V4(_) => "/proc/net/tcp",
+            std::net::SocketAddr::V6(_) => "/proc/net/tcp6",
+        };
+        let Ok(contents) = std::fs::read_to_string(path) else {
+            return PortOwnerVerdict::Unknown;
+        };
+        let Some(uid) = parse_proc_net_tcp_listener_uid(&contents, addr) else {
+            return PortOwnerVerdict::Unknown;
+        };
+        if uid == my_euid {
+            PortOwnerVerdict::SameUid { pid: 0, uid }
+        } else {
+            PortOwnerVerdict::OtherUid { uid }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        PortOwnerVerdict::Unknown
+    }
+}
+
+/// Pure parser for Linux `/proc/net/tcp` and `/proc/net/tcp6` `LISTEN` (`0A`) listener UIDs.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn parse_proc_net_tcp_listener_uid(contents: &str, addr: std::net::SocketAddr) -> Option<u32> {
+    let target_port = addr.port();
+    let mut wildcard_uid: Option<u32> = None;
+
+    for line in contents.lines().skip(1) {
+        let mut cols = line.split_whitespace();
+        let (
+            Some(_slot),
+            Some(local),
+            Some(_remote),
+            Some(state),
+            Some(_queues),
+            Some(_timer),
+            Some(_retransmit),
+            Some(uid_col),
+        ) = (
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+        )
+        else {
+            continue;
+        };
+
+        if state != "0A" {
+            continue;
+        }
+        let Some((ip_hex, port_hex)) = local.split_once(':') else {
+            continue;
+        };
+        let Ok(local_port) = u16::from_str_radix(port_hex, 16) else {
+            continue;
+        };
+        if local_port != target_port {
+            continue;
+        }
+        let Ok(uid) = uid_col.parse::<u32>() else {
+            continue;
+        };
+        match addr {
+            std::net::SocketAddr::V4(v4) => {
+                if ip_hex.len() != 8 {
+                    continue;
+                }
+                let Ok(raw) = u32::from_str_radix(ip_hex, 16) else {
+                    continue;
+                };
+                let ip = std::net::Ipv4Addr::from(raw.to_le_bytes());
+                if ip == *v4.ip() {
+                    return Some(uid);
+                }
+                if ip == std::net::Ipv4Addr::UNSPECIFIED && wildcard_uid.is_none() {
+                    wildcard_uid = Some(uid);
+                }
+            }
+            std::net::SocketAddr::V6(v6) => {
+                if ip_hex.len() != 32 {
+                    continue;
+                }
+                let mut octets = [0u8; 16];
+                let mut ok = true;
+                for i in 0..4 {
+                    let start = i * 8;
+                    if let Ok(word) = u32::from_str_radix(&ip_hex[start..start + 8], 16) {
+                        octets[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let ip = std::net::Ipv6Addr::from(octets);
+                if ip == *v6.ip()
+                    || (v6.ip().to_ipv4_mapped().is_some()
+                        && ip.to_ipv4_mapped() == v6.ip().to_ipv4_mapped())
+                {
+                    return Some(uid);
+                }
+                if ip == std::net::Ipv6Addr::UNSPECIFIED && wildcard_uid.is_none() {
+                    wildcard_uid = Some(uid);
+                }
+            }
+        }
+    }
+    wildcard_uid
+}
+
 /// Finds the PID listening on loopback TCP `port` on macOS via Darwin `libproc`.
 pub fn listener_pid_for_port(port: u16) -> Option<u32> {
     #[cfg(target_os = "macos")]
@@ -181,14 +334,46 @@ const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 
 #[cfg(target_os = "macos")]
 mod darwin_proc {
+    use std::net::SocketAddr;
+
     const PROC_ALL_PIDS: u32 = 1;
     const PROC_PIDLISTFDS: libc::c_int = 1;
     const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+    const PROC_PIDTBSDINFO: libc::c_int = 3;
     const PROX_FDTYPE_SOCKET: u32 = 2;
     const SOCKINFO_TCP: libc::c_int = 2;
     const TSI_S_LISTEN: libc::c_int = 1;
     const INI_IPV4: u8 = 0x1;
     const INI_IPV6: u8 = 0x2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcBsdInfo {
+        pbi_flags: u32,
+        pbi_status: u32,
+        pbi_xstatus: u32,
+        pbi_pid: u32,
+        pbi_ppid: u32,
+        pbi_uid: u32,
+        pbi_gid: u32,
+        pbi_ruid: u32,
+        pbi_rgid: u32,
+        pbi_svuid: u32,
+        pbi_svgid: u32,
+        rfu_1: u32,
+        pbi_comm: [u8; 16],
+        pbi_name: [u8; 32],
+        pbi_nfiles: u32,
+        pbi_pgid: u32,
+        pbi_pjobc: u32,
+        e_tdev: u32,
+        e_tpgid: u32,
+        pbi_nice: i32,
+        pbi_start_tvsec: u64,
+        pbi_start_tvusec: u64,
+    }
+
+    const _: () = assert!(core::mem::size_of::<ProcBsdInfo>() == 136);
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -302,7 +487,64 @@ mod darwin_proc {
         false
     }
 
+    fn matches_exact_addr(vflag: u8, laddr: &[u8; 16], addr: SocketAddr) -> bool {
+        match addr {
+            SocketAddr::V4(v4) => {
+                let oct = v4.ip().octets();
+                if (vflag & INI_IPV4) != 0 && laddr[12..16] == oct {
+                    return true;
+                }
+                if (vflag & INI_IPV6) != 0
+                    && laddr[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
+                    && laddr[12..16] == oct
+                {
+                    return true;
+                }
+                false
+            }
+            SocketAddr::V6(v6) => (vflag & INI_IPV6) != 0 && *laddr == v6.ip().octets(),
+        }
+    }
+
+    pub(super) fn pid_uid(pid: u32) -> Option<u32> {
+        let pid_i32 = i32::try_from(pid).ok()?;
+        if pid_i32 <= 0 {
+            return None;
+        }
+        let mut bsd: ProcBsdInfo = {
+            // SAFETY: `ProcBsdInfo` is a plain C struct; all-zero is valid before kernel fill.
+            #[allow(unsafe_code)]
+            unsafe {
+                core::mem::zeroed()
+            }
+        };
+        let bsd_len = core::mem::size_of::<ProcBsdInfo>() as libc::c_int;
+        // SAFETY: `bsd` is valid writable storage matching `PROC_PIDTBSDINFO_SIZE`.
+        #[allow(unsafe_code)]
+        let got = unsafe {
+            proc_pidinfo(
+                pid_i32,
+                PROC_PIDTBSDINFO,
+                0,
+                (&mut bsd as *mut ProcBsdInfo).cast::<libc::c_void>(),
+                bsd_len,
+            )
+        };
+        if got < bsd_len {
+            return None;
+        }
+        Some(bsd.pbi_uid)
+    }
+
     pub(super) fn find_listener_pid(port: u16) -> Option<u32> {
+        find_listener_pid_inner(port, None)
+    }
+
+    pub(super) fn find_listener_pid_for_addr(addr: SocketAddr) -> Option<u32> {
+        find_listener_pid_inner(addr.port(), Some(addr))
+    }
+
+    fn find_listener_pid_inner(port: u16, exact: Option<SocketAddr>) -> Option<u32> {
         if port == 0 {
             return None;
         }
@@ -424,7 +666,15 @@ mod darwin_proc {
                 let Ok(pid_u32) = u32::try_from(pid) else {
                     continue;
                 };
-                if is_exact_loopback(tcp.tcpsi_ini.insi_vflag, &tcp.tcpsi_ini.insi_laddr) {
+                let is_exact = match exact {
+                    Some(addr) => matches_exact_addr(
+                        tcp.tcpsi_ini.insi_vflag,
+                        &tcp.tcpsi_ini.insi_laddr,
+                        addr,
+                    ),
+                    None => is_exact_loopback(tcp.tcpsi_ini.insi_vflag, &tcp.tcpsi_ini.insi_laddr),
+                };
+                if is_exact {
                     return Some(pid_u32);
                 }
                 if is_unspecified(tcp.tcpsi_ini.insi_vflag, &tcp.tcpsi_ini.insi_laddr)
@@ -846,5 +1096,85 @@ mod tests {
         assert_eq!(flags & libc::O_NONBLOCK, 0);
         #[cfg(not(miri))]
         assert_ne!(flags & libc::O_NONBLOCK, 0);
+    }
+
+    #[test]
+    fn parse_proc_net_tcp_matches_exact_wildcard_and_v6() -> Result<(), String> {
+        let v4_table = "\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 00000000:2CB6 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 100\n\
+   1: 0100007F:2CB6 00000000:0000 0A 00000000:00000000 00:00000000 00000000   501        0 101\n\
+   2: 0100007F:1F90 00000000:0000 01 00000000:00000000 00:00000000 00000000   502        0 102\n\
+   3: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1002        0 103\n\
+   4: BADLINE\n";
+        let v4_exact: std::net::SocketAddr = "127.0.0.1:11446"
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        assert_eq!(
+            parse_proc_net_tcp_listener_uid(v4_table, v4_exact),
+            Some(501)
+        );
+
+        let v4_wild: std::net::SocketAddr = "127.0.0.1:8080"
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        assert_eq!(
+            parse_proc_net_tcp_listener_uid(v4_table, v4_wild),
+            Some(1002)
+        );
+
+        let v4_miss: std::net::SocketAddr = "127.0.0.1:9999"
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        assert_eq!(parse_proc_net_tcp_listener_uid(v4_table, v4_miss), None);
+
+        let v6_table = "\
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 00000000000000000000000001000000:2CAA 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000   503        0 201\n";
+        let v6_addr: std::net::SocketAddr = "[::1]:11434"
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        assert_eq!(
+            parse_proc_net_tcp_listener_uid(v6_table, v6_addr),
+            Some(503)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn listener_uid_rejects_non_loopback_and_zero_port() -> Result<(), String> {
+        let non_loopback: std::net::SocketAddr = "192.0.2.1:11434"
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        assert_eq!(
+            listener_uid_for_addr(non_loopback),
+            PortOwnerVerdict::Unknown
+        );
+        let zero_port: std::net::SocketAddr = "127.0.0.1:0"
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        assert_eq!(listener_uid_for_addr(zero_port), PortOwnerVerdict::Unknown);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn listener_uid_matches_current_process_for_live_loopback_listener() -> Result<(), String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let my_uid = current_euid().map_err(|e| e.to_string())?;
+        let verdict = listener_uid_for_addr(local_addr);
+        match verdict {
+            PortOwnerVerdict::SameUid { pid, uid } => {
+                assert_eq!(uid, my_uid);
+                #[cfg(target_os = "macos")]
+                assert_eq!(pid, std::process::id());
+                #[cfg(target_os = "linux")]
+                let _ = pid;
+            }
+            other => return Err(format!("expected SameUid for live listener, got {other:?}")),
+        }
+        drop(listener);
+        Ok(())
     }
 }

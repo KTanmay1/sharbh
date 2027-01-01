@@ -32,8 +32,9 @@ pub use keychain::{
 pub use keyring::SecretToolStore;
 pub use keyring::{parse_os_keyring_ref, read_os_keyring_secret};
 pub use memory::{
-    MappedWeightFile, apply_nocache_hint, available_memory_bytes, current_euid,
-    flush_and_drop_page_cache, listener_pid_for_port, proc_pidpath, total_memory_bytes,
+    MappedWeightFile, PortOwnerVerdict, apply_nocache_hint, available_memory_bytes, current_euid,
+    flush_and_drop_page_cache, listener_pid_for_port, listener_uid_for_addr, proc_pidpath,
+    total_memory_bytes,
 };
 pub use probe::{
     HostRadioProbe, HostSandboxProbe, has_active_network_route_or_iface, probe_host_radio_advisory,
