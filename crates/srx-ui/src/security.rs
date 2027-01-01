@@ -9,8 +9,6 @@ use srx_proto::EgressTier;
 
 /// Maximum accepted `sharbh://v1/` deep link length (`INV-GUI-01`).
 pub const MAX_DEEP_LINK_BYTES: usize = 2048;
-/// Maximum accepted dropped or pasted file path length.
-pub const MAX_DROPPED_PATH_BYTES: usize = 1_024;
 /// Minimum inter-arrival spacing between accepted deep links in milliseconds (`INV-GUI-01`).
 pub const DEEP_LINK_INTER_ARRIVAL_MS: u64 = 500;
 /// Maximum exponential burst backoff between rejected deep links in milliseconds (`16 s`).
@@ -19,22 +17,14 @@ pub const DEEP_LINK_MAX_BACKOFF_MS: u64 = 16_000;
 pub const DEEP_LINK_MIN_DWELL_MS: u64 = 500;
 /// Maximum decoded UTF-8 byte length for `srx://stage/*?q=` prefill payloads.
 pub const MAX_STAGE_QUERY_BYTES: usize = 1024;
-/// Maximum dropped or pasted image byte size (`10 MiB`, `VER-SURF-59`).
-pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
-/// Maximum dropped or pasted image width or height in pixels (`VER-SURF-59`).
-pub const MAX_IMAGE_DIM: u32 = 4096;
 /// Maximum Markdown preview byte size before auto-switching to raw text (`600 KiB`).
 pub const MAX_MARKDOWN_PREVIEW_BYTES: usize = 600 * 1024;
-/// Byte threshold above which pasted plain text collapses into an attachment chip (`4 KiB`).
-pub const LARGE_PASTE_CHIP_BYTES: usize = 4_096;
 
-/// Sanitized plain-text clipboard result returned by [`DropPasteGuard`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlainTextSanitizeResult {
-    pub text: String,
-    pub collapsed_to_chip: bool,
-    pub original_bytes: usize,
-}
+pub use srx_pty::paste::{
+    DropPastePayload, LARGE_PASTE_CHIP_BYTES, MAX_DROPPED_PATH_BYTES, MAX_IMAGE_BYTES,
+    MAX_IMAGE_DIM, PasteGuardError, PlainTextSanitizeResult, strip_ansi_c0_c1, strip_bidi_controls,
+    strip_html_tags,
+};
 
 /// Closed allowlist of `sharbh://v1/` and `srx://` deep-link verbs (`INV-GUI-01`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,18 +328,34 @@ impl DeepLinkGuard {
     }
 }
 
-/// Sanitized drop or paste payload returned by [`DropPasteGuard`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DropPastePayload {
-    Text(String),
-    Path(String),
-    Image {
-        bytes: Vec<u8>,
-        format: &'static str,
-    },
+struct PolicySecretRedactor;
+
+impl srx_pty::hooks::SecretRedactor for PolicySecretRedactor {
+    fn redact_str(&self, input: &str) -> srx_pty::hooks::RedactOutcome {
+        let matcher = LinearSecretMatcher::default();
+        if let ScrubStatus::SecretFound { .. } = matcher.scan(input.as_bytes()) {
+            srx_pty::hooks::RedactOutcome {
+                text: String::new(),
+                redacted_count: 1,
+            }
+        } else {
+            srx_pty::hooks::RedactOutcome {
+                text: input.to_owned(),
+                redacted_count: 0,
+            }
+        }
+    }
 }
 
-/// Enforces dotfile blocking, HTML/EXIF stripping, paste terminator blocking, and secret scanning.
+fn map_paste_err(err: PasteGuardError) -> SurfaceError {
+    match err {
+        PasteGuardError::SecretBlocked => SurfaceError::SecretBlocked,
+        other => SurfaceError::Platform(other.to_string()),
+    }
+}
+
+/// ADE adapter over `srx_pty::paste::DropPasteGuard` injecting `srx-policy` secret scanning
+/// and workspace sensitive-path rules.
 #[derive(Debug, Default)]
 pub struct DropPasteGuard;
 
@@ -360,12 +366,10 @@ impl DropPasteGuard {
     }
 
     /// Validates and sanitizes dropped or pasted UTF-8 plain text (`INV-GUI-02`).
-    ///
-    /// Preserves angle brackets (`Vec<T>`, `a < b && c > d`, HTML comments in code) while
-    /// rejecting bracketed-paste terminators, blocking secrets, and stripping ANSI/C0/C1/BiDi.
     pub fn sanitize_text(&self, input: &str) -> Result<DropPastePayload, SurfaceError> {
-        let res = self.sanitize_plain_text(input)?;
-        Ok(DropPastePayload::Text(res.text))
+        srx_pty::paste::DropPasteGuard::new()
+            .sanitize_text_with_redactor(input, &PolicySecretRedactor)
+            .map_err(map_paste_err)
     }
 
     /// Sanitizes plain-text clipboard input, flagging pastes larger than [`LARGE_PASTE_CHIP_BYTES`].
@@ -373,21 +377,9 @@ impl DropPasteGuard {
         &self,
         input: &str,
     ) -> Result<PlainTextSanitizeResult, SurfaceError> {
-        if has_bracketed_paste_terminator(input) {
-            return Err(SurfaceError::Platform(
-                "bracketed paste terminator rejected".to_owned(),
-            ));
-        }
-        let matcher = LinearSecretMatcher::default();
-        if let ScrubStatus::SecretFound { .. } = matcher.scan(input.as_bytes()) {
-            return Err(SurfaceError::SecretBlocked);
-        }
-        let clean = strip_bidi_controls(&strip_ansi_c0_c1(input));
-        Ok(PlainTextSanitizeResult {
-            collapsed_to_chip: clean.len() > LARGE_PASTE_CHIP_BYTES,
-            original_bytes: input.len(),
-            text: clean,
-        })
+        srx_pty::paste::DropPasteGuard::new()
+            .sanitize_plain_text_with_redactor(input, &PolicySecretRedactor)
+            .map_err(map_paste_err)
     }
 
     /// Sanitizes HTML clipboard input by stripping HTML tags before plain-text checks.
@@ -395,8 +387,9 @@ impl DropPasteGuard {
         &self,
         html: &str,
     ) -> Result<PlainTextSanitizeResult, SurfaceError> {
-        let stripped = strip_html_tags(html);
-        self.sanitize_plain_text(&stripped)
+        srx_pty::paste::DropPasteGuard::new()
+            .sanitize_html_clipboard_with_redactor(html, &PolicySecretRedactor)
+            .map_err(map_paste_err)
     }
 
     /// Sanitizes mixed clipboard MIME payloads, always preferring `text/plain` over `text/html`.
@@ -405,13 +398,9 @@ impl DropPasteGuard {
         plain: Option<&str>,
         html: Option<&str>,
     ) -> Result<PlainTextSanitizeResult, SurfaceError> {
-        if let Some(p) = plain {
-            return self.sanitize_plain_text(p);
-        }
-        if let Some(h) = html {
-            return self.sanitize_html_clipboard(h);
-        }
-        Err(SurfaceError::Platform("empty clipboard payload".to_owned()))
+        srx_pty::paste::DropPasteGuard::new()
+            .sanitize_clipboard_mime_with_redactor(plain, html, &PolicySecretRedactor)
+            .map_err(map_paste_err)
     }
 
     /// Re-scans text at submit time. Unredacted secret override is allowed only under `AirgapLocal`.
@@ -432,27 +421,9 @@ impl DropPasteGuard {
 
     /// Validates a dropped file path and blocks sensitive dotfiles (`.env`, `.ssh`, `.git`) and traversal.
     pub fn validate_path(&self, path: &str) -> Result<DropPastePayload, SurfaceError> {
-        if path.is_empty()
-            || path.len() > MAX_DROPPED_PATH_BYTES
-            || path.chars().any(srx_proto::is_invisible_or_control)
-        {
-            return Err(SurfaceError::Platform(
-                "dropped path empty, oversized, or contains control/BiDi characters".to_owned(),
-            ));
-        }
-        for name in path.split(['/', '\\']) {
-            if name == ".." || (name.starts_with('.') && name != ".") {
-                return Err(SurfaceError::Platform(format!(
-                    "dotfile or traversal drop blocked: {name}"
-                )));
-            }
-        }
-        if is_sensitive_search_path(path) {
-            return Err(SurfaceError::Platform(format!(
-                "sensitive path drop blocked: {path}"
-            )));
-        }
-        Ok(DropPastePayload::Path(path.to_owned()))
+        srx_pty::paste::DropPasteGuard::new()
+            .validate_path_with_extra_filter(path, is_sensitive_search_path)
+            .map_err(map_paste_err)
     }
 
     /// Validates image dimensions (`<= 4096^2`), size (`<= 10 MiB`), and strips JPEG EXIF APP1.
@@ -462,50 +433,9 @@ impl DropPasteGuard {
         width: u32,
         height: u32,
     ) -> Result<DropPastePayload, SurfaceError> {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(SurfaceError::Platform(format!(
-                "image exceeds 10 MiB cap: {} B",
-                bytes.len()
-            )));
-        }
-        if width == 0 || height == 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
-            return Err(SurfaceError::Platform(format!(
-                "image dimensions out of cap: {width}x{height}"
-            )));
-        }
-        if bytes.starts_with(&[0xFF, 0xD8]) {
-            return Ok(DropPastePayload::Image {
-                bytes: strip_jpeg_exif(bytes),
-                format: "jpeg",
-            });
-        }
-        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            if bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
-                return Err(SurfaceError::Platform(
-                    "truncated PNG IHDR header".to_owned(),
-                ));
-            }
-            let ihdr_w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-            let ihdr_h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-            if ihdr_w == 0 || ihdr_h == 0 || ihdr_w > MAX_IMAGE_DIM || ihdr_h > MAX_IMAGE_DIM {
-                return Err(SurfaceError::Platform(format!(
-                    "PNG IHDR dimensions out of cap: {ihdr_w}x{ihdr_h}"
-                )));
-            }
-            return Ok(DropPastePayload::Image {
-                bytes: bytes.to_vec(),
-                format: "png",
-            });
-        }
-        if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-            return Ok(DropPastePayload::Image {
-                bytes: bytes.to_vec(),
-                format: "webp",
-            });
-        }
-        Err(SurfaceError::Platform(
-            "unsupported image signature".to_owned(),
-        ))
+        srx_pty::paste::DropPasteGuard::new()
+            .sanitize_image(bytes, width, height)
+            .map_err(map_paste_err)
     }
 }
 
@@ -1032,94 +962,6 @@ impl PreviewRenderer {
     }
 }
 
-fn has_bracketed_paste_terminator(input: &str) -> bool {
-    input.contains("\x1b[201~")
-        || input.contains("\x1b[200~")
-        || input.contains("\u{009B}201~")
-        || input.contains("\u{009B}200~")
-}
-
-/// Strips ANSI CSI/OSC sequences, 8-bit C1 CSI (`U+009B`), and non-whitespace C0/C1 controls.
-///
-/// Preserves `\n`, `\r`, `\t`, `<`, and `>`.
-pub fn strip_ansi_c0_c1(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    // CSI terminates on final byte in 0x40..=0x7E.
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    // OSC terminates on BEL (0x07) or ST (ESC \).
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    // Consume bare two-char escape sequences.
-                    let _ = chars.next();
-                }
-            }
-            continue;
-        }
-        if ch == '\u{009B}' {
-            // 8-bit C1 CSI terminates on final byte in 0x40..=0x7E.
-            for c in chars.by_ref() {
-                if ('@'..='~').contains(&c) {
-                    break;
-                }
-            }
-            continue;
-        }
-        if ch == '\u{009D}' {
-            // 8-bit C1 OSC terminates on BEL or ST (U+009C or ESC \).
-            while let Some(c) = chars.next() {
-                if c == '\x07' || c == '\u{009C}' {
-                    break;
-                }
-                if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                    let _ = chars.next();
-                    break;
-                }
-            }
-            continue;
-        }
-        if ch == '\n' || ch == '\r' || ch == '\t' {
-            out.push(ch);
-            continue;
-        }
-        let code = ch as u32;
-        if code < 0x20 || code == 0x7F || (0x80..=0x9F).contains(&code) {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// Strips Unicode bidirectional override and isolate controls while preserving emoji ZWJ sequences.
-pub fn strip_bidi_controls(input: &str) -> String {
-    input
-        .chars()
-        .filter(|&ch| ch == '\u{200D}' || !is_invisible_format(ch))
-        .collect()
-}
-
 fn contains_bidi_control(s: &str) -> bool {
     s.chars().any(srx_proto::unicode::is_bidi_override)
 }
@@ -1171,57 +1013,6 @@ fn has_url_path_traversal(after_scheme: &str) -> bool {
     let decoded_bytes = decode_percent_lossy_bytes(&lower);
     let decoded = String::from_utf8_lossy(&decoded_bytes);
     decoded.split(['/', '\\']).any(|seg| seg == "..")
-}
-
-fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn strip_jpeg_exif(bytes: &[u8]) -> Vec<u8> {
-    if bytes.len() < 4 || !bytes.starts_with(&[0xFF, 0xD8]) {
-        return bytes.to_vec();
-    }
-    let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(&bytes[0..2]);
-    let mut i = 2;
-    while i + 1 < bytes.len() {
-        if bytes[i] != 0xFF {
-            out.extend_from_slice(&bytes[i..]);
-            break;
-        }
-        let marker = bytes[i + 1];
-        // Start of Scan (0xDA) or End of Image (0xD9): copy remainder unchanged.
-        if marker == 0xDA || marker == 0xD9 {
-            out.extend_from_slice(&bytes[i..]);
-            break;
-        }
-        if i + 3 >= bytes.len() {
-            out.extend_from_slice(&bytes[i..]);
-            break;
-        }
-        let seg_len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
-        let next = i.saturating_add(2).saturating_add(seg_len);
-        if next > bytes.len() || seg_len < 2 {
-            out.extend_from_slice(&bytes[i..]);
-            break;
-        }
-        // Drop APP1 (0xFFE1) which holds EXIF/XMP metadata.
-        if marker != 0xE1 {
-            out.extend_from_slice(&bytes[i..next]);
-        }
-        i = next;
-    }
-    out
 }
 
 #[cfg(test)]

@@ -12,8 +12,8 @@ use crate::gpui::tokens::{
 };
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::terminal::{
-    MAX_TERM_COLS, MAX_TERM_ROWS, MIN_TERM_COLS, MIN_TERM_ROWS, TerminalRenderRow, TerminalScreen,
-    TerminalSpan,
+    MAX_TERM_COLS, MAX_TERM_ROWS, MIN_TERM_COLS, MIN_TERM_ROWS, TerminalColorExt,
+    TerminalRenderRow, TerminalScreen, TerminalSpan,
 };
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, Element, ElementId, Entity, Font, FontStyle,
