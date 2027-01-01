@@ -921,6 +921,10 @@ pub fn handle_key_event(
             _ => {}
         }
     }
+    if app.context_overlay.visible && key.code == KeyCode::Esc {
+        app.context_overlay.visible = false;
+        return TuiLoopAction::Continue;
+    }
     if app.overlay != crate::app::TuiOverlay::None && key.code == KeyCode::Esc {
         app.overlay = crate::app::TuiOverlay::None;
         return TuiLoopAction::Continue;
@@ -2013,6 +2017,90 @@ fn handle_picker_modal_key(
         _ => {}
     }
     TuiLoopAction::Continue
+}
+
+fn refresh_context_overlay(app: &mut TuiApp, bridge: Option<&DaemonBridge>) {
+    if let Some(b) = bridge
+        && let Ok(u) = b.usage_summary()
+    {
+        app.usage = Some(u);
+    }
+    let mut segments = Vec::new();
+    let (prompt_tokens, completion_tokens) = app
+        .usage
+        .as_ref()
+        .map(|u| (u.prompt_tokens, u.completion_tokens))
+        .unwrap_or((0, 0));
+    if prompt_tokens > 0 {
+        segments.push(crate::app::ContextSegment {
+            kind: crate::app::ContextSegmentKind::SystemPrompt,
+            label: "Session Prompt".to_owned(),
+            bytes: prompt_tokens.saturating_mul(4),
+            tokens: prompt_tokens,
+        });
+    }
+    if completion_tokens > 0 {
+        segments.push(crate::app::ContextSegment {
+            kind: crate::app::ContextSegmentKind::Memory,
+            label: "Session Completion".to_owned(),
+            bytes: completion_tokens.saturating_mul(4),
+            tokens: completion_tokens,
+        });
+    }
+    if prompt_tokens == 0
+        && completion_tokens == 0
+        && let Some(b) = bridge
+        && let Some(sid) = app.active_chat_session_id.as_deref()
+        && let Ok(detail) = b.get_chat_session(sid)
+    {
+        let bytes = detail
+            .nodes
+            .iter()
+            .map(|n| n.content.len() as u64)
+            .fold(0u64, u64::saturating_add);
+        if bytes > 0 {
+            segments.push(crate::app::ContextSegment {
+                kind: crate::app::ContextSegmentKind::Memory,
+                label: "Session Transcript".to_owned(),
+                bytes,
+                tokens: bytes.div_ceil(4),
+            });
+        }
+    }
+    if segments.is_empty() && !app.chat_lines.is_empty() {
+        let bytes = app
+            .chat_lines
+            .iter()
+            .map(|l| l.len() as u64)
+            .fold(0u64, u64::saturating_add);
+        if bytes > 0 {
+            segments.push(crate::app::ContextSegment {
+                kind: crate::app::ContextSegmentKind::Memory,
+                label: "Chat Transcript".to_owned(),
+                bytes,
+                tokens: bytes.div_ceil(4),
+            });
+        }
+    }
+    app.context_overlay.segments = segments;
+}
+
+fn apply_agent_mode_reply(
+    app: &mut TuiApp,
+    canonical: &str,
+    record: &srx_proto::ChatSessionRecord,
+) {
+    app.active_chat_session_id = Some(record.session_id.clone());
+    app.active_mode = if record.agent_mode.trim().is_empty() {
+        canonical.to_owned()
+    } else {
+        record.agent_mode.clone()
+    };
+    app.push_chat_line(&format!(
+        "[agent] mode={} session={}",
+        app.scrub_text(&app.active_mode),
+        app.scrub_text(&record.session_id)
+    ));
 }
 
 /// Dispatches a submitted composer line (plain prompt or slash command) into `app` and `bridge`.
@@ -4425,14 +4513,28 @@ pub fn dispatch_submitted_line(
                 };
                 match mode {
                     Some(canonical) => {
-                        match b.create_chat_session(&srx_proto::ChatSessionCreateReq {
-                            agent_mode: Some(canonical.to_owned()),
-                            ..srx_proto::ChatSessionCreateReq::default()
-                        }) {
-                            Ok(s) => app.push_chat_line(&format!(
-                                "[agent] mode={canonical} session={}",
-                                app.scrub_text(&s.session_id)
-                            )),
+                        let existing_sid = app.active_chat_session_id.clone().or_else(|| {
+                            b.list_chat_sessions().ok().and_then(|rows| {
+                                resolve_active_chat_session(app, &rows)
+                                    .map(|r| r.session_id.clone())
+                            })
+                        });
+                        let reply = if let Some(session_id) = existing_sid {
+                            b.update_chat_session(&srx_proto::ChatSessionUpdateReq {
+                                session_id,
+                                title: None,
+                                archived: None,
+                                agent_mode: Some(canonical.to_owned()),
+                            })
+                        } else {
+                            b.create_chat_session(&srx_proto::ChatSessionCreateReq {
+                                agent_mode: Some(canonical.to_owned()),
+                                repo_id: canonical_tui_repo_id(workspace_root),
+                                ..srx_proto::ChatSessionCreateReq::default()
+                            })
+                        };
+                        match reply {
+                            Ok(record) => apply_agent_mode_reply(app, canonical, &record),
                             Err(e) => app.push_chat_line(&format!("[agent] {e}")),
                         }
                     }
@@ -5708,8 +5810,12 @@ pub fn dispatch_submitted_line(
                     "[tui] Unknown command. Use /search, /open, /report, /mini, /context, /theme, /diff-scope.",
                 );
             }
+            SlashCommandResult::ToggledContext => {
+                if app.context_overlay.visible {
+                    refresh_context_overlay(app, bridge);
+                }
+            }
             SlashCommandResult::OpenedReport(_)
-            | SlashCommandResult::ToggledContext
             | SlashCommandResult::ToggledMini(_)
             | SlashCommandResult::ThemeChanged(_)
             | SlashCommandResult::EnteredPlanMode
@@ -13149,5 +13255,65 @@ mod browser_add_to_chat_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn context_overlay_closes_on_esc_and_populates_tokens_and_agent_updates_mode() {
+        let mut app = TuiApp::new();
+        app.context_overlay.visible = true;
+        let ctx = PathRedactionContext::default();
+        let action = handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &ctx,
+            Some(Path::new(".")),
+            None,
+        );
+        assert!(matches!(action, TuiLoopAction::Continue));
+        assert!(!app.context_overlay.visible);
+
+        // Fallback to chat lines when usage is absent/zero.
+        app.chat_lines = vec!["hello world".to_owned(), "second line".to_owned()];
+        refresh_context_overlay(&mut app, None);
+        assert!(app.context_overlay.total_tokens() > 0);
+
+        // Usage tokens override fallback when non-zero.
+        app.usage = Some(srx_proto::UsageSummaryResp {
+            active_model: "local".to_owned(),
+            prompt_tokens: 120,
+            completion_tokens: 45,
+            total_usd_micros: 0,
+            task_usd_cap_micros: 0,
+            campaign_usd_cap_micros: 0,
+            active_sessions: 1,
+            active_schedules: 0,
+            circuit_breaker_state: "closed".to_owned(),
+        });
+        refresh_context_overlay(&mut app, None);
+        assert_eq!(app.context_overlay.total_tokens(), 165);
+
+        // apply_agent_mode_reply updates active_mode and preserves active_chat_session_id.
+        app.active_mode = "Plan".to_owned();
+        app.active_chat_session_id = Some("sess-existing".to_owned());
+        let record = srx_proto::ChatSessionRecord {
+            session_id: "sess-existing".to_owned(),
+            parent_session_id: None,
+            repo_id: "repo".to_owned(),
+            title: "t".to_owned(),
+            agent_mode: "Build".to_owned(),
+            autonomy_mode: "Manual".to_owned(),
+            sandbox_tier: "Standard".to_owned(),
+            egress_tier: "AirgapLocal".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 0,
+            updated_ns: 0,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        };
+        apply_agent_mode_reply(&mut app, "Build", &record);
+        assert_eq!(app.active_mode, "Build");
+        assert_eq!(app.active_chat_session_id.as_deref(), Some("sess-existing"));
     }
 }
