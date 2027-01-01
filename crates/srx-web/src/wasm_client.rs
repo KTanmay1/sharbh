@@ -1482,6 +1482,22 @@ impl WebEditorIsland {
         self.session.cursors.keep_alternating_cursors(keep_odd)
     }
 
+    /// Splits each non-empty selection into word selections (alphanumeric or `_`).
+    pub fn split_selections_into_words(&mut self) -> Result<bool, WebError> {
+        self.session
+            .cursors
+            .split_selections_into_words(&self.session.buffer)
+            .map_err(|e| WebError::BadRequest(e.to_string()))
+    }
+
+    /// Splits each non-empty selection into single-character selections.
+    pub fn split_selections_into_chars(&mut self) -> Result<bool, WebError> {
+        self.session
+            .cursors
+            .split_selections_into_chars(&self.session.buffer)
+            .map_err(|e| WebError::BadRequest(e.to_string()))
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, WebError> {
         let (edits, after) = self
@@ -3453,6 +3469,97 @@ mod issue_1291_tests {
             mc.session.cursors.selections[0].ordered(),
             (srx_editor::CharOffset(6), srx_editor::CharOffset(8))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wave6g_web_ext_desc_colon_double_space_radix_words_split_and_suffixes()
+    -> Result<(), WebError> {
+        let mut ex = WebEditorIsland::open_text("exd.txt", "a.md\nMakefile\nb.rs\nc.js\n");
+        ex.sort_lines(LinePermuteOp::SortByExtensionDesc)?;
+        assert_eq!(ex.text(), "b.rs\na.md\nc.js\nMakefile\n");
+
+        let mut col = WebEditorIsland::open_text("col.txt", "alpha: beta : gamma\n");
+        col.sort_lines(LinePermuteOp::SplitOnColon)?;
+        assert_eq!(col.text(), "alpha\nbeta\ngamma\n");
+        col.sort_lines(LinePermuteOp::JoinLinesColon)?;
+        assert_eq!(col.text(), "alpha: beta: gamma\n");
+
+        let mut ds = WebEditorIsland::open_text("ds.txt", "a\nb\nc\n");
+        ds.sort_lines(LinePermuteOp::DoubleSpaceLines)?;
+        assert_eq!(ds.text(), "a\n\nb\n\nc\n");
+
+        let mut rad = WebEditorIsland::open_text("rad.txt", "0o12");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(TextCodecOp::OctToHex)?);
+        assert_eq!(rad.text(), "0xa");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(TextCodecOp::HexToOct)?);
+        assert_eq!(rad.text(), "0o12");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(TextCodecOp::OctToBin)?);
+        assert_eq!(rad.text(), "0b1010");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(TextCodecOp::BinToOct)?);
+        assert_eq!(rad.text(), "0o12");
+
+        let mut uw = WebEditorIsland::open_text("uw.txt", "a b a c b\nx y x");
+        assert!(uw.transform_text_codec(TextCodecOp::UniqueWordsPerLine)?);
+        assert_eq!(uw.text(), "a b c\nx y");
+
+        let mut swd = WebEditorIsland::open_text("swd.txt", "pear Apple banana\n1 2");
+        assert!(swd.transform_text_codec(TextCodecOp::SortWordsPerLineDesc)?);
+        assert_eq!(swd.text(), "pear banana Apple\n2 1");
+
+        let mut ws = WebEditorIsland::open_text("ws.txt", "foo, bar_baz  qux\n");
+        ws.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: ws.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(ws.split_selections_into_words()?);
+        assert_eq!(ws.session.cursors.selections.len(), 3);
+
+        let mut cs = WebEditorIsland::open_text("cs.txt", "abc");
+        cs.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: cs.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(cs.split_selections_into_chars()?);
+        assert_eq!(cs.session.cursors.selections.len(), 3);
+
+        let mut suf = WebEditorIsland::open_text("suf.txt", "one\ntwo\n");
+        suf.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: suf.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert_eq!(suf.toggle_line_suffix(':')?, 2);
+        assert_eq!(suf.text(), "one:\ntwo:\n");
+        suf.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: suf.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert_eq!(suf.toggle_line_suffix('.')?, 2);
+        assert_eq!(suf.text(), "one:.\ntwo:.\n");
         Ok(())
     }
 }

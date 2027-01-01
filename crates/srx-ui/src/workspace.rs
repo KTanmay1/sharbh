@@ -2832,6 +2832,34 @@ impl EditorDocument {
         dropped
     }
 
+    /// Splits each non-empty selection into word selections (alphanumeric or `_`).
+    pub fn split_selections_into_words(&mut self) -> Result<bool, SurfaceError> {
+        self.sync_single_caret_if_line_col_moved();
+        self.push_soft_undo();
+        let changed = self
+            .cursors
+            .split_selections_into_words(&self.buffer)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        if changed {
+            self.sync_cursor_line_col_from_state();
+        }
+        Ok(changed)
+    }
+
+    /// Splits each non-empty selection into single-character selections.
+    pub fn split_selections_into_chars(&mut self) -> Result<bool, SurfaceError> {
+        self.sync_single_caret_if_line_col_moved();
+        self.push_soft_undo();
+        let changed = self
+            .cursors
+            .split_selections_into_chars(&self.buffer)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        if changed {
+            self.sync_cursor_line_col_from_state();
+        }
+        Ok(changed)
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self, kiosk_tv: bool) -> Result<usize, SurfaceError> {
         if kiosk_tv {

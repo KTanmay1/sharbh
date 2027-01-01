@@ -772,6 +772,12 @@ impl SharbhDesktopView {
             srx_editor::LinePermuteOp::SortByExtension => {
                 "Sorted lines by file extension.".to_owned()
             }
+            srx_editor::LinePermuteOp::SortByExtensionDesc => {
+                "Sorted lines by file extension descending.".to_owned()
+            }
+            srx_editor::LinePermuteOp::SplitOnColon => "Split lines on colon.".to_owned(),
+            srx_editor::LinePermuteOp::JoinLinesColon => "Joined lines with colon.".to_owned(),
+            srx_editor::LinePermuteOp::DoubleSpaceLines => "Double-spaced lines.".to_owned(),
         };
         Ok(())
     }
@@ -2113,6 +2119,62 @@ impl SharbhDesktopView {
             }
             "editor.align_on_comma" => {
                 let _ = self.align_on_delimiter(',')?;
+                Ok(true)
+            }
+            "editor.sort_lines_by_extension_desc" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByExtensionDesc)?;
+                Ok(true)
+            }
+            "editor.split_lines_on_colon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnColon)?;
+                Ok(true)
+            }
+            "editor.join_lines_colon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesColon)?;
+                Ok(true)
+            }
+            "editor.double_space_lines" => {
+                self.sort_lines(srx_editor::LinePermuteOp::DoubleSpaceLines)?;
+                Ok(true)
+            }
+            "editor.oct_to_hex" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::OctToHex)?;
+                Ok(true)
+            }
+            "editor.hex_to_oct" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::HexToOct)?;
+                Ok(true)
+            }
+            "editor.oct_to_bin" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::OctToBin)?;
+                Ok(true)
+            }
+            "editor.bin_to_oct" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::BinToOct)?;
+                Ok(true)
+            }
+            "editor.unique_words_per_line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::UniqueWordsPerLine)?;
+                Ok(true)
+            }
+            "editor.sort_words_per_line_desc" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLineDesc)?;
+                Ok(true)
+            }
+            "editor.split_selections_into_words" => {
+                let _ = self.split_selections_into_words()?;
+                Ok(true)
+            }
+            "editor.split_selections_into_chars" => {
+                let _ = self.split_selections_into_chars()?;
+                Ok(true)
+            }
+            "editor.toggle_trailing_colon" => {
+                let _ = self.toggle_line_suffix(':')?;
+                Ok(true)
+            }
+            "editor.toggle_trailing_period" => {
+                let _ = self.toggle_line_suffix('.')?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -4934,6 +4996,14 @@ impl SharbhDesktopView {
                 srx_editor::TextCodecOp::KeepLettersOnly => "Kept letters only.",
                 srx_editor::TextCodecOp::KeepAlphanumeric => "Kept alphanumeric characters only.",
                 srx_editor::TextCodecOp::SortWordsPerLine => "Sorted words on each line.",
+                srx_editor::TextCodecOp::OctToHex => "Converted octal to hex.",
+                srx_editor::TextCodecOp::HexToOct => "Converted hex to octal.",
+                srx_editor::TextCodecOp::OctToBin => "Converted octal to binary.",
+                srx_editor::TextCodecOp::BinToOct => "Converted binary to octal.",
+                srx_editor::TextCodecOp::UniqueWordsPerLine => "Deduplicated words on each line.",
+                srx_editor::TextCodecOp::SortWordsPerLineDesc => {
+                    "Sorted words on each line descending."
+                }
             }
             .to_owned()
         } else {
@@ -5511,6 +5581,38 @@ impl SharbhDesktopView {
             format!("Kept even cursors (dropped {dropped}).")
         };
         Ok(dropped)
+    }
+
+    /// Splits each non-empty selection in the active document into word selections.
+    pub fn split_selections_into_words(&mut self) -> Result<bool, SurfaceError> {
+        let changed = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            doc.split_selections_into_words()?
+        } else {
+            false
+        };
+        self.workspace.sync_active_doc_into_map();
+        self.status_message = if changed {
+            "Split selections into words.".to_owned()
+        } else {
+            "No selections split into words.".to_owned()
+        };
+        Ok(changed)
+    }
+
+    /// Splits each non-empty selection in the active document into character selections.
+    pub fn split_selections_into_chars(&mut self) -> Result<bool, SurfaceError> {
+        let changed = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            doc.split_selections_into_chars()?
+        } else {
+            false
+        };
+        self.workspace.sync_active_doc_into_map();
+        self.status_message = if changed {
+            "Split selections into characters.".to_owned()
+        } else {
+            "No selections split into characters.".to_owned()
+        };
+        Ok(changed)
     }
 
     /// Duplicates each non-empty non-overlapping selection inline right after itself.

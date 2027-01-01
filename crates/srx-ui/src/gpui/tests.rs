@@ -17775,7 +17775,10 @@ fn zed_phase47_targeted_debug_watch_breakpoint_and_project_search()
         "debug: add breakpoint:../escape.rs:1",
         "debug: add breakpoint:bad",
     ] {
-        assert!(view.execute_palette_action(bad).is_err(), "expected err: {bad}");
+        assert!(
+            view.execute_palette_action(bad).is_err(),
+            "expected err: {bad}"
+        );
     }
 
     // Targeted project search and clear.
@@ -17795,16 +17798,174 @@ fn zed_phase47_targeted_debug_watch_breakpoint_and_project_search()
         ThemeId::SharbhDark,
         false,
     );
-    for cmd in [
-        "debug: add watch:x",
-        "debug: add breakpoint:src/lib.rs:1",
-    ] {
+    for cmd in ["debug: add watch:x", "debug: add breakpoint:src/lib.rs:1"] {
         assert_eq!(
             kiosk.execute_palette_action(cmd),
             Err(SurfaceError::TvKioskReadOnly),
             "expected kiosk refusal for {cmd}"
         );
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn gpui_sublime_wave6g_ext_desc_colon_double_space_radix_words_split_and_suffixes()
+-> Result<(), SurfaceError> {
+    let dir = std::env::temp_dir().join(format!(
+        "sharbh_gpui_sublime_wave6g_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    for (name, body) in [
+        ("exd.txt", "a.md\nMakefile\nb.rs\nc.js\n"),
+        ("col.txt", "alpha: beta : gamma\n"),
+        ("ds.txt", "a\nb\nc\n"),
+        ("rad.txt", "0o12"),
+        ("uw.txt", "a b a c b\nx y x"),
+        ("swd.txt", "pear Apple banana\n1 2"),
+        ("wsplit.txt", "foo, bar_baz  qux\n"),
+        ("csplit.txt", "abc"),
+        ("suf.txt", "one\ntwo\n"),
+    ] {
+        std::fs::write(src.join(name), body).map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    }
+
+    let active_text = |v: &SharbhDesktopView| {
+        v.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| {
+                d.buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    };
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    view.open_workspace_file("src/exd.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.sort_lines_by_extension_desc")?);
+    assert_eq!(active_text(&view), "b.rs\na.md\nc.js\nMakefile\n");
+
+    view.open_workspace_file("src/col.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.split_lines_on_colon")?);
+    assert_eq!(active_text(&view), "alpha\nbeta\ngamma\n");
+    assert!(view.dispatch_sublime_command_id("editor.join_lines_colon")?);
+    assert_eq!(active_text(&view), "alpha: beta: gamma\n");
+
+    view.open_workspace_file("src/ds.txt")?;
+    assert!(
+        view.execute_palette_action("editor: double space lines")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "a\n\nb\n\nc\n");
+
+    view.open_workspace_file("src/rad.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.oct_to_hex")?);
+    assert_eq!(active_text(&view), "0xa");
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.hex_to_oct")?);
+    assert_eq!(active_text(&view), "0o12");
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.oct_to_bin")?);
+    assert_eq!(active_text(&view), "0b1010");
+    assert!(view.select_all_in_active_doc());
+    assert!(
+        view.execute_palette_action("editor: binary to octal")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "0o12");
+
+    view.open_workspace_file("src/uw.txt")?;
+    assert!(view.dispatch_sublime_command_id("editor.unique_words_per_line")?);
+    assert_eq!(active_text(&view), "a b c\nx y");
+
+    view.open_workspace_file("src/swd.txt")?;
+    assert!(
+        view.execute_palette_action("editor: sort words per line descending")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "pear banana Apple\n2 1");
+
+    view.open_workspace_file("src/wsplit.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.split_selections_into_words")?);
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(3)
+    );
+
+    view.open_workspace_file("src/csplit.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(
+        view.execute_palette_action("editor: split selections into characters")
+            .is_ok()
+    );
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(3)
+    );
+
+    view.open_workspace_file("src/suf.txt")?;
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.toggle_trailing_colon")?);
+    assert_eq!(active_text(&view), "one:\ntwo:\n");
+    assert!(view.select_all_in_active_doc());
+    assert!(view.dispatch_sublime_command_id("editor.toggle_trailing_colon")?);
+    assert_eq!(active_text(&view), "one\ntwo\n");
+    assert!(view.select_all_in_active_doc());
+    assert!(
+        view.execute_palette_action("editor: toggle trailing period")
+            .is_ok()
+    );
+    assert_eq!(active_text(&view), "one.\ntwo.\n");
+
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/wsplit.txt")?;
+    assert!(kiosk.select_all_in_active_doc());
+    assert!(kiosk.split_selections_into_words().is_ok());
+    kiosk.open_workspace_file("src/csplit.txt")?;
+    assert!(kiosk.select_all_in_active_doc());
+    assert!(kiosk.split_selections_into_chars().is_ok());
+    assert_eq!(
+        kiosk.dispatch_sublime_command_id("editor.toggle_trailing_colon"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.dispatch_sublime_command_id("editor.double_space_lines"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.execute_palette_action("editor: unique words per line"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

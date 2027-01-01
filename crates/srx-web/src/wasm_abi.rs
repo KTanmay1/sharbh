@@ -146,6 +146,10 @@ pub const CMD_SELECT_TO_DOC_BOUNDARY: u32 = 94;
 pub const CMD_COLLAPSE_SELECTIONS_TO_EDGE: u32 = 95;
 pub const CMD_DROP_FIRST_CURSOR: u32 = 96;
 pub const CMD_KEEP_ALTERNATING_CURSORS: u32 = 97;
+pub const CMD_SPLIT_SELECTIONS_INTO_WORDS: u32 = 98;
+pub const CMD_SPLIT_SELECTIONS_INTO_CHARS: u32 = 99;
+pub const CMD_TOGGLE_TRAILING_COLON: u32 = 100;
+pub const CMD_TOGGLE_TRAILING_PERIOD: u32 = 101;
 
 #[derive(Default)]
 struct WasmEditorHost {
@@ -1486,6 +1490,10 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     43 => LinePermuteOp::SplitOnTab,
                     44 => LinePermuteOp::ToggleNumberedList,
                     45 => LinePermuteOp::SortByExtension,
+                    46 => LinePermuteOp::SortByExtensionDesc,
+                    47 => LinePermuteOp::SplitOnColon,
+                    48 => LinePermuteOp::JoinLinesColon,
+                    49 => LinePermuteOp::DoubleSpaceLines,
                     _ => LinePermuteOp::SortAscIgnoreCase,
                 };
                 island
@@ -1802,6 +1810,12 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     55 => TextCodecOp::KeepLettersOnly,
                     56 => TextCodecOp::KeepAlphanumeric,
                     57 => TextCodecOp::SortWordsPerLine,
+                    58 => TextCodecOp::OctToHex,
+                    59 => TextCodecOp::HexToOct,
+                    60 => TextCodecOp::OctToBin,
+                    61 => TextCodecOp::BinToOct,
+                    62 => TextCodecOp::UniqueWordsPerLine,
+                    63 => TextCodecOp::SortWordsPerLineDesc,
                     _ => return RC_OUT_OF_RANGE,
                 };
                 island
@@ -2033,6 +2047,34 @@ pub extern "C" fn srx_web_editor_exec_command(cmd_id: u32, arg: u32) -> u32 {
                     u32::try_from(island.keep_alternating_cursors(arg != 0)).unwrap_or(u32::MAX);
                 Ok(None)
             }
+            CMD_SPLIT_SELECTIONS_INTO_WORDS => island
+                .split_selections_into_words()
+                .map(|b| {
+                    host.last_count = u32::from(b);
+                    None
+                })
+                .map_err(|e| e.to_string()),
+            CMD_SPLIT_SELECTIONS_INTO_CHARS => island
+                .split_selections_into_chars()
+                .map(|b| {
+                    host.last_count = u32::from(b);
+                    None
+                })
+                .map_err(|e| e.to_string()),
+            CMD_TOGGLE_TRAILING_COLON => island
+                .toggle_line_suffix(':')
+                .map(|n| {
+                    host.last_count = u32::try_from(n).unwrap_or(u32::MAX);
+                    None
+                })
+                .map_err(|e| e.to_string()),
+            CMD_TOGGLE_TRAILING_PERIOD => island
+                .toggle_line_suffix('.')
+                .map(|n| {
+                    host.last_count = u32::try_from(n).unwrap_or(u32::MAX);
+                    None
+                })
+                .map_err(|e| e.to_string()),
             _ => return RC_OUT_OF_RANGE,
         };
         match res {
@@ -3053,6 +3095,42 @@ mod tests {
         );
         assert_eq!(
             srx_web_editor_exec_command(CMD_KEEP_ALTERNATING_CURSORS, 1),
+            RC_OK
+        );
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+    }
+
+    #[test]
+    fn wave6g_wasm_abi_ext_desc_colon_double_space_radix_words_split_and_suffixes() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+        let init = b"g.txt0o12\nalpha: beta\n";
+        assert_eq!(wasm_abi_write_input(init), RC_OK);
+        assert_eq!(srx_web_editor_open(5, (init.len() - 5) as u32), RC_OK);
+        for op in 46..=49 {
+            assert_eq!(srx_web_editor_exec_command(CMD_SORT_LINES, op), RC_OK);
+        }
+        for op in 58..=63 {
+            assert_eq!(srx_web_editor_exec_command(CMD_TEXT_CODEC, op), RC_OK);
+        }
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_TEXT_CODEC, 64),
+            RC_OUT_OF_RANGE
+        );
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_SPLIT_SELECTIONS_INTO_WORDS, 0),
+            RC_OK
+        );
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_SPLIT_SELECTIONS_INTO_CHARS, 0),
+            RC_OK
+        );
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_TOGGLE_TRAILING_COLON, 0),
+            RC_OK
+        );
+        assert_eq!(
+            srx_web_editor_exec_command(CMD_TOGGLE_TRAILING_PERIOD, 0),
             RC_OK
         );
         assert_eq!(srx_web_editor_reset(), RC_OK);

@@ -1745,6 +1745,40 @@ impl TuiEditorState {
         dropped
     }
 
+    /// Splits each non-empty selection into word selections (alphanumeric or `_`).
+    pub fn split_selections_into_words(&mut self) -> Result<bool, TuiError> {
+        let changed = self
+            .session
+            .cursors
+            .split_selections_into_words(&self.session.buffer)
+            .map_err(|e| TuiError::EditorError {
+                detail: e.to_string(),
+            })?;
+        self.status_message = if changed {
+            "Split selections into words.".to_owned()
+        } else {
+            "No selections split into words.".to_owned()
+        };
+        Ok(changed)
+    }
+
+    /// Splits each non-empty selection into single-character selections.
+    pub fn split_selections_into_chars(&mut self) -> Result<bool, TuiError> {
+        let changed = self
+            .session
+            .cursors
+            .split_selections_into_chars(&self.session.buffer)
+            .map_err(|e| TuiError::EditorError {
+                detail: e.to_string(),
+            })?;
+        self.status_message = if changed {
+            "Split selections into characters.".to_owned()
+        } else {
+            "No selections split into characters.".to_owned()
+        };
+        Ok(changed)
+    }
+
     /// Duplicates each non-empty non-overlapping selection inline right after itself.
     pub fn duplicate_selections(&mut self) -> Result<usize, TuiError> {
         if self.is_large_file_mode() {
@@ -3720,6 +3754,48 @@ impl TuiEditorState {
             }
             "editor.align_on_comma" => {
                 let _ = self.align_on_delimiter(',')?;
+            }
+            "editor.sort_lines_by_extension_desc" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByExtensionDesc)?;
+            }
+            "editor.split_lines_on_colon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnColon)?;
+            }
+            "editor.join_lines_colon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesColon)?;
+            }
+            "editor.double_space_lines" => {
+                self.sort_lines(srx_editor::LinePermuteOp::DoubleSpaceLines)?;
+            }
+            "editor.oct_to_hex" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::OctToHex)?;
+            }
+            "editor.hex_to_oct" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::HexToOct)?;
+            }
+            "editor.oct_to_bin" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::OctToBin)?;
+            }
+            "editor.bin_to_oct" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::BinToOct)?;
+            }
+            "editor.unique_words_per_line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::UniqueWordsPerLine)?;
+            }
+            "editor.sort_words_per_line_desc" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLineDesc)?;
+            }
+            "editor.split_selections_into_words" => {
+                let _ = self.split_selections_into_words()?;
+            }
+            "editor.split_selections_into_chars" => {
+                let _ = self.split_selections_into_chars()?;
+            }
+            "editor.toggle_trailing_colon" => {
+                let _ = self.toggle_line_suffix(':')?;
+            }
+            "editor.toggle_trailing_period" => {
+                let _ = self.toggle_line_suffix('.')?;
             }
             "file.copy_filename" => {
                 let name = self
@@ -5743,6 +5819,128 @@ ensure_newline_at_eof_on_save = true
         assert!(ro.align_on_delimiter('|').is_err());
         assert!(
             ro.sort_lines(srx_editor::LinePermuteOp::ToggleNumberedList)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wave6g_tui_ext_desc_colon_double_space_radix_words_split_and_suffixes()
+    -> Result<(), TuiError> {
+        let mut ex = TuiEditorState::open_text("exd.txt", "a.md\nMakefile\nb.rs\nc.js\n");
+        ex.sort_lines(srx_editor::LinePermuteOp::SortByExtensionDesc)?;
+        assert_eq!(ex.text(), "b.rs\na.md\nc.js\nMakefile\n");
+
+        let mut col = TuiEditorState::open_text("col.txt", "alpha: beta : gamma\n");
+        col.sort_lines(srx_editor::LinePermuteOp::SplitOnColon)?;
+        assert_eq!(col.text(), "alpha\nbeta\ngamma\n");
+        col.sort_lines(srx_editor::LinePermuteOp::JoinLinesColon)?;
+        assert_eq!(col.text(), "alpha: beta: gamma\n");
+
+        let mut ds = TuiEditorState::open_text("ds.txt", "a\nb\nc\n");
+        ds.sort_lines(srx_editor::LinePermuteOp::DoubleSpaceLines)?;
+        assert_eq!(ds.text(), "a\n\nb\n\nc\n");
+
+        let mut rad = TuiEditorState::open_text("rad.txt", "0o12");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(srx_editor::TextCodecOp::OctToHex)?);
+        assert_eq!(rad.text(), "0xa");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(srx_editor::TextCodecOp::HexToOct)?);
+        assert_eq!(rad.text(), "0o12");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(srx_editor::TextCodecOp::OctToBin)?);
+        assert_eq!(rad.text(), "0b1010");
+        rad.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: rad.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(rad.transform_text_codec(srx_editor::TextCodecOp::BinToOct)?);
+        assert_eq!(rad.text(), "0o12");
+
+        let mut uw = TuiEditorState::open_text("uw.txt", "a b a c b\nx y x");
+        assert!(uw.transform_text_codec(srx_editor::TextCodecOp::UniqueWordsPerLine)?);
+        assert_eq!(uw.text(), "a b c\nx y");
+
+        let mut swd = TuiEditorState::open_text("swd.txt", "pear Apple banana\n1 2");
+        assert!(swd.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLineDesc)?);
+        assert_eq!(swd.text(), "pear banana Apple\n2 1");
+
+        let mut ws = TuiEditorState::open_text("ws.txt", "foo, bar_baz  qux\n");
+        ws.import_sublime_keymap(
+            r#"[
+                { "keys": ["super+alt+w"], "command": "split_selections_into_words" },
+                { "keys": ["super+alt+c"], "command": "split_selections_into_chars" },
+                { "keys": ["super+alt+p"], "command": "toggle_trailing_colon" }
+            ]"#,
+        )?;
+        ws.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: ws.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert_eq!(
+            ws.dispatch_imported_sublime_chord("Primary+Alt+w")?,
+            Some("editor.split_selections_into_words".to_owned())
+        );
+        assert_eq!(ws.session.cursors.selections.len(), 3);
+
+        let mut cs = TuiEditorState::open_text("cs.txt", "abc");
+        cs.import_sublime_keymap(
+            r#"[{ "keys": ["super+alt+c"], "command": "split_selections_into_chars" }]"#,
+        )?;
+        cs.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: srx_editor::CharOffset(3),
+            preferred_col: None,
+        }];
+        assert_eq!(
+            cs.dispatch_imported_sublime_chord("Primary+Alt+c")?,
+            Some("editor.split_selections_into_chars".to_owned())
+        );
+        assert_eq!(cs.session.cursors.selections.len(), 3);
+
+        let mut suf = TuiEditorState::open_text("suf.txt", "one\ntwo\n");
+        suf.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: suf.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert_eq!(suf.toggle_line_suffix(':')?, 2);
+        assert_eq!(suf.text(), "one:\ntwo:\n");
+        suf.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: suf.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert_eq!(suf.toggle_line_suffix('.')?, 2);
+        assert_eq!(suf.text(), "one:.\ntwo:.\n");
+
+        let mut ro = TuiEditorState::open_text("ro.txt", "alpha beta\n");
+        ro.session.large_file_readonly = true;
+        ro.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(0),
+            head: ro.session.buffer.len_chars(),
+            preferred_col: None,
+        }];
+        assert!(ro.split_selections_into_words()?);
+        assert!(ro.split_selections_into_chars()?);
+        assert!(ro.toggle_line_suffix(':').is_err());
+        assert!(
+            ro.sort_lines(srx_editor::LinePermuteOp::DoubleSpaceLines)
                 .is_err()
         );
         Ok(())

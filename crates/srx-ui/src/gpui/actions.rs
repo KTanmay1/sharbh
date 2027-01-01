@@ -579,6 +579,28 @@ impl SharbhDesktopView {
             ("Editor: Align Lines on Pipe", "Sublime", "code"),
             ("Editor: Align Lines on Comma", "Sublime", "code"),
             (
+                "Editor: Sort Lines by File Extension Descending",
+                "Sublime",
+                "list",
+            ),
+            ("Editor: Split Lines on Colon", "Sublime", "code"),
+            ("Editor: Join Lines with Colon", "Sublime", "code"),
+            ("Editor: Double Space Lines", "Sublime", "list"),
+            ("Editor: Octal to Hex", "Sublime", "code"),
+            ("Editor: Hex to Octal", "Sublime", "code"),
+            ("Editor: Octal to Binary", "Sublime", "code"),
+            ("Editor: Binary to Octal", "Sublime", "code"),
+            ("Editor: Unique Words per Line", "Sublime", "list"),
+            ("Editor: Sort Words per Line Descending", "Sublime", "list"),
+            ("Editor: Split Selections into Words", "Sublime", "code"),
+            (
+                "Editor: Split Selections into Characters",
+                "Sublime",
+                "code",
+            ),
+            ("Editor: Toggle Trailing Colon", "Sublime", "code"),
+            ("Editor: Toggle Trailing Period", "Sublime", "code"),
+            (
                 "Editor: Convert Indentation to Spaces",
                 "Sublime",
                 "chevron-right",
@@ -2357,6 +2379,63 @@ impl SharbhDesktopView {
             }
             "Editor: Align Lines on Comma" => {
                 let res = self.execute_palette_action("editor: align lines on comma");
+                self.apply_action_status(res);
+            }
+            "Editor: Sort Lines by File Extension Descending" => {
+                let res =
+                    self.execute_palette_action("editor: sort lines by file extension descending");
+                self.apply_action_status(res);
+            }
+            "Editor: Split Lines on Colon" => {
+                let res = self.execute_palette_action("editor: split lines on colon");
+                self.apply_action_status(res);
+            }
+            "Editor: Join Lines with Colon" => {
+                let res = self.execute_palette_action("editor: join lines with colon");
+                self.apply_action_status(res);
+            }
+            "Editor: Double Space Lines" => {
+                let res = self.execute_palette_action("editor: double space lines");
+                self.apply_action_status(res);
+            }
+            "Editor: Octal to Hex" => {
+                let res = self.execute_palette_action("editor: octal to hex");
+                self.apply_action_status(res);
+            }
+            "Editor: Hex to Octal" => {
+                let res = self.execute_palette_action("editor: hex to octal");
+                self.apply_action_status(res);
+            }
+            "Editor: Octal to Binary" => {
+                let res = self.execute_palette_action("editor: octal to binary");
+                self.apply_action_status(res);
+            }
+            "Editor: Binary to Octal" => {
+                let res = self.execute_palette_action("editor: binary to octal");
+                self.apply_action_status(res);
+            }
+            "Editor: Unique Words per Line" => {
+                let res = self.execute_palette_action("editor: unique words per line");
+                self.apply_action_status(res);
+            }
+            "Editor: Sort Words per Line Descending" => {
+                let res = self.execute_palette_action("editor: sort words per line descending");
+                self.apply_action_status(res);
+            }
+            "Editor: Split Selections into Words" => {
+                let res = self.execute_palette_action("editor: split selections into words");
+                self.apply_action_status(res);
+            }
+            "Editor: Split Selections into Characters" => {
+                let res = self.execute_palette_action("editor: split selections into characters");
+                self.apply_action_status(res);
+            }
+            "Editor: Toggle Trailing Colon" => {
+                let res = self.execute_palette_action("editor: toggle trailing colon");
+                self.apply_action_status(res);
+            }
+            "Editor: Toggle Trailing Period" => {
+                let res = self.execute_palette_action("editor: toggle trailing period");
                 self.apply_action_status(res);
             }
             "Editor: Delete Unbookmarked Lines" => {
@@ -4328,6 +4407,48 @@ impl SharbhDesktopView {
             }
             "editor: align lines on comma" => {
                 let _ = self.align_on_delimiter(',')?;
+            }
+            "editor: sort lines by file extension descending" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SortByExtensionDesc)?;
+            }
+            "editor: split lines on colon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::SplitOnColon)?;
+            }
+            "editor: join lines with colon" => {
+                self.sort_lines(srx_editor::LinePermuteOp::JoinLinesColon)?;
+            }
+            "editor: double space lines" => {
+                self.sort_lines(srx_editor::LinePermuteOp::DoubleSpaceLines)?;
+            }
+            "editor: octal to hex" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::OctToHex)?;
+            }
+            "editor: hex to octal" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::HexToOct)?;
+            }
+            "editor: octal to binary" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::OctToBin)?;
+            }
+            "editor: binary to octal" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::BinToOct)?;
+            }
+            "editor: unique words per line" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::UniqueWordsPerLine)?;
+            }
+            "editor: sort words per line descending" => {
+                let _ = self.transform_text_codec(srx_editor::TextCodecOp::SortWordsPerLineDesc)?;
+            }
+            "editor: split selections into words" => {
+                let _ = self.split_selections_into_words()?;
+            }
+            "editor: split selections into characters" => {
+                let _ = self.split_selections_into_chars()?;
+            }
+            "editor: toggle trailing colon" => {
+                let _ = self.toggle_line_suffix(':')?;
+            }
+            "editor: toggle trailing period" => {
+                let _ = self.toggle_line_suffix('.')?;
             }
             "editor: unwrap delimiters" => {
                 let _ = self.unwrap_delimiters()?;
@@ -7926,8 +8047,7 @@ impl SharbhDesktopView {
                         ));
                     };
                     let abs = crate::workspace::resolve_confined_path(&root, rel)?;
-                    let bytes =
-                        crate::workspace::read_capped_regular_file(&abs, 1_048_576, rel)?;
+                    let bytes = crate::workspace::read_capped_regular_file(&abs, 1_048_576, rel)?;
                     let raw_json = String::from_utf8(bytes).map_err(|_| {
                         SurfaceError::Platform("notebook file is not valid UTF-8".to_owned())
                     })?;
