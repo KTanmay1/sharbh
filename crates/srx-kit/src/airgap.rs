@@ -66,6 +66,7 @@ fn is_windows_reserved_stem(id: &str) -> bool {
             | "NUL"
             | "CONIN$"
             | "CONOUT$"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -75,6 +76,7 @@ fn is_windows_reserved_stem(id: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -172,7 +174,7 @@ impl AirgapSurfaceView {
 
     /// Validates fail-closed air-gap surface fields and any pending export receipt.
     pub fn validate(&self) -> Result<(), String> {
-        if self.badge_label.is_empty()
+        if self.badge_label.trim().is_empty()
             || self
                 .badge_label
                 .chars()
@@ -362,7 +364,7 @@ impl ProximitySurfaceView {
         if self.spool_queued < sum {
             return Err("spool_queued < control + bulk".to_owned());
         }
-        if self.badge_label.is_empty()
+        if self.badge_label.trim().is_empty()
             || self
                 .badge_label
                 .chars()
@@ -375,7 +377,7 @@ impl ProximitySurfaceView {
             self.controller_power_disclosure.as_str(),
             self.oversize_fallback_hint.as_str(),
         ] {
-            if disclosure.is_empty()
+            if disclosure.trim().is_empty()
                 || disclosure
                     .chars()
                     .any(|c| c.is_control() || is_bidi_or_invisible(c))
@@ -1207,5 +1209,45 @@ mod tests {
         overflow.spool_bulk = 1;
         overflow.spool_queued = u32::MAX;
         assert!(!overflow.is_dtn_consistent());
+    }
+
+    #[test]
+    fn airgap_and_proximity_views_reject_whitespace_only_badges_disclosures_and_com0_lpt0() {
+        let mut airgap = super::AirgapSurfaceView::default();
+        assert!(airgap.validate().is_ok());
+        airgap.badge_label = "   ".to_owned();
+        assert!(airgap.validate().is_err());
+
+        for reserved in ["COM0", "LPT0"] {
+            let receipt = super::AirgapExportReceiptView {
+                receipt_id: reserved.to_owned(),
+                issuer_key_id: "org-key-1".to_owned(),
+                org_mdm_authorized: true,
+                expires_in_secs: 60,
+            };
+            assert!(
+                receipt.validate().is_err(),
+                "expected rejection for receipt_id {reserved:?}"
+            );
+        }
+
+        let prox_ok = super::ProximitySurfaceView::active(60, None);
+        assert!(prox_ok.validate().is_ok());
+
+        let mut bad_badge = prox_ok.clone();
+        bad_badge.badge_label = "   ".to_owned();
+        assert!(bad_badge.validate().is_err());
+
+        let mut bad_host = prox_ok.clone();
+        bad_host.hostname_exposure_warning = "   ".to_owned();
+        assert!(bad_host.validate().is_err());
+
+        let mut bad_power = prox_ok.clone();
+        bad_power.controller_power_disclosure = "   ".to_owned();
+        assert!(bad_power.validate().is_err());
+
+        let mut bad_fallback = prox_ok;
+        bad_fallback.oversize_fallback_hint = "   ".to_owned();
+        assert!(bad_fallback.validate().is_err());
     }
 }
