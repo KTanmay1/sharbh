@@ -295,6 +295,10 @@ mod tests {
         assert!(compsig_keypair([0u8; COMPSIG_KEYGEN_SEED_BYTES]).is_none());
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "libcrux-platform cpuid inline asm and ring FFI are unsupported by Miri"
+    )]
     #[test]
     fn compsig_verify_rejects_small_order_and_non_canonical_ed25519_keys() {
         let seed64 = [0x42u8; COMPSIG_KEYGEN_SEED_BYTES];

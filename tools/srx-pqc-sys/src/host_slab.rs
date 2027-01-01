@@ -552,6 +552,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "OS mmap/mlock/madvise/prctl syscalls are unsupported by Miri"
+    )]
     #[test]
     fn with_secret_rejects_out_of_range_slot_len() -> Result<(), HostSlabError> {
         let mut slab = HostOsSlab::new(1)?;
