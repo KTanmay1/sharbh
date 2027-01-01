@@ -305,6 +305,9 @@ pub const EXT_CAP_DELEGATED_POLICY_V1: &str = "delegated_policy_v1";
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for cross-company A2A contracts (`RFC-H2`).
 pub const EXT_CAP_A2A_CONTRACT_V1: &str = "a2a_contract_v1";
 
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for off-box evolution and LoRA (`RFC-H3`).
+pub const EXT_CAP_EVOLUTION_V1: &str = "evolution_v1";
+
 /// Maximum number of capability tokens inside one `EXT_TAG_CAP_EXT_V2` payload.
 pub const CAP_EXT_V2_MAX_TOKENS: usize = 64;
 
@@ -744,6 +747,16 @@ pub mod rpc_kind {
     pub const CMD_SPECULATE_DRAFT_OPEN: u16 = 0x0BE1;
     pub const CMD_SPECULATE_DRAFT_DISCARD: u16 = 0x0BE2;
     pub const CMD_SPECULATE_FREEZE: u16 = 0x0BE3;
+    // Off-box GPU LoRA adaptation and non-widening evolution (`RFC-H3`, `EXT_CAP_EVOLUTION_V1`, `0x0BE4..=0x0BE9`).
+    pub const EVOLUTION_RANGE_START: u16 = 0x0BE4;
+    pub const CMD_LORA_JOB_SUBMIT: u16 = 0x0BE4;
+    pub const CMD_LORA_ADAPTER_LIST: u16 = 0x0BE5;
+    pub const CMD_LORA_ADAPTER_PROMOTE: u16 = 0x0BE6;
+    pub const CMD_EVOLUTION_CANDIDATE_LIST: u16 = 0x0BE7;
+    pub const CMD_EVOLUTION_CANDIDATE_PROMOTE: u16 = 0x0BE8;
+    pub const CMD_EVOLUTION_FREEZE: u16 = 0x0BE9;
+    pub const EVOLUTION_RANGE_END: u16 = 0x0BE9;
+    // 0x0BEA..=0x0BFF reserved.
     pub const DESIGN_RANGE_START: u16 = 0x0C00;
     pub const PAIR_START: u16 = 0x0D01;
     pub const APPROVAL_START: u16 = 0x0D10;

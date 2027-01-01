@@ -1027,16 +1027,40 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
                 "envelopeOverlayTightenOnly".to_owned(),
                 serde_json::json!(false),
             );
-            map.insert(
-                "envelopeCustomOverlay".to_owned(),
-                serde_json::json!(false),
-            );
+            map.insert("envelopeCustomOverlay".to_owned(), serde_json::json!(false));
             map.insert(
                 "envelopeHasRatifyReceipt".to_owned(),
                 serde_json::json!(false),
             );
             map.insert("envelopeTargetAction".to_owned(), serde_json::json!(""));
             map.insert("envelopeA2aNextState".to_owned(), serde_json::json!(""));
+            map.insert(
+                "evolutionSourceMinTrustRank".to_owned(),
+                serde_json::json!(0),
+            );
+            map.insert("evolutionCanaryPass".to_owned(), serde_json::json!(false));
+            map.insert("evolutionEvalPass3DeltaBp".to_owned(), serde_json::json!(0));
+            map.insert(
+                "evolutionHasDeclassReceipt".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert(
+                "evolutionRankerEmitsVerified".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert(
+                "evolutionRankerReadsHoldout".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert(
+                "evolutionHasCedarSmtProof".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert(
+                "evolutionZone01HashMatch".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert("evolutionScopeFrozen".to_owned(), serde_json::json!(false));
         }
         Context::from_json_value(json, None).unwrap_or_else(|e| panic!("Context parse failed: {e}"))
     };

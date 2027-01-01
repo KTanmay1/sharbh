@@ -555,6 +555,57 @@ pub struct EnvelopePolicyContext {
     pub a2a_next_state: String,
 }
 
+/// Sidecar off-box GPU LoRA adaptation and non-widening evolution attributes (`RFC-H3`).
+///
+/// Defaults fail closed (`source_min_trust_rank = 0`, `canary_pass = false`,
+/// `scope_frozen = true`, `ranker_emits_verified = true`, `ranker_reads_holdout = true`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvolutionPolicyContext {
+    pub source_min_trust_rank: i64,
+    pub canary_pass: bool,
+    pub eval_pass3_delta_bp: i64,
+    pub has_declass_receipt: bool,
+    pub ranker_emits_verified: bool,
+    pub ranker_reads_holdout: bool,
+    pub has_cedar_smt_proof: bool,
+    pub zone01_hash_match: bool,
+    pub scope_frozen: bool,
+}
+
+impl Default for EvolutionPolicyContext {
+    fn default() -> Self {
+        Self {
+            source_min_trust_rank: 0,
+            canary_pass: false,
+            eval_pass3_delta_bp: 0,
+            has_declass_receipt: false,
+            ranker_emits_verified: true,
+            ranker_reads_holdout: true,
+            has_cedar_smt_proof: false,
+            zone01_hash_match: false,
+            scope_frozen: true,
+        }
+    }
+}
+
+impl EvolutionPolicyContext {
+    /// Inert attributes attached to unrelated actions so `evolution*` fields stay schema-complete.
+    pub fn neutral() -> Self {
+        Self {
+            source_min_trust_rank: 0,
+            canary_pass: false,
+            eval_pass3_delta_bp: 0,
+            has_declass_receipt: false,
+            ranker_emits_verified: false,
+            ranker_reads_holdout: false,
+            has_cedar_smt_proof: false,
+            zone01_hash_match: false,
+            scope_frozen: false,
+        }
+    }
+}
+
 impl Default for EnvelopePolicyContext {
     fn default() -> Self {
         Self {
@@ -1699,6 +1750,7 @@ impl CedarPolicyEngine {
         speculate: &SpeculatePolicyContext,
         checker: &CheckerPolicyContext,
         envelope: &EnvelopePolicyContext,
+        evolution: &EvolutionPolicyContext,
     ) -> Result<Context, PolicyError> {
         let active_slug =
             validate_bot_profile_slug_attr(bot_profile.active_profile_slug.as_deref())?;
@@ -2141,6 +2193,42 @@ impl CedarPolicyEngine {
                 "envelopeA2aNextState".to_owned(),
                 RestrictedExpression::new_string(envelope.a2a_next_state.clone()),
             ),
+            (
+                "evolutionSourceMinTrustRank".to_owned(),
+                RestrictedExpression::new_long(evolution.source_min_trust_rank),
+            ),
+            (
+                "evolutionCanaryPass".to_owned(),
+                RestrictedExpression::new_bool(evolution.canary_pass),
+            ),
+            (
+                "evolutionEvalPass3DeltaBp".to_owned(),
+                RestrictedExpression::new_long(evolution.eval_pass3_delta_bp),
+            ),
+            (
+                "evolutionHasDeclassReceipt".to_owned(),
+                RestrictedExpression::new_bool(evolution.has_declass_receipt),
+            ),
+            (
+                "evolutionRankerEmitsVerified".to_owned(),
+                RestrictedExpression::new_bool(evolution.ranker_emits_verified),
+            ),
+            (
+                "evolutionRankerReadsHoldout".to_owned(),
+                RestrictedExpression::new_bool(evolution.ranker_reads_holdout),
+            ),
+            (
+                "evolutionHasCedarSmtProof".to_owned(),
+                RestrictedExpression::new_bool(evolution.has_cedar_smt_proof),
+            ),
+            (
+                "evolutionZone01HashMatch".to_owned(),
+                RestrictedExpression::new_bool(evolution.zone01_hash_match),
+            ),
+            (
+                "evolutionScopeFrozen".to_owned(),
+                RestrictedExpression::new_bool(evolution.scope_frozen),
+            ),
         ]);
 
         Context::from_pairs(ctx_map).map_err(|e| PolicyError::EntityParse(e.to_string()))
@@ -2179,6 +2267,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2213,6 +2302,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2247,6 +2337,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2284,6 +2375,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2318,6 +2410,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2352,6 +2445,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2386,6 +2480,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2420,6 +2515,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2454,6 +2550,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2488,6 +2585,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2522,6 +2620,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2556,6 +2655,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2590,6 +2690,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2624,6 +2725,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2658,6 +2760,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2692,6 +2795,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2726,6 +2830,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2760,6 +2865,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2794,6 +2900,7 @@ impl CedarPolicyEngine {
             speculate,
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2843,6 +2950,7 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             checker,
             &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2877,6 +2985,48 @@ impl CedarPolicyEngine {
             &SpeculatePolicyContext::default(),
             &CheckerPolicyContext::neutral(),
             envelope,
+            &EvolutionPolicyContext::neutral(),
+            now_ns,
+        )
+    }
+
+    /// Evaluates a policy request with sidecar off-box evolution and LoRA attributes (`RFC-H3`).
+    pub fn evaluate_with_evolution_attrs(
+        &self,
+        request: &PolicyRequest,
+        evolution: &EvolutionPolicyContext,
+        now_ns: i64,
+    ) -> Result<PolicyDecision, PolicyError> {
+        if !(0..=4).contains(&evolution.source_min_trust_rank) {
+            return Err(PolicyError::EntityParse(format!(
+                "evolutionSourceMinTrustRank {} out of range 0..=4",
+                evolution.source_min_trust_rank
+            )));
+        }
+        self.evaluate_internal(
+            request,
+            None,
+            PluginCrlState::UnboundLocal,
+            false,
+            AirgapEvalAttrs::default(),
+            &MeshPolicyContext::default(),
+            None,
+            &BotProfilePolicyContext::default(),
+            &SpacePolicyContext::default(),
+            &BrowserTakeoverPolicyContext::default(),
+            &ReviewPolicyContext::default(),
+            &ContractPolicyContext::default(),
+            &ReproPolicyContext::default(),
+            &HavoPolicyContext::default(),
+            &TwinPolicyContext::default(),
+            None,
+            None,
+            &TaskEnvPolicyContext::default(),
+            &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
+            &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
+            evolution,
             now_ns,
         )
     }
@@ -2906,6 +3056,7 @@ impl CedarPolicyEngine {
         speculate: &SpeculatePolicyContext,
         checker: &CheckerPolicyContext,
         envelope: &EnvelopePolicyContext,
+        evolution: &EvolutionPolicyContext,
         now_ns: i64,
     ) -> Result<PolicyDecision, PolicyError> {
         validate_mesh_context(mesh)?;
@@ -2957,6 +3108,7 @@ impl CedarPolicyEngine {
             speculate,
             checker,
             envelope,
+            evolution,
         )?;
 
         let cedar_req = Request::new(p_uid, a_uid, r_uid, context, Some(&self.schema))

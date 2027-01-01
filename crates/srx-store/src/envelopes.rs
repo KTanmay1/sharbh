@@ -603,7 +603,7 @@ mod tests {
     use super::*;
     use crate::ddl::{
         KERNEL_SCHEMA_VERSION, KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION,
-        KERNEL_V26_TABLE_COUNT, KERNEL_V26_USER_VERSION,
+        KERNEL_V27_TABLE_COUNT, KERNEL_V27_USER_VERSION,
     };
     use crate::{AuditStore, OutboxRelay, SqliteOutboxRelay};
     use srx_kernel::{BreakerConfig, ENVELOPE_EXT_SCHEMA_VER};
@@ -633,9 +633,9 @@ mod tests {
         let dir = TempDir::new("crud")?;
         let kernel = KernelStore::open_at(&dir.0.join("srx-kernel.db"), 1_000)?;
         let audit = AuditStore::open(&dir.0.join("srx-audit.db"), BreakerConfig::default())?;
-        assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V26_USER_VERSION);
-        assert_eq!(kernel.user_version()?, KERNEL_V26_USER_VERSION);
-        assert_eq!(kernel.table_count()?, KERNEL_V26_TABLE_COUNT);
+        assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V27_USER_VERSION);
+        assert_eq!(kernel.user_version()?, KERNEL_V27_USER_VERSION);
+        assert_eq!(kernel.table_count()?, KERNEL_V27_TABLE_COUNT);
 
         let env = DelegatedPolicyEnvelopeV1 {
             envelope_id: [0x01; 16],
@@ -791,8 +791,8 @@ mod tests {
             assert_eq!(count as usize, KERNEL_V25_TABLE_COUNT);
         }
         let upgraded = KernelStore::open_at(&db_path, 9_000)?;
-        assert_eq!(upgraded.user_version()?, KERNEL_V26_USER_VERSION);
-        assert_eq!(upgraded.table_count()?, KERNEL_V26_TABLE_COUNT);
+        assert_eq!(upgraded.user_version()?, KERNEL_V27_USER_VERSION);
+        assert_eq!(upgraded.table_count()?, KERNEL_V27_TABLE_COUNT);
         drop(upgraded);
 
         let corrupt_path = dir.0.join("corrupt.db");

@@ -14,7 +14,7 @@ use srx_store::{
     KERNEL_SCHEMA_VERSION, KERNEL_V1_DDL, KERNEL_V2_DDL, KERNEL_V2_SINGLE_HEAVY_GPU_INDEX_DDL,
     KERNEL_V3_DDL, KERNEL_V4_DDL, KERNEL_V5_DDL, KERNEL_V6_DDL, KERNEL_V7_DDL, KERNEL_V8_DDL,
     KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL, KERNEL_V12_DDL, KERNEL_V13_DDL, KERNEL_V14_DDL,
-    KERNEL_V14_USER_VERSION, KERNEL_V26_TABLE_COUNT, KERNEL_V26_USER_VERSION, KernelStore,
+    KERNEL_V14_USER_VERSION, KERNEL_V27_TABLE_COUNT, KERNEL_V27_USER_VERSION, KernelStore,
     MAX_VERIFY_RECEIPT_POINTER_EXT_BYTES, REVIEW_UNIT_CAS_OWNER_KIND, VerifyReceiptCasPointer,
     format_verify_receipt_pointer_ext_jcs, migration_backup_path_for,
 };
@@ -25,10 +25,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn fresh_v15_init_and_v14_migration_create_backup_and_84_tables() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V26_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V27_USER_VERSION);
     let mem = KernelStore::open_in_memory()?;
-    assert_eq!(mem.user_version()?, KERNEL_V26_USER_VERSION);
-    assert_eq!(mem.table_count()?, KERNEL_V26_TABLE_COUNT);
+    assert_eq!(mem.user_version()?, KERNEL_V27_USER_VERSION);
+    assert_eq!(mem.table_count()?, KERNEL_V27_TABLE_COUNT);
 
     let dir = std::env::temp_dir().join(format!("srx-store-v15-mig-{}", Uuid::now_v7()));
     fs::create_dir_all(&dir)?;
@@ -41,10 +41,10 @@ fn fresh_v15_init_and_v14_migration_create_backup_and_84_tables() -> TestResult 
     }
 
     let store = KernelStore::open_at(&db_path, 9_000_000_000)?;
-    assert_eq!(store.user_version()?, KERNEL_V26_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V26_TABLE_COUNT);
+    assert_eq!(store.user_version()?, KERNEL_V27_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V27_TABLE_COUNT);
 
-    let bak = migration_backup_path_for(&db_path, KERNEL_V26_USER_VERSION);
+    let bak = migration_backup_path_for(&db_path, KERNEL_V27_USER_VERSION);
     assert!(bak.is_file(), "missing v15 backup: {}", bak.display());
     let bak_conn = Connection::open_with_flags(&bak, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let bak_ver: u32 = bak_conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

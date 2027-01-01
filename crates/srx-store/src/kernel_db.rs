@@ -17,8 +17,9 @@ use crate::ddl::{
     KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
     KERNEL_V24_DDL, KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KERNEL_V25_DDL,
     KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, KERNEL_V26_DDL, KERNEL_V26_TABLE_COUNT,
-    KERNEL_V26_USER_VERSION, apply_pragmas, is_invisible_format, open_db_nofollow,
-    open_db_read_only_nofollow, prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
+    KERNEL_V26_USER_VERSION, KERNEL_V27_DDL, KERNEL_V27_TABLE_COUNT, KERNEL_V27_USER_VERSION,
+    apply_pragmas, is_invisible_format, open_db_nofollow, open_db_read_only_nofollow,
+    prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -2016,6 +2017,11 @@ impl KernelStore {
             }
             if current_ver < KERNEL_V26_USER_VERSION
                 && let Err(e) = apply_v26_migration(&conn, backup_path_created.as_deref(), now_ns)
+            {
+                return restore_backup(conn, backup_path_created, e);
+            }
+            if current_ver < KERNEL_V27_USER_VERSION
+                && let Err(e) = apply_v27_migration(&conn, backup_path_created.as_deref(), now_ns)
             {
                 return restore_backup(conn, backup_path_created, e);
             }
@@ -16771,6 +16777,69 @@ fn apply_v26_migration(
         Ok(()) => conn
             .execute_batch("COMMIT;")
             .map_err(|e| KernelError::Storage(format!("kernel v25->v26 commit failed: {e}"))),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(e)
+        }
+    }
+}
+
+/// Runs the `v26 -> v27` additive migration (`lora_adapters`, `evolution_candidates`, `search_value_budgets`, `RFC-H3`).
+fn apply_v27_migration(
+    conn: &Connection,
+    backup_path: Option<&Path>,
+    now_ns: i64,
+) -> Result<(), KernelError> {
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| KernelError::Storage(format!("kernel v26->v27 begin failed: {e}")))?;
+    let inner = (|| -> Result<(), KernelError> {
+        let live_ver: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|e| KernelError::Storage(format!("read user_version failed: {e}")))?;
+        if live_ver > KERNEL_SCHEMA_VERSION {
+            return Err(KernelError::Storage(format!(
+                "unsupported future user_version {live_ver} (max {KERNEL_SCHEMA_VERSION})"
+            )));
+        }
+        if live_ver == KERNEL_V26_USER_VERSION {
+            conn.execute_batch(KERNEL_V27_DDL)
+                .map_err(|e| KernelError::Storage(format!("kernel v26->v27 ddl failed: {e}")))?;
+            conn.execute_batch(&format!("PRAGMA user_version = {KERNEL_V27_USER_VERSION};"))
+                .map_err(|e| {
+                    KernelError::Storage(format!("kernel v26->v27 set user_version: {e}"))
+                })?;
+            let live_tables: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| KernelError::Storage(format!("kernel v26->v27 table count: {e}")))?;
+            if usize::try_from(live_tables).ok() != Some(KERNEL_V27_TABLE_COUNT) {
+                return Err(KernelError::Storage(format!(
+                    "kernel v26->v27 expected {KERNEL_V27_TABLE_COUNT} tables, found {live_tables}"
+                )));
+            }
+            if let Some(bpath) = backup_path {
+                let bstr = bpath.to_string_lossy().into_owned();
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)",
+                    params![MIGRATION_BACKUP_PATH_KEY, bstr],
+                )
+                .map_err(|e| KernelError::Storage(format!("store migration backup path: {e}")))?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)",
+                    params![MIGRATION_COMPLETED_NS_KEY, now_ns.to_string()],
+                )
+                .map_err(|e| KernelError::Storage(format!("store migration completed_ns: {e}")))?;
+            }
+        }
+        Ok(())
+    })();
+    match inner {
+        Ok(()) => conn
+            .execute_batch("COMMIT;")
+            .map_err(|e| KernelError::Storage(format!("kernel v26->v27 commit failed: {e}"))),
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK;");
             Err(e)

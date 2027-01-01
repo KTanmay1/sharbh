@@ -11,7 +11,7 @@ use srx_store::{
     KERNEL_V2_SINGLE_HEAVY_GPU_INDEX_DDL, KERNEL_V3_DDL, KERNEL_V4_DDL, KERNEL_V5_DDL,
     KERNEL_V6_DDL, KERNEL_V7_DDL, KERNEL_V8_DDL, KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL,
     KERNEL_V12_DDL, KERNEL_V13_DDL, KERNEL_V14_DDL, KERNEL_V15_DDL, KERNEL_V16_DDL, KERNEL_V17_DDL,
-    KERNEL_V18_DDL, KERNEL_V18_USER_VERSION, KERNEL_V26_TABLE_COUNT, KERNEL_V26_USER_VERSION,
+    KERNEL_V18_DDL, KERNEL_V18_USER_VERSION, KERNEL_V27_TABLE_COUNT, KERNEL_V27_USER_VERSION,
     KernelStore, SqliteOutboxRelay, migration_backup_path_for,
 };
 use std::fs;
@@ -38,11 +38,11 @@ fn seed_turn(store: &KernelStore) -> Result<[u8; 16], Box<dyn std::error::Error>
 
 #[test]
 fn fresh_v19_schema_reproducer_crud_replay_block_and_audit_relay() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V26_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V27_USER_VERSION);
     let store = KernelStore::open_in_memory()?;
     let audit = AuditStore::open_in_memory(BreakerConfig::default())?;
-    assert_eq!(store.user_version()?, KERNEL_V26_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V26_TABLE_COUNT);
+    assert_eq!(store.user_version()?, KERNEL_V27_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V27_TABLE_COUNT);
 
     let turn_id = seed_turn(&store)?;
     let repro_id = *Uuid::now_v7().as_bytes();
@@ -188,14 +188,14 @@ fn migrates_v18_db_to_v19_with_backup() -> TestResult {
     }
 
     let store = KernelStore::open_at(&db_path, 500)?;
-    assert_eq!(store.user_version()?, KERNEL_V26_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V26_TABLE_COUNT);
-    assert!(migration_backup_path_for(&db_path, KERNEL_V26_USER_VERSION).exists());
+    assert_eq!(store.user_version()?, KERNEL_V27_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V27_TABLE_COUNT);
+    assert!(migration_backup_path_for(&db_path, KERNEL_V27_USER_VERSION).exists());
 
     drop(store);
     let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let ver: u32 = ro.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    assert_eq!(ver, KERNEL_V26_USER_VERSION);
+    assert_eq!(ver, KERNEL_V27_USER_VERSION);
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

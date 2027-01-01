@@ -458,8 +458,11 @@ pub const KERNEL_V25_USER_VERSION: u32 = 25;
 /// `srx-kernel.db` schema version for delegated policy envelopes and A2A contracts (`RFC-H2`, `design/envelopes.md`).
 pub const KERNEL_V26_USER_VERSION: u32 = 26;
 
-/// Active `srx-kernel.db` schema version (`user_version = 26`).
-pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V26_USER_VERSION;
+/// `srx-kernel.db` schema version for off-box GPU LoRA and non-widening evolution (`RFC-H3`, `design/evolution.md`).
+pub const KERNEL_V27_USER_VERSION: u32 = 27;
+
+/// Active `srx-kernel.db` schema version (`user_version = 27`).
+pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V27_USER_VERSION;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 2` (`46 + 6`).
 pub const KERNEL_V2_TABLE_COUNT: usize = 52;
@@ -535,6 +538,9 @@ pub const KERNEL_V25_TABLE_COUNT: usize = 99;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 26` (`99 + 3`).
 pub const KERNEL_V26_TABLE_COUNT: usize = 102;
+
+/// Expected total user table count in `srx-kernel.db` at `user_version = 27` (`102 + 3`).
+pub const KERNEL_V27_TABLE_COUNT: usize = 105;
 
 /// `v1 -> v2` `ALTER TABLE` statements and additive `v0.2.0` `STRICT` tables.
 pub const KERNEL_V2_DDL: &str = r#"
@@ -1661,6 +1667,64 @@ WHEN OLD.org_scope LIKE 'delegated:%'
  AND (NEW.policy_epoch < OLD.policy_epoch OR NEW.freeze_epoch < OLD.freeze_epoch)
 BEGIN
     SELECT RAISE(ABORT, 'srx-kernel.db org_policy_state delegated epochs are monotonic');
+END;
+"#;
+
+/// Additive `v26 -> v27` DDL (`RFC-H3`, `design/evolution.md`): off-box GPU LoRA adapters,
+/// evolution candidates, search value budgets, and monotonic trigger.
+/// Intentionally omits `IF NOT EXISTS` so a corrupt pre-existing table fails the migration
+/// transaction and restores the backup intact.
+pub const KERNEL_V27_DDL: &str = r#"
+CREATE TABLE lora_adapters (
+    adapter_id                      BLOB PRIMARY KEY CHECK (length(adapter_id) = 16),
+    workspace_id                    BLOB NOT NULL CHECK (length(workspace_id) = 16),
+    base_model_sha256               BLOB NOT NULL CHECK (length(base_model_sha256) = 32),
+    weights_blake3                  BLOB NOT NULL CHECK (length(weights_blake3) = 32),
+    training_manifest_blake3        BLOB NOT NULL CHECK (length(training_manifest_blake3) = 32),
+    declassification_receipt_blake3 BLOB NULL CHECK (declassification_receipt_blake3 IS NULL OR length(declassification_receipt_blake3) = 32),
+    min_host_vram_gib               INTEGER NOT NULL CHECK (min_host_vram_gib >= 64),
+    canary_pass                     INTEGER NOT NULL DEFAULT 0 CHECK (canary_pass IN (0, 1)),
+    eval_pass3_delta_bp             INTEGER NOT NULL DEFAULT 0,
+    state                           TEXT NOT NULL CHECK (state IN ('Queued','Trained','EvalPassed','Promoted','Frozen','Retired')),
+    created_ns                      INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_lora_adapters_workspace_state
+    ON lora_adapters (workspace_id, state, created_ns);
+
+CREATE TABLE evolution_candidates (
+    candidate_id                    BLOB PRIMARY KEY CHECK (length(candidate_id) = 16),
+    workspace_id                    BLOB NOT NULL CHECK (length(workspace_id) = 16),
+    cedar_non_widening_proof_blake3 BLOB NOT NULL CHECK (length(cedar_non_widening_proof_blake3) = 32),
+    source_min_trust_rank           INTEGER NOT NULL CHECK (source_min_trust_rank BETWEEN 0 AND 4),
+    zone01_hash_sha256              BLOB NOT NULL CHECK (length(zone01_hash_sha256) = 32),
+    eval_pass3_bp                   INTEGER NOT NULL CHECK (eval_pass3_bp BETWEEN 0 AND 10000),
+    usd_per_outcome_micro           INTEGER NOT NULL CHECK (usd_per_outcome_micro >= 0),
+    state                           TEXT NOT NULL CHECK (state IN ('Draft','Verified','Promoted','Frozen','Rejected')),
+    created_ns                      INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_evolution_candidates_workspace_state
+    ON evolution_candidates (workspace_id, state, created_ns);
+
+CREATE TABLE search_value_budgets (
+    budget_id                 BLOB PRIMARY KEY CHECK (length(budget_id) = 16),
+    run_id                    BLOB NOT NULL CHECK (length(run_id) = 16),
+    single_shot_cap_micro_usd INTEGER NOT NULL CHECK (single_shot_cap_micro_usd >= 0),
+    search_cap_micro_usd      INTEGER NOT NULL CHECK (search_cap_micro_usd <= single_shot_cap_micro_usd * 2),
+    spent_micro_usd           INTEGER NOT NULL DEFAULT 0 CHECK (spent_micro_usd >= 0),
+    created_ns                INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_search_value_budgets_run_id
+    ON search_value_budgets (run_id, created_ns);
+
+CREATE TRIGGER trg_org_policy_state_evolution_monotonic
+BEFORE UPDATE ON org_policy_state
+WHEN OLD.org_scope LIKE 'evolution:%'
+ AND (NEW.policy_epoch < OLD.policy_epoch OR NEW.freeze_epoch < OLD.freeze_epoch)
+BEGIN
+    SELECT RAISE(ABORT, 'srx-kernel.db org_policy_state evolution epochs are monotonic');
 END;
 "#;
 

@@ -43,6 +43,7 @@ pub const KERNEL_TABLE_PARTITIONS: &[(&str, TableRewindClass)] = &[
     ("delegated_envelopes", TableRewindClass::NonRewindable),
     ("diff_annotations", TableRewindClass::Rewindable),
     ("eval_runs", TableRewindClass::Rewindable),
+    ("evolution_candidates", TableRewindClass::NonRewindable),
     ("file_edit_intents", TableRewindClass::Rewindable),
     ("file_turn_checkpoints", TableRewindClass::Rewindable),
     ("ghost_commits", TableRewindClass::NonRewindable),
@@ -62,6 +63,7 @@ pub const KERNEL_TABLE_PARTITIONS: &[(&str, TableRewindClass)] = &[
     ("llm_prefix_pins", TableRewindClass::Rewindable),
     ("local_automations", TableRewindClass::WatermarkMerge),
     ("local_usage_events", TableRewindClass::NonRewindable),
+    ("lora_adapters", TableRewindClass::NonRewindable),
     ("memory_facts", TableRewindClass::Rewindable),
     ("mesh_peer_trust", TableRewindClass::NonRewindable),
     ("multi_repo_projects", TableRewindClass::NonRewindable),
@@ -104,6 +106,7 @@ pub const KERNEL_TABLE_PARTITIONS: &[(&str, TableRewindClass)] = &[
     ),
     ("scheduled_grants", TableRewindClass::NonRewindable),
     ("schema_meta", TableRewindClass::NonRewindable),
+    ("search_value_budgets", TableRewindClass::Rewindable),
     ("semantic_conflict_snapshots", TableRewindClass::Rewindable),
     ("session_inbox", TableRewindClass::Rewindable),
     ("session_nodes", TableRewindClass::Rewindable),
@@ -154,7 +157,7 @@ mod tests {
         KERNEL_V10_DDL, KERNEL_V11_DDL, KERNEL_V12_DDL, KERNEL_V13_DDL, KERNEL_V14_DDL,
         KERNEL_V15_DDL, KERNEL_V16_DDL, KERNEL_V17_DDL, KERNEL_V18_DDL, KERNEL_V19_DDL,
         KERNEL_V20_DDL, KERNEL_V21_DDL, KERNEL_V22_DDL, KERNEL_V23_DDL, KERNEL_V24_DDL,
-        KERNEL_V25_DDL, KERNEL_V26_DDL, KERNEL_V26_TABLE_COUNT,
+        KERNEL_V25_DDL, KERNEL_V26_DDL, KERNEL_V27_DDL, KERNEL_V27_TABLE_COUNT,
     };
     use rusqlite::Connection;
     use std::collections::BTreeSet;
@@ -178,7 +181,7 @@ mod tests {
              {KERNEL_V7_DDL}\n{KERNEL_V8_DDL}\n{KERNEL_V9_DDL}\n{KERNEL_V10_DDL}\n\
              {KERNEL_V11_DDL}\n{KERNEL_V12_DDL}\n{KERNEL_V13_DDL}\n{KERNEL_V14_DDL}\n\
              {KERNEL_V15_DDL}\n{KERNEL_V16_DDL}\nPRAGMA foreign_keys = OFF;\n{KERNEL_V17_DDL}\n\
-             PRAGMA foreign_keys = ON;\n{KERNEL_V18_DDL}\n{KERNEL_V19_DDL}\n{KERNEL_V20_DDL}\n{KERNEL_V21_DDL}\n{KERNEL_V22_DDL}\nPRAGMA foreign_keys = OFF;\n{KERNEL_V23_DDL}\nPRAGMA foreign_keys = ON;\n{KERNEL_V24_DDL}\n{KERNEL_V25_DDL}\n{KERNEL_V26_DDL}"
+             PRAGMA foreign_keys = ON;\n{KERNEL_V18_DDL}\n{KERNEL_V19_DDL}\n{KERNEL_V20_DDL}\n{KERNEL_V21_DDL}\n{KERNEL_V22_DDL}\nPRAGMA foreign_keys = OFF;\n{KERNEL_V23_DDL}\nPRAGMA foreign_keys = ON;\n{KERNEL_V24_DDL}\n{KERNEL_V25_DDL}\n{KERNEL_V26_DDL}\n{KERNEL_V27_DDL}"
         ))
         .unwrap_or_else(|e| panic!("apply ddl: {e}"));
 
@@ -193,7 +196,7 @@ mod tests {
             .map(|r| r.unwrap_or_else(|e| panic!("row: {e}")))
             .collect();
 
-        assert_eq!(live.len(), KERNEL_V26_TABLE_COUNT);
+        assert_eq!(live.len(), KERNEL_V27_TABLE_COUNT);
         let expected: BTreeSet<String> = seen.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(expected, live);
     }

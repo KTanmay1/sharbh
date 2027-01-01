@@ -49,6 +49,7 @@ pub const ALLOWED_FREEZE_SCOPES: &[&str] = &[
     "principal",
     "repo",
     "delegated",
+    "evolution",
 ];
 
 /// Fail-closed verification errors for `SEAM-03` multi-key `OrgMdm` operations.

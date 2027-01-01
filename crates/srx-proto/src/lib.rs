@@ -14,6 +14,7 @@ pub mod contract;
 pub mod daemon_rpc;
 pub mod discovery;
 pub mod envelopes;
+pub mod evolution;
 pub mod frontier;
 pub mod gateway;
 #[cfg(feature = "ed25519")]
@@ -64,6 +65,7 @@ pub use contract::*;
 pub use daemon_rpc::*;
 pub use discovery::*;
 pub use envelopes::*;
+pub use evolution::*;
 pub use frontier::*;
 pub use gateway::*;
 #[cfg(feature = "ed25519")]

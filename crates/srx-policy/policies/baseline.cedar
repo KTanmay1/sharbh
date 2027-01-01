@@ -1397,6 +1397,79 @@ forbid (
     (!context.envelopeHasRatifyReceipt || context.axes.egressTier == "AirgapLocal")
 };
 
+// RFC-H3 Invariant 1: Forbid LoRA training/export under AirgapLocal or below VerifiedArtifact (3).
+@id("inv-evolution-1-no-airgap-or-low-trust-lora")
+forbid (
+    principal,
+    action == Srx::Action::"LoraJobSubmit",
+    resource
+) when {
+    context.axes.egressTier == "AirgapLocal" ||
+    context.evolutionSourceMinTrustRank < 3 ||
+    context.evolutionScopeFrozen
+};
+
+// RFC-H3 Invariant 2: Require canary pass, +5 pp pass^3 delta, DeclassificationReceipt, and unfrozen scope.
+@id("inv-evolution-2-lora-promote-gates")
+forbid (
+    principal,
+    action == Srx::Action::"PromoteLoraAdapter",
+    resource
+) when {
+    !context.evolutionCanaryPass ||
+    context.evolutionEvalPass3DeltaBp < 500 ||
+    !context.evolutionHasDeclassReceipt ||
+    context.evolutionScopeFrozen
+};
+
+// RFC-H3 Invariant 3: ChangeValueRanker may never emit Verified or read LocalOracleBarrier holdouts.
+@id("inv-evolution-3-ranker-heuristic-only")
+forbid (
+    principal,
+    action == Srx::Action::"RankChangeValue",
+    resource
+) when {
+    context.evolutionRankerEmitsVerified ||
+    context.evolutionRankerReadsHoldout
+};
+
+// RFC-H3 Invariant 4: Evolved candidates require verified cedar_smt proof and matching Zone 0/1 hash.
+@id("inv-evolution-4-candidate-proof-and-zone01")
+forbid (
+    principal,
+    action == Srx::Action::"PromoteEvolutionCandidate",
+    resource
+) when {
+    !context.evolutionHasCedarSmtProof ||
+    !context.evolutionZone01HashMatch ||
+    context.evolutionSourceMinTrustRank < 3 ||
+    context.evolutionScopeFrozen
+};
+
+// RFC-H3 Invariant 5: Restrict evolution submits, promotes, and freeze to verified human operators.
+@id("inv-evolution-5-human-only-control")
+forbid (
+    principal,
+    action in [
+        Srx::Action::"LoraJobSubmit",
+        Srx::Action::"PromoteLoraAdapter",
+        Srx::Action::"PromoteEvolutionCandidate",
+        Srx::Action::"EvolutionFreeze"
+    ],
+    resource
+) when {
+    principal is Srx::Agent ||
+    principal is Srx::Worker ||
+    principal is Srx::Plugin ||
+    (principal is Srx::Peer && (
+        principal.surfaceKind == "TvKiosk" ||
+        principal.role == "KioskViewer" ||
+        principal.role == "Observer" ||
+        !principal.verified ||
+        principal.revoked
+    ))
+};
+
 // Baseline permit allowing safe operations unless a forbid invariant fires.
 @id("base-permit-safe-defaults")
 permit (

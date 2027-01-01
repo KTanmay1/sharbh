@@ -1522,6 +1522,122 @@ impl EnvelopeExtV1 {
     }
 }
 
+/// JSON namespace key for versioned off-box evolution and LoRA audit metadata (`RFC-H3`).
+pub const EVOLUTION_EXT_JCS_KEY: &str = "srx_evolution_v1";
+/// Supported schema version for [`EvolutionExtV1`].
+pub const EVOLUTION_EXT_SCHEMA_VER: u32 = 1;
+/// Maximum serialized byte size of the `"srx_evolution_v1"` entry (`2 KiB`).
+pub const MAX_EVOLUTION_EXT_JCS_BYTES: usize = 2048;
+
+/// Versioned `RFC-H3` evolution audit metadata stored under `ext_jcs["srx_evolution_v1"]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvolutionExtV1 {
+    pub schema_ver: u32,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl EvolutionExtV1 {
+    /// Validates schema version, action enum, lowercase hex IDs/digests, secret hygiene, and `2 KiB` cap.
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.schema_ver != EVOLUTION_EXT_SCHEMA_VER {
+            return Err(KernelError::Storage(format!(
+                "srx_evolution_v1 schema_ver must equal {EVOLUTION_EXT_SCHEMA_VER}"
+            )));
+        }
+        if !matches!(
+            self.action.as_str(),
+            "lora_submit"
+                | "lora_eval"
+                | "lora_promote"
+                | "candidate_promote"
+                | "candidate_reject"
+                | "freeze_scope"
+                | "freeze_clear"
+        ) {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_evolution_v1 action '{}'",
+                self.action
+            )));
+        }
+        for (hex_opt, label) in [
+            (self.adapter_id_hex.as_deref(), "adapter_id_hex"),
+            (self.candidate_id_hex.as_deref(), "candidate_id_hex"),
+        ] {
+            if let Some(hex) = hex_opt
+                && !is_lower_hex_exact(hex, 32)
+            {
+                return Err(KernelError::Storage(format!(
+                    "srx_evolution_v1 {label} must be 32 lowercase hex chars"
+                )));
+            }
+        }
+        if let Some(hex) = self.digest_blake3.as_deref()
+            && !is_lower_hex_exact(hex, 64)
+        {
+            return Err(KernelError::Storage(
+                "srx_evolution_v1 digest_blake3 must be 64 lowercase hex chars".to_owned(),
+            ));
+        }
+        validate_bootstrap_opt_text(self.state.as_deref(), 32, "state")?;
+        validate_bootstrap_opt_text(self.reason.as_deref(), 256, "reason")?;
+        let encoded = crate::to_jcs(
+            &serde_json::to_value(self)
+                .map_err(|e| KernelError::Storage(format!("serialize srx_evolution_v1: {e}")))?,
+        )?;
+        if encoded.len() > MAX_EVOLUTION_EXT_JCS_BYTES {
+            return Err(KernelError::Storage(format!(
+                "srx_evolution_v1 exceeds {MAX_EVOLUTION_EXT_JCS_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merges `"srx_evolution_v1"` into an existing `ext_jcs` object, rejecting collisions.
+    pub fn merge_into_ext_jcs(&self, existing_ext_jcs: &str) -> Result<String, KernelError> {
+        self.validate()?;
+        let val = serde_json::to_value(self)
+            .map_err(|e| KernelError::Storage(format!("serialize srx_evolution_v1: {e}")))?;
+        merge_namespaced_ext_jcs(
+            existing_ext_jcs,
+            EVOLUTION_EXT_JCS_KEY,
+            val,
+            MAX_EVOLUTION_EXT_JCS_BYTES,
+        )
+    }
+
+    /// Extracts and validates `"srx_evolution_v1"` if present in an `ext_jcs` JSON object.
+    pub fn extract_from_ext_jcs(ext_jcs: &str) -> Result<Option<Self>, KernelError> {
+        let Some(raw) = extract_namespaced_ext_jcs(ext_jcs, EVOLUTION_EXT_JCS_KEY)? else {
+            return Ok(None);
+        };
+        let ext: Self = serde_json::from_value(raw)
+            .map_err(|e| KernelError::Storage(format!("invalid srx_evolution_v1: {e}")))?;
+        ext.validate()?;
+        Ok(Some(ext))
+    }
+
+    /// Extracts `"srx_evolution_v1"` from an `audit_outbox.payload_jcs` JSON object.
+    pub fn extract_from_payload_jcs(payload_jcs: &str) -> Result<Option<String>, KernelError> {
+        let Some(ext) = Self::extract_from_ext_jcs(payload_jcs)? else {
+            return Ok(None);
+        };
+        Ok(Some(ext.merge_into_ext_jcs("{}")?))
+    }
+}
+
 /// JSON namespace key for versioned scheduled grant metadata inside `ext_jcs` (`ADR-0046`).
 pub const SCHEDULED_GRANT_EXT_JCS_KEY: &str = "srx_scheduled_grant_v1";
 /// Supported schema version for [`ScheduledGrantReceiptExtV1`].
