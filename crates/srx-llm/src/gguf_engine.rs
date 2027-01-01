@@ -125,6 +125,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "bitnet"
             | "maple"
             | "grovemoe"
+            | "spark2_5"
+            | "hy_v3"
+            | "muse-glimmer"
     )
 }
 
@@ -1694,6 +1697,9 @@ fn load_weights_on_device(
         "bitnet" => Some("bitnet"),
         "maple" => Some("maple"),
         "grovemoe" => Some("grovemoe"),
+        "spark2_5" => Some("spark2_5"),
+        "hy_v3" => Some("hy_v3"),
+        "muse-glimmer" => Some("muse-glimmer"),
         _ => None,
     };
     let n_expert = prefix
@@ -1774,6 +1780,9 @@ fn load_weights_on_device(
                     | "bitnet"
                     | "maple"
                     | "grovemoe"
+                    | "spark2_5"
+                    | "hy_v3"
+                    | "muse-glimmer"
             )
             || n_expert > 1)
     {

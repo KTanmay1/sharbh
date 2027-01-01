@@ -2167,6 +2167,9 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
     let block_count = if arch == "nanbeige" {
         let loops = find_arch_u32("num_loops").unwrap_or(1).max(1);
         raw_block_count.map(|b| b.saturating_mul(loops))
+    } else if arch == "hy_v3" {
+        let nextn = find_arch_u32("nextn_predict_layers").unwrap_or(0);
+        raw_block_count.map(|b| if nextn < b { b - nextn } else { b })
     } else {
         raw_block_count
     };
@@ -2569,6 +2572,7 @@ pub fn effective_kv_layer_tokens_for_range(
                         | "smallthinker"
                         | "cohere2moe"
                         | "ergo"
+                        | "muse-glimmer"
                 )
                 .then_some(4)
             })
@@ -2659,6 +2663,7 @@ fn is_interesting_arch_suffix(key: &str) -> bool {
         || key.ends_with(".expert_count")
         || key.ends_with(".expert_used_count")
         || key.ends_with(".num_loops")
+        || key.ends_with(".nextn_predict_layers")
 }
 
 fn read_exact_err<R: Read>(r: &mut R, buf: &mut [u8], label: &str) -> Result<(), LlmError> {
@@ -4082,6 +4087,46 @@ mod tests {
             super::effective_kv_layer_tokens_for_range(&beam_summary, 0, 4, 16_384),
             2 * swa_cap_1024 + 2 * 16_384
         );
+
+        let glimmer_path = tmp_path("muse-glimmer-default-swa");
+        write_synthetic_gguf(
+            &glimmer_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("muse-glimmer")),
+                ("muse-glimmer.block_count", KvVal::U32(4)),
+                ("muse-glimmer.embedding_length", KvVal::U32(1_024)),
+                ("muse-glimmer.attention.head_count", KvVal::U32(8)),
+                ("muse-glimmer.attention.head_count_kv", KvVal::U32(2)),
+                ("muse-glimmer.attention.sliding_window", KvVal::U32(1_024)),
+            ],
+        );
+        let glimmer_summary =
+            parse_gguf_header(&glimmer_path).unwrap_or_else(|e| panic!("parse glimmer: {e}"));
+        let _ = std::fs::remove_file(&glimmer_path);
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&glimmer_summary, 0, 4, 16_384),
+            3 * swa_cap_1024 + 16_384
+        );
+
+        let hy_path = tmp_path("hy-v3-nextn");
+        write_synthetic_gguf(
+            &hy_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("hy_v3")),
+                ("hy_v3.block_count", KvVal::U32(5)),
+                ("hy_v3.nextn_predict_layers", KvVal::U32(2)),
+                ("hy_v3.embedding_length", KvVal::U32(1_024)),
+                ("hy_v3.attention.head_count", KvVal::U32(8)),
+                ("hy_v3.attention.head_count_kv", KvVal::U32(2)),
+            ],
+        );
+        let hy_summary = parse_gguf_header(&hy_path).unwrap_or_else(|e| panic!("parse hy_v3: {e}"));
+        let _ = std::fs::remove_file(&hy_path);
+        assert_eq!(hy_summary.block_count, Some(3));
     }
 
     #[test]
