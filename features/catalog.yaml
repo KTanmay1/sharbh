@@ -2257,7 +2257,7 @@ non_product_design_docs:
     reason: "Website flagship WebGL2 showcase game specification."
   - path: design/games.md
     category: brand_web
-    reason: "Draft website games rationalization notes."
+    reason: "Website game narrative and reference grounding specification."
   - path: design/gtm.md
     category: gtm
     reason: "Master go-to-market and displacement strategy."
@@ -2386,3 +2386,6 @@ non_product_adrs:
   - id: ADR-0039
     category: dev_workflow
     reason: "Grok Build dev-time runtime projection files."
+  - id: ADR-0047
+    category: external_track
+    reason: "Website WebGL2 game narratives and build-time reference validation."

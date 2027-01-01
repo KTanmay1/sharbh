@@ -87,7 +87,7 @@ gh attestation verify oci://ghcr.io/tantrh/sharbh:0.0.1 --owner Tantrh
 
 <!-- srx:sync:start:readme_status -->
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 53 ADRs (50 accepted, 3 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1222-tool audit](./dossiers/README.md), [608 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
+> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 53 ADRs (51 accepted, 2 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1222-tool audit](./dossiers/README.md), [608 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
 <!-- srx:sync:end:readme_status -->
 
 ---
@@ -323,7 +323,7 @@ Full budget details live in [design/architecture.md](./design/architecture.md).
 
 <!-- srx:sync:start:readme_adr_drawer -->
 <details>
-<summary><strong>Architecture Decisions (53 ADRs: 50 Accepted, 3 Proposed)</strong></summary>
+<summary><strong>Architecture Decisions (53 ADRs: 51 Accepted, 2 Proposed)</strong></summary>
 
 Each external library sits behind a first-party Sharbh trait in [adr/README.md](./adr/README.md):
 
@@ -521,7 +521,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 | [specs/README.md](./specs/README.md) | 10 normative Rust crate specifications, workspace DAG, and config map. |
 | [design/architecture.md](./design/architecture.md) | Master system architecture, CUJs, alternatives, NFRs, and file-by-file plan. |
 | [features/matrix.md](./features/matrix.md) | Cross-ADE feature matrix, token-overhead matrix, and auth-rotation matrix. |
-| [adr/README.md](./adr/README.md) | 53 Architecture Decision Records (50 accepted, 3 proposed) and exit triggers. |
+| [adr/README.md](./adr/README.md) | 53 Architecture Decision Records (51 accepted, 2 proposed) and exit triggers. |
 | [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, Mermaid standard, and ASD-STE100 rules. |
 <!-- srx:sync:end:readme_docs_table -->
 

@@ -2,9 +2,9 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Proposed
+* **Status:** Accepted
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **Date:** `2026-12-31`
+* **Date:** `2027-01-01`
 * **Scope:** `Trika` web portals (`sharbh`, `shulni`, `prangri`), `tools/srx-site`, `tools/srx-flagship`, `tools/srx-arcade`, `crates/sn-site`, `crates/pn-site`, and `GameNarrativeRecord` build-time validation (keeps `adr/0013-arcade.md`, `design/flagship.md`, `design/arcade.md`, and `design/optics.md` active)
 
 ## Context
@@ -21,14 +21,14 @@ See [design/games.md](../design/games.md) for the narrative schema, reference ru
 
 ## Decision
 
-1. **Retain all WebGL2 games:** Keep all `*-flagship*` (`40` in `sharbh` including Wave `34` `lift`, `38` in `shulni`, `38` in `prangri`) and `*-arcade*` (`6` per repository) games live alongside the three `*-island` studios and `sharbh`'s `8` pure-CSS drills.
+1. **Retain all WebGL2 games:** Keep all `*-flagship*` (`42` in `sharbh`, `42` in `shulni`, `41` in `prangri`) and `*-arcade*` (`6` per repository) games live alongside the three `*-island` studios and `sharbh`'s `8` pure-CSS drills.
 2. **Require a `GameNarrativeRecord` for every game:** Map each game's mechanics and hazards to real subsystems, invariants, specs (`specs/*.md`), ADRs (`adr/NNNN-*.md`), core principles (`principles/P-01..P-15`), workspace crate anchors, verified `research/catalog.yaml` DOIs, and a live `*-island` studio or CLI proof CTA (`srx verify drill`, `srx demo`).
 3. **Validate references at build time:** Implement `validate_flagship_narratives` in `tools/srx-site` (and mirror it in `crates/sn-site` and `crates/pn-site`). Fail the build and tests if any game lacks a narrative record or contains a broken reference.
 4. **Preserve honesty labels and security airlocks:** Keep the `Interactive Concept Trainer · Not a Runtime Benchmark` pill, route-scoped CSP airlocks, SHA-256 SRI pins, and existing byte caps unchanged.
 
 ## Consequences
 
-* All `134` WebGL2 game surfaces stay live and teach verifiable product concepts instead of generic arcade themes.
+* All `143` WebGL2 game surfaces stay live and teach verifiable product concepts instead of generic arcade themes.
 * Broken spec, ADR, principle, crate, or paper links fail CI before deployment.
 * `srx-flagship` and `srx-arcade` remain active with zero deletion of game crates or assets.
 * `Tantrh/mandrh` adopts the same narrative contract in a separate follow-up PR.
@@ -38,7 +38,7 @@ See [design/games.md](../design/games.md) for the narrative schema, reference ru
 * `cargo xtask docs sync && cargo xtask docs check && cargo xtask research check`.
 * `cargo fmt --manifest-path tools/srx-site/Cargo.toml -- --check` and `cargo clippy --manifest-path tools/srx-site/Cargo.toml --all-targets -- -D warnings`.
 * `cargo test --manifest-path tools/srx-site/Cargo.toml --test hardening` and restored game integration tests.
-* In Phase `1` (implemented in `tools/srx-site/src/learn_narratives.rs`), `validate_flagship_narratives` checks all `40` flagship and `6` arcade titles in `sharbh`.
+* Phases `1`–`3` are implemented across `Trika`: `tools/srx-site/src/learn_narratives.rs` (`42` flagship + `6` arcade in `sharbh`), `crates/sn-site/src/narratives.rs` (`42` flagship + `6` arcade in `shulni`, `bce33274`), and `crates/pn-site/src/prangri/narratives.rs` (`41` flagship + `6` arcade in `prangri`, `37305e04`).
 
 ## Research Evidence Base
 

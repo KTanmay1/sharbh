@@ -1,9 +1,9 @@
 # Games Narrative and Reference Grounding
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
-* **Date:** 2026-12-31
+* **Date:** 2027-01-01
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Implemented
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Flagship Arcade](./flagship.md) | [Arcade Design](./arcade.md) | [Cinema Optics Overhaul](./optics.md) | [Sharbh Concept](./sharbh.md) | [Venture Strategy](./venture.md) | [ADR-0013](../adr/0013-arcade.md) | [ADR-0047](../adr/0047-studios.md) | [Workspace Rules](../AGENTS.md)
 
@@ -11,15 +11,15 @@
 
 ## Overview
 
-This document defines how `sharbh`, `shulni`, and `prangri` retain all `134` WebGL2 game surfaces and upgrade each page with grounded engineering narrative and verified references.
+This document defines how `sharbh`, `shulni`, and `prangri` retain all `143` WebGL2 game surfaces and upgrade each page with grounded engineering narrative and verified references.
 Each game remains active as an interactive concept trainer alongside the three `*-island` studios and `sharbh`'s `8` pure-CSS drills.
 The previous retirement proposal is withdrawn; `adr/0013-arcade.md`, [Flagship Arcade](./flagship.md), [Arcade Design](./arcade.md), and [Cinema Optics Overhaul](./optics.md) stay active.
 
 ### Retained Inventory
 
-* **`sharbh` (`40` flagship + `6` arcade):** `tools/srx-flagship`, `tools/srx-flagship-sys` (`metro` through `lift`, with Wave `34` `Cyber Lift`), `tools/srx-arcade`, and `tools/srx-arcade-sys` (`cedar`, `undo`, `tokens`, `lattice`, `swarm`, `voice`), plus `tools/srx-island` and `8` pure-CSS scenario drills.
-* **`shulni` (`38` flagship + `6` arcade):** `crates/sn-flagship`, `crates/sn-flagship-sys` (`forge` through `slagrover`), `crates/sn-arcade`, and `crates/sn-arcade-sys`, plus `crates/sn-island` and compiler katas.
-* **`prangri` (`38` flagship + `6` arcade):** `crates/pn-flagship`, `crates/pn-flagship-sys` (`/play/skyrail/` through `/play/prismrover/`), `crates/pn-arcade`, and `crates/pn-arcade-sys` (`/play/{capsule,tile,contrast,seam,text,input}/`), plus `crates/pn-island`.
+* **`sharbh` (`42` flagship + `6` arcade):** `tools/srx-flagship`, `tools/srx-flagship-sys` (`metro` through Wave `36` `dome`), `tools/srx-arcade`, and `tools/srx-arcade-sys` (`cedar`, `undo`, `tokens`, `lattice`, `swarm`, `voice`), plus `tools/srx-island` and `8` pure-CSS scenario drills.
+* **`shulni` (`42` flagship + `6` arcade):** `crates/sn-flagship`, `crates/sn-flagship-sys` (`forge` through Wave `36` `slagdome`), `crates/sn-arcade`, and `crates/sn-arcade-sys`, plus `crates/sn-island` and compiler katas.
+* **`prangri` (`41` flagship + `6` arcade):** `crates/pn-flagship`, `crates/pn-flagship-sys` (`/play/skyrail/` through Wave `35` `/play/prismdive/`), `crates/pn-arcade`, and `crates/pn-arcade-sys` (`/play/{capsule,tile,contrast,seam,text,input}/`), plus `crates/pn-island`.
 
 `Tantrh/mandrh` (`mn-flagship*` and `mn-arcade*`) stays out of scope for this document.
 Apply the same narrative contract to `Tantrh/mandrh` in a separate follow-up PR.
@@ -53,7 +53,7 @@ The games are required learning surfaces, but generic arcade copy hides their en
 
 ### Goals
 
-* Replace generic arcade copy on all `40` flagship and `6` arcade titles in `sharbh` (and `shulni`/`prangri` equivalents) with real subsystem narratives.
+* Replace generic arcade copy on all `42` flagship and `6` arcade titles in `sharbh` (and `shulni`/`prangri` equivalents) with real subsystem narratives.
 * Render a zero-JS `<aside class="game-brief">` with mechanic-to-invariant rows, verified reference links, and a studio or CLI proof CTA on every game page.
 * Enforce build-time validation (`validate_flagship_narratives` in `tools/srx-site`) so every spec, ADR, principle, crate anchor, and DOI resolves cleanly.
 * Keep all WebGL2 PBR visuals, CSP airlocks, SHA-256 SRI pins, byte caps, and `Interactive Concept Trainer` labels unchanged.
@@ -128,21 +128,21 @@ flowchart LR
 
 ## Phased Implementation Plan
 
-### Phase 1: `Tantrh/sharbh` (`40` Flagship + `6` Arcade — Implemented)
+### Phase 1: `Tantrh/sharbh` (`42` Flagship + `6` Arcade — Implemented)
 
-1. Added `tools/srx-site/src/learn_narratives.rs` (zero new parser dependencies) with one `GameNarrativeRecord` for all `40` flagship and `6` arcade slugs.
+1. Added `tools/srx-site/src/learn_narratives.rs` (zero new parser dependencies) with one `GameNarrativeRecord` for all `42` flagship and `6` arcade slugs (`f578c5767` plus Wave `35`/`36` extensions).
 2. Added `validate_flagship_narratives` called from `tools/srx-site/src/lib.rs` to check every `spec_ref`, `adr_ref`, `principle_ref`, `crate_anchor`, and `paper_doi` against repo files and `research/catalog.yaml`.
 3. Updated `render_flagship_page` and `render_drill` (`tools/srx-site/src/learn.rs`) to emit the zero-JS `<aside class="card game-brief">`, mechanic-to-invariant table, verified reference strip, and studio/CLI CTA.
 4. Wired `/learn/play/lift/` (`routes.rs`, `learn.rs`, `.github/workflows/website.yml`) and updated `build_llms_txt` descriptions for `heli` and `lift`.
-5. Added unit and integration tests verifying all `46` records, zero broken references, and `gh-pages` link safety.
+5. Added unit and integration tests verifying all `48` records, zero broken references, and `gh-pages` link safety.
 
-### Phase 2: `Tantrh/shulni` (`38` Flagship + `6` Arcade)
+### Phase 2: `Tantrh/shulni` (`42` Flagship + `6` Arcade — Implemented)
 
-Mirror the `GameNarrativeRecord` contract and build-time validator inside `crates/sn-site` with `srx-sn`, strict ISO C11, effect-system, and `CAS` references.
+Added `crates/sn-site/src/narratives.rs` (`bce33274` plus Wave `36` extension) with `GameNarrativeRecord` entries for `42` flagship and `6` arcade games, `<aside class="card game-brief">` rendering, and build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
 
-### Phase 3: `Tantrh/prangri` (`38` Flagship + `6` Arcade)
+### Phase 3: `Tantrh/prangri` (`41` Flagship + `6` Arcade — Implemented)
 
-Mirror the `GameNarrativeRecord` contract and build-time validator inside `crates/pn-site` with `pn-sbc`, layout, glyph-atlas, and Machado `CVD` references.
+Added `crates/pn-site/src/prangri/narratives.rs` (`37305e04`) with `GameNarrativeRecord` entries for `41` flagship and `6` arcade games, `<aside class="card game-brief">` rendering, and build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
 
 ---
 
