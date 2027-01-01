@@ -1636,7 +1636,10 @@ impl OpenCodeDeskState {
         rel_path: &str,
     ) -> Result<MediaAttachment, String> {
         let clean = rel_path.trim();
-        if clean.is_empty() || clean.len() > 256 || clean.chars().any(char::is_control) {
+        if clean.is_empty()
+            || clean.len() > 256
+            || clean.chars().any(srx_proto::is_invisible_or_control)
+        {
             return Err("Attachment path must be 1..=256 printable bytes.".to_owned());
         }
         let rel = Path::new(clean);
@@ -1670,7 +1673,8 @@ impl OpenCodeDeskState {
         if meta.len() > MAX_ATTACHMENT_BYTES {
             return Err(format!("Attachment exceeds {MAX_ATTACHMENT_BYTES} bytes."));
         }
-        let bytes = std::fs::read(&cursor).map_err(|e| format!("Attachment read failed: {e}"))?;
+        let bytes = srx_sys::read_regular_file_capped(&cursor, MAX_ATTACHMENT_BYTES, "attachment")
+            .map_err(|e| format!("Attachment read failed: {e}"))?;
         let digest = sha256_hex_lower(&bytes);
         let mime_type = match cursor.extension().and_then(|s| s.to_str()).unwrap_or("") {
             "png" => "image/png",
@@ -1690,7 +1694,7 @@ impl OpenCodeDeskState {
         let att = MediaAttachment {
             file_name,
             mime_type,
-            byte_len: meta.len(),
+            byte_len: bytes.len() as u64,
             blake3_hex: digest,
         };
         if !self
@@ -2214,5 +2218,47 @@ mod tests {
         assert!(OpenCodeDeskState::validate_machine_spec("box\n", "ssh", "dev.local").is_none());
         assert!(OpenCodeDeskState::validate_machine_spec("box", "ssh\t", "dev.local").is_none());
         assert!(OpenCodeDeskState::validate_machine_spec("box", "ssh", "dev.local\r").is_none());
+    }
+
+    #[test]
+    fn hardening_attach_workspace_file_rejects_symlink_oversized_and_invisible_path() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "srx-ui-opencode-attach-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(std::fs::create_dir_all(&base).is_ok());
+
+        let mut desk = OpenCodeDeskState::default();
+        for ch in ['\u{202E}', '\u{FFF9}'] {
+            assert!(
+                desk.attach_workspace_file(&base, &format!("note{ch}.txt"))
+                    .is_err()
+            );
+        }
+
+        let good = base.join("ok.txt");
+        assert!(std::fs::write(&good, b"hello").is_ok());
+        let att = desk.attach_workspace_file(&base, "ok.txt");
+        assert!(att.is_ok());
+        if let Ok(a) = att {
+            assert_eq!(a.byte_len, 5);
+        }
+
+        let big = base.join("big.bin");
+        assert!(std::fs::write(&big, vec![b'x'; MAX_ATTACHMENT_BYTES as usize + 1]).is_ok());
+        assert!(desk.attach_workspace_file(&base, "big.bin").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = base.join("link.txt");
+            assert!(std::os::unix::fs::symlink(&good, &link).is_ok());
+            assert!(desk.attach_workspace_file(&base, "link.txt").is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
