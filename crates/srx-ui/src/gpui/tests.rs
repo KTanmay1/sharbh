@@ -17735,3 +17735,77 @@ fn gpui_sublime_wave6f_last_word_desc_tab_numbered_ext_radix_filter_sort_words_a
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn zed_phase47_targeted_debug_watch_breakpoint_and_project_search()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p47-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn alpha_target() -> i32 { 42 }\n",
+    )?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    // Watch add + empty refusal.
+    view.execute_palette_action("debug: add watch:alpha_target")?;
+    assert!(
+        view.zed_dap
+            .watch()
+            .iter()
+            .any(|w| w.expression == "alpha_target")
+    );
+    assert!(view.execute_palette_action("debug: add watch:").is_err());
+
+    // Breakpoint add is idempotent and validates path/line.
+    view.execute_palette_action("debug: add breakpoint:src/lib.rs:1")?;
+    view.execute_palette_action("debug: add breakpoint:src/lib.rs:1")?;
+    assert_eq!(view.zed_dap.breakpoints().len(), 1);
+    assert_eq!(view.shell.subsystems().debug.breakpoints.len(), 1);
+    for bad in [
+        "debug: add breakpoint:src/lib.rs:0",
+        "debug: add breakpoint:../escape.rs:1",
+        "debug: add breakpoint:bad",
+    ] {
+        assert!(view.execute_palette_action(bad).is_err(), "expected err: {bad}");
+    }
+
+    // Targeted project search and clear.
+    view.execute_palette_action("search: project:alpha_target")?;
+    assert_eq!(view.workspace.workspace_search_query, "alpha_target");
+    assert!(!view.workspace.workspace_search_matches.is_empty());
+    assert!(view.execute_palette_action("search: project:").is_err());
+    view.execute_palette_action("search: clear")?;
+    assert!(view.workspace.workspace_search_query.is_empty());
+    assert!(view.workspace.workspace_search_matches.is_empty());
+
+    // TV kiosk refuses mutating debug actions.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    for cmd in [
+        "debug: add watch:x",
+        "debug: add breakpoint:src/lib.rs:1",
+    ] {
+        assert_eq!(
+            kiosk.execute_palette_action(cmd),
+            Err(SurfaceError::TvKioskReadOnly),
+            "expected kiosk refusal for {cmd}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

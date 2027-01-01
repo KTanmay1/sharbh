@@ -200,6 +200,7 @@ impl SharbhDesktopView {
             ("LSP: Call Hierarchy", "Call", "list"),
             ("LSP: Type Hierarchy", "Type", "list"),
             ("Search: Project Search", "Cmd+Shift+F", "search"),
+            ("Search: Clear Project Search", "Search", "x"),
             ("Search: Replace All in Project", "Replace", "search"),
             ("LSP: Format Document", "Shift+Alt+F", "code"),
             ("LSP: Dismiss Popups", "LSP", "x"),
@@ -1200,6 +1201,10 @@ impl SharbhDesktopView {
             }
             "Search: Project Search" => {
                 let res = self.execute_palette_action("search: project");
+                self.apply_action_status(res);
+            }
+            "Search: Clear Project Search" => {
+                let res = self.execute_palette_action("search: clear");
                 self.apply_action_status(res);
             }
             "Search: Replace All in Project" => {
@@ -3488,6 +3493,11 @@ impl SharbhDesktopView {
                     self.status_message =
                         "Project search focused (type query and press Enter).".to_owned();
                 }
+            }
+            "search: clear" => {
+                self.workspace.workspace_search_query.clear();
+                self.workspace.workspace_search_matches.clear();
+                self.status_message = "Cleared project search.".to_owned();
             }
             "search: replace all in project" => {
                 let _ = self.replace_all_in_project_workspace()?;
@@ -7945,6 +7955,89 @@ impl SharbhDesktopView {
                         },
                     )?;
                     self.status_message = "Appended debug console line.".to_owned();
+                } else if let Some(raw_expr) = action_id.strip_prefix("debug: add watch:") {
+                    self.evaluate_dap_watch(raw_expr.trim())?;
+                } else if let Some(raw_spec) = action_id.strip_prefix("debug: add breakpoint:") {
+                    if kiosk {
+                        return Err(SurfaceError::TvKioskReadOnly);
+                    }
+                    let Some((rel_raw, line_raw)) = raw_spec.trim().rsplit_once(':') else {
+                        return Err(SurfaceError::Platform(
+                            "expected debug: add breakpoint:<path>:<line>".to_owned(),
+                        ));
+                    };
+                    let rel = rel_raw.trim();
+                    if rel.is_empty()
+                        || rel.starts_with('/')
+                        || rel.contains("..")
+                        || rel.contains('\\')
+                        || rel
+                            .chars()
+                            .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+                    {
+                        return Err(SurfaceError::Platform(format!(
+                            "invalid breakpoint path: {rel}"
+                        )));
+                    }
+                    let line_1based = line_raw
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            SurfaceError::Platform(format!(
+                                "invalid breakpoint line: {}",
+                                line_raw.trim()
+                            ))
+                        })?;
+                    let exists = self
+                        .zed_dap
+                        .breakpoints()
+                        .iter()
+                        .any(|bp| bp.rel_path == rel && bp.line_1based == line_1based);
+                    if !exists {
+                        let _ = self.zed_dap.add_breakpoint(
+                            rel,
+                            line_1based,
+                            crate::zed_runtime::DapBreakpointKind::Line,
+                            kiosk,
+                        )?;
+                    }
+                    let line_u32 = u32::try_from(line_1based).unwrap_or(u32::MAX);
+                    let sub_exists = self
+                        .shell
+                        .subsystems()
+                        .debug
+                        .breakpoints
+                        .iter()
+                        .any(|bp| bp.path == rel && bp.line == line_u32);
+                    if !sub_exists {
+                        self.shell.dispatch_subsystem_action(
+                            crate::subsystems::SubsystemAction::DebugAddBreakpoint {
+                                path: rel.to_owned(),
+                                line: line_u32,
+                                kind: crate::subsystems::BreakpointKind::Line,
+                            },
+                        )?;
+                    }
+                    self.sync_dap_breakpoints_for_file(rel);
+                    self.status_message = format!("Added breakpoint {rel}:{line_1based}.");
+                } else if let Some(raw_query) = action_id.strip_prefix("search: project:") {
+                    let query = raw_query.trim();
+                    if query.is_empty()
+                        || query
+                            .chars()
+                            .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+                    {
+                        return Err(SurfaceError::Platform(
+                            "project search query must be non-empty without control characters"
+                                .to_owned(),
+                        ));
+                    }
+                    self.sidebar_collapsed = false;
+                    self.active_input = crate::gpui_app::InputTarget::WorkspaceSearch;
+                    self.workspace.workspace_search_query = query.to_owned();
+                    let _ = self.run_workspace_search()?;
                 } else {
                     return Err(SurfaceError::Platform(format!(
                         "unknown palette action: {action_id}"
