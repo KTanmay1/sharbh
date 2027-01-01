@@ -1415,7 +1415,13 @@ impl DesktopShell {
         action: DesktopLiveAction,
     ) -> Result<DesktopLiveResult, SurfaceError> {
         if self.kiosk_tv
-            && (action.is_mutating() || matches!(action, DesktopLiveAction::BlobExplain(_)))
+            && (action.is_mutating()
+                || matches!(
+                    action,
+                    DesktopLiveAction::BlobExplain(_)
+                        | DesktopLiveAction::HostDiscoveryStatus { .. }
+                        | DesktopLiveAction::ConfigExplain(_)
+                ))
         {
             return Err(SurfaceError::TvKioskReadOnly);
         }
@@ -1460,9 +1466,39 @@ impl DesktopShell {
             DesktopLiveResult::BlobSurface(ref view) => {
                 self.set_blob_view(view.clone());
             }
+            DesktopLiveResult::HostDiscovery(Some(ref snap)) => {
+                let should_apply = self
+                    .live_state
+                    .host_discovery
+                    .as_ref()
+                    .is_none_or(|cur| snap.discovery_epoch >= cur.discovery_epoch);
+                if should_apply {
+                    self.live_state.host_discovery = Some(snap.clone());
+                }
+            }
             _ => {}
         }
         Ok(result)
+    }
+
+    /// Returns a turn-one recovery hint when the live host discovery snapshot has zero active accounts.
+    #[must_use]
+    pub fn host_discovery_recovery_hint(&self) -> Option<String> {
+        let snap = self.live_state.host_discovery.as_ref()?;
+        let has_active = snap.accounts.iter().any(|a| {
+            matches!(
+                a.observed,
+                srx_proto::ObservedState::ActiveLocal | srx_proto::ObservedState::Promoted
+            ) && a.verdict == srx_proto::PolicyVerdict::Allowed
+        });
+        if has_active {
+            None
+        } else {
+            Some(
+                "No active accounts detected. Run `srx auth activate <fp> --ring <local|org_zdr|personal>` or set an allowlisted API key env var."
+                    .to_owned(),
+            )
+        }
     }
 
     /// Validates and applies the active `PlanProposalReviewModel` against the attached `srxd`.
@@ -2530,6 +2566,16 @@ mod mesh_tests {
             ".srx/blobs/model.toml".to_owned(),
         ));
         assert!(matches!(explain_err, Err(SurfaceError::TvKioskReadOnly)));
+        let discovery_err = kiosk.dispatch_live_action(DesktopLiveAction::HostDiscoveryStatus {
+            force_refresh: false,
+        });
+        assert!(matches!(discovery_err, Err(SurfaceError::TvKioskReadOnly)));
+        let config_explain_err =
+            kiosk.dispatch_live_action(DesktopLiveAction::ConfigExplain(vec!["path".to_owned()]));
+        assert!(matches!(
+            config_explain_err,
+            Err(SurfaceError::TvKioskReadOnly)
+        ));
     }
 
     #[test]

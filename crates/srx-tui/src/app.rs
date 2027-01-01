@@ -1202,6 +1202,7 @@ pub struct TuiApp {
     pub usage: Option<srx_proto::UsageSummaryResp>,
     pub quota_summary: Option<srx_proto::QuotaSummaryResp>,
     pub pool_status: Option<srx_proto::PoolStatusResp>,
+    pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
     pub(crate) last_active_quota_account: Option<(String, String)>,
     pub airgap_view: srx_kit::AirgapSurfaceView,
     pub proximity_view: srx_kit::ProximitySurfaceView,
@@ -1533,6 +1534,7 @@ impl TuiApp {
             active_viewport_bytes: 0,
             last_live_approval_poll: None,
             discovered_skills: Vec::new(),
+            host_discovery: None,
             secrets: LinearSecretMatcher::new(),
         }
     }
@@ -1832,6 +1834,100 @@ impl TuiApp {
         };
         self.identity_view = effective.status.clone();
         self.identity_detail = effective;
+    }
+
+    /// Applies a host discovery snapshot monotonically by `discovery_epoch`.
+    pub fn apply_host_discovery_snapshot(
+        &mut self,
+        resp: srx_proto::HostDiscoveryStatusResp,
+    ) -> bool {
+        let should_apply = self
+            .host_discovery
+            .as_ref()
+            .is_none_or(|cur| resp.discovery_epoch >= cur.discovery_epoch);
+        if !should_apply {
+            return false;
+        }
+        self.host_discovery = Some(resp);
+        true
+    }
+
+    /// Formats the two-section host discovery summary (shadow defaults + live accounts) with scrubbing.
+    #[must_use]
+    pub fn format_host_discovery_summary_lines(&self) -> Vec<String> {
+        let Some(ref snap) = self.host_discovery else {
+            return vec!["Not yet loaded (run /auth or /config).".to_owned()];
+        };
+        let mut lines = Vec::new();
+        let d = &snap.defaults;
+        let git_id = match (d.git_user_name.as_deref(), d.git_user_email.as_deref()) {
+            (Some(name), Some(email)) => format!("{name} <{email}>"),
+            (Some(name), None) => name.to_owned(),
+            (None, Some(email)) => email.to_owned(),
+            (None, None) => "none".to_owned(),
+        };
+        lines.push(format!(
+            "Shadow Defaults (HostDetected): stage={:?} epoch={} path_entries={} ssh_keys={} git={} proxies={}",
+            snap.probe_stage,
+            snap.discovery_epoch,
+            d.path_entries.len(),
+            d.ssh_pub_keys.len(),
+            self.scrub_text(&git_id),
+            d.proxy_hints.len()
+        ));
+        for hint in d.proxy_hints.iter().take(4) {
+            let note = if hint.credentials_stripped {
+                " (creds stripped)"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "  proxy {}: {}{}",
+                self.scrub_text(&hint.env_key),
+                self.scrub_text(&hint.redacted_url),
+                note
+            ));
+        }
+        lines.push(format!(
+            "Detected Accounts (Live Inventory): {}",
+            snap.accounts.len()
+        ));
+        let mut has_active = false;
+        for acct in snap.accounts.iter().take(16) {
+            if matches!(
+                acct.observed,
+                srx_proto::ObservedState::ActiveLocal | srx_proto::ObservedState::Promoted
+            ) && acct.verdict == srx_proto::PolicyVerdict::Allowed
+            {
+                has_active = true;
+            }
+            let handle = if acct.handle_label.is_empty() {
+                String::new()
+            } else {
+                format!(" handle={}", self.scrub_text(&acct.handle_label))
+            };
+            let usage = if acct.usage_source.is_empty() {
+                "none"
+            } else {
+                acct.usage_source.as_str()
+            };
+            lines.push(format!(
+                "  {} | {} | {:?} | {:?} | usage={}{}",
+                self.scrub_text(&acct.account_fp),
+                self.scrub_text(&acct.provider),
+                acct.observed,
+                acct.verdict,
+                self.scrub_text(usage),
+                handle
+            ));
+        }
+        if !has_active {
+            lines.push(
+                "  Recovery: Run `srx auth activate <fp> --ring <local|org_zdr|personal>` or set an allowlisted API key env var."
+                    .to_owned(),
+            );
+        }
+        lines
     }
 
     pub(crate) fn sanitize_single_line_badge(raw: &str) -> String {
@@ -4053,5 +4149,69 @@ foreground = "#f0f0f8"
             app.chat_lines.last().map(String::as_str),
             Some("> hello there")
         );
+    }
+
+    #[test]
+    fn host_discovery_snapshot_updates_monotonically_and_formats_two_sections() {
+        let mut app = TuiApp::new();
+        let make_resp = |epoch: u64, accounts: Vec<srx_proto::ShadowAccountDto>| {
+            srx_proto::HostDiscoveryStatusResp {
+                discovery_epoch: epoch,
+                probe_stage: srx_proto::ProbeStage::FullReady,
+                debounced: false,
+                retry_after_ms: 0,
+                defaults: srx_proto::HostDetectedDefaultsDto {
+                    path_entries: vec!["/usr/bin".to_owned(), "/opt/homebrew/bin".to_owned()],
+                    git_user_name: Some("Alice".to_owned()),
+                    git_user_email: Some("alice@example.com".to_owned()),
+                    git_signing_key: None,
+                    gpg_format: None,
+                    ssh_pub_keys: vec!["id_ed25519.pub".to_owned()],
+                    proxy_hints: vec![srx_proto::ProxyHintDto {
+                        env_key: "HTTPS_PROXY".to_owned(),
+                        redacted_url: "http://proxy.internal:8080".to_owned(),
+                        credentials_stripped: true,
+                        verdict: srx_proto::PolicyVerdict::Allowed,
+                    }],
+                },
+                accounts,
+                diagnostics: srx_proto::HostDiscoveryDiagnostics {
+                    discovery_epoch: epoch,
+                    ..srx_proto::HostDiscoveryDiagnostics::default()
+                },
+            }
+        };
+
+        assert!(app.apply_host_discovery_snapshot(make_resp(2, Vec::new())));
+        assert!(!app.apply_host_discovery_snapshot(make_resp(1, Vec::new())));
+        let empty_lines = app.format_host_discovery_summary_lines();
+        assert!(
+            empty_lines
+                .iter()
+                .any(|l| l.contains("Shadow Defaults (HostDetected)"))
+        );
+        assert!(empty_lines.iter().any(|l| l.contains("creds stripped")));
+        assert!(
+            empty_lines
+                .iter()
+                .any(|l| l.contains("Detected Accounts (Live Inventory): 0"))
+        );
+        assert!(empty_lines.iter().any(|l| l.contains("srx auth activate")));
+
+        let acct = srx_proto::ShadowAccountDto {
+            account_fp: "fp-claude".to_owned(),
+            provider: "anthropic".to_owned(),
+            handle_label: "work".to_owned(),
+            default_billing_class: "api".to_owned(),
+            trust_ring_hint: "personal".to_owned(),
+            observed: srx_proto::ObservedState::ActiveLocal,
+            verdict: srx_proto::PolicyVerdict::Allowed,
+            source_kind: "env".to_owned(),
+            usage_source: "none".to_owned(),
+        };
+        assert!(app.apply_host_discovery_snapshot(make_resp(3, vec![acct])));
+        let lines = app.format_host_discovery_summary_lines();
+        assert!(lines.iter().any(|l| l.contains("fp-claude | anthropic")));
+        assert!(!lines.iter().any(|l| l.contains("Recovery:")));
     }
 }

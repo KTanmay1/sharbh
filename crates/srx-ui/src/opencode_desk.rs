@@ -403,6 +403,7 @@ pub struct OpenCodeDeskState {
     pub machine_add_draft: String,
     pub auth_accounts: Vec<srx_proto::AuthAccountSummaryDto>,
     pub auth_add_draft: String,
+    pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
     pub command_palette_open: bool,
     pub command_palette_query: String,
     pub settings_open: bool,
@@ -479,6 +480,7 @@ impl Default for OpenCodeDeskState {
             machine_add_draft: String::new(),
             auth_accounts: Vec::new(),
             auth_add_draft: String::new(),
+            host_discovery: None,
             command_palette_open: false,
             command_palette_query: String::new(),
             settings_open: false,
@@ -861,6 +863,48 @@ impl OpenCodeDeskState {
         &self.settings.send_shortcut
     }
 
+    /// Applies a host discovery snapshot monotonically by `discovery_epoch`.
+    pub fn apply_host_discovery(&mut self, resp: srx_proto::HostDiscoveryStatusResp) -> bool {
+        let should_apply = self
+            .host_discovery
+            .as_ref()
+            .is_none_or(|cur| resp.discovery_epoch >= cur.discovery_epoch);
+        if !should_apply {
+            return false;
+        }
+        self.host_discovery = Some(resp);
+        true
+    }
+
+    /// Returns a turn-one recovery banner when zero active accounts are ready to use.
+    #[must_use]
+    pub fn host_discovery_recovery_banner(&self) -> Option<String> {
+        if !self.auth_accounts.is_empty() {
+            return None;
+        }
+        let snap = self.host_discovery.as_ref()?;
+        let has_active = snap.accounts.iter().any(|a| {
+            matches!(
+                a.observed,
+                srx_proto::ObservedState::ActiveLocal | srx_proto::ObservedState::Promoted
+            ) && a.verdict == srx_proto::PolicyVerdict::Allowed
+        });
+        if has_active {
+            return None;
+        }
+        if snap.accounts.is_empty() {
+            Some(
+                "No active accounts detected. Run `srx auth activate <fp> --ring <local|org_zdr|personal>` or set an allowlisted API key env var."
+                    .to_owned(),
+            )
+        } else {
+            Some(
+                "Detected local CLI footprints need activation or `srx wrap`. Run `srx auth activate <fp> --ring <local|org_zdr|personal>`."
+                    .to_owned(),
+            )
+        }
+    }
+
     /// Returns display rows for the active [`OpenCodeSettingsPage`].
     pub fn settings_detail_rows(&self, page: OpenCodeSettingsPage) -> Vec<String> {
         let s = &self.settings;
@@ -881,10 +925,47 @@ impl OpenCodeDeskState {
                 ),
             ],
             OpenCodeSettingsPage::Providers => {
-                let mut rows = vec![format!(
+                let mut rows = Vec::new();
+                if let Some(ref snap) = self.host_discovery {
+                    let d = &snap.defaults;
+                    let git_state = if d.git_user_name.is_some() || d.git_user_email.is_some() {
+                        "present"
+                    } else {
+                        "none"
+                    };
+                    rows.push(format!(
+                        "Shadow Defaults (HostDetected): stage={:?} | epoch={} | PATH={} | git={} | ssh_keys={} | proxy_hints={}",
+                        snap.probe_stage,
+                        snap.discovery_epoch,
+                        d.path_entries.len(),
+                        git_state,
+                        d.ssh_pub_keys.len(),
+                        d.proxy_hints.len()
+                    ));
+                    rows.push("Action: Rescan host accounts".to_owned());
+                    rows.push(format!(
+                        "Detected Accounts (Live Inventory): {}",
+                        snap.accounts.len()
+                    ));
+                    for acct in snap.accounts.iter().take(16) {
+                        let usage = if acct.usage_source.is_empty() {
+                            "none"
+                        } else {
+                            acct.usage_source.as_str()
+                        };
+                        rows.push(format!(
+                            "{} | {} | {:?} | {:?} | usage={}",
+                            acct.provider, acct.account_fp, acct.observed, acct.verdict, usage
+                        ));
+                    }
+                    if let Some(banner) = self.host_discovery_recovery_banner() {
+                        rows.push(banner);
+                    }
+                }
+                rows.push(format!(
                     "Offline catalog: {} providers (zero plaintext secrets)",
                     CANONICAL_PROVIDERS.len()
-                )];
+                ));
                 for (id, cat, caps) in CANONICAL_PROVIDERS.iter().take(12) {
                     rows.push(format!("{id} | {cat} | {caps}"));
                 }
@@ -1906,6 +1987,65 @@ mod tests {
         let hits = OpenCodeDeskState::filter_slash_commands("/comp");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0, "/compact");
+
+        let make_snap = |epoch: u64, accounts: Vec<srx_proto::ShadowAccountDto>| {
+            srx_proto::HostDiscoveryStatusResp {
+                discovery_epoch: epoch,
+                probe_stage: srx_proto::ProbeStage::LocalReady,
+                debounced: false,
+                retry_after_ms: 0,
+                defaults: srx_proto::HostDetectedDefaultsDto {
+                    path_entries: vec!["/usr/bin".to_owned()],
+                    git_user_name: Some("Alice".to_owned()),
+                    git_user_email: None,
+                    git_signing_key: None,
+                    gpg_format: None,
+                    ssh_pub_keys: Vec::new(),
+                    proxy_hints: Vec::new(),
+                },
+                accounts,
+                diagnostics: srx_proto::HostDiscoveryDiagnostics {
+                    discovery_epoch: epoch,
+                    ..srx_proto::HostDiscoveryDiagnostics::default()
+                },
+            }
+        };
+        assert!(desk.apply_host_discovery(make_snap(2, Vec::new())));
+        assert!(!desk.apply_host_discovery(make_snap(1, Vec::new())));
+        assert!(desk.host_discovery_recovery_banner().is_some());
+        let provider_rows = desk.settings_detail_rows(OpenCodeSettingsPage::Providers);
+        assert!(
+            provider_rows
+                .iter()
+                .any(|r| r.contains("Shadow Defaults (HostDetected)"))
+        );
+        assert!(
+            provider_rows
+                .iter()
+                .any(|r| r.contains("Detected Accounts (Live Inventory): 0"))
+        );
+        assert!(
+            provider_rows
+                .iter()
+                .any(|r| r.contains("Rescan host accounts"))
+        );
+
+        let cli_only = srx_proto::ShadowAccountDto {
+            account_fp: "fp-codex".to_owned(),
+            provider: "openai".to_owned(),
+            handle_label: "cli".to_owned(),
+            default_billing_class: "subscription".to_owned(),
+            trust_ring_hint: "personal".to_owned(),
+            observed: srx_proto::ObservedState::BinaryOnly,
+            verdict: srx_proto::PolicyVerdict::NeedsConfirmation,
+            source_kind: "cli".to_owned(),
+            usage_source: "none".to_owned(),
+        };
+        assert!(desk.apply_host_discovery(make_snap(3, vec![cli_only])));
+        assert!(
+            desk.host_discovery_recovery_banner()
+                .is_some_and(|b| b.contains("srx wrap"))
+        );
 
         let mentions = OpenCodeDeskState::parse_at_mentions("Check @src/lib.rs, and @README.md.");
         assert_eq!(mentions, vec!["src/lib.rs", "README.md"]);

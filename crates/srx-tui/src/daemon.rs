@@ -341,10 +341,11 @@ impl DaemonBridge {
     #[cfg(unix)]
     fn connect_fresh(&self) -> Result<LocalRpcClient, String> {
         let sock = self.state_dir.join("client.sock");
-        LocalRpcClient::connect_with_caps(
+        LocalRpcClient::connect_with_ext_caps(
             &sock,
             SocketPlane::Client,
             srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
+            &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
         )
         .map_err(|e| format!("cannot connect to srxd at {}: {e}", sock.display()))
     }
@@ -1339,6 +1340,70 @@ impl DaemonBridge {
         Err("UDS daemon bridge is only available on Unix".to_owned())
     }
 
+    /// Fetches or refreshes the ephemeral host discovery snapshot (`CMD_HOST_DISCOVERY_STATUS`, `0x0381`).
+    /// Returns `Ok(None)` when connected to an older daemon that lacks `EXT_CAP_HOST_DISCOVERY_V1`.
+    #[cfg(unix)]
+    pub fn host_discovery_status(
+        &self,
+        force_refresh: bool,
+    ) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, String> {
+        self.with_client(|client| {
+            if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+                return Ok(None);
+            }
+            let payload = serde_json::to_vec(&srx_proto::HostDiscoveryStatusReq {
+                force_refresh,
+                wait_budget_ms: None,
+                surface_kind: Some("tui".to_owned()),
+            })
+            .map_err(|e| e.to_string())?;
+            let raw = client
+                .call_raw(srx_proto::CMD_HOST_DISCOVERY_STATUS, payload)
+                .map_err(|e| e.to_string())?;
+            let resp: srx_proto::HostDiscoveryStatusResp =
+                serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            Ok(Some(resp))
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn host_discovery_status(
+        &self,
+        _force_refresh: bool,
+    ) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, String> {
+        Ok(None)
+    }
+
+    /// Explains resolved configuration keys with `EffectiveConfigSource` (`CMD_CONFIG_EXPLAIN`, `0x0382`).
+    /// Returns `Ok(None)` when connected to an older daemon that lacks `EXT_CAP_HOST_DISCOVERY_V1`.
+    #[cfg(unix)]
+    pub fn config_explain(
+        &self,
+        keys: Vec<String>,
+    ) -> Result<Option<srx_proto::ConfigExplainResp>, String> {
+        self.with_client(|client| {
+            if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+                return Ok(None);
+            }
+            let payload = serde_json::to_vec(&srx_proto::ConfigExplainReq { keys: keys.clone() })
+                .map_err(|e| e.to_string())?;
+            let raw = client
+                .call_raw(srx_proto::CMD_CONFIG_EXPLAIN, payload)
+                .map_err(|e| e.to_string())?;
+            let resp: srx_proto::ConfigExplainResp =
+                serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            Ok(Some(resp))
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn config_explain(
+        &self,
+        _keys: Vec<String>,
+    ) -> Result<Option<srx_proto::ConfigExplainResp>, String> {
+        Ok(None)
+    }
+
     /// Manages OS-keychain provider account references (`CMD_AUTH_PROVIDER`).
     #[cfg(unix)]
     pub fn auth_provider(
@@ -2187,7 +2252,10 @@ impl DaemonBridge {
             .map_err(|e| format!("cannot connect to srxd at {}: {e}", sock.display()))?;
         let body = serde_json::to_vec(&srx_proto::EventsSubscribeReq {
             last_seq,
-            topics: vec!["quota.updated".to_owned()],
+            topics: vec![
+                "quota.updated".to_owned(),
+                srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+            ],
         })
         .map_err(|e| e.to_string())?;
         let _ack = client

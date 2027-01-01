@@ -2175,6 +2175,15 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 .with_selected(0),
                 &widget_theme,
             ))
+            .chain(std::iter::once(Line::from(
+                "--- Host Discovery (HostDetected) ---",
+            )))
+            .chain(
+                app.format_host_discovery_summary_lines()
+                    .into_iter()
+                    .take(4)
+                    .map(Line::from),
+            )
             .collect::<Vec<_>>(),
         ),
         crate::app::TuiOverlay::Plugins => {

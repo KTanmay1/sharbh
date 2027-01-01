@@ -5497,6 +5497,29 @@ pub fn dispatch_submitted_line(
                 app.push_chat_line("[auth] Offline: connect with `--state-dir <path>`.");
                 return TuiLoopAction::Continue;
             };
+            let trimmed_rest = rest.trim();
+            if matches!(trimmed_rest, "rescan" | "list --rescan" | "--rescan") {
+                match b.host_discovery_status(true) {
+                    Ok(Some(snap)) => {
+                        let debounced = snap.debounced;
+                        let retry_after_ms = snap.retry_after_ms;
+                        let _ = app.apply_host_discovery_snapshot(snap);
+                        if debounced {
+                            app.push_chat_line(&format!(
+                                "[auth] rescan debounced (retry_after_ms={retry_after_ms})"
+                            ));
+                        }
+                        for line in app.format_host_discovery_summary_lines() {
+                            app.push_chat_line(&format!("[auth] {line}"));
+                        }
+                    }
+                    Ok(None) => app.push_chat_line(
+                        "[auth] Connected srxd does not advertise host_discovery_v1.",
+                    ),
+                    Err(e) => app.push_chat_line(&format!("[auth] {e}")),
+                }
+                return TuiLoopAction::Continue;
+            }
             let req = if rest.is_empty() {
                 srx_proto::AuthProviderReq {
                     action: "list".to_owned(),
@@ -5582,18 +5605,28 @@ pub fn dispatch_submitted_line(
                     }
                     _ => {
                         app.push_chat_line(
-                            "[auth] Usage: /auth [login <provider> <label> <keychain://...> | switch <provider> <label> | logout <provider> <label>]",
+                            "[auth] Usage: /auth [rescan | login <provider> <label> <keychain://...> | switch <provider> <label> | logout <provider> <label>]",
                         );
                         return TuiLoopAction::Continue;
                     }
                 }
             };
             match b.auth_provider(&req) {
-                Ok(resp) => app.push_chat_line(&format!(
-                    "[auth] status={} refs={}",
-                    app.scrub_text(&resp.status),
-                    resp.accounts.len()
-                )),
+                Ok(resp) => {
+                    app.push_chat_line(&format!(
+                        "[auth] status={} refs={}",
+                        app.scrub_text(&resp.status),
+                        resp.accounts.len()
+                    ));
+                    if rest.is_empty()
+                        && let Ok(Some(snap)) = b.host_discovery_status(false)
+                    {
+                        let _ = app.apply_host_discovery_snapshot(snap);
+                        for line in app.format_host_discovery_summary_lines() {
+                            app.push_chat_line(&format!("[auth] {line}"));
+                        }
+                    }
+                }
                 Err(e) => app.push_chat_line(&format!("[auth] {e}")),
             }
             return TuiLoopAction::Continue;
@@ -6216,6 +6249,38 @@ pub fn dispatch_submitted_line(
                             s.internet_access
                         )),
                         Err(e) => app.push_chat_line(&format!("[settings] {e}")),
+                    }
+                    if let Ok(Some(snap)) = b.host_discovery_status(false) {
+                        let stage = snap.probe_stage;
+                        let epoch = snap.discovery_epoch;
+                        let count = snap.accounts.len();
+                        let _ = app.apply_host_discovery_snapshot(snap);
+                        app.push_chat_line(&format!(
+                            "[config] host_discovery stage={stage:?} epoch={epoch} accounts={count}"
+                        ));
+                    }
+                    if let Ok(Some(explain)) = b.config_explain(vec![
+                        "path".to_owned(),
+                        "git.user.name".to_owned(),
+                        "proxy".to_owned(),
+                    ]) {
+                        let summary: Vec<String> = explain
+                            .entries
+                            .iter()
+                            .map(|entry| {
+                                format!(
+                                    "{}={}",
+                                    app.scrub_text(&entry.key),
+                                    entry.source.as_label()
+                                )
+                            })
+                            .collect();
+                        if !summary.is_empty() {
+                            app.push_chat_line(&format!(
+                                "[config] sources: {}",
+                                summary.join(", ")
+                            ));
+                        }
                     }
                 }
             }
@@ -11761,9 +11826,11 @@ mod sublime_runtime_tests {
         assert_eq!(unpin_active.scope, None);
         assert_eq!(unpin_active.session_id.as_deref(), Some("sess-a"));
 
-        let unpin_explicit =
-            parse_tui_pool_action_args(&["unpin", "openai", "fp1", "sess-explicit"], Some("sess-a"))
-                .unwrap_or_else(|e| panic!("unpin explicit: {e}"));
+        let unpin_explicit = parse_tui_pool_action_args(
+            &["unpin", "openai", "fp1", "sess-explicit"],
+            Some("sess-a"),
+        )
+        .unwrap_or_else(|e| panic!("unpin explicit: {e}"));
         assert_eq!(unpin_explicit.action, "unpin");
         assert_eq!(unpin_explicit.scope, None);
         assert_eq!(unpin_explicit.session_id.as_deref(), Some("sess-explicit"));
@@ -13190,6 +13257,22 @@ mod sublime_runtime_tests {
     }
 }
 
+/// Extracts the highest `discovery_epoch` from drained `host_discovery.updated` push frames.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn extract_host_discovery_updated_epoch(
+    events: &[srx_proto::DaemonEventFrame],
+) -> Option<u64> {
+    events
+        .iter()
+        .filter(|ev| ev.topic == srx_proto::HOST_DISCOVERY_EVENT_TOPIC)
+        .filter_map(|ev| {
+            serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+                .ok()
+                .and_then(|v| v.get("discovery_epoch").and_then(serde_json::Value::as_u64))
+        })
+        .max()
+}
+
 #[cfg(test)]
 mod browser_add_to_chat_tests {
     use super::*;
@@ -13389,5 +13472,33 @@ mod browser_add_to_chat_tests {
         apply_agent_mode_reply(&mut app, "Build", &record);
         assert_eq!(app.active_mode, "Build");
         assert_eq!(app.active_chat_session_id.as_deref(), Some("sess-existing"));
+    }
+
+    #[test]
+    fn extract_host_discovery_updated_epoch_returns_max_valid_epoch() {
+        let frames = vec![
+            srx_proto::DaemonEventFrame {
+                seq: 1,
+                topic: "quota.updated".to_owned(),
+                payload_json: r#"{"discovery_epoch":99}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 2,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: r#"{"discovery_epoch":3,"probe_stage":"LocalReady"}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 3,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: r#"{"discovery_epoch":7,"probe_stage":"FullReady"}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 4,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: r#"not-json"#.to_owned(),
+            },
+        ];
+        assert_eq!(extract_host_discovery_updated_epoch(&frames), Some(7));
+        assert_eq!(extract_host_discovery_updated_epoch(&frames[..1]), None);
     }
 }

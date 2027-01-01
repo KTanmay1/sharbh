@@ -176,6 +176,20 @@ pub(crate) fn extract_quota_updated_revision(
         .max()
 }
 
+pub(crate) fn extract_host_discovery_updated_epoch(
+    events: &[srx_proto::DaemonEventFrame],
+) -> Option<u64> {
+    events
+        .iter()
+        .filter(|ev| ev.topic == srx_proto::HOST_DISCOVERY_EVENT_TOPIC)
+        .filter_map(|ev| {
+            serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+                .ok()
+                .and_then(|v| v.get("discovery_epoch").and_then(serde_json::Value::as_u64))
+        })
+        .max()
+}
+
 impl SharbhDesktopView {
     /// Dispatches a blocking daemon RPC onto the bounded background IPC worker thread.
     pub(crate) fn dispatch_bg_ipc<F>(&self, work: F) -> bool
@@ -529,8 +543,24 @@ impl SharbhDesktopView {
                     if rev > self.last_quota_push_rev {
                         self.last_quota_push_rev = rev;
                     }
+                    if let Some(ref discovery) = snapshot.host_discovery {
+                        if discovery.discovery_epoch > self.last_discovery_push_epoch {
+                            self.last_discovery_push_epoch = discovery.discovery_epoch;
+                        }
+                        let _ = self.oc.apply_host_discovery(discovery.clone());
+                    }
                     self.apply_daemon_snapshot(*snapshot);
                 }
+                Ok(DesktopLiveResult::HostDiscovery(Some(resp))) => {
+                    if resp.discovery_epoch > self.last_discovery_push_epoch {
+                        self.last_discovery_push_epoch = resp.discovery_epoch;
+                    }
+                    if self.oc.apply_host_discovery(resp) {
+                        self.mark_region_dirty(PartRegion::MainStage);
+                        self.mark_region_dirty(PartRegion::StatusBar);
+                    }
+                }
+                Ok(DesktopLiveResult::HostDiscovery(None)) => {}
                 Ok(DesktopLiveResult::SessionOutputV2(resp)) => {
                     if let Some(sid) = env.meta.session_id
                         && self.apply_session_read_v2_result(sid, resp)
@@ -605,6 +635,26 @@ impl SharbhDesktopView {
                 self.last_quota_push_rev = push_rev;
                 self.mark_region_dirty(PartRegion::StatusBar);
                 let _ = self.submit_daemon_action(DesktopLiveAction::Refresh, None, true);
+                count += 1;
+            }
+        }
+        if let Some(push_epoch) = extract_host_discovery_updated_epoch(&quota_events) {
+            let applied_epoch = self
+                .shell
+                .live_state()
+                .host_discovery
+                .as_ref()
+                .map_or(0, |d| d.discovery_epoch);
+            if push_epoch > applied_epoch && push_epoch > self.last_discovery_push_epoch {
+                self.last_discovery_push_epoch = push_epoch;
+                self.mark_region_dirty(PartRegion::StatusBar);
+                let _ = self.submit_daemon_action(
+                    DesktopLiveAction::HostDiscoveryStatus {
+                        force_refresh: false,
+                    },
+                    None,
+                    false,
+                );
                 count += 1;
             }
         }
@@ -879,6 +929,36 @@ mod tests {
         assert_eq!(extract_quota_updated_revision(&events), Some(7));
         assert_eq!(extract_quota_updated_revision(&events[..1]), None);
         assert_eq!(extract_quota_updated_revision(&[]), None);
+    }
+
+    #[test]
+    fn host_discovery_updated_push_parser_extracts_max_epoch() {
+        use super::extract_host_discovery_updated_epoch;
+        let events = vec![
+            srx_proto::DaemonEventFrame {
+                seq: 1,
+                topic: "quota.updated".to_owned(),
+                payload_json: r#"{"discovery_epoch":50}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 2,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: r#"{"discovery_epoch":2,"probe_stage":"LocalReady"}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 3,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: r#"{"discovery_epoch":9,"probe_stage":"FullReady"}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 4,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: "bad-json".to_owned(),
+            },
+        ];
+        assert_eq!(extract_host_discovery_updated_epoch(&events), Some(9));
+        assert_eq!(extract_host_discovery_updated_epoch(&events[..1]), None);
+        assert_eq!(extract_host_discovery_updated_epoch(&[]), None);
     }
 
     #[test]

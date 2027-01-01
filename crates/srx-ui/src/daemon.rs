@@ -429,10 +429,11 @@ impl UiDaemonBridge {
                 (true, c)
             } else {
                 drop(guard);
-                let fresh = LocalRpcClient::connect_with_caps(
+                let fresh = LocalRpcClient::connect_with_ext_caps(
                     &sock,
                     SocketPlane::Client,
                     srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
+                    &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
                 )
                 .map_err(|e| SurfaceError::Platform(format!("connect srxd failed: {e}")))?;
                 (false, fresh)
@@ -445,10 +446,11 @@ impl UiDaemonBridge {
             }
             Err(err) if had_cached && is_transport_disconnect(&err) => {
                 drop(client);
-                let mut fresh = LocalRpcClient::connect_with_caps(
+                let mut fresh = LocalRpcClient::connect_with_ext_caps(
                     &sock,
                     SocketPlane::Client,
                     srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
+                    &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
                 )
                 .map_err(|e| SurfaceError::Platform(format!("connect srxd failed: {e}")))?;
                 match op(&mut fresh) {
@@ -1371,6 +1373,8 @@ pub struct DesktopLiveState {
     pub quota_summary: Option<srx_proto::QuotaSummaryResp>,
     #[serde(default)]
     pub pool_status: Option<srx_proto::PoolStatusResp>,
+    #[serde(default)]
+    pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
 }
 
 impl Default for DesktopLiveState {
@@ -1402,6 +1406,7 @@ impl Default for DesktopLiveState {
             plugin_slots: Vec::new(),
             quota_summary: None,
             pool_status: None,
+            host_discovery: None,
         }
     }
 }
@@ -1554,6 +1559,8 @@ pub enum DesktopLiveAction {
     IdLinkTv(srx_proto::IdLinkTvReq),
     IdFederationBind(srx_proto::IdFederationBindReq),
     IdFederationRevoke(srx_proto::IdFederationRevokeReq),
+    HostDiscoveryStatus { force_refresh: bool },
+    ConfigExplain(Vec<String>),
 }
 
 impl DesktopLiveAction {
@@ -1587,7 +1594,9 @@ impl DesktopLiveAction {
             | Self::DraftWorktreePr(_)
             | Self::SettingsGet
             | Self::BlobStatus(_)
-            | Self::BlobExplain(_) => false,
+            | Self::BlobExplain(_)
+            | Self::ConfigExplain(_) => false,
+            Self::HostDiscoveryStatus { force_refresh } => *force_refresh,
             Self::ProposePlan(req) => !req.dry_run,
             Self::DispatchWork(req) => !req.dry_run,
             Self::StartLoop(req) => !req.dry_run,
@@ -2071,6 +2080,8 @@ pub enum DesktopLiveResult {
     IdTvLinked(srx_proto::IdLinkTvResp),
     IdFederationBound(srx_proto::IdFederationBindResp),
     IdFederationRevoked(srx_proto::IdFederationRevokeResp),
+    HostDiscovery(Option<srx_proto::HostDiscoveryStatusResp>),
+    ConfigExplain(Option<srx_proto::ConfigExplainResp>),
     Ack,
 }
 
@@ -2247,7 +2258,10 @@ impl DesktopDaemonClient {
                     };
                     let Ok(body) = serde_json::to_vec(&srx_proto::EventsSubscribeReq {
                         last_seq: 0,
-                        topics: vec!["quota.updated".to_owned()],
+                        topics: vec![
+                            "quota.updated".to_owned(),
+                            srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                        ],
                     }) else {
                         return;
                     };
@@ -2364,7 +2378,10 @@ impl DesktopDaemonClient {
         let mut client = self.connect()?;
         let body = serde_json::to_vec(&srx_proto::EventsSubscribeReq {
             last_seq,
-            topics: vec!["quota.updated".to_owned()],
+            topics: vec![
+                "quota.updated".to_owned(),
+                srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+            ],
         })
         .map_err(|e| SurfaceError::Platform(e.to_string()))?;
         let _ack = client
@@ -2753,10 +2770,11 @@ impl DesktopDaemonClient {
     fn connect(&self) -> Result<LocalRpcClient, SurfaceError> {
         record_ipc_call_on_current_thread("DesktopDaemonClient::connect");
         let sock = self.state_dir.join("client.sock");
-        LocalRpcClient::connect_with_caps(
+        LocalRpcClient::connect_with_ext_caps(
             &sock,
             SocketPlane::Client,
             srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
+            &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
         )
         .map_err(|e| {
             SurfaceError::Platform(format!("cannot connect to srxd at {}: {e}", sock.display()))
@@ -3114,6 +3132,21 @@ fn refresh_on_client_cached(
         }
         None
     };
+    let host_discovery: Option<srx_proto::HostDiscoveryStatusResp> =
+        if client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+            call_json(
+                client,
+                srx_proto::CMD_HOST_DISCOVERY_STATUS,
+                &srx_proto::HostDiscoveryStatusReq {
+                    force_refresh: false,
+                    wait_budget_ms: None,
+                    surface_kind: Some("desktop_gui".to_owned()),
+                },
+            )
+            .ok()
+        } else {
+            None
+        };
     Ok(DesktopLiveState {
         connected: true,
         daemon_proto,
@@ -3141,6 +3174,7 @@ fn refresh_on_client_cached(
         plugin_slots,
         quota_summary,
         pool_status,
+        host_discovery,
     })
 }
 
@@ -3766,6 +3800,34 @@ fn execute_on_client(
         DesktopLiveAction::IdFederationRevoke(req) => Ok(DesktopLiveResult::IdFederationRevoked(
             call_json(client, CMD_ID_FEDERATION_REVOKE, &req)?,
         )),
+        DesktopLiveAction::HostDiscoveryStatus { force_refresh } => {
+            if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+                return Ok(DesktopLiveResult::HostDiscovery(None));
+            }
+            let resp: srx_proto::HostDiscoveryStatusResp = call_json(
+                client,
+                srx_proto::CMD_HOST_DISCOVERY_STATUS,
+                &srx_proto::HostDiscoveryStatusReq {
+                    force_refresh: *force_refresh,
+                    wait_budget_ms: None,
+                    surface_kind: Some("desktop_gui".to_owned()),
+                },
+            )?;
+            Ok(DesktopLiveResult::HostDiscovery(Some(resp)))
+        }
+        DesktopLiveAction::ConfigExplain(keys) => {
+            if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+                return Ok(DesktopLiveResult::ConfigExplain(None));
+            }
+            let resp: srx_proto::ConfigExplainResp = call_json(
+                client,
+                srx_proto::CMD_CONFIG_EXPLAIN,
+                &srx_proto::ConfigExplainReq {
+                    keys: keys.to_vec(),
+                },
+            )?;
+            Ok(DesktopLiveResult::ConfigExplain(Some(resp)))
+        }
     }
 }
 
@@ -5459,6 +5521,62 @@ impl DesktopDaemonClient {
         Err(SurfaceError::Platform(
             "live UDS desktop client requires Unix".to_owned(),
         ))
+    }
+
+    /// Dispatches `CMD_HOST_DISCOVERY_STATUS` (`0x0381`) when supported by `srxd`.
+    #[cfg(unix)]
+    pub fn host_discovery_status(
+        &self,
+        force_refresh: bool,
+    ) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, SurfaceError> {
+        let mut client = self.connect()?;
+        if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+            return Ok(None);
+        }
+        let resp: srx_proto::HostDiscoveryStatusResp = call_json(
+            &mut client,
+            srx_proto::CMD_HOST_DISCOVERY_STATUS,
+            &srx_proto::HostDiscoveryStatusReq {
+                force_refresh,
+                wait_budget_ms: None,
+                surface_kind: Some("desktop_gui".to_owned()),
+            },
+        )?;
+        Ok(Some(resp))
+    }
+
+    #[cfg(not(unix))]
+    pub fn host_discovery_status(
+        &self,
+        _force_refresh: bool,
+    ) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, SurfaceError> {
+        Ok(None)
+    }
+
+    /// Dispatches `CMD_CONFIG_EXPLAIN` (`0x0382`) when supported by `srxd`.
+    #[cfg(unix)]
+    pub fn config_explain(
+        &self,
+        keys: Vec<String>,
+    ) -> Result<Option<srx_proto::ConfigExplainResp>, SurfaceError> {
+        let mut client = self.connect()?;
+        if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
+            return Ok(None);
+        }
+        let resp: srx_proto::ConfigExplainResp = call_json(
+            &mut client,
+            srx_proto::CMD_CONFIG_EXPLAIN,
+            &srx_proto::ConfigExplainReq { keys },
+        )?;
+        Ok(Some(resp))
+    }
+
+    #[cfg(not(unix))]
+    pub fn config_explain(
+        &self,
+        _keys: Vec<String>,
+    ) -> Result<Option<srx_proto::ConfigExplainResp>, SurfaceError> {
+        Ok(None)
     }
 
     /// Dispatches `CMD_ID_FEDERATION_REVOKE` (`0x0D7E`) against `srxd`'s `client.sock`.
