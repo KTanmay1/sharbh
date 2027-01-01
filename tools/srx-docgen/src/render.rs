@@ -171,7 +171,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/havo.md](./design/havo.md) — Non-normative Vyuha 18-capability and Lexicographic `HAVO` umbrella map (draft).\n\
              * [design/attention.md](./design/attention.md) — Lexicographic `HAVO`, `Lane 0` `Checkers-First`, and future-cost badges (`RFC-H1`).\n\
              * [design/speculate.md](./design/speculate.md) — Opt-in AC-only Speculative Drafts and bounded `srx-dream` worker (`RFC-H1B`, draft).\n\
-             * [design/checkers.md](./design/checkers.md) — `Lane 1` `.wasm` checker lifecycle, canonical `ReplayTapeV2`, and gated OCC (`RFC-H1C`, draft).\n\
+             * [design/checkers.md](./design/checkers.md) — `Lane 1` `.wasm` checker lifecycle, canonical `ReplayTapeV2`, and gated OCC (`RFC-H1C`).\n\
              * [design/envelopes.md](./design/envelopes.md) — Delegated Policy Envelopes, dev/prod loops, and ratified A2A contracts (`RFC-H2`, draft).\n\
              * [design/evolution.md](./design/evolution.md) — Off-box GPU LoRA, value ranking, and non-widening evolution (`RFC-H3`, draft).\n\
              * [design/storage.md](./design/storage.md) — Lean disk-bounded developer workflow across the four repositories.\n\
@@ -307,7 +307,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Vyuha 18-capability `HAVO` umbrella map (draft):** [design/havo.md](./design/havo.md)\n\
              * **Lexicographic `HAVO` and future-cost badges (`RFC-H1`):** [design/attention.md](./design/attention.md)\n\
              * **Speculative Drafts and AC power gate (`RFC-H1B`, draft):** [design/speculate.md](./design/speculate.md)\n\
-             * **`Lane 1` `.wasm` checkers and canonical `ReplayTapeV2` (`RFC-H1C`, draft):** [design/checkers.md](./design/checkers.md)\n\
+             * **`Lane 1` `.wasm` checkers and canonical `ReplayTapeV2` (`RFC-H1C`):** [design/checkers.md](./design/checkers.md)\n\
              * **Delegated Policy Envelopes and A2A ratification (`RFC-H2`, draft):** [design/envelopes.md](./design/envelopes.md)\n\
              * **Off-box GPU LoRA and non-widening evolution (`RFC-H3`, draft):** [design/evolution.md](./design/evolution.md)\n\
              * **Disk-bounded multi-repo workflow:** [design/storage.md](./design/storage.md)\n\

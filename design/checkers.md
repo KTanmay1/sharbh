@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (@sarvex) <sarvex.jatasra@gmail.com>
 * **Version:** `0.0.1`
-* **Status:** Draft (`v0.2.0` / `v0.3.0` Track A RFC)
+* **Status:** Implemented
 * **Date:** `2026-12-31`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **References:** [Design Index](./README.md) | [HAVO Umbrella](./havo.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [RFC-H2 Envelopes](./envelopes.md) | [Convergence](./convergence.md) | [Frontier](./frontier.md) | [Review Units (RFC-A)](./review.md) | [Reproducers (RFC-C1)](./repro.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [ADR-0007: Sandbox](../adr/0007-sandbox.md) | [ADR-0009: Shulni](../adr/0009-shulini.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0049: Speculate](../adr/0049-speculate.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
@@ -68,9 +68,9 @@ Three structural gaps block Sharbh from moving past `RFC-H1` into higher-trust l
 
 ## Open Questions
 
-* **`OQ-H1C-1` (Noise threshold):** Should quarantine trigger after `3` false positives in `20` runs or `5%` false positives across `>= 40` runs?
-* **`OQ-H1C-2` (Legacy shim removal):** Which release (`v0.2.0` or `v0.3.0`) removes the deprecated `replay.rs` `ReplayTapeV2` re-export shims?
-* **`OQ-H1C-3` (Contention window):** Should `tier01_leaf_conflicts_total()` evaluate over a rolling `100`-merge window or a `24 h` window?
+* **`OQ-H1C-1` (Noise threshold, resolved):** Auto-quarantine uses integer math: `(runs_total >= 20 && false_positives_total >= 3)` OR `(runs_total >= 40 && false_positives_total * 20 >= runs_total)`.
+* **`OQ-H1C-2` (Legacy shim removal, resolved):** Keep deprecated `replay.rs` `ReplayTapeV2` shims through `v0.2.0` and remove them in `v0.3.0`.
+* **`OQ-H1C-3` (Contention window, resolved):** Evaluate `leaf_conflicts >= 3` per rolling `100`-merge window (`MIN_OCC_LEAF_CONFLICTS = 3`, `OCC_MERGE_WINDOW = 100`).
 
 ---
 
@@ -315,3 +315,11 @@ CREATE TABLE symbol_edit_leases (
 * Run `cargo test -p srx-wasm --test eval_mvp` confirming zero host/WASI imports.
 * Add migration test `KERNEL_V24_DDL -> KERNEL_V25_DDL` verifying `CHECK (graph_completeness = 'Exact')` and `CHECK (retry_count BETWEEN 0 AND 2)`.
 * Confirm `srx-xtask arch check --strict` passes with zero `srx-vcs -> srx-index` or `srxd -> wasmtime` edges.
+
+### Delivery Status
+
+All three implementation commits landed on `main` inside the frozen `44`-crate Track A workspace ([ADR-0050](../adr/0050-checkers.md)):
+
+* **Contracts, policy, audit, and storage (`712173278`):** Added `EXT_CAP_CHECKER_LIB_V1`, `0x0DF6..=0x0DF8`, `inv-checker-1..3`, `"srx_checker_lib_v1"`, and `KERNEL_V25_DDL` (`99` tables, `checker_library_stats`, `symbol_edit_leases`).
+* **Canonical `ReplayTapeV2` (`e004b63b6`):** Unified `replay_tape.rs` with `shadow_outbox`, `TrustRank`, `WorkspaceTrustDecision`, `parent_turn_id`, `crypto_shred_key_id`, and `proptest` fuzzing.
+* **Daemon, telemetry, CLI, and web (`a95ac5a4b`):** Added `srx-telemetry` counters, `srxd` RPC handlers (`0x0DF6..=0x0DF8`), `srx checker` CLI, `srx diag top` counters, and `0 B JS` `GET /checkers`.

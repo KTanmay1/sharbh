@@ -991,6 +991,7 @@ capabilities:
       - /workflows/
     adrs:
       - ADR-0049
+      - ADR-0050
     design_docs:
       - design/speculate.md
     specs:
