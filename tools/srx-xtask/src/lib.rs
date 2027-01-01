@@ -30,6 +30,7 @@ pub mod soak;
 pub mod surface;
 pub mod tdd;
 pub mod validate;
+pub mod wall;
 
 use std::io::Read;
 use std::path::Path;

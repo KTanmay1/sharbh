@@ -486,6 +486,8 @@ All changes keep root `Cargo.toml` at `44` workspace members (`38` GA core crate
 
 #### Wave 1 — Unified Purity Wall and `Core 4` Layer 0 Seams (Post-Checkpoint `0D`, `+0` Crates)
 
+> **Wave 1A Complete (`d6a64cc01` + `wall.rs`):** `crates/srx-editor` compiles cleanly on `wasm32-unknown-unknown --no-default-features --lib` with zero `srx-*` dependencies, local `offsets.rs` and `hooks.rs` (`DenyAllGate`, `LinearFallbackRedactor`, `StaticClock`, `MonotonicClockAdapter`, `NoopTelemetrySink`), and `ade` bridges to `srx-proto`. `cargo xtask wall check` (`tools/srx-xtask/src/wall.rs`) enforces `Layer0Pure`, `K-INV-12` marker parity, and `gui::run_wall`. Waves 1B–1D (`srx-pty`, `srx-webview`, `srx-kit`) remain queued.
+
 6. `tools/srx-xtask/src/gui.rs`, `tools/srx-xtask/src/wall.rs` `(Create/Modify)`, `tools/srx-xtask/src/{lib.rs,main.rs}` `(Modify)` — Extend `gui.rs::run_wall` into unified `cargo xtask wall check` covering `Layer0Pure`, `Layer1Driver`, `Layer2Surface`, and `PostM3Ffi`. Add parity checks for all ~35 per-crate `K-INV-15` walls, `.from_env(` bans, ambient credential scans, and `K-INV-12` redactor parity against `srx-policy::LinearSecretMatcher`.
 7. `.github/workflows/ci.yml` `(Modify)` — Replace the bash wall loop (`lines 146-326`) with `cargo xtask wall check` after parity passes. Update `lines 68-70` for explicit `srx-editor` and `srx-kit` features. Add `wasm32-unknown-unknown --no-default-features --lib` checks for all `Core 4` crates.
 8. `Cargo.toml` (`lines 98, 104`), `crates/{srx-ui,srx-tui,srx-web,srx-mobile,srx,srx-drive,srx-design}/Cargo.toml` `(Modify)` — Update workspace callers that inherit `default-features = false` on `srx-editor` and `srx-kit` so ADE features stay explicit. Add `srx-pty` to root `[workspace.dependencies]`.
