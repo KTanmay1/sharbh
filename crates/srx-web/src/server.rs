@@ -31995,6 +31995,13 @@ mod editor_web_tests {
                 session_id: None,
                 ..valid_pool.clone()
             },
+            srx_proto::PoolActionReq {
+                action: "unpin".to_owned(),
+                trust_ring: None,
+                scope: None,
+                session_id: Some("sess-1".to_owned()),
+                ..valid_pool.clone()
+            },
         ] {
             assert!(validate_web_pool_action_request(&valid_scoped).is_ok());
         }
@@ -32002,6 +32009,20 @@ mod editor_web_tests {
         for bad in [
             srx_proto::PoolActionReq {
                 action: "wipe".to_owned(),
+                ..valid_pool.clone()
+            },
+            srx_proto::PoolActionReq {
+                action: "unpin".to_owned(),
+                trust_ring: None,
+                scope: None,
+                session_id: None,
+                ..valid_pool.clone()
+            },
+            srx_proto::PoolActionReq {
+                action: "unpin".to_owned(),
+                trust_ring: None,
+                scope: Some("pin_thread".to_owned()),
+                session_id: Some("sess-1".to_owned()),
                 ..valid_pool.clone()
             },
             srx_proto::PoolActionReq {
@@ -33195,7 +33216,7 @@ fn validate_web_pool_action_request(req: &srx_proto::PoolActionReq) -> Result<()
     let action = req.action.trim().to_ascii_lowercase();
     if !matches!(
         action.as_str(),
-        "reset" | "drain" | "undrain" | "set_ring" | "switch" | "advance_epoch"
+        "reset" | "drain" | "undrain" | "set_ring" | "switch" | "advance_epoch" | "unpin"
     ) {
         return Err("unknown pool action.");
     }
@@ -33232,8 +33253,39 @@ fn validate_web_pool_action_request(req: &srx_proto::PoolActionReq) -> Result<()
             return Err("trust_ring is invalid.");
         }
     }
+    if let Some(surface) = req.surface_kind.as_deref() {
+        let s = surface.trim();
+        if s.is_empty() || s.len() > 32 || has_unsafe_web_form_char(surface) {
+            return Err("surface_kind is invalid.");
+        }
+    }
+    if let Some(raw_sid) = req.session_id.as_deref() {
+        let sid = raw_sid.trim();
+        if has_unsafe_web_form_char(raw_sid)
+            || sid.is_empty()
+            || sid.len() > 128
+            || !sid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err("session_id is invalid.");
+        }
+    }
+    if action == "unpin" {
+        if req.scope.is_some() {
+            return Err("scope is not allowed for unpin.");
+        }
+        if req
+            .session_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("session_id is required for unpin.");
+        }
+        return Ok(());
+    }
     if let Some(raw_scope) = req.scope.as_deref() {
-        if has_unsafe_web_form_char(raw_scope) {
+        if has_unsafe_web_form_char(raw_scope) || raw_scope.trim().len() > 32 {
             return Err("scope is invalid.");
         }
         let scope = raw_scope.trim().to_ascii_lowercase();
@@ -33251,58 +33303,6 @@ fn validate_web_pool_action_request(req: &srx_proto::PoolActionReq) -> Result<()
             {
                 return Err("session_id is required for scoped switch.");
             }
-        }
-    }
-    if let Some(raw_sid) = req.session_id.as_deref() {
-        let sid = raw_sid.trim();
-        if has_unsafe_web_form_char(raw_sid)
-            || sid.is_empty()
-            || sid.len() > 128
-            || !sid.bytes().all(|b| (b'!'..=b'~').contains(&b))
-        {
-            return Err("session_id is invalid.");
-        }
-    }
-    if let Some(surface) = req.surface_kind.as_deref() {
-        let s = surface.trim();
-        if s.is_empty() || s.len() > 32 || has_unsafe_web_form_char(surface) {
-            return Err("surface_kind is invalid.");
-        }
-    }
-    let normalized_scope = match req.scope.as_deref() {
-        Some(raw) => {
-            if has_unsafe_web_form_char(raw) || raw.trim().len() > 32 {
-                return Err("pool scope is invalid.");
-            }
-            let scope = raw.trim().to_ascii_lowercase();
-            if !matches!(scope.as_str(), "default" | "pin_thread" | "next_turn") {
-                return Err("pool scope is invalid.");
-            }
-            Some(scope)
-        }
-        None => None,
-    };
-    if let Some(raw_sid) = req.session_id.as_deref() {
-        let sid = raw_sid.trim();
-        if has_unsafe_web_form_char(raw_sid)
-            || sid.is_empty()
-            || sid.len() > 128
-            || !sid
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-        {
-            return Err("session_id is invalid.");
-        }
-    }
-    if matches!(
-        normalized_scope.as_deref(),
-        Some("pin_thread" | "next_turn")
-    ) {
-        if action != "switch" {
-            return Err("scope requires switch action.");
-        }
-        if req.session_id.is_none() {
-            return Err("session_id is required for scoped switch.");
         }
     }
     Ok(())

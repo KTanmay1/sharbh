@@ -5220,6 +5220,7 @@ fn quota_rotation_divider_exhaustion_summary_and_override_scope() {
             cooldown_until_ns: None,
             updated_ns: now_ns,
         }],
+        session_overrides: Vec::new(),
     };
     assert_eq!(pool_exhaustion_summary(&healthy_pool, None, now_ns), None);
 
@@ -5257,6 +5258,7 @@ fn quota_rotation_divider_exhaustion_summary_and_override_scope() {
                 updated_ns: now_ns,
             },
         ],
+        session_overrides: Vec::new(),
     };
     let summary_text = pool_exhaustion_summary(&exhausted_pool, None, now_ns)
         .unwrap_or_else(|| panic!("expected exhaustion summary"));
@@ -5439,6 +5441,7 @@ fn quota_rotation_divider_exhaustion_summary_and_override_scope() {
             cooldown_until_ns: Some(past_ns),
             updated_ns: past_ns,
         }],
+        session_overrides: Vec::new(),
     });
     rec_view.shell.set_live_state_for_test(rec_live);
     rec_view.observe_quota_rotation();

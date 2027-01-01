@@ -1778,6 +1778,7 @@ mod multiplayer_pill_tests {
                 cooldown_until_ns: Some(now_ns + 600_000_000_000),
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         });
         view.shell.set_live_state_for_test(live.clone());
         let (chip, alert) = resolve_status_quota_and_alert(&view);

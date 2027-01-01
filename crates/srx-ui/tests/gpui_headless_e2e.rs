@@ -674,6 +674,7 @@ fn quota_popover_renders_switches_window_persists_sidecar_and_closes_on_escape()
                 cooldown_until_ns: None,
                 updated_ns: 1_000,
             }],
+            session_overrides: Vec::new(),
         });
         let _ = v.shell.apply_live_state_snapshot(live);
         assert!(v.focus_input(InputTarget::ChatComposer).is_ok());
@@ -776,6 +777,7 @@ fn quota_rotation_divider_and_exhausted_popover_render_in_headless_gpui() {
                 cooldown_until_ns: Some(now_ns + 600_000_000_000),
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         });
         let _ = v.shell.apply_live_state_snapshot(live2);
         v.observe_quota_rotation();
@@ -824,6 +826,7 @@ fn quota_rotation_divider_and_exhausted_popover_render_in_headless_gpui() {
                     updated_ns: now_ns,
                 },
             ],
+            session_overrides: Vec::new(),
         });
         let _ = v.shell.apply_live_state_snapshot(live3);
         v.open_quota_popover();
@@ -913,6 +916,7 @@ fn quota_status_bar_pill_hides_when_telemetry_disabled_and_alerts_when_exhausted
                 cooldown_until_ns: None,
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         });
         let _ = v.shell.apply_live_state_snapshot(live);
         cx.notify();

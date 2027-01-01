@@ -4053,6 +4053,7 @@ mod plugin_render_tests {
                 make_acct("aaaaaaaaaaaa", "work", "active", false, None),
                 make_acct("bbbbbbbbbbbb", "backup", "active", false, None),
             ],
+            session_overrides: Vec::new(),
         };
         app.observe_quota_pool(q_ok, Some(p_ok));
         assert_eq!(
@@ -4113,6 +4114,7 @@ mod plugin_render_tests {
                 ),
                 make_acct("bbbbbbbbbbbb", "backup", "active", false, None),
             ],
+            session_overrides: Vec::new(),
         };
         app.observe_quota_pool(q_rot, Some(p_rot));
         assert_eq!(
@@ -4152,6 +4154,7 @@ mod plugin_render_tests {
                     updated_ns: 1_000,
                 },
             ],
+            session_overrides: Vec::new(),
         };
         app.observe_quota_pool(q_cross, Some(p_cross));
         assert!(app.chat_lines.iter().any(|l| {
@@ -4195,6 +4198,7 @@ mod plugin_render_tests {
                 },
                 make_acct("dddddddddddd", "backup", "healthy", false, None),
             ],
+            session_overrides: Vec::new(),
         };
         app.observe_quota_pool(q_rec, Some(p_rec));
         assert!(app.chat_lines.iter().any(|l| {
@@ -4207,6 +4211,7 @@ mod plugin_render_tests {
                 make_acct("aaaaaaaaaaaa", "work", "quarantined", false, None),
                 make_acct("bbbbbbbbbbbb", "backup", "active", true, None),
             ],
+            session_overrides: Vec::new(),
         };
         app.pool_status = Some(p_ex);
         assert_eq!(
@@ -4267,6 +4272,7 @@ mod plugin_render_tests {
         app.pool_status = Some(srx_proto::PoolStatusResp {
             quota_revision: 1,
             accounts: vec![make_acct("aaaaaaaaaaaa", "work")],
+            session_overrides: Vec::new(),
         });
         assert_eq!(
             format_tui_quota_header_badge(&app),

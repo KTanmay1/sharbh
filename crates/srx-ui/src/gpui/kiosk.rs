@@ -667,6 +667,7 @@ mod tests {
                 cooldown_until_ns: Some(now_ns + 600_000_000_000),
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         });
         view.shell.set_live_state_for_test(live);
         let exhausted = build_tv_wallboard_model(&view, 1920, 1080, 0, 1);

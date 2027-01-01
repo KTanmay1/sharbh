@@ -11720,6 +11720,7 @@ mod sublime_runtime_tests {
                 cooldown_until_ns: None,
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         };
         assert_eq!(format_pool_exhaustion_line(&healthy, None, now_ns), None);
 
@@ -11757,6 +11758,7 @@ mod sublime_runtime_tests {
                     updated_ns: now_ns,
                 },
             ],
+            session_overrides: Vec::new(),
         };
         let line = format_pool_exhaustion_line(&exhausted, None, now_ns)
             .unwrap_or_else(|| panic!("expected exhaustion line"));
@@ -11784,6 +11786,7 @@ mod sublime_runtime_tests {
                 cooldown_until_ns: None,
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         };
         let mixed_windows = srx_proto::QuotaSummaryResp {
             quota_revision: 3,
@@ -11866,6 +11869,7 @@ mod sublime_runtime_tests {
                 cooldown_until_ns: None,
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         };
         let manual_windows = srx_proto::QuotaSummaryResp {
             windows: vec![srx_proto::QuotaWindowStatusDto {
@@ -11917,6 +11921,7 @@ mod sublime_runtime_tests {
                     updated_ns: now_ns,
                 },
             ],
+            session_overrides: Vec::new(),
         };
         let one_win = srx_proto::QuotaSummaryResp {
             windows: vec![srx_proto::QuotaWindowStatusDto {
@@ -11930,6 +11935,7 @@ mod sublime_runtime_tests {
             &srx_proto::PoolStatusResp {
                 quota_revision: 5,
                 accounts: vec![two_acct.accounts[0].clone()],
+                session_overrides: Vec::new(),
             },
             Some(&one_win),
             now_ns,

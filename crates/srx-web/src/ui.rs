@@ -10081,6 +10081,7 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
                     cooldown_until_ns: None,
                     updated_ns: 1_000,
                 }],
+                session_overrides: Vec::new(),
             }),
             ..DaemonSnapshot::default()
         };
@@ -10294,6 +10295,7 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
                         updated_ns: now_ns,
                     },
                 ],
+                session_overrides: Vec::new(),
             }),
             ..DaemonSnapshot::default()
         };
@@ -10326,6 +10328,7 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
                         .accounts[0]
                         .clone()
                 }],
+                session_overrides: Vec::new(),
             }),
             ..DaemonSnapshot::default()
         };
@@ -10444,6 +10447,7 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
                 cooldown_until_ns: Some(now_ns + 600_000_000_000),
                 updated_ns: now_ns,
             }],
+            session_overrides: Vec::new(),
         };
 
         // Toggle off hides the pill in both workspace topbar and TV wallboard.
@@ -10585,6 +10589,7 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
             pool_status: Some(srx_proto::PoolStatusResp {
                 quota_revision: 1,
                 accounts: Vec::new(),
+                session_overrides: Vec::new(),
             }),
             ..DaemonSnapshot::default()
         };

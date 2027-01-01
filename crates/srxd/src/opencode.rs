@@ -3049,7 +3049,46 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
         Ok(srx_proto::PoolStatusResp {
             quota_revision: hydrated.pool_epoch,
             accounts,
+            session_overrides: self.list_session_account_overrides(),
         })
+    }
+
+    pub(crate) fn list_session_account_overrides(&self) -> Vec<srx_proto::PoolSessionOverrideDto> {
+        let Ok(map) = self.session_account_overrides.lock() else {
+            return Vec::new();
+        };
+        map.iter()
+            .map(|(session_id, ov)| srx_proto::PoolSessionOverrideDto {
+                session_id: session_id.clone(),
+                provider: ov.provider.clone(),
+                account_fp: ov.account_fp.clone(),
+                scope: if ov.one_shot {
+                    "next_turn".to_owned()
+                } else {
+                    "pin_thread".to_owned()
+                },
+            })
+            .collect()
+    }
+
+    pub(crate) fn clear_matching_session_account_override(
+        &self,
+        session_id: &str,
+        provider: &str,
+        account_fp: &str,
+    ) -> bool {
+        let Ok(mut map) = self.session_account_overrides.lock() else {
+            return false;
+        };
+        let matches = map.get(session_id).is_some_and(|ov| {
+            ov.provider.eq_ignore_ascii_case(provider) && ov.account_fp == account_fp
+        });
+        if matches {
+            map.remove(session_id);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn set_session_account_override(
@@ -3148,7 +3187,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
         let action = req.action.trim().to_ascii_lowercase();
         if !matches!(
             action.as_str(),
-            "reset" | "drain" | "undrain" | "set_ring" | "switch" | "advance_epoch"
+            "reset" | "drain" | "undrain" | "set_ring" | "switch" | "advance_epoch" | "unpin"
         ) {
             return Err(DaemonError::BadRequest("unknown pool action".to_owned()));
         }
@@ -3172,6 +3211,43 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             }
             None => None,
         };
+        if action == "unpin" {
+            if validated_scope.is_some() {
+                return Err(DaemonError::BadRequest(
+                    "scope not allowed for unpin".to_owned(),
+                ));
+            }
+            let sid = validated_session_id.as_deref().ok_or_else(|| {
+                DaemonError::BadRequest("session_id required for unpin".to_owned())
+            })?;
+            let cleared = self.clear_matching_session_account_override(sid, provider, account_fp);
+            if cleared {
+                let rev = self
+                    .quota_revision
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                    + 1;
+                self.publish_quota_revision(rev);
+                return Ok(srx_proto::PoolActionResp {
+                    ok: true,
+                    action,
+                    account_fp: account_fp.to_owned(),
+                    token_epoch: 0,
+                    quota_revision: rev,
+                    detail: "session override cleared".to_owned(),
+                });
+            }
+            let rev = self
+                .quota_revision
+                .load(std::sync::atomic::Ordering::Acquire);
+            return Ok(srx_proto::PoolActionResp {
+                ok: false,
+                action,
+                account_fp: account_fp.to_owned(),
+                token_epoch: 0,
+                quota_revision: rev,
+                detail: "no matching session override active".to_owned(),
+            });
+        }
         let is_scoped_override = matches!(
             validated_scope.as_deref(),
             Some("pin_thread") | Some("next_turn")
@@ -5286,7 +5362,7 @@ mod tests {
             ));
         }
 
-        // pin_thread leaves global active account unchanged and persists across turns.
+        // pin_thread exposes the override in pool status, leaves global active account unchanged, and persists across turns.
         let pin_resp = rt.handle_pool_action(&srx_proto::PoolActionReq {
             action: "switch".to_owned(),
             provider: "anthropic".to_owned(),
@@ -5299,6 +5375,16 @@ mod tests {
         })?;
         assert!(pin_resp.ok);
         assert_eq!(pin_resp.detail, "account pinned for thread");
+        let pstat_after_pin = rt.handle_pool_status()?;
+        assert_eq!(
+            pstat_after_pin.session_overrides,
+            vec![srx_proto::PoolSessionOverrideDto {
+                session_id: "sess-pin".to_owned(),
+                provider: "anthropic".to_owned(),
+                account_fp: anth_fp.clone(),
+                scope: "pin_thread".to_owned(),
+            }]
+        );
         let after_pin = rt.handle_quota_summary()?;
         assert_eq!(
             after_pin.active_account_fp.as_deref(),
@@ -5312,6 +5398,95 @@ mod tests {
             rt.resolve_session_account_override("sess-pin", true),
             Some(("anthropic".to_owned(), anth_fp.clone()))
         );
+
+        // unpin rejects missing session_id, scope, and tv_kiosk.
+        for bad_unpin in [
+            srx_proto::PoolActionReq {
+                action: "unpin".to_owned(),
+                provider: "anthropic".to_owned(),
+                account_fp: anth_fp.clone(),
+                trust_ring: None,
+                expected_token_epoch: None,
+                surface_kind: None,
+                scope: None,
+                session_id: None,
+            },
+            srx_proto::PoolActionReq {
+                action: "unpin".to_owned(),
+                provider: "anthropic".to_owned(),
+                account_fp: anth_fp.clone(),
+                trust_ring: None,
+                expected_token_epoch: None,
+                surface_kind: None,
+                scope: Some("pin_thread".to_owned()),
+                session_id: Some("sess-pin".to_owned()),
+            },
+        ] {
+            assert!(matches!(
+                rt.handle_pool_action(&bad_unpin),
+                Err(DaemonError::BadRequest(_))
+            ));
+        }
+        assert!(matches!(
+            rt.handle_pool_action(&srx_proto::PoolActionReq {
+                action: "unpin".to_owned(),
+                provider: "anthropic".to_owned(),
+                account_fp: anth_fp.clone(),
+                trust_ring: None,
+                expected_token_epoch: None,
+                surface_kind: Some("tv_kiosk".to_owned()),
+                scope: None,
+                session_id: Some("sess-pin".to_owned()),
+            }),
+            Err(DaemonError::Policy(_))
+        ));
+
+        // Mismatched unpin returns ok=false without removing the override.
+        let mismatch = rt.handle_pool_action(&srx_proto::PoolActionReq {
+            action: "unpin".to_owned(),
+            provider: "openai".to_owned(),
+            account_fp: openai_fp.clone(),
+            trust_ring: None,
+            expected_token_epoch: None,
+            surface_kind: None,
+            scope: None,
+            session_id: Some("sess-pin".to_owned()),
+        })?;
+        assert!(!mismatch.ok);
+        assert_eq!(mismatch.detail, "no matching session override active");
+
+        // Matching unpin clears the override, bumps quota_revision, and preserves global default.
+        let pre_unpin_rev = rt.quota_revision.load(std::sync::atomic::Ordering::Acquire);
+        let unpin_ok = rt.handle_pool_action(&srx_proto::PoolActionReq {
+            action: "unpin".to_owned(),
+            provider: "anthropic".to_owned(),
+            account_fp: anth_fp.clone(),
+            trust_ring: None,
+            expected_token_epoch: None,
+            surface_kind: None,
+            scope: None,
+            session_id: Some("sess-pin".to_owned()),
+        })?;
+        assert!(unpin_ok.ok);
+        assert_eq!(unpin_ok.detail, "session override cleared");
+        assert!(unpin_ok.quota_revision > pre_unpin_rev);
+        assert!(rt.handle_pool_status()?.session_overrides.is_empty());
+        assert_eq!(
+            rt.handle_quota_summary()?.active_account_fp.as_deref(),
+            Some(openai_fp.as_str())
+        );
+
+        // Re-pin sess-pin so subsequent default-switch clearing check remains covered.
+        let _ = rt.handle_pool_action(&srx_proto::PoolActionReq {
+            action: "switch".to_owned(),
+            provider: "anthropic".to_owned(),
+            account_fp: anth_fp.clone(),
+            trust_ring: None,
+            expected_token_epoch: None,
+            surface_kind: None,
+            scope: Some("pin_thread".to_owned()),
+            session_id: Some("sess-pin".to_owned()),
+        })?;
 
         // next_turn consumes once and leaves global active account unchanged.
         let next_resp = rt.handle_pool_action(&srx_proto::PoolActionReq {

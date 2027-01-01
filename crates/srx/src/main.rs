@@ -9947,6 +9947,7 @@ mod llm_pool_cli_tests {
         let pool = srx_proto::PoolStatusResp {
             quota_revision: 3,
             accounts: vec![acct],
+            session_overrides: Vec::new(),
         };
         let qsum = srx_proto::QuotaSummaryResp {
             quota_revision: 3,

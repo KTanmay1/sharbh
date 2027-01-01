@@ -800,12 +800,24 @@ pub struct PoolAccountStatusDto {
     pub updated_ns: i64,
 }
 
+/// Active per-session account override (`pin_thread` or `next_turn`) returned in [`PoolStatusResp`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolSessionOverrideDto {
+    pub session_id: String,
+    pub provider: String,
+    pub account_fp: String,
+    pub scope: String,
+}
+
 /// Response payload for `CMD_POOL_STATUS` (`0x032D`, `CapFlags::QUOTA_POOL_V1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolStatusResp {
     pub quota_revision: u64,
     pub accounts: Vec<PoolAccountStatusDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_overrides: Vec<PoolSessionOverrideDto>,
 }
 
 /// Request payload for `CMD_POOL_ACTION` (`0x032E`, `CapFlags::QUOTA_POOL_V1`).
@@ -1297,6 +1309,7 @@ mod pool_exhaustion_tests {
         let healthy_pool = PoolStatusResp {
             quota_revision: 1,
             accounts: alloc::vec![mk_acct("fp1", "openai", "active", false, None)],
+            session_overrides: Vec::new(),
         };
         let expired_sum = QuotaSummaryResp {
             quota_revision: 1,
@@ -1321,6 +1334,7 @@ mod pool_exhaustion_tests {
             let pool = PoolStatusResp {
                 quota_revision: 2,
                 accounts: alloc::vec![mk_acct("fp1", "openai", status, draining, None)],
+                session_overrides: Vec::new(),
             };
             let sum = QuotaSummaryResp {
                 quota_revision: 2,
@@ -1349,6 +1363,7 @@ mod pool_exhaustion_tests {
                 mk_acct("fp1", "openai", "cooldown", false, Some(now_ns + 600 * sec)),
                 mk_acct("fp2", "openai", "cooldown", false, Some(now_ns + 900 * sec)),
             ],
+            session_overrides: Vec::new(),
         };
         let two_sum = QuotaSummaryResp {
             quota_revision: 3,
@@ -1368,6 +1383,7 @@ mod pool_exhaustion_tests {
             &PoolStatusResp {
                 quota_revision: 3,
                 accounts: alloc::vec![two_pool.accounts[0].clone()],
+                session_overrides: Vec::new(),
             },
             Some(&two_sum),
             now_ns,
@@ -1394,6 +1410,7 @@ mod pool_exhaustion_tests {
                 false,
                 Some(now_ns + 300 * sec),
             )],
+            session_overrides: Vec::new(),
         };
         let future_cd = format_pool_exhaustion_summary(&future_cd_pool, None, now_ns)
             .unwrap_or_else(|| panic!("expected future cooldown summary"));
@@ -1414,6 +1431,7 @@ mod pool_exhaustion_tests {
                 &PoolStatusResp {
                     quota_revision: 4,
                     accounts: alloc::vec![elapsed_cd],
+                    session_overrides: Vec::new(),
                 },
                 None,
                 now_ns,
@@ -1575,5 +1593,40 @@ mod pool_exhaustion_tests {
             serde_json::from_str(&next_json).unwrap_or_else(|e| panic!("next_turn decode: {e}"));
         assert_eq!(next_back.scope.as_deref(), Some("next_turn"));
         assert_eq!(next_back.session_id.as_deref(), Some("sess-123"));
+    }
+
+    #[test]
+    fn pool_status_resp_session_overrides_wire_roundtrip() {
+        let legacy = r#"{"quota_revision":5,"accounts":[]}"#;
+        let decoded: PoolStatusResp =
+            serde_json::from_str(legacy).unwrap_or_else(|e| panic!("legacy decode: {e}"));
+        assert!(decoded.session_overrides.is_empty());
+
+        let encoded =
+            serde_json::to_string(&decoded).unwrap_or_else(|e| panic!("legacy encode: {e}"));
+        assert!(!encoded.contains("\"session_overrides\""));
+
+        let with_ov = PoolStatusResp {
+            quota_revision: 6,
+            accounts: Vec::new(),
+            session_overrides: alloc::vec![
+                PoolSessionOverrideDto {
+                    session_id: "sess-a".into(),
+                    provider: "openai".into(),
+                    account_fp: "fp1111111111".into(),
+                    scope: "pin_thread".into(),
+                },
+                PoolSessionOverrideDto {
+                    session_id: "sess-b".into(),
+                    provider: "anthropic".into(),
+                    account_fp: "fp2222222222".into(),
+                    scope: "next_turn".into(),
+                },
+            ],
+        };
+        let json = serde_json::to_string(&with_ov).unwrap_or_else(|e| panic!("encode: {e}"));
+        let back: PoolStatusResp =
+            serde_json::from_str(&json).unwrap_or_else(|e| panic!("decode: {e}"));
+        assert_eq!(back, with_ov);
     }
 }

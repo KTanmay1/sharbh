@@ -6875,7 +6875,7 @@ fn validate_gateway_pool_action_body(body: &[u8]) -> Result<(), &'static str> {
     let action = req.action.trim().to_ascii_lowercase();
     if !matches!(
         action.as_str(),
-        "reset" | "drain" | "undrain" | "set_ring" | "switch" | "advance_epoch"
+        "reset" | "drain" | "undrain" | "set_ring" | "switch" | "advance_epoch" | "unpin"
     ) {
         return Err("unknown pool action");
     }
@@ -6912,8 +6912,39 @@ fn validate_gateway_pool_action_body(body: &[u8]) -> Result<(), &'static str> {
             return Err("trust_ring is invalid");
         }
     }
+    if let Some(surface) = req.surface_kind.as_deref() {
+        let s = surface.trim();
+        if s.is_empty() || s.len() > 32 || has_unsafe_gateway_field_char(surface) {
+            return Err("surface_kind is invalid");
+        }
+    }
+    if let Some(raw_sid) = req.session_id.as_deref() {
+        let sid = raw_sid.trim();
+        if has_unsafe_gateway_field_char(raw_sid)
+            || sid.is_empty()
+            || sid.len() > 128
+            || !sid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err("session_id is invalid");
+        }
+    }
+    if action == "unpin" {
+        if req.scope.is_some() {
+            return Err("scope is not allowed for unpin");
+        }
+        if req
+            .session_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("session_id is required for unpin");
+        }
+        return Ok(());
+    }
     if let Some(raw_scope) = req.scope.as_deref() {
-        if has_unsafe_gateway_field_char(raw_scope) {
+        if has_unsafe_gateway_field_char(raw_scope) || raw_scope.trim().len() > 32 {
             return Err("scope is invalid");
         }
         let scope = raw_scope.trim().to_ascii_lowercase();
@@ -6931,58 +6962,6 @@ fn validate_gateway_pool_action_body(body: &[u8]) -> Result<(), &'static str> {
             {
                 return Err("session_id is required for scoped switch");
             }
-        }
-    }
-    if let Some(raw_sid) = req.session_id.as_deref() {
-        let sid = raw_sid.trim();
-        if has_unsafe_gateway_field_char(raw_sid)
-            || sid.is_empty()
-            || sid.len() > 128
-            || !sid.bytes().all(|b| (b'!'..=b'~').contains(&b))
-        {
-            return Err("session_id is invalid");
-        }
-    }
-    if let Some(surface) = req.surface_kind.as_deref() {
-        let s = surface.trim();
-        if s.is_empty() || s.len() > 32 || has_unsafe_gateway_field_char(surface) {
-            return Err("surface_kind is invalid");
-        }
-    }
-    let normalized_scope = match req.scope.as_deref() {
-        Some(raw) => {
-            if has_unsafe_gateway_field_char(raw) || raw.trim().len() > 32 {
-                return Err("pool scope is invalid");
-            }
-            let scope = raw.trim().to_ascii_lowercase();
-            if !matches!(scope.as_str(), "default" | "pin_thread" | "next_turn") {
-                return Err("pool scope is invalid");
-            }
-            Some(scope)
-        }
-        None => None,
-    };
-    if let Some(raw_sid) = req.session_id.as_deref() {
-        let sid = raw_sid.trim();
-        if has_unsafe_gateway_field_char(raw_sid)
-            || sid.is_empty()
-            || sid.len() > 128
-            || !sid
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-        {
-            return Err("session_id is invalid");
-        }
-    }
-    if matches!(
-        normalized_scope.as_deref(),
-        Some("pin_thread" | "next_turn")
-    ) {
-        if action != "switch" {
-            return Err("scope requires switch action");
-        }
-        if req.session_id.is_none() {
-            return Err("session_id is required for scoped switch");
         }
     }
     Ok(())
@@ -10619,10 +10598,13 @@ mod opencode_tests {
             br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"sess-1"}"#.as_slice(),
             br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"next_turn","session_id":"sess-1"}"#.as_slice(),
             br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"default"}"#.as_slice(),
+            br#"{"action":"unpin","provider":"anthropic","account_fp":"fp-01","session_id":"sess-1"}"#.as_slice(),
         ] {
             assert!(validate_gateway_pool_action_body(ok).is_ok());
         }
         for bad in [
+            br#"{"action":"unpin","provider":"anthropic","account_fp":"fp-01"}"#.as_slice(),
+            br#"{"action":"unpin","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"sess-1"}"#.as_slice(),
             br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread"}"#.as_slice(),
             br#"{"action":"drain","provider":"anthropic","account_fp":"fp-01","scope":"pin_thread","session_id":"sess-1"}"#.as_slice(),
             br#"{"action":"switch","provider":"anthropic","account_fp":"fp-01","scope":"forever","session_id":"sess-1"}"#.as_slice(),

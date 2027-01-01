@@ -1078,6 +1078,66 @@ async fn live_srxd_fences_stale_pool_sync_and_seeds_quota_revision_across_restar
         assert_eq!(row_rec.cooldown_until_ns, None);
         assert_eq!(row_rec.reason_code, None);
 
+        // pin_thread override appears in CMD_POOL_STATUS and unpin clears it without mutating default.
+        let pin_bytes = serde_json::to_vec(&PoolActionReq {
+            action: "switch".to_owned(),
+            provider: "openai".to_owned(),
+            account_fp: account_fp.clone(),
+            trust_ring: None,
+            expected_token_epoch: None,
+            surface_kind: Some("desktop_gui".to_owned()),
+            scope: Some("pin_thread".to_owned()),
+            session_id: Some("live-sess-1".to_owned()),
+        })
+        .unwrap_or_else(|e| panic!("encode pin: {e}"));
+        let pin_out = client
+            .call_raw(CMD_POOL_ACTION, pin_bytes)
+            .unwrap_or_else(|e| panic!("CMD_POOL_ACTION pin: {e}"));
+        let pin_resp: PoolActionResp =
+            serde_json::from_slice(&pin_out).unwrap_or_else(|e| panic!("decode pin: {e}"));
+        assert!(pin_resp.ok, "{pin_resp:?}");
+
+        let p_pin_out = client
+            .call_raw(CMD_POOL_STATUS, Vec::new())
+            .unwrap_or_else(|e| panic!("CMD_POOL_STATUS pin: {e}"));
+        let p_pin: PoolStatusResp =
+            serde_json::from_slice(&p_pin_out).unwrap_or_else(|e| panic!("decode pstat pin: {e}"));
+        assert_eq!(
+            p_pin.session_overrides,
+            vec![srx_proto::PoolSessionOverrideDto {
+                session_id: "live-sess-1".to_owned(),
+                provider: "openai".to_owned(),
+                account_fp: account_fp.clone(),
+                scope: "pin_thread".to_owned(),
+            }]
+        );
+
+        let unpin_bytes = serde_json::to_vec(&PoolActionReq {
+            action: "unpin".to_owned(),
+            provider: "openai".to_owned(),
+            account_fp: account_fp.clone(),
+            trust_ring: None,
+            expected_token_epoch: None,
+            surface_kind: Some("desktop_gui".to_owned()),
+            scope: None,
+            session_id: Some("live-sess-1".to_owned()),
+        })
+        .unwrap_or_else(|e| panic!("encode unpin: {e}"));
+        let unpin_out = client
+            .call_raw(CMD_POOL_ACTION, unpin_bytes)
+            .unwrap_or_else(|e| panic!("CMD_POOL_ACTION unpin: {e}"));
+        let unpin_resp: PoolActionResp =
+            serde_json::from_slice(&unpin_out).unwrap_or_else(|e| panic!("decode unpin: {e}"));
+        assert!(unpin_resp.ok, "{unpin_resp:?}");
+        assert_eq!(unpin_resp.detail, "session override cleared");
+
+        let p_after_out = client
+            .call_raw(CMD_POOL_STATUS, Vec::new())
+            .unwrap_or_else(|e| panic!("CMD_POOL_STATUS after unpin: {e}"));
+        let p_after: PoolStatusResp = serde_json::from_slice(&p_after_out)
+            .unwrap_or_else(|e| panic!("decode pstat after unpin: {e}"));
+        assert!(p_after.session_overrides.is_empty());
+
         let _ = admin.call_raw(CMD_SHUTDOWN, Vec::new());
     })
     .await
