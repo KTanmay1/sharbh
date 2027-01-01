@@ -3,7 +3,7 @@
 //! (`ADR-0037`, `design/browser.md`).
 
 use crate::preview::extract_url_origin;
-use crate::types::WebviewError;
+use crate::types::{ElementRef, WebviewError};
 use crate::vault::is_vault_domain_blocked;
 use serde::{Deserialize, Serialize};
 use srx_proto::{CapFlags, EXT_TAG_MANDRH_ATTEST};
@@ -36,6 +36,16 @@ pub const MAX_VSOCK_BPS: u64 = 32 * 1024 * 1024;
 pub const MAX_CDP_FRAME_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum consecutive CDP frames read while waiting for a matching command `"id"`.
 pub const MAX_CDP_READ_FRAMES: usize = 64;
+/// Maximum interactive element refs extracted from one CDP AX/DOM snapshot.
+pub const MAX_CDP_SNAPSHOT_REFS: usize = 256;
+/// Maximum byte length of a sanitized role extracted from a CDP AX/DOM node.
+pub const MAX_CDP_NODE_ROLE_BYTES: usize = 64;
+/// Maximum byte length of a sanitized accessible name extracted from a CDP AX/DOM node.
+pub const MAX_CDP_NODE_NAME_BYTES: usize = 256;
+/// Maximum total nodes scanned when parsing a single CDP AX/DOM snapshot response.
+pub const MAX_CDP_SNAPSHOT_NODES_SCANNED: usize = 8_192;
+/// Maximum traversal depth when walking a CDP `DOM.getDocument` node tree.
+pub const MAX_CDP_DOM_DEPTH: usize = 64;
 /// Default root directory under `temp_dir` for ephemeral `0700` Tier A profile directories.
 const DEFAULT_TIER_A_PROFILE_SUBDIR: &str = "srx-tier-a-profiles";
 
@@ -45,6 +55,7 @@ pub const ALLOWED_CDP_METHODS: &[&str] = &[
     "Page.reload",
     "Page.captureScreenshot",
     "Accessibility.getFullAXTree",
+    "DOM.getDocument",
     "Input.dispatchMouseEvent",
     "Input.dispatchKeyEvent",
     "Emulation.setDeviceMetricsOverride",
@@ -260,6 +271,424 @@ impl CdpAllowlistMediator {
             )))
         }
     }
+}
+
+fn is_env_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
+}
+
+/// Validates that `path` is a safe regular, non-symlink, executable Tier A CDP binary.
+fn is_safe_tier_a_cdp_binary(path: &Path) -> bool {
+    if path.as_os_str().is_empty()
+        || path
+            .to_string_lossy()
+            .chars()
+            .any(|c| c.is_control() || crate::is_invisible_format(c))
+    {
+        return false;
+    }
+    srx_sys::is_safe_helper_file(path)
+}
+
+fn standard_tier_a_cdp_candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut paths = vec![
+            PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+            PathBuf::from("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        ];
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let apps = PathBuf::from(home).join("Applications");
+            paths.push(apps.join("Google Chrome.app/Contents/MacOS/Google Chrome"));
+            paths.push(apps.join("Chromium.app/Contents/MacOS/Chromium"));
+            paths.push(apps.join("Brave Browser.app/Contents/MacOS/Brave Browser"));
+            paths.push(apps.join("Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+        }
+        paths
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        vec![
+            PathBuf::from("/usr/bin/google-chrome"),
+            PathBuf::from("/usr/bin/google-chrome-stable"),
+            PathBuf::from("/usr/bin/chromium"),
+            PathBuf::from("/usr/bin/chromium-browser"),
+            PathBuf::from("/usr/bin/brave-browser"),
+            PathBuf::from("/usr/bin/microsoft-edge"),
+            PathBuf::from("/usr/bin/microsoft-edge-stable"),
+        ]
+    }
+    #[cfg(windows)]
+    {
+        let mut paths = Vec::new();
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+            if let Some(base) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+                let root = PathBuf::from(base);
+                paths.push(root.join(r"Google\Chrome\Application\chrome.exe"));
+                paths.push(root.join(r"Chromium\Application\chrome.exe"));
+                paths.push(root.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+                paths.push(root.join(r"Microsoft\Edge\Application\msedge.exe"));
+            }
+        }
+        paths
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Vec::new()
+    }
+}
+
+fn discover_tier_a_cdp_binary_from_inputs(
+    explicit_env: Option<&Path>,
+    disable_auto: bool,
+    allow_auto: bool,
+    candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(explicit) = explicit_env {
+        // Explicit override fails closed: never fall back to auto-discovery.
+        return is_safe_tier_a_cdp_binary(explicit).then(|| explicit.to_path_buf());
+    }
+    if !allow_auto || disable_auto {
+        return None;
+    }
+    for cand in candidates {
+        if is_safe_tier_a_cdp_binary(cand) {
+            return Some(cand.clone());
+        }
+    }
+    None
+}
+
+/// Discovers a safe Tier A CDP browser binary with explicit control over auto-discovery.
+///
+/// Checks `SRX_TIER_A_CDP_BIN` first (validating regular non-symlink executable file).
+/// When unset and `allow_auto` is `true` and `SRX_TIER_A_DISABLE_AUTO_CDP` is not truthy,
+/// probes standard local Chrome, Chromium, Brave, and Edge install paths.
+#[must_use]
+pub fn discover_tier_a_cdp_binary_with_auto(allow_auto: bool) -> Option<PathBuf> {
+    let explicit = std::env::var_os("SRX_TIER_A_CDP_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let disable_auto = is_env_truthy("SRX_TIER_A_DISABLE_AUTO_CDP");
+    let candidates = if explicit.is_none() && allow_auto && !disable_auto {
+        standard_tier_a_cdp_candidates()
+    } else {
+        Vec::new()
+    };
+    discover_tier_a_cdp_binary_from_inputs(
+        explicit.as_deref(),
+        disable_auto,
+        allow_auto,
+        &candidates,
+    )
+}
+
+/// Discovers a safe Tier A CDP browser binary.
+///
+/// Uses `SRX_TIER_A_CDP_BIN` when set. Outside unit tests, enables safe auto-discovery
+/// unless `SRX_TIER_A_DISABLE_AUTO_CDP` is truthy (`1`/`true`). Inside unit tests, stays
+/// deterministic (`cdp-staged`) unless `SRX_TIER_A_AUTO_DISCOVER` is truthy.
+#[must_use]
+pub fn discover_tier_a_cdp_binary() -> Option<PathBuf> {
+    let allow_auto = !cfg!(test) || is_env_truthy("SRX_TIER_A_AUTO_DISCOVER");
+    discover_tier_a_cdp_binary_with_auto(allow_auto)
+}
+
+fn sanitize_cdp_text(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_bytes));
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || crate::is_invisible_format(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if out.len() + 1 > max_bytes {
+                break;
+            }
+            out.push(' ');
+            pending_space = false;
+        }
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_interactive_ax_role(role_lower: &str) -> bool {
+    matches!(
+        role_lower,
+        "button"
+            | "link"
+            | "textbox"
+            | "searchbox"
+            | "combobox"
+            | "listbox"
+            | "option"
+            | "checkbox"
+            | "radio"
+            | "switch"
+            | "slider"
+            | "spinbutton"
+            | "tab"
+            | "menuitem"
+            | "menuitemcheckbox"
+            | "menuitemradio"
+            | "treeitem"
+            | "gridcell"
+            | "summary"
+            | "disclosuretriangle"
+            | "fileinput"
+    )
+}
+
+fn extract_ax_string_field<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    let field = node.get(key)?;
+    if let Some(s) = field.as_str() {
+        return Some(s);
+    }
+    field.get("value").and_then(serde_json::Value::as_str)
+}
+
+/// Parses an `Accessibility.getFullAXTree` CDP result into capped, sanitized `@e1..@eN` refs.
+#[must_use]
+pub fn parse_ax_tree_element_refs(
+    ax_tree: &serde_json::Value,
+    frame_epoch: u64,
+    max_refs: usize,
+) -> Vec<ElementRef> {
+    let cap = max_refs.min(MAX_CDP_SNAPSHOT_REFS);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let Some(nodes) = ax_tree.get("nodes").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut refs = Vec::with_capacity(cap.min(nodes.len()));
+    for node in nodes.iter().take(MAX_CDP_SNAPSHOT_NODES_SCANNED) {
+        if refs.len() >= cap {
+            break;
+        }
+        if node
+            .get("ignored")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(raw_role) = extract_ax_string_field(node, "role") else {
+            continue;
+        };
+        let role = sanitize_cdp_text(raw_role, MAX_CDP_NODE_ROLE_BYTES);
+        let role_lower = role.to_ascii_lowercase();
+        if !is_interactive_ax_role(&role_lower) {
+            continue;
+        }
+        // Only read accessible name labels; never pull field `value` contents.
+        let accessible_name = extract_ax_string_field(node, "name")
+            .map(|s| sanitize_cdp_text(s, MAX_CDP_NODE_NAME_BYTES))
+            .unwrap_or_default();
+        refs.push(ElementRef {
+            handle: format!("@e{}", refs.len() + 1),
+            frame_epoch,
+            role: role_lower,
+            accessible_name,
+        });
+    }
+    refs
+}
+
+fn find_dom_attr<'a>(attrs: &'a [serde_json::Value], name: &str) -> Option<&'a str> {
+    let mut idx = 0usize;
+    while idx + 1 < attrs.len() {
+        if let Some(k) = attrs[idx].as_str()
+            && k.eq_ignore_ascii_case(name)
+        {
+            return attrs[idx + 1].as_str();
+        }
+        idx += 2;
+    }
+    None
+}
+
+fn interactive_dom_role(tag_lower: &str, attrs: &[serde_json::Value]) -> Option<String> {
+    if let Some(raw_role) = find_dom_attr(attrs, "role") {
+        let role = sanitize_cdp_text(raw_role, MAX_CDP_NODE_ROLE_BYTES).to_ascii_lowercase();
+        if is_interactive_ax_role(&role) {
+            return Some(role);
+        }
+    }
+    match tag_lower {
+        "button" => Some("button".to_owned()),
+        "a" if find_dom_attr(attrs, "href").is_some()
+            || find_dom_attr(attrs, "onclick").is_some() =>
+        {
+            Some("link".to_owned())
+        }
+        "input" => {
+            let input_type = find_dom_attr(attrs, "type")
+                .map(|t| t.trim().to_ascii_lowercase())
+                .unwrap_or_else(|| "text".to_owned());
+            match input_type.as_str() {
+                "hidden" => None,
+                "checkbox" => Some("checkbox".to_owned()),
+                "radio" => Some("radio".to_owned()),
+                "submit" | "button" | "reset" | "image" => Some("button".to_owned()),
+                "search" => Some("searchbox".to_owned()),
+                "range" => Some("slider".to_owned()),
+                "number" => Some("spinbutton".to_owned()),
+                "file" => Some("fileinput".to_owned()),
+                _ => Some("textbox".to_owned()),
+            }
+        }
+        "textarea" => Some("textbox".to_owned()),
+        "select" => Some("combobox".to_owned()),
+        "summary" => Some("summary".to_owned()),
+        "option" => Some("option".to_owned()),
+        _ => None,
+    }
+}
+
+fn collect_dom_text(node: &serde_json::Value, max_bytes: usize) -> String {
+    let mut parts = Vec::new();
+    let mut stack = vec![node];
+    let mut visited = 0usize;
+    let mut total_bytes = 0usize;
+    while let Some(cur) = stack.pop() {
+        if visited >= 64 || total_bytes >= max_bytes {
+            break;
+        }
+        visited += 1;
+        if cur.get("nodeType").and_then(serde_json::Value::as_u64) == Some(3)
+            && let Some(raw) = cur.get("nodeValue").and_then(serde_json::Value::as_str)
+        {
+            let cleaned = sanitize_cdp_text(raw, max_bytes.saturating_sub(total_bytes));
+            if !cleaned.is_empty() {
+                total_bytes = total_bytes.saturating_add(cleaned.len() + 1);
+                parts.push(cleaned);
+            }
+            continue;
+        }
+        if let Some(children) = cur.get("children").and_then(serde_json::Value::as_array) {
+            for child in children.iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+    sanitize_cdp_text(&parts.join(" "), max_bytes)
+}
+
+fn extract_dom_accessible_name(
+    node: &serde_json::Value,
+    tag_lower: &str,
+    attrs: &[serde_json::Value],
+) -> String {
+    let is_password = tag_lower == "input"
+        && find_dom_attr(attrs, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("password"));
+    for attr in ["aria-label", "alt", "title", "placeholder"] {
+        if let Some(raw) = find_dom_attr(attrs, attr) {
+            let cleaned = sanitize_cdp_text(raw, MAX_CDP_NODE_NAME_BYTES);
+            if !cleaned.is_empty() {
+                return cleaned;
+            }
+        }
+    }
+    if !is_password
+        && tag_lower == "input"
+        && let Some(input_type) = find_dom_attr(attrs, "type")
+        && matches!(
+            input_type.trim().to_ascii_lowercase().as_str(),
+            "submit" | "button" | "reset"
+        )
+        && let Some(raw) = find_dom_attr(attrs, "value")
+    {
+        let cleaned = sanitize_cdp_text(raw, MAX_CDP_NODE_NAME_BYTES);
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    if matches!(tag_lower, "button" | "a" | "summary" | "option") {
+        return collect_dom_text(node, MAX_CDP_NODE_NAME_BYTES);
+    }
+    String::new()
+}
+
+/// Parses a `DOM.getDocument` CDP result into capped, sanitized interactive `@e1..@eN` refs.
+#[must_use]
+pub fn parse_dom_document_element_refs(
+    dom_doc: &serde_json::Value,
+    frame_epoch: u64,
+    max_refs: usize,
+) -> Vec<ElementRef> {
+    let cap = max_refs.min(MAX_CDP_SNAPSHOT_REFS);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let root = dom_doc.get("root").unwrap_or(dom_doc);
+    let mut stack = vec![(root, 0usize)];
+    let mut visited = 0usize;
+    let mut refs = Vec::with_capacity(cap.min(64));
+
+    while let Some((node, depth)) = stack.pop() {
+        if refs.len() >= cap || visited >= MAX_CDP_SNAPSHOT_NODES_SCANNED {
+            break;
+        }
+        visited += 1;
+        if depth > MAX_CDP_DOM_DEPTH {
+            continue;
+        }
+        let tag_lower = node
+            .get("localName")
+            .or_else(|| node.get("nodeName"))
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            tag_lower.as_str(),
+            "script" | "style" | "meta" | "link" | "noscript" | "template"
+        ) {
+            continue;
+        }
+        let attrs = node
+            .get("attributes")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if let Some(role) = interactive_dom_role(&tag_lower, attrs) {
+            let accessible_name = extract_dom_accessible_name(node, &tag_lower, attrs);
+            refs.push(ElementRef {
+                handle: format!("@e{}", refs.len() + 1),
+                frame_epoch,
+                role,
+                accessible_name,
+            });
+            if refs.len() >= cap {
+                break;
+            }
+        }
+        if depth < MAX_CDP_DOM_DEPTH
+            && let Some(children) = node.get("children").and_then(serde_json::Value::as_array)
+        {
+            for child in children.iter().rev() {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+    refs
 }
 
 /// Validates Chromium launch arguments for `TierA` (`--remote-debugging-pipe` required).
@@ -871,6 +1300,24 @@ impl<R: Read, W: Write> CdpPipeTransport<R, W> {
         self.send_command("Accessibility.getFullAXTree", serde_json::json!({}))
     }
 
+    /// Fetches a bounded read-only DOM document via allowlisted `DOM.getDocument`.
+    pub fn get_dom_document(&mut self) -> Result<serde_json::Value, WebviewError> {
+        self.send_command(
+            "DOM.getDocument",
+            serde_json::json!({ "depth": 16, "pierce": false }),
+        )
+    }
+
+    /// Fetches and parses sanitized interactive `@e1..@eN` refs from `Accessibility.getFullAXTree`.
+    pub fn snapshot_element_refs(
+        &mut self,
+        frame_epoch: u64,
+        max_refs: usize,
+    ) -> Result<Vec<ElementRef>, WebviewError> {
+        let tree = self.get_ax_tree()?;
+        Ok(parse_ax_tree_element_refs(&tree, frame_epoch, max_refs))
+    }
+
     /// Maps validated input actions onto allowlisted `Input.*` CDP commands with shortcut lockdown.
     pub fn dispatch_input(
         &mut self,
@@ -1031,6 +1478,7 @@ pub struct TierACdpChildSession {
     pub width: u32,
     pub height: u32,
     pub origin: String,
+    pub frame_epoch: u64,
     pub last_activity_ns: i64,
 }
 
@@ -1047,7 +1495,7 @@ impl TierACdpChildSession {
         proxy_addr: Option<&str>,
         now_ns: i64,
     ) -> Result<Self, WebviewError> {
-        if !srx_sys::is_safe_helper_file(bin_path) {
+        if !is_safe_tier_a_cdp_binary(bin_path) {
             return Err(WebviewError::PluginFrameDenied(format!(
                 "refusing unsafe Tier A CDP helper binary: {}",
                 bin_path.display()
@@ -1103,6 +1551,7 @@ impl TierACdpChildSession {
             width,
             height,
             origin: String::new(),
+            frame_epoch: 0,
             last_activity_ns: now_ns,
         })
     }
@@ -1112,6 +1561,7 @@ impl TierACdpChildSession {
         let origin = validate_tier_a_navigation_url(url)?;
         let res = self.transport.navigate(url)?;
         self.origin = origin;
+        self.frame_epoch = self.frame_epoch.saturating_add(1);
         self.last_activity_ns = now_ns;
         Ok(res)
     }
@@ -1128,6 +1578,25 @@ impl TierACdpChildSession {
         let tree = self.transport.get_ax_tree()?;
         self.last_activity_ns = now_ns;
         Ok(tree)
+    }
+
+    /// Fetches a bounded read-only DOM document over the live CDP pipe.
+    pub fn get_dom_document(&mut self, now_ns: i64) -> Result<serde_json::Value, WebviewError> {
+        let doc = self.transport.get_dom_document()?;
+        self.last_activity_ns = now_ns;
+        Ok(doc)
+    }
+
+    /// Fetches capped, sanitized interactive `@e1..@eN` refs over the live CDP pipe.
+    pub fn snapshot_element_refs(
+        &mut self,
+        frame_epoch: u64,
+        max_refs: usize,
+        now_ns: i64,
+    ) -> Result<Vec<ElementRef>, WebviewError> {
+        let refs = self.transport.snapshot_element_refs(frame_epoch, max_refs)?;
+        self.last_activity_ns = now_ns;
+        Ok(refs)
     }
 
     /// Dispatches validated input over the live CDP pipe with shortcut lockdown.
@@ -1178,6 +1647,8 @@ pub struct TierAFrameOutcome {
     pub transport: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub png_bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub element_refs: Vec<ElementRef>,
 }
 
 enum TierASessionSlot {
@@ -1259,12 +1730,14 @@ impl TierACdpSessionPool {
         // Drop any prior slot with the same id before recreating its ephemeral profile dir.
         let _ = self.sessions.remove(session_id);
 
-        let cdp_bin = std::env::var_os("SRX_TIER_A_CDP_BIN")
+        let explicit_bin = std::env::var_os("SRX_TIER_A_CDP_BIN")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        let use_mock = std::env::var("SRX_TIER_A_CDP_USE_MOCK")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        let cdp_bin = match explicit_bin {
+            Some(bin) => Some(bin),
+            None => discover_tier_a_cdp_binary(),
+        };
+        let use_mock = is_env_truthy("SRX_TIER_A_CDP_USE_MOCK");
 
         if let Some(bin) = cdp_bin {
             let mut live = TierACdpChildSession::spawn(
@@ -1329,12 +1802,16 @@ impl TierACdpSessionPool {
                         png.len()
                     )));
                 }
+                let element_refs = child
+                    .snapshot_element_refs(child.frame_epoch, MAX_CDP_SNAPSHOT_REFS, now_ns)
+                    .unwrap_or_default();
                 Ok(TierAFrameOutcome {
                     session_id: session_id.to_owned(),
                     dirty_rect_count: 1,
                     byte_len: png.len() as u64,
                     transport: "cdp-pipe".to_owned(),
                     png_bytes: Some(png),
+                    element_refs,
                 })
             }
             TierASessionSlot::Staged {
@@ -1347,6 +1824,7 @@ impl TierACdpSessionPool {
                     byte_len: 0,
                     transport: "cdp-staged".to_owned(),
                     png_bytes: None,
+                    element_refs: Vec::new(),
                 })
             }
         }
@@ -1671,5 +2149,279 @@ mod tests {
         assert!(decode_base64_bounded(png_b64, 16).is_err());
         assert!(decode_base64_bounded("abc", 16).is_err());
         assert!(decode_base64_bounded("ab!=", 16).is_err());
+    }
+
+    #[test]
+    fn discover_tier_a_cdp_binary_validates_explicit_auto_symlink_and_dir() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("srx-disc-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        srx_sys::ensure_private_dir(&root, "disc-root").unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let fake_bin = root.join("chrome-fake");
+        fs::write(&fake_bin, b"#!/bin/sh\n").unwrap_or_else(|e| panic!("write bin: {e}"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|e| panic!("chmod bin: {e}"));
+        }
+
+        let sub_dir = root.join("not-a-file");
+        fs::create_dir_all(&sub_dir).unwrap_or_else(|e| panic!("mkdir sub: {e}"));
+
+        #[cfg(unix)]
+        let symlink_bin = {
+            let link = root.join("chrome-link");
+            std::os::unix::fs::symlink(&fake_bin, &link)
+                .unwrap_or_else(|e| panic!("symlink: {e}"));
+            link
+        };
+
+        // Explicit valid regular executable succeeds even when auto is disabled.
+        assert_eq!(
+            discover_tier_a_cdp_binary_from_inputs(Some(&fake_bin), true, false, &[]),
+            Some(fake_bin.clone())
+        );
+
+        // Explicit directory fails closed and does NOT fall back to valid candidates.
+        let candidates = vec![fake_bin.clone()];
+        assert_eq!(
+            discover_tier_a_cdp_binary_from_inputs(Some(&sub_dir), false, true, &candidates),
+            None
+        );
+
+        // Explicit symlink fails closed and does NOT fall back to valid candidates.
+        #[cfg(unix)]
+        assert_eq!(
+            discover_tier_a_cdp_binary_from_inputs(Some(&symlink_bin), false, true, &candidates),
+            None
+        );
+
+        // Explicit path with control char fails closed.
+        assert_eq!(
+            discover_tier_a_cdp_binary_from_inputs(
+                Some(Path::new("/tmp/chrome\n--bad")),
+                false,
+                true,
+                &candidates
+            ),
+            None
+        );
+
+        // Non-executable file on Unix is rejected.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let non_exec = root.join("chrome-noexec");
+            fs::write(&non_exec, b"data").unwrap_or_else(|e| panic!("write noexec: {e}"));
+            fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644))
+                .unwrap_or_else(|e| panic!("chmod noexec: {e}"));
+            assert_eq!(
+                discover_tier_a_cdp_binary_from_inputs(Some(&non_exec), false, true, &candidates),
+                None
+            );
+        }
+
+        // Disabled auto mode returns None when explicit env is unset.
+        assert_eq!(
+            discover_tier_a_cdp_binary_from_inputs(None, false, false, &candidates),
+            None
+        );
+        assert_eq!(
+            discover_tier_a_cdp_binary_from_inputs(None, true, true, &candidates),
+            None
+        );
+
+        // Enabled auto mode skips invalid symlink/dir candidates and picks regular executable.
+        #[cfg(unix)]
+        let mixed = vec![symlink_bin, sub_dir, fake_bin.clone()];
+        #[cfg(not(unix))]
+        let mixed = vec![sub_dir, fake_bin.clone()];
+        assert_eq!(
+            discover_tier_a_cdp_binary_from_inputs(None, false, true, &mixed),
+            Some(fake_bin)
+        );
+
+        // Default wrapper stays deterministic inside unit tests (returns None when env unset).
+        if std::env::var_os("SRX_TIER_A_CDP_BIN").is_none()
+            && !is_env_truthy("SRX_TIER_A_AUTO_DISCOVER")
+        {
+            assert_eq!(discover_tier_a_cdp_binary(), None);
+        }
+        assert_eq!(
+            discover_tier_a_cdp_binary_with_auto(false),
+            std::env::var_os("SRX_TIER_A_CDP_BIN")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .filter(|p| is_safe_tier_a_cdp_binary(p))
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vault_domain_blocking_covers_cdp_navigation_and_router() {
+        let router = OriginTierRouter::new(
+            &["https://1password.com", "https://portal.example.com"],
+            vec!["vault.internal.example".to_owned()],
+        )
+        .unwrap_or_else(|e| panic!("router init: {e}"));
+        for blocked in [
+            "https://1password.com/",
+            "https://vault.1password.com/signin",
+            "https://bitwarden.com/",
+            "https://vault.internal.example/login",
+        ] {
+            assert!(
+                matches!(router.route(blocked), Err(WebviewError::VaultDomainBlocked(_))),
+                "router must block vault URL {blocked}"
+            );
+        }
+
+        let mut tx = Vec::new();
+        let mut tr = CdpPipeTransport::new(std::io::Cursor::new(Vec::<u8>::new()), &mut tx);
+        for blocked in [
+            "https://1password.com/",
+            "https://my.1password.com/vaults",
+            "https://bitwarden.com/app",
+        ] {
+            assert!(
+                matches!(tr.navigate(blocked), Err(WebviewError::VaultDomainBlocked(_))),
+                "CDP navigate must block vault URL {blocked}"
+            );
+        }
+        assert!(tx.is_empty(), "blocked vault navigation must not emit CDP bytes");
+    }
+
+    #[test]
+    fn ax_tree_parser_filters_caps_and_sanitizes_element_refs() {
+        let long_name = "Save\u{202E}\u{200B}\x1b\n   ".to_owned() + &"X".repeat(400);
+        let ax = serde_json::json!({
+            "nodes": [
+                { "nodeId": "1", "role": { "value": "RootWebArea" }, "name": { "value": "Docs" } },
+                { "nodeId": "2", "ignored": true, "role": { "value": "button" }, "name": { "value": "Hidden" } },
+                { "nodeId": "3", "role": { "value": "button" }, "name": { "value": long_name } },
+                { "nodeId": "4", "role": { "value": "link" }, "name": { "value": "Home\u{3164}  Page" } },
+                { "nodeId": "5", "role": { "value": "textbox" }, "name": { "value": "Email" }, "value": { "value": "secret@example.com" } },
+                { "nodeId": "6", "role": { "value": "checkbox" }, "name": { "value": "Accept" } },
+                { "nodeId": "7", "role": { "value": "staticText" }, "name": { "value": "Paragraph" } }
+            ]
+        });
+
+        let refs = parse_ax_tree_element_refs(&ax, 7, 10);
+        assert_eq!(refs.len(), 4);
+        assert_eq!(refs[0].handle, "@e1");
+        assert_eq!(refs[0].frame_epoch, 7);
+        assert_eq!(refs[0].role, "button");
+        assert!(refs[0].accessible_name.starts_with("Save "));
+        assert!(refs[0].accessible_name.len() <= MAX_CDP_NODE_NAME_BYTES);
+        assert!(!refs[0].accessible_name.contains('\u{202E}'));
+        assert!(!refs[0].accessible_name.contains('\u{200B}'));
+        assert!(!refs[0].accessible_name.contains('\x1b'));
+        assert!(!refs[0].accessible_name.contains('\n'));
+
+        assert_eq!(refs[1].handle, "@e2");
+        assert_eq!(refs[1].role, "link");
+        assert_eq!(refs[1].accessible_name, "Home Page");
+
+        assert_eq!(refs[2].handle, "@e3");
+        assert_eq!(refs[2].role, "textbox");
+        assert_eq!(refs[2].accessible_name, "Email");
+
+        // Enforce explicit cap and hard MAX_CDP_SNAPSHOT_REFS ceiling.
+        assert_eq!(parse_ax_tree_element_refs(&ax, 7, 2).len(), 2);
+        let many_nodes: Vec<serde_json::Value> = (0..(MAX_CDP_SNAPSHOT_REFS + 50))
+            .map(|i| {
+                serde_json::json!({
+                    "nodeId": i.to_string(),
+                    "role": { "value": "button" },
+                    "name": { "value": format!("Btn {i}") }
+                })
+            })
+            .collect();
+        let big_ax = serde_json::json!({ "nodes": many_nodes });
+        let capped = parse_ax_tree_element_refs(&big_ax, 3, 9999);
+        assert_eq!(capped.len(), MAX_CDP_SNAPSHOT_REFS);
+        assert_eq!(
+            capped.last().map(|r| r.handle.as_str()),
+            Some(format!("@e{MAX_CDP_SNAPSHOT_REFS}").as_str())
+        );
+    }
+
+    #[test]
+    fn dom_document_parser_extracts_interactive_refs_without_password_values() {
+        let dom = serde_json::json!({
+            "root": {
+                "nodeName": "#document",
+                "children": [
+                    {
+                        "localName": "script",
+                        "children": [
+                            { "localName": "button", "attributes": ["aria-label", "IgnoreMe"] }
+                        ]
+                    },
+                    {
+                        "localName": "div",
+                        "children": [
+                            {
+                                "localName": "a",
+                                "attributes": ["href", "/docs"],
+                                "children": [
+                                    { "nodeType": 3, "nodeValue": "Read\u{200B} Docs" }
+                                ]
+                            },
+                            {
+                                "localName": "input",
+                                "attributes": ["type", "password", "placeholder", "Password", "value", "hunter2"]
+                            },
+                            {
+                                "localName": "input",
+                                "attributes": ["type", "hidden", "value", "csrf-token"]
+                            },
+                            {
+                                "localName": "button",
+                                "children": [
+                                    {
+                                        "localName": "span",
+                                        "children": [
+                                            { "nodeType": 3, "nodeValue": "Submit\u{202E} Form" }
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "localName": "input",
+                                "attributes": ["type", "submit", "value", "Go"]
+                            }
+                        ]
+                    }
+                ]
+            }
+        });
+
+        let refs = parse_dom_document_element_refs(&dom, 9, 50);
+        assert_eq!(refs.len(), 4);
+        assert_eq!(refs[0].handle, "@e1");
+        assert_eq!(refs[0].role, "link");
+        assert_eq!(refs[0].accessible_name, "Read Docs");
+        assert_eq!(refs[1].handle, "@e2");
+        assert_eq!(refs[1].role, "textbox");
+        assert_eq!(refs[1].accessible_name, "Password");
+        assert!(!refs[1].accessible_name.contains("hunter2"));
+        assert_eq!(refs[2].handle, "@e3");
+        assert_eq!(refs[2].role, "button");
+        assert_eq!(refs[2].accessible_name, "Submit Form");
+        assert_eq!(refs[3].handle, "@e4");
+        assert_eq!(refs[3].role, "button");
+        assert_eq!(refs[3].accessible_name, "Go");
+
+        // DOM.getDocument is allowlisted while DOM mutations/eval remain denied.
+        assert!(CdpAllowlistMediator::validate_method("DOM.getDocument").is_ok());
+        assert!(CdpAllowlistMediator::validate_method("DOM.setOuterHTML").is_err());
+        assert!(CdpAllowlistMediator::validate_method("Runtime.evaluate").is_err());
     }
 }

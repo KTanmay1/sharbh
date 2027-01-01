@@ -61,13 +61,16 @@ pub(crate) fn precheck_json_depth(bytes: &[u8], max_depth: usize) -> Result<(), 
 
 pub use cdp::{
     ALLOWED_CDP_METHODS, BrowserExecutionTier, CdpAllowlistMediator, CdpPipeTransport, DirtyRect,
-    DirtyRectFrame, EphemeralTierAProfileDir, MAX_CDP_FRAME_BYTES, MAX_CDP_READ_FRAMES,
-    MAX_DIRTY_RECTS_PER_FRAME, MAX_TIER_A_SESSIONS, MAX_TIER_B_SESSIONS, MAX_VIEWPORT_DIM,
-    MAX_VIEWPORT_FPS, MAX_VSOCK_BPS, MandrhViewportEndpoint, OriginTierRouter,
-    TAKEOVER_REQUEST_TTL_NS, TIER_A_IDLE_REAP_NS, TIER_A_PROFILE_MAX_BYTES, TakeoverSession,
-    TakeoverState, TierACdpChildSession, TierACdpLaunchSpec, TierACdpSessionPool,
-    TierAFrameOutcome, TierAOpenOutcome, sweep_orphaned_tier_a_profiles,
-    validate_tier_a_launch_args, validate_tier_b_endpoint,
+    DirtyRectFrame, EphemeralTierAProfileDir, MAX_CDP_DOM_DEPTH, MAX_CDP_FRAME_BYTES,
+    MAX_CDP_NODE_NAME_BYTES, MAX_CDP_NODE_ROLE_BYTES, MAX_CDP_READ_FRAMES,
+    MAX_CDP_SNAPSHOT_NODES_SCANNED, MAX_CDP_SNAPSHOT_REFS, MAX_DIRTY_RECTS_PER_FRAME,
+    MAX_TIER_A_SESSIONS, MAX_TIER_B_SESSIONS, MAX_VIEWPORT_DIM, MAX_VIEWPORT_FPS, MAX_VSOCK_BPS,
+    MandrhViewportEndpoint, OriginTierRouter, TAKEOVER_REQUEST_TTL_NS, TIER_A_IDLE_REAP_NS,
+    TIER_A_PROFILE_MAX_BYTES, TakeoverSession, TakeoverState, TierACdpChildSession,
+    TierACdpLaunchSpec, TierACdpSessionPool, TierAFrameOutcome, TierAOpenOutcome,
+    discover_tier_a_cdp_binary, discover_tier_a_cdp_binary_with_auto, parse_ax_tree_element_refs,
+    parse_dom_document_element_refs, sweep_orphaned_tier_a_profiles, validate_tier_a_launch_args,
+    validate_tier_b_endpoint,
 };
 pub use image_preview::{
     MAX_RASTER_DIM, MAX_RASTER_FILE_BYTES, MAX_RASTER_RGBA_BYTES, RasterPreviewOutput,
