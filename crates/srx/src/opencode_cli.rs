@@ -3207,21 +3207,22 @@ pub fn run_uninstall(dry_run: bool, state_dir: Option<PathBuf>) -> Result<(), St
         println!("No Sharbh state directory found at {}.", dir.display());
         return Ok(());
     }
-    let lock_path = dir.join("srxd.lock");
-    if dry_run {
-        println!(
-            "DRY-RUN uninstall: would inspect {} and remove {}.",
-            lock_path.display(),
-            dir.display()
-        );
-        return Ok(());
-    }
     verify_not_symlink_dir(&dir)?;
-    println!(
-        "Verified state directory ownership at {}. Stop any running `srxd` before deleting.",
-        dir.display()
-    );
+    if dry_run {
+        println!("DRY-RUN uninstall: the command without --dry-run also deletes nothing.");
+    }
+    println!("{}", uninstall_steps(&dir));
     Ok(())
+}
+
+/// Steps that the user does to remove the Sharbh data. `srx uninstall` deletes nothing.
+/// The text has no delete command, because `--state-dir` can name any directory.
+fn uninstall_steps(dir: &Path) -> String {
+    let shown = dir.display().to_string();
+    let quoted = shown.replace('\'', "'\\''");
+    format!(
+        "srx did not delete anything. To remove the Sharbh data:\n  1. Stop srxd: srx daemon stop --state-dir '{quoted}'\n  2. Check this directory, then delete it yourself: {shown}\nIt holds your chats and settings. You cannot undo the deletion."
+    )
 }
 
 fn verify_not_symlink_dir(path: &Path) -> Result<(), String> {
@@ -4874,6 +4875,18 @@ mod tests {
         resolve_skill_topic, yaml_quote,
     };
     use std::fs;
+
+    #[test]
+    fn uninstall_steps_say_that_nothing_is_deleted() {
+        let text = super::uninstall_steps(std::path::Path::new("/a b/it's"));
+        assert!(text.starts_with("srx did not delete anything."), "{text}");
+        assert!(
+            text.contains("srx daemon stop --state-dir '/a b/it'\\''s'\n"),
+            "{text}"
+        );
+        assert!(text.contains("delete it yourself: /a b/it's\n"), "{text}");
+        assert!(!text.contains("rm -"), "{text}");
+    }
 
     #[test]
     fn yaml_quote_and_weakening_allow_rule_harden_untrusted_inputs() {
