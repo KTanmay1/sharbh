@@ -208,7 +208,13 @@ pub fn reopen_native_window_preserving_sessions(
         appears_transparent: true,
         traffic_light_position: Some(point(px(14.0), px(14.0))),
     });
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let titlebar = Some(TitlebarOptions {
+        title: Some(SharedString::from("Sharbh")),
+        appears_transparent: true,
+        ..Default::default()
+    });
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let titlebar = Some(TitlebarOptions {
         title: Some(SharedString::from("Sharbh")),
         ..Default::default()
@@ -439,7 +445,13 @@ pub fn run_native_window_with_surface_config(
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(14.0), px(14.0))),
             });
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            let titlebar = Some(TitlebarOptions {
+                title: Some(SharedString::from("Sharbh")),
+                appears_transparent: true,
+                ..Default::default()
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let titlebar = Some(TitlebarOptions {
                 title: Some(SharedString::from("Sharbh")),
                 ..Default::default()
@@ -813,7 +825,13 @@ pub fn run_native_bench(
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(14.0), px(14.0))),
             });
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            let titlebar = Some(TitlebarOptions {
+                title: Some(SharedString::from("Sharbh Bench")),
+                appears_transparent: true,
+                ..Default::default()
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let titlebar = Some(TitlebarOptions {
                 title: Some(SharedString::from("Sharbh Bench")),
                 ..Default::default()

@@ -415,7 +415,50 @@ impl SharbhDesktopView {
     /// Marks the desktop window dormant (`0 Hz` pacing halt) or active.
     pub fn set_window_dormant(&mut self, dormant: bool) {
         self.window_dormant = dormant;
+        if dormant {
+            self.window_controls_hovered = false;
+            self.caption_zone_hovered = false;
+        }
         self.mark_region_dirty(PartRegion::StatusBar);
+    }
+
+    /// Updates top-edge hover state for auto-hide window icons with `8 px` exit hysteresis.
+    ///
+    /// Enters reveal when `pointer_y <= 36.0` and exits when `pointer_y > 44.0`.
+    /// Returns `true` only when hover state changed.
+    pub fn update_window_controls_hover(&mut self, pointer_y: f32) -> bool {
+        let next = if self.window_controls_hovered {
+            pointer_y <= 44.0
+        } else {
+            pointer_y <= 36.0
+        };
+        if next != self.window_controls_hovered {
+            self.window_controls_hovered = next;
+            if !next {
+                self.caption_zone_hovered = false;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns `true` when auto-hide window controls and canvas anchor icons should show.
+    #[must_use]
+    pub fn window_controls_revealed(&self) -> bool {
+        !self.shell.is_kiosk_tv()
+            && (self.window_controls_hovered
+                || self.caption_zone_hovered
+                || self.tab_strip.revealed
+                || self.win_chrome_fallback.high_contrast
+                || self.shell.theme_ref().is_high_contrast()
+                || self.workbench_surface_cfg.chrome_posture != srx_kit::ChromePosture::Canvas)
+    }
+
+    /// Returns the last visibility sent to `Window::set_native_titlebar_visibility`.
+    #[must_use]
+    pub const fn last_native_titlebar_visible(&self) -> Option<bool> {
+        self.last_native_titlebar_visible
     }
 
     /// Focuses a tile on the read-only TV kiosk wallboard grid (`INV-SURF-10`).

@@ -406,7 +406,7 @@ Execute four cleanly scoped, independently compilable stages:
 
 ### Stage 4 — Cross-OS Window Controls
 
-> **Status (`99ad915bf`):** Shipped on `origin/main` (`srx-sys::hardware` `WindowsChromeFallback`, `srx-kit::density` `resolve_window_controls`, `srx-ui` `WindowChromeState`, `render_macos_fullscreen_reveal_anchor`, and `render_platform_window_controls` wired into `chrome.rs` and `tabs.rs`).
+> **Status (`99ad915bf` + auto-hide follow-up):** Shipped on `origin/main` (`srx-sys::hardware` `WindowsChromeFallback`, `srx-kit::density` `resolve_window_controls`, `srx-ui` `WindowChromeState`, `render_macos_fullscreen_reveal_anchor`, and `render_platform_window_controls` wired into `chrome.rs` and `tabs.rs`). Auto-hide follow-up hides macOS traffic lights (`Window::set_native_titlebar_visibility`), Windows/Linux CSD buttons, and canvas anchors at rest in `ChromePosture::Canvas` with `<= 36 px` enter / `> 44 px` exit hover hysteresis.
 
 #### 21. `crates/srx-ui/src/gpui/chrome.rs` (Modify — isolated Stage 4 slice)
 

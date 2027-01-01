@@ -7179,21 +7179,16 @@ fn stage3_canvas_resting_anchors_ratio_f6_and_zone0_escalation() {
     assert!(vcx.refresh().is_ok());
 
     let drag_strip = must_some(vcx.debug_bounds("canvas-drag-strip"), "canvas-drag-strip");
-    let posture_anchor = must_some(
-        vcx.debug_bounds("canvas-anchor-posture"),
-        "canvas-anchor-posture",
-    );
-    let palette_anchor = must_some(
-        vcx.debug_bounds("canvas-anchor-palette"),
-        "canvas-anchor-palette",
-    );
-    assert!(f32::from(posture_anchor.size.width) >= 24.0);
-    assert!(f32::from(posture_anchor.size.height) >= 24.0);
-    assert!(f32::from(palette_anchor.size.width) >= 24.0);
-    assert!(f32::from(palette_anchor.size.height) >= 24.0);
     assert!(f32::from(drag_strip.size.width) >= 80.0);
+    // At rest in Canvas mode, all window icons and anchor buttons are auto-hidden.
+    assert!(vcx.debug_bounds("canvas-anchor-posture").is_none());
+    assert!(vcx.debug_bounds("canvas-anchor-palette").is_none());
+    assert!(vcx.debug_bounds("window-caption-controls").is_none());
     assert!(vcx.debug_bounds("status-bar").is_none());
     assert!(vcx.debug_bounds("titlebar").is_none());
+    view.read_with(vcx, |v, _| {
+        assert_eq!(v.last_native_titlebar_visible(), Some(false));
+    });
 
     let center_before = must_some(vcx.debug_bounds("center-stage"), "center-stage resting");
     let canvas_area = f64::from(f32::from(center_before.size.width))
@@ -7203,6 +7198,59 @@ fn stage3_canvas_resting_anchors_ratio_f6_and_zone0_escalation() {
         canvas_ratio_bps >= 9_300.0,
         "expected canvas_ratio_bps >= 9300, got {canvas_ratio_bps}"
     );
+
+    // Top-edge hover reveals window icons and anchor glyphs with 0 px layout shift and 8 px exit hysteresis.
+    view.update(vcx, |v, cx| {
+        assert!(v.update_window_controls_hover(12.0));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    let posture_anchor = must_some(
+        vcx.debug_bounds("canvas-anchor-posture"),
+        "canvas-anchor-posture hovered",
+    );
+    let palette_anchor = must_some(
+        vcx.debug_bounds("canvas-anchor-palette"),
+        "canvas-anchor-palette hovered",
+    );
+    assert!(f32::from(posture_anchor.size.width) >= 24.0);
+    assert!(f32::from(posture_anchor.size.height) >= 24.0);
+    assert!(f32::from(palette_anchor.size.width) >= 24.0);
+    assert!(f32::from(palette_anchor.size.height) >= 24.0);
+    view.read_with(vcx, |v, _| {
+        if cfg!(target_os = "macos") {
+            assert_eq!(v.last_native_titlebar_visible(), Some(true));
+        }
+    });
+    let center_hovered = must_some(vcx.debug_bounds("center-stage"), "center-stage hovered");
+    assert_eq!(center_before.origin.y, center_hovered.origin.y);
+    assert_eq!(center_before.size.height, center_hovered.size.height);
+
+    // Inside hysteresis band (36..=44 px) stays revealed; moving past 44 px auto-hides again.
+    view.update(vcx, |v, cx| {
+        assert!(!v.update_window_controls_hover(40.0));
+        assert!(v.update_window_controls_hover(120.0));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("canvas-anchor-posture").is_none());
+    assert!(vcx.debug_bounds("canvas-anchor-palette").is_none());
+    assert!(vcx.debug_bounds("window-caption-controls").is_none());
+    view.read_with(vcx, |v, _| {
+        assert_eq!(v.last_native_titlebar_visible(), Some(false));
+    });
+
+    // Dormant clears hover flags immediately.
+    view.update(vcx, |v, _cx| {
+        assert!(v.update_window_controls_hover(10.0));
+        v.caption_zone_hovered = true;
+        v.set_window_dormant(true);
+        assert!(!v.window_controls_hovered);
+        assert!(!v.caption_zone_hovered);
+        v.set_window_dormant(false);
+    });
 
     // Legacy zed chips stay absent even when status bar is peeked.
     view.update(vcx, |v, cx| {

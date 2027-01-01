@@ -44,7 +44,7 @@ Because [ADR-0049](./0049-speculate.md) and [ADR-0050](./0050-checkers.md) occup
 
 * **Positive:** Reuses `ChromePosture` and `pin_reasons: u8` with `0` new crates, `0` new wire opcodes, `0` SQLite migrations, and full `INV-SURF-02` / `OrgMdm` protection. All Rank-1 escalations pierce `Canvas` unconditionally.
 * **Trade-off:** Pointer-desktop users learn secondary shortcuts via `Cmd+Shift+P`, `FocusRegionRing` (`F6`), or hover unless they select `ChromePosture::Pinned`.
-* **Deferred:** Stage 3 desktop `chrome.rs` cleanup, legacy quota sidecar removal, and Stage 4 cross-OS window controls stay scoped in [design/canvas.md](../design/canvas.md). MacOS windowed traffic-light hiding remains deferred past Checkpoint `0D` / Track B `Prangri`.
+* **Deferred:** MacOS windowed traffic-light auto-hide, Windows caption controls, and Linux `Decorations::Client` auto-hide ship via stock GPUI `0.3.0` (`Window::set_native_titlebar_visibility`, `Window::window_decorations`, and `WindowControlArea`) with zero vendor forks.
 
 ## Alternatives Considered
 

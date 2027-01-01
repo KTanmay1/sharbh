@@ -18479,23 +18479,42 @@ fn stage4_cross_os_window_controls_and_fullscreen_anchor() {
     let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
     view.win_chrome_fallback = srx_sys::hardware::WindowsChromeFallback::default();
 
-    // macOS windowed reserves native traffic lights; fullscreen renders reveal anchor.
-    let mac_win = view.resolved_window_controls(
+    // macOS auto-hides traffic lights and fullscreen reveal anchor at rest; hover wakes them.
+    let mac_win_rest = view.resolved_window_controls(
         WindowChromePlatform::MacOs,
         WindowDecorationMode::Server,
         false,
         false,
     );
-    assert!(mac_win.reserve_macos_traffic_lights);
-    assert!(!mac_win.show_macos_fullscreen_reveal_anchor);
-    let mac_fs = view.resolved_window_controls(
+    assert!(!mac_win_rest.reserve_macos_traffic_lights);
+    assert!(!mac_win_rest.show_macos_fullscreen_reveal_anchor);
+    let mac_fs_rest = view.resolved_window_controls(
         WindowChromePlatform::MacOs,
         WindowDecorationMode::Server,
         true,
         false,
     );
-    assert!(!mac_fs.reserve_macos_traffic_lights);
-    assert!(mac_fs.show_macos_fullscreen_reveal_anchor);
+    assert!(!mac_fs_rest.reserve_macos_traffic_lights);
+    assert!(!mac_fs_rest.show_macos_fullscreen_reveal_anchor);
+
+    view.caption_zone_hovered = true;
+    let mac_win_hover = view.resolved_window_controls(
+        WindowChromePlatform::MacOs,
+        WindowDecorationMode::Server,
+        false,
+        false,
+    );
+    assert!(mac_win_hover.reserve_macos_traffic_lights);
+    assert!(!mac_win_hover.show_macos_fullscreen_reveal_anchor);
+    let mac_fs_hover = view.resolved_window_controls(
+        WindowChromePlatform::MacOs,
+        WindowDecorationMode::Server,
+        true,
+        false,
+    );
+    assert!(!mac_fs_hover.reserve_macos_traffic_lights);
+    assert!(mac_fs_hover.show_macos_fullscreen_reveal_anchor);
+    view.caption_zone_hovered = false;
 
     // Clicking the macOS fullscreen reveal anchor reveals AutoHide strip or opens MorphPopover.
     view.tab_strip.visibility = srx_kit::TabStripVisibility::AutoHide;
@@ -18505,15 +18524,15 @@ fn stage4_cross_os_window_controls_and_fullscreen_anchor() {
     view.toggle_fullscreen_reveal_anchor();
     assert!(!view.tab_strip.revealed);
 
-    // Windows resting keeps visible low-chroma Max (HTMAXBUTTON); hover/slate/HC wake Min/Close.
+    // Windows auto-hides Min/Max/Close at rest in Canvas; hover/slate/HC wake all three.
     let win_rest = view.resolved_window_controls(
         WindowChromePlatform::Windows,
         WindowDecorationMode::Server,
         false,
         false,
     );
-    assert!(win_rest.show_max_button && win_rest.windows_resting_low_chroma_max);
-    assert!(!win_rest.show_min_button && !win_rest.show_close_button);
+    assert!(!win_rest.show_min_button && !win_rest.show_max_button && !win_rest.show_close_button);
+    assert!(win_rest.windows_zero_ms_caption_wake && !win_rest.windows_resting_low_chroma_max);
 
     view.caption_zone_hovered = true;
     let win_hover = view.resolved_window_controls(
@@ -18533,7 +18552,7 @@ fn stage4_cross_os_window_controls_and_fullscreen_anchor() {
         false,
         false,
     );
-    assert!(win_slate.show_min_button && win_slate.show_close_button);
+    assert!(win_slate.show_min_button && win_slate.show_max_button && win_slate.show_close_button);
     view.win_chrome_fallback.slate_mode = false;
 
     view.win_chrome_fallback.high_contrast = true;
@@ -18543,16 +18562,33 @@ fn stage4_cross_os_window_controls_and_fullscreen_anchor() {
         false,
         false,
     );
-    assert!(win_hc.show_min_button && win_hc.show_close_button);
+    assert!(win_hc.show_min_button && win_hc.show_max_button && win_hc.show_close_button);
 
-    // Linux renders CSD caption widgets only under Decorations::Client.
+    // Linux tiling Server stays hidden even on hover; CSD auto-hides at rest and wakes on hover.
+    view.win_chrome_fallback.high_contrast = false;
+    view.caption_zone_hovered = true;
     let linux_srv = view.resolved_window_controls(
         WindowChromePlatform::Linux,
         WindowDecorationMode::Server,
         false,
         false,
     );
-    assert!(!linux_srv.show_min_button && !linux_srv.show_max_button);
+    assert!(
+        !linux_srv.show_min_button && !linux_srv.show_max_button && !linux_srv.show_close_button
+    );
+    view.caption_zone_hovered = false;
+    let linux_csd_rest = view.resolved_window_controls(
+        WindowChromePlatform::Linux,
+        WindowDecorationMode::Client,
+        false,
+        false,
+    );
+    assert!(
+        !linux_csd_rest.show_min_button
+            && !linux_csd_rest.show_max_button
+            && !linux_csd_rest.show_close_button
+    );
+    view.caption_zone_hovered = true;
     let linux_csd = view.resolved_window_controls(
         WindowChromePlatform::Linux,
         WindowDecorationMode::Client,

@@ -305,6 +305,8 @@ pub struct SharbhDesktopView {
     pub tab_overflow_open: bool,
     pub approval_beacon_popover_open: bool,
     pub caption_zone_hovered: bool,
+    pub window_controls_hovered: bool,
+    pub(crate) last_native_titlebar_visible: Option<bool>,
     pub win_chrome_fallback: srx_sys::hardware::WindowsChromeFallback,
     pub dynamic_type_scale: f32,
     pub(crate) terminal_prior_input: InputTarget,
@@ -559,7 +561,7 @@ impl SharbhDesktopView {
             decorations,
             is_fullscreen,
             kiosk_tv: self.shell.is_kiosk_tv(),
-            caption_zone_hovered: self.caption_zone_hovered,
+            caption_zone_hovered: self.caption_zone_hovered || self.window_controls_hovered,
             win_slate_mode: self.win_chrome_fallback.slate_mode,
             high_contrast: self.win_chrome_fallback.high_contrast
                 || self.shell.theme_ref().is_high_contrast(),
@@ -1151,6 +1153,8 @@ impl SharbhDesktopView {
             tab_overflow_open: false,
             approval_beacon_popover_open: false,
             caption_zone_hovered: false,
+            window_controls_hovered: false,
+            last_native_titlebar_visible: None,
             win_chrome_fallback: srx_sys::hardware::detect_windows_chrome_fallback(),
             dynamic_type_scale: 1.0,
             terminal_prior_input: InputTarget::None,
@@ -1257,6 +1261,9 @@ impl Render for SharbhDesktopView {
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 let mut dirty = this.update_resize(ev.position);
+                if this.update_window_controls_hover(f32::from(ev.position.y)) {
+                    dirty = true;
+                }
                 if this.shell.layout.mode == WorkspaceMode::ThreadFirst {
                     let pos = match this.tab_strip.orientation {
                         srx_kit::TabStripOrientation::Horizontal => f32::from(ev.position.y),
@@ -1497,15 +1504,27 @@ impl Render for SharbhDesktopView {
         self.sync_tab_strip_guards();
         let chrome_policy = self.resolved_chrome_policy();
         let win_chrome = crate::gpui::chrome::WindowChromeState::from_window(window);
+        let resting_canvas_strip = chrome_policy.mask.hide_top_bar
+            && self.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide
+            && !self.tab_strip.revealed
+            && !self.approval_beacon_popover_open;
+        let top_win_controls = self.resolved_window_controls(
+            win_chrome.platform,
+            win_chrome.decorations,
+            win_chrome.is_fullscreen,
+            !resting_canvas_strip,
+        );
+        let native_titlebar_visible =
+            win_chrome.is_fullscreen || top_win_controls.reserve_macos_traffic_lights;
+        if self.last_native_titlebar_visible != Some(native_titlebar_visible) {
+            window.set_native_titlebar_visibility(native_titlebar_visible);
+            self.last_native_titlebar_visible = Some(native_titlebar_visible);
+        }
         let raw_lock_active =
             (chrome_policy.pin_reasons & srx_kit::Zone0PinReason::PtyRawLockActive.bit()) != 0;
         let show_top_chrome = !self.distraction_free;
         if show_top_chrome {
-            if chrome_policy.mask.hide_top_bar
-                && self.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide
-                && !self.tab_strip.revealed
-                && !self.approval_beacon_popover_open
-            {
+            if resting_canvas_strip {
                 root = root.child(crate::gpui::chrome::render_canvas_drag_strip(
                     self,
                     win_chrome,

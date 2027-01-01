@@ -1826,7 +1826,7 @@ pub fn render_canvas_drag_strip(
         .items_center()
         .gap_1()
         .flex_shrink_0();
-    if !kiosk {
+    if !kiosk && view.window_controls_revealed() {
         anchors = anchors
             .child(
                 div()
