@@ -1824,14 +1824,9 @@ impl BuiltinWorkspaceTools {
             DEFAULT_CMD_TIMEOUT,
             &self.run_cancel,
         ) {
-            Ok(mut text) => {
-                if text.len() > MAX_CMD_OUTPUT_BYTES {
-                    let mut end = MAX_CMD_OUTPUT_BYTES;
-                    while !text.is_char_boundary(end) {
-                        end = end.saturating_sub(1);
-                    }
-                    text.truncate(end);
-                }
+            Ok(text) => {
+                // The runner already bounds output to MAX_CMD_OUTPUT_BYTES and
+                // adds a note when it cut the output or found non-UTF-8 bytes.
                 let (redacted, _) = cached_secret_matcher().redact(&text);
                 (true, redacted)
             }
@@ -1955,6 +1950,33 @@ fn drain_pipe_capped<R: std::io::Read>(mut reader: R, cap: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Bounds command output to `max_output_bytes` and adds a truthful note when the
+/// output was cut or held bytes that are not UTF-8. The notes come first, each on
+/// its own line, because the model gets only the start of a long tool result.
+fn bound_command_output(mut text: String, max_output_bytes: usize, non_utf8: bool) -> String {
+    let mut notes: Vec<String> = Vec::new();
+    if text.len() > max_output_bytes {
+        let mut end = max_output_bytes;
+        while !text.is_char_boundary(end) {
+            end = end.saturating_sub(1);
+        }
+        text.truncate(end);
+        notes.push(format!(
+            "[run_command: output reached the {max_output_bytes} byte cap and was cut; the command produced more]"
+        ));
+    }
+    if non_utf8 {
+        notes.push(
+            "[run_command: the output held bytes that are not UTF-8; they are shown as the U+FFFD replacement character]"
+                .to_owned(),
+        );
+    }
+    if notes.is_empty() {
+        return text;
+    }
+    format!("{}\n{text}", notes.join("\n"))
 }
 
 /// Direct-exec sandboxed [`CommandRunner`] (zero `sh -c` / `cmd.exe /c`, rejects `.bat`/`.cmd`/`.ps1`).
@@ -2172,6 +2194,8 @@ impl CommandRunner for OsCommandRunner {
         let stderr_bytes = stderr_handle
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
+        let non_utf8 = std::str::from_utf8(&stdout_bytes).is_err()
+            || std::str::from_utf8(&stderr_bytes).is_err();
         let mut combined = String::new();
         combined.push_str(&String::from_utf8_lossy(&stdout_bytes));
         if !stderr_bytes.is_empty() {
@@ -2180,14 +2204,8 @@ impl CommandRunner for OsCommandRunner {
             }
             combined.push_str(&String::from_utf8_lossy(&stderr_bytes));
         }
-        let (mut combined, _) = cached_secret_matcher().redact(&combined);
-        if combined.len() > max_output_bytes {
-            let mut end = max_output_bytes;
-            while !combined.is_char_boundary(end) {
-                end = end.saturating_sub(1);
-            }
-            combined.truncate(end);
-        }
+        let (combined, _) = cached_secret_matcher().redact(&combined);
+        let combined = bound_command_output(combined, max_output_bytes, non_utf8);
         if code != 0 {
             return Err(format!("exit status: {code}: {combined}"));
         }
@@ -5448,7 +5466,14 @@ mod batch_ag_tests {
                     Duration::from_secs(2),
                 )
                 .unwrap_or_else(|e| panic!("echo failed: {e}"));
-            assert!(truncated.len() <= 8);
+            assert!(
+                truncated.ends_with("\n01234567"),
+                "kept the first 8 bytes of output: {truncated:?}"
+            );
+            assert!(
+                truncated.contains("byte cap and was cut"),
+                "truncated output must carry a note, not look complete: {truncated:?}"
+            );
 
             let timed_out = runner.run(
                 "/bin/sleep",
@@ -5618,6 +5643,30 @@ mod batch_ag_tests {
         assert!(out.contains("is cut"), "missing lone-cut-line note");
         assert!(out.contains("1:"), "lone line content was dropped");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bound_command_output_flags_truncation_and_non_utf8() {
+        let long = "a".repeat(100);
+        let out = bound_command_output(long, 40, true);
+        assert!(
+            out.ends_with(&format!("\n{}", "a".repeat(40))),
+            "must keep the first 40 bytes: {out}"
+        );
+        assert!(
+            out.contains("output reached the 40 byte cap and was cut"),
+            "missing truncation note: {out}"
+        );
+        assert!(out.contains("not UTF-8"), "missing non-UTF-8 note: {out}");
+    }
+
+    #[test]
+    fn bound_command_output_is_silent_when_complete_and_utf8() {
+        let out = bound_command_output("small output".to_owned(), 1024, false);
+        assert_eq!(
+            out, "small output",
+            "must add no note when nothing was cut or altered"
+        );
     }
 
     #[test]

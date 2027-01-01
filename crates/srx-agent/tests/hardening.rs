@@ -780,3 +780,52 @@ fn os_command_runner_rejects_canonical_invisible_program_chars() {
         );
     }
 }
+
+#[test]
+fn os_command_runner_marks_truncated_output() {
+    use srx_agent::{CommandRunner, OsCommandRunner};
+    use srx_proto::{EgressTier, SandboxTier};
+
+    let runner = OsCommandRunner;
+    let cwd = std::env::temp_dir();
+    // `seq 1 40000` prints far more than the 64 KiB cap, so it must be cut.
+    let res = runner.run(
+        "/usr/bin/seq",
+        &["1".to_owned(), "40000".to_owned()],
+        &cwd,
+        SandboxTier::Tier2OsSandbox,
+        EgressTier::AirgapLocal,
+        64 * 1024,
+        std::time::Duration::from_secs(20),
+    );
+    let out = res.unwrap_or_else(|e| panic!("seq run failed: {e}"));
+    assert!(
+        out.contains("byte cap and was cut"),
+        "truncated output must carry a note; tail: {}",
+        &out[out.len().saturating_sub(160)..]
+    );
+}
+
+#[test]
+fn os_command_runner_marks_non_utf8_output() {
+    use srx_agent::{CommandRunner, OsCommandRunner};
+    use srx_proto::{EgressTier, SandboxTier};
+
+    let runner = OsCommandRunner;
+    let cwd = std::env::temp_dir();
+    // `printf \377\376x` emits bytes 0xFF 0xFE that are not valid UTF-8.
+    let res = runner.run(
+        "/usr/bin/printf",
+        &["\\377\\376x".to_owned()],
+        &cwd,
+        SandboxTier::Tier2OsSandbox,
+        EgressTier::AirgapLocal,
+        64 * 1024,
+        std::time::Duration::from_secs(10),
+    );
+    let out = res.unwrap_or_else(|e| panic!("printf run failed: {e}"));
+    assert!(
+        out.contains("not UTF-8"),
+        "non-UTF-8 output must carry a note: {out:?}"
+    );
+}
