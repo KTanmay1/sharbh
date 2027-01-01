@@ -5484,7 +5484,74 @@ fn run_cli_miri(args: &[String]) -> Result<ExitCode, String> {
 const DEFAULT_IDLE_LEASE_MS: u64 = 5_000;
 const MAX_IDLE_LEASE_MS: u64 = 60_000;
 
-fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
+fn sanitize_idle_text(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if c.is_control() || srx_proto::is_invisible_or_control(c) {
+            continue;
+        }
+        if out.len().saturating_add(c.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn validate_idle_cache_db_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+    {
+        return Err("--cache-db must be non-empty and free of control or invisible characters".to_owned());
+    }
+    let path = PathBuf::from(raw);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("--cache-db must not contain parent-directory traversal".to_owned());
+    }
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err("--cache-db must not be a symlink or non-regular file".to_owned());
+    }
+    Ok(path)
+}
+
+fn parse_idle_args(args: &[String]) -> Result<(u64, Option<PathBuf>), String> {
     let mut lease_ms: Option<u64> = None;
     let mut cache_db: Option<PathBuf> = None;
 
@@ -5493,9 +5560,12 @@ fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
         match args[i].as_str() {
             "--lease-ms" => {
                 let raw = next_flag(args, &mut i, "--lease-ms")?;
-                let parsed = raw
-                    .parse::<u64>()
-                    .map_err(|_| format!("invalid --lease-ms value: {raw}"))?;
+                let parsed = raw.parse::<u64>().map_err(|_| {
+                    format!(
+                        "invalid --lease-ms value: {}",
+                        sanitize_idle_text(raw, 128)
+                    )
+                })?;
                 if parsed == 0 || parsed > MAX_IDLE_LEASE_MS {
                     return Err(format!(
                         "--lease-ms must be in 1..={MAX_IDLE_LEASE_MS}, got {parsed}"
@@ -5503,20 +5573,32 @@ fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
                 }
                 set_once(&mut lease_ms, parsed, "--lease-ms")?;
             }
-            "--cache-db" => set_once(
-                &mut cache_db,
-                PathBuf::from(next_flag(args, &mut i, "--cache-db")?),
-                "--cache-db",
-            )?,
-            other => return Err(format!("unknown idle option: {other}")),
+            "--cache-db" => {
+                let raw = next_flag(args, &mut i, "--cache-db")?;
+                let validated = validate_idle_cache_db_path(raw)?;
+                set_once(&mut cache_db, validated, "--cache-db")?;
+            }
+            other => {
+                return Err(format!(
+                    "unknown idle option: {}",
+                    sanitize_idle_text(other, 128)
+                ));
+            }
         }
         i += 1;
     }
 
-    let lease_ms = lease_ms.unwrap_or(DEFAULT_IDLE_LEASE_MS);
+    Ok((lease_ms.unwrap_or(DEFAULT_IDLE_LEASE_MS), cache_db))
+}
+
+fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
+    let (lease_ms, cache_db) = parse_idle_args(args)?;
     let backend = SteLintBackend::new(SteGlossary::default());
     let cache = match cache_db {
-        Some(ref path) => Some(SqliteVerifyCache::open(path).map_err(|e| e.to_string())?),
+        Some(ref path) => Some(
+            SqliteVerifyCache::open(path)
+                .map_err(|e| sanitize_idle_text(&e.to_string(), 256))?,
+        ),
         None => None,
     };
 
@@ -5524,7 +5606,7 @@ fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
     let _ = std::io::Write::flush(&mut std::io::stdout());
 
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let _ = std::thread::Builder::new()
+    match std::thread::Builder::new()
         .name("srx-verify-idle-stdin".to_owned())
         .spawn(move || {
             let mut stdin = std::io::stdin();
@@ -5536,8 +5618,14 @@ fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
                 }
             }
             let _ = tx.send(());
-        });
-    let _ = rx.recv_timeout(Duration::from_millis(lease_ms));
+        }) {
+        Ok(_) => {
+            let _ = rx.recv_timeout(Duration::from_millis(lease_ms));
+        }
+        Err(_) => {
+            std::thread::sleep(Duration::from_millis(lease_ms));
+        }
+    }
 
     drop(cache);
     drop(backend);
@@ -5873,6 +5961,30 @@ mod batch_af_tests {
         assert!(run_cli_idle(&args(&["--lease-ms", "abc"])).is_err());
         assert!(run_cli_idle(&args(&["--lease-ms", "5", "--lease-ms", "5"])).is_err());
         assert!(run_cli_idle(&args(&["--unknown"])).is_err());
+
+        // Sanitize ANSI and BiDi sequences in unknown flag and invalid lease errors.
+        let bad_flag = parse_idle_args(&args(&["--evil\x1b[31m\u{202e}flag"]));
+        assert!(matches!(bad_flag, Err(ref msg) if !msg.contains('\x1b') && !msg.contains('\u{202e}')));
+        let bad_lease = parse_idle_args(&args(&["--lease-ms", "bad\x1b[31m\u{202e}"]));
+        assert!(matches!(bad_lease, Err(ref msg) if !msg.contains('\x1b') && !msg.contains('\u{202e}')));
+
+        // Reject traversal, control/invisible chars, and symlink --cache-db paths.
+        assert!(parse_idle_args(&args(&["--cache-db", ""])).is_err());
+        assert!(parse_idle_args(&args(&["--cache-db", "../evil.db"])).is_err());
+        assert!(parse_idle_args(&args(&["--cache-db", "a\u{202e}b.db"])).is_err());
+        assert!(parse_idle_args(&args(&["--cache-db", "a\x07b.db"])).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let dir = temp_dir("idle-symlink");
+            let real = dir.join("real.db");
+            fs::write(&real, b"").unwrap_or_else(|e| panic!("write real: {e}"));
+            let link = dir.join("link.db");
+            symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(parse_idle_args(&args(&["--cache-db", &link.to_string_lossy()])).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
         let ok = run_cli_idle(&args(&["--lease-ms", "5"]));
         assert_eq!(ok, Ok(ExitCode::SUCCESS));
     }
