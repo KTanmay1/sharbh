@@ -247,6 +247,75 @@ mod unix_cli_tests {
     }
 
     #[test]
+    fn live_headless_prompt_with_continue_stays_in_the_newest_chat() {
+        let Some(srxd_bin) = find_srxd() else {
+            eprintln!("skipping headless --continue test: sibling srxd binary not yet built");
+            return;
+        };
+        let state_dir = temp_dir("hc-s");
+        let work_dir = temp_dir("hc-w");
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let _daemon = Daemon(
+            Command::new(srxd_bin)
+                .args(["--state-dir", &state_str, "--workspace"])
+                .arg(&work_dir)
+                .env("HOME", &state_str)
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sock.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock.exists(), "srxd client.sock did not appear");
+
+        // No model is configured, so the turn prints guidance. The chat ID is still real.
+        let session_of = |extra: &[&str]| -> String {
+            let out = Command::new(srx_bin())
+                .args(["-p", "hello", "--output-format", "json", "--state-dir"])
+                .arg(&state_dir)
+                .args(extra)
+                .current_dir(&work_dir)
+                .env("HOME", &state_str)
+                .output()
+                .unwrap_or_else(|e| panic!("run srx -p: {e}"));
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            serde_json::from_str::<serde_json::Value>(stdout.trim())
+                .ok()
+                .and_then(|v| v["session_id"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no session_id in {stdout:?}; stderr={}",
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                })
+        };
+        // Without a chat, --continue starts one.
+        let first = session_of(&["--continue"]);
+        assert_eq!(
+            session_of(&["--continue"]),
+            first,
+            "--continue must reuse the chat"
+        );
+        let second = session_of(&[]);
+        assert_ne!(second, first, "a plain prompt starts a new chat");
+        assert_eq!(
+            session_of(&["-c"]),
+            second,
+            "-c must select the newest chat"
+        );
+        assert_eq!(
+            session_of(&["-c", "--session", &first]),
+            first,
+            "an explicit chat comes first"
+        );
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
     fn live_srx_sessions_show_bad_id_shows_clean_message_not_envelope() {
         let Some(srxd_bin) = find_srxd() else {
             eprintln!("skipping sessions-error test: sibling srxd binary not yet built");

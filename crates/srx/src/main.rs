@@ -2261,7 +2261,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 "General" => "General",
                 _ => "Build",
             };
-            let sid = if let Some(existing) = validated_session_id {
+            let existing_session_id = match validated_session_id {
+                None if cli.continue_last => opencode_cli::newest_chat_session_id(&state_dir)?,
+                explicit => explicit,
+            };
+            let sid = if let Some(existing) = existing_session_id {
                 existing
             } else {
                 let session_repo_id = std::fs::canonicalize(&workspace_root)
@@ -2314,6 +2318,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let mut events_started = false;
             let mut events_shown = 0usize;
             let mut shown = 0usize;
+            // Record stream.txt identity before the turn and only stream once this turn
+            // rewrites the file, so a resumed turn never shows the previous turn's text.
+            // This mirrors the terminal app's new-turn detection (turn_write_seen).
+            let stream_baseline = std::fs::metadata(&stream_path)
+                .ok()
+                .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+            let mut turn_started = false;
             // Headless `srx -p` watches Ctrl-C (SIGINT) and SIGTERM, so a signal or
             // a `timeout`-killed one-shot stops the turn in srxd instead of leaving
             // it to run on. The interrupt notes go to stderr, so stdout stays clean
@@ -2322,6 +2333,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 opencode_cli::run_turn_with_interrupt(&state_dir, &sid, req, true, || {
                     if fmt == "json" {
                         return;
+                    }
+                    if !turn_started {
+                        let current = std::fs::metadata(&stream_path)
+                            .ok()
+                            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+                        turn_started = opencode_cli::turn_write_seen(stream_baseline, current);
+                        if !turn_started {
+                            return;
+                        }
                     }
                     if let Some(text) = srx_sys::read_regular_file_capped(
                         &stream_path,
@@ -2442,31 +2462,30 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     // The live stream is a preview; `assistant_text` is authoritative
                     // and also holds trailing notes (Quick Check, Patch applied, Apply
                     // failed, interrupt, model errors) the stream file never receives.
-                    // Print whatever of the final text the preview did not already show.
-                    let streamed = srx_sys::read_regular_file_capped(
-                        &stream_path,
-                        4 * 1024 * 1024,
-                        "cuj1-stream",
-                    )
-                    .ok()
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .unwrap_or_default();
-                    if streamed.len() > shown && streamed.is_char_boundary(shown) {
-                        print!("{}", &streamed[shown..]);
-                        shown = streamed.len();
-                    }
-                    if shown == 0 {
-                        println!("{assistant_text}");
+                    // Until this turn rewrites stream.txt the file still holds the
+                    // previous turn's text, so read it only once this turn's write was
+                    // seen; otherwise the authoritative text is shown whole.
+                    let streamed = if turn_started {
+                        srx_sys::read_regular_file_capped(
+                            &stream_path,
+                            4 * 1024 * 1024,
+                            "cuj1-stream",
+                        )
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .unwrap_or_default()
                     } else {
-                        let tail = opencode_cli::unshown_suffix(&streamed, &assistant_text);
-                        // A zero overlap means the preview diverged from the final
-                        // text; separate the authoritative text onto its own line.
-                        if tail.len() == assistant_text.len() && !tail.is_empty() {
-                            println!();
-                        }
-                        print!("{tail}");
-                        println!();
-                    }
+                        String::new()
+                    };
+                    print!(
+                        "{}",
+                        opencode_cli::finish_headless_text(
+                            turn_started,
+                            &streamed,
+                            shown,
+                            &assistant_text,
+                        )
+                    );
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
             }
