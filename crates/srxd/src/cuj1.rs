@@ -729,6 +729,13 @@ fn status_after(detail: &str, marker: &str) -> Option<u16> {
 fn model_failure_note(reason: &str) -> Option<String> {
     let detail = transport_detail(reason)?;
     if let Some(status) = status_after(detail, "permission denied with HTTP ") {
+        if status == 403 {
+            // The server knows the key but denies access, as `403_forbidden` in the pool logic.
+            return Some(
+                "The model refused access (HTTP 403). Check the account access to this model, then retry."
+                    .to_owned(),
+            );
+        }
         return Some(format!(
             "The model refused the key (HTTP {status}). Check the model key, then retry."
         ));
@@ -747,6 +754,13 @@ fn model_failure_note(reason: &str) -> Option<String> {
             return Some(format!(
                 "The model server failed (HTTP {status}). Retry later."
             ));
+        }
+        if status == 400 {
+            // Name the usual causes. The body of the server is not shown.
+            return Some(
+                "The model rejected the request (HTTP 400). Shorten the input or check the model name."
+                    .to_owned(),
+            );
         }
         return Some(format!("The model request failed (HTTP {status})."));
     }
@@ -3672,6 +3686,19 @@ mod tests {
         assert!(key.contains("HTTP 401"), "key: {key}");
         assert!(key.contains("model key"), "key: {key}");
 
+        // A 403 is "forbidden", not a bad key: it must name access, not the key,
+        // so the user does not re-check a working key. (RFC 9110; pool logic maps
+        // 403 to `403_forbidden`, 401 to `401_unauthorized`.)
+        let forbidden =
+            model_failure_note("TransportError { detail: \"permission denied with HTTP 403\" }")
+                .unwrap_or_default();
+        assert!(forbidden.contains("HTTP 403"), "forbidden: {forbidden}");
+        assert!(forbidden.contains("access"), "forbidden: {forbidden}");
+        assert!(
+            !forbidden.contains("Check the model key"),
+            "403 must not send the user to re-check the key: {forbidden}"
+        );
+
         let rate = model_failure_note(
             "TransportError { detail: \"rate limited with retry delay 2000 ms\" }",
         )
@@ -3688,6 +3715,34 @@ mod tests {
         .unwrap_or_default();
         assert!(server.contains("HTTP 500"), "server: {server}");
         assert!(!server.contains("oops"), "server body leaked: {server}");
+
+        // A 400 is a rejected request, not a bare transport failure: it must name
+        // a next step and must not copy the server body. (HTTP 400 covers an input
+        // too long or a wrong model name.)
+        let bad_request = model_failure_note(
+            "TransportError { detail: \"transport failed: unexpected HTTP status 400: tokens 9000 > 8192\" }",
+        )
+        .unwrap_or_default();
+        assert!(
+            bad_request.contains("HTTP 400"),
+            "bad_request: {bad_request}"
+        );
+        assert!(
+            bad_request.to_lowercase().contains("shorten"),
+            "400 must name a next step: {bad_request}"
+        );
+        assert!(
+            !bad_request.contains("9000") && !bad_request.contains("8192"),
+            "400 leaked server body: {bad_request}"
+        );
+
+        // A 404 keeps the exact literal that the caller enrichment couples to, so
+        // the "model not on the server" message still appends.
+        let not_found = model_failure_note(
+            "TransportError { detail: \"transport failed: unexpected HTTP status 404\" }",
+        )
+        .unwrap_or_default();
+        assert_eq!(not_found, "The model request failed (HTTP 404).");
 
         let refused = model_failure_note(
             "TransportError { detail: \"transport failed: connect 127.0.0.1:9              Connection refused\" }",
