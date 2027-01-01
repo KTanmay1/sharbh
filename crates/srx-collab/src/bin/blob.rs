@@ -49,12 +49,54 @@ fn sanitize_cli_arg(raw: &str) -> String {
     cleaned[..end].to_owned()
 }
 
+fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "CONIN$"
+            | "CONOUT$"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_cli_dir(raw: &str, flag: &str) -> Result<PathBuf, String> {
     let path = Path::new(raw);
-    if raw.is_empty()
+    if raw.trim().is_empty()
         || raw.len() > MAX_CLI_DIR_BYTES
         || raw.starts_with('-')
-        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || path.components().any(|c| match c {
+            Component::ParentDir => true,
+            Component::Normal(seg) => seg.to_str().is_some_and(is_windows_reserved_stem),
+            _ => false,
+        })
         || raw
             .chars()
             .any(|c| c.is_control() || is_invisible_cli_char(c))
@@ -2107,5 +2149,24 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_cli_dir_rejects_blank_and_windows_reserved_segments() {
+        for bad in [
+            "   ",
+            "CONIN$/cas",
+            "CONOUT$",
+            "dir/NUL/x",
+            "com0",
+            "lpt0.dir",
+            "dir/con .d",
+        ] {
+            assert!(
+                validate_cli_dir(bad, "--cas-dir").is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(validate_cli_dir("dir/console-01", "--cas-dir").is_ok());
     }
 }
