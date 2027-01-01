@@ -357,6 +357,20 @@ fn map_sublime_command(cmd: &str) -> Option<&'static str> {
         "keep_odd_cursors" => Some("editor.keep_odd_cursors"),
         "align_on_pipe" => Some("editor.align_on_pipe"),
         "align_on_comma" => Some("editor.align_on_comma"),
+        "sort_lines_by_extension_desc" => Some("editor.sort_lines_by_extension_desc"),
+        "split_lines_on_colon" => Some("editor.split_lines_on_colon"),
+        "join_lines_colon" => Some("editor.join_lines_colon"),
+        "double_space_lines" => Some("editor.double_space_lines"),
+        "oct_to_hex" => Some("editor.oct_to_hex"),
+        "hex_to_oct" => Some("editor.hex_to_oct"),
+        "oct_to_bin" => Some("editor.oct_to_bin"),
+        "bin_to_oct" => Some("editor.bin_to_oct"),
+        "unique_words_per_line" => Some("editor.unique_words_per_line"),
+        "sort_words_per_line_desc" => Some("editor.sort_words_per_line_desc"),
+        "split_selections_into_words" => Some("editor.split_selections_into_words"),
+        "split_selections_into_chars" => Some("editor.split_selections_into_chars"),
+        "toggle_trailing_colon" => Some("editor.toggle_trailing_colon"),
+        "toggle_trailing_period" => Some("editor.toggle_trailing_period"),
         _ => None,
     }
 }
@@ -687,6 +701,20 @@ fn is_allowed_sublime_command_id(cmd_id: &str) -> bool {
             | "editor.keep_odd_cursors"
             | "editor.align_on_pipe"
             | "editor.align_on_comma"
+            | "editor.sort_lines_by_extension_desc"
+            | "editor.split_lines_on_colon"
+            | "editor.join_lines_colon"
+            | "editor.double_space_lines"
+            | "editor.oct_to_hex"
+            | "editor.hex_to_oct"
+            | "editor.oct_to_bin"
+            | "editor.bin_to_oct"
+            | "editor.unique_words_per_line"
+            | "editor.sort_words_per_line_desc"
+            | "editor.split_selections_into_words"
+            | "editor.split_selections_into_chars"
+            | "editor.toggle_trailing_colon"
+            | "editor.toggle_trailing_period"
     )
 }
 
@@ -3510,6 +3538,52 @@ command = "editor.add_next_match"
             import_sublime_keymap_jsonc(raw).unwrap_or_else(|e| panic!("import failed: {e}"));
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].command_id, "editor.align_on_pipe");
+        assert_eq!(report.blocked_safety_chords.len(), 2);
+    }
+
+    #[test]
+    fn wave6g_ext_desc_colon_double_space_radix_words_split_and_suffix_mappings() {
+        let cases = [
+            (
+                "sort_lines_by_extension_desc",
+                "editor.sort_lines_by_extension_desc",
+            ),
+            ("split_lines_on_colon", "editor.split_lines_on_colon"),
+            ("join_lines_colon", "editor.join_lines_colon"),
+            ("double_space_lines", "editor.double_space_lines"),
+            ("oct_to_hex", "editor.oct_to_hex"),
+            ("hex_to_oct", "editor.hex_to_oct"),
+            ("oct_to_bin", "editor.oct_to_bin"),
+            ("bin_to_oct", "editor.bin_to_oct"),
+            ("unique_words_per_line", "editor.unique_words_per_line"),
+            (
+                "sort_words_per_line_desc",
+                "editor.sort_words_per_line_desc",
+            ),
+            (
+                "split_selections_into_words",
+                "editor.split_selections_into_words",
+            ),
+            (
+                "split_selections_into_chars",
+                "editor.split_selections_into_chars",
+            ),
+            ("toggle_trailing_colon", "editor.toggle_trailing_colon"),
+            ("toggle_trailing_period", "editor.toggle_trailing_period"),
+        ];
+        for (sub_cmd, srx_cmd) in cases {
+            assert_eq!(map_sublime_command(sub_cmd), Some(srx_cmd));
+            assert!(is_allowed_sublime_command_id(srx_cmd));
+        }
+        let raw = r#"[
+            { "keys": ["alt+a"], "command": "oct_to_hex" },
+            { "keys": ["escape"], "command": "toggle_trailing_colon" },
+            { "keys": ["super+alt+c"], "command": "split_selections_into_words" }
+        ]"#;
+        let (rules, report) =
+            import_sublime_keymap_jsonc(raw).unwrap_or_else(|e| panic!("import failed: {e}"));
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].command_id, "editor.split_selections_into_words");
         assert_eq!(report.blocked_safety_chords.len(), 2);
     }
 }

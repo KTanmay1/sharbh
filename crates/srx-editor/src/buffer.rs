@@ -2742,6 +2742,8 @@ impl MultiCursorState {
                     | TextCodecOp::KeepLettersOnly
                     | TextCodecOp::KeepAlphanumeric
                     | TextCodecOp::SortWordsPerLine
+                    | TextCodecOp::UniqueWordsPerLine
+                    | TextCodecOp::SortWordsPerLineDesc
             );
         if full_buf_fallback {
             if total > 0 {
@@ -3718,6 +3720,103 @@ impl MultiCursorState {
         self.selections = next;
         self.primary = self.primary.min(self.selections.len().saturating_sub(1));
         dropped
+    }
+
+    /// Splits each non-empty selection into word selections (alphanumeric or `_`).
+    /// Carets and selections without word characters remain unchanged.
+    pub fn split_selections_into_words(&mut self, buf: &RopeBuffer) -> Result<bool, BufferError> {
+        let total_chars = buf.len_chars().0 as usize;
+        if total_chars == 0 {
+            return Ok(false);
+        }
+        let before_sels = self.selections.clone();
+        let before_primary = self.primary;
+        let mut next = Vec::with_capacity(self.selections.len());
+        for sel in &self.selections {
+            let (sc, ec) = sel.ordered();
+            let start = (sc.0 as usize).min(total_chars);
+            let end = (ec.0 as usize).min(total_chars);
+            if start >= end {
+                next.push(*sel);
+                continue;
+            }
+            let mut found = false;
+            let mut i = start;
+            while i < end && next.len() < MAX_MULTI_CURSOR_LIMIT {
+                while i < end {
+                    let ch = buf.rope.char(i);
+                    if ch.is_alphanumeric() || ch == '_' {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i >= end {
+                    break;
+                }
+                let word_start = i;
+                while i < end {
+                    let ch = buf.rope.char(i);
+                    if !(ch.is_alphanumeric() || ch == '_') {
+                        break;
+                    }
+                    i += 1;
+                }
+                next.push(CursorSelection {
+                    anchor: CharOffset(word_start as u64),
+                    head: CharOffset(i as u64),
+                    preferred_col: None,
+                });
+                found = true;
+            }
+            if !found && next.len() < MAX_MULTI_CURSOR_LIMIT {
+                next.push(*sel);
+            }
+        }
+        if next.is_empty() {
+            return Ok(false);
+        }
+        self.selections = next;
+        self.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+        Ok(self.selections != before_sels || self.primary != before_primary)
+    }
+
+    /// Splits each non-empty selection into single-character selections, capped at
+    /// [`MAX_MULTI_CURSOR_LIMIT`]. Carets remain unchanged.
+    pub fn split_selections_into_chars(&mut self, buf: &RopeBuffer) -> Result<bool, BufferError> {
+        let total_chars = buf.len_chars().0 as usize;
+        if total_chars == 0 {
+            return Ok(false);
+        }
+        let before_sels = self.selections.clone();
+        let before_primary = self.primary;
+        let mut next = Vec::with_capacity(self.selections.len());
+        for sel in &self.selections {
+            let (sc, ec) = sel.ordered();
+            let start = (sc.0 as usize).min(total_chars);
+            let end = (ec.0 as usize).min(total_chars);
+            if start >= end {
+                if next.len() < MAX_MULTI_CURSOR_LIMIT {
+                    next.push(*sel);
+                }
+                continue;
+            }
+            for i in start..end {
+                if next.len() >= MAX_MULTI_CURSOR_LIMIT {
+                    break;
+                }
+                next.push(CursorSelection {
+                    anchor: CharOffset(i as u64),
+                    head: CharOffset((i + 1) as u64),
+                    preferred_col: None,
+                });
+            }
+        }
+        if next.is_empty() {
+            return Ok(false);
+        }
+        self.selections = next;
+        self.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+        Ok(self.selections != before_sels || self.primary != before_primary)
     }
 
     /// Selects each touched line's non-whitespace content (excluding leading spaces/tabs and EOL).
@@ -6377,6 +6476,10 @@ pub enum LinePermuteOp {
     SplitOnTab,
     ToggleNumberedList,
     SortByExtension,
+    SortByExtensionDesc,
+    SplitOnColon,
+    JoinLinesColon,
+    DoubleSpaceLines,
 }
 
 /// Pure-Rust text encoding/decoding operations supported by [`apply_text_codec`].
@@ -6440,6 +6543,12 @@ pub enum TextCodecOp {
     KeepLettersOnly,
     KeepAlphanumeric,
     SortWordsPerLine,
+    OctToHex,
+    HexToOct,
+    OctToBin,
+    BinToOct,
+    UniqueWordsPerLine,
+    SortWordsPerLineDesc,
 }
 
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -7451,6 +7560,77 @@ pub fn apply_text_codec(input: &str, op: TextCodecOp) -> Option<String> {
                         a.to_lowercase()
                             .cmp(&b.to_lowercase())
                             .then_with(|| a.cmp(b))
+                    });
+                    let joined = words.join(" ");
+                    if has_cr {
+                        format!("{joined}\r")
+                    } else {
+                        joined
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        TextCodecOp::OctToHex => parse_signed_radix(input, 8, Some(("0o", "0O"))).map(|n| {
+            if n < 0 {
+                format!("-0x{:x}", n.unsigned_abs())
+            } else {
+                format!("0x{:x}", n.unsigned_abs())
+            }
+        }),
+        TextCodecOp::HexToOct => parse_signed_radix(input, 16, Some(("0x", "0X"))).map(|n| {
+            if n < 0 {
+                format!("-0o{:o}", n.unsigned_abs())
+            } else {
+                format!("0o{:o}", n.unsigned_abs())
+            }
+        }),
+        TextCodecOp::OctToBin => parse_signed_radix(input, 8, Some(("0o", "0O"))).map(|n| {
+            if n < 0 {
+                format!("-0b{:b}", n.unsigned_abs())
+            } else {
+                format!("0b{:b}", n.unsigned_abs())
+            }
+        }),
+        TextCodecOp::BinToOct => parse_signed_radix(input, 2, Some(("0b", "0B"))).map(|n| {
+            if n < 0 {
+                format!("-0o{:o}", n.unsigned_abs())
+            } else {
+                format!("0o{:o}", n.unsigned_abs())
+            }
+        }),
+        TextCodecOp::UniqueWordsPerLine => Some(
+            input
+                .split('\n')
+                .map(|line| {
+                    let has_cr = line.ends_with('\r');
+                    let core = line.strip_suffix('\r').unwrap_or(line);
+                    let mut seen = std::collections::HashSet::new();
+                    let words: Vec<&str> = core
+                        .split_whitespace()
+                        .filter(|w| seen.insert(*w))
+                        .collect();
+                    let joined = words.join(" ");
+                    if has_cr {
+                        format!("{joined}\r")
+                    } else {
+                        joined
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        TextCodecOp::SortWordsPerLineDesc => Some(
+            input
+                .split('\n')
+                .map(|line| {
+                    let has_cr = line.ends_with('\r');
+                    let core = line.strip_suffix('\r').unwrap_or(line);
+                    let mut words: Vec<&str> = core.split_whitespace().collect();
+                    words.sort_by(|a, b| {
+                        b.to_lowercase()
+                            .cmp(&a.to_lowercase())
+                            .then_with(|| b.cmp(a))
                     });
                     let joined = words.join(" ");
                     if has_cr {
@@ -8806,6 +8986,35 @@ pub fn permute_lines_edits(
                 replacement: out,
             }]);
         }
+        LinePermuteOp::JoinLinesColon => {
+            let joined: Vec<&str> = body
+                .split('\n')
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let mut out = joined.join(": ");
+            if trailing_nl && !joined.is_empty() {
+                out.push('\n');
+            }
+            return Ok(vec![TextEdit {
+                range,
+                replacement: out,
+            }]);
+        }
+        LinePermuteOp::DoubleSpaceLines => {
+            let split: Vec<&str> = body
+                .split('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .collect();
+            let mut out = split.join("\n\n");
+            if trailing_nl && !split.is_empty() {
+                out.push('\n');
+            }
+            return Ok(vec![TextEdit {
+                range,
+                replacement: out,
+            }]);
+        }
         LinePermuteOp::SplitOnSemicolon => {
             let split: Vec<&str> = body
                 .split('\n')
@@ -8813,6 +9022,26 @@ pub fn permute_lines_edits(
                     line.strip_suffix('\r')
                         .unwrap_or(line)
                         .split(';')
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                })
+                .collect();
+            let mut out = split.join("\n");
+            if trailing_nl && !split.is_empty() {
+                out.push('\n');
+            }
+            return Ok(vec![TextEdit {
+                range,
+                replacement: out,
+            }]);
+        }
+        LinePermuteOp::SplitOnColon => {
+            let split: Vec<&str> = body
+                .split('\n')
+                .flat_map(|line| {
+                    line.strip_suffix('\r')
+                        .unwrap_or(line)
+                        .split(':')
                         .map(str::trim)
                         .filter(|p| !p.is_empty())
                 })
@@ -9216,6 +9445,24 @@ pub fn permute_lines_edits(
                 ))
             });
         }
+        LinePermuteOp::SortByExtensionDesc => {
+            lines.sort_by(|a, b| {
+                let ea = line_file_extension(a);
+                let eb = line_file_extension(b);
+                (
+                    ea.is_empty(),
+                    std::cmp::Reverse(ea),
+                    std::cmp::Reverse(a.to_lowercase()),
+                    std::cmp::Reverse(*a),
+                )
+                    .cmp(&(
+                        eb.is_empty(),
+                        std::cmp::Reverse(eb),
+                        std::cmp::Reverse(b.to_lowercase()),
+                        std::cmp::Reverse(*b),
+                    ))
+            });
+        }
         LinePermuteOp::TrimEmptyEdgeLines => {
             while lines.first().is_some_and(|l| l.trim().is_empty()) {
                 lines.remove(0);
@@ -9242,9 +9489,12 @@ pub fn permute_lines_edits(
         | LinePermuteOp::JoinLinesSpace
         | LinePermuteOp::JoinLinesTab
         | LinePermuteOp::JoinLinesSemicolon
+        | LinePermuteOp::JoinLinesColon
+        | LinePermuteOp::DoubleSpaceLines
         | LinePermuteOp::JoinLinesPipe
         | LinePermuteOp::SplitOnComma
         | LinePermuteOp::SplitOnSemicolon
+        | LinePermuteOp::SplitOnColon
         | LinePermuteOp::SplitOnPipe
         | LinePermuteOp::SplitOnTab
         | LinePermuteOp::UnquoteLines
@@ -12797,6 +13047,139 @@ mod wave5h_tests {
             ab.apply_batch(ab.rev(), &ae)?;
             assert_eq!(ab.slice_utf8(ByteOffset(0)..ab.len_bytes())?, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn wave6g_ext_desc_colon_double_space_radix_words_split_and_suffixes() -> Result<(), BufferError>
+    {
+        let cases = [
+            (
+                LinePermuteOp::SortByExtensionDesc,
+                "a.md\nMakefile\nb.rs\nc.js\n",
+                "b.rs\na.md\nc.js\nMakefile\n",
+            ),
+            (
+                LinePermuteOp::SplitOnColon,
+                "alpha: beta : gamma\n",
+                "alpha\nbeta\ngamma\n",
+            ),
+            (
+                LinePermuteOp::JoinLinesColon,
+                "alpha\nbeta\ngamma\n",
+                "alpha: beta: gamma\n",
+            ),
+            (
+                LinePermuteOp::DoubleSpaceLines,
+                "a\nb\nc\n",
+                "a\n\nb\n\nc\n",
+            ),
+        ];
+        for (op, src, expected) in cases {
+            let mut b = RopeBuffer::from_str(src);
+            let edits = permute_lines_edits(&b, ByteOffset(0)..b.len_bytes(), op)?;
+            b.apply_batch(b.rev(), &edits)?;
+            assert_eq!(b.slice_utf8(ByteOffset(0)..b.len_bytes())?, expected);
+        }
+
+        assert_eq!(
+            apply_text_codec("0o12", TextCodecOp::OctToHex).as_deref(),
+            Some("0xa")
+        );
+        assert_eq!(
+            apply_text_codec("-0o17", TextCodecOp::OctToHex).as_deref(),
+            Some("-0xf")
+        );
+        assert_eq!(apply_text_codec("0o89", TextCodecOp::OctToHex), None);
+        assert_eq!(
+            apply_text_codec("0x0f", TextCodecOp::HexToOct).as_deref(),
+            Some("0o17")
+        );
+        assert_eq!(
+            apply_text_codec("-0x10", TextCodecOp::HexToOct).as_deref(),
+            Some("-0o20")
+        );
+        assert_eq!(apply_text_codec("0xzz", TextCodecOp::HexToOct), None);
+        assert_eq!(
+            apply_text_codec("0o12", TextCodecOp::OctToBin).as_deref(),
+            Some("0b1010")
+        );
+        assert_eq!(
+            apply_text_codec("-0o5", TextCodecOp::OctToBin).as_deref(),
+            Some("-0b101")
+        );
+        assert_eq!(apply_text_codec("0o9", TextCodecOp::OctToBin), None);
+        assert_eq!(
+            apply_text_codec("0b1010", TextCodecOp::BinToOct).as_deref(),
+            Some("0o12")
+        );
+        assert_eq!(
+            apply_text_codec("-0b1111", TextCodecOp::BinToOct).as_deref(),
+            Some("-0o17")
+        );
+        assert_eq!(apply_text_codec("0b12", TextCodecOp::BinToOct), None);
+        assert_eq!(
+            apply_text_codec("a b a c b\nx y x", TextCodecOp::UniqueWordsPerLine).as_deref(),
+            Some("a b c\nx y")
+        );
+        assert_eq!(
+            apply_text_codec("pear Apple banana\n1 2", TextCodecOp::SortWordsPerLineDesc)
+                .as_deref(),
+            Some("pear banana Apple\n2 1")
+        );
+
+        let wb = RopeBuffer::from_str("foo, bar_baz  qux\n");
+        let mut wc = MultiCursorState::new(CursorSelection {
+            anchor: CharOffset(0),
+            head: wb.len_chars(),
+            preferred_col: None,
+        });
+        assert!(wc.split_selections_into_words(&wb)?);
+        let words: Vec<String> = wc
+            .selections
+            .iter()
+            .map(|s| {
+                let (sc, ec) = s.ordered();
+                Ok::<_, BufferError>(wb.slice_utf8(wb.char_to_byte(sc)?..wb.char_to_byte(ec)?)?)
+            })
+            .collect::<Result<_, _>>()?;
+        assert_eq!(words, vec!["foo", "bar_baz", "qux"]);
+
+        let cb = RopeBuffer::from_str("abc");
+        let mut cc = MultiCursorState::new(CursorSelection {
+            anchor: CharOffset(0),
+            head: CharOffset(3),
+            preferred_col: None,
+        });
+        assert!(cc.split_selections_into_chars(&cb)?);
+        assert_eq!(cc.selections.len(), 3);
+        assert_eq!(cc.selections[0].ordered(), (CharOffset(0), CharOffset(1)));
+        assert_eq!(cc.selections[2].ordered(), (CharOffset(2), CharOffset(3)));
+
+        let mut sb = RopeBuffer::from_str("one\ntwo\n");
+        let sc = MultiCursorState::new(CursorSelection {
+            anchor: CharOffset(0),
+            head: sb.len_chars(),
+            preferred_col: None,
+        });
+        let (se1, sc1) = sc.build_toggle_line_suffix_edits(&sb, ':')?;
+        sb.apply_batch(sb.rev(), &se1)?;
+        assert_eq!(
+            sb.slice_utf8(ByteOffset(0)..sb.len_bytes())?,
+            "one:\ntwo:\n"
+        );
+        let (se2, sc2) = sc1.build_toggle_line_suffix_edits(&sb, ':')?;
+        sb.apply_batch(sb.rev(), &se2)?;
+        assert_eq!(sb.slice_utf8(ByteOffset(0)..sb.len_bytes())?, "one\ntwo\n");
+        let (se3, sc3) = sc2.build_toggle_line_suffix_edits(&sb, '.')?;
+        sb.apply_batch(sb.rev(), &se3)?;
+        assert_eq!(
+            sb.slice_utf8(ByteOffset(0)..sb.len_bytes())?,
+            "one.\ntwo.\n"
+        );
+        let (se4, _) = sc3.build_toggle_line_suffix_edits(&sb, '.')?;
+        sb.apply_batch(sb.rev(), &se4)?;
+        assert_eq!(sb.slice_utf8(ByteOffset(0)..sb.len_bytes())?, "one\ntwo\n");
         Ok(())
     }
 }
