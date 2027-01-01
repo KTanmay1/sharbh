@@ -1541,6 +1541,31 @@ async fn handle_client(
     }
 
     if req.method == "POST"
+        && req.path == "/api/v1/config/explain"
+        && req.body.len() > MAX_POOL_ACTION_BODY_BYTES
+    {
+        let err = serde_json::json!({ "error": "config explain payload exceeds 16 KiB cap" });
+        return write_json(
+            &mut stream,
+            413,
+            "Payload Too Large",
+            &err,
+            origin.as_deref(),
+        )
+        .await;
+    }
+
+    if req.method == "POST"
+        && req.path == "/api/v1/config/explain"
+        && let Err(msg) = serde_json::from_slice::<srx_proto::ConfigExplainReq>(&req.body)
+            .map_err(|e| format!("invalid config explain payload: {e}"))
+            .and_then(|parsed| parsed.validate_bounds().map_err(str::to_owned))
+    {
+        let err = serde_json::json!({ "error": msg });
+        return write_json(&mut stream, 400, "Bad Request", &err, origin.as_deref()).await;
+    }
+
+    if req.method == "POST"
         && req.path == "/api/v1/auth/pool/action"
         && let Err(msg) = validate_gateway_pool_action_body(&req.body)
     {
@@ -2839,6 +2864,10 @@ fn is_kiosk_forbidden_get(path: &str) -> bool {
         || (norm.starts_with("/api/v1/identity/") && norm != "/api/v1/identity/status")
         || norm == "/api/v1/roam/invites"
         || norm.starts_with("/api/v1/roam/invites/")
+        || norm == "/api/v1/host-discovery"
+        || norm.starts_with("/api/v1/host-discovery/")
+        || norm == "/api/v1/config/explain"
+        || norm.starts_with("/api/v1/config/")
 }
 
 fn filter_kiosk_identity_status(resp_bytes: &[u8]) -> Option<Vec<u8>> {
@@ -3151,6 +3180,31 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
         ("GET", "/api/v1/quota/summary") => Some((rpc_kind::CMD_QUOTA_SUMMARY, Vec::new())),
         ("GET", "/api/v1/auth/pool") => Some((rpc_kind::CMD_POOL_STATUS, Vec::new())),
         ("POST", "/api/v1/auth/pool/action") => Some((rpc_kind::CMD_POOL_ACTION, req.body.clone())),
+        ("GET", "/api/v1/host-discovery/status") => Some((
+            srx_proto::CMD_HOST_DISCOVERY_STATUS,
+            serde_json::to_vec(&srx_proto::HostDiscoveryStatusReq {
+                force_refresh: false,
+                wait_budget_ms: None,
+                surface_kind: Some("relay".to_owned()),
+            })
+            .unwrap_or_default(),
+        )),
+        ("POST", "/api/v1/host-discovery/rescan") => Some((
+            srx_proto::CMD_HOST_DISCOVERY_STATUS,
+            serde_json::to_vec(&srx_proto::HostDiscoveryStatusReq {
+                force_refresh: true,
+                wait_budget_ms: None,
+                surface_kind: Some("relay".to_owned()),
+            })
+            .unwrap_or_default(),
+        )),
+        ("POST", "/api/v1/config/explain") => {
+            if req.body.is_empty() {
+                Some((srx_proto::CMD_CONFIG_EXPLAIN, b"{}".to_vec()))
+            } else {
+                Some((srx_proto::CMD_CONFIG_EXPLAIN, req.body.clone()))
+            }
+        }
         ("GET", "/api/v1/machines") => Some((CMD_MACHINE_LIST, Vec::new())),
         ("POST", "/api/v1/machines") => Some((CMD_MACHINE_MANAGE, req.body.clone())),
         ("GET", "/api/v1/usage") => Some((CMD_USAGE_SUMMARY, Vec::new())),
@@ -4039,6 +4093,8 @@ async fn handle_sse_v2_with_keepalive(
     );
     write_all_timeout(&mut stream, headers.as_bytes()).await?;
 
+    let is_kiosk_stream =
+        authorize_token(&config, &token).await == Some(AuthPrincipal::ReadOnlyKiosk);
     let (backlog, mut rx, resync_required) = broker.subscribe(last_event_id);
     if resync_required {
         let frame = "event: resync_required\ndata: {\"reason\":\"ring_overflow\"}\n\n";
@@ -4046,7 +4102,10 @@ async fn handle_sse_v2_with_keepalive(
     }
     let mut max_seen = last_event_id;
     for ev in backlog {
-        if !is_valid_sse_v2_topic(&ev.topic) || ev.payload_json.len() > MAX_SSE_V2_PAYLOAD_BYTES {
+        if !is_valid_sse_v2_topic(&ev.topic)
+            || ev.payload_json.len() > MAX_SSE_V2_PAYLOAD_BYTES
+            || (is_kiosk_stream && ev.topic == srx_proto::HOST_DISCOVERY_EVENT_TOPIC)
+        {
             continue;
         }
         let frame = format_sse_v2_frame(&ev);
@@ -4080,6 +4139,7 @@ async fn handle_sse_v2_with_keepalive(
                         }
                         if !is_valid_sse_v2_topic(&ev.topic)
                             || ev.payload_json.len() > MAX_SSE_V2_PAYLOAD_BYTES
+                            || (is_kiosk_stream && ev.topic == srx_proto::HOST_DISCOVERY_EVENT_TOPIC)
                         {
                             continue;
                         }
@@ -4846,12 +4906,22 @@ async fn daemon_rpc_with_ext(
                 detail: "srxd client.sock must be a non-symlink Unix socket".to_owned(),
             });
         }
-        let mut client = LocalRpcClient::connect_with_caps(
+        let mut client = LocalRpcClient::connect_with_ext_caps(
             &sock,
             SocketPlane::Client,
             srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
+            &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
         )
         .map_err(|e| RelayError::Io(format!("srxd connect failed: {e}")))?;
+        if matches!(
+            kind,
+            srx_proto::CMD_HOST_DISCOVERY_STATUS | srx_proto::CMD_CONFIG_EXPLAIN
+        ) && !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1)
+        {
+            return Err(RelayError::ConfigInvalid {
+                detail: "connected srxd does not advertise host_discovery_v1".to_owned(),
+            });
+        }
         if kind == CMD_SESSION_READ_V2
             && (client.negotiated_caps() & srx_proto::CapFlags::PTY_CURSOR_V1.bits()) == 0
         {
@@ -8353,6 +8423,78 @@ mod opencode_tests {
                 "{method} {path}"
             );
         }
+    }
+
+    #[test]
+    fn route_rest_and_kiosk_guards_cover_host_discovery() {
+        let status_req = route_rest(&make_req(
+            "GET",
+            "/api/v1/host-discovery/status",
+            Vec::new(),
+        ));
+        assert_eq!(
+            status_req.as_ref().map(|(c, _)| *c),
+            Some(srx_proto::CMD_HOST_DISCOVERY_STATUS)
+        );
+        let status_body: Option<srx_proto::HostDiscoveryStatusReq> =
+            status_req.and_then(|(_, b)| serde_json::from_slice(&b).ok());
+        assert_eq!(status_body.as_ref().map(|r| r.force_refresh), Some(false));
+        assert_eq!(
+            status_body.as_ref().and_then(|r| r.surface_kind.as_deref()),
+            Some("relay")
+        );
+
+        let rescan_req = route_rest(&make_req(
+            "POST",
+            "/api/v1/host-discovery/rescan",
+            Vec::new(),
+        ));
+        assert_eq!(
+            rescan_req.as_ref().map(|(c, _)| *c),
+            Some(srx_proto::CMD_HOST_DISCOVERY_STATUS)
+        );
+        let rescan_body: Option<srx_proto::HostDiscoveryStatusReq> =
+            rescan_req.and_then(|(_, b)| serde_json::from_slice(&b).ok());
+        assert_eq!(rescan_body.as_ref().map(|r| r.force_refresh), Some(true));
+
+        let explain_req = route_rest(&make_req(
+            "POST",
+            "/api/v1/config/explain",
+            br#"{"keys":["path"]}"#.to_vec(),
+        ));
+        assert_eq!(
+            explain_req.map(|(c, _)| c),
+            Some(srx_proto::CMD_CONFIG_EXPLAIN)
+        );
+
+        for blocked in [
+            "/api/v1/host-discovery",
+            "/api/v1/host-discovery/status",
+            "/api/v1/host-discovery//status",
+            "/API/V1/HOST-DISCOVERY/STATUS",
+            "/api/v1/config/explain",
+            "/api/v1/config//explain",
+        ] {
+            assert!(
+                is_kiosk_forbidden_get(blocked),
+                "expected kiosk GET forbidden for {blocked}"
+            );
+        }
+        assert!(!is_kiosk_readonly_post(&make_req(
+            "POST",
+            "/api/v1/host-discovery/rescan",
+            b"{}".to_vec()
+        )));
+        assert!(!is_kiosk_readonly_post(&make_req(
+            "POST",
+            "/api/v1/config/explain",
+            b"{}".to_vec()
+        )));
+
+        let oversized = srx_proto::ConfigExplainReq {
+            keys: (0..65).map(|i| format!("k{i}")).collect(),
+        };
+        assert!(oversized.validate_bounds().is_err());
     }
 
     #[test]
