@@ -3479,8 +3479,10 @@ public struct RoamSheetView: View {
                             .font(.subheadline)
                             Spacer()
                             if !store.client.tvKiosk && place.placeId != "global" {
-                                Button("Move") {
-                                    Task { await store.moveRoamPlace(placeId: place.placeId, targetParentId: "global", dryRun: false) }
+                                if !place.archived {
+                                    Button("Move") {
+                                        Task { await store.moveRoamPlace(placeId: place.placeId, targetParentId: "global", dryRun: false) }
+                                    }
                                 }
                                 Button(place.archived ? "Restore" : "Archive") {
                                     Task { await store.archiveRoamPlace(placeId: place.placeId, restore: place.archived) }
@@ -3496,13 +3498,13 @@ public struct RoamSheetView: View {
                             let title = newPlaceTitle.trimmingCharacters(in: .whitespaces)
                             guard !title.isEmpty else { return }
                             newPlaceTitle = ""
-                            let pid = "place-ios-\(store.roamPlaces.count + 1)"
+                            let pid = "place-ios-\(UUID().uuidString.prefix(8).lowercased())"
                             Task { await store.createRoamPlace(placeId: pid, title: title) }
                         }
                     }
                     HStack(spacing: 8) {
                         Button("+ Thing") {
-                            let tid = "thing-ios-\(Int(Date().timeIntervalSince1970))"
+                            let tid = "thing-ios-\(UUID().uuidString.prefix(8).lowercased())"
                             Task { await store.upsertRoamThing(thingId: tid, placeId: store.selectedRoamPlaceId, title: "Mobile note") }
                         }
                         Button("Check Out") {
@@ -3519,15 +3521,21 @@ public struct RoamSheetView: View {
             }
             Section("Invites & Inbox (\(store.roamInbox.count))") {
                 ForEach(store.roamInvites) { inv in
+                    let nowNs = Int64(Date().timeIntervalSince1970 * 1_000_000_000)
+                    let badge = inv.statusBadge(nowNs: nowNs).map { " \($0)" } ?? ""
                     HStack {
-                        Text("/r/\(inv.slug) (\(inv.usedCount)/\(inv.maxUses))").font(.caption)
+                        Text("/r/\(inv.slug) (\(inv.usedCount)/\(inv.maxUses))\(badge)").font(.caption)
                         Spacer()
                         if !store.client.tvKiosk {
-                            Button("Redeem") {
-                                Task { await store.redeemRoamInvite(slug: inv.slug, principalId: redeemPrincipal) }
+                            if inv.isRedeemable(nowNs: nowNs) {
+                                Button("Redeem") {
+                                    Task { await store.redeemRoamInvite(slug: inv.slug, principalId: redeemPrincipal) }
+                                }
                             }
-                            Button("Revoke") {
-                                Task { await store.revokeRoamInvite(inviteId: inv.inviteId) }
+                            if !inv.isRevoked {
+                                Button("Revoke") {
+                                    Task { await store.revokeRoamInvite(inviteId: inv.inviteId) }
+                                }
                             }
                         }
                     }
@@ -3551,7 +3559,8 @@ public struct RoamSheetView: View {
                 if !store.client.tvKiosk {
                     TextField("New inbox request", text: $inboxTitle)
                     Button("Create Request") {
-                        let t = inboxTitle
+                        let t = inboxTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !t.isEmpty else { return }
                         inboxTitle = ""
                         Task { await store.createRoamInboxRequest(title: t) }
                     }

@@ -2347,3 +2347,42 @@ fn postcard_tail_discriminants_match_golden_wire_bytes() -> Result<(), Box<dyn s
     }
     Ok(())
 }
+
+#[test]
+fn native_shells_use_unique_roam_ids_guard_archived_moves_and_badge_invites()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = repo_root();
+    let models_swift =
+        std::fs::read_to_string(root.join("app/apple/Sources/SrxMobileKit/Models.swift"))?;
+    let screens_swift =
+        std::fs::read_to_string(root.join("app/apple/Sources/SrxMobileUI/Screens.swift"))?;
+    let models_kt = std::fs::read_to_string(
+        root.join("app/android/app/src/main/kotlin/dev/sharbh/app/net/Models.kt"),
+    )?;
+    let sharbh_kt = std::fs::read_to_string(
+        root.join("app/android/app/src/main/kotlin/dev/sharbh/app/ui/SharbhApp.kt"),
+    )?;
+
+    assert!(!screens_swift.contains(r"place-ios-\(store.roamPlaces.count + 1)"));
+    assert!(!sharbh_kt.contains("place-and-${places.size + 1}"));
+
+    for (name, src) in [("Models.swift", &models_swift), ("Models.kt", &models_kt)] {
+        for token in ["expires_ns", "revoked_ns", "statusBadge", "isRedeemable"] {
+            assert!(src.contains(token), "{name} missing {token}");
+        }
+    }
+
+    assert!(screens_swift.contains("if !place.archived"));
+    assert!(screens_swift.contains("if inv.isRedeemable(nowNs: nowNs)"));
+    assert!(screens_swift.contains("if !inv.isRevoked"));
+    assert!(
+        screens_swift
+            .contains("let t = inboxTitle.trimmingCharacters(in: .whitespacesAndNewlines)")
+    );
+
+    assert!(sharbh_kt.contains("if (!p.archived)"));
+    assert!(sharbh_kt.contains("if (inv.isRedeemable(nowNs))"));
+    assert!(sharbh_kt.contains("if (inv.revokedNs == null)"));
+
+    Ok(())
+}

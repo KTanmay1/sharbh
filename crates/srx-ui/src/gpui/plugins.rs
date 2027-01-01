@@ -1495,7 +1495,7 @@ pub fn render_live_daemon_plugins_section(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(dir) = this.shell.daemon_state_dir() {
                             let dto = srx_proto::RoamPlaceDto {
-                                place_id: format!("place-desk-{next_place_num}"),
+                                place_id: next_roam_desk_id("place-desk"),
                                 parent_id: Some(active_place_add.clone()),
                                 kind: srx_proto::RoamPlaceKind::Project,
                                 title: format!("Place {next_place_num}"),
@@ -1822,7 +1822,7 @@ pub fn render_live_daemon_plugins_section(
                         move |this, _, _, cx| {
                             if let Some(dir) = this.shell.daemon_state_dir() {
                                 let dto = srx_proto::RoamThingDto {
-                                    thing_id: format!("thing-desk-{next_thing_num}"),
+                                    thing_id: next_roam_desk_id("thing-desk"),
                                     place_id: pid.clone(),
                                     kind: srx_proto::RoamThingKind::Document,
                                     inherit_mode: srx_proto::RoamInheritMode::OverrideHere,
@@ -1872,7 +1872,7 @@ pub fn render_live_daemon_plugins_section(
                         move |this, _, _, cx| {
                             if let Some(dir) = this.shell.daemon_state_dir() {
                                 let dto = srx_proto::RoamThingDto {
-                                    thing_id: format!("widget-desk-{next_thing_num}"),
+                                    thing_id: next_roam_desk_id("widget-desk"),
                                     place_id: pid.clone(),
                                     kind: srx_proto::RoamThingKind::Widget,
                                     inherit_mode: srx_proto::RoamInheritMode::OverrideHere,
@@ -3224,6 +3224,17 @@ fn render_slot_node(
     }
 }
 
+static ROAM_DESK_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_roam_desk_id(prefix: &str) -> String {
+    let seq = ROAM_DESK_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() % 1_000_000)
+        .unwrap_or(0);
+    format!("{prefix}-{millis}-{seq}")
+}
+
 fn roam_invite_status_badge(inv: &srx_proto::RoamInviteDto, now_ns: i64) -> Option<&'static str> {
     if inv.revoked_ns.is_some() {
         Some("[revoked]")
@@ -3243,6 +3254,15 @@ fn roam_invite_redeemable(inv: &srx_proto::RoamInviteDto, now_ns: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_roam_desk_id_generates_unique_prefixed_ids() {
+        let a = next_roam_desk_id("place-desk");
+        let b = next_roam_desk_id("place-desk");
+        assert!(a.starts_with("place-desk-"));
+        assert!(b.starts_with("place-desk-"));
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn roam_invite_redeemable_and_badge_cover_active_exhausted_expired_and_revoked() {

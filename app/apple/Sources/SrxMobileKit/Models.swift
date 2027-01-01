@@ -3480,7 +3480,22 @@ public struct RoamInviteDto: Identifiable, Codable, Equatable, Sendable {
     public let scopePlaceId: String
     public let maxUses: UInt32
     public let usedCount: UInt32
+    public let expiresNs: Int64?
+    public let revokedNs: Int64?
     public var id: String { inviteId }
+
+    public var isRevoked: Bool { revokedNs != nil }
+
+    public func statusBadge(nowNs: Int64) -> String? {
+        if revokedNs != nil { return "[revoked]" }
+        if let exp = expiresNs, exp > 0, nowNs >= exp { return "[expired]" }
+        if maxUses > 0, usedCount >= maxUses { return "[exhausted]" }
+        return nil
+    }
+
+    public func isRedeemable(nowNs: Int64) -> Bool {
+        statusBadge(nowNs: nowNs) == nil
+    }
 
     enum CodingKeys: String, CodingKey {
         case inviteId = "invite_id"
@@ -3488,6 +3503,8 @@ public struct RoamInviteDto: Identifiable, Codable, Equatable, Sendable {
         case scopePlaceId = "scope_place_id"
         case maxUses = "max_uses"
         case usedCount = "used_count"
+        case expiresNs = "expires_ns"
+        case revokedNs = "revoked_ns"
     }
 }
 

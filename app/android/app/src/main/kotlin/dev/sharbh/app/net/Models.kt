@@ -3099,7 +3099,18 @@ data class RoamInviteDto(
     val scopePlaceId: String,
     val maxUses: Int,
     val usedCount: Int,
+    val expiresNs: Long = 0L,
+    val revokedNs: Long? = null,
 ) {
+    fun statusBadge(nowNs: Long): String? = when {
+        revokedNs != null -> "[revoked]"
+        expiresNs > 0L && nowNs >= expiresNs -> "[expired]"
+        maxUses > 0 && usedCount >= maxUses -> "[exhausted]"
+        else -> null
+    }
+
+    fun isRedeemable(nowNs: Long): Boolean = statusBadge(nowNs) == null
+
     companion object {
         fun fromJson(json: JSONObject) = RoamInviteDto(
             inviteId = json.optString("invite_id"),
@@ -3107,6 +3118,8 @@ data class RoamInviteDto(
             scopePlaceId = json.optString("scope_place_id"),
             maxUses = json.optInt("max_uses", 0),
             usedCount = json.optInt("used_count", 0),
+            expiresNs = json.optLong("expires_ns", 0L),
+            revokedNs = if (json.isNull("revoked_ns")) null else json.optLong("revoked_ns"),
         )
     }
 }

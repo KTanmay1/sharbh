@@ -5960,7 +5960,7 @@ fun RoamParitySheetScreen(client: GatewayClient) {
                 }) { Text("Mark Read") }
                 OutlinedButton(onClick = {
                     scope.launch(Dispatchers.IO) {
-                        val tid = "thing-and-${System.currentTimeMillis()}"
+                        val tid = "thing-and-${java.util.UUID.randomUUID().toString().take(8)}"
                         runCatching { client.upsertRoamThing(tid, selectedPlaceId, "Mobile note") }
                             .onSuccess {
                                 notice = "Created thing"
@@ -5982,7 +5982,7 @@ fun RoamParitySheetScreen(client: GatewayClient) {
                     val title = newPlaceTitle.trim()
                     if (title.isEmpty()) return@OutlinedButton
                     newPlaceTitle = ""
-                    val pid = "place-and-${places.size + 1}"
+                    val pid = "place-and-${java.util.UUID.randomUUID().toString().take(8)}"
                     scope.launch(Dispatchers.IO) {
                         runCatching { client.createRoamPlace(pid, title) }
                             .onSuccess {
@@ -6005,7 +6005,7 @@ fun RoamParitySheetScreen(client: GatewayClient) {
             if (!client.tvKiosk) {
                 OutlinedButton(onClick = {
                     scope.launch(Dispatchers.IO) {
-                        val wid = "widget-and-${System.currentTimeMillis()}"
+                        val wid = "widget-and-${java.util.UUID.randomUUID().toString().take(8)}"
                         runCatching { client.upsertRoamThing(wid, selectedPlaceId, "Mobile widget", "widget") }
                             .onSuccess {
                                 notice = "Created widget"
@@ -6036,16 +6036,18 @@ fun RoamParitySheetScreen(client: GatewayClient) {
                     }
                     if (!client.tvKiosk && p.placeId != "global") {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    runCatching { client.moveRoamPlace(p.placeId, "global", false) }
-                                        .onSuccess {
-                                            notice = "Moved ${p.placeId}"
-                                            refreshTick++
-                                        }
-                                        .onFailure { notice = it.message }
-                                }
-                            }) { Text("Move") }
+                            if (!p.archived) {
+                                OutlinedButton(onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { client.moveRoamPlace(p.placeId, "global", false) }
+                                            .onSuccess {
+                                                notice = "Moved ${p.placeId}"
+                                                refreshTick++
+                                            }
+                                            .onFailure { notice = it.message }
+                                    }
+                                }) { Text("Move") }
+                            }
                             OutlinedButton(onClick = {
                                 scope.launch(Dispatchers.IO) {
                                     runCatching { client.archiveRoamPlace(p.placeId, p.archived) }
@@ -6076,30 +6078,36 @@ fun RoamParitySheetScreen(client: GatewayClient) {
         if (invites.isNotEmpty()) {
             Text("Invites (${invites.size})", style = MaterialTheme.typography.titleMedium)
             invites.forEach { inv ->
+                val nowNs = System.currentTimeMillis() * 1_000_000L
+                val badge = inv.statusBadge(nowNs)?.let { " $it" } ?: ""
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("/r/${inv.slug} (${inv.usedCount}/${inv.maxUses})")
+                    Text("/r/${inv.slug} (${inv.usedCount}/${inv.maxUses})$badge")
                     if (!client.tvKiosk) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    runCatching { client.redeemRoamInvite(inv.slug, "mobile-user") }
-                                        .onSuccess {
-                                            notice = "Redeemed /r/${inv.slug}"
-                                            refreshTick++
-                                        }
-                                        .onFailure { notice = it.message }
-                                }
-                            }) { Text("Redeem") }
-                            OutlinedButton(onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    runCatching { client.revokeRoamInvite(inv.inviteId) }
-                                        .onSuccess { refreshTick++ }
-                                        .onFailure { notice = it.message }
-                                }
-                            }) { Text("Revoke") }
+                            if (inv.isRedeemable(nowNs)) {
+                                OutlinedButton(onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { client.redeemRoamInvite(inv.slug, "mobile-user") }
+                                            .onSuccess {
+                                                notice = "Redeemed /r/${inv.slug}"
+                                                refreshTick++
+                                            }
+                                            .onFailure { notice = it.message }
+                                    }
+                                }) { Text("Redeem") }
+                            }
+                            if (inv.revokedNs == null) {
+                                OutlinedButton(onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { client.revokeRoamInvite(inv.inviteId) }
+                                            .onSuccess { refreshTick++ }
+                                            .onFailure { notice = it.message }
+                                    }
+                                }) { Text("Revoke") }
+                            }
                         }
                     }
                 }
