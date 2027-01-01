@@ -33,7 +33,8 @@ pub mod usage;
 pub use a2a::{
     A2A_PROTOCOL_VERSION, A2A_WELL_KNOWN_PATH, A2aAgentCard, A2aCapabilities, A2aError, A2aMessage,
     A2aPart, A2aSkill, A2aTask, A2aTaskDispatcher, A2aTaskState, MAX_A2A_CARD_BYTES,
-    MAX_A2A_FRAME_BYTES, MAX_A2A_TASKS, parse_and_validate_agent_card,
+    MAX_A2A_FRAME_BYTES, MAX_A2A_TASKS, PreparedA2aContractStep, parse_and_validate_agent_card,
+    prepare_a2a_contract_step,
 };
 pub use acp_client::{
     ACP_PROTOCOL_VERSION_V1, AcpClientConfig, AcpClientError, AcpInitializeResult,

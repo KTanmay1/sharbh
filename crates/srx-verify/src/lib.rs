@@ -50,7 +50,8 @@ pub use cedar_smt::{
     MAX_CVC5_EXTRA_ARGS, MAX_CVC5_TIMEOUT_MS, MAX_SMT2_SCRIPT_BYTES, MAX_SOLVER_OUTPUT_BYTES,
     MIN_CVC5_TIMEOUT_MS, OrgOverlayProofOutcome, Smt2ProofArtifact, emit_cedar_invariants_smt2,
     run_cedar_invariant_witness_checks, run_cvc5_formal_proof, verify_cvc5_binary_pin,
-    verify_org_forbid_overlay_smt, verify_org_mdm_v2_overlay_formal,
+    verify_delegated_envelope_overlay, verify_org_forbid_overlay_smt,
+    verify_org_mdm_v2_overlay_formal,
 };
 pub use contracts::{
     CargoPatchOverlayGuard, ContractCommandBackend, MAX_ACTIVE_VERIFY_LEASES, OpenApiContractSpec,

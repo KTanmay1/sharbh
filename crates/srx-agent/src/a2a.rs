@@ -211,6 +211,45 @@ pub fn parse_and_validate_agent_card(
     Ok(card)
 }
 
+/// Validated `TrustRank 0` cross-company A2A contract step ready for CAS pinning (`RFC-H2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedA2aContractStep {
+    pub card: A2aAgentCard,
+    pub peer_card_blake3: [u8; 32],
+    pub payload_cas_blake3: [u8; 32],
+    pub peer_trust_rank: TrustRank,
+}
+
+/// Validates a remote A2A AgentCard and counteroffer payload at `TrustRank::UntrustedExternal` (`0`).
+pub fn prepare_a2a_contract_step(
+    raw_card_json: &[u8],
+    expected_origin: &str,
+    payload_bytes: &[u8],
+    egress_tier: EgressTier,
+) -> Result<PreparedA2aContractStep, A2aError> {
+    let card = parse_and_validate_agent_card(raw_card_json, expected_origin, egress_tier)?;
+    if payload_bytes.is_empty() || payload_bytes.len() > MAX_A2A_FRAME_BYTES {
+        return Err(A2aError::InvalidCard(
+            "A2A contract payload must be 1..=MAX_A2A_FRAME_BYTES bytes".to_owned(),
+        ));
+    }
+    let matcher = LinearSecretMatcher::default();
+    if matches!(
+        matcher.scan(payload_bytes),
+        srx_policy::ScrubStatus::SecretFound { .. }
+    ) {
+        return Err(A2aError::InvalidCard(
+            "A2A contract payload contains secret material".to_owned(),
+        ));
+    }
+    Ok(PreparedA2aContractStep {
+        card,
+        peer_card_blake3: *blake3::hash(raw_card_json).as_bytes(),
+        payload_cas_blake3: *blake3::hash(payload_bytes).as_bytes(),
+        peer_trust_rank: TrustRank::UntrustedExternal,
+    })
+}
+
 fn scrub_message(msg: &mut A2aMessage, matcher: &LinearSecretMatcher) {
     for part in &mut msg.parts {
         match part {
@@ -448,6 +487,53 @@ mod tests {
         });
         let canceled = dispatcher.handle_jsonrpc(&serde_json::to_vec(&cancel_req)?)?;
         assert_eq!(canceled["result"]["state"], "canceled");
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_a2a_contract_step_locks_trust_rank_zero_and_blocks_secrets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let card = r#"{"name":"PartnerBot","version":"1.0","url":"https://partner.example/a2a"}"#;
+        let payload = br#"{"proposal":"expand-v2"}"#;
+        let prepared = prepare_a2a_contract_step(
+            card.as_bytes(),
+            "https://partner.example",
+            payload,
+            EgressTier::InternetRelay,
+        )?;
+        assert_eq!(prepared.peer_trust_rank, TrustRank::UntrustedExternal);
+        assert_eq!(prepared.peer_trust_rank as u8, 0);
+        assert_eq!(
+            prepared.peer_card_blake3,
+            *blake3::hash(card.as_bytes()).as_bytes()
+        );
+        assert_eq!(
+            prepared.payload_cas_blake3,
+            *blake3::hash(payload).as_bytes()
+        );
+
+        // AirgapLocal must reject remote A2A cards.
+        assert!(
+            prepare_a2a_contract_step(
+                card.as_bytes(),
+                "https://partner.example",
+                payload,
+                EgressTier::AirgapLocal,
+            )
+            .is_err()
+        );
+
+        // Secret material in payload must be denied.
+        let secret_payload = format!(r#"{{"tok":"sk-{}"}}"#, "a".repeat(32));
+        assert!(
+            prepare_a2a_contract_step(
+                card.as_bytes(),
+                "https://partner.example",
+                secret_payload.as_bytes(),
+                EgressTier::InternetRelay,
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

@@ -6,6 +6,7 @@
 
 pub mod checkers;
 pub mod distill;
+pub mod envelopes;
 pub mod error;
 pub mod otlp;
 pub mod ring;
@@ -23,6 +24,7 @@ pub use distill::{
     filter_clean_distillation_records, is_allowed_distillation_license,
     validate_distillation_record,
 };
+pub use envelopes::{EnvelopeMetricsSnapshot, EnvelopeTelemetryCounters};
 pub use error::TelemetryError;
 pub use otlp::{
     MAX_OTLP_BATCH_SPANS, MAX_OTLP_ENDPOINT_BYTES, MAX_OTLP_HTTP_RESPONSE_BYTES, OtlpExportConfig,

@@ -1935,6 +1935,71 @@ pub fn verify_org_forbid_overlay_smt(
     })
 }
 
+/// Validates a tighten-only `forbid` Cedar overlay for a `custom` delegated policy envelope (`RFC-H2`).
+///
+/// Rejects empty, oversized (`> 64 KiB`), control/BiDi, baseline-shadowing, duplicate-ID,
+/// non-`forbid` (`permit`), and uncompilable overlays fail-closed.
+pub fn verify_delegated_envelope_overlay(overlay_cedar_src: &str) -> Result<[u8; 32], VerifyError> {
+    if overlay_cedar_src.trim().is_empty() {
+        return Err(VerifyError::InvalidInput(
+            "delegated envelope Cedar overlay must not be empty".to_owned(),
+        ));
+    }
+    if overlay_cedar_src.len() > srx_proto::MAX_ENVELOPE_CEDAR_BYTES {
+        return Err(VerifyError::InvalidInput(format!(
+            "delegated envelope Cedar overlay exceeds {} bytes",
+            srx_proto::MAX_ENVELOPE_CEDAR_BYTES
+        )));
+    }
+    if overlay_cedar_src.chars().any(|c| {
+        c == '\0'
+            || srx_proto::is_invisible_format(c)
+            || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    }) {
+        return Err(VerifyError::InvalidInput(
+            "delegated envelope Cedar overlay contains forbidden control or invisible characters"
+                .to_owned(),
+        ));
+    }
+    let metas = srx_policy::inspect_cedar_policies(overlay_cedar_src)
+        .map_err(|e| VerifyError::InvalidInput(format!("parse envelope overlay: {e}")))?;
+    if metas.is_empty() {
+        return Err(VerifyError::InvalidInput(
+            "delegated envelope Cedar overlay contains no policies".to_owned(),
+        ));
+    }
+    let baseline_ids: BTreeSet<String> =
+        srx_policy::inspect_cedar_policies(CEDAR_BASELINE_POLICIES_SRC)
+            .map_err(|e| VerifyError::InvalidInput(format!("parse baseline policies: {e}")))?
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+    let mut seen_ids = BTreeSet::new();
+    for m in &metas {
+        if baseline_ids.contains(&m.id) {
+            return Err(VerifyError::PolicyDenied(format!(
+                "delegated envelope overlay cannot shadow baseline policy '{}'",
+                m.id
+            )));
+        }
+        if !seen_ids.insert(m.id.as_str()) {
+            return Err(VerifyError::InvalidInput(format!(
+                "delegated envelope overlay contains duplicate policy id '{}'",
+                m.id
+            )));
+        }
+        if !m.is_forbid {
+            return Err(VerifyError::PolicyDenied(format!(
+                "delegated envelope overlay rejects widening permit statement '{}'",
+                m.id
+            )));
+        }
+    }
+    CedarPolicyEngine::with_forbid_overlays([0u8; 32], &[overlay_cedar_src.to_owned()])
+        .map_err(|e| VerifyError::InvalidInput(format!("compile envelope overlay: {e}")))?;
+    Ok(*blake3::hash(overlay_cedar_src.as_bytes()).as_bytes())
+}
+
 /// Verifies `2-of-3` [`OrgMdmEnvelopeV2`] quorum signatures and checks the composed forbid overlay.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_org_mdm_v2_overlay_formal(
@@ -2487,5 +2552,38 @@ forbid (principal, action == Srx::Action::"EgressHttp", resource);
                 "expected overlay blocked"
             );
         }
+    }
+
+    #[test]
+    fn verify_delegated_envelope_overlay_accepts_forbid_and_rejects_widen_or_shadow() {
+        let valid = r#"
+@id("env-custom-tighten-1")
+forbid (principal, action == Srx::Action::"EgressHttp", resource);
+"#;
+        assert!(verify_delegated_envelope_overlay(valid).is_ok());
+
+        let permit_widen = r#"
+@id("env-custom-widen-1")
+permit (principal, action == Srx::Action::"ForcePush", resource);
+"#;
+        assert!(matches!(
+            verify_delegated_envelope_overlay(permit_widen),
+            Err(VerifyError::PolicyDenied(_))
+        ));
+
+        let shadow_baseline = r#"
+@id("inv-1-force-push-non-human")
+forbid (principal, action == Srx::Action::"ForcePush", resource);
+"#;
+        assert!(matches!(
+            verify_delegated_envelope_overlay(shadow_baseline),
+            Err(VerifyError::PolicyDenied(_))
+        ));
+
+        assert!(verify_delegated_envelope_overlay("").is_err());
+        assert!(
+            verify_delegated_envelope_overlay("forbid(principal, action, resource);\u{202E}")
+                .is_err()
+        );
     }
 }
