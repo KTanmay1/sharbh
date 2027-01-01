@@ -875,6 +875,55 @@ impl SharbhDesktopView {
         }
     }
 
+    fn apply_composer_mode_for_slash(&mut self, cmd: &str) {
+        match cmd {
+            "/plan" => {
+                self.oc.chat_composer.active_mode = srx_kit::ChatMode::Plan;
+                if !self.oc_set_agent_mode("Plan") {
+                    self.oc.agent_mode = "Plan".to_owned();
+                }
+            }
+            "/fast" => {
+                self.oc.chat_composer.active_mode = srx_kit::ChatMode::Fast;
+                // `oc_set_agent_mode` only accepts Build/Plan/General/Explore; keep
+                // composer in Fast and fall back daemon agent_mode to Build safely.
+                if self.oc.agent_mode != "Build" {
+                    let _ = self.oc_set_agent_mode("Build");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch_live_prompt(&mut self, prompt: String) {
+        let egress = self.effective_submit_egress_tier();
+        if let Err(err) = crate::security::DropPasteGuard::new().validate_submit_text(
+            &prompt,
+            egress,
+            self.pending_secret_override,
+        ) {
+            self.last_chat_error = Some(crate::gpui_app::ChatTurnErrorBanner {
+                code: srx_proto::ChatErrorCode::PolicyBlocked,
+                message: format!("Secret detected before send ({err})."),
+                turn_id: None,
+                allow_local_secret_override: egress == srx_proto::EgressTier::AirgapLocal,
+            });
+            self.status_message = format!("Blocked secret before send: {err}");
+            return;
+        }
+        self.pending_secret_override = false;
+        self.last_chat_error = None;
+        self.last_submitted_prompt = Some(prompt.clone());
+        if self.shell.daemon_state_dir().is_some() {
+            self.chat_composer_model.set_streaming(true);
+        }
+        if self.oc.active_session_id.is_none() {
+            self.oc_create_and_send_prompt(prompt, false);
+        } else {
+            self.oc_send_prompt(prompt, false);
+        }
+    }
+
     pub fn submit_chat_composer_live(&mut self) {
         if self.shell.is_kiosk_tv() {
             self.status_message = "TV Kiosk is read-only.".to_owned();
@@ -920,10 +969,10 @@ impl SharbhDesktopView {
             if !raw_inline.is_empty() {
                 parts.push(raw_inline.clone());
             }
-            parts.extend(chip_payloads);
+            parts.extend(chip_payloads.iter().cloned());
             parts.join("\n\n")
         } else {
-            raw_inline
+            raw_inline.clone()
         };
         if !raw.is_empty() && !raw.starts_with('/') {
             let egress = self.effective_submit_egress_tier();
@@ -952,57 +1001,121 @@ impl SharbhDesktopView {
         } else if has_chips {
             self.chat_composer_model.clear();
         }
-        let local_status = self.oc.submit_chat_composer();
-        if !has_chips
-            && let Some(arg) = raw.strip_prefix("/design")
-            && (arg.is_empty() || arg.starts_with(char::is_whitespace))
-        {
-            let trimmed = arg.trim();
-            if let Some(rest) = trimmed.strip_prefix("sourcemap ") {
-                let mut parts = rest.split_whitespace();
-                let map_rel_path = parts.next().unwrap_or("");
-                let line = parts
-                    .next()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(0);
-                let col = parts
-                    .next()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(0);
-                if !is_confined_composer_rel_path(map_rel_path) {
-                    self.status_message =
-                        "Invalid sourcemap path: relative workspace path required.".to_owned();
+        let (cmd_head, cmd_rest) = match raw_inline.split_once(char::is_whitespace) {
+            Some((h, r)) => (h, r.trim()),
+            None => (raw_inline.as_str(), ""),
+        };
+        // Route `/plan` and `/fast` to mode switching and live `srxd` prompt dispatch
+        // instead of dropping prompts into local placeholder cards.
+        if matches!(cmd_head, "/plan" | "/fast") {
+            self.oc.chat_composer.input.clear();
+            self.oc.chat_composer.slash_menu_open = false;
+            self.oc.chat_composer.mention_menu_open = false;
+            self.apply_composer_mode_for_slash(cmd_head);
+            if cmd_rest.is_empty() && !has_chips {
+                self.status_message = if cmd_head == "/plan" {
+                    "Chat mode: Plan.".to_owned()
+                } else {
+                    "Chat mode: Fast.".to_owned()
+                };
+                return;
+            }
+            let mut prompt_parts = Vec::new();
+            if !cmd_rest.is_empty() {
+                prompt_parts.push(cmd_rest.to_owned());
+            }
+            if has_chips {
+                prompt_parts.extend(chip_payloads);
+            }
+            self.dispatch_live_prompt(prompt_parts.join("\n\n"));
+            return;
+        }
+        // Handle desktop drawer/editor/settings slash commands cleanly without fake cards.
+        if !has_chips && !raw_inline.is_empty() {
+            match cmd_head {
+                "/terminal" if cmd_rest.is_empty() => {
+                    self.oc.chat_composer.input.clear();
+                    self.oc.chat_composer.slash_menu_open = false;
+                    self.oc.chat_composer.mention_menu_open = false;
+                    self.toggle_terminal_drawer();
                     return;
                 }
-                let _ = self.resolve_design_sourcemap_async("", map_rel_path, line, col);
-                return;
-            }
-            let overlay_args = trimmed
-                .strip_prefix("overlay")
-                .map(str::trim)
-                .unwrap_or(trimmed);
-            let mut toggled = false;
-            for tok in overlay_args.split_whitespace() {
-                if let Some(ch) = match tok.to_ascii_uppercase().as_str() {
-                    "A" => Some('A'),
-                    "G" => Some('G'),
-                    "D" => Some('D'),
-                    _ => None,
-                } && self.toggle_design_overlay_async(ch).is_some()
-                {
-                    toggled = true;
+                "/plugin" | "/plugins" if cmd_rest.is_empty() => {
+                    self.oc.chat_composer.input.clear();
+                    self.oc.chat_composer.slash_menu_open = false;
+                    self.oc.chat_composer.mention_menu_open = false;
+                    if let Err(err) = self.open_tool(srx_kit::ToolId::Plugins) {
+                        self.status_message = format!("Plugins unavailable: {err}");
+                    }
+                    return;
                 }
-            }
-            if toggled {
-                return;
+                "/schedule" if cmd_rest.is_empty() => {
+                    self.oc.chat_composer.input.clear();
+                    self.oc.chat_composer.slash_menu_open = false;
+                    self.oc.chat_composer.mention_menu_open = false;
+                    if let Err(err) = self.open_tool(srx_kit::ToolId::BackgroundTasks) {
+                        self.status_message = format!("Schedules unavailable: {err}");
+                    }
+                    return;
+                }
+                "/usage" if cmd_rest.is_empty() => {
+                    self.oc.chat_composer.input.clear();
+                    self.oc.chat_composer.slash_menu_open = false;
+                    self.oc.chat_composer.mention_menu_open = false;
+                    self.open_settings_section(SettingsSection::OpenCode);
+                    self.oc_select_settings_page(
+                        crate::opencode_desk::OpenCodeSettingsPage::Models,
+                    );
+                    return;
+                }
+                "/open" => {
+                    self.oc.chat_composer.input.clear();
+                    self.oc.chat_composer.slash_menu_open = false;
+                    self.oc.chat_composer.mention_menu_open = false;
+                    if cmd_rest.is_empty() {
+                        self.status_message = "Usage: /open <rel_path>".to_owned();
+                    } else if !is_confined_composer_rel_path(cmd_rest) {
+                        self.status_message =
+                            "Open path blocked: relative workspace path required.".to_owned();
+                    } else if let Err(err) = self.open_workspace_file(cmd_rest) {
+                        self.status_message = format!("Open failed: {err}");
+                    }
+                    return;
+                }
+                _ => {}
             }
         }
+        // Forward unknown `/<skill> ...` invocations matching a safe workspace skill
+        // under `.agents/skills/<slug>/SKILL.md` live to `srxd`.
+        if is_command
+            && let Some(slug) = cmd_head.strip_prefix('/')
+            && !is_reserved_desktop_slash(cmd_head)
+            && is_valid_skill_slug(slug)
+            && self
+                .workspace
+                .root
+                .as_deref()
+                .is_some_and(|root| discover_workspace_skills(root).iter().any(|s| s == slug))
+        {
+            self.oc.chat_composer.input.clear();
+            self.oc.chat_composer.slash_menu_open = false;
+            self.oc.chat_composer.mention_menu_open = false;
+            self.dispatch_live_prompt(raw);
+            return;
+        }
+        // Handle `/media` and `/browser` before local card fallback so live drawer
+        // commands never drop placeholder workflow cards into the timeline.
         if let Some(arg) = raw.strip_prefix("/media")
             && (arg.is_empty() || arg.starts_with(char::is_whitespace))
         {
+            self.oc.chat_composer.input.clear();
+            self.oc.chat_composer.slash_menu_open = false;
+            self.oc.chat_composer.mention_menu_open = false;
             let mut parts = arg.split_whitespace();
             let Some(rel_path) = parts.next() else {
-                self.status_message = "Usage: /media <rel_path> [page]".to_owned();
+                if let Err(err) = self.open_tool(srx_kit::ToolId::Media) {
+                    self.status_message = format!("Media unavailable: {err}");
+                }
                 return;
             };
             if !is_confined_composer_rel_path(rel_path) {
@@ -1016,13 +1129,23 @@ impl SharbhDesktopView {
                 .filter(|&p| p >= 1)
                 .map_or(0, |p| p.saturating_sub(1).min(999));
             self.media_pdf_page = page_index;
+            let _ = self.open_tool(srx_kit::ToolId::Media);
             let _ = self.render_workspace_media_page_async("", rel_path, 512, 512, page_index);
             return;
         }
         if let Some(arg) = raw.strip_prefix("/browser")
-            && arg.starts_with(char::is_whitespace)
+            && (arg.is_empty() || arg.starts_with(char::is_whitespace))
         {
+            self.oc.chat_composer.input.clear();
+            self.oc.chat_composer.slash_menu_open = false;
+            self.oc.chat_composer.mention_menu_open = false;
             let trimmed = arg.trim();
+            if trimmed.is_empty() {
+                if let Err(err) = self.open_tool(srx_kit::ToolId::Browser) {
+                    self.status_message = format!("Browser unavailable: {err}");
+                }
+                return;
+            }
             if matches!(trimmed, "list" | "back" | "forward" | "reload") {
                 let _ = self.browser_history_async(trimmed);
                 return;
@@ -1072,6 +1195,63 @@ impl SharbhDesktopView {
                     kind,
                     payload_json,
                 });
+                return;
+            }
+            if let Err(err) = self.open_tool(srx_kit::ToolId::Browser) {
+                self.status_message = format!("Browser unavailable: {err}");
+                return;
+            }
+            if trimmed.len() <= 2048 && !trimmed.chars().any(srx_proto::is_invisible_or_control) {
+                self.browser_tool.url = trimmed.to_owned();
+                self.browser_navigate_active();
+            } else {
+                self.status_message =
+                    "Browser URL exceeds 2048 bytes or contains invalid characters.".to_owned();
+            }
+            return;
+        }
+        let local_status = self.oc.submit_chat_composer();
+        if !has_chips
+            && let Some(arg) = raw.strip_prefix("/design")
+            && (arg.is_empty() || arg.starts_with(char::is_whitespace))
+        {
+            let trimmed = arg.trim();
+            if let Some(rest) = trimmed.strip_prefix("sourcemap ") {
+                let mut parts = rest.split_whitespace();
+                let map_rel_path = parts.next().unwrap_or("");
+                let line = parts
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let col = parts
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if !is_confined_composer_rel_path(map_rel_path) {
+                    self.status_message =
+                        "Invalid sourcemap path: relative workspace path required.".to_owned();
+                    return;
+                }
+                let _ = self.resolve_design_sourcemap_async("", map_rel_path, line, col);
+                return;
+            }
+            let overlay_args = trimmed
+                .strip_prefix("overlay")
+                .map(str::trim)
+                .unwrap_or(trimmed);
+            let mut toggled = false;
+            for tok in overlay_args.split_whitespace() {
+                if let Some(ch) = match tok.to_ascii_uppercase().as_str() {
+                    "A" => Some('A'),
+                    "G" => Some('G'),
+                    "D" => Some('D'),
+                    _ => None,
+                } && self.toggle_design_overlay_async(ch).is_some()
+                {
+                    toggled = true;
+                }
+            }
+            if toggled {
                 return;
             }
         }
@@ -3120,6 +3300,136 @@ fn chat_prompt_oversize_message(prompt: &str) -> Option<String> {
     }
 }
 
+/// Upper bound on discovered workspace skills under `.agents/skills/`.
+const MAX_DISCOVERED_SKILLS: usize = 64;
+/// Upper bound on directory entries inspected inside `.agents/skills/`.
+const MAX_SKILL_DIR_SCAN: usize = 256;
+/// Upper bound on a skill slug length.
+const MAX_SKILL_SLUG_BYTES: usize = 64;
+/// Upper bound on a single `SKILL.md` file size (`256 KiB`).
+const MAX_SKILL_MD_BYTES: u64 = 256 * 1024;
+
+pub(crate) fn is_valid_skill_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= MAX_SKILL_SLUG_BYTES
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Built-in slash commands that must never be shadowed by workspace skill discovery.
+fn is_reserved_desktop_slash(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "/plan"
+            | "/fast"
+            | "/agent"
+            | "/btw"
+            | "/clear"
+            | "/new"
+            | "/compact"
+            | "/help"
+            | "/attach"
+            | "/ask"
+            | "/design"
+            | "/media"
+            | "/browser"
+            | "/spaces"
+            | "/space"
+            | "/viewport"
+            | "/models"
+            | "/themes"
+            | "/sessions"
+            | "/pins"
+            | "/pin"
+            | "/review"
+            | "/machines"
+            | "/pair"
+            | "/voice"
+            | "/settings"
+            | "/auth"
+            | "/fork"
+            | "/undo"
+            | "/redo"
+            | "/stage-revert"
+            | "/clear-revert"
+            | "/commit-revert"
+            | "/export"
+            | "/archive"
+            | "/unarchive"
+            | "/restore"
+            | "/interrupt"
+            | "/cancel-inbox"
+            | "/rename"
+            | "/move"
+            | "/terminal"
+            | "/plugin"
+            | "/plugins"
+            | "/schedule"
+            | "/usage"
+            | "/open"
+            | "/goal"
+            | "/grill-me"
+            | "/teamwork"
+            | "/boost"
+            | "/learn"
+            | "/agents"
+    )
+}
+
+/// Discovers non-symlink workspace skills under `<root>/.agents/skills/<slug>/SKILL.md`.
+pub(crate) fn discover_workspace_skills(root: &std::path::Path) -> Vec<String> {
+    let agents_dir = root.join(".agents");
+    let Ok(agents_meta) = std::fs::symlink_metadata(&agents_dir) else {
+        return Vec::new();
+    };
+    if agents_meta.file_type().is_symlink() || !agents_meta.is_dir() {
+        return Vec::new();
+    }
+    let skills_dir = agents_dir.join("skills");
+    let Ok(skills_meta) = std::fs::symlink_metadata(&skills_dir) else {
+        return Vec::new();
+    };
+    if skills_meta.file_type().is_symlink() || !skills_meta.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&skills_dir) else {
+        return Vec::new();
+    };
+    let mut slugs = Vec::new();
+    for entry in entries.take(MAX_SKILL_DIR_SCAN).flatten() {
+        if slugs.len() >= MAX_DISCOVERED_SKILLS {
+            break;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(slug) = name.to_str() else {
+            continue;
+        };
+        if !is_valid_skill_slug(slug) {
+            continue;
+        }
+        let skill_md = entry.path().join("SKILL.md");
+        let Ok(md_meta) = std::fs::symlink_metadata(&skill_md) else {
+            continue;
+        };
+        if md_meta.file_type().is_symlink()
+            || !md_meta.is_file()
+            || md_meta.len() > MAX_SKILL_MD_BYTES
+        {
+            continue;
+        }
+        slugs.push(slug.to_owned());
+    }
+    slugs.sort();
+    slugs
+}
+
 fn is_confined_composer_rel_path(raw: &str) -> bool {
     let trimmed = raw.trim();
     !trimmed.is_empty()
@@ -3223,5 +3533,168 @@ mod adr0034_tests {
         let _ = view.oc_switch_session("sess-b".to_owned());
         assert_eq!(view.chat_timeline.block_count(), 0);
         assert!(!view.chat_turn_streamed_delta);
+    }
+
+    #[test]
+    fn workspace_skill_discovery_rejects_symlinks_and_invalid_slugs() {
+        use super::{discover_workspace_skills, is_valid_skill_slug};
+
+        assert!(is_valid_skill_slug("audit-deps"));
+        assert!(is_valid_skill_slug("skill_01"));
+        assert!(!is_valid_skill_slug(""));
+        assert!(!is_valid_skill_slug("../escape"));
+        assert!(!is_valid_skill_slug("BadCase"));
+        assert!(!is_valid_skill_slug("a/b"));
+
+        let root = std::env::temp_dir().join(format!("srx-ui-skills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let skills_dir = root.join(".agents/skills");
+        assert!(std::fs::create_dir_all(skills_dir.join("valid-skill")).is_ok());
+        assert!(
+            std::fs::write(skills_dir.join("valid-skill/SKILL.md"), "# Valid\n").is_ok()
+        );
+        assert!(std::fs::create_dir_all(skills_dir.join("BadUpper")).is_ok());
+        assert!(std::fs::write(skills_dir.join("BadUpper/SKILL.md"), "# Bad\n").is_ok());
+        assert!(std::fs::create_dir_all(skills_dir.join("missing-md")).is_ok());
+        assert!(std::fs::create_dir_all(skills_dir.join("oversized")).is_ok());
+        assert!(
+            std::fs::write(
+                skills_dir.join("oversized/SKILL.md"),
+                vec![b'x'; 256 * 1024 + 1]
+            )
+            .is_ok()
+        );
+        #[cfg(unix)]
+        {
+            let target_dir = root.join("outside-skill");
+            assert!(std::fs::create_dir_all(&target_dir).is_ok());
+            assert!(std::fs::write(target_dir.join("SKILL.md"), "# Outside\n").is_ok());
+            let _ = std::os::unix::fs::symlink(&target_dir, skills_dir.join("sym-dir"));
+            assert!(std::fs::create_dir_all(skills_dir.join("sym-file")).is_ok());
+            let _ = std::os::unix::fs::symlink(
+                target_dir.join("SKILL.md"),
+                skills_dir.join("sym-file/SKILL.md"),
+            );
+        }
+
+        let found = discover_workspace_skills(&root);
+        assert_eq!(found, vec!["valid-skill".to_owned()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_slash_routing_switches_modes_drawers_files_and_skills() {
+        use super::SharbhDesktopView;
+        use crate::gpui_app::SettingsSection;
+
+        let root = std::env::temp_dir().join(format!("srx-ui-slash-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(std::fs::create_dir_all(root.join("src")).is_ok());
+        assert!(std::fs::write(root.join("src/main.rs"), "fn main() {}\n").is_ok());
+        assert!(std::fs::create_dir_all(root.join(".agents/skills/my-skill")).is_ok());
+        assert!(
+            std::fs::write(
+                root.join(".agents/skills/my-skill/SKILL.md"),
+                "# My Skill\n"
+            )
+            .is_ok()
+        );
+
+        let mut view = SharbhDesktopView::with_workspace(
+            None,
+            Some(root.clone()),
+            false,
+            srx_icons::theme::ThemeId::SharbhDark,
+            false,
+        );
+        let initial_cards = view.oc.thread_cards.len();
+
+        // /plan <prompt> switches both composer and daemon agent_mode without adding fake cards.
+        view.oc.chat_composer.input = "/plan inspect router".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(view.oc.chat_composer.active_mode, srx_kit::ChatMode::Plan);
+        assert_eq!(view.oc.agent_mode, "Plan");
+        assert_eq!(view.last_submitted_prompt.as_deref(), Some("inspect router"));
+        assert_eq!(view.oc.thread_cards.len(), initial_cards);
+        assert!(!view.chat_composer_model.is_streaming());
+
+        // /fast <prompt> keeps composer Fast and falls back daemon agent_mode to Build safely.
+        view.oc.chat_composer.input = "/fast quick fix".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(view.oc.chat_composer.active_mode, srx_kit::ChatMode::Fast);
+        assert_eq!(view.oc.agent_mode, "Build");
+        assert_eq!(view.last_submitted_prompt.as_deref(), Some("quick fix"));
+        assert_eq!(view.oc.thread_cards.len(), initial_cards);
+        assert!(!view.chat_composer_model.is_streaming());
+
+        // /<skill> <args> forwards matching discovered workspace skill without fake cards.
+        view.oc.chat_composer.input = "/my-skill run audit".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(
+            view.last_submitted_prompt.as_deref(),
+            Some("/my-skill run audit")
+        );
+        assert_eq!(view.oc.thread_cards.len(), initial_cards);
+
+        // /browser and /browser <url> open the right-hand Browser drawer and stage URL.
+        view.oc.chat_composer.input = "/browser".to_owned();
+        view.submit_chat_composer_live();
+        assert!(view.inspector_open);
+        assert_eq!(view.active_drawer_tool, srx_kit::ToolId::Browser);
+        view.oc.chat_composer.input = "/browser https://example.localhost".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(view.browser_tool.url, "https://example.localhost");
+        assert_eq!(view.active_drawer_tool, srx_kit::ToolId::Browser);
+
+        // /media opens Media drawer.
+        view.oc.chat_composer.input = "/media".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(view.active_drawer_tool, srx_kit::ToolId::Media);
+
+        // /plugin and /plugins open Plugins drawer.
+        for cmd in ["/plugin", "/plugins"] {
+            view.inspector_open = false;
+            view.oc.chat_composer.input = cmd.to_owned();
+            view.submit_chat_composer_live();
+            assert!(view.inspector_open);
+            assert_eq!(view.active_drawer_tool, srx_kit::ToolId::Plugins);
+        }
+
+        // /schedule opens BackgroundTasks drawer.
+        view.oc.chat_composer.input = "/schedule".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(view.active_drawer_tool, srx_kit::ToolId::BackgroundTasks);
+
+        // /usage opens Settings -> OpenCode -> Models.
+        view.oc.chat_composer.input = "/usage".to_owned();
+        view.submit_chat_composer_live();
+        assert!(view.settings_open);
+        assert_eq!(view.settings_section, SettingsSection::OpenCode);
+        assert_eq!(
+            view.oc.settings.active_page,
+            crate::opencode_desk::OpenCodeSettingsPage::Models
+        );
+
+        // /terminal toggles the docked terminal drawer.
+        assert!(!view.terminal_drawer_open);
+        view.oc.chat_composer.input = "/terminal".to_owned();
+        view.submit_chat_composer_live();
+        assert!(view.terminal_drawer_open);
+
+        // /open <relpath> opens workspace file in editor and blocks traversal.
+        view.oc.chat_composer.input = "/open ../secret.txt".to_owned();
+        view.submit_chat_composer_live();
+        assert!(view.status_message.contains("blocked"));
+        view.oc.chat_composer.input = "/open src/main.rs".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(
+            view.workspace
+                .active_doc
+                .as_ref()
+                .map(|d| d.rel_path.as_str()),
+            Some("src/main.rs")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

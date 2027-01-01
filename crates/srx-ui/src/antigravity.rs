@@ -2031,73 +2031,128 @@ mod gpui_views {
         }
 
         pub(crate) fn browser_open_active(&mut self) {
-            match self
-                .shell
-                .dispatch_live_action(DesktopLiveAction::BrowserOpen(srx_proto::BrowserOpenReq {
-                    profile: "default".to_owned(),
-                    user_agent_override: None,
-                    preview_proxy_only: true,
-                    allow_downloads: false,
-                })) {
-                Ok(_) => {
-                    self.browser_tool.status = "Opened isolated profile 'default'.".to_owned();
-                    self.status_message = "Browser profile opened.".to_owned();
-                }
-                Err(e) => {
-                    self.browser_tool.status = format!("Open failed or offline: {e}");
-                    self.status_message = format!("Browser open failed: {e}");
-                }
+            if self.shell.is_kiosk_tv() {
+                self.status_message = "TV Kiosk is read-only.".to_owned();
+                return;
             }
+            let Some(sd) = self.shell.daemon_state_dir() else {
+                self.browser_tool.status =
+                    "Open failed or offline: daemon not attached.".to_owned();
+                self.status_message = "Browser open unavailable: daemon not attached.".to_owned();
+                return;
+            };
+            self.browser_tool.status = "Opening isolated profile 'default'...".to_owned();
+            self.status_message = "Opening browser profile...".to_owned();
+            let _ = self.dispatch_bg_ipc(move || {
+                let client = crate::daemon::DesktopDaemonClient::new(sd);
+                let result =
+                    client.execute(DesktopLiveAction::BrowserOpen(srx_proto::BrowserOpenReq {
+                        profile: "default".to_owned(),
+                        user_agent_override: None,
+                        preview_proxy_only: true,
+                        allow_downloads: false,
+                    }));
+                Box::new(move |view| {
+                    match result {
+                        Ok(_) => {
+                            view.browser_tool.status =
+                                "Opened isolated profile 'default'.".to_owned();
+                            view.status_message = "Browser profile opened.".to_owned();
+                        }
+                        Err(e) => {
+                            view.browser_tool.status = format!("Open failed or offline: {e}");
+                            view.status_message = format!("Browser open failed: {e}");
+                        }
+                    }
+                    view.mark_region_dirty(srx_kit::PartRegion::DiffDrawer);
+                    view.mark_region_dirty(srx_kit::PartRegion::StatusBar);
+                })
+            });
         }
 
         pub(crate) fn browser_navigate_active(&mut self) {
+            if self.shell.is_kiosk_tv() {
+                self.status_message = "TV Kiosk is read-only.".to_owned();
+                return;
+            }
             let url = self.browser_tool.url.trim().to_owned();
             if url.is_empty() {
                 return;
             }
-            match self
-                .shell
-                .dispatch_live_action(DesktopLiveAction::BrowserNavigate(
+            let Some(sd) = self.shell.daemon_state_dir() else {
+                self.browser_tool.status = "Blocked or offline: daemon not attached.".to_owned();
+                self.status_message =
+                    "Browser navigate unavailable: daemon not attached.".to_owned();
+                return;
+            };
+            self.browser_tool.status = format!("Loading {url}...");
+            self.status_message = format!("Navigating browser to {url}...");
+            let _ = self.dispatch_bg_ipc(move || {
+                let client = crate::daemon::DesktopDaemonClient::new(sd);
+                let result = client.execute(DesktopLiveAction::BrowserNavigate(
                     srx_proto::BrowserNavigateReq {
                         profile: "default".to_owned(),
                         url: url.clone(),
                         elements: Vec::new(),
                     },
-                )) {
-                Ok(_) => {
-                    self.browser_tool.status = format!("Loaded {url}");
-                    self.status_message = format!("Browser navigated to {url}.");
-                }
-                Err(e) => {
-                    self.browser_tool.status = format!("Blocked or offline: {e}");
-                    self.status_message = format!("Browser navigate failed: {e}");
-                }
-            }
+                ));
+                Box::new(move |view| {
+                    match result {
+                        Ok(_) => {
+                            view.browser_tool.status = format!("Loaded {url}");
+                            view.status_message = format!("Browser navigated to {url}.");
+                        }
+                        Err(e) => {
+                            view.browser_tool.status = format!("Blocked or offline: {e}");
+                            view.status_message = format!("Browser navigate failed: {e}");
+                        }
+                    }
+                    view.mark_region_dirty(srx_kit::PartRegion::DiffDrawer);
+                    view.mark_region_dirty(srx_kit::PartRegion::StatusBar);
+                })
+            });
         }
 
         fn browser_snapshot_active(&mut self) {
-            match self
-                .shell
-                .dispatch_live_action(DesktopLiveAction::BrowserSnapshot(
+            let Some(sd) = self.shell.daemon_state_dir() else {
+                self.browser_tool.status =
+                    "Snapshot failed or offline: daemon not attached.".to_owned();
+                self.status_message =
+                    "Browser snapshot unavailable: daemon not attached.".to_owned();
+                return;
+            };
+            self.browser_tool.status = "Snapshotting browser...".to_owned();
+            let _ = self.dispatch_bg_ipc(move || {
+                let client = crate::daemon::DesktopDaemonClient::new(sd);
+                let result = client.execute(DesktopLiveAction::BrowserSnapshot(
                     srx_proto::BrowserSnapshotReq {
                         profile: "default".to_owned(),
                         max_tokens: 800,
                     },
-                )) {
-                Ok(DesktopLiveResult::BrowserSnapshot(snap)) => {
-                    self.browser_tool.status = format!(
-                        "Snapshot {} (epoch {}, {} refs)",
-                        snap.profile,
-                        snap.frame_epoch,
-                        snap.elements.len()
-                    );
-                    self.browser_tool.frame_epoch = snap.frame_epoch;
-                    self.browser_tool.refs = snap.elements;
-                    self.status_message = "Browser snapshot updated.".to_owned();
-                }
-                Ok(_) => {}
-                Err(e) => self.status_message = format!("Browser snapshot failed: {e}"),
-            }
+                ));
+                Box::new(move |view| {
+                    match result {
+                        Ok(DesktopLiveResult::BrowserSnapshot(snap)) => {
+                            view.browser_tool.status = format!(
+                                "Snapshot {} (epoch {}, {} refs)",
+                                snap.profile,
+                                snap.frame_epoch,
+                                snap.elements.len()
+                            );
+                            view.browser_tool.frame_epoch = snap.frame_epoch;
+                            view.browser_tool.refs = snap.elements;
+                            view.status_message = "Browser snapshot updated.".to_owned();
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            view.browser_tool.status = format!("Snapshot failed: {e}");
+                            view.status_message = format!("Browser snapshot failed: {e}");
+                        }
+                    }
+                    view.mark_region_dirty(srx_kit::PartRegion::DiffDrawer);
+                    view.mark_region_dirty(srx_kit::PartRegion::StatusBar);
+                })
+            });
         }
 
         fn browser_fetch_logs(&mut self) {

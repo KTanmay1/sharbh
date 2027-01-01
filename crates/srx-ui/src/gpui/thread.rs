@@ -43,9 +43,13 @@ fn render_oc_transcript_section(
     let filtered = view.oc.filtered_nodes();
     let total = view.oc.nodes.len();
     let header_label = if view.oc.timeline_find.trim().is_empty() {
-        format!("SESSION TRANSCRIPT ({total})")
+        if total == 1 {
+            "1 message".to_owned()
+        } else {
+            format!("{total} messages")
+        }
     } else {
-        format!("SESSION TRANSCRIPT ({} / {total})", filtered.len())
+        format!("{} of {total} messages", filtered.len())
     };
     let mut section = div()
         .id("thread-oc-transcript")
@@ -53,15 +57,12 @@ fn render_oc_transcript_section(
         .flex()
         .flex_col()
         .gap_2()
-        .p(px(pad))
-        .rounded(px(card_r))
-        .bg(rgba8(chrome.bg_recessed))
-        .border_1()
-        .border_color(rgba8(border))
+        .px_1()
+        .py(px((pad * 0.5).max(4.0)))
         .child(
             div()
                 .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgba8(chrome.fg_muted))
                 .child(header_label),
         );
@@ -89,15 +90,23 @@ fn render_oc_transcript_section(
             .filter(|r| !r.is_empty())
             .map(str::to_owned);
         let tainted = node.tainted;
-        section = section.child(
+        let role_label = match node.role.trim().to_ascii_lowercase().as_str() {
+        "user" => "User".to_owned(),
+        "assistant" => "Assistant".to_owned(),
+        "system" => "System".to_owned(),
+        "tool" => "Tool".to_owned(),
+        other => other.to_owned(),
+    };
+    section = section.child(
             div()
                 .id(SharedString::from(format!("thread-oc-node-{idx}")))
                 .debug_selector(move || format!("thread-oc-node-{idx}"))
                 .flex()
                 .flex_col()
                 .gap_1()
-                .p_2()
-                .rounded(px(chip_r))
+                .px(px(pad))
+                .py_2()
+                .rounded(px(card_r.max(8.0)))
                 .bg(rgba8(chrome.bg_elevated))
                 .border_1()
                 .border_color(rgba8(border))
@@ -111,9 +120,9 @@ fn render_oc_transcript_section(
                         .child(
                             div()
                                 .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgba8(chrome.accent_primary))
-                                .child(node.role.to_ascii_uppercase()),
+                                .child(role_label),
                         )
                         .child(
                             div()
@@ -837,18 +846,7 @@ pub fn render_thread_stage(
     const MAX_VISIBLE_THREAD_CARDS: usize = 80;
     let total_cards = view.oc.thread_cards.len();
     let skip_cards = total_cards.saturating_sub(MAX_VISIBLE_THREAD_CARDS);
-    if skip_cards > 0 {
-        feed = feed.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child(format!(
-                    "Showing latest {MAX_VISIBLE_THREAD_CARDS} of {total_cards} thread turns"
-                )),
-        );
-    }
+    let has_live_nodes = !view.oc.nodes.is_empty();
     let is_empty_zero_backend = view.chat_backends.is_empty()
         && view.oc.nodes.is_empty()
         && view.chat_timeline.block_count() == 0;
@@ -866,19 +864,32 @@ pub fn render_thread_stage(
     } else {
         "Quiet local-first workspace. Ask anything, or use / for commands and @ for context."
     };
-    for card in view.oc.thread_cards.iter().skip(skip_cards) {
-        let is_default_welcome_stub = total_cards == 1
-            && card.turn_id == 1
-            && card.title == "Sharbh ADE Ready"
-            && (view.chat_timeline.block_count() > 0
-                || !view.oc.nodes.is_empty()
-                || is_empty_thread);
-        if is_default_welcome_stub {
-            continue;
+    // Suppress stale local thread_cards once live `oc.nodes` are present (single source of truth).
+    if !has_live_nodes {
+        if skip_cards > 0 {
+            feed = feed.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!(
+                        "Showing latest {MAX_VISIBLE_THREAD_CARDS} of {total_cards} thread turns"
+                    )),
+            );
         }
-        feed = feed.child(render_thread_card(view, card, pad, cx));
+        for card in view.oc.thread_cards.iter().skip(skip_cards) {
+            let is_default_welcome_stub = total_cards == 1
+                && card.turn_id == 1
+                && card.title == "Sharbh ADE Ready"
+                && (view.chat_timeline.block_count() > 0 || is_empty_thread);
+            if is_default_welcome_stub {
+                continue;
+            }
+            feed = feed.child(render_thread_card(view, card, pad, cx));
+        }
     }
-    if !view.oc.nodes.is_empty() {
+    if has_live_nodes {
         feed = feed.child(render_oc_transcript_section(
             view, pad, card_r, chip_r, border,
         ));
