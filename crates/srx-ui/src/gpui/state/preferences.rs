@@ -297,16 +297,22 @@ impl SharbhDesktopView {
             self.status_message = "Closed terminal drawer.".to_owned();
             return;
         }
-        if self.shell.live_state().connected && self.shell.live_state().sessions.is_empty() {
+        let has_scoped_session = match self.selected_worktree.as_deref() {
+            Some(wt_id) => self
+                .shell
+                .live_state()
+                .sessions
+                .iter()
+                .any(|s| s.alive && s.worktree_id.as_deref() == Some(wt_id)),
+            None => !self.shell.live_state().sessions.is_empty(),
+        };
+        if self.shell.live_state().connected && !has_scoped_session {
             let _ = self.spawn_shell_session();
         }
         self.terminal_drawer_open = true;
         self.terminal_maximized = false;
         self.terminal_split_axis = srx_kit::PaneSplitAxis::Horizontal;
         self.workspace.splits.bottom_dock.open = true;
-        if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
-            self.set_workspace_mode(WorkspaceMode::IdeFull);
-        }
         self.active_stage_overlay = None;
         if self.selected_session.is_some() {
             self.active_input = InputTarget::TerminalLive;

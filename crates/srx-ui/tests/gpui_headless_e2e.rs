@@ -7256,3 +7256,84 @@ fn stage3_canvas_resting_anchors_ratio_f6_and_zone0_escalation() {
         assert_ne!(v.active_input, srx_ui::gpui_app::InputTarget::QuickOpen);
     });
 }
+
+#[test]
+fn thread_first_worktree_terminal_split_renders_horizontal_and_vertical() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    view.update(vcx, |v, cx| {
+        v.set_workspace_mode(WorkspaceMode::ThreadFirst);
+        let mut live = v.shell.live_state().clone();
+        live.worktrees.push(srx_proto::WorktreeRecord {
+            id: "wt-e2e-1".to_owned(),
+            slug: "wt-e2e".to_owned(),
+            branch: "task/e2e".to_owned(),
+            path: "/tmp/wt-e2e-nonexistent".to_owned(),
+            base_ref: "main".to_owned(),
+            card_state: srx_proto::WorktreeCardState::InProgress,
+            created_ns: 1,
+            updated_ns: 1,
+        });
+        live.sessions.push(srx_proto::LiveSessionInfo {
+            session_id: "pty-e2e-1".to_owned(),
+            worktree_id: Some("wt-e2e-1".to_owned()),
+            cwd: "/tmp/wt-e2e-nonexistent".to_owned(),
+            program: "/bin/sh".to_owned(),
+            pid: 4242,
+            cols: 80,
+            rows: 24,
+            last_seq: 0,
+            alive: true,
+            exit_code: None,
+            created_ns: 1,
+        });
+        let _ = v.shell.apply_live_state_snapshot(live);
+        v.oc.sessions.push(srx_proto::ChatSessionRecord {
+            session_id: "chat-e2e-1".to_owned(),
+            parent_session_id: None,
+            repo_id: "repo".to_owned(),
+            title: "Worktree thread".to_owned(),
+            agent_mode: "Build".to_owned(),
+            autonomy_mode: "PairXp".to_owned(),
+            sandbox_tier: "Tier2OsSandbox".to_owned(),
+            egress_tier: "AirgapLocal".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 1,
+            updated_ns: 1,
+            worktree_id: Some("wt-e2e-1".to_owned()),
+            terminal_session_id: None,
+            browser_profile_id: None,
+        });
+        v.select_worktree("wt-e2e-1".to_owned());
+        v.toggle_terminal_drawer_pill();
+        assert_eq!(v.shell.layout.mode, WorkspaceMode::ThreadFirst);
+        assert!(v.terminal_drawer_open);
+        v.terminal_split_axis = srx_kit::PaneSplitAxis::Horizontal;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.refresh().is_ok(),
+        "ThreadFirst horizontal split with worktree terminal must render cleanly"
+    );
+
+    view.update(vcx, |v, cx| {
+        v.terminal_split_axis = srx_kit::PaneSplitAxis::Vertical;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.refresh().is_ok(),
+        "ThreadFirst vertical split with worktree terminal must render cleanly"
+    );
+
+    view.update(vcx, |v, cx| {
+        v.toggle_terminal_drawer_pill();
+        assert!(!v.terminal_drawer_open);
+        assert_eq!(v.shell.layout.mode, WorkspaceMode::ThreadFirst);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+}
