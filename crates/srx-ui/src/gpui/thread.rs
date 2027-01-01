@@ -845,13 +845,27 @@ pub fn render_thread_stage(
     let is_empty_zero_backend = view.chat_backends.is_empty()
         && view.oc.nodes.is_empty()
         && view.chat_timeline.block_count() == 0;
+    let has_only_welcome_stub = total_cards == 0
+        || (total_cards == 1
+            && view
+                .oc
+                .thread_cards
+                .first()
+                .is_some_and(|c| c.turn_id == 1 && c.title == "Sharbh ADE Ready"));
+    let is_empty_thread =
+        view.oc.nodes.is_empty() && view.chat_timeline.block_count() == 0 && has_only_welcome_stub;
+    let empty_subtitle = if is_empty_zero_backend {
+        "Quiet local-first workspace. Connect a backend or open a file."
+    } else {
+        "Quiet local-first workspace. Ask anything, or use / for commands and @ for context."
+    };
     for card in view.oc.thread_cards.iter().skip(skip_cards) {
         let is_default_welcome_stub = total_cards == 1
             && card.turn_id == 1
             && card.title == "Sharbh ADE Ready"
             && (view.chat_timeline.block_count() > 0
                 || !view.oc.nodes.is_empty()
-                || is_empty_zero_backend);
+                || is_empty_thread);
         if is_default_welcome_stub {
             continue;
         }
@@ -1425,7 +1439,7 @@ pub fn render_thread_stage(
                 .py_3()
                 .overflow_y_scroll()
                 .track_scroll(&view.thread_scroll)
-                .when(is_empty_zero_backend, |el| {
+                .when(is_empty_thread, |el| {
                     el.justify_center().items_center().child(
                         div()
                             .flex()
@@ -1445,11 +1459,11 @@ pub fn render_thread_stage(
                                 div()
                                     .text_sm()
                                     .text_color(rgba8(chrome.fg_muted))
-                                    .child("Quiet local-first workspace. Connect a backend or open a file."),
+                                    .child(empty_subtitle),
                             ),
                     )
                 })
-                .when(!is_empty_zero_backend, |el| el.child(feed)),
+                .when(!is_empty_thread, |el| el.child(feed)),
         )
         .when(view.turn_zero_starter_chips_visible() && !kiosk, |el| {
             let mut starter_row = div()
