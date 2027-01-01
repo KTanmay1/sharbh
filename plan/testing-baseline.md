@@ -130,3 +130,19 @@ This suite exposed four production wiring defects that mocked and static tests m
 
 Noted UX gap outside this fix batch: `create_quick_worktree` and `select_worktree` update `selected_worktree` without changing `self.workspace.root`.
 File edits in the main view still target the main repository root after worktree creation.
+
+## 7. Live TUI and CLI E2E Suites and Editor Save Wiring (2027-01-01)
+
+| Check | Status | Measured Result |
+| :--- | :--- | :--- |
+| `tui_live_e2e` (`srx-tui` + live `srxd`, zero mocks) | Pass | `6/6` journeys passed locally (`0.67s` runtime); gated in `.github/workflows/ci.yml` on Unix |
+| `live_control_e2e` (`srx-tui` + live `srxd`) | Pass | `8/8` tests passed locally (`1.35s` runtime); gated with pre-built `srxd` in `.github/workflows/ci.yml` |
+| `cli_live_e2e` (`srx` CLI + live `srxd`, zero mocks) | Pass | `5/5` journeys passed locally (`1.69s` runtime); gated in `.github/workflows/ci.yml` on Unix |
+| `live_cli` (`srx` CLI + live `srxd`) | Pass | `7/7` tests passed locally (`1.61s` runtime); gated with pre-built `srxd` in `.github/workflows/ci.yml` |
+
+Audit gap found and fixed in `srx-tui`:
+
+* **Missing code-editor disk open and save (`crates/srx-tui/src/editor.rs`, `crates/srx-tui/src/runtime.rs`):** `TuiEditorState` had no disk open or save methods, and `file.save_all` only set status text. Added confined `open_workspace_file` and `save_to_disk` using `srx_sys::ConfinedDir`, `OsFs`, and `LinearSecretMatcher`. Wired `/editor <rel_path>`, `/save`, and `Ctrl+S` inside `TuiPane::Editor`.
+
+Noted pre-existing gap outside this batch: `crates/srx-tui/src/{render.rs, runtime.rs}` unit tests on `4d2b84edb` omit `session_overrides` in `PoolStatusResp` literals.
+Also note that `live_cli` skips its `srx-agent` streaming test when sibling `srx-agent` is not built.

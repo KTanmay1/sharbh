@@ -198,6 +198,15 @@ jobs:
           trap 'rm -rf "$TMP_HOME"' EXIT
           HOME="$TMP_HOME" cargo run -p srx -- doctor --json
 
+      - name: Run zero-mock live srxd TUI and CLI E2E suites
+        if: matrix.os != 'windows-latest'
+        run: |
+          cargo build -p srxd --bin srxd --no-default-features
+          cargo test -p srx-tui --test tui_live_e2e
+          cargo test -p srx-tui --test live_control_e2e
+          cargo test -p srx --test cli_live_e2e
+          cargo test -p srx --test live_cli
+
       - name: Run out-of-process benchmark hook verification (V-TEST-26, V-AGT-01)
         if: matrix.os == 'ubuntu-latest'
         run: cargo xtask bench hooks --json
