@@ -138,16 +138,17 @@ pub use srx_proto::{
     CMD_ID_POLICY_APPLY, CMD_ID_PROFILE_LIST, CMD_ID_RECOVERY_EXPORT, CMD_ID_RECOVERY_ROTATE,
     CMD_ID_STATUS, CMD_ID_UNLINK, CMD_ID_VAULT_PURGE_CHUNK, CMD_ID_VAULT_SYNC,
     CMD_IDE_IMPORT_VSCODE, CMD_IDE_STATE, CMD_INDEX_STATUS, CMD_INLINE_EDIT_CANCEL,
-    CMD_INLINE_EDIT_CHUNK, CMD_INLINE_EDIT_START, CMD_LEARN_APPLY, CMD_LEARN_DRAFT,
-    CMD_LSP_CODE_ACTIONS, CMD_LSP_COMPLETION, CMD_LSP_DEFINITION, CMD_LSP_DIAGNOSTICS,
-    CMD_LSP_DID_CHANGE, CMD_LSP_DID_OPEN, CMD_LSP_DOC_SYMBOLS, CMD_LSP_FORMAT, CMD_LSP_HOVER,
-    CMD_LSP_INLAY_HINTS, CMD_LSP_REFERENCES, CMD_LSP_RENAME, CMD_LSP_SIGNATURE_HELP, CMD_LSP_START,
-    CMD_LSP_STOP, CMD_LSP_WORKSPACE_SYMBOLS, CMD_MACHINE_LIST, CMD_MACHINE_MANAGE,
-    CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND, CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST,
-    CMD_MCP_PROBE, CMD_MCP_REVOKE, CMD_MCP_STATUS, CMD_MEDIA_RENDER_PREVIEW, CMD_MEDIA_STAT_RANGE,
-    CMD_ORG_FREEZE, CMD_ORG_FREEZE_CLEAR, CMD_ORG_MDM_RELOAD, CMD_ORG_QUORUM_ROTATE,
-    CMD_OUTLINER_DELETE_PAGE, CMD_OUTLINER_PATCH_FILE, CMD_OUTLINER_RENAME_PAGE, CMD_PAIR_APPROVE,
-    CMD_PAIR_CREATE, CMD_PAIR_EXCHANGE, CMD_PAIR_LIST, CMD_PAIR_REVOKE, CMD_PDF_ANNOTATION_LIST,
+    CMD_INLINE_EDIT_CHUNK, CMD_INLINE_EDIT_START, CMD_INTERACTION_DECIDE, CMD_INTERACTION_ENQUEUE,
+    CMD_INTERACTION_LIST, CMD_LEARN_APPLY, CMD_LEARN_DRAFT, CMD_LSP_CODE_ACTIONS,
+    CMD_LSP_COMPLETION, CMD_LSP_DEFINITION, CMD_LSP_DIAGNOSTICS, CMD_LSP_DID_CHANGE,
+    CMD_LSP_DID_OPEN, CMD_LSP_DOC_SYMBOLS, CMD_LSP_FORMAT, CMD_LSP_HOVER, CMD_LSP_INLAY_HINTS,
+    CMD_LSP_REFERENCES, CMD_LSP_RENAME, CMD_LSP_SIGNATURE_HELP, CMD_LSP_START, CMD_LSP_STOP,
+    CMD_LSP_WORKSPACE_SYMBOLS, CMD_MACHINE_LIST, CMD_MACHINE_MANAGE, CMD_MAILBOX_CHECK,
+    CMD_MAILBOX_SEND, CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE,
+    CMD_MCP_REVOKE, CMD_MCP_STATUS, CMD_MEDIA_RENDER_PREVIEW, CMD_MEDIA_STAT_RANGE, CMD_ORG_FREEZE,
+    CMD_ORG_FREEZE_CLEAR, CMD_ORG_MDM_RELOAD, CMD_ORG_QUORUM_ROTATE, CMD_OUTLINER_DELETE_PAGE,
+    CMD_OUTLINER_PATCH_FILE, CMD_OUTLINER_RENAME_PAGE, CMD_PAIR_APPROVE, CMD_PAIR_CREATE,
+    CMD_PAIR_EXCHANGE, CMD_PAIR_LIST, CMD_PAIR_REVOKE, CMD_PDF_ANNOTATION_LIST,
     CMD_PDF_ANNOTATION_UPSERT, CMD_PIN_SYNC, CMD_PING, CMD_PLAN_GRAPH, CMD_POLICY_BUNDLE_RELOAD,
     CMD_POLICY_EVAL, CMD_PROTOCOL_SURFACE_CLEAR_LSP, CMD_PROTOCOL_SURFACE_GET,
     CMD_PROTOCOL_SURFACE_INGEST, CMD_PUSH_CLEAR, CMD_PUSH_REGISTER, CMD_RELAY_PROBE,
@@ -1209,6 +1210,9 @@ pub struct DaemonRuntime {
     protocol_ag_ui_dropped_total: AtomicU64,
     protocol_lsp_ingests_total: AtomicU64,
     protocol_lsp_dropped_total: AtomicU64,
+    pub(crate) interaction_queue: Mutex<srx_proto::HumanInteractionQueue>,
+    protocol_interaction_enqueues_total: AtomicU64,
+    protocol_interaction_dropped_total: AtomicU64,
     pub(crate) bot_proxies: Mutex<bots::LazyProfileProxyPool>,
     pub(crate) routine_workers: Mutex<bots::RoutineWorkerPool>,
     wait_broker: Mutex<WaitHandleBroker>,
@@ -1770,6 +1774,9 @@ impl DaemonRuntime {
             protocol_ag_ui_dropped_total: AtomicU64::new(0),
             protocol_lsp_ingests_total: AtomicU64::new(0),
             protocol_lsp_dropped_total: AtomicU64::new(0),
+            interaction_queue: Mutex::new(srx_proto::HumanInteractionQueue::default()),
+            protocol_interaction_enqueues_total: AtomicU64::new(0),
+            protocol_interaction_dropped_total: AtomicU64::new(0),
             bot_proxies: Mutex::new(bots::LazyProfileProxyPool::new()),
             routine_workers: Mutex::new(bots::RoutineWorkerPool::new()),
             axes,
@@ -3536,6 +3543,57 @@ impl DaemonRuntime {
                     .map_err(|_| DaemonError::Io("protocol surface lock poisoned".to_owned()))?;
                 st.clear_lsp_uri(&req.uri);
                 encode_json(&srx_proto::ProtocolSurfaceSnapshotResp { state: st.clone() })
+            }
+            CMD_INTERACTION_ENQUEUE => {
+                let req: srx_proto::InteractionEnqueueReq = decode_json(&env.body_bytes)?;
+                let mut q = self
+                    .interaction_queue
+                    .lock()
+                    .map_err(|_| DaemonError::Io("interaction queue lock poisoned".to_owned()))?;
+                let (item, evicted) = q.enqueue(req);
+                self.protocol_interaction_enqueues_total
+                    .fetch_add(1, Ordering::Relaxed);
+                if evicted {
+                    self.protocol_interaction_dropped_total
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                encode_json(&srx_proto::InteractionItemResp { item, evicted })
+            }
+            CMD_INTERACTION_LIST => {
+                let req: srx_proto::InteractionListReq = if env.body_bytes.is_empty() {
+                    srx_proto::InteractionListReq::default()
+                } else {
+                    decode_json(&env.body_bytes)?
+                };
+                let q = self
+                    .interaction_queue
+                    .lock()
+                    .map_err(|_| DaemonError::Io("interaction queue lock poisoned".to_owned()))?;
+                encode_json(&q.list(req.session_id.as_deref(), req.pending_only))
+            }
+            CMD_INTERACTION_DECIDE => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_INTERACTION_DECIDE));
+                }
+                let req: srx_proto::InteractionDecideReq = decode_json(&env.body_bytes)?;
+                if let Some(ref raw) = req.answer_json {
+                    let parsed = serde_json::from_str::<serde_json::Value>(raw)
+                        .unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
+                    srx_kernel::mcp_wire::check_outbound_json_secrets(&parsed).map_err(|msg| {
+                        DaemonError::BadRequest(format!("interaction answer blocked: {msg}"))
+                    })?;
+                }
+                let mut q = self
+                    .interaction_queue
+                    .lock()
+                    .map_err(|_| DaemonError::Io("interaction queue lock poisoned".to_owned()))?;
+                let item = q
+                    .decide(req)
+                    .ok_or_else(|| DaemonError::BadRequest("unknown interaction id".to_owned()))?;
+                encode_json(&srx_proto::InteractionItemResp {
+                    item,
+                    evicted: false,
+                })
             }
             CMD_DAP_START => {
                 if plane == SocketPlane::Worker {
@@ -12664,6 +12722,23 @@ impl DaemonRuntime {
                 dropped_total: self.protocol_ag_ui_dropped_total.load(Ordering::Relaxed),
             },
         );
+        let interaction_depth = self
+            .interaction_queue
+            .lock()
+            .map(|q| q.pending_count() as u64)
+            .unwrap_or(0);
+        out.insert(
+            "interaction".to_owned(),
+            ProtocolLaneCountersDto {
+                connections_total: self
+                    .protocol_interaction_enqueues_total
+                    .load(Ordering::Relaxed),
+                queue_depth: interaction_depth,
+                dropped_total: self
+                    .protocol_interaction_dropped_total
+                    .load(Ordering::Relaxed),
+            },
+        );
         out
     }
 
@@ -15952,6 +16027,167 @@ mod inline_edit_tests {
         assert_eq!(counters["lsp"].connections_total, 1);
         assert_eq!(counters["lsp"].queue_depth, 1);
         assert!(counters["acp"].connections_total >= 1);
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn interaction_queue_rpc_enforces_provenance_plane_secret_guard_and_cedar_forbid()
+    -> Result<(), DaemonError> {
+        let root = std::env::temp_dir().join(format!(
+            "srxd-interaction-rpc-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let state = root.join("state");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(&vault).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state, vault))?;
+
+        // 1. Enqueue MCP elicitation and verify authoritative provenance badge.
+        let enq_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_INTERACTION_ENQUEUE,
+            body_bytes: serde_json::to_vec(&srx_proto::InteractionEnqueueReq {
+                id: "elicit-1".to_owned(),
+                session_id: "sess-a".to_owned(),
+                source: srx_proto::InteractionSource::McpElicitation {
+                    server_name: "gh[spoof]".to_owned(),
+                },
+                tool_fingerprint: "fp-issue".to_owned(),
+                summary: "confirm issue".to_owned(),
+                cedar_forbidden: false,
+                non_interactive: false,
+            })
+            .map_err(|e| DaemonError::Io(e.to_string()))?,
+            ext_bytes: Vec::new(),
+        };
+        let (enq_bytes, is_err) = rt.handle_rpc(SocketPlane::Worker, &enq_env)?;
+        assert!(!is_err);
+        let enq_resp: srx_proto::InteractionItemResp =
+            serde_json::from_slice(&enq_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        assert_eq!(enq_resp.item.provenance_badge, "[MCP: ghspoof]");
+        assert_eq!(enq_resp.item.status, srx_proto::InteractionStatus::Pending);
+
+        // 2. Worker plane cannot decide interaction queue entries.
+        let decide_worker_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_INTERACTION_DECIDE,
+            body_bytes: serde_json::to_vec(&srx_proto::InteractionDecideReq {
+                id: "elicit-1".to_owned(),
+                decision: srx_proto::InteractionDecisionKind::AllowOnce,
+                actor: "worker".to_owned(),
+                non_interactive: false,
+                answer_json: None,
+            })
+            .map_err(|e| DaemonError::Io(e.to_string()))?,
+            ext_bytes: Vec::new(),
+        };
+        assert!(matches!(
+            rt.handle_rpc(SocketPlane::Worker, &decide_worker_env),
+            Err(DaemonError::UnauthorizedPlane(CMD_INTERACTION_DECIDE))
+        ));
+
+        // 3. Secret-bearing answer_json fails closed on Client plane.
+        let fake_gh = format!("{}{}", "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let secret_decide_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_INTERACTION_DECIDE,
+            body_bytes: serde_json::to_vec(&srx_proto::InteractionDecideReq {
+                id: "elicit-1".to_owned(),
+                decision: srx_proto::InteractionDecisionKind::AllowOnce,
+                actor: "operator".to_owned(),
+                non_interactive: false,
+                answer_json: Some(serde_json::json!({ "token": fake_gh }).to_string()),
+            })
+            .map_err(|e| DaemonError::Io(e.to_string()))?,
+            ext_bytes: Vec::new(),
+        };
+        assert!(matches!(
+            rt.handle_rpc(SocketPlane::Client, &secret_decide_env),
+            Err(DaemonError::BadRequest(ref msg)) if msg.contains("interaction answer blocked")
+        ));
+
+        // 4. Clean AllowAlways mints a session+fingerprint grant.
+        let ok_decide_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_INTERACTION_DECIDE,
+            body_bytes: serde_json::to_vec(&srx_proto::InteractionDecideReq {
+                id: "elicit-1".to_owned(),
+                decision: srx_proto::InteractionDecisionKind::AllowAlways,
+                actor: "operator".to_owned(),
+                non_interactive: false,
+                answer_json: Some(r#"{"confirm":true}"#.to_owned()),
+            })
+            .map_err(|e| DaemonError::Io(e.to_string()))?,
+            ext_bytes: Vec::new(),
+        };
+        let (ok_bytes, is_err) = rt.handle_rpc(SocketPlane::Client, &ok_decide_env)?;
+        assert!(!is_err);
+        let ok_resp: srx_proto::InteractionItemResp =
+            serde_json::from_slice(&ok_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        assert_eq!(
+            ok_resp.item.status,
+            srx_proto::InteractionStatus::AllowedSessionGrant
+        );
+
+        // 5. Cedar forbid overrides the session grant.
+        let forbid_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_INTERACTION_ENQUEUE,
+            body_bytes: serde_json::to_vec(&srx_proto::InteractionEnqueueReq {
+                id: "elicit-2".to_owned(),
+                session_id: "sess-a".to_owned(),
+                source: srx_proto::InteractionSource::CedarPolicy,
+                tool_fingerprint: "fp-issue".to_owned(),
+                summary: "forbidden".to_owned(),
+                cedar_forbidden: true,
+                non_interactive: false,
+            })
+            .map_err(|e| DaemonError::Io(e.to_string()))?,
+            ext_bytes: Vec::new(),
+        };
+        let (forbid_bytes, is_err) = rt.handle_rpc(SocketPlane::Client, &forbid_env)?;
+        assert!(!is_err);
+        let forbid_resp: srx_proto::InteractionItemResp =
+            serde_json::from_slice(&forbid_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        assert_eq!(
+            forbid_resp.item.status,
+            srx_proto::InteractionStatus::DeniedCedarForbid
+        );
+
+        // 6. CMD_INTERACTION_LIST and CMD_DIAG_BUNDLE reflect queue + grant state.
+        let list_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_INTERACTION_LIST,
+            body_bytes: Vec::new(),
+            ext_bytes: Vec::new(),
+        };
+        let (list_bytes, is_err) = rt.handle_rpc(SocketPlane::Client, &list_env)?;
+        assert!(!is_err);
+        let snap: srx_proto::InteractionQueueSnapshotResp =
+            serde_json::from_slice(&list_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        assert_eq!(snap.items.len(), 2);
+        assert_eq!(snap.active_grants, 1);
+
+        let diag_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_DIAG_BUNDLE,
+            body_bytes: Vec::new(),
+            ext_bytes: Vec::new(),
+        };
+        let (diag_bytes, is_err) = rt.handle_rpc(SocketPlane::Client, &diag_env)?;
+        assert!(!is_err);
+        let dto: DiagBundleDto =
+            serde_json::from_slice(&diag_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let counters = dto
+            .protocol_counters
+            .ok_or_else(|| DaemonError::Io("missing protocol_counters".to_owned()))?;
+        assert_eq!(counters["interaction"].connections_total, 2);
+        assert_eq!(counters["interaction"].queue_depth, 0);
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);

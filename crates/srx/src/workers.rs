@@ -14,7 +14,7 @@ use srx_proto::{
 };
 use srx_store::KernelStore;
 use srx_vcs::{GixVcsReader, RangeScanBudget, RangeScanOutcome, VcsReader};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use uuid::Uuid;
@@ -410,6 +410,70 @@ pub enum ProtocolsAction {
     BinLocks {
         #[command(subcommand)]
         action: BinLocksAction,
+    },
+    /// Verify unified human interaction queue provenance, grants, and fail-closed guards.
+    QueueCheck {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect and decide unified human interaction queue entries on srxd.
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
+    },
+}
+
+/// Subcommands for `srx protocols queue`.
+#[derive(Debug, Subcommand)]
+pub enum QueueAction {
+    /// List unified human interaction queue items and active session grant count.
+    List {
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        pending_only: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enqueue a Cedar, ACP, MCP elicitation, or MCP sampling interaction into srxd.
+    Enqueue {
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        fingerprint: String,
+        #[arg(long)]
+        summary: String,
+        #[arg(long)]
+        cedar_forbidden: bool,
+        #[arg(long)]
+        fail_if_non_interactive: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Decide a pending human interaction queue item in srxd.
+    Decide {
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        decision: String,
+        #[arg(long, default_value = "operator")]
+        actor: String,
+        #[arg(long)]
+        answer_json: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1276,6 +1340,122 @@ fn run_bin_locks_check() -> Result<serde_json::Value, String> {
     result
 }
 
+fn parse_interaction_source(
+    raw: &str,
+    name: Option<&str>,
+) -> Result<srx_proto::InteractionSource, String> {
+    let label = name.unwrap_or("unknown").to_owned();
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cedar" | "cedar-policy" | "cedar_policy" => Ok(srx_proto::InteractionSource::CedarPolicy),
+        "acp" | "acp-permission" | "acp_permission" | "acp-agent" | "acp_agent" => {
+            Ok(srx_proto::InteractionSource::AcpAgent { agent_name: label })
+        }
+        "mcp-elicitation" | "mcp_elicitation" | "elicitation" => {
+            Ok(srx_proto::InteractionSource::McpElicitation { server_name: label })
+        }
+        "mcp-sampling" | "mcp_sampling" | "sampling" => {
+            Ok(srx_proto::InteractionSource::McpSampling { server_name: label })
+        }
+        other => Err(format!(
+            "unknown interaction source '{other}'; expected cedar, acp-permission, mcp-elicitation, or mcp-sampling"
+        )),
+    }
+}
+
+fn parse_interaction_decision(raw: &str) -> Result<srx_proto::InteractionDecisionKind, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow-once" | "allow_once" => Ok(srx_proto::InteractionDecisionKind::AllowOnce),
+        "allow-always" | "allow_always" => Ok(srx_proto::InteractionDecisionKind::AllowAlways),
+        "deny" => Ok(srx_proto::InteractionDecisionKind::Deny),
+        other => Err(format!(
+            "unknown interaction decision '{other}'; expected allow-once, allow-always, or deny"
+        )),
+    }
+}
+
+fn run_interaction_queue_check() -> Result<serde_json::Value, String> {
+    let mut queue = srx_proto::HumanInteractionQueue::default();
+    let (cedar, _) = queue.enqueue(srx_proto::InteractionEnqueueReq {
+        id: "chk-cedar".to_owned(),
+        session_id: "s1".to_owned(),
+        source: srx_proto::InteractionSource::CedarPolicy,
+        tool_fingerprint: "fp-a".to_owned(),
+        summary: "policy gate".to_owned(),
+        cedar_forbidden: false,
+        non_interactive: false,
+    });
+    if cedar.provenance_badge != "[Policy: Cedar]" {
+        return Err("unexpected Cedar provenance badge".to_owned());
+    }
+    let (acp, _) = queue.enqueue(srx_proto::InteractionEnqueueReq {
+        id: "chk-acp".to_owned(),
+        session_id: "s1".to_owned(),
+        source: srx_proto::InteractionSource::AcpAgent {
+            agent_name: "clau[spoof]de".to_owned(),
+        },
+        tool_fingerprint: "fp-b".to_owned(),
+        summary: "agent prompt".to_owned(),
+        cedar_forbidden: false,
+        non_interactive: false,
+    });
+    if acp.provenance_badge != "[ACP Agent: clauspoofde]" {
+        return Err("ACP badge spoofing defense failed".to_owned());
+    }
+    let denied_ni = queue.decide(srx_proto::InteractionDecideReq {
+        id: "chk-acp".to_owned(),
+        decision: srx_proto::InteractionDecisionKind::AllowAlways,
+        actor: "bot".to_owned(),
+        non_interactive: true,
+        answer_json: None,
+    });
+    if denied_ni.as_ref().map(|i| i.status)
+        != Some(srx_proto::InteractionStatus::DeniedNonInteractive)
+    {
+        return Err("non-interactive interaction did not fail closed".to_owned());
+    }
+    let (elicit, _) = queue.enqueue(srx_proto::InteractionEnqueueReq {
+        id: "chk-elicit".to_owned(),
+        session_id: "s1".to_owned(),
+        source: srx_proto::InteractionSource::McpElicitation {
+            server_name: "github".to_owned(),
+        },
+        tool_fingerprint: "fp-elicit".to_owned(),
+        summary: "elicit".to_owned(),
+        cedar_forbidden: false,
+        non_interactive: false,
+    });
+    if elicit.provenance_badge != "[MCP: github]" {
+        return Err("unexpected MCP elicitation provenance badge".to_owned());
+    }
+    let _ = queue.decide(srx_proto::InteractionDecideReq {
+        id: "chk-elicit".to_owned(),
+        decision: srx_proto::InteractionDecisionKind::AllowAlways,
+        actor: "operator".to_owned(),
+        non_interactive: false,
+        answer_json: None,
+    });
+    let (forbid, _) = queue.enqueue(srx_proto::InteractionEnqueueReq {
+        id: "chk-forbid".to_owned(),
+        session_id: "s1".to_owned(),
+        source: srx_proto::InteractionSource::McpSampling {
+            server_name: "github".to_owned(),
+        },
+        tool_fingerprint: "fp-elicit".to_owned(),
+        summary: "blocked by cedar".to_owned(),
+        cedar_forbidden: true,
+        non_interactive: false,
+    });
+    if forbid.status != srx_proto::InteractionStatus::DeniedCedarForbid {
+        return Err("allow_always grant overrode Cedar forbid".to_owned());
+    }
+    Ok(serde_json::json!({
+        "status": "ok",
+        "provenance_sanitized": true,
+        "non_interactive_blocked": true,
+        "cedar_forbid_overrides_grant": true,
+    }))
+}
+
 fn run_sarif_check() -> Result<serde_json::Value, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1526,6 +1706,28 @@ fn collect_protocols_check_report(require_all: bool) -> (bool, serde_json::Value
         }
     }
 
+    match run_interaction_queue_check() {
+        Ok(_) => {
+            passed = passed.saturating_add(1);
+            checks.insert(
+                "interaction_queue".to_owned(),
+                serde_json::json!({ "status": "pass", "helper": "in-process" }),
+            );
+        }
+        Err(err) => {
+            failed = failed.saturating_add(1);
+            ok = false;
+            checks.insert(
+                "interaction_queue".to_owned(),
+                serde_json::json!({
+                    "status": "fail",
+                    "helper": "in-process",
+                    "detail": sanitize_probe_line(err.as_bytes()),
+                }),
+            );
+        }
+    }
+
     match srx_sys::resolve_helper_bin("srx-agent") {
         None => {
             missing = missing.saturating_add(1);
@@ -1614,7 +1816,7 @@ fn run_protocols_check(json: bool, require_all: bool) -> Result<ExitCode, String
     })
 }
 
-/// Runs `srx doctor --protocols` combining helper availability, 14 protocol checks, and `bin-locks.toml`.
+/// Runs `srx doctor --protocols` combining helper availability, 15 protocol checks, and `bin-locks.toml`.
 pub fn cmd_doctor_protocols(state_dir: &Path, json: bool) -> Result<ExitCode, String> {
     let helpers = collect_protocol_helper_status();
     let (checks_ok, checks) = collect_protocols_check_report(false);
@@ -1807,6 +2009,117 @@ fn cmd_bin_locks(action: BinLocksAction) -> Result<ExitCode, String> {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
+            })
+        }
+    }
+}
+
+fn cmd_queue(action: QueueAction) -> Result<ExitCode, String> {
+    match action {
+        QueueAction::List {
+            state_dir,
+            session,
+            pending_only,
+            json,
+        } => {
+            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let req = srx_proto::InteractionListReq {
+                session_id: session,
+                pending_only,
+            };
+            let resp: srx_proto::InteractionQueueSnapshotResp = crate::client::rpc_call(
+                &dir,
+                SocketPlane::Client,
+                srx_proto::CMD_INTERACTION_LIST,
+                &req,
+            )?;
+            let human = format!(
+                "srx protocols queue list: items={} active_grants={}",
+                resp.items.len(),
+                resp.active_grants
+            );
+            emit_worker_output(&resp, json, &human)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        QueueAction::Enqueue {
+            state_dir,
+            id,
+            session,
+            source,
+            name,
+            fingerprint,
+            summary,
+            cedar_forbidden,
+            fail_if_non_interactive,
+            json,
+        } => {
+            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let non_interactive = fail_if_non_interactive && !std::io::stdin().is_terminal();
+            let req = srx_proto::InteractionEnqueueReq {
+                id,
+                session_id: session,
+                source: parse_interaction_source(&source, name.as_deref())?,
+                tool_fingerprint: fingerprint,
+                summary,
+                cedar_forbidden,
+                non_interactive,
+            };
+            let resp: srx_proto::InteractionItemResp = crate::client::rpc_call(
+                &dir,
+                SocketPlane::Client,
+                srx_proto::CMD_INTERACTION_ENQUEUE,
+                &req,
+            )?;
+            let human = format!(
+                "srx protocols queue enqueue: id={} badge={} status={}",
+                resp.item.id,
+                resp.item.provenance_badge,
+                resp.item.status.as_label()
+            );
+            emit_worker_output(&resp, json, &human)?;
+            Ok(if non_interactive && !resp.item.status.is_allowed() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        QueueAction::Decide {
+            state_dir,
+            id,
+            decision,
+            actor,
+            answer_json,
+            json,
+        } => {
+            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let kind = parse_interaction_decision(&decision)?;
+            let non_interactive = !std::io::stdin().is_terminal();
+            let req = srx_proto::InteractionDecideReq {
+                id,
+                decision: kind,
+                actor,
+                non_interactive,
+                answer_json,
+            };
+            let resp: srx_proto::InteractionItemResp = crate::client::rpc_call(
+                &dir,
+                SocketPlane::Client,
+                srx_proto::CMD_INTERACTION_DECIDE,
+                &req,
+            )?;
+            let human = format!(
+                "srx protocols queue decide: id={} badge={} status={}",
+                resp.item.id,
+                resp.item.provenance_badge,
+                resp.item.status.as_label()
+            );
+            emit_worker_output(&resp, json, &human)?;
+            let blocked_allow =
+                kind != srx_proto::InteractionDecisionKind::Deny && !resp.item.status.is_allowed();
+            Ok(if blocked_allow {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
             })
         }
     }
@@ -2039,6 +2352,21 @@ pub fn cmd_protocols(action: ProtocolsAction) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         ProtocolsAction::BinLocks { action } => cmd_bin_locks(action),
+        ProtocolsAction::QueueCheck { json } => {
+            let val = run_interaction_queue_check()?;
+            let human = format!(
+                "srx protocols queue-check: status={} provenance_sanitized={} non_interactive_blocked={} cedar_forbid_overrides_grant={}",
+                val["status"].as_str().unwrap_or("unknown"),
+                val["provenance_sanitized"].as_bool().unwrap_or(false),
+                val["non_interactive_blocked"].as_bool().unwrap_or(false),
+                val["cedar_forbid_overrides_grant"]
+                    .as_bool()
+                    .unwrap_or(false),
+            );
+            print_or_json(&val, json, &human)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ProtocolsAction::Queue { action } => cmd_queue(action),
     }
 }
 
@@ -3342,6 +3670,54 @@ mod tests {
         })();
         let _ = srx_sys::remove_dir_all_nofollow(&dir, "bin-locks cli test");
         res
+    }
+
+    #[test]
+    fn interaction_queue_check_and_cli_parsers_work() -> Result<(), String> {
+        let chk = run_interaction_queue_check()?;
+        assert_eq!(chk["status"], "ok");
+        assert_eq!(chk["provenance_sanitized"], true);
+        assert_eq!(chk["non_interactive_blocked"], true);
+        assert_eq!(chk["cedar_forbid_overrides_grant"], true);
+
+        assert_eq!(
+            parse_interaction_source("cedar", None)?,
+            srx_proto::InteractionSource::CedarPolicy
+        );
+        assert_eq!(
+            parse_interaction_source("acp-permission", Some("claude"))?,
+            srx_proto::InteractionSource::AcpAgent {
+                agent_name: "claude".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_interaction_source("mcp_elicitation", Some("github"))?,
+            srx_proto::InteractionSource::McpElicitation {
+                server_name: "github".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_interaction_source("mcp-sampling", Some("sqlite"))?,
+            srx_proto::InteractionSource::McpSampling {
+                server_name: "sqlite".to_owned(),
+            }
+        );
+        assert!(parse_interaction_source("unknown", None).is_err());
+
+        assert_eq!(
+            parse_interaction_decision("allow-once")?,
+            srx_proto::InteractionDecisionKind::AllowOnce
+        );
+        assert_eq!(
+            parse_interaction_decision("allow_always")?,
+            srx_proto::InteractionDecisionKind::AllowAlways
+        );
+        assert_eq!(
+            parse_interaction_decision("deny")?,
+            srx_proto::InteractionDecisionKind::Deny
+        );
+        assert!(parse_interaction_decision("maybe").is_err());
+        Ok(())
     }
 }
 

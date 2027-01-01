@@ -566,7 +566,7 @@ fn protocols_status_and_check_all_workers_live() -> Result<(), String> {
     );
     let report: Value = serde_json::from_slice(&check_out.stdout).map_err(|e| e.to_string())?;
     assert_eq!(report["ok"], true);
-    assert_eq!(report["passed"], 14);
+    assert_eq!(report["passed"], 15);
     assert_eq!(report["failed"], 0);
     assert_eq!(report["missing"], 0);
     assert_eq!(report["checks"]["git3_reftable"]["status"], "pass");
@@ -575,6 +575,7 @@ fn protocols_status_and_check_all_workers_live() -> Result<(), String> {
     assert_eq!(report["checks"]["sarif_21"]["status"], "pass");
     assert_eq!(report["checks"]["oauth_21"]["status"], "pass");
     assert_eq!(report["checks"]["bin_locks"]["status"], "pass");
+    assert_eq!(report["checks"]["interaction_queue"]["status"], "pass");
     assert_eq!(report["checks"]["otlp"]["status"], "pass");
     assert_eq!(report["checks"]["lsp_scip"]["status"], "pass");
     assert_eq!(report["checks"]["mcp_2025"]["status"], "pass");
@@ -2498,7 +2499,7 @@ fn doctor_protocols_and_bin_locks_cli_live_roundtrip() -> Result<(), String> {
                 .as_u64()
                 .is_some_and(|n| n >= 9)
         );
-        assert_eq!(doc1["checks"]["passed"], 14);
+        assert_eq!(doc1["checks"]["passed"], 15);
         assert_eq!(doc1["checks"]["failed"], 0);
         assert_eq!(doc1["bin_locks"]["pinned_count"], 0);
 
@@ -2587,5 +2588,324 @@ fn doctor_protocols_and_bin_locks_cli_live_roundtrip() -> Result<(), String> {
         Ok(())
     })();
     let _ = fs::remove_dir_all(&dir);
+    res
+}
+
+#[test]
+fn live_srxd_interaction_queue_provenance_allow_always_and_non_interactive_fail_closed()
+-> Result<(), String> {
+    use std::time::{Duration, Instant};
+
+    let Some(srxd_bin) = require_sibling("srxd")? else {
+        return Ok(());
+    };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let state_dir =
+        std::env::temp_dir().join(format!("siq{}-{}", std::process::id(), stamp % 100_000));
+    let work_dir =
+        std::env::temp_dir().join(format!("siw{}-{}", std::process::id(), stamp % 100_000));
+    let _ = fs::remove_dir_all(&state_dir);
+    let _ = fs::remove_dir_all(&work_dir);
+    let res = (|| -> Result<(), String> {
+        fs::create_dir_all(&state_dir).map_err(|e| format!("mkdir state: {e}"))?;
+        fs::create_dir_all(&work_dir).map_err(|e| format!("mkdir work: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod state: {e}"))?;
+        }
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let work_str = work_dir.to_string_lossy().into_owned();
+
+        let _srxd = KillOnDrop(
+            Command::new(&srxd_bin)
+                .args(["--state-dir", &state_str, "--workspace", &work_str])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("spawn srxd: {e}"))?,
+        );
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sock.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(sock.exists(), "srxd client.sock did not appear");
+
+        // 1. Enqueue Cedar, ACP, MCP elicitation, and MCP sampling entries via CLI.
+        for args in [
+            vec![
+                "protocols",
+                "queue",
+                "enqueue",
+                "--state-dir",
+                &state_str,
+                "--id",
+                "q-cedar",
+                "--session",
+                "s1",
+                "--source",
+                "cedar",
+                "--fingerprint",
+                "fp-cedar",
+                "--summary",
+                "policy gate",
+                "--json",
+            ],
+            vec![
+                "protocols",
+                "queue",
+                "enqueue",
+                "--state-dir",
+                &state_str,
+                "--id",
+                "q-acp",
+                "--session",
+                "s1",
+                "--source",
+                "acp-permission",
+                "--name",
+                "claude",
+                "--fingerprint",
+                "fp-acp",
+                "--summary",
+                "run cargo test",
+                "--json",
+            ],
+            vec![
+                "protocols",
+                "queue",
+                "enqueue",
+                "--state-dir",
+                &state_str,
+                "--id",
+                "q-elicit",
+                "--session",
+                "s1",
+                "--source",
+                "mcp-elicitation",
+                "--name",
+                "github",
+                "--fingerprint",
+                "fp-elicit",
+                "--summary",
+                "create issue",
+                "--json",
+            ],
+            vec![
+                "protocols",
+                "queue",
+                "enqueue",
+                "--state-dir",
+                &state_str,
+                "--id",
+                "q-sample",
+                "--session",
+                "s1",
+                "--source",
+                "mcp-sampling",
+                "--name",
+                "sqlite",
+                "--fingerprint",
+                "fp-sample",
+                "--summary",
+                "summarize rows",
+                "--json",
+            ],
+        ] {
+            let out = Command::new(srx_bin())
+                .args(&args)
+                .output()
+                .map_err(|e| format!("queue enqueue: {e}"))?;
+            assert!(
+                out.status.success(),
+                "queue enqueue failed: stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let list_out = Command::new(srx_bin())
+            .args([
+                "protocols",
+                "queue",
+                "list",
+                "--state-dir",
+                &state_str,
+                "--json",
+            ])
+            .output()
+            .map_err(|e| format!("queue list: {e}"))?;
+        assert!(list_out.status.success());
+        let list_json: Value =
+            serde_json::from_slice(&list_out.stdout).map_err(|e| e.to_string())?;
+        let items = list_json["items"]
+            .as_array()
+            .ok_or_else(|| "missing items array".to_owned())?;
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["provenance_badge"], "[Policy: Cedar]");
+        assert_eq!(items[1]["provenance_badge"], "[ACP Agent: claude]");
+        assert_eq!(items[2]["provenance_badge"], "[MCP: github]");
+        assert_eq!(items[3]["provenance_badge"], "[MCP: sqlite]");
+
+        // 2. Non-TTY `srx protocols queue decide --decision allow-once` fails closed.
+        let ni_out = Command::new(srx_bin())
+            .args([
+                "protocols",
+                "queue",
+                "decide",
+                "--state-dir",
+                &state_str,
+                "--id",
+                "q-acp",
+                "--decision",
+                "allow-once",
+                "--json",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("queue decide non-interactive: {e}"))?;
+        assert!(
+            !ni_out.status.success(),
+            "non-TTY allow-once must fail closed"
+        );
+        let ni_json: Value = serde_json::from_slice(&ni_out.stdout).map_err(|e| e.to_string())?;
+        assert_eq!(ni_json["item"]["status"], 4);
+
+        // 3. Interactive AllowAlways via LocalRpcClient scopes grant to (session, fingerprint),
+        //    and Cedar forbid overrides it. Secret-bearing answer_json is rejected.
+        let mut client = srx_proto::LocalRpcClient::connect(&sock, srx_proto::SocketPlane::Client)
+            .map_err(|e| format!("connect client.sock: {e}"))?;
+
+        let fake_gh = format!("{}{}", "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let bad_resp = client.call_raw(
+            srx_proto::CMD_INTERACTION_DECIDE,
+            serde_json::to_vec(&srx_proto::InteractionDecideReq {
+                id: "q-elicit".to_owned(),
+                decision: srx_proto::InteractionDecisionKind::AllowOnce,
+                actor: "operator".to_owned(),
+                non_interactive: false,
+                answer_json: Some(json!({ "token": fake_gh }).to_string()),
+            })
+            .map_err(|e| e.to_string())?,
+        );
+        assert!(
+            bad_resp.is_err(),
+            "secret-bearing answer_json must fail closed"
+        );
+
+        let allow_bytes = client
+            .call_raw(
+                srx_proto::CMD_INTERACTION_DECIDE,
+                serde_json::to_vec(&srx_proto::InteractionDecideReq {
+                    id: "q-elicit".to_owned(),
+                    decision: srx_proto::InteractionDecisionKind::AllowAlways,
+                    actor: "operator".to_owned(),
+                    non_interactive: false,
+                    answer_json: Some(r#"{"ok":true}"#.to_owned()),
+                })
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("interactive allow-always: {e}"))?;
+        let allow_resp: srx_proto::InteractionItemResp =
+            serde_json::from_slice(&allow_bytes).map_err(|e| e.to_string())?;
+        assert_eq!(
+            allow_resp.item.status,
+            srx_proto::InteractionStatus::AllowedSessionGrant
+        );
+
+        let reuse_bytes = client
+            .call_raw(
+                srx_proto::CMD_INTERACTION_ENQUEUE,
+                serde_json::to_vec(&srx_proto::InteractionEnqueueReq {
+                    id: "q-elicit-2".to_owned(),
+                    session_id: "s1".to_owned(),
+                    source: srx_proto::InteractionSource::McpElicitation {
+                        server_name: "github".to_owned(),
+                    },
+                    tool_fingerprint: "fp-elicit".to_owned(),
+                    summary: "same session and fp".to_owned(),
+                    cedar_forbidden: false,
+                    non_interactive: false,
+                })
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("reuse grant enqueue: {e}"))?;
+        let reuse_resp: srx_proto::InteractionItemResp =
+            serde_json::from_slice(&reuse_bytes).map_err(|e| e.to_string())?;
+        assert_eq!(
+            reuse_resp.item.status,
+            srx_proto::InteractionStatus::AllowedSessionGrant
+        );
+
+        let other_sess_bytes = client
+            .call_raw(
+                srx_proto::CMD_INTERACTION_ENQUEUE,
+                serde_json::to_vec(&srx_proto::InteractionEnqueueReq {
+                    id: "q-elicit-s2".to_owned(),
+                    session_id: "s2".to_owned(),
+                    source: srx_proto::InteractionSource::McpElicitation {
+                        server_name: "github".to_owned(),
+                    },
+                    tool_fingerprint: "fp-elicit".to_owned(),
+                    summary: "other session".to_owned(),
+                    cedar_forbidden: false,
+                    non_interactive: false,
+                })
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("other session enqueue: {e}"))?;
+        let other_sess_resp: srx_proto::InteractionItemResp =
+            serde_json::from_slice(&other_sess_bytes).map_err(|e| e.to_string())?;
+        assert_eq!(
+            other_sess_resp.item.status,
+            srx_proto::InteractionStatus::Pending
+        );
+
+        let forbid_bytes = client
+            .call_raw(
+                srx_proto::CMD_INTERACTION_ENQUEUE,
+                serde_json::to_vec(&srx_proto::InteractionEnqueueReq {
+                    id: "q-elicit-forbid".to_owned(),
+                    session_id: "s1".to_owned(),
+                    source: srx_proto::InteractionSource::McpElicitation {
+                        server_name: "github".to_owned(),
+                    },
+                    tool_fingerprint: "fp-elicit".to_owned(),
+                    summary: "cedar forbid wins".to_owned(),
+                    cedar_forbidden: true,
+                    non_interactive: false,
+                })
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("cedar forbid enqueue: {e}"))?;
+        let forbid_resp: srx_proto::InteractionItemResp =
+            serde_json::from_slice(&forbid_bytes).map_err(|e| e.to_string())?;
+        assert_eq!(
+            forbid_resp.item.status,
+            srx_proto::InteractionStatus::DeniedCedarForbid
+        );
+
+        let diag_bytes = client
+            .call_raw(srx_proto::CMD_DIAG_BUNDLE, Vec::new())
+            .map_err(|e| format!("diag bundle: {e}"))?;
+        let diag: srx_proto::DiagBundleDto =
+            serde_json::from_slice(&diag_bytes).map_err(|e| e.to_string())?;
+        let counters = diag
+            .protocol_counters
+            .ok_or_else(|| "missing protocol_counters in diag bundle".to_owned())?;
+        assert!(
+            counters
+                .get("interaction")
+                .is_some_and(|c| c.connections_total >= 7),
+            "expected interaction counter >= 7, got {counters:?}"
+        );
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&state_dir);
+    let _ = fs::remove_dir_all(&work_dir);
     res
 }

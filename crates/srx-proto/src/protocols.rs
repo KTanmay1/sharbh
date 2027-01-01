@@ -22,6 +22,21 @@ pub const CMD_PROTOCOL_SURFACE_GET: u16 = 0x0360;
 pub const CMD_PROTOCOL_SURFACE_INGEST: u16 = 0x0361;
 /// Remove projected LSP diagnostics matching a URI from `srxd` (`0x0362`).
 pub const CMD_PROTOCOL_SURFACE_CLEAR_LSP: u16 = 0x0362;
+/// Enqueue a Cedar, ACP, MCP elicitation, or MCP sampling interaction into `srxd` (`0x0363`).
+pub const CMD_INTERACTION_ENQUEUE: u16 = 0x0363;
+/// List unified human interaction queue entries and active grant count from `srxd` (`0x0364`).
+pub const CMD_INTERACTION_LIST: u16 = 0x0364;
+/// Decide a pending human interaction queue entry in `srxd` (`0x0365`).
+pub const CMD_INTERACTION_DECIDE: u16 = 0x0365;
+
+/// Maximum entries retained in the unified human interaction queue.
+pub const MAX_INTERACTION_QUEUE_ITEMS: usize = 64;
+/// Maximum session-scoped `allow_always` grants retained by `srxd`.
+pub const MAX_ALLOW_ALWAYS_GRANTS: usize = 128;
+/// Maximum UTF-8 bytes retained for a provenance agent or MCP server name.
+pub const MAX_PROVENANCE_NAME_BYTES: usize = 64;
+/// Maximum UTF-8 bytes retained for an interaction decision JSON answer.
+pub const MAX_INTERACTION_ANSWER_BYTES: usize = 4096;
 
 fn sanitize_protocol_text(raw: &str, max_bytes: usize) -> String {
     let mut out = String::new();
@@ -253,6 +268,393 @@ pub struct ProtocolSurfaceSnapshotResp {
     pub state: ProtocolSurfaceState,
 }
 
+fn sanitize_provenance_name(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if crate::is_invisible_or_control(ch) || ch == '[' || ch == ']' {
+            continue;
+        }
+        let needed = ch.len_utf8();
+        if out.len().saturating_add(needed) > MAX_PROVENANCE_NAME_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        String::from("unknown")
+    } else {
+        out
+    }
+}
+
+/// Originating subsystem for an entry in the unified human interaction queue (`ADR-0035`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InteractionSource {
+    CedarPolicy,
+    AcpAgent { agent_name: String },
+    McpElicitation { server_name: String },
+    McpSampling { server_name: String },
+}
+
+impl InteractionSource {
+    /// Returns a sanitized copy with invisible characters and badge brackets stripped.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        match self {
+            Self::CedarPolicy => Self::CedarPolicy,
+            Self::AcpAgent { agent_name } => Self::AcpAgent {
+                agent_name: sanitize_provenance_name(agent_name),
+            },
+            Self::McpElicitation { server_name } => Self::McpElicitation {
+                server_name: sanitize_provenance_name(server_name),
+            },
+            Self::McpSampling { server_name } => Self::McpSampling {
+                server_name: sanitize_provenance_name(server_name),
+            },
+        }
+    }
+
+    /// Returns the non-spoofable provenance badge shown across all Sharbh surfaces.
+    #[must_use]
+    pub fn provenance_badge(&self) -> String {
+        match self {
+            Self::CedarPolicy => String::from("[Policy: Cedar]"),
+            Self::AcpAgent { agent_name } => {
+                alloc::format!("[ACP Agent: {}]", sanitize_provenance_name(agent_name))
+            }
+            Self::McpElicitation { server_name } | Self::McpSampling { server_name } => {
+                alloc::format!("[MCP: {}]", sanitize_provenance_name(server_name))
+            }
+        }
+    }
+
+    /// Returns a stable lowercase source identifier for CLI and audit output.
+    #[must_use]
+    pub const fn kind_label(&self) -> &'static str {
+        match self {
+            Self::CedarPolicy => "cedar",
+            Self::AcpAgent { .. } => "acp_permission",
+            Self::McpElicitation { .. } => "mcp_elicitation",
+            Self::McpSampling { .. } => "mcp_sampling",
+        }
+    }
+}
+
+/// Operator decision submitted against a pending human interaction queue entry.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize_repr, Deserialize_repr)]
+pub enum InteractionDecisionKind {
+    AllowOnce = 0,
+    AllowAlways = 1,
+    Deny = 2,
+}
+
+/// Lifecycle state of an entry in [`HumanInteractionQueue`].
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize_repr, Deserialize_repr)]
+pub enum InteractionStatus {
+    Pending = 0,
+    AllowedOnce = 1,
+    AllowedSessionGrant = 2,
+    Denied = 3,
+    DeniedNonInteractive = 4,
+    DeniedCedarForbid = 5,
+}
+
+impl InteractionStatus {
+    /// Returns `true` when the entry resolved to an allowed outcome.
+    #[must_use]
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::AllowedOnce | Self::AllowedSessionGrant)
+    }
+
+    /// Returns a stable lowercase kebab-case display label.
+    #[must_use]
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::AllowedOnce => "allowed-once",
+            Self::AllowedSessionGrant => "allowed-session-grant",
+            Self::Denied => "denied",
+            Self::DeniedNonInteractive => "denied-non-interactive",
+            Self::DeniedCedarForbid => "denied-cedar-forbid",
+        }
+    }
+}
+
+/// Single sanitized item inside [`HumanInteractionQueue`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionQueueItem {
+    pub id: String,
+    pub session_id: String,
+    pub source: InteractionSource,
+    pub provenance_badge: String,
+    pub tool_fingerprint: String,
+    pub summary: String,
+    pub cedar_forbidden: bool,
+    pub status: InteractionStatus,
+    pub decided_by: Option<String>,
+    pub answer_json: Option<String>,
+}
+
+/// Session- and tool-fingerprint-scoped grant minted by `AllowAlways`.
+///
+/// Never overrides a `Cedar` `forbid` decision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowAlwaysGrant {
+    pub session_id: String,
+    pub tool_fingerprint: String,
+    pub provenance_badge: String,
+    pub granted_by: String,
+}
+
+/// Request payload for [`CMD_INTERACTION_ENQUEUE`] (`0x0363`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionEnqueueReq {
+    pub id: String,
+    pub session_id: String,
+    pub source: InteractionSource,
+    pub tool_fingerprint: String,
+    pub summary: String,
+    #[serde(default)]
+    pub cedar_forbidden: bool,
+    #[serde(default)]
+    pub non_interactive: bool,
+}
+
+/// Request payload for [`CMD_INTERACTION_LIST`] (`0x0364`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionListReq {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub pending_only: bool,
+}
+
+/// Request payload for [`CMD_INTERACTION_DECIDE`] (`0x0365`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionDecideReq {
+    pub id: String,
+    pub decision: InteractionDecisionKind,
+    pub actor: String,
+    #[serde(default)]
+    pub non_interactive: bool,
+    #[serde(default)]
+    pub answer_json: Option<String>,
+}
+
+/// Response payload returned by enqueue and decide RPCs (`0x0363`, `0x0365`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionItemResp {
+    pub item: InteractionQueueItem,
+    pub evicted: bool,
+}
+
+/// Response payload returned by [`CMD_INTERACTION_LIST`] (`0x0364`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionQueueSnapshotResp {
+    pub items: Vec<InteractionQueueItem>,
+    pub active_grants: usize,
+}
+
+/// Bounded unified human interaction queue shared across `Cedar`, ACP, and MCP (`ADR-0035`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanInteractionQueue {
+    pub items: Vec<InteractionQueueItem>,
+    pub session_grants: Vec<AllowAlwaysGrant>,
+}
+
+impl HumanInteractionQueue {
+    /// Returns `true` if a session+fingerprint grant matches and `Cedar` did not forbid the action.
+    #[must_use]
+    pub fn has_session_grant(
+        &self,
+        session_id: &str,
+        tool_fingerprint: &str,
+        cedar_forbidden: bool,
+    ) -> bool {
+        if cedar_forbidden || session_id.is_empty() || tool_fingerprint.is_empty() {
+            return false;
+        }
+        self.session_grants
+            .iter()
+            .any(|g| g.session_id == session_id && g.tool_fingerprint == tool_fingerprint)
+    }
+
+    /// Returns the number of currently pending queue items.
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| item.status == InteractionStatus::Pending)
+            .count()
+    }
+
+    /// Sanitizes, assigns authoritative provenance badge, applies `Cedar` / grant / non-interactive
+    /// rules, and upserts into the bounded FIFO queue. Returns `(item, evicted)`.
+    pub fn enqueue(&mut self, req: InteractionEnqueueReq) -> (InteractionQueueItem, bool) {
+        let id = sanitize_protocol_text(&req.id, 128);
+        let session_id = sanitize_protocol_text(&req.session_id, 128);
+        let source = req.source.sanitized();
+        let provenance_badge = source.provenance_badge();
+        let tool_fingerprint = sanitize_protocol_text(&req.tool_fingerprint, 128);
+        let summary = sanitize_protocol_text(&req.summary, MAX_PROTOCOL_TEXT_BYTES);
+
+        let (status, decided_by) = if req.cedar_forbidden {
+            (
+                InteractionStatus::DeniedCedarForbid,
+                Some(String::from("cedar-forbid")),
+            )
+        } else if self.has_session_grant(&session_id, &tool_fingerprint, false) {
+            (
+                InteractionStatus::AllowedSessionGrant,
+                Some(String::from("session-grant")),
+            )
+        } else if req.non_interactive {
+            (
+                InteractionStatus::DeniedNonInteractive,
+                Some(String::from("non-interactive")),
+            )
+        } else {
+            (InteractionStatus::Pending, None)
+        };
+
+        let item = InteractionQueueItem {
+            id,
+            session_id,
+            source,
+            provenance_badge,
+            tool_fingerprint,
+            summary,
+            cedar_forbidden: req.cedar_forbidden,
+            status,
+            decided_by,
+            answer_json: None,
+        };
+
+        if let Some(existing) = self.items.iter_mut().find(|cur| cur.id == item.id) {
+            *existing = item.clone();
+            return (item, false);
+        }
+        let evicted = self.items.len() >= MAX_INTERACTION_QUEUE_ITEMS;
+        if evicted {
+            self.items.remove(0);
+        }
+        self.items.push(item.clone());
+        (item, evicted)
+    }
+
+    /// Settles a pending queue entry. Already-settled items are returned unchanged.
+    ///
+    /// `Cedar` `forbid` and non-interactive runs always fail closed and never mint grants.
+    pub fn decide(&mut self, req: InteractionDecideReq) -> Option<InteractionQueueItem> {
+        let id = sanitize_protocol_text(&req.id, 128);
+        let actor = sanitize_protocol_text(&req.actor, 128);
+        let answer_json = req
+            .answer_json
+            .map(|a| sanitize_protocol_text(&a, MAX_INTERACTION_ANSWER_BYTES));
+
+        let idx = self.items.iter().position(|item| item.id == id)?;
+        if self.items[idx].status != InteractionStatus::Pending {
+            return Some(self.items[idx].clone());
+        }
+
+        let (status, decided_by, mint_grant) = if self.items[idx].cedar_forbidden {
+            (
+                InteractionStatus::DeniedCedarForbid,
+                Some(String::from("cedar-forbid")),
+                false,
+            )
+        } else if req.non_interactive && req.decision != InteractionDecisionKind::Deny {
+            (
+                InteractionStatus::DeniedNonInteractive,
+                Some(String::from("non-interactive")),
+                false,
+            )
+        } else {
+            match req.decision {
+                InteractionDecisionKind::Deny => (InteractionStatus::Denied, Some(actor), false),
+                InteractionDecisionKind::AllowOnce => {
+                    (InteractionStatus::AllowedOnce, Some(actor), false)
+                }
+                InteractionDecisionKind::AllowAlways => {
+                    let can_scope = !self.items[idx].session_id.is_empty()
+                        && !self.items[idx].tool_fingerprint.is_empty();
+                    if can_scope {
+                        (InteractionStatus::AllowedSessionGrant, Some(actor), true)
+                    } else {
+                        (InteractionStatus::AllowedOnce, Some(actor), false)
+                    }
+                }
+            }
+        };
+
+        let item_session = self.items[idx].session_id.clone();
+        let item_fp = self.items[idx].tool_fingerprint.clone();
+        let item_badge = self.items[idx].provenance_badge.clone();
+        let grant_actor = decided_by
+            .clone()
+            .unwrap_or_else(|| String::from("operator"));
+
+        self.items[idx].status = status;
+        self.items[idx].decided_by = decided_by;
+        if status.is_allowed() {
+            self.items[idx].answer_json = answer_json;
+        }
+        let settled = self.items[idx].clone();
+
+        if mint_grant {
+            let exists = self
+                .session_grants
+                .iter()
+                .any(|g| g.session_id == item_session && g.tool_fingerprint == item_fp);
+            if !exists {
+                if self.session_grants.len() >= MAX_ALLOW_ALWAYS_GRANTS {
+                    self.session_grants.remove(0);
+                }
+                self.session_grants.push(AllowAlwaysGrant {
+                    session_id: item_session,
+                    tool_fingerprint: item_fp,
+                    provenance_badge: item_badge,
+                    granted_by: grant_actor,
+                });
+            }
+        }
+
+        Some(settled)
+    }
+
+    /// Returns a filtered snapshot of queue items and the active session-grant count.
+    #[must_use]
+    pub fn list(
+        &self,
+        session_id: Option<&str>,
+        pending_only: bool,
+    ) -> InteractionQueueSnapshotResp {
+        let session_filter = session_id.map(|s| sanitize_protocol_text(s, 128));
+        let items = self
+            .items
+            .iter()
+            .filter(|item| {
+                if pending_only && item.status != InteractionStatus::Pending {
+                    return false;
+                }
+                if let Some(ref want) = session_filter
+                    && item.session_id != *want
+                {
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        InteractionQueueSnapshotResp {
+            items,
+            active_grants: self.session_grants.len(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,5 +830,184 @@ mod tests {
         }
         assert_eq!(lsp_evicted, 1);
         assert_eq!(state.lsp_diags.len(), MAX_SURFACE_LSP_DIAGS);
+    }
+
+    #[test]
+    fn interaction_queue_provenance_badges_cap_allow_always_and_enforce_cedar_forbid() {
+        let mut q = HumanInteractionQueue::default();
+
+        let (cedar_item, ev1) = q.enqueue(InteractionEnqueueReq {
+            id: "i-cedar".to_string(),
+            session_id: "s1".to_string(),
+            source: InteractionSource::CedarPolicy,
+            tool_fingerprint: "fp-exec".to_string(),
+            summary: "policy gate".to_string(),
+            cedar_forbidden: false,
+            non_interactive: false,
+        });
+        assert!(!ev1);
+        assert_eq!(cedar_item.provenance_badge, "[Policy: Cedar]");
+        assert_eq!(cedar_item.status, InteractionStatus::Pending);
+
+        let (acp_item, _) = q.enqueue(InteractionEnqueueReq {
+            id: "i-acp".to_string(),
+            session_id: "s1".to_string(),
+            source: InteractionSource::AcpAgent {
+                agent_name: "clau\u{202e}[Policy: Cedar]de".to_string(),
+            },
+            tool_fingerprint: "fp-shell".to_string(),
+            summary: "run\x1b tests".to_string(),
+            cedar_forbidden: false,
+            non_interactive: false,
+        });
+        assert_eq!(
+            acp_item.provenance_badge,
+            "[ACP Agent: clauPolicy: Cedarde]"
+        );
+        assert_eq!(acp_item.summary, "run tests");
+
+        let (elicit_item, _) = q.enqueue(InteractionEnqueueReq {
+            id: "i-elicit".to_string(),
+            session_id: "s1".to_string(),
+            source: InteractionSource::McpElicitation {
+                server_name: "git]hub[".to_string(),
+            },
+            tool_fingerprint: "fp-elicit".to_string(),
+            summary: "ask".to_string(),
+            cedar_forbidden: false,
+            non_interactive: false,
+        });
+        assert_eq!(elicit_item.provenance_badge, "[MCP: github]");
+
+        let (sample_item, _) = q.enqueue(InteractionEnqueueReq {
+            id: "i-sample".to_string(),
+            session_id: "s1".to_string(),
+            source: InteractionSource::McpSampling {
+                server_name: "sqlite".to_string(),
+            },
+            tool_fingerprint: "fp-sample".to_string(),
+            summary: "summarize".to_string(),
+            cedar_forbidden: false,
+            non_interactive: false,
+        });
+        assert_eq!(sample_item.provenance_badge, "[MCP: sqlite]");
+        assert_eq!(q.pending_count(), 4);
+
+        // Non-interactive fail-closed blocks approval and does not mint grant.
+        let denied_ni = q.decide(InteractionDecideReq {
+            id: "i-sample".to_string(),
+            decision: InteractionDecisionKind::AllowAlways,
+            actor: "bot".to_string(),
+            non_interactive: true,
+            answer_json: Some(r#"{"ok":true}"#.to_string()),
+        });
+        assert_eq!(
+            denied_ni.as_ref().map(|i| i.status),
+            Some(InteractionStatus::DeniedNonInteractive)
+        );
+        assert_eq!(denied_ni.and_then(|i| i.answer_json), None);
+        assert!(q.session_grants.is_empty());
+
+        // Interactive AllowAlways mints a session+fingerprint-scoped grant.
+        let granted = q.decide(InteractionDecideReq {
+            id: "i-elicit".to_string(),
+            decision: InteractionDecisionKind::AllowAlways,
+            actor: "operator".to_string(),
+            non_interactive: false,
+            answer_json: Some(r#"{"choice":"ok"}"#.to_string()),
+        });
+        assert_eq!(
+            granted.as_ref().map(|i| i.status),
+            Some(InteractionStatus::AllowedSessionGrant)
+        );
+        assert_eq!(q.session_grants.len(), 1);
+
+        // Same session + fingerprint auto-allows via grant.
+        let (reused, _) = q.enqueue(InteractionEnqueueReq {
+            id: "i-elicit-2".to_string(),
+            session_id: "s1".to_string(),
+            source: InteractionSource::McpElicitation {
+                server_name: "github".to_string(),
+            },
+            tool_fingerprint: "fp-elicit".to_string(),
+            summary: "ask again".to_string(),
+            cedar_forbidden: false,
+            non_interactive: false,
+        });
+        assert_eq!(reused.status, InteractionStatus::AllowedSessionGrant);
+
+        // Different session does NOT match the grant.
+        let (other_sess, _) = q.enqueue(InteractionEnqueueReq {
+            id: "i-elicit-other-sess".to_string(),
+            session_id: "s2".to_string(),
+            source: InteractionSource::McpElicitation {
+                server_name: "github".to_string(),
+            },
+            tool_fingerprint: "fp-elicit".to_string(),
+            summary: "other session".to_string(),
+            cedar_forbidden: false,
+            non_interactive: false,
+        });
+        assert_eq!(other_sess.status, InteractionStatus::Pending);
+
+        // Different fingerprint in same session does NOT match the grant.
+        let (other_fp, _) = q.enqueue(InteractionEnqueueReq {
+            id: "i-elicit-other-fp".to_string(),
+            session_id: "s1".to_string(),
+            source: InteractionSource::McpElicitation {
+                server_name: "github".to_string(),
+            },
+            tool_fingerprint: "fp-other".to_string(),
+            summary: "other tool".to_string(),
+            cedar_forbidden: false,
+            non_interactive: false,
+        });
+        assert_eq!(other_fp.status, InteractionStatus::Pending);
+
+        // Cedar forbid ALWAYS overrides an existing AllowAlways grant.
+        let (forbidden, _) = q.enqueue(InteractionEnqueueReq {
+            id: "i-elicit-forbid".to_string(),
+            session_id: "s1".to_string(),
+            source: InteractionSource::McpElicitation {
+                server_name: "github".to_string(),
+            },
+            tool_fingerprint: "fp-elicit".to_string(),
+            summary: "forbidden".to_string(),
+            cedar_forbidden: true,
+            non_interactive: false,
+        });
+        assert_eq!(forbidden.status, InteractionStatus::DeniedCedarForbid);
+
+        // Ring eviction works cleanly past MAX_INTERACTION_QUEUE_ITEMS.
+        let mut evicted_count = 0usize;
+        for i in 0..=MAX_INTERACTION_QUEUE_ITEMS {
+            let (_, ev) = q.enqueue(InteractionEnqueueReq {
+                id: alloc::format!("ring-{i}"),
+                session_id: "s-ring".to_string(),
+                source: InteractionSource::CedarPolicy,
+                tool_fingerprint: alloc::format!("fp-{i}"),
+                summary: "r".to_string(),
+                cedar_forbidden: false,
+                non_interactive: false,
+            });
+            if ev {
+                evicted_count += 1;
+            }
+        }
+        assert!(evicted_count >= 1);
+        assert_eq!(q.items.len(), MAX_INTERACTION_QUEUE_ITEMS);
+
+        // JSON and postcard round-trips.
+        let snap = q.list(Some("s-ring"), true);
+        let json = serde_json::to_string(&snap).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<InteractionQueueSnapshotResp>(&json).ok(),
+            Some(snap.clone())
+        );
+        let bin = postcard::to_allocvec(&snap).unwrap_or_default();
+        assert_eq!(
+            postcard::from_bytes::<InteractionQueueSnapshotResp>(&bin).ok(),
+            Some(snap)
+        );
     }
 }
