@@ -158,7 +158,7 @@ pub fn verify_cli_catalog_bundle(
     now_utc_secs: i64,
     opts: ReleaseVerifyOptions,
 ) -> Result<(VerifiedReleaseBundle, TufTargetsMetadata), HubTrustError> {
-    let verified = verify_release_trust_bundle(
+    let mut verified = verify_release_trust_bundle(
         bundle_json,
         compiled_root,
         persisted_root,
@@ -168,7 +168,10 @@ pub fn verify_cli_catalog_bundle(
     )?;
     let bundle: ReleaseTrustBundle =
         serde_json::from_slice(bundle_json).map_err(|e| HubTrustError::InvalidEncoding {
-            detail: format!("invalid ReleaseTrustBundle JSON: {e}"),
+            detail: format!(
+                "invalid ReleaseTrustBundle JSON: {}",
+                sanitize_hub_detail(&e.to_string())
+            ),
         })?;
     let cli_class = cli_catalog_artifact_class();
     let Some(delegation) = verified.active_root.targets.get(&cli_class) else {
@@ -220,11 +223,32 @@ pub fn verify_cli_catalog_bundle(
     )?;
     let targets: TufTargetsMetadata =
         serde_json::from_slice(&targets_bytes).map_err(|e| HubTrustError::InvalidEncoding {
-            detail: format!("invalid cli_catalog TufTargetsMetadata JSON: {e}"),
+            detail: format!(
+                "invalid cli_catalog TufTargetsMetadata JSON: {}",
+                sanitize_hub_detail(&e.to_string())
+            ),
         })?;
+    if targets.version == 0 {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: "cli_catalog targets version must be positive".to_owned(),
+        });
+    }
     if targets.class != cli_class || targets.version != target_meta.version {
         return Err(HubTrustError::DigestMismatch {
             context: "cli_catalog targets metadata mismatch".to_owned(),
+        });
+    }
+    if opts.mode == ReleaseVerifyMode::Online {
+        check_release_role_ttl(
+            CLI_CATALOG_ARTIFACT_CLASS_ID,
+            bundle.snapshot.generated_utc_secs,
+            targets.expires_utc_secs,
+            RELEASE_TARGETS_MAX_TTL_SECS,
+            verified.next_verified_utc_secs,
+        )?;
+    } else if targets.expires_utc_secs <= 0 {
+        return Err(HubTrustError::InvalidEncoding {
+            detail: "cli_catalog targets expires_utc_secs must be positive".to_owned(),
         });
     }
     if let Some(&prev) = local_state.targets_versions.get(&cli_class)
@@ -236,6 +260,23 @@ pub fn verify_cli_catalog_bundle(
             pinned: prev,
         });
     }
+    let revoked_manifests: BTreeSet<&str> = verified
+        .revocation
+        .revoked_manifest_sha256s
+        .iter()
+        .map(String::as_str)
+        .collect();
+    for digest in targets.manifests.values() {
+        if revoked_manifests.contains(digest.sha256.as_str()) {
+            return Err(HubTrustError::ManifestRevoked {
+                sha256: digest.sha256.clone(),
+            });
+        }
+    }
+    verified
+        .next_client_state
+        .targets_versions
+        .insert(cli_class, targets.version);
     Ok((verified, targets))
 }
 
@@ -5389,6 +5430,195 @@ mod dsse_seed_tests {
                 Some(&mock),
             ),
             Err(HubTrustError::KeyRevoked { .. })
+        ));
+    }
+
+    #[test]
+    fn verify_cli_catalog_bundle_enforces_expiry_ttl_revocation_and_state_pinning() {
+        let now = 1_800_000_000i64;
+        let cli_class = cli_catalog_artifact_class();
+        let cli_sha = "c".repeat(64);
+        let build_bundle = |targets_ver: u64,
+                            targets_expires: i64,
+                            revoked_manifests: Vec<String>|
+         -> (TufRootMetadata, Vec<u8>) {
+            let seeds = [[11u8; 32], [12u8; 32], [13u8; 32]];
+            let role_seeds = [[14u8; 32], [15u8; 32], [16u8; 32], [17u8; 32]];
+            let (mut root, root_sks, roles) =
+                make_release_root(1, now + 86_400 * 30, &seeds, &role_seeds);
+            let cli_sk = SigningKey::from_bytes(&[18u8; 32]);
+            root.keys.insert(
+                "cli-tgt".to_owned(),
+                encode_hex_lower(cli_sk.verifying_key().as_bytes()),
+            );
+            root.targets.insert(
+                cli_class.clone(),
+                TufRoleDelegation {
+                    threshold: 1,
+                    key_ids: vec!["cli-tgt".to_owned()],
+                },
+            );
+            let rev = TufRevocationMetadata {
+                epoch: 1,
+                expires_utc_secs: now + 86_400 * 7,
+                revoked_key_ids: Vec::new(),
+                revoked_manifest_sha256s: revoked_manifests,
+            };
+            let keys = HubSnapshotSigningKeys {
+                root: vec![
+                    ("release-root-1", &root_sks[0]),
+                    ("release-root-2", &root_sks[1]),
+                ],
+                timestamp: vec![("release-ts", &roles[0])],
+                snapshot: vec![("release-snap", &roles[1])],
+                revocation: vec![("release-rev", &roles[2])],
+                targets: BTreeMap::from([(
+                    release_artifact_class(),
+                    vec![("release-tgt", &roles[3])],
+                )]),
+            };
+            let mut bundle = build_signed_release_trust_bundle(
+                &root,
+                Vec::new(),
+                &rev,
+                sample_release_targets("d".repeat(64)),
+                now,
+                now + 86_400,
+                now + 86_400 * 7,
+                now + 86_400 * 30,
+                1,
+                1,
+                1,
+                &keys,
+            )
+            .unwrap_or_else(|e| panic!("build bundle: {e}"));
+            let cli_targets = TufTargetsMetadata {
+                class: cli_class.clone(),
+                version: targets_ver,
+                expires_utc_secs: targets_expires,
+                manifests: BTreeMap::from([(
+                    "cli-catalog/claude-code/1.2.3".to_owned(),
+                    HubTargetDigest {
+                        sha256: cli_sha.clone(),
+                        byte_size: 1024,
+                        license_spdx: "Apache-2.0".to_owned(),
+                        release: None,
+                    },
+                )]),
+            };
+            let cli_bytes = serde_json::to_vec(&cli_targets).unwrap_or_else(|e| panic!("ser: {e}"));
+            let cli_env = sign_dsse_envelope(
+                HUB_DSSE_TARGETS_PAYLOAD_TYPE,
+                &cli_bytes,
+                &[("cli-tgt", &cli_sk)],
+            )
+            .unwrap_or_else(|e| panic!("sign cli: {e}"));
+            let mut targets_versions = BTreeMap::new();
+            let rel_class = release_artifact_class();
+            if let Some(rel_env) = bundle.snapshot.targets_envelopes.get(&rel_class) {
+                let rel_bytes = decode_base64_bounded(&rel_env.payload, MAX_TUF_METADATA_BYTES)
+                    .unwrap_or_else(|e| panic!("dec rel: {e}"));
+                targets_versions.insert(
+                    rel_class,
+                    TufTargetFileMeta {
+                        version: 1,
+                        sha256: sha256_hex_lower(&rel_bytes),
+                        bytes: rel_bytes.len() as u64,
+                    },
+                );
+            }
+            targets_versions.insert(
+                cli_class.clone(),
+                TufTargetFileMeta {
+                    version: targets_ver,
+                    sha256: sha256_hex_lower(&cli_bytes),
+                    bytes: cli_bytes.len() as u64,
+                },
+            );
+            let rev_bytes = serde_json::to_vec(&rev).unwrap_or_else(|e| panic!("ser rev: {e}"));
+            let snapshot = TufSnapshotMetadata {
+                version: 1,
+                expires_utc_secs: now + 86_400 * 7,
+                targets_versions,
+                revocation_epoch: rev.epoch,
+                revocation_sha256: sha256_hex_lower(&rev_bytes),
+                display_shards: Vec::new(),
+            };
+            let snap_bytes =
+                serde_json::to_vec(&snapshot).unwrap_or_else(|e| panic!("ser snap: {e}"));
+            let timestamp = TufTimestampMetadata {
+                version: 1,
+                expires_utc_secs: now + 86_400,
+                snapshot_version: snapshot.version,
+                snapshot_sha256: sha256_hex_lower(&snap_bytes),
+                revocation_epoch: rev.epoch,
+            };
+            let ts_bytes = serde_json::to_vec(&timestamp).unwrap_or_else(|e| panic!("ser ts: {e}"));
+            bundle
+                .snapshot
+                .targets_envelopes
+                .insert(cli_class.clone(), cli_env);
+            bundle.snapshot.snapshot_envelope = sign_dsse_envelope(
+                HUB_DSSE_SNAPSHOT_PAYLOAD_TYPE,
+                &snap_bytes,
+                &[("release-snap", &roles[1])],
+            )
+            .unwrap_or_else(|e| panic!("sign snap: {e}"));
+            bundle.snapshot.timestamp_envelope = sign_dsse_envelope(
+                HUB_DSSE_TIMESTAMP_PAYLOAD_TYPE,
+                &ts_bytes,
+                &[("release-ts", &roles[0])],
+            )
+            .unwrap_or_else(|e| panic!("sign ts: {e}"));
+            let json = serde_json::to_vec(&bundle).unwrap_or_else(|e| panic!("ser bundle: {e}"));
+            (root, json)
+        };
+
+        let opts = ReleaseVerifyOptions {
+            mode: ReleaseVerifyMode::Online,
+            last_verified_utc_secs: now,
+            require_min_root_threshold: 2,
+        };
+        let state = TufClientState::default();
+
+        // Valid bundle pins cli_catalog version in next_client_state.
+        let (root_ok, json_ok) = build_bundle(2, now + 86_400 * 7, Vec::new());
+        let (verified, parsed) =
+            verify_cli_catalog_bundle(&json_ok, &root_ok, None, &state, now + 60, opts)
+                .unwrap_or_else(|e| panic!("valid cli_catalog bundle: {e}"));
+        assert_eq!(parsed.version, 2);
+        assert_eq!(
+            verified.next_client_state.targets_versions.get(&cli_class),
+            Some(&2)
+        );
+
+        // Expired targets rejected in Online mode.
+        let (root_exp, json_exp) = build_bundle(2, now + 30, Vec::new());
+        assert!(matches!(
+            verify_cli_catalog_bundle(&json_exp, &root_exp, None, &state, now + 60, opts),
+            Err(HubTrustError::MetadataExpired { .. })
+        ));
+
+        // Over-TTL targets rejected in Online mode.
+        let (root_ttl, json_ttl) =
+            build_bundle(2, now + RELEASE_TARGETS_MAX_TTL_SECS + 1, Vec::new());
+        assert!(matches!(
+            verify_cli_catalog_bundle(&json_ttl, &root_ttl, None, &state, now + 60, opts),
+            Err(HubTrustError::InvalidEncoding { .. })
+        ));
+
+        // Version 0 targets rejected.
+        let (root_v0, json_v0) = build_bundle(0, now + 86_400 * 7, Vec::new());
+        assert!(matches!(
+            verify_cli_catalog_bundle(&json_v0, &root_v0, None, &state, now + 60, opts),
+            Err(HubTrustError::InvalidEncoding { .. })
+        ));
+
+        // Revoked manifest digest rejected.
+        let (root_rev, json_rev) = build_bundle(2, now + 86_400 * 7, vec![cli_sha.clone()]);
+        assert!(matches!(
+            verify_cli_catalog_bundle(&json_rev, &root_rev, None, &state, now + 60, opts),
+            Err(HubTrustError::ManifestRevoked { .. })
         ));
     }
 }
