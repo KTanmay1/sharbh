@@ -2306,6 +2306,9 @@ non_product_design_docs:
   - path: design/principles.md
     category: governance
     reason: "Core principles brainstorm ledger."
+  - path: design/recast.md
+    category: governance
+    reason: "Two-phase Room A/B walkthrough and offline Room B preflight workflow."
   - path: design/reference.md
     category: meta
     reason: "Source-verified documentation architecture."

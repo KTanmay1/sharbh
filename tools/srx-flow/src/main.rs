@@ -26,6 +26,10 @@ use srx_flow::reaper::{
     count_unmanaged_worktrees, format_reap_summary_human, format_reap_summary_json,
     resolve_reaper_mode, run_reap,
 };
+use srx_flow::recast::{
+    RecastVerifyError, RecastVerifyOptions, format_verify_report_human, format_verify_report_json,
+    verify_recast,
+};
 use srx_flow::report::{
     MAX_INPUT_BYTES, file_report, prepare_report, report_schema, validate_report, validated_to_json,
 };
@@ -96,6 +100,9 @@ fn print_help() {
     );
     println!(
         "  srx-flow pr review <n> --event <approve|request-changes|comment> --head-sha <40-hex> (--body <text> | --body-file <path>) [--target-repo <owner/name>] [--repo <path>]"
+    );
+    println!(
+        "  srx-flow recast verify --bundle <path> [--room-a-dir <path>] [--copy-to <plan/recast/key> --confirm-spec-sha256 <64-hex>] [--json] [--repo <id|path>]"
     );
     println!(
         "  srx-flow hook-guard [--runtime antigravity|claude|codex|cursor|gemini|grok|generic] [--target <path>] [--command <text>] [--session <id>] [--guard-primary] [--repo <path>]"
@@ -454,6 +461,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
         "report" => dispatch_report(args),
         "issue" => dispatch_issue(args),
         "pr" => dispatch_pr(args),
+        "recast" => dispatch_recast(args),
         "hook-guard" => {
             let mut repo = default_repo()?;
             let mut runtime = "antigravity".to_owned();
@@ -1693,5 +1701,73 @@ fn dispatch_pr(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         other => Err(format!("unknown pr subcommand: {other}")),
+    }
+}
+
+fn dispatch_recast(args: &[String]) -> Result<ExitCode, String> {
+    let sub = args
+        .first()
+        .ok_or_else(|| "missing recast subcommand: verify".to_owned())?;
+    let rest = &args[1..];
+    match sub.as_str() {
+        "verify" => {
+            let mut repo = default_repo()?;
+            let mut bundle_dir: Option<PathBuf> = None;
+            let mut room_a_dir: Option<PathBuf> = None;
+            let mut copy_to: Option<PathBuf> = None;
+            let mut confirm_spec_sha256: Option<String> = None;
+            let mut json_out = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--repo" => repo = resolve_repo_flag(next_val(rest, &mut i, "--repo")?)?,
+                    "--bundle" => {
+                        bundle_dir = Some(PathBuf::from(next_val(rest, &mut i, "--bundle")?));
+                    }
+                    "--room-a-dir" => {
+                        room_a_dir = Some(PathBuf::from(next_val(rest, &mut i, "--room-a-dir")?));
+                    }
+                    "--copy-to" => {
+                        copy_to = Some(PathBuf::from(next_val(rest, &mut i, "--copy-to")?));
+                    }
+                    "--confirm-spec-sha256" => {
+                        confirm_spec_sha256 =
+                            Some(next_val(rest, &mut i, "--confirm-spec-sha256")?.to_owned());
+                    }
+                    "--json" => json_out = true,
+                    other => return Err(format!("unknown argument: {other}")),
+                }
+                i += 1;
+            }
+            let bundle = bundle_dir.ok_or_else(|| "missing --bundle <path>".to_owned())?;
+            let opts = RecastVerifyOptions {
+                repo,
+                bundle_dir: bundle,
+                room_a_dir,
+                copy_to,
+                confirm_spec_sha256,
+                probe_roots_override: None,
+            };
+            match verify_recast(&opts) {
+                Ok(report) => {
+                    if json_out {
+                        print!("{}", format_verify_report_json(&report));
+                    } else {
+                        print!("{}", format_verify_report_human(&report));
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(RecastVerifyError::PolicyDenied(report)) => {
+                    if json_out {
+                        print!("{}", format_verify_report_json(&report));
+                    } else {
+                        eprint!("{}", format_verify_report_human(&report));
+                    }
+                    Ok(ExitCode::from(2))
+                }
+                Err(RecastVerifyError::Runtime(msg)) => Err(msg),
+            }
+        }
+        other => Err(format!("unknown recast subcommand: {other}")),
     }
 }

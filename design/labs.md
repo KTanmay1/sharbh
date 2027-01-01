@@ -32,6 +32,7 @@ This design defines the Room A reference corpus in the `SharbhLabs` GitHub organ
 | Document or Repository | Single-Source Scope |
 | :--- | :--- |
 | `design/labs.md` (this document) | External Room A corpus architecture, `SharbhLabs` lockdown, `Tantrh` rival fork cleanup, `STRIDE`/`FMEA`, and `sharbh` isolation checks. |
+| [design/recast.md](./recast.md) | Two-phase Room A/B `/recast` workflow, offline `srx-flow recast verify` airlock checks, and `plan/recast/<key>/` handoff to `/ship`. |
 | [design/sovereignty.md](./sovereignty.md) | `Tantrh` licensing (`Apache-2.0`), `DCO`, `REUSE.toml`, Zone 1/2 rules, and cold backup custody. |
 | [design/business.md](./business.md) and [design/gtm.md](./gtm.md) | Commercial `SWOT`, `TCO`, `JTBD`, and `GTM` frameworks (omitted here because Room A is non-commercial). |
 | `SharbhLabs/corpus` (external repository) | Live `manifest.yaml`, one-shot `gh` setup runbook, and standalone 3-command `labs-sync` binary. |

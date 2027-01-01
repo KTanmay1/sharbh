@@ -418,25 +418,51 @@ fn is_placeholder(val: &str) -> bool {
         || lower.bytes().all(|b| b == b'x' || b == b'*')
 }
 
-/// Replace local repository and home paths with `<REPO>` and `<HOME>`.
+/// Replace local repository, Room A, and home paths with `<REPO>`, `<ROOM_A>`, and `<HOME>`.
 pub fn redact_local_paths(text: &str, repo: &Path) -> (String, usize) {
+    let home = env::var("HOME").ok();
+    let userprofile = env::var("USERPROFILE").ok();
+    let room_a = env::var("SRX_ROOM_A_DIR").ok();
+    redact_local_paths_with(
+        text,
+        repo,
+        home.as_deref(),
+        userprofile.as_deref(),
+        room_a.as_deref(),
+    )
+}
+
+/// Pure helper for [`redact_local_paths`] with explicit environment values.
+pub fn redact_local_paths_with(
+    text: &str,
+    repo: &Path,
+    home: Option<&str>,
+    userprofile: Option<&str>,
+    room_a_dir: Option<&str>,
+) -> (String, usize) {
     let mut pairs: Vec<(String, &'static str)> = Vec::new();
-    if let Ok(canon) = fs::canonicalize(repo) {
-        let s = canon.to_string_lossy().into_owned();
-        if s.len() > 1 {
-            pairs.push((s, "<REPO>"));
+    let mut push_unique = |val: String, label: &'static str| {
+        if val.len() > 1 && !pairs.iter().any(|(p, _)| p == &val) {
+            pairs.push((val, label));
         }
+    };
+    if let Ok(canon) = fs::canonicalize(repo) {
+        push_unique(canon.to_string_lossy().into_owned(), "<REPO>");
     }
-    let raw_repo = repo.to_string_lossy().into_owned();
-    if raw_repo.len() > 1 && !pairs.iter().any(|(p, _)| p == &raw_repo) {
-        pairs.push((raw_repo, "<REPO>"));
+    push_unique(repo.to_string_lossy().into_owned(), "<REPO>");
+    if let Some(raw_room_a) = room_a_dir.map(str::trim).filter(|s| s.len() > 1) {
+        if let Ok(canon) = fs::canonicalize(raw_room_a) {
+            push_unique(canon.to_string_lossy().into_owned(), "<ROOM_A>");
+        }
+        push_unique(raw_room_a.to_owned(), "<ROOM_A>");
     }
-    if let Ok(home) = env::var("HOME")
-        && home.len() > 1
-    {
-        pairs.push((home, "<HOME>"));
+    if let Some(h) = home.filter(|s| s.len() > 1) {
+        push_unique(h.to_owned(), "<HOME>");
     }
-    // Replace longest paths first so <REPO> wins over <HOME>.
+    if let Some(up) = userprofile.filter(|s| s.len() > 1) {
+        push_unique(up.to_owned(), "<HOME>");
+    }
+    // Replace longest paths first so <REPO> and <ROOM_A> win over <HOME>.
     pairs.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
 
     let mut out = text.to_owned();

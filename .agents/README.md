@@ -18,7 +18,7 @@ All front-doors invoke parallel cold EGM Goldfish subagents (`egm-*`, compiled b
 ## Front-Door Command Summary
 
 <!-- srx:sync:start:agent_doors_summary -->
-`13` front-door command templates (`.agents/doors/*.md`):
+`14` front-door command templates (`.agents/doors/*.md`):
 
 | Door | Description |
 | :--- | :--- |
@@ -29,6 +29,7 @@ All front-doors invoke parallel cold EGM Goldfish subagents (`egm-*`, compiled b
 | `/map` | Build a read-only codebase and dependency map without creating AGENTS.md files. |
 | `/onboard` | Read-only onboarding tour for Sharbh layout, quickstart, and local katas. |
 | `/promote` | Run a cold EGM wave audit and promote a verified Refinery wave to origin/main. |
+| `/recast` | Run two-phase Room A/B walkthroughs and verify bundles for /ship. |
 | `/report` | Draft, audit via cold EGM, redact, and file a bug report or feature request. |
 | `/review` | Run a read-only cold EGM Goldfish swarm review against Sharbh invariants. |
 | `/scout` | Discover ADEs, drill into workflows, and audit dossiers with cold EGM. |

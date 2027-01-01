@@ -35,7 +35,7 @@ Read these reference files next:
 
 ## Development Front-Doors and Bug/Feature Reports
 
-Sharbh keeps all canonical agent instructions under `.agents/` (`.agents/rules/sharbh.md`, `.agents/doors/*.md`, `.agents/skills/`, and `.agents/hooks.yaml`). Thirteen command templates live under `.agents/doors/*.md`:
+Sharbh keeps all canonical agent instructions under `.agents/` (`.agents/rules/sharbh.md`, `.agents/doors/*.md`, `.agents/skills/`, and `.agents/hooks.yaml`). Fourteen command templates live under `.agents/doors/*.md`:
 
 * `/brainstorm` — Run read-only interactive ideation to align scope before planning or drafting.
 * `/hyperplan` — Run read-only two-stage research and blind cold-context planning.
@@ -49,6 +49,7 @@ Sharbh keeps all canonical agent instructions under `.agents/` (`.agents/rules/s
 * `/review` — Run a read-only cold review against Sharbh license, safety, and style rules.
 * `/report` — Draft, redact, preview, and file a bug report or feature proposal.
 * `/scout` — Discover ADEs and audit dossiers for build-grade product depth.
+* `/recast` — Run two-phase Room A/B walkthroughs and verify bundles for `/ship`.
 * `/ship` — Pick a `plan/` backlog feature, test it, and run a guarded release.
 
 Run `cargo xtask flow agents render` (alias: `doors render`) after edits under `.agents/`.

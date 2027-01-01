@@ -17,9 +17,12 @@ use srx_flow::queue::{
     check_dependency_lane, cleanup_legacy_verified_ref, promote_manifest, status_summary,
     step_queue, touches_dependency_manifests,
 };
+use srx_flow::recast::{
+    RecastVerifyError, RecastVerifyOptions, format_verify_report_json, verify_recast,
+};
 use srx_flow::report::{
-    file_report, prepare_report, redact_local_paths, report_schema, scan_secret_residue,
-    validate_report,
+    file_report, prepare_report, redact_local_paths, redact_local_paths_with, report_schema,
+    scan_secret_residue, sha256_hex, validate_report,
 };
 use srx_flow::worktree::{
     META_FILE_NAME, cleanup_worktree, common_git_dir, list_worktrees, start_worktree,
@@ -1936,5 +1939,460 @@ fn founder_key_guard_sees_global_signingkey() -> TestResult {
         "check-commit failed without a global signing key: {}",
         String::from_utf8_lossy(&allowed.stderr)
     );
+    Ok(())
+}
+
+fn valid_recast_spec() -> &'static str {
+    "## Overview\n\nObservable behavior summary.\n\n## Observable Behavior\n\n```mermaid\nflowchart LR\n    A[\"Input\"] --> B[\"Output\"]\n```\n\n## Inputs and Outputs\n\nReads one string and returns one line.\n\n## Edge Cases\n\nEmpty input returns an error.\n\n## Invariants\n\nNo network access occurs.\n"
+}
+
+fn valid_recast_oracle() -> &'static str {
+    "schema_version: 1\nfeature_scope: \"demo-tool\"\noracle_kind: cli_stdio\ncases:\n  - id: case-01\n    input: \"hello\"\n    expected: \"HELLO\"\n    invariants:\n      - \"uppercase output\"\n    error_class: none\n"
+}
+
+fn make_receipt_json(
+    run_id: &str,
+    spec: &str,
+    oracle: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let spec_sha = sha256_hex(spec.as_bytes())?;
+    let oracle_sha = sha256_hex(oracle.as_bytes())?;
+    let lic_sha = "a".repeat(64);
+    let up_sha = "b".repeat(40);
+    Ok(format!(
+        "{{\n  \"schema\": \"sharbh.recast-receipt/v1\",\n  \"run_id\": \"{run_id}\",\n  \"spec_sha256\": \"{spec_sha}\",\n  \"oracle_sha256\": \"{oracle_sha}\",\n  \"upstream_repo\": \"example/demo\",\n  \"upstream_sha\": \"{up_sha}\",\n  \"license_spdx\": \"Apache-2.0\",\n  \"license_digest_sha256\": \"{lic_sha}\",\n  \"approved_noassertion\": false,\n  \"room_a_closed_utc\": \"2027-01-01T00:00:00Z\"\n}}\n"
+    ))
+}
+
+fn set_mode_owner_only(path: &Path, mode: u32) -> TestResult {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+    Ok(())
+}
+
+fn write_recast_bundle(dir: &Path, spec: &str, oracle: &str, receipt: &str) -> TestResult {
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    fs::create_dir_all(dir)?;
+    set_mode_owner_only(dir, 0o700)?;
+    for (name, body) in [
+        ("spec.md", spec),
+        ("oracle.yaml", oracle),
+        ("receipt.json", receipt),
+    ] {
+        let p = dir.join(name);
+        fs::write(&p, body)?;
+        set_mode_owner_only(&p, 0o600)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn recast_verify_valid_bundle_copies_and_logs_event() -> TestResult {
+    let f = TempGitFixture::new("recast-ok")?;
+    let bundle = f.base.join("bundle");
+    let room_a = f.base.join("room-a");
+    fs::create_dir_all(&room_a)?;
+    // Unlocked .labs-sync.lock MUST NOT fail verification.
+    fs::write(room_a.join(".labs-sync.lock"), "")?;
+
+    let spec = valid_recast_spec();
+    let oracle = valid_recast_oracle();
+    let receipt = make_receipt_json("demo-20270101-abcd1234", spec, oracle)?;
+    write_recast_bundle(&bundle, spec, oracle, &receipt)?;
+    let spec_sha = sha256_hex(spec.as_bytes())?;
+
+    let opts = RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle,
+        room_a_dir: None,
+        copy_to: Some(PathBuf::from("plan/recast/demo-tool")),
+        confirm_spec_sha256: Some(spec_sha),
+        probe_roots_override: Some(vec![room_a]),
+    };
+    let report = verify_recast(&opts).map_err(|e| format!("expected ok, got {e:?}"))?;
+    assert!(report.ok);
+    assert_eq!(report.copied_to.as_deref(), Some("plan/recast/demo-tool"));
+    let dest = f.repo.join("plan/recast/demo-tool");
+    assert_eq!(fs::read_to_string(dest.join("spec.md"))?, spec);
+    assert_eq!(fs::read_to_string(dest.join("oracle.yaml"))?, oracle);
+    assert!(!dest.join("receipt.json").exists());
+
+    let json = format_verify_report_json(&report);
+    assert!(json.contains("\"schema\": \"srx.recast.verify/v1\""));
+    assert!(!json.contains("upstream_sha"));
+    assert!(!json.contains(&"b".repeat(40)));
+
+    let common = common_git_dir(&f.repo)?;
+    let events = fs::read_to_string(common.join("srx-flow").join(EVENTS_FILE_NAME))?;
+    assert!(events.contains("recast_room_b_preflight_pass"));
+    Ok(())
+}
+
+#[test]
+fn recast_verify_rejects_open_room_a_lock_nonempty_and_modes() -> TestResult {
+    let f = TempGitFixture::new("recast-open")?;
+    let bundle = f.base.join("bundle");
+    let spec = valid_recast_spec();
+    let oracle = valid_recast_oracle();
+    let receipt = make_receipt_json("open-20270101-abcd1234", spec, oracle)?;
+    write_recast_bundle(&bundle, spec, oracle, &receipt)?;
+
+    // Actively held advisory lock on .labs-sync.lock -> RECAST:ROOM_A_OPEN.
+    let room_a = f.base.join("room-a-locked");
+    fs::create_dir_all(&room_a)?;
+    let lock_path = room_a.join(".labs-sync.lock");
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    lock_file.lock()?;
+    let denied = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![room_a.clone()]),
+    });
+    drop(lock_file);
+    let Err(RecastVerifyError::PolicyDenied(rep)) = denied else {
+        return Err("expected PolicyDenied for held .labs-sync.lock".into());
+    };
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:ROOM_A_OPEN")
+    );
+
+    // Non-empty adhoc/ directory -> RECAST:ROOM_A_OPEN.
+    let adhoc = room_a.join("adhoc").join("owner--repo");
+    fs::create_dir_all(&adhoc)?;
+    let denied = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![room_a]),
+    });
+    let Err(RecastVerifyError::PolicyDenied(rep)) = denied else {
+        return Err("expected PolicyDenied for non-empty adhoc".into());
+    };
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:ROOM_A_OPEN")
+    );
+
+    // Group/world-readable file mode and symlink bundle -> RECAST:BUNDLE_INVALID on Unix.
+    #[cfg(unix)]
+    {
+        set_mode_owner_only(&bundle.join("spec.md"), 0o644)?;
+        let denied = verify_recast(&RecastVerifyOptions {
+            repo: f.repo.clone(),
+            bundle_dir: bundle.clone(),
+            room_a_dir: None,
+            copy_to: None,
+            confirm_spec_sha256: None,
+            probe_roots_override: Some(vec![]),
+        });
+        let Err(RecastVerifyError::PolicyDenied(rep)) = denied else {
+            return Err("expected PolicyDenied for 0644 spec.md".into());
+        };
+        assert!(
+            rep.diagnostics
+                .iter()
+                .any(|d| d.code == "RECAST:BUNDLE_INVALID")
+        );
+        set_mode_owner_only(&bundle.join("spec.md"), 0o600)?;
+
+        let link = f.base.join("bundle-link");
+        std::os::unix::fs::symlink(&bundle, &link)?;
+        let denied = verify_recast(&RecastVerifyOptions {
+            repo: f.repo.clone(),
+            bundle_dir: link,
+            room_a_dir: None,
+            copy_to: None,
+            confirm_spec_sha256: None,
+            probe_roots_override: Some(vec![]),
+        });
+        let Err(RecastVerifyError::PolicyDenied(rep)) = denied else {
+            return Err("expected PolicyDenied for symlink bundle".into());
+        };
+        assert!(
+            rep.diagnostics
+                .iter()
+                .any(|d| d.code == "RECAST:BUNDLE_INVALID")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn recast_verify_rejects_receipt_tamper_unknown_key_dup_key_and_bad_copy() -> TestResult {
+    let f = TempGitFixture::new("recast-receipt")?;
+    let bundle = f.base.join("bundle");
+    let spec = valid_recast_spec();
+    let oracle = valid_recast_oracle();
+    let receipt = make_receipt_json("tamper-20270101-abcd1234", spec, oracle)?;
+
+    // Tampered spec.md vs receipt hash.
+    write_recast_bundle(&bundle, &format!("{spec}\nExtra line.\n"), oracle, &receipt)?;
+    let Err(RecastVerifyError::PolicyDenied(rep)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for tampered spec.md".into());
+    };
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:RECEIPT_MISMATCH")
+    );
+
+    // Unknown key in receipt.json.
+    let unknown = receipt.replace(
+        "\"approved_noassertion\": false,",
+        "\"approved_noassertion\": false,\n  \"extra\": true,",
+    );
+    write_recast_bundle(&bundle, spec, oracle, &unknown)?;
+    let Err(RecastVerifyError::PolicyDenied(rep)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for unknown receipt key".into());
+    };
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:BUNDLE_INVALID")
+    );
+
+    // Duplicate key in receipt.json.
+    let dup = receipt.replace(
+        "\"approved_noassertion\": false,",
+        "\"approved_noassertion\": false,\n  \"approved_noassertion\": true,",
+    );
+    write_recast_bundle(&bundle, spec, oracle, &dup)?;
+    let Err(RecastVerifyError::PolicyDenied(rep)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for duplicate receipt key".into());
+    };
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:BUNDLE_INVALID")
+    );
+
+    // Bad --confirm-spec-sha256 and traversal --copy-to write zero files.
+    write_recast_bundle(&bundle, spec, oracle, &receipt)?;
+    let Err(RecastVerifyError::PolicyDenied(rep)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle,
+        room_a_dir: None,
+        copy_to: Some(PathBuf::from("../escape")),
+        confirm_spec_sha256: Some("0".repeat(64)),
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for bad copy-to and confirm hash".into());
+    };
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:BUNDLE_INVALID")
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:RECEIPT_MISMATCH")
+    );
+    assert!(!f.base.join("escape").exists());
+    Ok(())
+}
+
+#[test]
+fn recast_verify_contamination_rules() -> TestResult {
+    let f = TempGitFixture::new("recast-contam")?;
+    let bundle = f.base.join("bundle");
+    let oracle = valid_recast_oracle();
+    let base_spec = valid_recast_spec();
+
+    // Non-mermaid fence, HTML <pre>, prompt sentinel inside mermaid, SPDX, citation, BiDi, secret.
+    let bad_spec = base_spec
+        .replace("flowchart LR", "flowchart LR\n    %% You are a helper {{x}}")
+        .replace(
+            "Empty input returns an error.",
+            "```rust\nfn x() {}\n```\n<pre>raw</pre>\nSPDX-License-Identifier: MIT\nCopyright Acme\nSee src/foo/bar.rs:42\nBiDi \u{202E} text\nToken ghp_1234567890abcdefghij",
+        );
+    let receipt = make_receipt_json("contam-20270101-abcd1234", &bad_spec, oracle)?;
+    write_recast_bundle(&bundle, &bad_spec, oracle, &receipt)?;
+    let Err(RecastVerifyError::PolicyDenied(rep)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle.clone(),
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for contaminated spec".into());
+    };
+    for code in [
+        "RECAST:CODE_BLOCK",
+        "RECAST:PROMPT_SENTINEL",
+        "RECAST:LICENSE_HEADER",
+        "RECAST:SOURCE_CITATION",
+        "RECAST:BIDI",
+        "RECAST:CREDENTIAL",
+    ] {
+        assert!(
+            rep.diagnostics.iter().any(|d| d.code == code),
+            "missing diagnostic {code} in {:?}",
+            rep.diagnostics
+        );
+    }
+
+    // oracle.yaml with 65 cases + fenced block -> RECAST:SIZE_LIMIT + RECAST:CODE_BLOCK.
+    let mut big_oracle = String::from("schema_version: 1\ncases:\n");
+    for idx in 1..=65 {
+        big_oracle.push_str(&format!("  - id: case-{idx:02}\n    expected: \"ok\"\n"));
+    }
+    big_oracle.push_str("```yaml\nx: 1\n```\n");
+    let receipt2 = make_receipt_json("oracle-20270101-abcd1234", base_spec, &big_oracle)?;
+    write_recast_bundle(&bundle, base_spec, &big_oracle, &receipt2)?;
+    let Err(RecastVerifyError::PolicyDenied(rep2)) = verify_recast(&RecastVerifyOptions {
+        repo: f.repo.clone(),
+        bundle_dir: bundle,
+        room_a_dir: None,
+        copy_to: None,
+        confirm_spec_sha256: None,
+        probe_roots_override: Some(vec![]),
+    }) else {
+        return Err("expected PolicyDenied for oversized oracle".into());
+    };
+    assert!(
+        rep2.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:SIZE_LIMIT")
+    );
+    assert!(
+        rep2.diagnostics
+            .iter()
+            .any(|d| d.code == "RECAST:CODE_BLOCK")
+    );
+
+    let common = common_git_dir(&f.repo)?;
+    let events = fs::read_to_string(common.join("srx-flow").join(EVENTS_FILE_NAME))?;
+    assert!(events.contains("recast_contamination_fail"));
+    Ok(())
+}
+
+#[test]
+fn redact_local_paths_scrubs_room_a_dir() {
+    let repo = Path::new("/Users/dev/work/sharbh");
+    let sample = "repo=/Users/dev/work/sharbh room=/Users/dev/room-a/adhoc home=/Users/dev/file win=C:\\Users\\dev\\notes";
+    let (redacted, count) = redact_local_paths_with(
+        sample,
+        repo,
+        Some("/Users/dev"),
+        Some("C:\\Users\\dev"),
+        Some("/Users/dev/room-a"),
+    );
+    assert_eq!(count, 4);
+    assert!(redacted.contains("repo=<REPO>"));
+    assert!(redacted.contains("room=<ROOM_A>/adhoc"));
+    assert!(redacted.contains("home=<HOME>/file"));
+    assert!(redacted.contains("win=<HOME>\\notes"));
+    assert!(!redacted.contains("/Users/dev/room-a"));
+}
+
+#[test]
+fn recast_cli_exit_codes() -> TestResult {
+    let f = TempGitFixture::new("recast-cli")?;
+    let bin = env!("CARGO_BIN_EXE_srx-flow");
+    let bundle = f.base.join("bundle");
+    let spec = valid_recast_spec();
+    let oracle = valid_recast_oracle();
+    let receipt = make_receipt_json("cli-20270101-abcd1234", spec, oracle)?;
+    write_recast_bundle(&bundle, spec, oracle, &receipt)?;
+
+    // Invalid subcommand -> exit 1.
+    let bad = Command::new(bin).args(["recast", "unknown"]).output()?;
+    assert_eq!(bad.status.code(), Some(1));
+
+    // Contaminated bundle -> exit 2 with JSON output.
+    let contam_spec = format!("{spec}\n```python\nprint(1)\n```\n");
+    let contam_receipt = make_receipt_json("cli-20270101-abcd1234", &contam_spec, oracle)?;
+    write_recast_bundle(&bundle, &contam_spec, oracle, &contam_receipt)?;
+    let denied = Command::new(bin)
+        .args([
+            "recast",
+            "verify",
+            "--bundle",
+            &bundle.to_string_lossy(),
+            "--repo",
+            &f.repo.to_string_lossy(),
+            "--room-a-dir",
+            &f.base.join("absent-room-a").to_string_lossy(),
+            "--json",
+        ])
+        .env("HOME", &f.base)
+        .env_remove("SRX_ROOM_A_DIR")
+        .output()?;
+    assert_eq!(denied.status.code(), Some(2));
+    let out = String::from_utf8_lossy(&denied.stdout);
+    assert!(out.contains("RECAST:CODE_BLOCK"));
+    assert!(!out.contains("upstream_sha"));
+
+    // Clean bundle -> exit 0 (or ROOM_A_OPEN only if a host /Volumes/RoomA* is mounted).
+    write_recast_bundle(&bundle, spec, oracle, &receipt)?;
+    let ok = Command::new(bin)
+        .args([
+            "recast",
+            "verify",
+            "--bundle",
+            &bundle.to_string_lossy(),
+            "--repo",
+            &f.repo.to_string_lossy(),
+            "--room-a-dir",
+            &f.base.join("absent-room-a").to_string_lossy(),
+            "--json",
+        ])
+        .env("HOME", &f.base)
+        .env_remove("SRX_ROOM_A_DIR")
+        .output()?;
+    if ok.status.code() == Some(2) {
+        let out = String::from_utf8_lossy(&ok.stdout);
+        assert!(
+            out.contains("RECAST:ROOM_A_OPEN"),
+            "unexpected denial: {out}"
+        );
+    } else {
+        assert_eq!(ok.status.code(), Some(0));
+    }
     Ok(())
 }

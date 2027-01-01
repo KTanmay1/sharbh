@@ -180,6 +180,7 @@ All canonical agent instructions live under `.agents/` (`.agents/rules/sharbh.md
 | `/review` | Perform read-only cold review against invariants (incl. `--pr`) | 4-to-8-lens swarm + `synthesizer` | Read-only diff and `pr inspect --diff` |
 | `/report` | Draft, redact, preview (`body_sha256`), and file reports | `comprehension`, `codebase-details`, `style` | `report schema`, `prepare`, `validate`, `file` |
 | `/scout` | Discover ADEs and audit dossiers for build-grade product depth | `codebase-details`, `structural`, `comprehension`, `style`, `synthesizer` | `scout status`, `queue`, `discover`, `scaffold`, `sync` |
+| `/recast` | Run two-phase Room A/B walkthroughs and verify bundles for `/ship` | Cold Room B `Bucket D` preflight | `recast verify --bundle --copy-to --confirm-spec-sha256` |
 | `/ship` | Pick a `plan/` feature, test extensively, and run a guarded release | Wave 1: 4 lenses; Wave 2: 4 lenses + `synthesizer` | `backlog next`, `pick`, `sync`, `release prepare` |
 | `/brainstorm` | Run read-only interactive ideation before planning or drafting | Read-only alignment | `ux_hygiene` prompt only |
 | `/hyperplan` | Run read-only two-stage swarm research and blind cold-context planning | 4-to-8-lens swarm + `synthesizer` | Read-only `.srx/runs/<run_id>/` |

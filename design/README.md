@@ -97,6 +97,7 @@ This directory contains Sharbh architecture and technical design documents. Exte
 | [platforms.md](./platforms.md) | Opt-in sibling-repo `Sharbh Hub`, `Sharbh Gateway` (`metered`/`pack`), and Hugging Face / OpenCode Zen & Go `Interop`. |
 | [sovereignty.md](./sovereignty.md) | Hostile-takeover and copyright-claim defense (`Apache-2.0`, `sn-base` `LLVM-exception`, DCO-only, Zone 1/2 clean-room, custody, and CI). |
 | [labs.md](./labs.md) | External Room A reference corpus in `SharbhLabs`, `Tantrh` rival fork cleanup, zero-code-reuse isolation, and `ADR-0019` Zone 2 boundary. |
+| [recast.md](./recast.md) | Implemented Stage 2 two-phase Room A/B `/recast` workflow (`srx-flow recast verify`, split contamination scanner, `plan/recast/<key>/` handoff to `/ship`, and `.agents/doors/recast.md`). |
 | [airgap.md](./airgap.md) | Zero-RF `AirgapLocal` verification (`srx doctor --airgap`), `.srx-depot/` offline transfer bundles, `StreamingSecretScrubber`, `G17.5` signing, three-lane quarantine, and `Shulni`/`Prangri` walls (`v0.2.0`, `ADR-0017`). |
 | [proximity.md](./proximity.md) | Orthogonal default-off desktop GATT-only BLE 5 sync (`srx-collab --bin srx-proximity`, `ForegroundManual`, `WanFrame`/`x25519` reuse, zero GPL `libdbus-1`, `Shulni`/`Prangri` walls, `v0.3.0+`, `ADR-0018`). |
 | [benchmarks.md](./benchmarks.md) | Independent neutral-org 4D ADE benchmark, staged Phase 0–2 rollout, `$0` confinement wedge, signed `JCS`/`DSSE` receipts, and companion arXiv / NeurIPS D&B research paper design. |

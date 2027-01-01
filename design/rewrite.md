@@ -27,6 +27,7 @@ Stage 0 splits into three independent pull requests (`0a` repo-local hygiene, `0
 | [design/sovereignty.md](./sovereignty.md) | Licensing (`Apache-2.0`), DCO 1.1, `REUSE.toml`, trademark policy, and cold backup custody. |
 | [design/business.md](./business.md) | Commercial boundary and strategic frameworks (`SWOT`, `TCO`, `JTBD`, `GTM`). |
 | [design/labs.md](./labs.md) | External Room A reference corpus (`SharbhLabs`) and zero-code-reuse wall. |
+| [design/recast.md](./recast.md) | Two-phase Room A/B `/recast` workflow, offline `srx-flow recast verify` airlock checks, and `plan/recast/<key>/` handoff to `/ship`. |
 
 ### Cold-Reader Glossary
 
