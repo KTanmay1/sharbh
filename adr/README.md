@@ -124,6 +124,7 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0046](./0046-ingress.md) | Edge Ingress, ScheduledGrantV1, and Managed CLI Catalog | **Accepted** | `KERNEL_V22_DDL` (`95` tables), `EXT_CAP_EDGE_INGRESS_V1`, `0x0148..=0x014F`, `inv-sched-1..5`, `srx-bots.db` v3, `RFC 9728`/`RFC 8707`, `ManagedCliCatalog` | `Apache-2.0` | [design/ingress.md](../design/ingress.md) |
 | [ADR-0047](./0047-studios.md) | Retire WebGL2 Game Crates and Retain Pure-Rust Island Studios | **Proposed** | Phase `0`–`2` retirement of `*-flagship*`/`*-arcade*`, zero-404 `301` redirects, retain `srx-island`/`sn-island`/`pn-island` studios | `Apache-2.0` | [design/games.md](../design/games.md) |
 | [ADR-0048](./0048-twin.md) | Stateful Runtime Twins via Mandrh `fork_world()` and Scrubbed OTLP Ingestion (`RFC-C2`) | **Accepted** | `EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`, `inv-twin-*`, `RuntimeTwinProvider`, `4 KiB` OTLP scrub, `0` new tables, `0 B JS` `/twin` | `Apache-2.0` | [design/twin.md](../design/twin.md) |
+| [ADR-0049](./0049-speculate.md) | Speculative Drafts, Fail-Closed AC Power Gate, and Bounded Dream Worker (`RFC-H1B`) | **Accepted** | `EXT_CAP_SPECULATE_V1`, `0x0BE0..=0x0BE3`, `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe`, `inv-speculate-1..4`, `srx-dream --serve`, `0 B JS` `/speculate` | `Apache-2.0` | [design/speculate.md](../design/speculate.md) |
 
 ## Trade-offs and Future Enhancements Matrix
 
@@ -231,6 +232,7 @@ flowchart LR
     ADR46["ADR-0046: Edge Ingress & ScheduledGrantV1"] --> S46["KERNEL_V22 (95) + 0x0148..0x014F + inv-sched-1..5"]
     ADR47["ADR-0047: Retire Games & Island Studios (Proposed)"] --> S47["301 Redirects + srx/sn/pn-island Studios"]
     ADR48["ADR-0048: Stateful Runtime Twins (RFC-C2)"] --> S48["EXT_CAP_TWIN_V1 + 0x0D99..0x0D9C + inv-twin-*"]
+    ADR49["ADR-0049: Speculative Drafts & Dream Worker (RFC-H1B)"] --> S49["EXT_CAP_SPECULATE_V1 + KERNEL_V24 (97) + 0x0BE0..0x0BE3"]
 ```
 
 ## Cross-References

@@ -187,6 +187,9 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/bootstrap.md](./design/bootstrap.md) — Self-host bootstrap verifier security (draft, `ADR-0042`).\n\
              * [design/branding.md](./design/branding.md) — Cross-site branding alignment notes (draft).\n\
              * [design/games.md](./design/games.md) — Games rationalization and real-engine `*-island` proof strategy (draft).\n\
+             * [design/autodetect.md](./design/autodetect.md) — Zero-config host auto-discovery and quota setup (draft).\n\
+             * [design/canvas.md](./design/canvas.md) — Minimal canvas and adaptive FX design (draft).\n\
+             * [design/critique.md](./design/critique.md) — Consolidated review report for host auto-discovery.\n\
              * [brand/DESIGN.md](./brand/DESIGN.md) — Visual design system, OKLCH themes, typography, and Safety Capsule rules.\n\
              * [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) — Brand rules, color tokens, first-party `Apache-2.0` vector IR icons, and TUI glyph fallbacks.\n\
              * [brand/VOICE.md](./brand/VOICE.md) — Verbal Identity Kit, locked surface copy, pronunciation, and Apache-2.0 copy guardrails.\n\
@@ -318,6 +321,9 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Self-host bootstrap verifier security (draft):** [design/bootstrap.md](./design/bootstrap.md)\n\
              * **Cross-site branding notes (draft):** [design/branding.md](./design/branding.md)\n\
              * **Games rationalization and proof strategy (draft):** [design/games.md](./design/games.md)\n\
+             * **Zero-config host auto-discovery (draft):** [design/autodetect.md](./design/autodetect.md)\n\
+             * **Minimal canvas and adaptive FX (draft):** [design/canvas.md](./design/canvas.md)\n\
+             * **Host auto-discovery review report:** [design/critique.md](./design/critique.md)\n\
              * **Visual design system:** [brand/DESIGN.md](./brand/DESIGN.md)\n\
              * **Brand and UI iconography:** [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md)\n\
              * **Verbal identity kit:** [brand/VOICE.md](./brand/VOICE.md)\n\

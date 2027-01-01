@@ -623,6 +623,9 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/bootstrap.md](./design/bootstrap.md) — Self-host bootstrap verifier security (draft, `ADR-0042`).
 * [design/branding.md](./design/branding.md) — Cross-site branding alignment notes (draft).
 * [design/games.md](./design/games.md) — Games rationalization and real-engine `*-island` proof strategy (draft).
+* [design/autodetect.md](./design/autodetect.md) — Zero-config host auto-discovery and quota setup (draft).
+* [design/canvas.md](./design/canvas.md) — Minimal canvas and adaptive FX design (draft).
+* [design/critique.md](./design/critique.md) — Consolidated review report for host auto-discovery.
 * [brand/DESIGN.md](./brand/DESIGN.md) — Visual design system, OKLCH themes, typography, and Safety Capsule rules.
 * [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) — Brand rules, color tokens, first-party `Apache-2.0` vector IR icons, and TUI glyph fallbacks.
 * [brand/VOICE.md](./brand/VOICE.md) — Verbal Identity Kit, locked surface copy, pronunciation, and Apache-2.0 copy guardrails.
