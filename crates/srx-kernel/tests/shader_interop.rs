@@ -452,3 +452,153 @@ fn validate_executable_bin_rejects_group_writable_binary() {
         "unexpected result for group-writable binary: {err:?}"
     );
 }
+
+#[cfg(unix)]
+fn non_temp_test_parent() -> PathBuf {
+    if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
+        let p = PathBuf::from(target);
+        if p.is_absolute() && !p.starts_with("/tmp") && !p.starts_with("/var/tmp") {
+            return p;
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let p = PathBuf::from(home).join(".local/state/srx/tmp-shader-tests");
+        let _ = std::fs::create_dir_all(&p);
+        return p;
+    }
+    panic!("no non-temp parent directory available for live sn-shader test");
+}
+
+#[cfg(unix)]
+fn create_private_dir_0700(path: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .unwrap_or_else(|e| panic!("mkdir 0700 {}: {e}", path.display()));
+}
+
+#[cfg(unix)]
+fn setup_live_xdg_fixture(label: &str) -> (TempDirGuard, PathBuf, PathBuf) {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root =
+        non_temp_test_parent().join(format!("srx-live-{label}-{}-{nanos}", std::process::id()));
+    let xdg = root.join("xdg");
+    let srx_dir = xdg.join("srx");
+    let shaders_dir = srx_dir.join("shaders");
+    for d in [&root, &xdg, &srx_dir, &shaders_dir] {
+        create_private_dir_0700(d);
+    }
+    (TempDirGuard(root), xdg, shaders_dir)
+}
+
+#[cfg(unix)]
+fn write_new_file_mode(path: &Path, content: &[u8], mode: u32) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .unwrap_or_else(|e| panic!("create_new {mode:o} {}: {e}", path.display()));
+    file.write_all(content)
+        .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+}
+
+#[cfg(unix)]
+#[test]
+fn live_sn_shader_binary_roundtrip_all_four_targets() {
+    let Ok(bin_raw) = std::env::var("SRX_SN_SHADER_BIN") else {
+        return;
+    };
+    let bin = Path::new(&bin_raw);
+    assert!(
+        bin.is_file(),
+        "SRX_SN_SHADER_BIN must point to an existing executable: {}",
+        bin.display()
+    );
+    let (_guard, xdg, shaders_dir) = setup_live_xdg_fixture("roundtrip");
+    let wgsl = b"struct Uniforms { color: vec4<f32> }\n\
+@group(0) @binding(0) var<uniform> u: Uniforms;\n\
+@fragment fn fs_main() -> @location(0) vec4<f32> {\n\
+    return u.color;\n\
+}\n";
+    let shader_path = shaders_dir.join("bg.wgsl");
+    write_new_file_mode(&shader_path, wgsl, 0o600);
+    let source_hex = blake3::hash(wgsl).to_hex().to_string();
+
+    for target in ["wgsl", "msl", "hlsl", "spv"] {
+        let env = compile_confined_user_shader_stdio(
+            &xdg,
+            &shader_path,
+            &source_hex,
+            &[],
+            bin,
+            target,
+            2_000,
+        )
+        .unwrap_or_else(|e| panic!("live sn-shader compile failed for {target}: {e}"));
+        assert_eq!(env.schema_ver, 1);
+        assert!(env.no_fast_math);
+        assert_eq!(env.profile_tier, "layer0_bg_v1");
+        assert_eq!(env.target.as_deref(), Some(target));
+        assert_eq!(env.source_blake3, source_hex);
+        assert_eq!(env.cost_receipt.source_bytes, wgsl.len() as u64);
+        assert_eq!(env.cost_receipt.texture_samples, 0);
+        assert!(!env.payload_bytes.is_empty());
+        if target == "spv" {
+            assert_eq!(env.payload_kind, ShaderPayloadKind::Base64Spv);
+            assert!(env.payload_bytes.len() >= 20);
+            assert_eq!(env.payload_bytes.len() % 4, 0);
+            assert!(env.payload_bytes.starts_with(&[0x03, 0x02, 0x23, 0x07]));
+        } else {
+            assert_eq!(env.payload_kind, ShaderPayloadKind::Utf8);
+            assert!(std::str::from_utf8(&env.payload_bytes).is_ok());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn live_sn_shader_binary_rejects_over_budget_shader() {
+    let Ok(bin_raw) = std::env::var("SRX_SN_SHADER_BIN") else {
+        return;
+    };
+    let bin = Path::new(&bin_raw);
+    assert!(
+        bin.is_file(),
+        "SRX_SN_SHADER_BIN must point to an existing executable: {}",
+        bin.display()
+    );
+    let (_guard, xdg, shaders_dir) = setup_live_xdg_fixture("reject");
+    let bad_wgsl = b"@group(0) @binding(0) var tex: texture_2d<f32>;\n\
+@group(0) @binding(1) var samp: sampler;\n\
+@fragment fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {\n\
+    return textureSample(tex, samp, uv);\n\
+}\n";
+    let shader_path = shaders_dir.join("bad.wgsl");
+    write_new_file_mode(&shader_path, bad_wgsl, 0o600);
+    let source_hex = blake3::hash(bad_wgsl).to_hex().to_string();
+
+    let err = compile_confined_user_shader_stdio(
+        &xdg,
+        &shader_path,
+        &source_hex,
+        &[],
+        bin,
+        "wgsl",
+        2_000,
+    );
+    assert!(
+        matches!(
+            err,
+            Err(KernelError::PolicyDenied(ref msg))
+                if msg.contains("confined command exited with")
+        ),
+        "expected sn-shader subprocess rejection (not temp-dir/path denial), got: {err:?}"
+    );
+}
