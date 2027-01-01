@@ -2896,6 +2896,31 @@ fn build_sidebar_lines(state: &TuiOutlinerState) -> Vec<Line<'static>> {
             )));
         }
     }
+    if !state.favorites.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Favorites ({})", state.favorites.len()),
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        for fav in state.favorites.iter().take(8) {
+            lines.push(Line::from(format!("  ★ {}", scrub_tui_text(fav))));
+        }
+    }
+    let ns_h = state.namespace_hierarchy(None);
+    if !ns_h.children.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Hierarchy ({})", ns_h.children.len()),
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        for node in ns_h.children.iter().take(12) {
+            let pad = "  ".repeat(node.depth.min(4));
+            lines.push(Line::from(format!(
+                "  {pad}- {}",
+                scrub_tui_text(&node.slug)
+            )));
+        }
+    }
     lines
 }
 
@@ -3086,6 +3111,29 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             Style::default().add_modifier(Modifier::BOLD),
         )));
     }
+    let ns_crumbs = state.active_namespace_breadcrumbs();
+    if ns_crumbs.len() > 1 {
+        let trail = ns_crumbs
+            .iter()
+            .map(|c| scrub_tui_text(&c.label))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        lines.push(Line::from(Span::styled(
+            format!("Namespace: {trail}"),
+            Style::default().add_modifier(Modifier::ITALIC),
+        )));
+    }
+    if !state.block_tree.page_properties.is_empty() {
+        let props = state
+            .block_tree
+            .page_properties
+            .iter()
+            .take(6)
+            .map(|p| format!("{}:: {}", scrub_tui_text(&p.key), scrub_tui_text(&p.value)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        lines.push(Line::from(props));
+    }
     if let Some(z) = state.zoomed_block {
         lines.push(Line::from(Span::styled(
             format!("Zoom: block #{z} (Z/Esc to unzoom)"),
@@ -3133,13 +3181,38 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             let indent = "  ".repeat(usize::from(rel_depth));
             let marker = if collapsed { "▸" } else { "•" };
             let prefix = if focused { "> " } else { "  " };
+            let task_badge = match block.task_state {
+                Some(srx_editor::outliner::TaskMarker::Todo)
+                | Some(srx_editor::outliner::TaskMarker::Later) => "[ ] ",
+                Some(srx_editor::outliner::TaskMarker::Doing)
+                | Some(srx_editor::outliner::TaskMarker::Now) => "[~] ",
+                Some(srx_editor::outliner::TaskMarker::Done) => "[x] ",
+                Some(srx_editor::outliner::TaskMarker::Waiting) => "[!] ",
+                Some(srx_editor::outliner::TaskMarker::Cancelled) => "[-] ",
+                None => "",
+            };
+            let due_suffix = block
+                .due_ns()
+                .map(|ns| format!(" [due {}]", srx_editor::outliner::format_epoch_ns_ymd(ns)))
+                .unwrap_or_default();
+            let lb = srx_editor::outliner::parse_block_logbook(&state.source_text, block);
+            let clock_suffix = if lb.active_clock_start.is_some() {
+                " [⏱ running]".to_owned()
+            } else if lb.total_seconds > 0 {
+                format!(
+                    " [⏱ {}]",
+                    srx_editor::outliner::format_logbook_duration(lb.total_seconds)
+                )
+            } else {
+                String::new()
+            };
             let style = if focused {
                 Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
             } else {
                 Style::default()
             };
             lines.push(Line::from(Span::styled(
-                format!("{prefix}{indent}{marker} {text}"),
+                format!("{prefix}{indent}{marker} {task_badge}{text}{due_suffix}{clock_suffix}"),
                 style,
             )));
             if let Some(callout) =
@@ -4729,6 +4802,47 @@ favorites = ["Arch", "Roadmap"]
             Some(Some("pages/arch.md".to_owned()))
         );
         assert_eq!(st.open_namespace_parent(&dir).ok(), Some(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_render_shows_namespace_breadcrumbs_task_badges_and_sidebar_hierarchy() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-ux-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(
+            pages.join("arch___net.md"),
+            "alias:: anet\n- TODO Wire TLS\n",
+        );
+        let _ = std::fs::write(pages.join("arch___net___tls.md"), "- TLS child\n");
+        let mut app = TuiApp::new();
+        app.outliner.favorites.push("arch".to_owned());
+        app.outliner
+            .open_slug(&dir, "arch/net")
+            .unwrap_or_else(|e| panic!("open arch/net: {e}"));
+        let backend = TestBackend::new(120, 30);
+        let mut terminal =
+            ratatui::Terminal::new(backend).unwrap_or_else(|e| panic!("terminal: {e}"));
+        terminal
+            .draw(|f| render_outliner_pane(f, f.area(), &app))
+            .unwrap_or_else(|e| panic!("draw: {e}"));
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(rendered.contains("Namespace: arch / net"));
+        assert!(rendered.contains("[ ]"));
+        assert!(rendered.contains("Favorites"));
+        assert!(rendered.contains("Hierarchy"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

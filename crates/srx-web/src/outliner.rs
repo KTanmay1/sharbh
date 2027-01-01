@@ -1034,7 +1034,26 @@ fn ssr_shell(title: &str, body: &str) -> String {
 <a href=\"/outliner/settings\">Settings</a>\
 </nav>\
 </div></header>\
+<div class=\"logseq-shell\">\
+<aside class=\"logseq-sidebar\" aria-label=\"Logseq sidebar\">\
+<form method=\"get\" action=\"/notes\" class=\"logseq-quick-find\">\
+<input type=\"text\" name=\"q\" aria-label=\"Find or create page\" placeholder=\"Find or create page...\">\
+<button type=\"submit\">Go</button>\
+</form>\
+<a href=\"/journal\">Journals</a>\
+<a href=\"/notes\">All Pages</a>\
+<a href=\"/agenda\">Agenda</a>\
+<a href=\"/srs\">Flashcards</a>\
+<a href=\"/graph\">Graph</a>\
+<a href=\"/datalog\">Datalog</a>\
+<a href=\"/whiteboard\">Whiteboard</a>\
+<a href=\"/pdf\">PDF Notes</a>\
+<a href=\"/neighbors\">Neighbors</a>\
+<a href=\"/outliner\">Raw Editor</a>\
+<a href=\"/outliner/settings\">Settings</a>\
+</aside>\
 <main class=\"wrap srx-prose\">{}</main>\
+</div>\
 <footer class=\"footer\">Sharbh Outliner &middot; Apache-2.0 &middot; 0 Cookies &middot; 0 Web Storage &middot; 0 B JS</footer>\
 </body></html>",
         html_escape(title),
@@ -4753,5 +4772,19 @@ mod tests {
         assert!(!xss_html.contains("<script>alert(1)</script>"));
         assert!(xss_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_logseq_shell_and_css_render_sidebar_and_tree_styles_zero_js() {
+        let html = render_journal_page("journals/2027_01_01.md", "- Hello\n", None);
+        assert_zero_js_zero_storage(&html);
+        assert!(html.contains("class=\"logseq-shell\""));
+        assert!(html.contains("<aside class=\"logseq-sidebar\""));
+        assert!(html.contains("class=\"logseq-quick-find\""));
+        let css = crate::ui::build_app_css();
+        assert!(css.contains(".logseq-shell"));
+        assert!(css.contains(".outliner-blocks li[data-depth=\"1\"]"));
+        assert!(css.contains(".bullet-zoom"));
+        assert!(css.contains(".outliner-blocks li form"));
     }
 }

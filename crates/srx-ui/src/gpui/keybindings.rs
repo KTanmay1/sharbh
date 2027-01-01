@@ -1209,7 +1209,18 @@ impl SharbhDesktopView {
                     return true;
                 }
                 "enter" if !mod_primary && !alt => {
-                    let _ = self.outliner.split_or_insert_block();
+                    if let Some((_pos, _filter, cmds)) = self.outliner.active_slash_suggestions()
+                        && let Some(first) = cmds.first()
+                    {
+                        let _ = self.outliner.apply_slash_command(first.command);
+                    } else if let Some((_pos, _q, cands)) =
+                        self.outliner.active_wikilink_suggestions()
+                        && let Some(first) = cands.first()
+                    {
+                        let _ = self.outliner.apply_wikilink_completion(first);
+                    } else {
+                        let _ = self.outliner.split_or_insert_block();
+                    }
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }

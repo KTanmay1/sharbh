@@ -125,6 +125,8 @@ pub struct DesktopOutlinerState {
     pub query_columns: Vec<srx_editor::outliner::QueryTableColumn>,
     pub live_embed_opt_in: bool,
     pub active_live_embeds: usize,
+    pub cached_ns_hierarchy: srx_editor::outliner::NamespaceHierarchy,
+    pub cached_alias_mentions: Vec<srx_editor::outliner::UnlinkedAliasMention>,
 }
 
 impl Default for DesktopOutlinerState {
@@ -200,6 +202,8 @@ impl Default for DesktopOutlinerState {
             query_columns: srx_editor::outliner::QueryTableColumn::default_columns(),
             live_embed_opt_in: false,
             active_live_embeds: 0,
+            cached_ns_hierarchy: srx_editor::outliner::NamespaceHierarchy::default(),
+            cached_alias_mentions: Vec::new(),
         }
     }
 }
@@ -1327,6 +1331,8 @@ impl DesktopOutlinerState {
         self.cursor_byte_in_block = self.focused_block_content().map_or(0, str::len);
         self.rebuild_heights();
         self.hydrate_local_vault_transclusions();
+        self.cached_ns_hierarchy = self.active_namespace_hierarchy();
+        self.cached_alias_mentions = self.find_unlinked_alias_mentions_in_vault();
     }
 
     /// Returns the raw content slice of the currently focused block.
@@ -2184,7 +2190,7 @@ impl DesktopOutlinerState {
         Ok(())
     }
 
-    /// Splits the focused block at the caret (or inserts a sibling bullet at end of body).
+    /// Splits the focused block at the caret (or outdents empty nested block / inserts sibling).
     pub fn split_or_insert_block(&mut self) -> Result<(), String> {
         let Some(block) = self.block_tree.blocks.get(self.focused_block_idx) else {
             return self.insert_text_in_focused_block("");
@@ -2194,6 +2200,9 @@ impl DesktopOutlinerState {
             .end
             .0
             .saturating_sub(block.content_range.start.0)) as usize;
+        if body_len == 0 && block.depth > 0 {
+            return self.outdent_focused_subtree();
+        }
         let next_idx = self.focused_block_idx + 1;
         let edit = if self.cursor_byte_in_block < body_len {
             split_block_edit(
@@ -2216,6 +2225,246 @@ impl DesktopOutlinerState {
             self.cursor_byte_in_block = 0;
         }
         Ok(())
+    }
+
+    /// Returns active `/` slash-command suggestions at the caret (skipping URLs like `https://`).
+    pub fn active_slash_suggestions(&self) -> Option<(usize, String, Vec<OutlinerSlashCommand>)> {
+        let body = self.focused_block_content()?;
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let slash_pos = prefix.rfind('/')?;
+        if slash_pos > 0
+            && !prefix[..slash_pos]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace)
+        {
+            return None;
+        }
+        let filter = &prefix[slash_pos + 1..];
+        if filter.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let lower = filter.to_ascii_lowercase();
+        let matches: Vec<OutlinerSlashCommand> = OUTLINER_SLASH_COMMANDS
+            .iter()
+            .copied()
+            .filter(|c| {
+                c.command.starts_with(&lower) || c.label.to_ascii_lowercase().starts_with(&lower)
+            })
+            .collect();
+        (!matches.is_empty()).then(|| (slash_pos, filter.to_owned(), matches))
+    }
+
+    /// Removes the active `/...` token from the focused block and applies `command`.
+    pub fn apply_slash_command(&mut self, command: &str) -> Result<bool, String> {
+        let Some(body) = self.focused_block_content().map(str::to_owned) else {
+            return Ok(false);
+        };
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let cleaned = if let Some((slash_pos, _filter, _)) = self.active_slash_suggestions() {
+            let mut next = String::with_capacity(body.len());
+            next.push_str(&body[..slash_pos]);
+            next.push_str(&body[cur..]);
+            next.trim_start_matches(' ').to_owned()
+        } else {
+            body.clone()
+        };
+        let cmd = command.trim().to_ascii_lowercase();
+        match cmd.as_str() {
+            "todo" | "doing" | "done" | "later" | "now" => {
+                let rest = cleaned
+                    .split_once(' ')
+                    .filter(|(head, _)| {
+                        matches!(
+                            *head,
+                            "TODO" | "DOING" | "DONE" | "LATER" | "NOW" | "WAITING" | "CANCELED"
+                        )
+                    })
+                    .map_or(cleaned.as_str(), |(_, tail)| tail)
+                    .trim_start();
+                let updated = format!("{} {rest}", cmd.to_ascii_uppercase());
+                let new_cur = updated.len();
+                if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+                    &self.block_tree,
+                    self.focused_block_idx,
+                    &updated,
+                ) {
+                    self.apply_outliner_edit(edit)?;
+                    self.cursor_byte_in_block = new_cur;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            "scheduled" | "deadline" => {
+                if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+                    &self.block_tree,
+                    self.focused_block_idx,
+                    &cleaned,
+                ) {
+                    self.apply_outliner_edit(edit)?;
+                }
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+                    .unwrap_or(0);
+                let tz = srx_sys::timezone::local_offset_secs_at(now_secs);
+                let (y, m, d) = local_today_ymd(now_secs, tz);
+                let ymd = format!("{y:04}-{m:02}-{d:02}");
+                let kind = if cmd == "scheduled" {
+                    srx_editor::outliner::PlanningKind::Scheduled
+                } else {
+                    srx_editor::outliner::PlanningKind::Deadline
+                };
+                self.set_focused_block_planning(kind, Some(&ymd), None)?;
+                Ok(true)
+            }
+            "card" => {
+                let updated = if cleaned.contains("#card") {
+                    cleaned
+                } else if cleaned.trim().is_empty() {
+                    "#card".to_owned()
+                } else {
+                    format!("{} #card", cleaned.trim_end())
+                };
+                let new_cur = updated.len();
+                if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+                    &self.block_tree,
+                    self.focused_block_idx,
+                    &updated,
+                ) {
+                    self.apply_outliner_edit(edit)?;
+                    self.cursor_byte_in_block = new_cur;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            "note" | "tip" | "warn" | "quote" => {
+                let tag = match cmd.as_str() {
+                    "tip" => "TIP",
+                    "warn" => "WARNING",
+                    "quote" => "QUOTE",
+                    _ => "NOTE",
+                };
+                let updated = format!("> [!{tag}] {}", cleaned.trim_start());
+                let new_cur = updated.len();
+                if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+                    &self.block_tree,
+                    self.focused_block_idx,
+                    &updated,
+                ) {
+                    self.apply_outliner_edit(edit)?;
+                    self.cursor_byte_in_block = new_cur;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            "child" => {
+                if cleaned != body
+                    && let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+                        &self.block_tree,
+                        self.focused_block_idx,
+                        &cleaned,
+                    )
+                {
+                    self.apply_outliner_edit(edit)?;
+                }
+                self.insert_child_block("")?;
+                Ok(true)
+            }
+            "zoom" => {
+                if cleaned != body
+                    && let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+                        &self.block_tree,
+                        self.focused_block_idx,
+                        &cleaned,
+                    )
+                {
+                    self.apply_outliner_edit(edit)?;
+                }
+                self.zoom_to_block(self.focused_block_idx);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Returns active `[[...` wikilink autocomplete candidates at the caret (`<= 8` items).
+    pub fn active_wikilink_suggestions(&self) -> Option<(usize, String, Vec<String>)> {
+        let body = self.focused_block_content()?;
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let open_pos = prefix.rfind("[[")?;
+        let query = &prefix[open_pos + 2..];
+        if query.contains("]]") || query.contains('\n') {
+            return None;
+        }
+        let lower = query.trim().to_ascii_lowercase();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        let mut push_cand = |raw: &str| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || out.len() >= 8 {
+                return;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            if (lower.is_empty() || key.contains(&lower)) && seen.insert(key) {
+                out.push(trimmed.to_owned());
+            }
+        };
+        for fav in &self.favorites {
+            push_cand(fav);
+        }
+        for page in &self.page_list {
+            push_cand(&page.slug);
+        }
+        if let Some(root) = self.vault_root.as_deref() {
+            for rel in Self::list_local_vault_page_rel_paths(root) {
+                if let Some(slug) = srx_editor::outliner::namespace_slug_from_rel_path(&rel) {
+                    push_cand(&slug);
+                }
+            }
+        }
+        (!out.is_empty()).then(|| (open_pos, query.to_owned(), out))
+    }
+
+    /// Replaces the active unclosed `[[...` fragment through the caret with `[[slug]]`.
+    pub fn apply_wikilink_completion(&mut self, slug: &str) -> Result<bool, String> {
+        let Some(body) = self.focused_block_content().map(str::to_owned) else {
+            return Ok(false);
+        };
+        let Some((open_pos, _q, _)) = self.active_wikilink_suggestions() else {
+            return Ok(false);
+        };
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let inserted = format!("[[{slug}]]");
+        let mut updated = String::with_capacity(body.len() + inserted.len());
+        updated.push_str(&body[..open_pos]);
+        updated.push_str(&inserted);
+        updated.push_str(&body[cur..]);
+        let new_cur = open_pos + inserted.len();
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block_idx,
+            &updated,
+        ) {
+            self.apply_outliner_edit(edit)?;
+            self.cursor_byte_in_block = new_cur;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn indent_focused_subtree(&mut self) -> Result<(), String> {
@@ -3182,6 +3431,36 @@ pub fn render_outliner_stage(
                 )
                 .child(
                     div()
+                        .id("outliner-export-btn")
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            match this
+                                .outliner
+                                .export_active_clean(CleanExportFormat::Markdown)
+                            {
+                                Ok(md) => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(md));
+                                    this.status_message =
+                                        "Copied clean Markdown export.".to_owned();
+                                }
+                                Err(err) => {
+                                    this.status_message = format!("Export blocked: {err}");
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .child("Export"),
+                )
+                .child(
+                    div()
                         .id("outliner-fav-toggle-btn")
                         .px_2()
                         .py_0p5()
@@ -3423,6 +3702,67 @@ pub fn render_outliner_stage(
         .overflow_y_scroll()
         .p_3();
     body = body.child(header);
+
+    if state.cached_ns_hierarchy.breadcrumbs.len() > 1 {
+        let mut ns_bar = div()
+            .id("outliner-ns-breadcrumbs")
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(px(chip_r))
+            .bg(rgba8(chrome.bg_recessed))
+            .border_1()
+            .border_color(rgba8(border))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child("Namespace:"),
+            );
+        let last = state
+            .cached_ns_hierarchy
+            .breadcrumbs
+            .len()
+            .saturating_sub(1);
+        for (idx, crumb) in state.cached_ns_hierarchy.breadcrumbs.iter().enumerate() {
+            if idx > 0 {
+                ns_bar = ns_bar.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child("/"),
+                );
+            }
+            if idx == last {
+                ns_bar = ns_bar.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_primary))
+                        .child(crumb.label.clone()),
+                );
+            } else {
+                let target_slug = crumb.full_slug.clone();
+                ns_bar = ns_bar.child(
+                    div()
+                        .id(SharedString::from(format!("outliner-ns-crumb-{idx}")))
+                        .text_xs()
+                        .text_color(rgba8(chrome.accent_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_outliner_slug(&target_slug, None);
+                            cx.notify();
+                        }))
+                        .child(crumb.label.clone()),
+                );
+            }
+        }
+        body = body.child(ns_bar);
+    }
 
     if state.active_tab == DesktopOutlinerTab::Srs {
         return body.child(crate::gpui::canvas::render_srs_panel(view, cx));
@@ -3804,6 +4144,11 @@ pub fn render_outliner_stage(
             let indent_px = f32::from(block.depth.saturating_sub(base_depth).min(8)) * 16.0;
             let embed = DesktopOutlinerState::classify_static_embed(&raw_body);
 
+            let has_children = state
+                .block_tree
+                .blocks
+                .get(idx + 1)
+                .is_some_and(|n| n.depth > block.depth);
             let mut row = div()
                 .id(SharedString::from(format!("outliner-block-{idx}")))
                 .flex()
@@ -3813,6 +4158,9 @@ pub fn render_outliner_stage(
                 .pr_2()
                 .py_1()
                 .rounded(px(chip_r))
+                .when(block.depth > base_depth, |el| {
+                    el.border_l_1().border_color(rgba8(border))
+                })
                 .when(focused, |el| {
                     el.bg(rgba8(chrome.bg_selection))
                         .border_1()
@@ -3827,22 +4175,38 @@ pub fn render_outliner_stage(
                 }));
 
             let mut line = div().flex().flex_row().items_center().gap_2();
+            if has_children || collapsed {
+                line = line.child(
+                    div()
+                        .id(SharedString::from(format!("outliner-fold-{idx}")))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.shell.is_kiosk_tv() {
+                                this.outliner.toggle_collapse(idx);
+                            } else {
+                                let _ = this.outliner.toggle_collapse_persisted(idx);
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .child(if collapsed { "▸" } else { "▾" }),
+                );
+            }
             line = line.child(
                 div()
-                    .id(SharedString::from(format!("outliner-fold-{idx}")))
-                    .text_xs()
-                    .text_color(rgba8(chrome.fg_muted))
+                    .id(SharedString::from(format!("outliner-bullet-{idx}")))
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgba8(chrome.accent_primary))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.shell.is_kiosk_tv() {
-                            this.outliner.toggle_collapse(idx);
-                        } else {
-                            let _ = this.outliner.toggle_collapse_persisted(idx);
-                        }
+                        this.outliner.zoom_to_block(idx);
                         cx.stop_propagation();
                         cx.notify();
                     }))
-                    .child(if collapsed { "▸" } else { "▾" }),
+                    .child("•"),
             );
 
             if let Some(marker) = block.task_state {
@@ -4042,6 +4406,19 @@ pub fn render_outliner_stage(
                             }),
                         ))
                         .child(block_action_btn(
+                            SharedString::from(format!("outliner-act-child-{idx}")),
+                            "+Sub",
+                            chip_r,
+                            chrome,
+                            border,
+                            cx.listener(move |this, _, _, cx| {
+                                this.outliner.focus_block(idx);
+                                let _ = this.outliner.insert_child_block("");
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(block_action_btn(
                             SharedString::from(format!("outliner-act-del-{idx}")),
                             "Del",
                             chip_r,
@@ -4123,6 +4500,74 @@ pub fn render_outliner_stage(
             }
             row = row.child(line);
 
+            if focused && editing_block && !kiosk {
+                if let Some((_pos, _filter, cmds)) = state.active_slash_suggestions() {
+                    let mut menu = div()
+                        .id("outliner-slash-menu")
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .pl_4()
+                        .py_1();
+                    for (cidx, cmd) in cmds.into_iter().take(8).enumerate() {
+                        let cmd_name = cmd.command;
+                        menu = menu.child(
+                            div()
+                                .id(SharedString::from(format!("outliner-slash-{cidx}")))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(chrome.accent_primary))
+                                .text_xs()
+                                .text_color(rgba8(chrome.fg_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.outliner.apply_slash_command(cmd_name);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }))
+                                .child(format!("/{} — {}", cmd.command, cmd.description)),
+                        );
+                    }
+                    row = row.child(menu);
+                } else if let Some((_pos, _q, cands)) = state.active_wikilink_suggestions() {
+                    let mut menu = div()
+                        .id("outliner-wikilink-menu")
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .pl_4()
+                        .py_1();
+                    for (cidx, cand) in cands.into_iter().take(8).enumerate() {
+                        let cand_slug = cand.clone();
+                        menu = menu.child(
+                            div()
+                                .id(SharedString::from(format!("outliner-wl-{cidx}")))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(chrome.accent_primary))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.outliner.apply_wikilink_completion(&cand_slug);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }))
+                                .child(format!("[[{cand}]]")),
+                        );
+                    }
+                    row = row.child(menu);
+                }
+            }
+
             if !block.properties.is_empty() {
                 let mut prop_bar = div().flex().flex_row().flex_wrap().gap_1().pl_4();
                 for prop in &block.properties {
@@ -4185,6 +4630,53 @@ pub fn render_outliner_stage(
     }
 
     body = body.child(blocks_col);
+
+    if !state.cached_ns_hierarchy.children.is_empty() {
+        let mut ns_card = div()
+            .id("outliner-ns-hierarchy")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded(px(card_r))
+            .bg(rgba8(chrome.bg_recessed))
+            .border_1()
+            .border_color(rgba8(border))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_primary))
+                    .child(format!(
+                        "Namespace Hierarchy ({})",
+                        state.cached_ns_hierarchy.children.len()
+                    )),
+            );
+        for (idx, node) in state
+            .cached_ns_hierarchy
+            .children
+            .iter()
+            .take(24)
+            .enumerate()
+        {
+            let target_slug = node.slug.clone();
+            let indent = f32::from(u8::try_from(node.depth.min(8)).unwrap_or(8)) * 12.0;
+            ns_card = ns_card.child(
+                div()
+                    .id(SharedString::from(format!("outliner-ns-child-{idx}")))
+                    .pl(px(indent))
+                    .text_xs()
+                    .text_color(rgba8(chrome.accent_primary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_outliner_slug(&target_slug, None);
+                        cx.notify();
+                    }))
+                    .child(format!("{} ({})", node.slug, node.rel_path)),
+            );
+        }
+        body = body.child(ns_card);
+    }
 
     let linked_count = state.backlinks.iter().filter(|h| h.linked).count();
     let unlinked_count = state.backlinks.iter().filter(|h| !h.linked).count();
@@ -4298,6 +4790,78 @@ pub fn render_outliner_stage(
         bl = bl.child(row);
     }
     body = body.child(bl);
+
+    if !state.cached_alias_mentions.is_empty() {
+        let mut am_card = div()
+            .id("outliner-alias-mentions")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded(px(card_r))
+            .bg(rgba8(chrome.bg_recessed))
+            .border_1()
+            .border_color(rgba8(border))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_primary))
+                    .child(format!(
+                        "Unlinked Alias Mentions ({})",
+                        state.cached_alias_mentions.len()
+                    )),
+            );
+        for (idx, hit) in state.cached_alias_mentions.iter().take(12).enumerate() {
+            let src_rel = hit.src_rel_path.clone();
+            let src_slug = page_slug_from_rel_path(&src_rel);
+            let alias = hit.alias.clone();
+            let block_idx = hit.block_idx;
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("outliner-alias-hit-{idx}")))
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_outliner_page_by_rel_path(src_rel.clone(), None);
+                            cx.notify();
+                        }))
+                        .child(format!("{src_slug} [alias: {alias}] — {}", hit.snippet)),
+                );
+            if !view.shell.is_kiosk_tv() {
+                let link_src = hit.src_rel_path.clone();
+                let link_alias = hit.alias.clone();
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("outliner-alias-link-{idx}")))
+                        .px_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.accent_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.link_unlinked_outliner_mention(&link_src, block_idx, &link_alias);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .child("Link"),
+                );
+            }
+            am_card = am_card.child(row);
+        }
+        body = body.child(am_card);
+    }
 
     body.child(crate::gpui::neighbors::render_neighbors_strip(view, cx))
 }
@@ -4484,11 +5048,13 @@ fn render_inline_spans(
                 );
             }
             InlineSpan::EmbedPage(slug) => {
-                let expr = format!("[[{slug}]]");
+                let page_key = srx_editor::outliner::transclusion_page_key(slug);
+                let fallback_key = format!("[[{slug}]]");
                 let preview = view
                     .outliner
                     .resolved_embeds
-                    .get(&expr)
+                    .get(&page_key)
+                    .or_else(|| view.outliner.resolved_embeds.get(&fallback_key))
                     .map(|r| r.body_redacted.clone())
                     .unwrap_or_else(|| format!("Embed page: {slug}"));
                 let target_slug = slug.clone();
@@ -4513,8 +5079,13 @@ fn render_inline_spans(
                 );
             }
             InlineSpan::EmbedBlock(uuid) => {
-                let expr = format!("(({uuid}))");
-                let resolved = view.outliner.resolved_embeds.get(&expr);
+                let embed_key = srx_editor::outliner::transclusion_embed_block_key(uuid);
+                let block_key = srx_editor::outliner::transclusion_block_key(uuid);
+                let resolved = view
+                    .outliner
+                    .resolved_embeds
+                    .get(&embed_key)
+                    .or_else(|| view.outliner.resolved_embeds.get(&block_key));
                 let preview = resolved
                     .map(|r| r.body_redacted.clone())
                     .unwrap_or_else(|| format!("Embed block: {uuid}"));
@@ -6288,4 +6859,132 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[test]
+    fn gpui_logseq_ux_slash_commands_wikilink_autocomplete_and_empty_enter_outdent() {
+        let mut st = DesktopOutlinerState::default();
+        st.favorites.push("arch".to_owned());
+        st.load_document_from_disk("pages/ux.md", "- Parent\n  - /todo\n", true);
+        st.focus_block(1);
+        st.cursor_byte_in_block = 5;
+        let (_pos, filter, cmds) = st
+            .active_slash_suggestions()
+            .unwrap_or_else(|| panic!("expected slash suggestions"));
+        assert_eq!(filter, "todo");
+        assert!(cmds.iter().any(|c| c.command == "todo"));
+        assert_eq!(st.apply_slash_command("todo").ok(), Some(true));
+        assert!(st.source_text.contains("TODO "));
+
+        st.load_document_from_disk("pages/ux.md", "- Study /card\n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = st.focused_block_content().map_or(0, str::len);
+        assert_eq!(st.apply_slash_command("card").ok(), Some(true));
+        assert!(st.source_text.contains("#card"));
+
+        st.load_document_from_disk("pages/ux.md", "- Callout /note\n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = st.focused_block_content().map_or(0, str::len);
+        assert_eq!(st.apply_slash_command("note").ok(), Some(true));
+        assert!(st.source_text.contains("[!NOTE]"));
+
+        st.load_document_from_disk("pages/ux.md", "- See [[ar\n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = st.focused_block_content().map_or(0, str::len);
+        let (_wpos, wq, cands) = st
+            .active_wikilink_suggestions()
+            .unwrap_or_else(|| panic!("expected wikilink suggestions"));
+        assert_eq!(wq, "ar");
+        assert!(cands.iter().any(|c| c == "arch"));
+        assert_eq!(st.apply_wikilink_completion("arch").ok(), Some(true));
+        assert!(st.source_text.contains("[[arch]]"));
+
+        st.load_document_from_disk("pages/ux.md", "- Root\n  - \n", true);
+        st.focus_block(1);
+        st.cursor_byte_in_block = 0;
+        assert_eq!(st.block_tree.blocks[1].depth, 1);
+        st.split_or_insert_block()
+            .unwrap_or_else(|e| panic!("empty enter outdent: {e}"));
+        assert_eq!(st.block_tree.blocks[1].depth, 0);
+    }
 }
+
+/// One built-in Logseq `/` slash command surfaced inside the desktop outliner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutlinerSlashCommand {
+    pub command: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+const OUTLINER_SLASH_COMMANDS: &[OutlinerSlashCommand] = &[
+    OutlinerSlashCommand {
+        command: "todo",
+        label: "TODO",
+        description: "Task TODO",
+    },
+    OutlinerSlashCommand {
+        command: "doing",
+        label: "DOING",
+        description: "Task DOING",
+    },
+    OutlinerSlashCommand {
+        command: "done",
+        label: "DONE",
+        description: "Task DONE",
+    },
+    OutlinerSlashCommand {
+        command: "later",
+        label: "LATER",
+        description: "Task LATER",
+    },
+    OutlinerSlashCommand {
+        command: "now",
+        label: "NOW",
+        description: "Task NOW",
+    },
+    OutlinerSlashCommand {
+        command: "scheduled",
+        label: "SCHEDULED",
+        description: "Schedule today",
+    },
+    OutlinerSlashCommand {
+        command: "deadline",
+        label: "DEADLINE",
+        description: "Deadline today",
+    },
+    OutlinerSlashCommand {
+        command: "card",
+        label: "#card",
+        description: "Flashcard #card",
+    },
+    OutlinerSlashCommand {
+        command: "note",
+        label: "NOTE",
+        description: "Note callout",
+    },
+    OutlinerSlashCommand {
+        command: "tip",
+        label: "TIP",
+        description: "Tip callout",
+    },
+    OutlinerSlashCommand {
+        command: "warn",
+        label: "WARN",
+        description: "Warning callout",
+    },
+    OutlinerSlashCommand {
+        command: "quote",
+        label: "QUOTE",
+        description: "Quote callout",
+    },
+    OutlinerSlashCommand {
+        command: "child",
+        label: "Child",
+        description: "Insert child block",
+    },
+    OutlinerSlashCommand {
+        command: "zoom",
+        label: "Zoom",
+        description: "Zoom into block",
+    },
+];

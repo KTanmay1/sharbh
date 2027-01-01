@@ -3185,6 +3185,16 @@ mod unix_web_outliner_live_e2e {
         assert!(ns_leaf.body.contains("href=\"/notes/arch\""));
         assert!(ns_leaf.body.contains("href=\"/notes/arch/net\""));
         assert!(ns_leaf.body.contains("<strong>tls</strong>"));
+        assert!(ns_root.body.contains("class=\"logseq-shell\""));
+        assert!(ns_root.body.contains("<aside class=\"logseq-sidebar\""));
+        let css_resp = call_one_shot(&server, addr, "GET", "/assets/app.css", &[], "");
+        assert_eq!(css_resp.status, 200);
+        assert!(css_resp.body.contains(".logseq-sidebar"));
+        assert!(
+            css_resp
+                .body
+                .contains(".outliner-blocks li[data-depth=\"1\"]")
+        );
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

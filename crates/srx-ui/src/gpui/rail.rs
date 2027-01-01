@@ -939,6 +939,159 @@ pub fn render_rail(
         strip
     });
 
+    let mut logseq_nav = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .pb_2()
+        .border_b_1()
+        .border_color(rgba8(border))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(if view.outliner.active {
+                            chrome.accent_primary
+                        } else {
+                            chrome.fg_muted
+                        }))
+                        .child("LOGSEQ"),
+                ),
+        );
+    for (id, label, tab_kind) in [
+        ("rail-logseq-journals", "Journals", 0u8),
+        ("rail-logseq-srs", "Flashcards", 1u8),
+        ("rail-logseq-graph", "Graph", 2u8),
+        ("rail-logseq-board", "Whiteboard", 3u8),
+    ] {
+        let active_row = view.outliner.active
+            && matches!(
+                (tab_kind, view.outliner.active_tab),
+                (0, crate::gpui::outliner::DesktopOutlinerTab::Notes)
+                    | (1, crate::gpui::outliner::DesktopOutlinerTab::Srs)
+                    | (2, crate::gpui::outliner::DesktopOutlinerTab::Graph)
+                    | (3, crate::gpui::outliner::DesktopOutlinerTab::Whiteboard)
+            );
+        logseq_nav = logseq_nav.child(
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .px(px(row_px))
+                .py(px(row_py))
+                .rounded(px(row_r))
+                .when(active_row, |el| {
+                    el.bg(rgba8(chrome.bg_selection))
+                        .border_l_2()
+                        .border_color(rgba8(chrome.accent_primary))
+                })
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                .text_xs()
+                .text_color(rgba8(if active_row {
+                    chrome.fg_primary
+                } else {
+                    chrome.fg_secondary
+                }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.outliner.active || tab_kind == 0 {
+                        this.open_journal_view();
+                    }
+                    match tab_kind {
+                        1 => {
+                            this.outliner
+                                .select_tab(crate::gpui::outliner::DesktopOutlinerTab::Srs);
+                            this.request_outliner_srs_due();
+                        }
+                        2 => {
+                            this.outliner
+                                .select_tab(crate::gpui::outliner::DesktopOutlinerTab::Graph);
+                            this.request_outliner_graph_layout();
+                        }
+                        3 => {
+                            this.outliner
+                                .select_tab(crate::gpui::outliner::DesktopOutlinerTab::Whiteboard);
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }))
+                .child(label),
+        );
+    }
+    if !view.outliner.favorites.is_empty() {
+        logseq_nav = logseq_nav.child(
+            div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgba8(chrome.fg_muted))
+                .child("FAVORITES"),
+        );
+        for (idx, fav) in view.outliner.favorites.iter().take(8).enumerate() {
+            let fav_slug = fav.clone();
+            logseq_nav = logseq_nav.child(
+                div()
+                    .id(SharedString::from(format!("rail-logseq-fav-{idx}")))
+                    .px(px(row_px))
+                    .py_0p5()
+                    .rounded(px(row_r))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_secondary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_outliner_slug(&fav_slug, None);
+                        cx.notify();
+                    }))
+                    .child(format!("★ {fav}")),
+            );
+        }
+    }
+    if view.outliner.active && !view.outliner.page_list.is_empty() {
+        logseq_nav = logseq_nav.child(
+            div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgba8(chrome.fg_muted))
+                .child("PAGES"),
+        );
+        for (idx, p) in view.outliner.page_list.iter().take(12).enumerate() {
+            let rel = p.rel_path.clone();
+            let is_cur = p.rel_path == view.outliner.active_rel_path;
+            logseq_nav = logseq_nav.child(
+                div()
+                    .id(SharedString::from(format!("rail-logseq-page-{idx}")))
+                    .px(px(row_px))
+                    .py_0p5()
+                    .rounded(px(row_r))
+                    .when(is_cur, |el| el.bg(rgba8(chrome.bg_selection)))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .text_xs()
+                    .text_color(rgba8(if is_cur {
+                        chrome.fg_primary
+                    } else {
+                        chrome.fg_secondary
+                    }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_outliner_page_by_rel_path(rel.clone(), None);
+                        cx.notify();
+                    }))
+                    .child(p.title.clone()),
+            );
+        }
+    }
+
     let scroll_body = div()
         .id("rail-scroll-area")
         .flex()
@@ -949,6 +1102,7 @@ pub fn render_rail(
         .p(px(item_gap))
         .overflow_y_scroll()
         .track_scroll(&view.rail_scroll)
+        .child(logseq_nav)
         .child(
             div()
                 .flex()

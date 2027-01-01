@@ -526,6 +526,25 @@ pub fn render_titlebar(
                         cx.notify();
                     }),
                 ))
+                .child(drawer_pill(
+                    "btn-outliner-toggle",
+                    "layers",
+                    "Notes",
+                    view.outliner.active,
+                    pill_r,
+                    dm.row_px as f32,
+                    dm.row_py as f32,
+                    chrome,
+                    border,
+                    cx.listener(|this, _, _, cx| {
+                        if this.outliner.active {
+                            this.outliner.active = false;
+                        } else {
+                            this.open_journal_view();
+                        }
+                        cx.notify();
+                    }),
+                ))
                 .when(!narrow_bar, |el| {
                     el.child(drawer_pill(
                         "btn-inspector-toggle",
