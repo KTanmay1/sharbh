@@ -21,13 +21,99 @@ use std::rc::Rc;
 use std::time::Duration;
 
 impl SharbhDesktopView {
-    /// Switches the active worktree selection and clears stale diff state.
+    /// Returns the next Orca Kanban card state in cycle order.
+    #[must_use]
+    pub const fn next_worktree_card_state(state: WorktreeCardState) -> WorktreeCardState {
+        match state {
+            WorktreeCardState::Todo => WorktreeCardState::InProgress,
+            WorktreeCardState::InProgress => WorktreeCardState::InReview,
+            WorktreeCardState::InReview => WorktreeCardState::Completed,
+            WorktreeCardState::Completed => WorktreeCardState::Todo,
+        }
+    }
+
+    pub(crate) fn apply_worktree_workspace_scope(&mut self, worktree_id: Option<&str>) {
+        let target_root = match worktree_id {
+            Some(wt_id) => self
+                .shell
+                .live_state()
+                .worktrees
+                .iter()
+                .find(|w| w.id == wt_id)
+                .map(|w| std::path::PathBuf::from(&w.path))
+                .filter(|p| p.is_dir())
+                .or_else(|| self.workspace.root.clone()),
+            None => self.primary_workspace_root.clone(),
+        };
+        if target_root != self.workspace.root {
+            self.workspace.root = target_root;
+            self.workspace.workspace_search_matches.clear();
+            self.workspace.active_preview = None;
+            let _ = self.workspace.rescan();
+        }
+        match worktree_id {
+            Some(wt_id) => {
+                let sessions = &self.shell.live_state().sessions;
+                let keep_current = self.selected_session.as_deref().is_some_and(|sid| {
+                    sessions
+                        .iter()
+                        .any(|s| s.session_id == sid && s.worktree_id.as_deref() == Some(wt_id))
+                });
+                if !keep_current {
+                    let next_sid = sessions
+                        .iter()
+                        .find(|s| s.alive && s.worktree_id.as_deref() == Some(wt_id))
+                        .or_else(|| {
+                            sessions
+                                .iter()
+                                .find(|s| s.worktree_id.as_deref() == Some(wt_id))
+                        })
+                        .map(|s| s.session_id.clone());
+                    self.selected_session = next_sid;
+                }
+                let keep_chat = self.oc.active_session_id.as_deref().is_some_and(|sid| {
+                    self.oc
+                        .sessions
+                        .iter()
+                        .any(|s| s.session_id == sid && s.worktree_id.as_deref() == Some(wt_id))
+                });
+                if !keep_chat
+                    && let Some(chat_sid) = self
+                        .oc
+                        .sessions
+                        .iter()
+                        .find(|s| !s.archived && s.worktree_id.as_deref() == Some(wt_id))
+                        .map(|s| s.session_id.clone())
+                {
+                    if self.shell.daemon_state_dir().is_some() {
+                        self.oc_switch_session(chat_sid);
+                    } else {
+                        self.oc.active_session_id = Some(chat_sid);
+                    }
+                }
+            }
+            None => {
+                if self.selected_session.is_none() {
+                    let sessions = &self.shell.live_state().sessions;
+                    self.selected_session = sessions
+                        .iter()
+                        .find(|s| s.alive && s.worktree_id.is_none())
+                        .or_else(|| sessions.iter().find(|s| s.alive))
+                        .or_else(|| sessions.first())
+                        .map(|s| s.session_id.clone());
+                }
+            }
+        }
+    }
+
+    /// Switches the active worktree selection, workspace root, scoped terminal, and chat session.
     pub fn select_worktree(&mut self, worktree_id: String) {
         self.selected_worktree = Some(worktree_id.clone());
         self.shell.diff_review.hunks.clear();
         self.hunk_headers.clear();
         self.last_rejected_patches.clear();
         self.selected_hunk_index = 0;
+        self.apply_worktree_workspace_scope(Some(&worktree_id));
         self.status_message = format!("Selected worktree {worktree_id}.");
         if self.inspector_open
             && self.active_drawer_tool == srx_kit::ToolId::Review
@@ -36,6 +122,35 @@ impl SharbhDesktopView {
         {
             let _ = self.load_selected_worktree_diff();
         }
+    }
+
+    /// Clears the active worktree selection and restores the primary repository workspace.
+    pub fn clear_selected_worktree(&mut self) {
+        self.selected_worktree = None;
+        self.shell.diff_review.hunks.clear();
+        self.hunk_headers.clear();
+        self.last_rejected_patches.clear();
+        self.selected_hunk_index = 0;
+        self.apply_worktree_workspace_scope(None);
+        self.status_message = "Switched to primary repository workspace.".to_owned();
+    }
+
+    /// Selects `worktree_id`, spawns a worktree-scoped terminal, and focuses it (blocked in TV kiosk).
+    pub fn spawn_worktree_terminal(&mut self, worktree_id: String) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.select_worktree(worktree_id);
+        self.spawn_shell_session()?;
+        self.terminal_drawer_open = true;
+        self.terminal_maximized = false;
+        self.workspace.splits.bottom_dock.open = true;
+        self.active_stage_overlay = None;
+        if self.selected_session.is_some() {
+            self.active_input = InputTarget::TerminalLive;
+        }
+        self.persist_workbench_layout();
+        Ok(())
     }
 
     /// Updates a worktree Kanban card state via `srxd` (blocked in TV kiosk mode).
@@ -88,6 +203,7 @@ impl SharbhDesktopView {
         self.hunk_headers.clear();
         self.last_rejected_patches.clear();
         self.selected_hunk_index = 0;
+        self.apply_worktree_workspace_scope(None);
         self.refresh_daemon_with_status(format!("Removed worktree {id}."));
         Ok(())
     }
@@ -219,8 +335,15 @@ impl SharbhDesktopView {
             }))?;
         self.worktree_counter = self.worktree_counter.saturating_add(1);
         if let DesktopLiveResult::Worktree(record) = result {
-            self.selected_worktree = Some(record.id);
+            let wt_id = record.id.clone();
+            self.selected_worktree = Some(wt_id.clone());
             self.refresh_daemon_with_status(format!("Created worktree {}.", record.slug));
+            self.apply_worktree_workspace_scope(Some(&wt_id));
+            let _ = self.spawn_shell_session();
+            self.terminal_drawer_open = true;
+            self.terminal_maximized = false;
+            self.workspace.splits.bottom_dock.open = true;
+            self.persist_workbench_layout();
         } else {
             self.refresh_daemon();
         }
@@ -243,8 +366,15 @@ impl SharbhDesktopView {
             }))?;
         self.worktree_counter = self.worktree_counter.saturating_add(1);
         if let DesktopLiveResult::Worktree(record) = result {
-            self.selected_worktree = Some(record.id);
+            let wt_id = record.id.clone();
+            self.selected_worktree = Some(wt_id.clone());
             self.refresh_daemon_with_status(format!("Created CoW worktree {}.", record.slug));
+            self.apply_worktree_workspace_scope(Some(&wt_id));
+            let _ = self.spawn_shell_session();
+            self.terminal_drawer_open = true;
+            self.terminal_maximized = false;
+            self.workspace.splits.bottom_dock.open = true;
+            self.persist_workbench_layout();
         } else {
             self.refresh_daemon();
         }

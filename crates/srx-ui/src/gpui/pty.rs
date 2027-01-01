@@ -551,6 +551,26 @@ impl Element for TerminalGridElement {
 }
 
 /// Renders the live interactive terminal pane via one batched GPUI [`Element`].
+/// Filters PTY sessions to the active worktree and counts sessions hidden from other worktrees.
+pub(crate) fn scoped_terminal_sessions<'a>(
+    sessions: &'a [srx_proto::LiveSessionInfo],
+    selected_worktree: Option<&str>,
+) -> (Vec<&'a srx_proto::LiveSessionInfo>, usize) {
+    let Some(wt_id) = selected_worktree else {
+        return (sessions.iter().collect(), 0);
+    };
+    let mut visible = Vec::new();
+    let mut hidden_other = 0usize;
+    for sess in sessions {
+        if sess.worktree_id.as_deref() == Some(wt_id) {
+            visible.push(sess);
+        } else {
+            hidden_other = hidden_other.saturating_add(1);
+        }
+    }
+    (visible, hidden_other)
+}
+
 pub fn render_terminal_pane(
     view: &SharbhDesktopView,
     cx: &mut Context<'_, SharbhDesktopView>,
@@ -569,6 +589,8 @@ pub fn render_terminal_pane(
     let kiosk = view.shell.is_kiosk_tv();
     let is_focused = view.active_input == InputTarget::TerminalLive;
     let sessions = &view.shell.live_state().sessions;
+    let (scoped_sessions, hidden_other) =
+        scoped_terminal_sessions(sessions, view.selected_worktree.as_deref());
     let selected = view.selected_session.clone();
     let mono = resolve_mono_font(view.shell.font_profile());
     let font_profile_epoch = view.shell.font_profile_epoch();
@@ -582,7 +604,17 @@ pub fn render_terminal_pane(
         .min_w_0()
         .overflow_x_scroll()
         .gap_1();
-    for (idx, sess) in sessions.iter().enumerate() {
+    if view.selected_worktree.is_some() && scoped_sessions.is_empty() {
+        tabs = tabs.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(rgba8(chrome.fg_muted))
+                .child("No worktree terminal — click +"),
+        );
+    }
+    for (idx, sess) in scoped_sessions.into_iter().enumerate() {
         let sid = sess.session_id.clone();
         let is_sel = selected.as_deref() == Some(sess.session_id.as_str());
         let label = view
@@ -672,6 +704,18 @@ pub fn render_terminal_pane(
                 .min_w_0()
                 .child(icon("terminal", 13.0, chrome.accent_primary))
                 .child(tabs)
+                .when(hidden_other > 0, |el| {
+                    el.child(
+                        div()
+                            .px_1()
+                            .py(px(1.0))
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(format!("+{hidden_other} other wt")),
+                    )
+                })
                 .when(!kiosk, |el| {
                     el.child(
                         div()

@@ -17269,6 +17269,156 @@ fn orca_gpui_worktree_and_run_helpers_enforce_kiosk_and_fail_fast_validation() {
         Err(SurfaceError::Platform(msg)) if msg.contains("commit message cannot be empty")
     ));
 
+    // Worktree scope switches workspace root, rescans files, picks scoped PTY and chat session.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("srx-ui-wt-scope-{}-{stamp}", std::process::id()));
+    let main_dir = base.join("main-repo");
+    let wt_dir = base.join("wt-alpha");
+    let _ = std::fs::create_dir_all(&main_dir);
+    let _ = std::fs::create_dir_all(&wt_dir);
+    let _ = std::fs::write(main_dir.join("main.rs"), "fn main() {}\n");
+    let _ = std::fs::write(wt_dir.join("alpha.rs"), "fn alpha() {}\n");
+
+    let mut scoped_view = SharbhDesktopView::with_workspace(
+        None,
+        Some(main_dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert_eq!(
+        scoped_view.primary_workspace_root.as_deref(),
+        Some(main_dir.as_path())
+    );
+    assert!(
+        scoped_view
+            .workspace
+            .files
+            .iter()
+            .any(|f| f.rel_path == "main.rs")
+    );
+    let mut wt_live = scoped_view.shell.live_state().clone();
+    wt_live.worktrees.push(srx_proto::WorktreeRecord {
+        id: "wt-1".to_owned(),
+        slug: "wt-alpha".to_owned(),
+        branch: "task/alpha".to_owned(),
+        path: wt_dir.to_string_lossy().into_owned(),
+        base_ref: "main".to_owned(),
+        card_state: srx_proto::WorktreeCardState::Todo,
+        created_ns: 1,
+        updated_ns: 1,
+    });
+    wt_live.sessions.push(srx_proto::LiveSessionInfo {
+        session_id: "pty-main".to_owned(),
+        worktree_id: None,
+        cwd: main_dir.to_string_lossy().into_owned(),
+        program: "/bin/sh".to_owned(),
+        pid: 100,
+        cols: 80,
+        rows: 24,
+        last_seq: 0,
+        alive: true,
+        exit_code: None,
+        created_ns: 1,
+    });
+    wt_live.sessions.push(srx_proto::LiveSessionInfo {
+        session_id: "pty-wt1".to_owned(),
+        worktree_id: Some("wt-1".to_owned()),
+        cwd: wt_dir.to_string_lossy().into_owned(),
+        program: "/bin/sh".to_owned(),
+        pid: 101,
+        cols: 80,
+        rows: 24,
+        last_seq: 0,
+        alive: true,
+        exit_code: None,
+        created_ns: 2,
+    });
+    scoped_view.shell.set_live_state_for_test(wt_live);
+    scoped_view.oc.sessions.push(srx_proto::ChatSessionRecord {
+        session_id: "chat-wt1".to_owned(),
+        parent_session_id: None,
+        repo_id: "repo".to_owned(),
+        title: "Alpha chat".to_owned(),
+        agent_mode: "Build".to_owned(),
+        autonomy_mode: "PairXp".to_owned(),
+        sandbox_tier: "Tier2OsSandbox".to_owned(),
+        egress_tier: "AirgapLocal".to_owned(),
+        tainted: false,
+        archived: false,
+        created_ns: 1,
+        updated_ns: 1,
+        worktree_id: Some("wt-1".to_owned()),
+        terminal_session_id: None,
+        browser_profile_id: None,
+    });
+    let (scoped_ptys, hidden_ptys) = crate::gpui::pty::scoped_terminal_sessions(
+        &scoped_view.shell.live_state().sessions,
+        Some("wt-1"),
+    );
+    assert_eq!(scoped_ptys.len(), 1);
+    assert_eq!(scoped_ptys[0].session_id, "pty-wt1");
+    assert_eq!(hidden_ptys, 1);
+
+    scoped_view.select_worktree("wt-1".to_owned());
+    assert_eq!(
+        scoped_view.workspace.root.as_deref(),
+        Some(wt_dir.as_path())
+    );
+    assert!(
+        scoped_view
+            .workspace
+            .files
+            .iter()
+            .any(|f| f.rel_path == "alpha.rs")
+    );
+    assert_eq!(scoped_view.selected_session.as_deref(), Some("pty-wt1"));
+    assert_eq!(
+        scoped_view.oc.active_session_id.as_deref(),
+        Some("chat-wt1")
+    );
+    scoped_view.clear_selected_worktree();
+    assert_eq!(scoped_view.selected_worktree, None);
+    assert_eq!(
+        scoped_view.workspace.root.as_deref(),
+        Some(main_dir.as_path())
+    );
+    assert!(
+        scoped_view
+            .workspace
+            .files
+            .iter()
+            .any(|f| f.rel_path == "main.rs")
+    );
+    assert_eq!(
+        SharbhDesktopView::next_worktree_card_state(srx_proto::WorktreeCardState::Todo),
+        srx_proto::WorktreeCardState::InProgress
+    );
+    assert_eq!(
+        SharbhDesktopView::next_worktree_card_state(srx_proto::WorktreeCardState::InProgress),
+        srx_proto::WorktreeCardState::InReview
+    );
+    assert_eq!(
+        SharbhDesktopView::next_worktree_card_state(srx_proto::WorktreeCardState::InReview),
+        srx_proto::WorktreeCardState::Completed
+    );
+    assert_eq!(
+        SharbhDesktopView::next_worktree_card_state(srx_proto::WorktreeCardState::Completed),
+        srx_proto::WorktreeCardState::Todo
+    );
+    assert_eq!(
+        kiosk.spawn_worktree_terminal("wt-1".to_owned()),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.remove_selected_worktree(false),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    let _ = std::fs::remove_dir_all(&base);
+
     let live = DesktopLiveState {
         egress_tier: Some(srx_proto::EgressTier::LanVpnMesh),
         ..DesktopLiveState::default()

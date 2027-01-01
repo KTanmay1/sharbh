@@ -120,12 +120,14 @@ impl SharbhDesktopView {
         if let Some(sd) = self.shell.daemon_state_dir() {
             let agent_mode = self.oc.agent_mode.clone();
             let repo_id = Self::canonical_desktop_repo_id(self.workspace.root.as_deref());
+            let worktree_id = self.selected_worktree.clone();
             let _ = self.dispatch_bg_ipc(move || {
                 let client = DesktopDaemonClient::new(sd);
                 let result = client
                     .create_chat_session(&srx_proto::ChatSessionCreateReq {
                         agent_mode: Some(agent_mode),
                         repo_id,
+                        worktree_id,
                         ..srx_proto::ChatSessionCreateReq::default()
                     })
                     .map(|created| (created.session_id, client.list_chat_sessions().ok()));

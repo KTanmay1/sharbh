@@ -252,17 +252,69 @@ pub fn render_rail(
                 .child("No worktrees"),
         );
     } else {
+        let main_sel = selected_wt.is_none();
+        wt_list = wt_list.child(
+            div()
+                .id("rail-wt-main-repo")
+                .debug_selector(|| "rail-wt-main-repo".to_owned())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px(px(row_px))
+                .py(px(row_py))
+                .rounded(px(morph_card_radius_px(intent).min(8.0)))
+                .when(main_sel, |el| {
+                    el.bg(rgba8(chrome.bg_selection))
+                        .border_l_2()
+                        .border_color(rgba8(chrome.accent_primary))
+                })
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clear_selected_worktree();
+                    cx.notify();
+                }))
+                .child(icon(
+                    "folder",
+                    13.0,
+                    if main_sel {
+                        chrome.accent_primary
+                    } else {
+                        chrome.fg_muted
+                    },
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .when(main_sel, |el| el.font_weight(FontWeight::MEDIUM))
+                        .text_color(rgba8(chrome.fg_primary))
+                        .child("Main Repo"),
+                ),
+        );
         for wt in &live.worktrees {
             let wt_id = wt.id.clone();
+            let wt_status_id = wt.id.clone();
+            let wt_term_id = wt.id.clone();
+            let next_state = SharbhDesktopView::next_worktree_card_state(wt.card_state);
             let is_sel = selected_wt.as_deref() == Some(wt.id.as_str());
+            let term_count = live
+                .sessions
+                .iter()
+                .filter(|s| s.worktree_id.as_deref() == Some(wt.id.as_str()))
+                .count();
+            let (card_label, card_fg) = match wt.card_state {
+                srx_proto::WorktreeCardState::Todo => ("Todo", chrome.fg_muted),
+                srx_proto::WorktreeCardState::InProgress => ("In Progress", chrome.accent_primary),
+                srx_proto::WorktreeCardState::InReview => ("In Review", chrome.status_warn),
+                srx_proto::WorktreeCardState::Completed => ("Done", chrome.status_pass),
+            };
             wt_list = wt_list.child(
                 div()
                     .id(SharedString::from(format!("rail-wt-{}", wt.id)))
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(item_gap))
+                    .flex_col()
+                    .gap_1()
                     .px(px(row_px))
                     .py(px(row_py))
                     .rounded(px(morph_card_radius_px(intent).min(8.0)))
@@ -312,6 +364,91 @@ pub fn render_rail(
                                             .child(wt.branch.clone()),
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("rail-wt-state-{}", wt.id)))
+                                    .px_1()
+                                    .py(px(1.0))
+                                    .rounded(px(chip_r))
+                                    .bg(rgba8(chrome.bg_recessed))
+                                    .text_xs()
+                                    .text_color(rgba8(card_fg))
+                                    .when(!kiosk, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                let res = this.update_worktree_card_state(
+                                                    wt_status_id.clone(),
+                                                    next_state,
+                                                );
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            }))
+                                    })
+                                    .child(card_label),
+                            )
+                            .when(term_count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px_1()
+                                        .py(px(1.0))
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.status_pass))
+                                        .child(format!("{term_count} term")),
+                                )
+                            })
+                            .when(!kiosk && is_sel, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("rail-wt-term-{}", wt.id)))
+                                        .px_1()
+                                        .py(px(1.0))
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_secondary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res =
+                                                this.spawn_worktree_terminal(wt_term_id.clone());
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("Term"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("rail-wt-rm-{}", wt.id)))
+                                        .px_1()
+                                        .py(px(1.0))
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.status_fail))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res = this.remove_selected_worktree(false);
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                )
+                            }),
                     ),
             );
         }
@@ -490,7 +627,10 @@ pub fn render_rail(
     }
 
     let mut sess_list = div().flex().flex_col().gap_1();
-    let visible_sessions = view.oc.filtered_sessions();
+    let mut visible_sessions = view.oc.filtered_sessions();
+    if let Some(wt_id) = selected_wt.as_deref() {
+        visible_sessions.sort_by_key(|s| usize::from(s.worktree_id.as_deref() != Some(wt_id)));
+    }
     let total_sessions = visible_sessions.len();
     if visible_sessions.is_empty() {
         sess_list = sess_list.child(
@@ -518,11 +658,14 @@ pub fn render_rail(
             } else {
                 sess.title.clone()
             };
-            let subtitle = if is_archived {
+            let mut subtitle = if is_archived {
                 format!("{} · Archived", sess.agent_mode)
             } else {
                 sess.agent_mode.clone()
             };
+            if sess.worktree_id.is_some() {
+                subtitle.push_str(" · wt");
+            }
             sess_list = sess_list.child(
                 div()
                     .id(SharedString::from(format!("rail-sess-{idx}")))

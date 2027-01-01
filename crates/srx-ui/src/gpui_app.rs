@@ -78,6 +78,7 @@ pub use crate::gpui::window::{
 pub struct SharbhDesktopView {
     pub shell: DesktopShell,
     pub active_stage_overlay: Option<MainStageOverlay>,
+    pub primary_workspace_root: Option<PathBuf>,
     pub selected_worktree: Option<String>,
     pub selected_run: Option<String>,
     pub selected_session: Option<String>,
@@ -388,6 +389,7 @@ impl SharbhDesktopView {
             "No daemon path set. Pass --state-dir to connect.".to_owned()
         };
 
+        let primary_workspace_root = workspace_root.clone();
         let mut workspace = WorkspaceWorkbenchState::new(workspace_root);
         let mut zed_delta = ZedDeltaWorkbench::default();
         if let Some(root) = workspace.root.clone() {
@@ -601,6 +603,7 @@ impl SharbhDesktopView {
         let mut view = Self {
             shell,
             active_stage_overlay: None,
+            primary_workspace_root,
             selected_worktree,
             selected_run,
             selected_session,
