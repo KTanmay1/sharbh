@@ -4,7 +4,7 @@ use crate::fonts::default_sidecar_font_dirs;
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
     UiDensity, allows_elevation_shadow_for_intent_ref, morph_card_radius_px, morph_chip_radius_px,
-    rgba8, surface_overlay_hairline_ref, zone1_accent_border_ref, zone1_overlay_bg_palette,
+    rgba8, surface_divider_ref, surface_overlay_hairline_ref, zone1_overlay_bg_palette,
 };
 use crate::gpui::widgets::{ModalConfig, SrxTextInput, render_clamped_modal};
 use crate::gpui_app::{MainStageOverlay, SettingsSection, SharbhDesktopView};
@@ -5076,7 +5076,7 @@ pub fn render_morph_popover(
     let intent = view.shell.active_effect_intent();
     let chip_r = morph_chip_radius_px(intent);
     let shadows_allowed = allows_elevation_shadow_for_intent_ref(theme_id, intent);
-    let border = zone1_accent_border_ref(theme_id, chrome, intent);
+    let border = surface_divider_ref(theme_id, chrome);
     let active_auto = view.shell.morph_slider.auto;
     let eff = intent.profile;
     let mode_caption = if active_auto {
@@ -5283,7 +5283,7 @@ pub fn render_morph_popover(
                 .rounded(px(morph_card_radius_px(intent)))
                 .bg(zone1_overlay_bg_palette(spec, intent))
                 .border_1()
-                .border_color(rgba8(border))
+                .border_color(surface_overlay_hairline_ref(theme_id, chrome))
                 .when(shadows_allowed, |el| el.shadow_lg())
                 .on_click(|_, _, cx| {
                     cx.stop_propagation();
@@ -5387,7 +5387,7 @@ pub fn render_quota_popover(
     let intent = view.shell.active_effect_intent();
     let chip_r = morph_chip_radius_px(intent);
     let shadows_allowed = allows_elevation_shadow_for_intent_ref(theme_id, intent);
-    let border = zone1_accent_border_ref(theme_id, chrome, intent);
+    let border = surface_divider_ref(theme_id, chrome);
     let quota_ctrl_style = crate::gpui::widgets::ControlStyle::from_chrome(
         chrome,
         chip_r,
@@ -5813,7 +5813,7 @@ pub fn render_quota_popover(
         .rounded(px(morph_card_radius_px(intent)))
         .bg(zone1_overlay_bg_palette(spec, intent))
         .border_1()
-        .border_color(rgba8(border))
+        .border_color(surface_overlay_hairline_ref(theme_id, chrome))
         .when(shadows_allowed, |el| el.shadow_lg())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
@@ -5896,7 +5896,6 @@ pub fn render_identity_popover(
     let intent = view.shell.active_effect_intent();
     let chip_r = morph_chip_radius_px(intent);
     let shadows_allowed = allows_elevation_shadow_for_intent_ref(theme_id, intent);
-    let border = zone1_accent_border_ref(theme_id, chrome, intent);
     let lines = view.shell.identity_detail_lines();
 
     let mut rows = div().flex().flex_col().gap_1();
@@ -5932,7 +5931,7 @@ pub fn render_identity_popover(
                     .py_1()
                     .rounded(px(chip_r))
                     .border_1()
-                    .border_color(rgba8(chrome.border_subtle))
+                    .border_color(rgba8(surface_divider_ref(theme_id, chrome)))
                     .text_xs()
                     .text_color(rgba8(chrome.fg_primary))
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
@@ -5963,7 +5962,7 @@ pub fn render_identity_popover(
                     .py_1()
                     .rounded(px(chip_r))
                     .border_1()
-                    .border_color(rgba8(chrome.border_subtle))
+                    .border_color(rgba8(surface_divider_ref(theme_id, chrome)))
                     .text_xs()
                     .text_color(rgba8(chrome.fg_primary))
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
@@ -5992,7 +5991,7 @@ pub fn render_identity_popover(
         .rounded(px(morph_card_radius_px(intent)))
         .bg(zone1_overlay_bg_palette(spec, intent))
         .border_1()
-        .border_color(rgba8(border))
+        .border_color(surface_overlay_hairline_ref(theme_id, chrome))
         .when(shadows_allowed, |el| el.shadow_lg())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(

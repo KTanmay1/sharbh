@@ -3,8 +3,8 @@
 use crate::antigravity::format_short_change_id;
 use crate::gpui::assets::{file_icon, icon, icon_id_styled, resolve_icon_id};
 use crate::gpui::tokens::{
-    cedar_capsule_palette, chrome_border_ref, morph_card_radius_px, morph_chip_radius_px,
-    morph_chrome_bg_palette, morph_control_radius_px, rgba8, zone1_accent_border_ref,
+    cedar_capsule_palette, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette,
+    morph_control_radius_px, rgba8, surface_divider_ref, zone1_accent_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{ReviewSubTab, SharbhDesktopView};
@@ -635,7 +635,7 @@ fn render_diff_body(
     let spec = view.shell.active_palette();
     let spec = &spec;
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
@@ -1051,7 +1051,7 @@ fn render_diff_body(
             let chrome = spec.chrome();
             let syn = spec.syntax();
             let diff = spec.diff();
-            let border = chrome_border_ref(theme_id, chrome);
+            let border = surface_divider_ref(theme_id, chrome);
             let intent = this.shell.active_effect_intent();
             let chip_r = morph_chip_radius_px(intent);
             let kiosk = this.shell.is_kiosk_tv();
@@ -1337,7 +1337,7 @@ fn render_plan_body(
     let spec = view.shell.active_palette();
     let spec = &spec;
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
@@ -1789,7 +1789,7 @@ fn render_agents_body(
                         .border_color(rgba8(if input_focused {
                             chrome.accent_primary
                         } else {
-                            chrome.border_subtle
+                            surface_divider_ref(view.shell.theme_ref(), chrome)
                         }))
                         .text_color(rgba8(if draft_empty {
                             chrome.fg_muted
@@ -1878,7 +1878,7 @@ fn render_agents_body(
                         .border_color(rgba8(if input_focused {
                             chrome.accent_primary
                         } else {
-                            chrome.border_subtle
+                            surface_divider_ref(view.shell.theme_ref(), chrome)
                         }))
                         .text_color(rgba8(if draft_empty {
                             chrome.fg_muted
@@ -1967,7 +1967,7 @@ fn render_agents_body(
                         .border_color(rgba8(if input_focused {
                             chrome.accent_primary
                         } else {
-                            chrome.border_subtle
+                            surface_divider_ref(view.shell.theme_ref(), chrome)
                         }))
                         .text_color(rgba8(if draft_empty {
                             chrome.fg_muted
@@ -5548,7 +5548,7 @@ fn render_block_stack_body(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let border = chrome_border_ref(view.shell.theme_ref(), chrome);
+    let border = surface_divider_ref(view.shell.theme_ref(), chrome);
     let refs = &view.outliner.block_stack.refs;
 
     let mut col = div().flex().flex_col().gap_2().child(
@@ -5787,7 +5787,7 @@ fn render_plugins_body(
             .mt_2()
             .pt_2()
             .border_t_1()
-            .border_color(rgba8(chrome.border_subtle))
+            .border_color(rgba8(surface_divider_ref(view.shell.theme_ref(), chrome)))
             .flex()
             .flex_row()
             .items_center()

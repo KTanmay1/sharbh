@@ -4,7 +4,7 @@
 //! click-to-focus embed cards (zero shell/PTY execution), caches flat queries (`<= 64` entries),
 //! and pauses auto-save when `LinearSecretMatcher` flags a secret or `expected_blake3` conflicts.
 
-use crate::gpui::tokens::{chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, rgba8};
+use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -3041,7 +3041,7 @@ pub fn render_outliner_stage(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let state = &view.outliner;
     let grammar_label = match state.block_tree.grammar {
         DocumentGrammar::BulletOutliner => "BulletOutliner",

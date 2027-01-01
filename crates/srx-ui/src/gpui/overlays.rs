@@ -50,7 +50,10 @@ impl SharbhDesktopView {
                 .rounded(px(card_r))
                 .bg(rgba8_to_gpui(chrome.bg_recessed))
                 .border_1()
-                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                    self.shell.theme_ref(),
+                    chrome,
+                )))
                 .text_xs()
                 .text_color(rgba8_to_gpui(chrome.fg_muted))
                 .child("No active preview. Select a Markdown, table, image, PDF, or code file.");
@@ -95,7 +98,7 @@ impl SharbhDesktopView {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.accent_primary))
                                 .cursor_pointer()
@@ -116,7 +119,7 @@ impl SharbhDesktopView {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -178,7 +181,10 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle));
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )));
                 for line in safe_text.lines().take(60) {
                     text_panel = text_panel.child(
                         div()
@@ -198,7 +204,10 @@ impl SharbhDesktopView {
                             .rounded(px(card_r))
                             .bg(rgba8_to_gpui(chrome.bg_elevated))
                             .border_1()
-                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            )))
                             .child(
                                 div()
                                     .text_xs()
@@ -249,7 +258,10 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .child(
                         div()
                             .text_sm()
@@ -300,7 +312,12 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(
+                                        crate::gpui::tokens::surface_divider_ref(
+                                            self.shell.theme_ref(),
+                                            chrome,
+                                        ),
+                                    ))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -318,7 +335,12 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(
+                                        crate::gpui::tokens::surface_divider_ref(
+                                            self.shell.theme_ref(),
+                                            chrome,
+                                        ),
+                                    ))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                     .cursor_pointer()
@@ -336,7 +358,12 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(
+                                        crate::gpui::tokens::surface_divider_ref(
+                                            self.shell.theme_ref(),
+                                            chrome,
+                                        ),
+                                    ))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -360,7 +387,10 @@ impl SharbhDesktopView {
                             .rounded(px(ctrl_r))
                             .bg(rgba8_to_gpui(chrome.bg_canvas))
                             .border_1()
-                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            )))
                             .child(img(render_img).w(px(display_w)).h(px(display_h))),
                     );
                 }
@@ -372,7 +402,10 @@ impl SharbhDesktopView {
                             .rounded(px(chip_r))
                             .bg(rgba8_to_gpui(chrome.bg_elevated))
                             .border_1()
-                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            )))
                             .text_xs()
                             .text_color(rgba8_to_gpui(chrome.status_pass))
                             .child(summary),
@@ -413,7 +446,7 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                     .child(
                         div()
                             .text_sm()
@@ -464,7 +497,7 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -488,7 +521,7 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                     .child(format!("Page {}", page_idx + 1)),
@@ -501,7 +534,7 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -526,7 +559,7 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -544,7 +577,7 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                     .cursor_pointer()
@@ -562,7 +595,7 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -586,7 +619,10 @@ impl SharbhDesktopView {
                             .rounded(px(ctrl_r))
                             .bg(rgba8_to_gpui(chrome.bg_canvas))
                             .border_1()
-                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            )))
                             .child(img(render_img).w(px(display_w)).h(px(display_h))),
                     );
                 }
@@ -598,7 +634,10 @@ impl SharbhDesktopView {
                             .rounded(px(chip_r))
                             .bg(rgba8_to_gpui(chrome.bg_elevated))
                             .border_1()
-                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            )))
                             .text_xs()
                             .text_color(rgba8_to_gpui(chrome.status_pass))
                             .child(summary),
@@ -617,7 +656,10 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .child(
                         div()
                             .text_sm()
@@ -687,7 +729,12 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(
+                                        crate::gpui::tokens::surface_divider_ref(
+                                            self.shell.theme_ref(),
+                                            chrome,
+                                        ),
+                                    ))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -705,7 +752,12 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(
+                                        crate::gpui::tokens::surface_divider_ref(
+                                            self.shell.theme_ref(),
+                                            chrome,
+                                        ),
+                                    ))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                     .cursor_pointer()
@@ -723,7 +775,12 @@ impl SharbhDesktopView {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(
+                                        crate::gpui::tokens::surface_divider_ref(
+                                            self.shell.theme_ref(),
+                                            chrome,
+                                        ),
+                                    ))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                                     .cursor_pointer()
@@ -747,7 +804,12 @@ impl SharbhDesktopView {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_canvas))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(
+                                    crate::gpui::tokens::surface_divider_ref(
+                                        self.shell.theme_ref(),
+                                        chrome,
+                                    ),
+                                ))
                                 .child(img(render_img).w(px(display_w)).h(px(display_h))),
                         );
                     }
@@ -759,7 +821,12 @@ impl SharbhDesktopView {
                                 .rounded(px(chip_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(
+                                    crate::gpui::tokens::surface_divider_ref(
+                                        self.shell.theme_ref(),
+                                        chrome,
+                                    ),
+                                ))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.status_pass))
                                 .child(summary),
@@ -798,7 +865,10 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .child(
                         div()
                             .text_xs()
@@ -905,7 +975,10 @@ impl SharbhDesktopView {
                 .rounded(px(card_r))
                 .bg(rgba8_to_gpui(chrome.bg_recessed))
                 .border_1()
-                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                    self.shell.theme_ref(),
+                    chrome,
+                )))
                 .child(
                     div()
                         .text_sm()
@@ -938,7 +1011,10 @@ impl SharbhDesktopView {
                         .rounded(px(ctrl_r))
                         .bg(bg)
                         .border_1()
-                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                        .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        )))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_worktree(wt_id_sel.clone());
@@ -974,7 +1050,12 @@ impl SharbhDesktopView {
                                             .rounded(px(inner_r))
                                             .bg(rgba8_to_gpui(chrome.bg_recessed))
                                             .border_1()
-                                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                            .border_color(rgba8_to_gpui(
+                                                crate::gpui::tokens::surface_divider_ref(
+                                                    self.shell.theme_ref(),
+                                                    chrome,
+                                                ),
+                                            ))
                                             .text_xs()
                                             .text_color(rgba8_to_gpui(chrome.accent_primary))
                                             .cursor_pointer()
@@ -1031,7 +1112,10 @@ impl SharbhDesktopView {
                         .rounded(px(ctrl_r))
                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                         .border_1()
-                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                        .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        )))
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
@@ -1053,7 +1137,10 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .debug_selector(|| "eval-grammar-header".to_owned())
@@ -1127,7 +1214,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1145,7 +1235,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1186,7 +1279,10 @@ impl SharbhDesktopView {
                 .rounded(px(chip_r))
                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                 .border_1()
-                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                    self.shell.theme_ref(),
+                    chrome,
+                )))
                 .text_xs()
                 .text_color(rgba8_to_gpui(chrome.fg_secondary))
                 .child(format!("{node_count} nodes · {edge_count} edges")),
@@ -1237,7 +1333,10 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_muted))
                     .child("No roadmap loaded. Click Refresh Roadmap to query srxd."),
@@ -1252,7 +1351,10 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .child(
                         div()
                             .text_xs()
@@ -1274,7 +1376,10 @@ impl SharbhDesktopView {
                     let border_col = if is_selected {
                         rgba8_to_gpui(chrome.accent_primary)
                     } else {
-                        rgba8_to_gpui(chrome.border_subtle)
+                        rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        ))
                     };
                     let click_key = node_key.clone();
                     lane = lane.child(
@@ -1332,7 +1437,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle))
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )))
             .child(
                 div()
                     .text_xs()
@@ -1370,7 +1478,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle))
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )))
             .child(
                 div()
                     .text_xs()
@@ -1410,7 +1521,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle))
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )))
             .child(
                 div()
                     .text_xs()
@@ -1432,7 +1546,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle));
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )));
         if !kiosk && let Some(sel_key) = self.selected_plan_key.clone() {
             let sel_item = self.plan_items.iter().find(|i| i.key == sel_key);
             let mut status_row = div().flex().flex_row().flex_wrap().gap_1();
@@ -1447,7 +1564,10 @@ impl SharbhDesktopView {
                         .rounded(px(ctrl_r))
                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                         .border_1()
-                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                        .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        )))
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .cursor_pointer()
@@ -1487,7 +1607,10 @@ impl SharbhDesktopView {
                         .border_color(if has_dep {
                             rgba8_to_gpui(chrome.status_warn)
                         } else {
-                            rgba8_to_gpui(chrome.border_subtle)
+                            rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            ))
                         })
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.fg_secondary))
@@ -1518,7 +1641,10 @@ impl SharbhDesktopView {
                         .rounded(px(ctrl_r))
                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                         .border_1()
-                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                        .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        )))
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .cursor_pointer()
@@ -1574,7 +1700,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle))
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )))
             .child(
                 div()
                     .text_xs()
@@ -1647,7 +1776,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1666,7 +1798,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1686,7 +1821,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1706,7 +1844,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1726,7 +1867,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1745,7 +1889,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -1786,7 +1933,10 @@ impl SharbhDesktopView {
                         .rounded(px(ctrl_r))
                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                         .border_1()
-                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                        .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        )))
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .cursor_pointer()
@@ -1810,7 +1960,7 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                     .text_xs()
                     .child(
                         div()
@@ -1927,7 +2077,10 @@ impl SharbhDesktopView {
                 .rounded(px(card_r))
                 .bg(rgba8_to_gpui(chrome.bg_recessed))
                 .border_1()
-                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                    self.shell.theme_ref(),
+                    chrome,
+                )))
                 .text_xs()
                 .text_color(rgba8_to_gpui(chrome.fg_muted))
                 .child("No active proposal. Click Propose Dry-Run to stage a plan batch."),
@@ -1941,7 +2094,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle));
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )));
         if self.last_work_dispatch.is_none()
             && self.last_loop_start.is_none()
             && self.shell.swarm_events.is_empty()
@@ -2016,7 +2172,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle));
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )));
         match &self.last_map {
             Some(map) => {
                 map_panel = map_panel.child(
@@ -2124,7 +2283,10 @@ impl SharbhDesktopView {
                         .rounded(px(ctrl_r))
                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                         .border_1()
-                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                        .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        )))
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .cursor_pointer()
@@ -2151,7 +2313,7 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                     .child(
                         div()
                             .text_xs()
@@ -2179,7 +2341,7 @@ impl SharbhDesktopView {
                 .rounded(px(card_r))
                 .bg(rgba8_to_gpui(chrome.bg_recessed))
                 .border_1()
-                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                 .text_xs()
                 .text_color(rgba8_to_gpui(chrome.fg_muted))
                 .child("No active report draft. Click Draft Diagnostic Report to preview scrubbed metadata."),
@@ -2198,7 +2360,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -2217,7 +2382,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -2236,7 +2404,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -2255,7 +2426,10 @@ impl SharbhDesktopView {
                     .rounded(px(ctrl_r))
                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .cursor_pointer()
@@ -2275,7 +2449,10 @@ impl SharbhDesktopView {
             .rounded(px(card_r))
             .bg(rgba8_to_gpui(chrome.bg_recessed))
             .border_1()
-            .border_color(rgba8_to_gpui(chrome.border_subtle));
+            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                self.shell.theme_ref(),
+                chrome,
+            )));
         let has_protocols = !self.protocol_surface.a2a_tasks.is_empty()
             || !self.protocol_surface.ag_ui_events.is_empty()
             || !self.protocol_surface.lsp_diags.is_empty();
@@ -2422,7 +2599,12 @@ impl SharbhDesktopView {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(
+                                    crate::gpui::tokens::surface_divider_ref(
+                                        self.shell.theme_ref(),
+                                        chrome,
+                                    ),
+                                ))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -2502,7 +2684,12 @@ impl SharbhDesktopView {
                                         .rounded(px(ctrl_r))
                                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                                         .border_1()
-                                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                        .border_color(rgba8_to_gpui(
+                                            crate::gpui::tokens::surface_divider_ref(
+                                                self.shell.theme_ref(),
+                                                chrome,
+                                            ),
+                                        ))
                                         .text_xs()
                                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                                         .cursor_pointer()
@@ -2536,7 +2723,12 @@ impl SharbhDesktopView {
                                         .rounded(px(ctrl_r))
                                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                                         .border_1()
-                                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                        .border_color(rgba8_to_gpui(
+                                            crate::gpui::tokens::surface_divider_ref(
+                                                self.shell.theme_ref(),
+                                                chrome,
+                                            ),
+                                        ))
                                         .text_xs()
                                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                                         .cursor_pointer()

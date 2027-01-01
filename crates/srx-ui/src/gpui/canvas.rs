@@ -1,6 +1,6 @@
 //! Interactive SRS flip/review, 2D spatial Force Graph, 2D Whiteboard, and PDF split-view panels.
 
-use crate::gpui::tokens::{chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, rgba8};
+use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -55,7 +55,7 @@ pub fn render_srs_panel(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let state = &view.outliner;
     let kiosk = view.shell.is_kiosk_tv();
 
@@ -338,7 +338,7 @@ pub fn render_graph_panel(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let state = &view.outliner;
     let datalog_focused = view.active_input == crate::gpui::state::InputTarget::OutlinerDatalog;
 
@@ -719,7 +719,7 @@ pub fn render_whiteboard_panel(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let state = &view.outliner;
     let kiosk = view.shell.is_kiosk_tv();
     let board_slug = state
