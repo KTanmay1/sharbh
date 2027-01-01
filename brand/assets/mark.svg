@@ -1,17 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Sharbh geometric mark">
-  <rect x="12" y="12" width="232" height="232" rx="54" fill="#180C10" stroke="#180C10" stroke-width="3" />
-  <g>
-    <path d="M106 146 C82 126 60 104 42 78 C54 114 74 142 100 160 Z" fill="#86EFAC" />
-    <path d="M104 166 C80 154 62 138 50 120 C62 148 80 170 104 180 Z" fill="#16A34A" />
-    <path d="M108 186 C92 180 78 171 68 159 C78 179 92 192 110 198 Z" fill="#15803D" />
-    <path d="M150 146 C174 126 196 104 214 78 C202 114 182 142 156 160 Z" fill="#7DD3FC" />
-    <path d="M152 166 C176 154 194 138 206 120 C194 148 176 170 152 180 Z" fill="#38BDF8" />
-    <path d="M148 186 C164 180 178 171 188 159 C178 179 164 192 146 198 Z" fill="#0369A1" />
-    <path d="M128 34 L137 68 L131.5 64 L131.5 198 L128 218 L124.5 198 L124.5 64 L119 68 Z" fill="#F8FAFC" />
-    <path d="M124 114 C106 114 96 104 94 86 L92 64 L103 82 C104 98 111 106 124 106 Z" fill="#F8FAFC" />
-    <path d="M132 114 C150 114 160 104 162 86 L164 64 L153 82 C152 98 145 106 132 106 Z" fill="#F8FAFC" />
-    <rect x="119" y="106" width="18" height="6" rx="3" fill="#F8FAFC" />
-    <circle cx="128" cy="109" r="3.5" fill="#DC820A" stroke="#DC820A" stroke-width="1.5" />
-    <path d="M100 134 C104 154 114 165 128 165 C142 165 152 154 156 134 C155 158 144 173 128 173 C112 173 101 158 100 134 Z" fill="#F8FAFC" />
-  </g>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="#180C10" />
+  <path d="M128 36 L160 66 L160 188 L128 216 L96 188 L96 66 Z" fill="#100408" />
+  <path d="M128 36 L160 66 L160 188 L128 216 L96 188 L96 66 Z" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linejoin="round" />
+  <path d="M106 146 C82 126 60 104 42 78 C54 114 74 142 100 160 Z" fill="#86EFAC" />
+  <path d="M104 166 C80 154 62 138 50 120 C62 148 80 170 104 180 Z" fill="#16A34A" />
+  <path d="M108 186 C92 180 78 171 68 159 C78 179 92 192 110 198 Z" fill="#15803D" />
+  <path d="M150 146 C174 126 196 104 214 78 C202 114 182 142 156 160 Z" fill="#7DD3FC" />
+  <path d="M152 166 C176 154 194 138 206 120 C194 148 176 170 152 180 Z" fill="#38BDF8" />
+  <path d="M148 186 C164 180 178 171 188 159 C178 179 164 192 146 198 Z" fill="#0369A1" />
+  <path d="M128 34 L137 68 L131.5 64 L131.5 198 L128 218 L124.5 198 L124.5 64 L119 68 Z" fill="#F8FAFC" />
+  <path d="M124 114 C106 114 96 104 94 86 L92 64 L103 82 C104 98 111 106 124 106 Z" fill="#F8FAFC" />
+  <path d="M132 114 C150 114 160 104 162 86 L164 64 L153 82 C152 98 145 106 132 106 Z" fill="#F8FAFC" />
+  <rect x="119" y="106" width="18" height="6" rx="3" fill="#F8FAFC" />
+  <circle cx="128" cy="109" r="4.5" fill="#E11D48" />
+  <circle cx="128" cy="109" r="5.5" fill="none" stroke="#DC820A" stroke-width="1.5" />
+  <path d="M100 134 C104 154 114 165 128 165 C142 165 152 154 156 134 C155 158 144 173 128 173 C112 173 101 158 100 134 Z" fill="#F8FAFC" />
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="none" stroke="#DC820A" stroke-width="4" />
 </svg>

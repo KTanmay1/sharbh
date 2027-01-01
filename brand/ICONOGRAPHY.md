@@ -102,11 +102,11 @@ Store active Sharbh and shared Trika assets in `brand/assets/` per `brand/manife
 | `brand/assets/favicon.ico` | 32x32 | 1839 | `fcae72ed49e4` |
 | `brand/assets/foundry-hero.jpg` | 1344x756 | 82957 | `9b242aaea14e` |
 | `brand/assets/icon.jpg` | 512x512 | 42841 | `dd90cae4ecd2` |
-| `brand/assets/lockup-dark.svg` | vector | 18723 | `676f118a9497` |
-| `brand/assets/lockup-light.svg` | vector | 18724 | `c1f65a3fd9d2` |
-| `brand/assets/mark-light.svg` | vector | 1430 | `ec1aa8a86f71` |
+| `brand/assets/lockup-dark.svg` | vector | 19094 | `8ab448ffae9c` |
+| `brand/assets/lockup-light.svg` | vector | 19095 | `a558a70127d9` |
+| `brand/assets/mark-light.svg` | vector | 1731 | `8144de182970` |
 | `brand/assets/mark-sm.svg` | vector | 1161 | `dc57714365e2` |
-| `brand/assets/mark.svg` | vector | 1430 | `6ad3a7929e68` |
+| `brand/assets/mark.svg` | vector | 1731 | `aa71a57a34ab` |
 | `brand/assets/mono.svg` | vector | 1071 | `9746645a841f` |
 | `brand/assets/social-banner.jpg` | 1200x630 | 69922 | `2210b0ca6b94` |
 | `brand/assets/social-preview.png` | 1280x640 | 150661 | `762858d8af67` |
