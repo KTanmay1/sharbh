@@ -2221,22 +2221,28 @@ impl DaemonRuntime {
             "profile": profile,
             "max_tokens": req.max_tokens,
         });
-        if let Some(payload) = self.forward_webview_json(&ipc)? {
-            let elements: Vec<BrowserElementRefDto> =
-                serde_json::from_value(payload).unwrap_or_default();
-            let epoch = elements.first().map_or(1, |e| e.frame_epoch);
+        let elements = match self.forward_webview_json(&ipc)? {
+            Some(payload) => {
+                serde_json::from_value::<Vec<BrowserElementRefDto>>(payload).unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+        if elements.is_empty()
+            && let Some((epoch, cached)) = self.cached_tier_a_element_refs(req.max_tokens)
+        {
             return Ok(BrowserSnapshotPayload {
                 profile,
                 frame_epoch: epoch,
                 trust_rank: TrustRank::UntrustedExternal,
-                elements,
+                elements: cached,
             });
         }
+        let epoch = elements.first().map_or(1, |e| e.frame_epoch);
         Ok(BrowserSnapshotPayload {
             profile,
-            frame_epoch: 1,
+            frame_epoch: epoch,
             trust_rank: TrustRank::UntrustedExternal,
-            elements: Vec::new(),
+            elements,
         })
     }
 

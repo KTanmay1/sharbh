@@ -10,12 +10,13 @@ use srx_policy::{
     PolicyRequest, PolicyVerdict, SandboxTier, TrustRank,
 };
 use srx_proto::{
-    CMD_VIEWPORT_FRAME_PULL, CMD_VIEWPORT_INPUT_SEND, CMD_VIEWPORT_SESSION_CLOSE,
-    CMD_VIEWPORT_SESSION_OPEN, CMD_VIEWPORT_TAKEOVER_REQUEST, CMD_VIEWPORT_TAKEOVER_RESUME,
-    MAX_VIEWPORT_INPUT_PAYLOAD_BYTES, SessionId, SurfaceKind, ViewportDirtyTileDto,
-    ViewportFramePullReq, ViewportFramePullResp, ViewportInputSendReq, ViewportInputSendResp,
-    ViewportSessionCloseReq, ViewportSessionCloseResp, ViewportSessionDto, ViewportSessionOpenReq,
-    ViewportTakeoverReq, ViewportTakeoverResumeReq, ViewportTakeoverStateDto, ViewportTierDto,
+    BrowserElementRefDto, CMD_VIEWPORT_FRAME_PULL, CMD_VIEWPORT_INPUT_SEND,
+    CMD_VIEWPORT_SESSION_CLOSE, CMD_VIEWPORT_SESSION_OPEN, CMD_VIEWPORT_TAKEOVER_REQUEST,
+    CMD_VIEWPORT_TAKEOVER_RESUME, MAX_VIEWPORT_INPUT_PAYLOAD_BYTES, SessionId, SurfaceKind,
+    ViewportDirtyTileDto, ViewportFramePullReq, ViewportFramePullResp, ViewportInputSendReq,
+    ViewportInputSendResp, ViewportSessionCloseReq, ViewportSessionCloseResp, ViewportSessionDto,
+    ViewportSessionOpenReq, ViewportTakeoverReq, ViewportTakeoverResumeReq,
+    ViewportTakeoverStateDto, ViewportTierDto,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -33,7 +34,75 @@ pub const VIEWPORT_IDLE_REAP_NS: i64 = 120 * 1_000_000_000;
 pub const MAX_VIEWPORT_DIM: u32 = 4096;
 /// Maximum accepted Tier A PNG screenshot payload size (`2 MiB`).
 const MAX_TIER_A_PNG_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum cached Tier A CDP `@eN` element references retained per session.
+pub const MAX_TIER_A_ELEMENT_REFS: usize = 256;
+/// Maximum UTF-8 bytes retained for a sanitized Tier A element handle (`@eN`).
+const MAX_TIER_A_HANDLE_BYTES: usize = 64;
+/// Maximum UTF-8 bytes retained for a sanitized Tier A ARIA role.
+const MAX_TIER_A_ROLE_BYTES: usize = 64;
+/// Maximum UTF-8 bytes retained for a sanitized Tier A accessible name.
+const MAX_TIER_A_NAME_BYTES: usize = 256;
+/// Maximum raw JSON items scanned per `TierAViewportFramePull`.
+const MAX_TIER_A_SCAN_ITEMS: usize = MAX_TIER_A_ELEMENT_REFS * 4;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+
+fn is_valid_element_handle(handle: &str) -> bool {
+    let Some(digits) = handle.strip_prefix("@e") else {
+        return false;
+    };
+    !digits.is_empty() && !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Parses `element_refs` from a `TierAViewportFramePull` JSON payload into bounded,
+/// sanitized [`BrowserElementRefDto`] entries stamped with `frame_epoch`.
+pub(crate) fn parse_tier_a_element_refs(
+    raw: Option<&serde_json::Value>,
+    frame_epoch: u64,
+) -> Vec<BrowserElementRefDto> {
+    let Some(items) = raw.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len().min(MAX_TIER_A_ELEMENT_REFS));
+    for item in items.iter().take(MAX_TIER_A_SCAN_ITEMS) {
+        if out.len() >= MAX_TIER_A_ELEMENT_REFS {
+            break;
+        }
+        let Some(raw_handle) = item.get("handle").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let handle = srx_proto::sanitize_discovery_text(raw_handle, MAX_TIER_A_HANDLE_BYTES)
+            .trim()
+            .to_owned();
+        if !is_valid_element_handle(&handle) {
+            continue;
+        }
+        let Some(raw_role) = item.get("role").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let role = srx_proto::sanitize_discovery_text(raw_role, MAX_TIER_A_ROLE_BYTES)
+            .trim()
+            .to_owned();
+        if role.is_empty() {
+            continue;
+        }
+        let accessible_name = item
+            .get("accessible_name")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| {
+                srx_proto::sanitize_discovery_text(s, MAX_TIER_A_NAME_BYTES)
+                    .trim()
+                    .to_owned()
+            })
+            .unwrap_or_default();
+        out.push(BrowserElementRefDto {
+            handle,
+            frame_epoch,
+            role,
+            accessible_name,
+        });
+    }
+    out
+}
 
 const BLOCKED_VAULT_HOSTS: &[&str] = &[
     "1password.com",
@@ -119,6 +188,8 @@ struct ViewportSessionEntry {
     dto: ViewportSessionDto,
     last_activity_ns: i64,
     last_tier_b_tiles: Vec<crate::mandrh_viewport::MandrhDirtyTile>,
+    last_tier_a_element_refs: Vec<BrowserElementRefDto>,
+    last_tier_a_frame_epoch: u64,
 }
 
 /// Daemon-side registry managing Tier A allowlist, `Mandrh` Tier B readiness, and active sessions.
@@ -208,10 +279,48 @@ impl ViewportSessionRegistry {
     }
 
     fn reap_idle(&mut self, ts: i64) {
-        self.sessions.retain(|_, entry| {
-            entry.dto.state != ViewportTakeoverStateDto::Closed
-                && ts.saturating_sub(entry.last_activity_ns) < VIEWPORT_IDLE_REAP_NS
-        });
+        let mut stale = Vec::new();
+        for (sid, entry) in &mut self.sessions {
+            let expired = entry.dto.state == ViewportTakeoverStateDto::Closed
+                || ts.saturating_sub(entry.last_activity_ns) >= VIEWPORT_IDLE_REAP_NS;
+            if expired {
+                entry.last_tier_a_element_refs.clear();
+                entry.last_tier_a_frame_epoch = 0;
+                for tile in &mut entry.last_tier_b_tiles {
+                    tile.qoi_bytes.fill(0);
+                }
+                entry.last_tier_b_tiles.clear();
+                stale.push(sid.clone());
+            }
+        }
+        for sid in stale {
+            self.sessions.remove(&sid);
+        }
+    }
+
+    /// Returns the most recently active cached Tier A `element_refs`, capped by `max_tokens`.
+    pub(crate) fn latest_tier_a_element_refs(
+        &mut self,
+        ts: i64,
+        max_tokens: u32,
+    ) -> Option<(u64, Vec<BrowserElementRefDto>)> {
+        self.reap_idle(ts);
+        let budget = usize::try_from(max_tokens).unwrap_or(MAX_TIER_A_ELEMENT_REFS);
+        let max_items = (budget / 8).clamp(1, MAX_TIER_A_ELEMENT_REFS);
+        let entry = self
+            .sessions
+            .values()
+            .filter(|e| {
+                e.dto.tier == ViewportTierDto::TierA && !e.last_tier_a_element_refs.is_empty()
+            })
+            .max_by_key(|e| (e.last_activity_ns, e.last_tier_a_frame_epoch))?;
+        let refs = entry
+            .last_tier_a_element_refs
+            .iter()
+            .take(max_items)
+            .cloned()
+            .collect();
+        Some((entry.last_tier_a_frame_epoch, refs))
     }
 
     fn count_tier(&self, tier: ViewportTierDto) -> usize {
@@ -260,6 +369,15 @@ impl DaemonRuntime {
         reg.mandrh_viewport_socket = socket;
         reg.mandrh_attest_tlv = attest_tlv;
         Ok(())
+    }
+
+    /// Returns cached live Tier A CDP `element_refs` from the active viewport session, if any.
+    pub(crate) fn cached_tier_a_element_refs(
+        &self,
+        max_tokens: u32,
+    ) -> Option<(u64, Vec<BrowserElementRefDto>)> {
+        let mut reg = self.viewport_sessions.lock().ok()?;
+        reg.latest_tier_a_element_refs(now_ns(), max_tokens)
     }
 
     fn enforce_viewport_policy(
@@ -447,6 +565,8 @@ impl DaemonRuntime {
                     dto: dto.clone(),
                     last_activity_ns: ts,
                     last_tier_b_tiles: Vec::new(),
+                    last_tier_a_element_refs: Vec::new(),
+                    last_tier_a_frame_epoch: 0,
                 },
             );
             let mandrh = if tier == ViewportTierDto::TierB {
@@ -556,7 +676,7 @@ impl DaemonRuntime {
             req.surface_kind,
             false,
         )?;
-        let (dirty_rect_count, byte_len, tier_b_tiles, tier_a_png) = if tier
+        let (dirty_rect_count, byte_len, tier_b_tiles, tier_a_png, mut tier_a_refs) = if tier
             == ViewportTierDto::TierA
         {
             let ipc = serde_json::json!({
@@ -586,6 +706,7 @@ impl DaemonRuntime {
                         }
                         _ => None,
                     };
+                    let parsed_refs = parse_tier_a_element_refs(val.get("element_refs"), 0);
                     (
                         val.get("dirty_rect_count")
                             .and_then(serde_json::Value::as_u64)
@@ -595,9 +716,10 @@ impl DaemonRuntime {
                             .unwrap_or(0),
                         None,
                         png_opt,
+                        parsed_refs,
                     )
                 }
-                None => (0, 0, None, None),
+                None => (0, 0, None, None, Vec::new()),
             }
         } else if let Some((sock, seq)) = mandrh_call {
             let payload = crate::mandrh_viewport::encode_pull_payload(&sid, ts.max(0) as u64)?;
@@ -618,9 +740,10 @@ impl DaemonRuntime {
                 summary.total_bytes,
                 Some(summary.tiles),
                 None,
+                Vec::new(),
             )
         } else {
-            (0, 0, None, None)
+            (0, 0, None, None, Vec::new())
         };
         let mut reg = self
             .viewport_sessions
@@ -641,6 +764,14 @@ impl DaemonRuntime {
         }
         entry.dto.frame_seq = entry.dto.frame_seq.saturating_add(1);
         entry.last_activity_ns = ts;
+        if entry.dto.tier == ViewportTierDto::TierA && !tier_a_refs.is_empty() {
+            let epoch = entry.dto.frame_seq;
+            for item in &mut tier_a_refs {
+                item.frame_epoch = epoch;
+            }
+            entry.last_tier_a_element_refs = tier_a_refs;
+            entry.last_tier_a_frame_epoch = epoch;
+        }
         let tiles: Vec<ViewportDirtyTileDto> = if entry.dto.tier == ViewportTierDto::TierB {
             entry
                 .last_tier_b_tiles
@@ -957,6 +1088,8 @@ impl DaemonRuntime {
             (rem, mc)
         };
         if let Some(mut entry) = removed {
+            entry.last_tier_a_element_refs.clear();
+            entry.last_tier_a_frame_epoch = 0;
             for tile in &mut entry.last_tier_b_tiles {
                 tile.qoi_bytes.fill(0);
             }
@@ -987,5 +1120,238 @@ impl DaemonRuntime {
             session_id: sid,
             closed: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_tier_a_element_refs_caps_at_256_and_sanitizes_fields() {
+        assert!(parse_tier_a_element_refs(None, 1).is_empty());
+        assert!(parse_tier_a_element_refs(Some(&serde_json::json!("bad")), 1).is_empty());
+
+        let long_role = "b".repeat(120);
+        let long_name = "é".repeat(200);
+        let mixed = serde_json::json!([
+            { "handle": "invalid", "role": "button", "accessible_name": "Skip" },
+            { "handle": "@e0", "role": "button", "accessible_name": "Zero" },
+            { "handle": "@e1", "role": "   ", "accessible_name": "EmptyRole" },
+            {
+                "handle": " \u{202E}@e1\u{200B} ",
+                "role": "button\u{0007}\u{E0061}",
+                "accessible_name": "Submit\u{202E}\u{FEFF}\u{0007} Now",
+                "extra_ignored": true
+            },
+            {
+                "handle": "@e2",
+                "role": long_role,
+                "accessible_name": long_name
+            },
+            { "handle": "@e3", "role": "link" }
+        ]);
+        let parsed = parse_tier_a_element_refs(Some(&mixed), 42);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].handle, "@e1");
+        assert_eq!(parsed[0].role, "button");
+        assert_eq!(parsed[0].accessible_name, "Submit Now");
+        assert_eq!(parsed[0].frame_epoch, 42);
+        assert_eq!(parsed[1].role.len(), MAX_TIER_A_ROLE_BYTES);
+        assert!(parsed[1].accessible_name.len() <= MAX_TIER_A_NAME_BYTES);
+        assert_eq!(parsed[1].accessible_name.len() % 'é'.len_utf8(), 0);
+        assert_eq!(parsed[2].handle, "@e3");
+        assert_eq!(parsed[2].accessible_name, "");
+
+        let oversized: Vec<serde_json::Value> = (1..=320)
+            .map(|i| {
+                serde_json::json!({
+                    "handle": format!("@e{i}"),
+                    "role": "button",
+                    "accessible_name": format!("Item {i}")
+                })
+            })
+            .collect();
+        let capped = parse_tier_a_element_refs(Some(&serde_json::Value::Array(oversized)), 9);
+        assert_eq!(capped.len(), MAX_TIER_A_ELEMENT_REFS);
+        assert_eq!(capped[0].handle, "@e1");
+        assert_eq!(capped[255].handle, "@e256");
+        assert!(capped.iter().all(|e| e.frame_epoch == 9));
+    }
+
+    #[test]
+    fn tier_a_element_refs_reap_idle_clears_cache() {
+        let mut reg = ViewportSessionRegistry::default();
+        let base_ts = 1_000_000_000_000i64;
+        reg.sessions.insert(
+            "vp-a".to_owned(),
+            ViewportSessionEntry {
+                dto: ViewportSessionDto {
+                    session_id: "vp-a".to_owned(),
+                    tier: ViewportTierDto::TierA,
+                    origin: "https://example.test".to_owned(),
+                    width: 1280,
+                    height: 720,
+                    frame_seq: 3,
+                    state: ViewportTakeoverStateDto::AgentActive,
+                },
+                last_activity_ns: base_ts,
+                last_tier_b_tiles: Vec::new(),
+                last_tier_a_element_refs: vec![BrowserElementRefDto {
+                    handle: "@e1".to_owned(),
+                    frame_epoch: 3,
+                    role: "button".to_owned(),
+                    accessible_name: "Save".to_owned(),
+                }],
+                last_tier_a_frame_epoch: 3,
+            },
+        );
+        let active = reg
+            .latest_tier_a_element_refs(base_ts + 1_000, 128)
+            .expect("active session refs should be cached");
+        assert_eq!(active.0, 3);
+        assert_eq!(active.1.len(), 1);
+        assert!(
+            reg.latest_tier_a_element_refs(base_ts + VIEWPORT_IDLE_REAP_NS, 128)
+                .is_none()
+        );
+        assert!(reg.sessions.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tier_a_frame_pull_bridges_element_refs_into_browser_snapshot_and_clears_on_close()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let short_id = &uuid::Uuid::now_v7().simple().to_string()[..12];
+        let base = std::env::temp_dir().join(format!("srxd-w5a-{short_id}"));
+        let state_dir = base.join("s");
+        let ws_dir = base.join("w");
+        std::fs::create_dir_all(&state_dir)?;
+        std::fs::create_dir_all(&ws_dir)?;
+        let sock_path = state_dir.join("srx-webview.sock");
+        let listener = UnixListener::bind(&sock_path)?;
+
+        let server = std::thread::spawn(move || {
+            let mut handled = 0usize;
+            for _ in 0..32 {
+                if handled >= 6 {
+                    break;
+                }
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut line = String::new();
+                let Ok(cloned) = stream.try_clone() else {
+                    break;
+                };
+                let mut reader = BufReader::new(cloned);
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: serde_json::Value = serde_json::from_str(line.trim())
+                    .unwrap_or_else(|e| panic!("valid request JSON: {e}"));
+                let op = req.get("op").and_then(serde_json::Value::as_str);
+                let resp = match op {
+                    Some("TierAViewportOpen") => serde_json::json!({
+                        "ok": true,
+                        "payload": { "opened": true }
+                    }),
+                    Some("TierAViewportFramePull") => serde_json::json!({
+                        "ok": true,
+                        "payload": {
+                            "session_id": "tier-a-1",
+                            "dirty_rect_count": 1,
+                            "byte_len": 0,
+                            "element_refs": [
+                                { "handle": "@e1", "frame_epoch": 99, "role": "button", "accessible_name": "Run\u{202E}" },
+                                { "handle": "@e2", "frame_epoch": 99, "role": "textbox", "accessible_name": "Query" },
+                                { "handle": "@e3", "frame_epoch": 99, "role": "link", "accessible_name": "Docs" }
+                            ]
+                        }
+                    }),
+                    Some("SnapshotRefs") => serde_json::json!({
+                        "ok": true,
+                        "payload": []
+                    }),
+                    Some("TierAViewportClose") => serde_json::json!({
+                        "ok": true,
+                        "payload": { "closed": true }
+                    }),
+                    other => panic!("unexpected op: {other:?}"),
+                };
+                let out = format!("{resp}\n");
+                let _ = stream.write_all(out.as_bytes());
+                let _ = stream.flush();
+                handled += 1;
+            }
+        });
+
+        let rt = DaemonRuntime::open(crate::DaemonConfig::zero_config(state_dir, ws_dir))?;
+        rt.configure_browser_tier_a_allowlist(&["https://example.test"])?;
+
+        let _opened = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "tier-a-1".to_owned(),
+            url: "https://example.test/app".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: None,
+            surface_kind: None,
+        })?;
+
+        let pull1 = rt.handle_viewport_frame_pull(&ViewportFramePullReq {
+            session_id: "tier-a-1".to_owned(),
+            actor_role: None,
+            surface_kind: None,
+        })?;
+        assert_eq!(pull1.session.frame_seq, 1);
+
+        let snap1 = rt.handle_browser_snapshot(&srx_proto::BrowserSnapshotReq {
+            profile: "default".to_owned(),
+            max_tokens: 16,
+        })?;
+        assert_eq!(snap1.frame_epoch, 1);
+        assert_eq!(snap1.trust_rank, srx_proto::TrustRank::UntrustedExternal);
+        assert_eq!(snap1.elements.len(), 2);
+        assert_eq!(snap1.elements[0].handle, "@e1");
+        assert_eq!(snap1.elements[0].accessible_name, "Run");
+        assert_eq!(snap1.elements[0].frame_epoch, 1);
+        assert_eq!(snap1.elements[1].handle, "@e2");
+
+        let pull2 = rt.handle_viewport_frame_pull(&ViewportFramePullReq {
+            session_id: "tier-a-1".to_owned(),
+            actor_role: None,
+            surface_kind: None,
+        })?;
+        assert_eq!(pull2.session.frame_seq, 2);
+        let snap2 = rt.handle_browser_snapshot(&srx_proto::BrowserSnapshotReq {
+            profile: "default".to_owned(),
+            max_tokens: 256,
+        })?;
+        assert_eq!(snap2.frame_epoch, 2);
+        assert_eq!(snap2.elements.len(), 3);
+        assert!(snap2.elements.iter().all(|e| e.frame_epoch == 2));
+
+        let closed = rt.handle_viewport_session_close(&ViewportSessionCloseReq {
+            session_id: "tier-a-1".to_owned(),
+            actor_role: None,
+            surface_kind: None,
+        })?;
+        assert!(closed.closed);
+
+        server.join().expect("mock server thread");
+        let _ = std::fs::remove_file(&sock_path);
+
+        let snap_after_close = rt.handle_browser_snapshot(&srx_proto::BrowserSnapshotReq {
+            profile: "default".to_owned(),
+            max_tokens: 256,
+        })?;
+        assert!(snap_after_close.elements.is_empty());
+        assert_eq!(snap_after_close.frame_epoch, 1);
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 }
