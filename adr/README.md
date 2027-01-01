@@ -128,6 +128,9 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0047](./0047-studios.md) | Retire WebGL2 Game Crates and Retain Pure-Rust Island Studios | **Proposed** | Phase `0`–`2` retirement of `*-flagship*`/`*-arcade*`, zero-404 `301` redirects, retain `srx-island`/`sn-island`/`pn-island` studios | `Apache-2.0` | [design/games.md](../design/games.md) |
 | [ADR-0048](./0048-twin.md) | Stateful Runtime Twins via Mandrh `fork_world()` and Scrubbed OTLP Ingestion (`RFC-C2`) | **Accepted** | `EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`, `inv-twin-*`, `RuntimeTwinProvider`, `4 KiB` OTLP scrub, `0` new tables, `0 B JS` `/twin` | `Apache-2.0` | [design/twin.md](../design/twin.md) |
 | [ADR-0049](./0049-speculate.md) | Speculative Drafts, Fail-Closed AC Power Gate, and Bounded Dream Worker (`RFC-H1B`) | **Accepted** | `EXT_CAP_SPECULATE_V1`, `0x0BE0..=0x0BE3`, `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe`, `inv-speculate-1..4`, `srx-dream --serve`, `0 B JS` `/speculate` | `Apache-2.0` | [design/speculate.md](../design/speculate.md) |
+| [ADR-0050](./0050-checkers.md) | Lane 1 Wasm Checker Lifecycle, Canonical ReplayTapeV2, and Contention-Gated OCC (`RFC-H1C`) | **Accepted** | `EXT_CAP_CHECKER_LIB_V1`, `0x0DF6..=0x0DF8`, `KERNEL_V25_DDL` (`99` tables), `inv-checker-1..3`, `ReplayTapeV2`, `0 B JS` `/checkers` | `Apache-2.0` | [design/checkers.md](../design/checkers.md) |
+| [ADR-0051](./0051-chrome.md) | Pointer-Desktop Icon-First Minimal Canvas and Anomaly-Loud Chrome | **Accepted** | Amends `ADR-0001`, `ADR-0030`, `P-14`; icon-first minimal canvas and unconditional `Zone 0` anomaly chrome | `Apache-2.0` | [design/canvas.md](../design/canvas.md) |
+| [ADR-0052](./0052-envelopes.md) | Delegated Policy Envelopes, Dev/Prod Loops, and Ratified A2A Contracts (`RFC-H2`) | **Accepted** | `EXT_CAP_DELEGATED_POLICY_V1`, `EXT_CAP_A2A_CONTRACT_V1`, `0x0DF9..=0x0DFF`, `KERNEL_V26_DDL` (`102` tables), `inv-envelope-1..5`, `0 B JS` `/envelopes` | `Apache-2.0` | [design/envelopes.md](../design/envelopes.md) |
 
 ## Trade-offs and Future Enhancements Matrix
 
@@ -182,6 +185,9 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0047](./0047-studios.md) | Proposed retirement of `125` WebGL2 arcade routes drops interactive games for `301` redirects | Retain `srx-island`, `sn-island`, and `pn-island` studios with host Cedar parity and zero-egress JSON | `tools/srx-site`, `tools/srx-island`, `crates/sn-island`, `crates/pn-island` | Phase `0`–`2` retirement and superseding `ADR-0013` once accepted |
 | [ADR-0048](./0048-twin.md) | Unconfigured hosts lack live `Mandrh` or `Tier1MicroVm` drivers; `<= 1` laptop VM twin | Fail-closed `TwinInfraDiverged`, `RFC-C1` default fast path, `Lane::Control` teardown, startup lease reap | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srxd`, `srx`, `srx-tui`, `srx-ui`, `srx-web` | Live `Mandrh` CI VM-fork runners and `srx-cluster` twin pools |
 | [ADR-0049](./0049-speculate.md) | Battery-only laptops and drifting branches skip speculation; `<= 2` leases and `$0.00` cap | `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe` AC gate, `inv-speculate-1..4`, `< 5 s` `Lane::Control` freeze | `srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `RFC-H1C` `.wasm` checker lifecycle and symbol-level OCC |
+| [ADR-0050](./0050-checkers.md) | Custom checker modules add `KERNEL_V25_DDL` (`99` tables) and OCC contention checks | Sandbox isolation, `inv-checker-1..3`, canonical `ReplayTapeV2`, `0 B JS` `/checkers` review | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `RFC-H2` delegated policy envelopes and A2A ratification |
+| [ADR-0051](./0051-chrome.md) | Icon-first chrome hides secondary labels behind hover/focus states on pointer desktops | Unconditional `Zone 0` anomaly pierce, accessible labels, zero-reflow overlays | `srx-kit`, `srx-ui`, `srxd` | Full Stage 2–4 `design/canvas.md` adaptive FX rollout |
+| [ADR-0052](./0052-envelopes.md) | Delegated envelopes add `KERNEL_V26_DDL` (`102` tables) and `0x0DF9..=0x0DFF` revocation RPCs | Non-widening overlay checks, `inv-envelope-1..5`, `TrustRank 0` A2A gate, `Lane::Control` revoke | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-agent`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `RFC-H3` off-box GPU adaptation under non-widening envelopes |
 
 ## Dependency Map to Normative Specs
 
@@ -237,6 +243,7 @@ flowchart LR
     ADR48["ADR-0048: Stateful Runtime Twins (RFC-C2)"] --> S48["EXT_CAP_TWIN_V1 + 0x0D99..0x0D9C + inv-twin-*"]
     ADR49["ADR-0049: Speculative Drafts & Dream Worker (RFC-H1B)"] --> S49["EXT_CAP_SPECULATE_V1 + KERNEL_V24 (97) + 0x0BE0..0x0BE3"]
     ADR50["ADR-0050: Lane 1 Wasm Checkers & Gated OCC (RFC-H1C)"] --> S50["EXT_CAP_CHECKER_LIB_V1 + KERNEL_V25 (99) + 0x0DF6..0x0DF8"]
+    ADR51["ADR-0051: Icon-First Minimal Canvas & Chrome"] --> S51["Pointer-Desktop Canvas + Anomaly-Loud Zone 0"]
     ADR52["ADR-0052: Delegated Policy Envelopes (RFC-H2)"] --> S52["EXT_CAP_DELEGATED_POLICY_V1 + KERNEL_V26 (102) + 0x0DF9..0x0DFF"]
 ```
 

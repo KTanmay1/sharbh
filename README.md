@@ -631,6 +631,10 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/autodetect.md](./design/autodetect.md) — Zero-config host auto-discovery and quota setup (draft).
 * [design/canvas.md](./design/canvas.md) — Minimal canvas and adaptive FX design (draft).
 * [design/critique.md](./design/critique.md) — Consolidated review report for host auto-discovery.
+* [design/graphics.md](./design/graphics.md) — Graphics policy, Track A opacity, and Trika routing (draft).
+* [design/graphics-review.md](./design/graphics-review.md) — Consolidated 5-stage review report for graphics policy.
+* [design/rewrite.md](./design/rewrite.md) — Clean-room rewrite boundary and composite surface ratchet (draft).
+* [design/audit.md](./design/audit.md) — Consolidated 5-stage review report for clean-room rewrite boundary.
 * [brand/DESIGN.md](./brand/DESIGN.md) — Visual design system, OKLCH themes, typography, and Safety Capsule rules.
 * [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) — Brand rules, color tokens, first-party `Apache-2.0` vector IR icons, and TUI glyph fallbacks.
 * [brand/VOICE.md](./brand/VOICE.md) — Verbal Identity Kit, locked surface copy, pronunciation, and Apache-2.0 copy guardrails.
