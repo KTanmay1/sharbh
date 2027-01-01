@@ -1890,6 +1890,12 @@ fn builtin_dts_stubs(mode: AgentMode, egress: EgressTier, query_lower: &str) -> 
             false,
         ),
         (
+            "run_command",
+            "declare function run_command(args: { program: string; args?: string[] }): string; // [mutating] run a shell command or program in Build mode (for example cargo test)",
+            false,
+            false,
+        ),
+        (
             "write_file",
             "declare function write_file(args: { path: string; content: string }): string; // [mutating]",
             false,
@@ -5667,6 +5673,27 @@ mod batch_ag_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
         dir
+    }
+
+    #[test]
+    fn run_command_is_discoverable_in_build_and_pruned_in_read_only_modes() {
+        let build = builtin_dts_stubs(AgentMode::Build, EgressTier::AirgapLocal, "");
+        assert!(
+            build.iter().any(|s| s.contains("run_command")),
+            "Build mode search_tools catalog must offer run_command: {build:?}"
+        );
+        for mode in [AgentMode::Plan, AgentMode::Explore] {
+            let ro = builtin_dts_stubs(mode, EgressTier::AirgapLocal, "");
+            assert!(
+                !ro.iter().any(|s| s.contains("run_command")),
+                "read-only mode {mode:?} must not offer run_command: {ro:?}"
+            );
+        }
+        let by_query = builtin_dts_stubs(AgentMode::Build, EgressTier::AirgapLocal, "command");
+        assert!(
+            by_query.iter().any(|s| s.contains("run_command")),
+            "query 'command' must surface run_command: {by_query:?}"
+        );
     }
 
     #[test]
