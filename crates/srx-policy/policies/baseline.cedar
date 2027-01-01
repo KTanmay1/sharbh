@@ -1340,6 +1340,7 @@ forbid (
 forbid (
     principal,
     action in [
+        Srx::Action::"MintDelegatedEnvelope",
         Srx::Action::"RatifyProposal",
         Srx::Action::"StepA2aNegotiation"
     ],

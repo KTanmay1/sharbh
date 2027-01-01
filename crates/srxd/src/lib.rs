@@ -15,6 +15,7 @@ pub mod dap;
 pub mod deep_link;
 pub mod delta;
 pub mod discovery;
+pub mod envelopes;
 pub mod eval;
 pub mod frontier;
 pub mod handshake;
@@ -1244,6 +1245,8 @@ pub struct DaemonRuntime {
     pub(crate) speculative_evictions_total: AtomicU64,
     pub(crate) ac_power_skips_total: AtomicU64,
     pub(crate) checker_pruned_total: AtomicU64,
+    pub(crate) delegated_frozen: std::sync::atomic::AtomicBool,
+    pub delegated_envelope_denials_total: AtomicU64,
     pub occ_leaf_conflicts_in_window: AtomicU64,
     pub occ_merges_in_window: AtomicU64,
     pub occ_graph_exact: std::sync::atomic::AtomicBool,
@@ -1873,6 +1876,8 @@ impl DaemonRuntime {
             speculative_evictions_total: AtomicU64::new(0),
             ac_power_skips_total: AtomicU64::new(0),
             checker_pruned_total: AtomicU64::new(0),
+            delegated_frozen: std::sync::atomic::AtomicBool::new(false),
+            delegated_envelope_denials_total: AtomicU64::new(0),
             occ_leaf_conflicts_in_window: AtomicU64::new(0),
             occ_merges_in_window: AtomicU64::new(0),
             occ_graph_exact: std::sync::atomic::AtomicBool::new(true),
@@ -1893,6 +1898,19 @@ impl DaemonRuntime {
         runtime
             .speculate_frozen
             .store(init_spec_frozen, Ordering::SeqCst);
+        let init_delegated_frozen = runtime
+            .kernel_db
+            .lock()
+            .ok()
+            .and_then(|db| {
+                db.get_org_policy_state(srx_proto::DELEGATED_ORG_SCOPE_ALL)
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|row| row.freeze_active);
+        runtime
+            .delegated_frozen
+            .store(init_delegated_frozen, Ordering::SeqCst);
         Ok(runtime)
     }
 
@@ -2644,6 +2662,8 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_EDGE_INGRESS_V1,
         srx_proto::EXT_CAP_CHECKER_LIB_V1,
         srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+        srx_proto::EXT_CAP_DELEGATED_POLICY_V1,
+        srx_proto::EXT_CAP_A2A_CONTRACT_V1,
     ];
 
     /// Capability bits currently implemented by `srxd`.
@@ -5790,6 +5810,41 @@ impl DaemonRuntime {
                 checkers::require_checker_lib_cap(negotiated_ext_caps)?;
                 let req: srx_proto::SymbolLeaseStatusReqV1 = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_symbol_lease_status(plane, &req)?)
+            }
+            rpc_kind::CMD_DELEGATED_ENVELOPE_MINT => {
+                envelopes::require_envelope_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EnvelopeMintReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_delegated_envelope_mint(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_DELEGATED_ENVELOPE_LIST => {
+                envelopes::require_envelope_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EnvelopeListReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_delegated_envelope_list(plane, &req)?)
+            }
+            rpc_kind::CMD_DELEGATED_ENVELOPE_DRY_RUN => {
+                envelopes::require_envelope_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EnvelopeDryRunReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_delegated_envelope_dry_run(plane, &req)?)
+            }
+            rpc_kind::CMD_DELEGATED_ENVELOPE_REVOKE => {
+                envelopes::require_envelope_cap(negotiated_ext_caps)?;
+                let req: srx_proto::EnvelopeRevokeReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_delegated_envelope_revoke(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_RATIFY_PROPOSAL_LIST => {
+                envelopes::require_envelope_cap(negotiated_ext_caps)?;
+                let req: srx_proto::RatifyProposalListReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_ratify_proposal_list(plane, &req)?)
+            }
+            rpc_kind::CMD_RATIFY_PROPOSAL_DECIDE => {
+                envelopes::require_envelope_cap(negotiated_ext_caps)?;
+                let req: srx_proto::RatifyProposalDecideReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_ratify_proposal_decide(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_A2A_NEGOTIATION_STEP => {
+                envelopes::require_a2a_contract_cap(negotiated_ext_caps)?;
+                let req: srx_proto::A2aNegotiationStepReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_a2a_negotiation_step(plane, "operator", &req)?)
             }
             rpc_kind::CMD_HAVO_SUMMARY_GET => {
                 let req: srx_proto::HavoSummaryReq = decode_json(&env.body_bytes)?;
