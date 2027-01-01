@@ -2383,6 +2383,111 @@ fn validate_tui_pin_ids(ids: &[&str]) -> Result<Vec<String>, &'static str> {
     Ok(out)
 }
 
+fn canonical_session_agent_mode(mode: &str) -> Option<String> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "build" => Some("Build".to_owned()),
+        "plan" => Some("Plan".to_owned()),
+        "general" => Some("General".to_owned()),
+        "explore" => Some("Explore".to_owned()),
+        _ => None,
+    }
+}
+
+fn apply_cleared_session(app: &mut TuiApp, record: &srx_proto::ChatSessionRecord) {
+    app.live_chat = None;
+    app.active_chat_session_id = Some(record.session_id.clone());
+    if !record.agent_mode.trim().is_empty() {
+        app.active_mode = record.agent_mode.clone();
+    }
+    app.push_chat_line(&format!(
+        "[clear] active session {} ({})",
+        app.scrub_text(&record.session_id),
+        app.scrub_text(&app.active_mode)
+    ));
+}
+
+fn write_tui_session_export(
+    workspace_root: Option<&Path>,
+    raw_arg: &str,
+    session_id: &str,
+    exp: &srx_proto::ChatSessionExportResp,
+) -> Result<PathBuf, String> {
+    let trimmed = raw_arg.trim();
+    if has_unsafe_tui_field_char(trimmed) {
+        return Err("export path contains control or invisible characters".to_owned());
+    }
+    let target = if trimmed.is_empty() {
+        let short: String = session_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(8)
+            .collect();
+        let stem = if short.is_empty() {
+            "session"
+        } else {
+            short.as_str()
+        };
+        workspace_root
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("srx-export-{stem}.json"))
+    } else {
+        let p = Path::new(trimmed);
+        if p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("export path must not contain '..'".to_owned());
+        }
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            workspace_root.unwrap_or_else(|| Path::new(".")).join(p)
+        }
+    };
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            return Err("export parent directory must not be a symlink".to_owned());
+        }
+        Ok(_) => {}
+        Err(e) => return Err(format!("export parent directory unavailable: {e}")),
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&target)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err("export target must be a regular non-symlink file".to_owned());
+    }
+    let text = serde_json::to_string_pretty(exp).map_err(|e| e.to_string())?;
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("export"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let write_res = (|| -> Result<(), String> {
+        let mut file = srx_sys::open_new_file_nofollow(&tmp_path, 0o600, "chat export")
+            .map_err(|e| e.to_string())?;
+        use std::io::Write as _;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "chat export");
+        return Err(err);
+    }
+    if let Err(err) = srx_sys::rename_nofollow(&tmp_path, &target, "chat export") {
+        let _ = srx_sys::remove_regular_file_nofollow(&tmp_path, "chat export");
+        return Err(err.to_string());
+    }
+    Ok(target)
+}
+
 fn validate_tui_session_import(
     snap: &srx_proto::ChatSessionExportResp,
 ) -> Result<(), &'static str> {
@@ -2679,8 +2784,7 @@ pub fn dispatch_submitted_line(
         None => (trimmed, ""),
     };
 
-    if let Some(fwd) = crate::antigravity::classify_slash_forward(trimmed, &app.discovered_skills)
-    {
+    if let Some(fwd) = crate::antigravity::classify_slash_forward(trimmed, &app.discovered_skills) {
         let (mode, prompt, display) = match fwd {
             crate::antigravity::SlashForward::Plan(p) => {
                 app.active_mode = "Plan".to_owned();
@@ -5511,12 +5615,21 @@ pub fn dispatch_submitted_line(
                         return TuiLoopAction::Continue;
                     };
                     match b.export_chat(&first.session_id) {
-                        Ok(exp) => app.push_chat_line(&format!(
-                            "[export] sanitized={} sha256={} nodes={}",
-                            exp.sanitized,
-                            app.scrub_text(&exp.sha256_hex),
-                            exp.nodes.len()
-                        )),
+                        Ok(exp) => match write_tui_session_export(
+                            workspace_root,
+                            rest,
+                            &first.session_id,
+                            &exp,
+                        ) {
+                            Ok(path) => app.push_chat_line(&format!(
+                                "[export] wrote {} (sanitized={} sha256={} nodes={})",
+                                app.scrub_text(&path.display().to_string()),
+                                exp.sanitized,
+                                app.scrub_text(&exp.sha256_hex),
+                                exp.nodes.len()
+                            )),
+                            Err(e) => app.push_chat_line(&format!("[export] {e}")),
+                        },
                         Err(e) => app.push_chat_line(&format!("[export] {e}")),
                     }
                 }
@@ -5940,6 +6053,26 @@ pub fn dispatch_submitted_line(
                     refresh_context_overlay(app, bridge);
                 }
             }
+            SlashCommandResult::ClearedTranscript => {
+                app.live_chat = None;
+                if let Some(b) = bridge {
+                    match b.create_chat_session(&srx_proto::ChatSessionCreateReq {
+                        agent_mode: canonical_session_agent_mode(&app.active_mode),
+                        repo_id: canonical_tui_repo_id(workspace_root),
+                        ..srx_proto::ChatSessionCreateReq::default()
+                    }) {
+                        Ok(record) => apply_cleared_session(app, &record),
+                        Err(e) => {
+                            app.active_chat_session_id = None;
+                            app.push_chat_line(&format!(
+                                "[clear] failed to create new session: {e}"
+                            ));
+                        }
+                    }
+                } else {
+                    app.active_chat_session_id = None;
+                }
+            }
             SlashCommandResult::OpenedReport(_)
             | SlashCommandResult::ToggledMini(_)
             | SlashCommandResult::ThemeChanged(_)
@@ -5949,7 +6082,6 @@ pub fn dispatch_submitted_line(
             | SlashCommandResult::OpenedDiff
             | SlashCommandResult::OpenedAgents
             | SlashCommandResult::AddedDir(_)
-            | SlashCommandResult::ClearedTranscript
             | SlashCommandResult::ShowHelp => {}
             SlashCommandResult::OpenedPlugins(arg) => {
                 #[cfg(not(unix))]
@@ -13556,5 +13688,87 @@ mod browser_add_to_chat_tests {
         ];
         assert_eq!(extract_host_discovery_updated_epoch(&frames), Some(7));
         assert_eq!(extract_host_discovery_updated_epoch(&frames[..1]), None);
+    }
+
+    #[test]
+    fn clear_creates_fresh_session_and_export_writes_valid_snapshot() {
+        let mut app = TuiApp::new();
+        app.active_chat_session_id = Some("old-session".to_owned());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.live_chat = Some(crate::app::LiveChatWait {
+            session_id: "old-session".to_owned(),
+            baseline: None,
+            turn_started: false,
+            shown: 0,
+            streamed_text: String::new(),
+            events_baseline: None,
+            events_started: false,
+            events_shown: 0,
+            assistant_line_open: false,
+            rx,
+        });
+        let record = srx_proto::ChatSessionRecord {
+            session_id: "new-session-id".to_owned(),
+            parent_session_id: None,
+            repo_id: "repo".to_owned(),
+            title: String::new(),
+            agent_mode: "Plan".to_owned(),
+            autonomy_mode: "Manual".to_owned(),
+            sandbox_tier: "Standard".to_owned(),
+            egress_tier: "AirgapLocal".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 0,
+            updated_ns: 0,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        };
+        apply_cleared_session(&mut app, &record);
+        assert!(app.live_chat.is_none());
+        assert_eq!(
+            app.active_chat_session_id.as_deref(),
+            Some("new-session-id")
+        );
+        assert_eq!(app.active_mode, "Plan");
+
+        let dir = std::env::temp_dir().join(format!("srx-tui-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let exp = srx_proto::ChatSessionExportResp {
+            schema_version: 1,
+            sanitized: true,
+            session: record,
+            nodes: Vec::new(),
+            sha256_hex: "a".repeat(64),
+        };
+        let written = write_tui_session_export(Some(&dir), "out.json", "abcdef12-3456", &exp);
+        let path = match written {
+            Ok(p) => p,
+            Err(e) => panic!("expected export write to succeed: {e}"),
+        };
+        assert_eq!(path, dir.join("out.json"));
+        let raw = std::fs::read(&path).unwrap_or_default();
+        let parsed: srx_proto::ChatSessionExportResp =
+            serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("parse export: {e}"));
+        assert!(validate_tui_session_import(&parsed).is_ok());
+
+        let def_path = match write_tui_session_export(Some(&dir), "", "abcdef12-3456", &exp) {
+            Ok(p) => p,
+            Err(e) => panic!("expected default export write: {e}"),
+        };
+        assert_eq!(def_path, dir.join("srx-export-abcdef12.json"));
+        assert!(def_path.exists());
+
+        assert!(write_tui_session_export(Some(&dir), "../escape.json", "abcdef12", &exp).is_err());
+        #[cfg(unix)]
+        {
+            let target = dir.join("real.json");
+            let _ = std::fs::write(&target, "{}");
+            let link = dir.join("link.json");
+            let _ = std::os::unix::fs::symlink(&target, &link);
+            assert!(write_tui_session_export(Some(&dir), "link.json", "abcdef12", &exp).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
