@@ -213,6 +213,7 @@ flowchart LR
 * **Offline local voice (`srx-voice`, `srx voice`):** Runs zero-GPL G2P, offline STT/TTS, airgap audio guards, and action barriers via `srx voice self-test`, `dictate`, `phonemize`, and `check`.
 * **Signed SSH activation and loopback OAuth (`srx-remote::ssh`, `srx-remote::oauth`):** Verifies Ed25519 remote upgrades with rollback via `srx machine ssh-check` and loopback PKCE `S256` via `oauth-check`.
 * **DevContainers and cloud leases (`srx-remote::devcontainer`, `srx-remote::cloud`):** Checks `devcontainer.json` trust grants via `srx machine devcontainer-check`. Manages persistent redacted cloud leases via `cloud-provision`, `cloud-list`, and `cloud-reap`.
+* **Federated dispatch and archives (`srx-remote::dispatch`, `srx-remote::archive`):** Validates `--on` dispatch and Cargo offload via `srx machine dispatch-check`. Packs and verifies deterministic archives via `archive-pack` and `archive-verify`.
 * **Parallel blind-oracle experiments (`srx-kernel::experiment`, `srx-oracle::experiment`):** Evaluates isolated candidate worktree arms in parallel via `srx verify experiment`.
 * **Visual action overlays (`srx-computer::overlay`):** Enforces `INV-GUI-10` redaction masks and verifies guard paths via `srx computer self-test` and `srx computer overlay-demo`.
 
