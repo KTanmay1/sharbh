@@ -3,8 +3,9 @@
 
 //! Lazy pure-Rust `srx-remote` worker binary (`0 MB` idle RSS) exposing
 //! `env-sync`, `FF-003` `forward-check`, `FF-110` `wsl-check`, `FF-111` `ssh-check`,
-//! `FF-112` cloud leases, `FF-113` `layout-check`, `FF-118` `oauth-check`, and
-//! `FF-162`/`FF-164` `devcontainer-check`.
+//! `FF-112` cloud leases, `FF-113` `layout-check`, `FF-118` `oauth-check`,
+//! `FF-122` `dispatch-check`, `FF-162`/`FF-164` `devcontainer-check`, and
+//! deterministic `archive-pack`/`archive-verify`.
 
 mod cli;
 
@@ -63,6 +64,15 @@ fn print_help() {
     );
     println!("  srx-remote cloud-list --state-dir <path> [--json]");
     println!("  srx-remote cloud-reap --state-dir <path> [--now-ns <i64>] [--json]");
+    println!(
+        "  srx-remote dispatch-check --host-id <id> --transport <ssh|vsock|iroh|quic> [--host-egress airgap|lan|internet] [--required-egress airgap|lan|internet] [--unhealthy] [--cargo-arg <arg>]... [--isolated-target-dir <path>] [--json]"
+    );
+    println!(
+        "  srx-remote archive-pack --dir <path> --out <path> [--max-archive-bytes <u64>] [--max-file-count <u32>] [--json]"
+    );
+    println!(
+        "  srx-remote archive-verify --file <path> [--expected-sha256 <hex64>] [--max-archive-bytes <u64>] [--max-file-count <u32>] [--json]"
+    );
     println!("  srx-remote --help");
     println!("  srx-remote --version");
 }
@@ -86,7 +96,7 @@ pub(crate) fn set_once<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<()
     Ok(())
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -96,7 +106,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn parse_hex_32(raw: &str, label: &str) -> Result<[u8; 32], String> {
+pub(crate) fn parse_hex_32(raw: &str, label: &str) -> Result<[u8; 32], String> {
     let bytes = raw.as_bytes();
     if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
         return Err(format!("invalid {label}: expected 64 ASCII hex characters"));
@@ -1110,8 +1120,11 @@ fn main() -> ExitCode {
         Some("cloud-provision") => cli::cmd_cloud_provision(&args[1..]),
         Some("cloud-list") => cli::cmd_cloud_list(&args[1..]),
         Some("cloud-reap") => cli::cmd_cloud_reap(&args[1..]),
+        Some("dispatch-check") => cli::cmd_dispatch_check(&args[1..]),
+        Some("archive-pack") => cli::cmd_archive_pack(&args[1..]),
+        Some("archive-verify") => cli::cmd_archive_verify(&args[1..]),
         Some(other) => Err(format!(
-            "unknown subcommand '{other}'; expected env-sync, env-list, env-clear, forward-check, forward-list, forward-revoke, wsl-check, layout-check, ssh-check, oauth-check, devcontainer-check, cloud-provision, cloud-list, or cloud-reap"
+            "unknown subcommand '{other}'; expected env-sync, env-list, env-clear, forward-check, forward-list, forward-revoke, wsl-check, layout-check, ssh-check, oauth-check, devcontainer-check, cloud-provision, cloud-list, cloud-reap, dispatch-check, archive-pack, or archive-verify"
         )),
     };
     match res {

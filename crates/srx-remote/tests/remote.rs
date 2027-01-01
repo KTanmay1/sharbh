@@ -1100,3 +1100,276 @@ max_spend_micro_usd = 500000
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn cli_dispatch_check_and_archive_roundtrip_enforce_ff122_and_mesh_caps()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-remote");
+    let raw_dir =
+        std::env::temp_dir().join(format!("srx-remote-disp-arch-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&raw_dir)?;
+    let dir = std::fs::canonicalize(&raw_dir)?;
+
+    // FF-122: fail-closed dispatch defaults and Cargo offload validation.
+    for bad_dispatch in [
+        vec!["dispatch-check", "--host-id", "build-eu", "--transport", "iroh"],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--required-egress",
+            "internet",
+        ],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--unhealthy",
+        ],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "tcp",
+            "--host-egress",
+            "lan",
+        ],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--cargo-arg",
+            "--config",
+            "--isolated-target-dir",
+            "/var/cache/srx/target",
+        ],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--cargo-arg",
+            "-Z",
+            "--isolated-target-dir",
+            "/var/cache/srx/target",
+        ],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--cargo-arg",
+            "+nightly",
+            "--isolated-target-dir",
+            "/var/cache/srx/target",
+        ],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--cargo-arg",
+            "--target-dir",
+            "--isolated-target-dir",
+            "/var/cache/srx/target",
+        ],
+    ] {
+        let out = Command::new(bin).args(&bad_dispatch).output()?;
+        assert!(
+            !out.status.success(),
+            "expected dispatch-check failure for {bad_dispatch:?}"
+        );
+    }
+
+    let ok_disp = Command::new(bin)
+        .args([
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+            "--host-egress",
+            "lan",
+            "--required-egress",
+            "lan",
+            "--cargo-arg",
+            "test",
+            "--cargo-arg",
+            "--release",
+            "--isolated-target-dir",
+            "/var/cache/srx/target",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        ok_disp.status.success(),
+        "dispatch-check failed: {}",
+        String::from_utf8_lossy(&ok_disp.stderr)
+    );
+    let dj: serde_json::Value = serde_json::from_slice(&ok_disp.stdout)?;
+    assert_eq!(dj["verified"].as_bool(), Some(true));
+    assert_eq!(dj["cargo_offload_validated"].as_bool(), Some(true));
+    assert_eq!(
+        dj["phase1_fetch_args"],
+        serde_json::json!(["fetch", "--locked"])
+    );
+    let p2 = dj["phase2_offline_args"]
+        .as_array()
+        .ok_or("missing phase2_offline_args")?;
+    assert!(p2.iter().any(|v| v.as_str() == Some("--offline")));
+
+    // Deterministic archive pack/verify roundtrip.
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("sub"))?;
+    std::fs::write(src.join("a.txt"), "alpha\n")?;
+    std::fs::write(src.join("sub/b.txt"), "beta\n")?;
+    let tar1 = dir.join("out1.tar");
+    let tar2 = dir.join("out2.tar");
+
+    let p1 = Command::new(bin)
+        .args([
+            "archive-pack",
+            "--dir",
+            src.to_string_lossy().as_ref(),
+            "--out",
+            tar1.to_string_lossy().as_ref(),
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        p1.status.success(),
+        "archive-pack 1 failed: {}",
+        String::from_utf8_lossy(&p1.stderr)
+    );
+    let p2_out = Command::new(bin)
+        .args([
+            "archive-pack",
+            "--dir",
+            src.to_string_lossy().as_ref(),
+            "--out",
+            tar2.to_string_lossy().as_ref(),
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        p2_out.status.success(),
+        "archive-pack 2 failed: {}",
+        String::from_utf8_lossy(&p2_out.stderr)
+    );
+    let pj1: serde_json::Value = serde_json::from_slice(&p1.stdout)?;
+    let pj2: serde_json::Value = serde_json::from_slice(&p2_out.stdout)?;
+    let sha1 = pj1["sha256"].as_str().ok_or("missing sha256")?.to_owned();
+    assert_eq!(Some(sha1.as_str()), pj2["sha256"].as_str());
+    assert_eq!(std::fs::read(&tar1)?, std::fs::read(&tar2)?);
+
+    let ok_ver = Command::new(bin)
+        .args([
+            "archive-verify",
+            "--file",
+            tar1.to_string_lossy().as_ref(),
+            "--expected-sha256",
+            &sha1,
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        ok_ver.status.success(),
+        "archive-verify failed: {}",
+        String::from_utf8_lossy(&ok_ver.stderr)
+    );
+    let vj: serde_json::Value = serde_json::from_slice(&ok_ver.stdout)?;
+    assert_eq!(vj["valid"].as_bool(), Some(true));
+    assert_eq!(vj["digest_verified"].as_bool(), Some(true));
+    assert_eq!(vj["file_count"].as_u64(), Some(2));
+
+    let wrong_sha = "d".repeat(64);
+    assert!(
+        !Command::new(bin)
+            .args([
+                "archive-verify",
+                "--file",
+                tar1.to_string_lossy().as_ref(),
+                "--expected-sha256",
+                &wrong_sha,
+            ])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(
+        !Command::new(bin)
+            .args([
+                "archive-verify",
+                "--file",
+                tar1.to_string_lossy().as_ref(),
+                "--max-file-count",
+                "1",
+            ])
+            .output()?
+            .status
+            .success()
+    );
+    let mut tampered = std::fs::read(&tar1)?;
+    tampered[0] ^= 0xFF;
+    let tampered_path = dir.join("tampered.tar");
+    std::fs::write(&tampered_path, tampered)?;
+    assert!(
+        !Command::new(bin)
+            .args([
+                "archive-verify",
+                "--file",
+                tampered_path.to_string_lossy().as_ref(),
+            ])
+            .output()?
+            .status
+            .success()
+    );
+
+    #[cfg(unix)]
+    {
+        let sym_src = dir.join("src-sym");
+        std::fs::create_dir_all(&sym_src)?;
+        std::os::unix::fs::symlink(src.join("a.txt"), sym_src.join("link.txt"))?;
+        let sym_out = dir.join("sym.tar");
+        assert!(
+            !Command::new(bin)
+                .args([
+                    "archive-pack",
+                    "--dir",
+                    sym_src.to_string_lossy().as_ref(),
+                    "--out",
+                    sym_out.to_string_lossy().as_ref(),
+                ])
+                .output()?
+                .status
+                .success()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
