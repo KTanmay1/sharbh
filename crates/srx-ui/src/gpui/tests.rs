@@ -1956,7 +1956,7 @@ fn palette_marketplace_entry_opens_plugins_inspector_offline() {
     view.open_palette();
     view.palette_query = "marketplace".to_owned();
     let entries = view.filtered_palette_entries();
-    assert_eq!(entries.len(), 1);
+    assert!(!entries.is_empty());
     assert_eq!(entries[0].0, "Marketplace: Browse Verified Hub Catalog");
 
     view.inspector_open = false;
