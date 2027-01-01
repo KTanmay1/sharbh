@@ -173,7 +173,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/speculate.md](./design/speculate.md) — Opt-in AC-only Speculative Drafts and bounded `srx-dream` worker (`RFC-H1B`, draft).\n\
              * [design/checkers.md](./design/checkers.md) — `Lane 1` `.wasm` checker lifecycle, canonical `ReplayTapeV2`, and gated OCC (`RFC-H1C`).\n\
              * [design/envelopes.md](./design/envelopes.md) — Delegated Policy Envelopes, dev/prod loops, and ratified A2A contracts (`RFC-H2`, draft).\n\
-             * [design/evolution.md](./design/evolution.md) — Off-box GPU LoRA, value ranking, and non-widening evolution (`RFC-H3`, draft).\n\
+             * [design/evolution.md](./design/evolution.md) — Off-box GPU LoRA, value ranking, and non-widening evolution (`RFC-H3`).\n\
              * [design/storage.md](./design/storage.md) — Lean disk-bounded developer workflow across the four repositories.\n\
              * [design/switchblade.md](./design/switchblade.md) — Deep-link ingress and fast palette summon.\n\
              * [design/contracts.md](./design/contracts.md) — Cross-repo contracts and expand-migrate-contract DAGs.\n\
@@ -313,7 +313,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Speculative Drafts and AC power gate (`RFC-H1B`, draft):** [design/speculate.md](./design/speculate.md)\n\
              * **`Lane 1` `.wasm` checkers and canonical `ReplayTapeV2` (`RFC-H1C`):** [design/checkers.md](./design/checkers.md)\n\
              * **Delegated Policy Envelopes and A2A ratification (`RFC-H2`, draft):** [design/envelopes.md](./design/envelopes.md)\n\
-             * **Off-box GPU LoRA and non-widening evolution (`RFC-H3`, draft):** [design/evolution.md](./design/evolution.md)\n\
+             * **Off-box GPU LoRA and non-widening evolution (`RFC-H3`):** [design/evolution.md](./design/evolution.md)\n\
              * **Disk-bounded multi-repo workflow:** [design/storage.md](./design/storage.md)\n\
              * **Deep-link ingress and palette summon:** [design/switchblade.md](./design/switchblade.md)\n\
              * **Cross-repo contracts:** [design/contracts.md](./design/contracts.md)\n\

@@ -2,10 +2,10 @@
 
 * **Author:** Sarvex ☠ Jatasra (@sarvex) <sarvex.jatasra@gmail.com>
 * **Version:** `0.0.1`
-* **Status:** Draft (`v0.4.0+` Off-Box GPU RFC)
+* **Status:** Implemented (`ec0cd93ef`, `6172bd434`, `2c1cd1df1`, [ADR-0053](../adr/0053-evolution.md))
 * **Date:** `2027-01-01`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **References:** [Design Index](./README.md) | [HAVO Umbrella](./havo.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [RFC-H1C Checkers](./checkers.md) | [RFC-H2 Envelopes](./envelopes.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Frontier](./frontier.md) | [Convergence](./convergence.md) | [Enterprise](./enterprise.md) | [Business Model](./business.md) | [ADR-0020: Commercial](../adr/0020-commercial.md) | [ADR-0033: Mandrh](../adr/0033-mandrh.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0049: Speculate](../adr/0049-speculate.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
+* **References:** [Design Index](./README.md) | [HAVO Umbrella](./havo.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [RFC-H1C Checkers](./checkers.md) | [RFC-H2 Envelopes](./envelopes.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Frontier](./frontier.md) | [Convergence](./convergence.md) | [Enterprise](./enterprise.md) | [Business Model](./business.md) | [ADR-0020: Commercial](../adr/0020-commercial.md) | [ADR-0033: Mandrh](../adr/0033-mandrh.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0049: Speculate](../adr/0049-speculate.md) | [ADR-0053: Evolution](../adr/0053-evolution.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
 
 ---
 
@@ -70,9 +70,15 @@ Training on raw execution traces or deploying learned weights carelessly introdu
 
 ## Open Questions
 
-* **`OQ-H3-1` (Weight transport):** Which authenticated direct transfer path (`mTLS` artifact store or OCI registry) carries `100–500 MiB` adapters outside `SelfHostedIrohRelay`?
-* **`OQ-H3-2` (Canary corpus size):** How many synthetic canary secrets per nightly LoRA run establish acceptable false-negative bounds before promotion?
-* **`OQ-H3-3` (Retention window):** Should superseded LoRA adapter weights retain `2` rollback generations or `7` calendar days in off-box CAS?
+* **`OQ-H3-1` (Resolved — Weight transport):** Off-box adapter weights use `LoraWeightTransport::MtlsArtifactStore` or `LoraWeightTransport::OciRegistry`. `SelfHostedIrohRelay` is disallowed.
+* **`OQ-H3-2` (Resolved — Canary corpus size):** Nightly LoRA promotion requires `MIN_LORA_CANARY_CORPUS_SIZE = 64` synthetic canaries with `leaks_found == 0`.
+* **`OQ-H3-3` (Resolved — Retention window):** Superseded LoRA weights retain `LORA_ROLLBACK_RETENTION_GENERATIONS = 2` rollback generations in off-box CAS.
+
+### Delivery Status
+
+* **Commit 1 (`ec0cd93ef`):** Added `srx-proto::evolution` (`EXT_CAP_EVOLUTION_V1`, `0x0BE4..=0x0BE9`), Cedar `inv-evolution-1..5`, `EvolutionExtV1` (`"srx_evolution_v1"`), and `KERNEL_V27_DDL` (`105` tables).
+* **Commit 2 (`6172bd434`):** Added off-box GPU seams across `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, and `srx-dream`.
+* **Commit 3 (`2c1cd1df1`):** Wired `srxd` RPCs (`Lane::Control` `< 5 s` freeze on `0x0BE9`), `srx evolution` CLI, `srx diag top` counters, and `0 B JS` `srx-web` `/evolution`.
 
 ---
 

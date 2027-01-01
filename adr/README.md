@@ -9,7 +9,7 @@
 These records lock Sharbh's foundation crates and runtime boundaries. Each record documents trade-offs, a first-party library or fork path, future enhancements, rejected options, and an exit trigger.
 
 <!-- srx:sync:start:adr_index_summary -->
-* **Records:** 52 (49 Accepted, 3 Proposed) | **Version:** `0.0.1`
+* **Records:** 53 (50 Accepted, 3 Proposed) | **Version:** `0.0.1`
 
 | ID | Title | Status | Scope |
 | :--- | :--- | :--- | :--- |
@@ -65,6 +65,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0050](./0050-checkers.md) | Lane 1 Wasm Checker Lifecycle, Canonical ReplayTapeV2, and Contention-Gated OCC (`RFC-H1C`) | **Accepted** | `EXT_CAP_CHECKER_LIB_V1`, `HAVO` tail `0x0DF6..=0x0DF8`, `KERNEL_V25_DDL` (`99` tables), `inv-checker-1..3`, `"srx_checker_lib_v1"` audit `ext_jcs`, canonical `ReplayTapeV2` unification, `srx-telemetry` counters, `srxd` broker helpers, `srx checker` CLI, and `0 B JS` `srx-web` `/checkers` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
 | [ADR-0051](./0051-chrome.md) | Pointer-Desktop Icon-First Minimal Canvas and Anomaly-Loud Chrome | **Accepted** | — |
 | [ADR-0052](./0052-envelopes.md) | Delegated Policy Envelopes, Dev/Prod Loops, and Ratified A2A Contracts (`RFC-H2`) | **Accepted** | `EXT_CAP_DELEGATED_POLICY_V1`, `EXT_CAP_A2A_CONTRACT_V1`, `HAVO` tail `0x0DF9..=0x0DFF`, `KERNEL_V26_DDL` (`102` tables), `inv-envelope-1..5`, `"srx_envelope_v1"` audit `ext_jcs`, tighten-only overlay verification, `A2A` `TrustRank 0` gate, `srx-telemetry` counters, `srxd` `Lane::Control` revoke, `srx envelope` and `srx ratify` CLI, and `0 B JS` `srx-web` `/envelopes` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-agent`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
+| [ADR-0053](./0053-evolution.md) | Off-Box GPU LoRA Adaptation, Value Ranking, and Non-Widening Evolution (`RFC-H3`) | **Accepted** | `EXT_CAP_EVOLUTION_V1`, `DREAM` range `0x0BE4..=0x0BE9`, `KERNEL_V27_DDL` (`105` tables), `inv-evolution-1..5`, `"srx_evolution_v1"` audit `ext_jcs`, off-box `>= 64 GiB` GPU LoRA dispatch, `ChangeValueRanker` (`SearchUsdCap <= 2x`), `cedar_smt` non-widening proof, `>= 64`-canary gate, `srxd` `Lane::Control` freeze, `srx evolution` CLI, `srx diag top` counters, and `0 B JS` `srx-web` `/evolution` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web`). |
 <!-- srx:sync:end:adr_index_summary -->
 
 ## First-Party Library and Fork Policy

@@ -47,18 +47,19 @@ The kernel schema contract is the forward-only ladder `1..25` in `crates/srx-sto
 | `24` | `1` | `97` | `speculative_prebuilds` | [speculate.md](../design/speculate.md), [ADR-0049](./0049-speculate.md) |
 | `25` | `2` | `99` | `checker_library_stats` and `symbol_edit_leases` | [checkers.md](../design/checkers.md), [ADR-0050](./0050-checkers.md) |
 | `26` | `3` | `102` | `delegated_envelopes`, `ratification_proposals`, and `a2a_contract_negotiations` (plus `trg_org_policy_state_delegated_monotonic`) | [envelopes.md](../design/envelopes.md), [ADR-0052](./0052-envelopes.md) |
+| `27` | `3` | `105` | `lora_adapters`, `evolution_candidates`, and `search_value_budgets` (plus `trg_org_policy_state_evolution_monotonic`) | [evolution.md](../design/evolution.md), [ADR-0053](./0053-evolution.md) |
 
 ### Open and Migration Behavior
 
-* A new database runs all DDL in one transaction and sets `user_version = 26`.
-* A database at `1..25` first gets one backup file, `<db>.pre-v26.bak`. Then each version step runs in its own transaction.
+* A new database runs all DDL in one transaction and sets `user_version = 27`.
+* A database at `1..26` first gets one backup file, `<db>.pre-v27.bak`. Then each version step runs in its own transaction.
 * A failed step restores the backup.
-* The store refuses a `user_version` above `26`.
+* The store refuses a `user_version` above `27`.
 * There is no downgrade migration.
 
 ### Release Labels
 
-The `ddl.rs` comments give `v0.2.0`, `v0.3.0`, and `v0.4.0` labels to versions `2`, `3`, and `4`. These labels do not gate the DDL. Each build creates all `102` tables.
+The `ddl.rs` comments give `v0.2.0`, `v0.3.0`, and `v0.4.0` labels to versions `2`, `3`, and `4`. These labels do not gate the DDL. Each build creates all `105` tables.
 
 ### Other Stores
 

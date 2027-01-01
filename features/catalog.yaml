@@ -1519,24 +1519,43 @@ capabilities:
 
   - id: offbox-gpu-lora-evolution
     domain: verification
-    title: "Off-Box GPU Adaptation and Value Ranking Proposal"
-    summary: "Proposes optional off-box adapter training and probabilistic ranking under strict non-widening policy boundaries."
-    maturity: draft_rfc
-    target_release: draft
+    title: "Off-Box GPU Adaptation and Value Ranking"
+    summary: "Ships off-box GPU LoRA contracts, heuristic value ranking, canary gates, and non-widening policy proofs."
+    maturity: built_today
+    target_release: v0.4.0
     surfaces:
       - cli
       - desktop
+      - web
     parity_pages:
       - /benchmarks/
+    adrs:
+      - ADR-0053
     design_docs:
       - design/evolution.md
     specs:
       - specs/verify.md
       - features/frontier.md
     crates:
-      - srx-verify
+      - srx-proto
+      - srx-policy
+      - srx-kernel
+      - srx-store
+      - srx-telemetry
+      - srx-remote
       - srx-llm
-      - srx-cluster
+      - srx-agent
+      - srx-verify
+      - srx-oracle
+      - srx-dream
+      - srxd
+      - srx
+      - srx-web
+    evidence:
+      - crates/srx-store/src/evolution.rs
+      - crates/srx-policy/tests/evolution_policy.rs
+      - crates/srxd/tests/evolution_rpc_e2e.rs
+      - crates/srx-web/tests/evolution_web_e2e.rs
 
   - id: git3-cow-worktrees
     domain: vcs
