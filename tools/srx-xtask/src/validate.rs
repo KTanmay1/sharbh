@@ -82,7 +82,7 @@ fn check_abi_file_markers(
         ));
         return;
     }
-    let text = match fs::read_to_string(&path) {
+    let text = match crate::dispatch::read_regular_utf8_capped(&path, MAX_SOURCE_SCAN_BYTES) {
         Ok(t) => t,
         Err(e) => {
             errors.push(format!("Cannot read ABI counter file '{rel}': {e}"));
@@ -1594,7 +1594,7 @@ fn check_website_propagation_triggers(repo_root: &Path, errors: &mut Vec<String>
         if !path.is_file() {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Ok(text) = crate::dispatch::read_regular_utf8_capped(&path, MAX_MANIFEST_BYTES) else {
             errors.push(format!("Cannot read workflow '{rel}'."));
             continue;
         };
@@ -1641,6 +1641,8 @@ fn is_bidi_control(c: char) -> bool {
 const MAX_SVG_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_GITMODULES_BYTES: u64 = 256 * 1024;
+const MAX_VENDOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ALLOWED_SIGNERS_BYTES: u64 = 64 * 1024;
 
 fn check_no_shell_scripts(repo_root: &Path, errors: &mut Vec<String>) {
     let mut forbidden = Vec::new();
@@ -1829,7 +1831,9 @@ fn check_workspace_hygiene(repo_root: &Path, errors: &mut Vec<String>) {
             .unwrap_or(&manifest_path)
             .to_string_lossy()
             .replace('\\', "/");
-        let Ok(content) = fs::read_to_string(&manifest_path) else {
+        let Ok(content) =
+            crate::dispatch::read_regular_utf8_capped(&manifest_path, MAX_MANIFEST_BYTES)
+        else {
             errors.push(format!("Cannot read {manifest_rel}."));
             continue;
         };
@@ -1958,7 +1962,9 @@ fn check_srx_web_unsafe_boundary(crate_dir: &Path, errors: &mut Vec<String>) {
             return;
         }
         Ok(_) => {
-            let Ok(text) = fs::read_to_string(&lib_rs) else {
+            let Ok(text) =
+                crate::dispatch::read_regular_utf8_capped(&lib_rs, MAX_SOURCE_SCAN_BYTES)
+            else {
                 errors.push("Cannot read crates/srx-web/src/lib.rs.".to_owned());
                 return;
             };
@@ -2019,7 +2025,8 @@ fn walk_srx_web_rs(src_root: &Path, dir: &Path, depth: usize, errors: &mut Vec<S
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Ok(text) = crate::dispatch::read_regular_utf8_capped(&path, MAX_SOURCE_SCAN_BYTES)
+        else {
             errors.push(format!("Cannot read crates/srx-web/src/{rel}."));
             continue;
         };
@@ -2454,8 +2461,8 @@ fn collect_vendor_tree_files(
                 .map_err(|e| format!("strip_prefix failed for '{}': {e}", path.display()))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let bytes =
-                fs::read(&path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
+            let bytes = crate::dispatch::read_regular_bytes_capped(&path, MAX_VENDOR_FILE_BYTES)
+                .map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
             out.push((rel, bytes));
         } else {
             return Err(format!(
@@ -2559,7 +2566,8 @@ fn check_vendor_provenance(repo_root: &Path, errors: &mut Vec<String>) {
         }
     }
 
-    let prov_text = match fs::read_to_string(&prov_path) {
+    let prov_text = match crate::dispatch::read_regular_utf8_capped(&prov_path, MAX_MANIFEST_BYTES)
+    {
         Ok(t) => t,
         Err(e) => {
             errors.push(format!("vendor/PROVENANCE.yaml missing or unreadable: {e}"));
@@ -2574,8 +2582,14 @@ fn check_vendor_provenance(repo_root: &Path, errors: &mut Vec<String>) {
         }
     };
 
-    let notice_text = fs::read_to_string(repo_root.join("NOTICE")).unwrap_or_default();
-    let reuse_text = fs::read_to_string(repo_root.join("REUSE.toml")).unwrap_or_default();
+    let notice_text =
+        crate::dispatch::read_regular_utf8_capped(&repo_root.join("NOTICE"), MAX_MANIFEST_BYTES)
+            .unwrap_or_default();
+    let reuse_text = crate::dispatch::read_regular_utf8_capped(
+        &repo_root.join("REUSE.toml"),
+        MAX_MANIFEST_BYTES,
+    )
+    .unwrap_or_default();
     if !reuse_text.contains("vendor/PROVENANCE.yaml") {
         errors.push("REUSE.toml must annotate 'vendor/PROVENANCE.yaml'.".to_owned());
     }
@@ -2668,7 +2682,7 @@ fn check_vendor_provenance(repo_root: &Path, errors: &mut Vec<String>) {
             continue;
         }
         let cargo_toml_path = crate_dir.join("Cargo.toml");
-        match fs::read_to_string(&cargo_toml_path) {
+        match crate::dispatch::read_regular_utf8_capped(&cargo_toml_path, MAX_MANIFEST_BYTES) {
             Ok(cargo_text) => {
                 let (pkg_name, pkg_ver, publish_false) = parse_package_manifest_meta(&cargo_text);
                 if pkg_name.as_deref() != Some(name.as_str()) {
@@ -2713,7 +2727,7 @@ fn check_vendor_provenance(repo_root: &Path, errors: &mut Vec<String>) {
                 ));
                 continue;
             }
-            match fs::read_to_string(&mod_path) {
+            match crate::dispatch::read_regular_utf8_capped(&mod_path, MAX_SOURCE_SCAN_BYTES) {
                 Ok(content) => {
                     let has_header = content
                         .lines()
@@ -2798,7 +2812,8 @@ fn check_cleanroom_assets(repo_root: &Path, errors: &mut Vec<String>) {
 
     let deny_path = repo_root.join("deny.toml");
     if deny_path.is_file()
-        && let Ok(content) = fs::read_to_string(&deny_path)
+        && let Ok(content) =
+            crate::dispatch::read_regular_utf8_capped(&deny_path, MAX_MANIFEST_BYTES)
     {
         let active: String = content
             .lines()
@@ -3177,7 +3192,8 @@ fn check_toml_files(repo_root: &Path, errors: &mut Vec<String>) {
         "rust-toolchain.toml",
     ] {
         let path = repo_root.join(rel);
-        let Ok(content) = fs::read_to_string(&path) else {
+        let Ok(content) = crate::dispatch::read_regular_utf8_capped(&path, MAX_MANIFEST_BYTES)
+        else {
             errors.push(format!("Missing or unreadable file '{rel}'."));
             continue;
         };
@@ -3304,7 +3320,7 @@ fn check_toml_balance(text: &str) -> Result<(), String> {
 fn check_wxs_manifest(repo_root: &Path, errors: &mut Vec<String>) {
     let rel = "scripts/sharbh.wxs";
     let path = repo_root.join(rel);
-    let Ok(content) = fs::read_to_string(&path) else {
+    let Ok(content) = crate::dispatch::read_regular_utf8_capped(&path, MAX_MANIFEST_BYTES) else {
         errors.push(format!("Missing or unreadable WiX manifest '{rel}'."));
         return;
     };
@@ -3751,7 +3767,8 @@ fn check_shop_catalog(repo_root: &Path, errors: &mut Vec<String>) {
         ));
         return;
     }
-    let Ok(text) = fs::read_to_string(&catalog_path) else {
+    let Ok(text) = crate::dispatch::read_regular_utf8_capped(&catalog_path, MAX_SHOP_CATALOG_BYTES)
+    else {
         errors.push("Cannot read brand/shop/catalog.yaml as UTF-8.".to_owned());
         return;
     };
@@ -3873,10 +3890,11 @@ fn check_shop_catalog(repo_root: &Path, errors: &mut Vec<String>) {
             checkout_origin
         ));
     }
-    let version = fs::read_to_string(repo_root.join("VERSION"))
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
+    let version =
+        crate::dispatch::read_regular_utf8_capped(&repo_root.join("VERSION"), MAX_MANIFEST_BYTES)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
     if version.starts_with("0.0.") && launch_state.as_deref() != Some("staged") {
         errors.push(format!(
             "brand/shop/catalog.yaml must keep launch_state: staged during VERSION {version} (got {:?}).",
@@ -3922,7 +3940,8 @@ fn check_git_hooks(repo_root: &Path, errors: &mut Vec<String>) {
     for name in crate::hook::HOOK_NAMES {
         let rel = format!(".githooks/{name}");
         let path = repo_root.join(&rel);
-        let Ok(content) = fs::read_to_string(&path) else {
+        let Ok(content) = crate::dispatch::read_regular_utf8_capped(&path, MAX_MANIFEST_BYTES)
+        else {
             errors.push(format!("Missing Git hook '{rel}'."));
             continue;
         };
@@ -3947,7 +3966,8 @@ fn check_allowed_signers(repo_root: &Path, errors: &mut Vec<String>) {
         errors.push(".srx/allowed_signers must be a regular file (not a symlink).".to_owned());
         return;
     }
-    let Ok(content) = fs::read_to_string(&path) else {
+    let Ok(content) = crate::dispatch::read_regular_utf8_capped(&path, MAX_ALLOWED_SIGNERS_BYTES)
+    else {
         errors.push("Cannot read .srx/allowed_signers.".to_owned());
         return;
     };
@@ -3985,13 +4005,14 @@ fn check_allowed_signers(repo_root: &Path, errors: &mut Vec<String>) {
 fn check_codeowners(repo_root: &Path, errors: &mut Vec<String>) {
     let co_path = repo_root.join(".github/CODEOWNERS");
     let root_manifest = repo_root.join("Cargo.toml");
-    let is_workspace = fs::read_to_string(&root_manifest)
-        .map(|c| {
-            c.lines()
-                .map(strip_toml_comment)
-                .any(|l| l.trim() == "[workspace]")
-        })
-        .unwrap_or(false);
+    let is_workspace =
+        crate::dispatch::read_regular_utf8_capped(&root_manifest, MAX_MANIFEST_BYTES)
+            .map(|c| {
+                c.lines()
+                    .map(strip_toml_comment)
+                    .any(|l| l.trim() == "[workspace]")
+            })
+            .unwrap_or(false);
     let meta = match fs::symlink_metadata(&co_path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -4332,7 +4353,8 @@ fn is_non_empty_dir(path: &Path) -> bool {
 fn check_zero_entitlement_tree(repo_root: &Path, tree_root: &Path, errors: &mut Vec<String>) {
     let root_manifest = tree_root.join("Cargo.toml");
     if root_manifest.is_file()
-        && let Ok(text) = fs::read_to_string(&root_manifest)
+        && let Ok(text) =
+            crate::dispatch::read_regular_utf8_capped(&root_manifest, MAX_MANIFEST_BYTES)
         && text.contains("sharbh-enterprise")
     {
         let rel = root_manifest
@@ -4358,7 +4380,8 @@ fn check_zero_entitlement_tree(repo_root: &Path, tree_root: &Path, errors: &mut 
             }
             Ok(m) if m.file_type().is_dir() => {
                 for manifest in read_crate_manifests(repo_root, &crates_dir, errors) {
-                    if let Ok(text) = fs::read_to_string(&manifest)
+                    if let Ok(text) =
+                        crate::dispatch::read_regular_utf8_capped(&manifest, MAX_MANIFEST_BYTES)
                         && text.contains("sharbh-enterprise")
                     {
                         let rel = manifest
@@ -4490,7 +4513,8 @@ fn walk_zero_entitlement_rs(
                 continue;
             }
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Ok(text) = crate::dispatch::read_regular_utf8_capped(&path, MAX_SOURCE_SCAN_BYTES)
+        else {
             continue;
         };
         for token in PROHIBITED_ENTITLEMENT_TOKENS {
@@ -4545,7 +4569,10 @@ fn check_submodule_file_parity(repo_root: &Path, strict: bool, errors: &mut Vec<
         if !repo_root.join(sentinel).is_file() {
             continue;
         }
-        let Ok(canon_bytes) = fs::read(repo_root.join(canon_rel)) else {
+        let Ok(canon_bytes) = crate::dispatch::read_regular_bytes_capped(
+            &repo_root.join(canon_rel),
+            MAX_SOURCE_SCAN_BYTES,
+        ) else {
             continue;
         };
         let sub_path = repo_root.join(sub_rel);
@@ -4553,13 +4580,15 @@ fn check_submodule_file_parity(repo_root: &Path, strict: bool, errors: &mut Vec<
             Ok(meta) if meta.file_type().is_symlink() => Err(format!(
                 "Cross-Vyuha theme mirror '{sub_rel}' cannot be a symlink."
             )),
-            Ok(_) => match fs::read(&sub_path) {
-                Ok(bytes) if bytes == canon_bytes => Ok(()),
-                Ok(_) => Err(format!(
-                    "Cross-Vyuha theme drift: '{sub_rel}' differs from '{canon_rel}'."
-                )),
-                Err(e) => Err(format!("Cannot read '{sub_rel}': {e}")),
-            },
+            Ok(_) => {
+                match crate::dispatch::read_regular_bytes_capped(&sub_path, MAX_SOURCE_SCAN_BYTES) {
+                    Ok(bytes) if bytes == canon_bytes => Ok(()),
+                    Ok(_) => Err(format!(
+                        "Cross-Vyuha theme drift: '{sub_rel}' differs from '{canon_rel}'."
+                    )),
+                    Err(e) => Err(format!("Cannot read '{sub_rel}': {e}")),
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
                 "Cross-Vyuha theme missing: '{sub_rel}' is required."
             )),
@@ -4574,10 +4603,16 @@ fn check_submodule_file_parity(repo_root: &Path, strict: bool, errors: &mut Vec<
 fn check_trinity_nx_parity(repo_root: &Path, errors: &mut Vec<String>) {
     const CANON_CSS: &str = "tools/srx-site/assets/nx.css";
     const CANON_RS: &str = "tools/srx-site/src/nx.rs";
-    let Ok(canon_css) = fs::read(repo_root.join(CANON_CSS)) else {
+    let Ok(canon_css) = crate::dispatch::read_regular_bytes_capped(
+        &repo_root.join(CANON_CSS),
+        MAX_SOURCE_SCAN_BYTES,
+    ) else {
         return;
     };
-    let Ok(canon_rs) = fs::read(repo_root.join(CANON_RS)) else {
+    let Ok(canon_rs) = crate::dispatch::read_regular_bytes_capped(
+        &repo_root.join(CANON_RS),
+        MAX_SOURCE_SCAN_BYTES,
+    ) else {
         return;
     };
     let targets: &[(&str, &str, &str)] = &[
@@ -4601,14 +4636,20 @@ fn check_trinity_nx_parity(repo_root: &Path, errors: &mut Vec<String>) {
         if !repo_root.join(sentinel).is_file() {
             continue;
         }
-        match fs::read(repo_root.join(css_rel)) {
+        match crate::dispatch::read_regular_bytes_capped(
+            &repo_root.join(css_rel),
+            MAX_SOURCE_SCAN_BYTES,
+        ) {
             Ok(bytes) if bytes == canon_css => {}
             Ok(_) => errors.push(format!(
                 "Cross-Trinity nx.css drift: '{css_rel}' differs from '{CANON_CSS}'."
             )),
             Err(e) => errors.push(format!("Cannot read '{css_rel}': {e}")),
         }
-        match fs::read(repo_root.join(rs_rel)) {
+        match crate::dispatch::read_regular_bytes_capped(
+            &repo_root.join(rs_rel),
+            MAX_SOURCE_SCAN_BYTES,
+        ) {
             Ok(bytes) if bytes == canon_rs => {}
             Ok(_) => errors.push(format!(
                 "Cross-Trinity nx.rs drift: '{rs_rel}' differs from '{CANON_RS}'."
@@ -4628,7 +4669,10 @@ fn check_trinity_icon_ir_parity(repo_root: &Path, errors: &mut Vec<String>) {
     ];
     let mut canonical = Vec::with_capacity(FILES.len());
     for &name in FILES {
-        let Ok(bytes) = fs::read(repo_root.join(CANON_DIR).join(name)) else {
+        let Ok(bytes) = crate::dispatch::read_regular_bytes_capped(
+            &repo_root.join(CANON_DIR).join(name),
+            MAX_SOURCE_SCAN_BYTES,
+        ) else {
             return;
         };
         canonical.push((name, bytes));
@@ -4656,7 +4700,10 @@ fn check_trinity_icon_ir_parity(repo_root: &Path, errors: &mut Vec<String>) {
                 Ok(m) if m.file_type().is_symlink() => errors.push(format!(
                     "Cross-Trinity icon IR mirror '{rel}' cannot be a symlink."
                 )),
-                Ok(_) => match fs::read(&dst) {
+                Ok(_) => match crate::dispatch::read_regular_bytes_capped(
+                    &dst,
+                    MAX_SOURCE_SCAN_BYTES,
+                ) {
                     Ok(bytes) if bytes == *canon_bytes => {}
                     Ok(_) => errors.push(format!(
                         "Cross-Trinity icon IR drift: '{rel}' differs from '{CANON_DIR}/{name}'."
@@ -4674,7 +4721,9 @@ fn check_trinity_icon_ir_parity(repo_root: &Path, errors: &mut Vec<String>) {
 
 fn check_trinity_og_card_parity(repo_root: &Path, errors: &mut Vec<String>) {
     const CANON: &str = "tools/srx-site/src/og_card.rs";
-    let Ok(canonical) = fs::read(repo_root.join(CANON)) else {
+    let Ok(canonical) =
+        crate::dispatch::read_regular_bytes_capped(&repo_root.join(CANON), MAX_SOURCE_SCAN_BYTES)
+    else {
         return;
     };
     let targets: &[(&str, &str)] = &[
@@ -4690,10 +4739,11 @@ fn check_trinity_og_card_parity(repo_root: &Path, errors: &mut Vec<String>) {
             continue;
         }
         let path = repo_root.join(rel);
-        if !path.exists() {
+        if matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             continue;
         }
-        match fs::read(&path) {
+        match crate::dispatch::read_regular_bytes_capped(&path, MAX_SOURCE_SCAN_BYTES) {
             Ok(bytes) if bytes == canonical => {}
             Ok(_) => errors.push(format!(
                 "Cross-Trinity og_card.rs drift: '{rel}' differs from '{CANON}'."
@@ -4705,7 +4755,9 @@ fn check_trinity_og_card_parity(repo_root: &Path, errors: &mut Vec<String>) {
 
 fn check_trinity_http_parity(repo_root: &Path, errors: &mut Vec<String>) {
     const CANON: &str = "tools/srx-site/src/http.rs";
-    let Ok(canonical) = fs::read(repo_root.join(CANON)) else {
+    let Ok(canonical) =
+        crate::dispatch::read_regular_bytes_capped(&repo_root.join(CANON), MAX_SOURCE_SCAN_BYTES)
+    else {
         return;
     };
     let targets: &[(&str, &str)] = &[
@@ -4721,10 +4773,11 @@ fn check_trinity_http_parity(repo_root: &Path, errors: &mut Vec<String>) {
             continue;
         }
         let path = repo_root.join(rel);
-        if !path.exists() {
+        if matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             continue;
         }
-        match fs::read(&path) {
+        match crate::dispatch::read_regular_bytes_capped(&path, MAX_SOURCE_SCAN_BYTES) {
             Ok(bytes) if bytes == canonical => {}
             Ok(_) => errors.push(format!(
                 "Cross-Trinity http.rs drift: '{rel}' differs from '{CANON}'."
@@ -7011,6 +7064,63 @@ mod nested {
             specs.len(),
             "expected all specs to fail: {errs:?}"
         );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardening_validate_rejects_symlinked_wxs_hooks_and_http_parity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let dir = make_temp("srx-val-symlink-reads")?;
+
+        // 1. Symlinked scripts/sharbh.wxs
+        let scripts_dir = dir.join("scripts");
+        fs::create_dir_all(&scripts_dir)?;
+        let real_wxs = dir.join("real.wxs");
+        fs::write(&real_wxs, "<Wix></Wix>\n")?;
+        symlink(&real_wxs, scripts_dir.join("sharbh.wxs"))?;
+        let mut wxs_errs = Vec::new();
+        super::check_wxs_manifest(&dir, &mut wxs_errs);
+        assert!(
+            wxs_errs.iter().any(|e| e.contains("scripts/sharbh.wxs")),
+            "expected symlinked WiX manifest rejection, got: {wxs_errs:?}"
+        );
+
+        // 2. Symlinked .githooks/pre-commit
+        let hooks_dir = dir.join(".githooks");
+        fs::create_dir_all(&hooks_dir)?;
+        let real_hook = dir.join("real-hook");
+        fs::write(&real_hook, "#!/bin/sh\nexec cargo xtask hook pre-commit\n")?;
+        symlink(&real_hook, hooks_dir.join("pre-commit"))?;
+        let mut hook_errs = Vec::new();
+        super::check_git_hooks(&dir, &mut hook_errs);
+        assert!(
+            hook_errs.iter().any(|e| e.contains(".githooks/pre-commit")),
+            "expected symlinked Git hook rejection, got: {hook_errs:?}"
+        );
+
+        // 3. Symlinked shulni/crates/sn-site/src/http.rs
+        let canon_http = dir.join("tools/srx-site/src/http.rs");
+        fs::create_dir_all(canon_http.parent().ok_or("missing canon parent")?)?;
+        fs::write(&canon_http, "pub fn ok() {}\n")?;
+        let shulni_dir = dir.join("shulni");
+        fs::create_dir_all(&shulni_dir)?;
+        fs::write(shulni_dir.join("Cargo.toml"), "[package]\nname = \"sn\"\n")?;
+        let dst_http = dir.join("shulni/crates/sn-site/src/http.rs");
+        fs::create_dir_all(dst_http.parent().ok_or("missing dst parent")?)?;
+        symlink(&canon_http, &dst_http)?;
+        let mut http_errs = Vec::new();
+        super::check_trinity_http_parity(&dir, &mut http_errs);
+        assert!(
+            http_errs
+                .iter()
+                .any(|e| e.contains("shulni/crates/sn-site/src/http.rs")),
+            "expected symlinked http.rs parity rejection, got: {http_errs:?}"
+        );
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
