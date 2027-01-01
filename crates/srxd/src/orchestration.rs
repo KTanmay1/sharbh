@@ -453,9 +453,12 @@ impl OrchestrationStore {
             }
         }
         if std::fs::symlink_metadata(&target_path).is_ok() {
+            // A leftover directory with no store row is the signature of a
+            // create that stopped between `git worktree add` and the database
+            // insert. Name the recovery step instead of dead-ending.
             return Err(DaemonError::BadRequest(format!(
-                "worktree target already exists: {}",
-                target_path.display()
+                "worktree target already exists: {p}; if it is left over from an interrupted create, remove it with `git worktree remove --force {p}` and `git branch -d {branch}`, then try again",
+                p = target_path.display()
             )));
         }
 
@@ -5221,6 +5224,81 @@ mod tests {
             .unwrap_or_else(|e| panic!("mailbox_check: {e}"));
         assert_eq!(msgs.len(), 1);
         assert!(!msgs[0].body.contains(secret), "stored body leaked secret");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_create_after_interrupted_create_gives_recovery_hint() {
+        let dir =
+            std::env::temp_dir().join(format!("srxd-wtorph-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("f"), "x\n").unwrap_or_else(|e| panic!("write f: {e}"));
+        git(&["add", "f"]);
+        git(&["commit", "-m", "init"]);
+
+        let store = OrchestrationStore::open(&dir.join("state"), repo.clone())
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "orphan".to_owned(),
+                branch: Some("task/orphan".to_owned()),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+
+        // Simulate an interrupted create: drop the store row but keep the Git
+        // worktree and its directory, exactly as a crash between `git worktree
+        // add` and the database insert would leave them.
+        store
+            .worktree_forget(&wt.id)
+            .unwrap_or_else(|e| panic!("worktree_forget: {e}"));
+
+        // Re-creating the same slug must not dead-end. It must name the recovery.
+        let result = store.worktree_create(&WorktreeCreateReq {
+            slug: "orphan".to_owned(),
+            branch: Some("task/orphan".to_owned()),
+            base_ref: Some("HEAD".to_owned()),
+            cow_seed: false,
+        });
+        let Err(err) = result else {
+            panic!("re-create must refuse while the leftover directory exists");
+        };
+        let msg = format!("{err}");
+        let commands: Vec<&str> = msg
+            .split('`')
+            .filter_map(|part| part.strip_prefix("git "))
+            .collect();
+        assert_eq!(commands.len(), 2, "error must name both commands: {msg}");
+
+        // The named commands must work as they are, and then the create succeeds.
+        for command in commands {
+            git(&command.split(' ').collect::<Vec<_>>());
+        }
+        store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "orphan".to_owned(),
+                branch: Some("task/orphan".to_owned()),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("create after the named commands: {e}"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
