@@ -216,6 +216,9 @@ For the locked pre-code feature freeze across `ORCA`, `RSCode`, `OpenCode v2.6.4
 | Edge webhooks and `ScheduledGrantV1` leases | `Native` (`jiff` + OAuth wall) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-bots`, `srx-relay` ([spec](./ingress.md)) |
 | Stateful runtime twins (`4 KiB` scrubbed `OTLP`) | `Native` (`AirgapLocal`) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-sandbox`, `srx-verify` ([spec](./twin.md)) |
 | Speculative background drafts (AC power-gated) | `Native` (`PowerSourceProbe`) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-dream`, `srx-store` ([spec](./speculate.md)) |
+| Zero-config host auto-discovery (read-only) | `Native` (zero credential harvest) | `Partial` | `Partial` | `Partial` | `Partial` | `Partial` | `Partial` | `srx-kernel`, `srxd` ([spec](./defaults.md)) |
+| `Lane 1` Wasm checker lifecycle (`ReplayTapeV2`) | `Native` (OCC + `0 B JS` web) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-verify`, `srx-wasm` ([spec](./checkers.md)) |
+| Delegated policy envelopes and A2A contracts | `Native` (non-widening scopes) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-policy`, `srx-store` ([spec](./envelopes.md)) |
 
 ### 1.19 Internet Wishlist Additions (`W-01`–`W-14` and `U-01`–`U-12`)
 
