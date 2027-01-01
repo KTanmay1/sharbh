@@ -104,6 +104,11 @@ fn decode_lower_hex_32(hex: &str, label: &str) -> Result<[u8; 32], KernelError> 
         };
         out[idx] = (hi << 4) | lo;
     }
+    if out.iter().all(|&b| b == 0) {
+        return Err(KernelError::PolicyDenied(format!(
+            "{label} must not be all-zero"
+        )));
+    }
     Ok(out)
 }
 
@@ -133,7 +138,8 @@ fn validate_allowed_keys(
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(KernelError::PolicyDenied(format!(
-                "{label} contains unknown key '{key}'"
+                "{label} contains unknown key '{}'",
+                super::sanitize_label(key, 64)
             )));
         }
     }
@@ -143,7 +149,8 @@ fn validate_allowed_keys(
 pub(super) fn validate_target_allowlist(target: &str) -> Result<(), KernelError> {
     if !ALLOWED_SHADER_TARGETS.contains(&target) {
         return Err(KernelError::PolicyDenied(format!(
-            "unsupported shader target '{target}'; allowed: wgsl, msl, hlsl, spv"
+            "unsupported shader target '{}'; allowed: wgsl, msl, hlsl, spv",
+            super::sanitize_label(target, 64)
         )));
     }
     Ok(())
@@ -169,8 +176,13 @@ pub fn validate_sn_shader_envelope_json_with_source_len(
         )));
     }
     let expected_bytes = decode_lower_hex_32(expected_source_blake3, "expected_source_blake3")?;
-    let val = parse_json_no_duplicate_keys(json.as_bytes(), MAX_SN_SHADER_JSON_DEPTH)
-        .map_err(|e| KernelError::PolicyDenied(format!("invalid shader envelope JSON: {e}")))?;
+    let val =
+        parse_json_no_duplicate_keys(json.as_bytes(), MAX_SN_SHADER_JSON_DEPTH).map_err(|e| {
+            KernelError::PolicyDenied(format!(
+                "invalid shader envelope JSON: {}",
+                super::sanitize_label(&e.to_string(), 256)
+            ))
+        })?;
     let obj = val
         .as_object()
         .ok_or_else(|| KernelError::PolicyDenied("shader envelope must be a JSON object".into()))?;
@@ -212,6 +224,11 @@ pub fn validate_sn_shader_envelope_json_with_source_len(
             let s = v.as_str().ok_or_else(|| {
                 KernelError::PolicyDenied(format!("shader envelope '{opt_key}' must be a string"))
             })?;
+            if s.trim().is_empty() || s.len() > 128 {
+                return Err(KernelError::PolicyDenied(format!(
+                    "shader envelope '{opt_key}' must be 1..=128 non-empty bytes"
+                )));
+            }
             if s.chars().any(is_disallowed_path_char) {
                 return Err(KernelError::PolicyDenied(format!(
                     "shader envelope '{opt_key}' contains disallowed control/BiDi character"
@@ -219,12 +236,19 @@ pub fn validate_sn_shader_envelope_json_with_source_len(
             }
         }
     }
-    if let Some(v) = obj.get("uniforms")
-        && !v.is_array()
-    {
-        return Err(KernelError::PolicyDenied(
-            "shader envelope 'uniforms' must be an array".to_owned(),
-        ));
+    if let Some(v) = obj.get("uniforms") {
+        let Some(arr) = v.as_array() else {
+            return Err(KernelError::PolicyDenied(
+                "shader envelope 'uniforms' must be an array".to_owned(),
+            ));
+        };
+        if arr.len() > super::MAX_SN_SHADER_UNIFORMS {
+            return Err(KernelError::PolicyDenied(format!(
+                "shader envelope 'uniforms' count {} exceeds {}",
+                arr.len(),
+                super::MAX_SN_SHADER_UNIFORMS
+            )));
+        }
     }
 
     let source_blake3 = req_str(obj, "source_blake3")?;
@@ -296,6 +320,11 @@ fn extract_and_validate_payload(
             let text = v.as_str().ok_or_else(|| {
                 KernelError::PolicyDenied("shader envelope 'payload_utf8' must be a string".into())
             })?;
+            if text.is_empty() {
+                return Err(KernelError::PolicyDenied(
+                    "shader envelope payload_utf8 must not be empty".to_owned(),
+                ));
+            }
             if text.len() > MAX_SN_SHADER_PAYLOAD_BYTES {
                 return Err(KernelError::PolicyDenied(format!(
                     "shader envelope payload_utf8 exceeds {MAX_SN_SHADER_PAYLOAD_BYTES} byte limit"
@@ -323,6 +352,12 @@ fn extract_and_validate_payload(
             let decoded = decode_base64_bounded(b64, MAX_SN_SHADER_PAYLOAD_BYTES).map_err(|e| {
                 KernelError::PolicyDenied(format!("invalid shader payload_b64: {e}"))
             })?;
+            if decoded.is_empty() || !decoded.len().is_multiple_of(4) {
+                return Err(KernelError::PolicyDenied(
+                    "shader envelope payload_b64 must be non-empty 4-byte aligned SPIR-V"
+                        .to_owned(),
+                ));
+            }
             (ShaderPayloadKind::Base64Spv, decoded)
         }
         (Some(_), Some(_)) => {

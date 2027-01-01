@@ -31,6 +31,10 @@ pub const MAX_SN_SHADER_JSON_DEPTH: usize = 16;
 pub const MAX_SN_SHADER_STDERR_BYTES: usize = 8 * 1024;
 /// Maximum number of command arguments permitted in [`run_confined_stdio_command`].
 pub const MAX_CONFINED_ARGS: usize = 32;
+/// Maximum byte length permitted for one argument in [`run_confined_stdio_command`].
+pub const MAX_CONFINED_ARG_BYTES: usize = 4_096;
+/// Maximum number of entries permitted in an `sn-shader` envelope `uniforms` array.
+pub const MAX_SN_SHADER_UNIFORMS: usize = 64;
 /// Default timeout for a confined shader compiler subprocess in milliseconds.
 pub const DEFAULT_SN_SHADER_TIMEOUT_MS: u32 = 250;
 /// Hard ceiling timeout for a confined shader compiler subprocess in milliseconds.
@@ -52,6 +56,13 @@ pub(super) const fn is_variation_selector(c: char) -> bool {
 
 pub(super) fn is_disallowed_path_char(c: char) -> bool {
     c.is_control() || crate::is_invisible_format(c) || is_variation_selector(c)
+}
+
+pub(super) fn sanitize_label(raw: &str, max_chars: usize) -> String {
+    runner::strip_ansi_control_invisible(raw)
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 /// Graphics runtime kill-switches sourced from environment variables and CLI flags.

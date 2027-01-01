@@ -602,3 +602,103 @@ fn live_sn_shader_binary_rejects_over_budget_shader() {
         "expected sn-shader subprocess rejection (not temp-dir/path denial), got: {err:?}"
     );
 }
+
+#[test]
+fn validate_shader_envelope_and_cli_args_enforce_hardening_bounds() {
+    let source_hex = "a".repeat(64);
+    let zero_hex = "0".repeat(64);
+    let valid = sample_utf8_envelope(&source_hex, "@fragment fn main() {}\n", 128);
+
+    // All-zero source_blake3 rejected.
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&valid, &zero_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Empty payload_utf8 rejected.
+    let empty_utf8 = sample_utf8_envelope(&source_hex, "", 128);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&empty_utf8, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Empty and unaligned (3-byte) SPIR-V payload_b64 rejected.
+    let empty_spv_hex = blake3::hash(b"").to_hex().to_string();
+    let empty_spv = format!(
+        "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"spv\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{empty_spv_hex}\",\
+\"payload_b64\":\"\",\
+\"cost_receipt\":{{\"source_bytes\":128,\"weighted_ir_ops\":16,\"texture_samples\":0,\
+\"uniform_bytes\":16,\"local_bytes\":0,\"max_loop_trip\":0}}}}"
+    );
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&empty_spv, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    let unaligned_hex = blake3::hash(b"SPV").to_hex().to_string();
+    let unaligned_spv = format!(
+        "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"spv\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{unaligned_hex}\",\
+\"payload_b64\":\"U1BW\",\
+\"cost_receipt\":{{\"source_bytes\":128,\"weighted_ir_ops\":16,\"texture_samples\":0,\
+\"uniform_bytes\":16,\"local_bytes\":0,\"max_loop_trip\":0}}}}"
+    );
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&unaligned_spv, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Oversized compiler_ver (>128B) and uniforms (>64 entries) rejected.
+    let long_ver = "v".repeat(129);
+    let bad_ver = valid.replacen("{", &format!("{{\"compiler_ver\":\"{long_ver}\","), 1);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&bad_ver, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    let many_uniforms = format!(
+        "[{}]",
+        std::iter::repeat_n("0", 65).collect::<Vec<_>>().join(",")
+    );
+    let bad_uniforms = valid.replacen("{", &format!("{{\"uniforms\":{many_uniforms},"), 1);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(&bad_uniforms, &source_hex),
+        Err(KernelError::PolicyDenied(_))
+    ));
+
+    // Unknown key containing ANSI/BiDi is sanitized in error output.
+    let dirty_key = valid.replacen("{", "{\"bad\\u001b[31m\\u202ekey\":1,", 1);
+    let err = validate_sn_shader_envelope_json(&dirty_key, &source_hex);
+    assert!(matches!(
+        err,
+        Err(KernelError::PolicyDenied(ref msg)) if !msg.contains('\x1b') && !msg.contains('\u{202e}')
+    ));
+
+    // Invalid target containing ANSI/BiDi is sanitized in error output.
+    let dir = make_temp_dir("dirty-target");
+    let fake_bin = dir.0.join("sn-shader");
+    write_file_mode(&fake_bin, b"#!/bin/sh\nexit 0\n", 0o700);
+    let target_err = compile_confined_user_shader_stdio(
+        &dir.0,
+        &dir.0.join("srx/shaders/bg.wgsl"),
+        &source_hex,
+        &[],
+        &fake_bin,
+        "dx\x1b[31m\u{202e}il",
+        100,
+    );
+    assert!(matches!(
+        target_err,
+        Err(KernelError::PolicyDenied(ref msg)) if !msg.contains('\x1b') && !msg.contains('\u{202e}')
+    ));
+
+    // Oversized arg (>4096B) and BiDi/control arg rejected by run_confined_stdio_command.
+    let huge_arg = "a".repeat(4_097);
+    assert!(matches!(
+        run_confined_stdio_command(&fake_bin, &[&huge_arg], b"", 250),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    assert!(matches!(
+        run_confined_stdio_command(&fake_bin, &["ok\u{202e}bad"], b"", 250),
+        Err(KernelError::PolicyDenied(_))
+    ));
+}

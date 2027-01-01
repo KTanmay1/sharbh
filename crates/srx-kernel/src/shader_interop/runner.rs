@@ -42,6 +42,17 @@ fn validate_executable_bin(bin: &Path) -> Result<(), KernelError> {
                 anc.display()
             )));
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let amode = anc_meta.mode();
+            if (amode & 0o002) != 0 && (amode & 0o1000) == 0 {
+                return Err(KernelError::PolicyDenied(format!(
+                    "confined command binary ancestor must not be non-sticky world-writable: {}",
+                    anc.display()
+                )));
+            }
+        }
     }
     let meta = std::fs::symlink_metadata(bin).map_err(|e| {
         KernelError::PolicyDenied(format!("cannot stat confined command binary: {e}"))
@@ -112,7 +123,7 @@ fn read_bounded_pipe<R: Read>(
     (out, overflow)
 }
 
-fn strip_ansi_control_invisible(input: &str) -> String {
+pub(super) fn strip_ansi_control_invisible(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
@@ -217,9 +228,12 @@ pub fn run_confined_stdio_command(
     }
     validate_executable_bin(bin)?;
     for arg in args {
-        if arg.contains('\0') {
+        if arg.len() > super::MAX_CONFINED_ARG_BYTES
+            || arg.chars().any(super::is_disallowed_path_char)
+        {
             return Err(KernelError::PolicyDenied(
-                "confined command argument must not contain NUL".to_owned(),
+                "confined command argument exceeds length cap or contains disallowed control/BiDi character"
+                    .to_owned(),
             ));
         }
     }
