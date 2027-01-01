@@ -50,8 +50,8 @@ Raw Markdown on GitHub leaves five concrete user, learning, and security gaps fo
 1. **Unfiltered research corpus:** GitHub visitors cannot filter tools by verdict or track, or compare dark and light brand tokens side by side. Current corpus counts:
 
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1198 (7 manual source-level audits + 1191 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 733 | `Disqualified`: 123
+* **Total Tool Dossiers:** 1206 (7 manual source-level audits + 1199 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 739 | `Disqualified`: 125
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 50 ADRs | 35 feature docs (31 subsystem) | 596 papers
 <!-- srx:sync:end:design_index_stats -->

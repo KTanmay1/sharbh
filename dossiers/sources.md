@@ -346,6 +346,9 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `japaric/criterion.rs` | [criterion](./criterion/README.md) | Transferred to `bheisler/criterion.rs` (verified 2026-12-31) |
 | `carllerche/loom` | [loom](./loom/README.md) | Transferred to `tokio-rs/loom` (verified 2026-12-31) |
 | `Aaronepower/tokei` | [tokei](./tokei/README.md) | Transferred to `XAMPPRocky/tokei` (verified 2026-12-31) |
+| `containers/bootc` | [bootc](./bootc/README.md) | Transferred to `bootc-dev/bootc` (verified 2027-01-01) |
+| `containers/composefs` | [composefs](./composefs/README.md) | Transferred to `composefs/composefs` (verified 2027-01-01) |
+| `coreos/fcct` | [butane](./butane/README.md) | Transferred to `coreos/butane` (verified 2027-01-01) |
 
 ---
 

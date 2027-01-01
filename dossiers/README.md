@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1198 (7 manual source-level audits + 1191 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 733 | `Disqualified`: 123
+* **Total Tool Dossiers:** 1206 (7 manual source-level audits + 1199 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 739 | `Disqualified`: 125
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 50 ADRs | 35 feature docs (31 subsystem) | 596 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1409,3 +1409,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | cargo-udeps | [cargo-udeps](./cargo-udeps/README.md) | Open-source, **Apache-2.0** and **MIT** *(Nightly compiler-accurate unused Cargo dependency scanner; LICENSE verified)* | **Interop** |
 | cargo-edit | [cargo-edit](./cargo-edit/README.md) | Open-source, **Apache-2.0** and **MIT** *(Cargo upgrade and set-version subcommands; MSRV 1.97)* | **Interop** |
 | tokei | [tokei](./tokei/README.md) | Open-source, **Apache-2.0** and **MIT** *(Fast Rust SLOC counter; LICENCE-* verified, alias Aaronepower/tokei)* | **Interop** |
+| osv-scalibr | [osv-scalibr](./osv-scalibr/README.md) | Open-source, **Apache-2.0** *(Google Go extensible software inventory and polyglot SBOM extractor library)* | **Interop** |
+| cargo-make | [cargo-make](./cargo-make/README.md) | Open-source, **Apache-2.0** *(Rust TOML task runner and build orchestrator with duckscript)* | **Interop** |
+| cargo-llvm-lines | [cargo-llvm-lines](./cargo-llvm-lines/README.md) | Open-source, **Apache-2.0** and **MIT** *(Rust LLVM IR generic-instantiation counter)* | **Interop** |
+| cargo-bisect-rustc | [cargo-bisect-rustc](./cargo-bisect-rustc/README.md) | Open-source, **Apache-2.0** and **MIT** *(Official Rust compiler regression bisector)* | **Interop** |
+| bootc | [bootc](./bootc/README.md) | Open-source, **Apache-2.0** and **MIT** *(Bootable OCI Linux host manager; LICENSE verified, alias containers/bootc, 3 patched GHSAs)* | **Interop** |
+| composefs | [composefs](./composefs/README.md) | Mixed `LGPL-2.1-or-later`, `GPL-2.0`, and **Apache-2.0** *(Overlay+EROFS+fs-verity C library; COPYING verified, alias containers/composefs)* | **Disqualified** |
+| butane | [butane](./butane/README.md) | Open-source, **Apache-2.0** *(Archived 2026-12-04 Ignition YAML transpiler; merged into coreos/ignition, alias coreos/fcct)* | **Disqualified** |
+| cargo-quickinstall | [cargo-quickinstall](./cargo-quickinstall/README.md) | Open-source, **Apache-2.0** and **MIT** *(Permissive minisign-verified prebuilt Cargo binary installer)* | **Interop** |
