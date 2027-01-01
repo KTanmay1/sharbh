@@ -2375,3 +2375,83 @@ fn m34_assurance_and_text_field_bound_raw_scans_and_block_split_secrets() {
     assert!(field.display_preedit().len() <= 128);
     assert!(!field.display_preedit().chars().any(is_unsafe_ui_char));
 }
+
+#[test]
+fn m38_csi_and_c1_osc_k_inv_12_parity() {
+    use srx_kit::{
+        A11Y_MIN_INTERVAL_MS, LiveRegionPoliteness, ThrottledA11yAdapter, TvSanitizedView,
+        is_unsafe_ui_char, sanitize_bounded_ui_text,
+    };
+
+    let cases = [
+        ("gh\x1b[p_barecsi456", "barecsi456"),
+        ("gh\u{009B}p_c1barecsi123", "c1barecsi123"),
+        ("sk\x1b[-ant-secret789", "secret789"),
+        ("SRX-SECRET\x1b[:topsecret", "topsecret"),
+        (
+            "\x1b[-----BEGIN PRIVATE KEY-----\nMIIE_secret_body\n-----END PRIVATE KEY-----",
+            "MIIE_secret_body",
+        ),
+        ("\x1b[31;ghp_csi_tail777", "csi_tail777"),
+        ("Bearer \u{009D}0;tok_c1osc888", "tok_c1osc888"),
+        ("Bearer \x1b]0;tok_7osc999", "tok_7osc999"),
+        ("\u{0090}ghp_unterm_dcs999", "unterm_dcs999"),
+        ("key=\x1b[ghp_abc123456", "abc123456"),
+    ];
+
+    for (sample, leaked) in cases {
+        let ui = sanitize_bounded_ui_text(sample, 256);
+        assert!(
+            ui.contains("[REDACTED:SRX]"),
+            "ui missing redaction marker for {sample:?}: {ui:?}"
+        );
+        assert!(!ui.contains(leaked), "ui leaked {leaked} in {ui:?}");
+        assert!(
+            !ui.chars().any(is_unsafe_ui_char),
+            "ui retained unsafe char in {ui:?}"
+        );
+
+        let mut a11y = ThrottledA11yAdapter::new(A11Y_MIN_INTERVAL_MS);
+        let _ = a11y.announce_live_region(LiveRegionPoliteness::Polite, sample);
+        let announcements = a11y.drain_live_announcements();
+        assert_eq!(announcements.len(), 1);
+        let msg = &announcements[0].message;
+        assert!(
+            msg.contains("[REDACTED:SRX]"),
+            "a11y missing redaction marker for {sample:?}: {msg:?}"
+        );
+        assert!(!msg.contains(leaked), "a11y leaked {leaked} in {msg:?}");
+        assert!(
+            !msg.chars().any(is_unsafe_ui_char),
+            "a11y retained unsafe char in {msg:?}"
+        );
+
+        let tv = TvSanitizedView::new(sample, sample, 5, 0, None);
+        assert!(
+            tv.title.contains("[REDACTED:SRX]"),
+            "tv title missing redaction marker for {sample:?}: {:?}",
+            tv.title
+        );
+        assert!(
+            !tv.title.contains(leaked),
+            "tv title leaked {leaked} in {:?}",
+            tv.title
+        );
+        assert!(
+            !tv.title.chars().any(is_unsafe_ui_char),
+            "tv title retained unsafe char in {:?}",
+            tv.title
+        );
+    }
+
+    let benign_csi = "\x1b[H\x1b[2J\x1b[31mhello\x1b[0m";
+    assert_eq!(sanitize_bounded_ui_text(benign_csi, 64), "hello");
+
+    let mut a11y = ThrottledA11yAdapter::new(A11Y_MIN_INTERVAL_MS);
+    let _ = a11y.announce_live_region(LiveRegionPoliteness::Polite, benign_csi);
+    assert_eq!(a11y.drain_live_announcements()[0].message, "hello");
+
+    let tv = TvSanitizedView::new(benign_csi, benign_csi, 5, 0, None);
+    assert_eq!(tv.title, "hello");
+    assert_eq!(tv.status_badge, "hello");
+}

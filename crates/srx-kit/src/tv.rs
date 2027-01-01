@@ -1,7 +1,7 @@
 //! Zero-`taffy` TV kiosk tile grid, overscan safe area, OLED shift, and D-pad reachability (`VER-SURF-15, 49, 50`).
 
 use crate::SurfaceError;
-use crate::secret_compat::{LinearSecretMatcher, SecretMatcher};
+use crate::secret_compat::LinearSecretMatcher;
 use srx_proto::StepUpChallenge;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -518,9 +518,7 @@ fn tarjan_scc_count(adj: &[Vec<usize>]) -> usize {
 fn scrub_tv_text(matcher: &LinearSecretMatcher, raw: &str) -> String {
     let bounded =
         crate::controls::truncate_utf8_prefix(raw, MAX_TV_TEXT_CHARS.saturating_mul(16).max(1_024));
-    let cleaned = crate::secret_compat::strip_unsafe_before_redact(bounded);
-    let collapsed = crate::components::strip_unsafe_ui_chars(&cleaned);
-    let (redacted, _) = matcher.redact(&collapsed);
+    let redacted = crate::secret_compat::scrub_ui_text_csi_safe(matcher, bounded);
     redacted
         .chars()
         .filter(|c| !('\u{E0000}'..='\u{E007F}').contains(c))

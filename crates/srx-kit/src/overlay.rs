@@ -1,6 +1,6 @@
 //! `OverlayDispatcher`, `KeybindingResolver`, `RenderGuard`, and throttled `AccessKit` adapter.
 
-use crate::secret_compat::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
+use crate::secret_compat::{LinearSecretMatcher, SecretMatcher};
 use crate::{
     DiffScopeMode, DpadDir, PaneId, PaneKind, PartRegion, SurfaceError, WebRenderBackend,
     WorkspaceMode,
@@ -641,8 +641,6 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
-use crate::secret_compat::strip_unsafe_before_redact;
-
 fn collapse_live_region_whitespace(redacted: &str) -> String {
     let mut out = String::with_capacity(redacted.len().min(MAX_LIVE_REGION_BYTES));
     let mut pending_space = false;
@@ -869,17 +867,11 @@ impl ThrottledA11yAdapter {
 
     fn sanitize_a11y_text(&self, raw: &str) -> String {
         let bounded = truncate_utf8(raw, MAX_LIVE_REGION_RAW_BYTES);
-        let stripped = strip_unsafe_before_redact(bounded);
-        // Collapse \n, \r, and \t before redaction (Prangri M30/M33 parity) so
-        // control-split secrets cannot leak their body unredacted.
-        let collapsed = crate::components::strip_unsafe_ui_chars(&stripped);
-        let (redacted, _) = self.secret_matcher.redact(&collapsed);
+        let redacted = crate::secret_compat::scrub_ui_text_csi_safe(&self.secret_matcher, bounded);
         let mut cleaned = collapse_live_region_whitespace(&redacted);
-        if matches!(
-            self.secret_matcher.scan(cleaned.as_bytes()),
-            ScrubStatus::SecretFound { .. }
-        ) {
-            cleaned = self.secret_matcher.redact(&cleaned).0;
+        let (re_redacted, re_count) = self.secret_matcher.redact(&cleaned);
+        if re_count > 0 {
+            cleaned = re_redacted;
         }
         truncate_utf8(&cleaned, MAX_LIVE_REGION_BYTES)
             .trim_end()

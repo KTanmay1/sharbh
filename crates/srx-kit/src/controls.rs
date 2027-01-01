@@ -2,8 +2,8 @@
 //!
 //! Pure Rust, `#![forbid(unsafe_code)]`, `wasm32`-clean, and zero Cargo edge into `./prangri/`.
 
-use crate::components::{SelectionModel, fold_text_ascii, strip_unsafe_ui_chars};
-use crate::secret_compat::{LinearSecretMatcher, SecretMatcher, strip_unsafe_before_redact};
+use crate::components::{SelectionModel, fold_text_ascii};
+use crate::secret_compat::LinearSecretMatcher;
 
 /// Hard upper bound on UTF-8 bytes retained for toggle labels and details.
 pub const MAX_TOGGLE_LABEL_BYTES: usize = 512;
@@ -461,10 +461,8 @@ pub(crate) fn sanitize_scrubbed_bounded(raw: &str, max_bytes: usize) -> String {
     }
     let raw_cap = max_bytes.saturating_mul(4).max(512);
     let bounded = truncate_utf8_prefix(raw, raw_cap);
-    let pre = strip_unsafe_before_redact(bounded);
-    let collapsed = strip_unsafe_ui_chars(&pre);
-    let (redacted, _) = LinearSecretMatcher::default().redact(&collapsed);
-    let mut final_text = strip_unsafe_ui_chars(&redacted);
+    let mut final_text =
+        crate::secret_compat::scrub_ui_text_csi_safe(&LinearSecretMatcher::default(), bounded);
     if final_text.len() > max_bytes {
         let end = truncate_utf8_prefix(&final_text, max_bytes).len();
         final_text.truncate(end);

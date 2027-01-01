@@ -231,33 +231,104 @@ impl SecretMatcher for LinearSecretMatcher {
 
 pub(crate) use srx_proto::is_invisible_format as is_bidi_or_invisible_control;
 
+const REDACTION_MARKER: &str = "[REDACTED:SRX]";
+
+fn skip_csi_sequence_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    preserve_bare_tail: bool,
+) {
+    let mut saw_param_or_inter = false;
+    while let Some(&next) = chars.peek() {
+        if preserve_bare_tail {
+            if next.is_ascii_digit() || matches!(next, ';' | '?') {
+                saw_param_or_inter = true;
+                let _ = chars.next();
+                continue;
+            }
+            if saw_param_or_inter && ('@'..='~').contains(&next) {
+                let _ = chars.next();
+            }
+            return;
+        }
+        if ('0'..='?').contains(&next) || (' '..='/').contains(&next) {
+            saw_param_or_inter = true;
+            let _ = chars.next();
+            continue;
+        }
+        if ('@'..='~').contains(&next) {
+            let _ = chars.next();
+        }
+        let _ = saw_param_or_inter;
+        return;
+    }
+}
+
+fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut probe = chars.clone();
+    let mut digits = 0usize;
+    while let Some(&next) = probe.peek() {
+        if next.is_ascii_digit() {
+            digits += 1;
+            let _ = probe.next();
+        } else {
+            break;
+        }
+    }
+    if digits > 0 && probe.peek() == Some(&';') {
+        let _ = probe.next();
+        *chars = probe;
+    }
+}
+
+fn skip_terminated_or_osc_header(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    is_osc: bool,
+    unterminated_string_tail: &mut bool,
+) {
+    if *unterminated_string_tail {
+        if is_osc {
+            skip_optional_osc_param_header(chars);
+        }
+        return;
+    }
+    let mut probe = chars.clone();
+    while let Some(next) = probe.next() {
+        if next == '\x07' || next == '\u{009C}' {
+            *chars = probe;
+            return;
+        }
+        if next == '\x1b' && probe.peek() == Some(&'\\') {
+            let _ = probe.next();
+            *chars = probe;
+            return;
+        }
+    }
+    *unterminated_string_tail = true;
+    if is_osc {
+        skip_optional_osc_param_header(chars);
+    }
+}
+
 /// Strips 7-bit/8-bit ANSI/C1 escape sequences, `\0`, bidi controls, invisible format chars,
 /// and non-whitespace control characters before secret redaction runs.
-pub(crate) fn strip_unsafe_before_redact(input: &str) -> String {
+pub(crate) fn strip_unsafe_before_redact_mode(input: &str, preserve_bare_tail: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
+    let mut unterminated_string_tail = false;
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
+                    skip_csi_sequence_inner(&mut chars, preserve_bare_tail);
                 }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
+                Some(']') => {
                     let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
+                    skip_terminated_or_osc_header(&mut chars, true, &mut unterminated_string_tail);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_terminated_or_osc_header(&mut chars, false, &mut unterminated_string_tail);
                 }
                 Some(next) if (' '..='/').contains(&next) => {
                     let _ = chars.next();
@@ -275,26 +346,15 @@ pub(crate) fn strip_unsafe_before_redact(input: &str) -> String {
             continue;
         }
         if ch == '\u{009B}' {
-            for next in chars.by_ref() {
-                if ('@'..='~').contains(&next) {
-                    break;
-                }
-            }
+            skip_csi_sequence_inner(&mut chars, preserve_bare_tail);
             continue;
         }
-        if matches!(
-            ch,
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
-        ) {
-            while let Some(next) = chars.next() {
-                if next == '\x07' || next == '\u{009C}' {
-                    break;
-                }
-                if next == '\x1b' && chars.peek() == Some(&'\\') {
-                    let _ = chars.next();
-                    break;
-                }
-            }
+        if ch == '\u{009D}' {
+            skip_terminated_or_osc_header(&mut chars, true, &mut unterminated_string_tail);
+            continue;
+        }
+        if matches!(ch, '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}') {
+            skip_terminated_or_osc_header(&mut chars, false, &mut unterminated_string_tail);
             continue;
         }
         if ch == '\0'
@@ -309,6 +369,64 @@ pub(crate) fn strip_unsafe_before_redact(input: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Strips 7-bit/8-bit ANSI/C1 escape sequences, `\0`, bidi controls, invisible format chars,
+/// and non-whitespace control characters before secret redaction runs.
+pub(crate) fn strip_unsafe_before_redact(input: &str) -> String {
+    strip_unsafe_before_redact_mode(input, false)
+}
+
+fn strip_around_redacted_markers(input: &str, preserve_bare_tail: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut first = true;
+    for segment in input.split(REDACTION_MARKER) {
+        if !first {
+            out.push_str(REDACTION_MARKER);
+        }
+        first = false;
+        out.push_str(&strip_unsafe_before_redact_mode(
+            segment,
+            preserve_bare_tail,
+        ));
+    }
+    out
+}
+
+fn finalize_csi_safe<M: SecretMatcher>(matcher: &M, text: &str) -> String {
+    let collapsed = crate::components::strip_unsafe_ui_chars(text);
+    let (redacted, _) = matcher.redact(&collapsed);
+    let cleaned = crate::components::strip_unsafe_ui_chars(&redacted);
+    let (re_redacted, re_count) = matcher.redact(&cleaned);
+    if re_count > 0 {
+        crate::components::strip_unsafe_ui_chars(&re_redacted)
+    } else {
+        cleaned
+    }
+}
+
+/// Evaluates standard/soft CSI stripping before and after raw redaction and selects the
+/// candidate with the highest `[REDACTED:SRX]` count (tie-breaking toward `std_pre`).
+pub(crate) fn scrub_ui_text_csi_safe<M: SecretMatcher>(matcher: &M, bounded: &str) -> String {
+    let std_pre = finalize_csi_safe(matcher, &strip_unsafe_before_redact_mode(bounded, false));
+    let soft_pre = finalize_csi_safe(matcher, &strip_unsafe_before_redact_mode(bounded, true));
+    let (raw_redacted, _) = matcher.redact(bounded);
+    let raw_std = finalize_csi_safe(
+        matcher,
+        &strip_around_redacted_markers(&raw_redacted, false),
+    );
+    let raw_soft = finalize_csi_safe(matcher, &strip_around_redacted_markers(&raw_redacted, true));
+
+    let mut best_count = std_pre.matches(REDACTION_MARKER).count();
+    let mut best = std_pre;
+    for candidate in [soft_pre, raw_std, raw_soft] {
+        let count = candidate.matches(REDACTION_MARKER).count();
+        if count > best_count {
+            best_count = count;
+            best = candidate;
+        }
+    }
+    best
 }
 
 #[cfg(test)]
