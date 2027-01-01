@@ -21,6 +21,7 @@ pub fn run_with_options(repo_root: &Path, strict: bool) -> Result<(), String> {
     check_git_hooks(repo_root, &mut errors);
     check_allowed_signers(repo_root, &mut errors);
     check_codeowners(repo_root, &mut errors);
+    crate::surface::validate_static_config(repo_root, &mut errors);
     check_gitmodules_allowlist(repo_root, &mut errors);
     check_zero_entitlement_boundary(repo_root, &mut errors);
     check_submodule_file_parity(repo_root, strict, &mut errors);
@@ -4041,9 +4042,11 @@ fn check_codeowners(repo_root: &Path, errors: &mut Vec<String>) {
         "/DCO",
         "/TRADEMARKS.md",
         "/REUSE.toml",
+        "/Cargo.lock",
         "/SECURITY.md",
         "/GOVERNANCE.md",
         "/.srx/allowed_signers",
+        "/.srx/ratchet.toml",
         "/.github/workflows/",
         "/vendor/",
         "**/build.rs",
@@ -6121,7 +6124,7 @@ mod validate_hardening_tests {
 
         fs::write(
             dir.join(".github/CODEOWNERS"),
-            "/LICENSE @sarvex\n/NOTICE @sarvex\n/DCO @sarvex\n/TRADEMARKS.md @sarvex\n/REUSE.toml @sarvex\n/SECURITY.md @sarvex\n/GOVERNANCE.md @sarvex\n/.srx/allowed_signers @sarvex\n/.github/workflows/ @sarvex\n/vendor/ @sarvex\n**/build.rs @sarvex\n* @sarvex\n",
+            "/LICENSE @sarvex\n/NOTICE @sarvex\n/DCO @sarvex\n/TRADEMARKS.md @sarvex\n/REUSE.toml @sarvex\n/Cargo.lock @sarvex\n/SECURITY.md @sarvex\n/GOVERNANCE.md @sarvex\n/.srx/allowed_signers @sarvex\n/.srx/ratchet.toml @sarvex\n/.github/workflows/ @sarvex\n/vendor/ @sarvex\n**/build.rs @sarvex\n* @sarvex\n",
         )?;
         let mut e = Vec::new();
         check_codeowners(&dir, &mut e);

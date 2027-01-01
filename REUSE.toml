@@ -96,7 +96,7 @@ path = [
   "tools/**",
   "benches/**",
 ]
-precedence = "override"
+precedence = "closest"
 SPDX-FileCopyrightText = "2026 Sarvex Jatasra <sarvex.jatasra@gmail.com>"
 SPDX-License-Identifier = "Apache-2.0"
 

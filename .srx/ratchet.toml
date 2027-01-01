@@ -1,0 +1,79 @@
+schema_version = 1
+repo = "sharbh"
+aggregation = "dedup_union"
+
+[manifests]
+locked = [
+  "Cargo.toml",
+  "tools/srx-brand/Cargo.toml",
+  "tools/srx-docgen/Cargo.toml",
+  "tools/srx-dossier/Cargo.toml",
+  "tools/srx-flow/Cargo.toml",
+  "tools/srx-font/Cargo.toml",
+  "tools/srx-pitch/Cargo.toml",
+  "tools/srx-research/Cargo.toml",
+  "tools/srx-site/Cargo.toml",
+  "tools/srx-track/Cargo.toml",
+  "tools/srx-xtask/Cargo.toml",
+  "tools/srx-pqc-sys/Cargo.toml",
+  "tools/srx-arcade/Cargo.toml",
+  "tools/srx-arcade-sys/Cargo.toml",
+  "tools/srx-flagship/Cargo.toml",
+  "tools/srx-flagship-sys/Cargo.toml",
+  "tools/srx-island/Cargo.toml",
+  "tools/srx-island-sys/Cargo.toml",
+]
+# Lockfile-less fuzz manifest omits --locked; vendor/gpui_platform_apple and vendor/zed-font-kit
+# are patched into root Cargo.toml [patch.crates-io] and measured via Cargo.toml + srx-ui.
+unlocked = [
+  "fuzz/Cargo.toml",
+]
+
+[static_graph.runtime_default]
+transitive_crates = 615
+native_build_crates = 101
+
+[static_graph.optional]
+transitive_crates = 1156
+native_build_crates = 182
+
+[dynamic_artifact]
+shipped_binary_kib = 0
+cold_compile_secs = 0
+srxd_idle_rss_mib = 50
+
+[zone2]
+code_paths = [
+  "crates/srx-editor/src/diff.rs",
+  "crates/srx-editor/src/tokens.rs",
+  "vendor/gpui_platform_apple/**",
+  "vendor/zed-font-kit/**",
+]
+
+[exit_class_overrides]
+gpui_platform_apple = "DisposableShim"
+zed-font-kit = "DisposableShim"
+rusqlite = "Engine"
+tokio = "Engine"
+wasmtime = "Engine"
+tree-sitter = "Engine"
+cedar-policy = "Engine"
+ring = "Custody"
+rustls = "Custody"
+ed25519-dalek = "Custody"
+blake3 = "Custody"
+sha2 = "Custody"
+hmac = "Custody"
+subtle = "Custody"
+zeroize = "Custody"
+getrandom = "Custody"
+libc = "OsAbi"
+windows-sys = "OsAbi"
+
+[[deny_sunsets]]
+id = "RUSTSEC-2026-0620"
+sunset_version = "0.2.0"
+
+[[deny_sunsets]]
+id = "reqwest"
+sunset_version = "0.3.0"

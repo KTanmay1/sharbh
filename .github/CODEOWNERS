@@ -8,11 +8,13 @@
 /GOVERNANCE.md @sarvex
 /SECURITY.md @sarvex
 /Cargo.toml @sarvex
+/Cargo.lock @sarvex
 /deny.toml @sarvex
 /about.toml @sarvex
 /fuzz/Cargo.toml @sarvex
 /.gitmodules @sarvex
 /.srx/allowed_signers @sarvex
+/.srx/ratchet.toml @sarvex
 /.githooks/ @sarvex
 /.github/workflows/ @sarvex
 /vendor/ @sarvex

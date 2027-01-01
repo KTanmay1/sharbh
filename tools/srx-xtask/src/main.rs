@@ -1,7 +1,7 @@
 use srx_xtask::{
     airgap, arcade, arch, backlog, bench, capture_cargo_stdout, claims, dispatch, enterprise,
-    flagship, gui, hook, island, journeys, learn, morph, package, pqc, release, site, sn, tdd,
-    tree_contains_crate, validate,
+    flagship, gui, hook, island, journeys, learn, morph, package, pqc, release, site, sn,
+    surface, tdd, tree_contains_crate, validate,
 };
 use std::env;
 use std::process::ExitCode;
@@ -98,6 +98,9 @@ fn print_usage() {
     );
     println!(
         "  validate [--strict] [--k-inv-15|--all]  Check layout, TOML, WiX, SVGs, hooks, walls, and submodule parity"
+    );
+    println!(
+        "  ratchet <check|report|diff> [--base <ref>] [--bootstrap] [--as-of YYYY-MM-DD] [--json]  Run Composite Surface Ratchet (.srx/ratchet.toml)"
     );
     println!("  tdd verify-range --base <sha> [--offline]  Run trusted Red-First replay judge");
     println!("  check [--offline] --base <sha>  Run local lint, tests, and offline TDD replay");
@@ -247,6 +250,7 @@ fn run() -> Result<ExitCode, String> {
         "bench" => bench::run(&repo_root, rest),
         "hook" => hook::run(&repo_root, rest),
         "validate" => validate::run_cli(&repo_root, rest),
+        "ratchet" => surface::run(&repo_root, rest),
         "install-hooks" => hook::install_hooks(&repo_root),
         "install-tools" => dispatch::install_tools(&repo_root),
         other => {
