@@ -698,6 +698,40 @@
   relation: counterpoint
   sharbh_components: "srx-agent, srx-memory"
   summary: "This EMNLP 2026 survey classifies agent context compression across target, mechanism, and control policy, and maps three recurring failure modes."
+- id: 10.18653/2026.emnlp-main.371
+  canonical_id: doi:10.18653/2026.emnlp-main.371
+  channel: doi
+  title: "ChainSWE: Benchmarking Coding Agents on Multi-Bug Software Maintenance"
+  authors:
+    - Qirui Jin
+    - Lingching Tung
+    - Kenan Li
+    - Qiyang Shi
+    - Yushi She
+    - Huanzhong Jia
+    - Harrison Zhao
+    - Kejing Xia
+    - Zhenbang Du
+    - Jiaxin Pei
+    - Zhenyu Zhang
+    - Zhen Qi
+    - Yuyan Duan
+    - Wenke Lee
+    - Zijian Jin
+  published: 2026-01-01
+  venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.emnlp-main.371
+  pdf_url: null
+  doi: 10.18653/2026.emnlp-main.371
+  domain: agents
+  subdomain: sequential-bug-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-agent
+  summary: "EMNLP 2026 introduces ChainSWE, a benchmark of 304 sequential issues across 54 Python repositories that measures multi-bug maintenance."
 - id: 10.18653/2026.emnlp-main.711
   canonical_id: doi:10.18653/2026.emnlp-main.711
   channel: doi
@@ -2132,6 +2166,28 @@
   relation: baseline
   sharbh_components: "srx-flow, srx-oracle"
   summary: "This EMNLP 2026 benchmark grades six LLM judges over 3,808 tool-calling DAG instances across six topologies and three difficulty tiers."
+- id: 10.18653/2026.findings-emnlp.156
+  canonical_id: doi:10.18653/2026.findings-emnlp.156
+  channel: doi
+  title: "ProgRouter: Online Progress-Guided Orchestration for Multi-Agent LLM Workflows under Quality-Cost Tradeoffs"
+  authors:
+    - Songyuan Li
+    - Ahmed M. Abdelmoniem
+    - Shiqiang Wang
+  published: 2026-01-01
+  venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.findings-emnlp.156
+  pdf_url: null
+  doi: 10.18653/2026.findings-emnlp.156
+  domain: orchestration
+  subdomain: step-routing-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-flow
+  summary: "EMNLP 2026 Findings proposes ProgRouter, an online step-wise router that scores subtask progress under quality and cost budgets."
 - id: 10.18653/v1/2026.acl-long.1819
   canonical_id: doi:10.18653/v1/2026.acl-long.1819
   channel: doi
@@ -3033,6 +3089,29 @@
   relation: validate
   sharbh_components: "srx-sandbox, srx-policy"
   summary: "This PACMSE FSE 2026 study introduces TBouncer to audit OS interfaces, encrypted I/O, and orchestration boundaries inside TEE container runtimes."
+- id: 10.1145/3808182
+  canonical_id: doi:10.1145/3808182
+  channel: doi
+  title: Bringing Managed Language Support to WebAssembly with External Library Linking
+  authors:
+    - Shuyao Jiang
+    - Ruiying Zeng
+    - Yangfan Zhou
+    - Michael R. Lyu
+  published: 2026-06-30
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3808182
+  pdf_url: null
+  doi: 10.1145/3808182
+  domain: security
+  subdomain: wasm-runtime-nesting-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-sandbox
+  summary: "This PACMSE 2026 paper presents WALL-E, which links Wasm guests to external native managed-language runtimes to remove nested VM overhead."
 - id: 2606.04425v2
   canonical_id: arxiv:2606.04425
   channel: arxiv
@@ -4621,6 +4700,28 @@
   relation: validate
   sharbh_components: "srx-verify, srx-policy"
   summary: "This FormaliSE 2026 paper introduces Cargo Sherlock, an SMT-based checker that quantifies trust costs across Rust dependencies."
+- id: 10.1145/3798266
+  canonical_id: doi:10.1145/3798266
+  channel: doi
+  title: "From Raw Pointers to Memory Safety: A Modular Demand-Driven Typestate Analysis for Rust"
+  authors:
+    - Wei Li
+    - Wenyao Chen
+    - Jingling Xue
+  published: 2026-04-10
+  venue: Proceedings of the ACM on Programming Languages
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3798266
+  pdf_url: null
+  doi: 10.1145/3798266
+  domain: verification
+  subdomain: rust-raw-pointer-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-verify
+  summary: "This PACMPL 2026 paper introduces Pincer, a modular demand-driven typestate analyzer for unsafe Rust raw-pointer memory bugs."
 - id: 2603.10558v1
   canonical_id: arxiv:2603.10558
   channel: arxiv
@@ -5686,6 +5787,37 @@
   relation: adopt
   sharbh_components: "srx-memory, srx-kernel"
   summary: "This ACL 2026 paper introduces Mnemis, a dual-route memory framework that pairs base graph search with hierarchical global selection."
+- id: 10.18653/v1/2026.acl-long.588
+  canonical_id: doi:10.18653/v1/2026.acl-long.588
+  channel: doi
+  title: Lightweight LLM Agent Memory with Small Language Models
+  authors:
+    - Jiaquan Zhang
+    - Chaoning Zhang
+    - Shuxu Chen
+    - Zhenzhen Huang
+    - Pengcheng Zheng
+    - Zhicheng Wang
+    - Ping Guo
+    - Fan Mo
+    - Sung-Ho Bae
+    - Jie Zou
+    - Jiwei Wei
+    - Yang Yang
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.588
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.588
+  domain: memory
+  subdomain: slm-memory-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-memory
+  summary: "ACL 2026 presents LightMem, a three-tier memory framework that separates fast online SLM retrieval from offline consolidation."
 - id: 10.18653/v1/2026.findings-acl.250
   canonical_id: doi:10.18653/v1/2026.findings-acl.250
   channel: doi
@@ -6910,6 +7042,32 @@
   relation: threat
   sharbh_components: "srx-infer, srx-research"
   summary: This NDSS 2026 study catalogs nine LLM pipeline pitfalls and audits 72 peer-reviewed security and software engineering papers from 2023 to 2024.
+- id: 10.18653/2026.emnlp-main.585
+  canonical_id: doi:10.18653/2026.emnlp-main.585
+  channel: doi
+  title: "AgentSpec: Speculative Decoding for Batch Inference of LLM Agents"
+  authors:
+    - Xin Wang
+    - Ziming Miao
+    - Yi Zhu
+    - Hui Shen
+    - Zhongwei Wan
+    - Fan Yang
+    - Mi Zhang
+  published: 2026-01-01
+  venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.emnlp-main.585
+  pdf_url: null
+  doi: 10.18653/2026.emnlp-main.585
+  domain: decoding
+  subdomain: batch-speculative-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-llm
+  summary: "EMNLP 2026 proposes AgentSpec, which pairs structure-isolated drafts with redundancy-aware token budgets for batched agent inference."
 - id: 10.18653/2026.emnlp-main.749
   canonical_id: doi:10.18653/2026.emnlp-main.749
   channel: doi
@@ -8283,6 +8441,29 @@
   relation: counterpoint
   sharbh_components: srx-collab
   summary: CodeCRDT tests CRDT-based shared state for parallel LLM coding agents and reports both convergence and semantic conflict costs.
+- id: 10.1145/3747528
+  canonical_id: doi:10.1145/3747528
+  channel: doi
+  title: "CRDT Emulation, Simulation, and Representation Independence"
+  authors:
+    - Nathan Liittschwager
+    - Jonathan Castello
+    - Stelios Tsampas
+    - Lindsey Kuper
+  published: 2025-08-05
+  venue: Proceedings of the ACM on Programming Languages
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3747528
+  pdf_url: null
+  doi: 10.1145/3747528
+  domain: crdt
+  subdomain: representation-independence-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-collab
+  summary: This PACMPL 2025 paper formalizes state-based and op-based CRDT emulation through weak simulations and representation independence.
 - id: 10.1145/3721473.3722141
   canonical_id: doi:10.1145/3721473.3722141
   channel: doi
@@ -9400,6 +9581,30 @@
   relation: validate
   sharbh_components: "srx-verify, srx-oracle"
   summary: "This MSR 2026 study analyzes 61,444 OSS-Fuzz bugs and 999,248 builds across 559 projects in six languages including Rust."
+- id: 10.1145/3798205
+  canonical_id: doi:10.1145/3798205
+  channel: doi
+  title: "Peeling Off the Cocoon: Unveiling Suppressed Golden Seeds for Mutational Greybox Fuzzing"
+  authors:
+    - Ruixiang Qian
+    - Chunrong Fang
+    - Zengxu Chen
+    - Youxin Fu
+    - Zhenyu Chen
+  published: 2026-04-10
+  venue: Proceedings of the ACM on Programming Languages
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3798205
+  pdf_url: null
+  doi: 10.1145/3798205
+  domain: fuzzing
+  subdomain: seed-selection-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-verify
+  summary: "This PACMPL 2026 paper introduces PoCo, which removes obstacle branches iteratively to rescue suppressed seeds discarded during corpus minimization."
 - id: 10.1145/3732936
   canonical_id: doi:10.1145/3732936
   channel: doi
@@ -10251,6 +10456,31 @@
   relation: counterpoint
   sharbh_components: "srx-ui, srx-editor"
   summary: This IEEE TSE 2026 controlled study measures code ownership drops alongside AI assistant productivity gains.
+- id: 10.1145/3797088
+  canonical_id: doi:10.1145/3797088
+  channel: doi
+  title: Balancing Latency and Accuracy of Code Completion via Local-Cloud Model Cascading
+  authors:
+    - Hanzhen Lu
+    - Lishui Fan
+    - Jiachi Chen
+    - Qiuyuan Chen
+    - Zhao Wei
+    - Zhongxin Liu
+  published: 2026-06-30
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3797088
+  pdf_url: null
+  doi: 10.1145/3797088
+  domain: editor
+  subdomain: local-cloud-cascade-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: "srx-editor, srx-llm"
+  summary: "This PACMSE 2026 paper presents MCCom, a local-cloud code completion cascade triggered by implicit user actions."
 - id: 10.1145/3808101
   canonical_id: doi:10.1145/3808101
   channel: doi
@@ -11253,6 +11483,31 @@
   relation: adopt
   sharbh_components: "srx-pty, srx-agent"
   summary: "This PACMSE 2026 paper introduces BashCoder-R1, which trains shell models for robust and explainable Bash script synthesis."
+- id: 10.1145/3830418.3843858
+  canonical_id: doi:10.1145/3830418.3843858
+  channel: doi
+  title: "Don't Let AI Agents YOLO Your Files: Information and Control in Agent-Native Filesystems"
+  authors:
+    - Shawn (Wanxiang) Zhong
+    - Junxuan Liao
+    - Jing Liu
+    - Mai Zheng
+    - Andrea C. Arpaci-Dusseau
+    - Remzi H. Arpaci-Dusseau
+  published: 2026-09-29
+  venue: Proceedings of the ACM SIGOPS 32nd Symposium on Operating Systems Principles
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3830418.3843858
+  pdf_url: null
+  doi: 10.1145/3830418.3843858
+  domain: terminal
+  subdomain: agent-fs-control-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: "srx-pty, srx-sandbox"
+  summary: "SOSP 2026 analyzes 290 public agent filesystem incidents and builds YoloFS with staging, snapshots, and progressive permission gates."
 - id: 10.1145/3830418.3843861
   canonical_id: doi:10.1145/3830418.3843861
   channel: doi
@@ -12578,6 +12833,29 @@
   relation: threat
   sharbh_components: srx-relay
   summary: Examines large-scale QUIC handshake flooding attacks showing standard Retry tokens can become a server CPU bottleneck and evaluates DPU offloading.
+- id: 10.1145/3793537
+  canonical_id: doi:10.1145/3793537
+  channel: doi
+  title: "BBR Congestion Control Algorithms: Evolution, Challenges and Future Directions"
+  authors:
+    - Akshita Abrol
+    - Purnima Murali Mohan
+    - Tram Truong-Huu
+    - Mohan Gurusamy
+  published: 2026-07-31
+  venue: ACM Computing Surveys
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3793537
+  pdf_url: null
+  doi: 10.1145/3793537
+  domain: transport
+  subdomain: bbr-evolution-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-relay
+  summary: This ACM Computing Surveys 2026 article reviews BBRv1 through BBRv3 and evaluates BBRv3 under 5G-Advanced QoS scenarios.
 - id: 10.3390/electronics15153250
   canonical_id: doi:10.3390/electronics15153250
   channel: doi
@@ -13635,6 +13913,26 @@
   relation: adopt
   sharbh_components: srx-voice
   summary: QuadVAD pairs lightweight conv blocks with one LSTM cell in 25 KB to detect speech onset at 4 ms resolution and 0.0014 RTF.
+- id: 10.21437/interspeech.2026-2424
+  canonical_id: doi:10.21437/interspeech.2026-2424
+  channel: doi
+  title: "DualTurn: Learning Turn-Taking from Dual-Channel Generative Speech Pretraining"
+  authors:
+    - Shangeth Rajaa
+  published: 2026-09-27
+  venue: Interspeech 2026
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.21437/interspeech.2026-2424
+  pdf_url: null
+  doi: 10.21437/interspeech.2026-2424
+  domain: voice
+  subdomain: turn-taking-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-voice
+  summary: "Interspeech 2026 introduces DualTurn, a 0.5B dual-channel speech model that predicts turn boundaries for cascaded voice pipelines."
 - id: 10.21437/interspeech.2026-3181
   canonical_id: doi:10.21437/interspeech.2026-3181
   channel: doi

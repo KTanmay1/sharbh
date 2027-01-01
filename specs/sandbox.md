@@ -1169,3 +1169,4 @@ CI enforces every row below before merging changes to `srx-policy`, `srx-sandbox
 | [`10.1145/3832176`](https://doi.org/10.1145/3832176) | `counterpoint` | [security](../research/security.md) | Missed `wasm-opt` optimizations bloat binaries and overhead; benchmark Wasm guests inside `srx-sandbox`. |
 | [`10.1145/3828523.3857015`](https://doi.org/10.1145/3828523.3857015) | `adopt` | [security](../research/security.md) | DeltaBox averages 14 ms checkpoints and 5 ms rollbacks; layer CoW snapshots inside `srx-sandbox`. |
 | [`10.1109/access.2026.3733354`](https://doi.org/10.1109/access.2026.3733354) | `validate` | [security](../research/security.md) | Wasm execution modes shift throughput and energy draw; profile Wasmtime AOT budgets in `srx-sandbox`. |
+| [`10.1145/3808182`](https://doi.org/10.1145/3808182) | `baseline` | [security](../research/security.md) | WALL-E links Wasm guests to native runtimes to skip nested VMs; weigh TCB cost inside `srx-sandbox`. |
