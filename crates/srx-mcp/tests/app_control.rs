@@ -116,7 +116,7 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
             .and_then(|v| v.get("tools"))
             .and_then(|t| t.as_array())
             .map(Vec::len),
-        Some(21)
+        Some(29)
     );
     let sess_list = server.handle_jsonrpc(
         &JsonRpcRequest::new(
@@ -325,7 +325,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert!(resps[1]["result"].is_object());
     assert_eq!(
         resps[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(21)
+        Some(29)
     );
     assert_eq!(resps[3]["result"]["isError"].as_bool(), Some(false));
     assert!(resps[4]["error"].is_object());
@@ -372,7 +372,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(airgap_resps.len(), 2);
     assert_eq!(
         airgap_resps[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(21)
+        Some(29)
     );
     assert!(
         airgap_resps[1]["error"]["message"]
@@ -1179,6 +1179,221 @@ fn thread_handoff_and_checkpoint_tools_enforce_policy_scrubbing_and_shared_check
         &approved,
     )?;
     assert_eq!(rev_after_archive["reverted_files"].as_bool(), Some(true));
+
+    Ok(())
+}
+
+#[test]
+fn schedule_lifecycle_and_subagent_delegation_enforce_policy_and_scrub() -> Result<(), McpError> {
+    let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
+    let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
+    let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
+    let approved = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, true);
+
+    let list_names: Vec<String> = server
+        .list_tools()
+        .into_iter()
+        .map(|t| t.stub.name)
+        .collect();
+    for expected in [
+        "srx.schedule.list",
+        "srx.schedule.toggle",
+        "srx.schedule.delete",
+        "srx.schedule.run_now",
+        "srx.subagent.list",
+        "srx.subagent.spawn",
+        "srx.subagent.message",
+        "srx.subagent.kill",
+    ] {
+        assert!(
+            list_names.iter().any(|n| n == expected),
+            "missing tool {expected}"
+        );
+    }
+
+    // Plan mode permits read-only list tools and denies all mutations.
+    assert!(
+        server
+            .call_tool("srx.schedule.list", &json!({}), &plan)
+            .is_ok()
+    );
+    assert!(
+        server
+            .call_tool("srx.subagent.list", &json!({}), &plan)
+            .is_ok()
+    );
+    for (tool, args) in [
+        (
+            "srx.schedule.toggle",
+            json!({"automation_id": "sched-1", "enabled": false}),
+        ),
+        ("srx.schedule.run_now", json!({"automation_id": "sched-1"})),
+        ("srx.schedule.delete", json!({"automation_id": "sched-1"})),
+        (
+            "srx.subagent.spawn",
+            json!({"type_name": "research", "role": "scout", "prompt": "check"}),
+        ),
+        (
+            "srx.subagent.message",
+            json!({"conversation_id": "sa-1", "message": "hi"}),
+        ),
+        ("srx.subagent.kill", json!({"kill_all": true})),
+    ] {
+        assert!(
+            matches!(
+                server.call_tool(tool, &args, &plan),
+                Err(McpError::PolicyDenied { .. })
+            ),
+            "expected Plan mode denial for {tool}"
+        );
+    }
+
+    // Schedule lifecycle: create -> list -> toggle -> run_now -> delete (approval gated).
+    let created = server.call_tool(
+        "srx.schedule.create",
+        &json!({
+            "name": "nightly",
+            "cron_expr": "0 3 * * *",
+            "prompt": "check token=sk-proj-1234567890abcdefghijklmnop"
+        }),
+        &build,
+    )?;
+    let sched_id = created["schedule_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let scheds = server.call_tool("srx.schedule.list", &json!({}), &plan)?;
+    assert_eq!(scheds.as_array().map(Vec::len), Some(1));
+    assert!(
+        !scheds.to_string().contains("sk-proj-"),
+        "schedule.list leaked secret"
+    );
+
+    let toggled = server.call_tool(
+        "srx.schedule.toggle",
+        &json!({"automation_id": sched_id, "enabled": false}),
+        &build,
+    )?;
+    assert_eq!(toggled["enabled"].as_bool(), Some(false));
+
+    let triggered = server.call_tool(
+        "srx.schedule.run_now",
+        &json!({"automation_id": sched_id}),
+        &build,
+    )?;
+    assert!(triggered["last_run_ns"].is_i64());
+
+    assert!(matches!(
+        server.call_tool(
+            "srx.schedule.delete",
+            &json!({"automation_id": sched_id}),
+            &build
+        ),
+        Err(McpError::PolicyDenied { .. })
+    ));
+    let deleted = server.call_tool(
+        "srx.schedule.delete",
+        &json!({"automation_id": sched_id}),
+        &approved,
+    )?;
+    assert_eq!(deleted["deleted"].as_bool(), Some(true));
+    assert_eq!(
+        server
+            .call_tool("srx.schedule.list", &json!({}), &plan)?
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+
+    // Subagent lifecycle: validate workspace_mode, spawn, message, kill XOR, approval gate.
+    assert!(matches!(
+        server.call_tool(
+            "srx.subagent.spawn",
+            &json!({
+                "type_name": "research",
+                "role": "scout",
+                "prompt": "go",
+                "workspace_mode": "invalid"
+            }),
+            &build
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    let sa1 = server.call_tool(
+        "srx.subagent.spawn",
+        &json!({
+            "type_name": "research",
+            "role": "scout token=sk-proj-1234567890abcdefghijklmnop",
+            "prompt": "check token=sk-proj-1234567890abcdefghijklmnop",
+            "workspace_mode": "branch"
+        }),
+        &build,
+    )?;
+    let sa1_id = sa1["conversation_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(sa1["workspace_mode"].as_str(), Some("branch"));
+    assert!(!sa1.to_string().contains("sk-proj-"));
+
+    let msg = server.call_tool(
+        "srx.subagent.message",
+        &json!({
+            "conversation_id": sa1_id,
+            "message": "note token=sk-proj-1234567890abcdefghijklmnop"
+        }),
+        &build,
+    )?;
+    assert_eq!(msg["inbox_len"].as_u64(), Some(2));
+
+    // Unapproved kill denied; invalid XOR denied.
+    assert!(matches!(
+        server.call_tool(
+            "srx.subagent.kill",
+            &json!({"conversation_id": sa1_id}),
+            &build
+        ),
+        Err(McpError::PolicyDenied { .. })
+    ));
+    assert!(matches!(
+        server.call_tool("srx.subagent.kill", &json!({}), &approved),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    assert!(matches!(
+        server.call_tool(
+            "srx.subagent.kill",
+            &json!({"conversation_id": sa1_id, "kill_all": true}),
+            &approved
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+
+    let killed_one = server.call_tool(
+        "srx.subagent.kill",
+        &json!({"conversation_id": sa1_id}),
+        &approved,
+    )?;
+    assert_eq!(killed_one["killed_count"].as_u64(), Some(1));
+
+    let _ = server.call_tool(
+        "srx.subagent.spawn",
+        &json!({"type_name": "research", "role": "a", "prompt": "one"}),
+        &build,
+    )?;
+    let _ = server.call_tool(
+        "srx.subagent.spawn",
+        &json!({"type_name": "research", "role": "b", "prompt": "two"}),
+        &build,
+    )?;
+    let killed_all = server.call_tool("srx.subagent.kill", &json!({"kill_all": true}), &approved)?;
+    assert_eq!(killed_all["killed_count"].as_u64(), Some(2));
+    assert_eq!(
+        server
+            .call_tool("srx.subagent.list", &json!({}), &plan)?
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
 
     Ok(())
 }

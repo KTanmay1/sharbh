@@ -191,6 +191,54 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
         action_risk: ActionRisk::ReadOnly,
     },
+    ToolSpec {
+        name: "srx.schedule.list",
+        summary: "List persisted scheduled automation tasks.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.schedule.toggle",
+        summary: "Enable or disable a scheduled automation task.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["automation_id","enabled"],"properties":{"automation_id":{"type":"string"},"enabled":{"type":"boolean"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.schedule.delete",
+        summary: "Delete a scheduled automation task with human approval.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["automation_id"],"properties":{"automation_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::DestructiveOrPrivilege,
+    },
+    ToolSpec {
+        name: "srx.schedule.run_now",
+        summary: "Trigger a scheduled automation task immediately.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["automation_id"],"properties":{"automation_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.subagent.list",
+        summary: "List active delegated subagents.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.subagent.spawn",
+        summary: "Spawn a delegated subagent with secret scrubbing.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["type_name","role","prompt"],"properties":{"type_name":{"type":"string"},"role":{"type":"string"},"prompt":{"type":"string"},"workspace_mode":{"type":"string","enum":["inherit","share","branch"]}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.subagent.message",
+        summary: "Send a secret-scrubbed message to a delegated subagent.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["conversation_id","message"],"properties":{"conversation_id":{"type":"string"},"message":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.subagent.kill",
+        summary: "Terminate one or all delegated subagents with human approval.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{"conversation_id":{"type":"string"},"kill_all":{"type":"boolean"}}}"#,
+        action_risk: ActionRisk::DestructiveOrPrivilege,
+    },
 ];
 
 /// Returns `true` when `key` is malformed or protected by `SafetyCapsuleLock` rules.
@@ -379,6 +427,21 @@ fn validate_thread_queue_mode(value: &str) -> Result<srx_proto::ThreadQueueMode,
     })
 }
 
+fn validate_workspace_mode(value: &str) -> Result<&'static str, McpError> {
+    validate_text("workspace_mode", value, MAX_APP_CONTROL_LABEL_BYTES)?;
+    match value.trim() {
+        "inherit" => Ok("inherit"),
+        "share" => Ok("share"),
+        "branch" => Ok("branch"),
+        _ => Err(McpError::FrameInvalid {
+            reason: "workspace_mode must be 'inherit', 'share', or 'branch'".to_owned(),
+        }),
+    }
+}
+
+const MAX_IN_MEMORY_SUBAGENTS: usize = 16;
+const MAX_IN_MEMORY_SUBAGENT_INBOX: u32 = 64;
+
 fn check_shared_checkout_conflict(
     threads: &[AppControlThreadInfo],
     target_thread_id: &str,
@@ -538,6 +601,55 @@ pub struct AppControlUsageSummary {
     pub active_sessions: u32,
     pub active_schedules: u32,
     pub circuit_breaker_state: String,
+}
+
+/// Persisted scheduled automation record returned by `srx.schedule.list/toggle/run_now`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlScheduleRecord {
+    pub automation_id: String,
+    pub repo_root: String,
+    pub cron_expr: String,
+    pub prompt_text: String,
+    pub enabled: bool,
+    pub last_run_ns: Option<i64>,
+    pub created_ns: i64,
+}
+
+/// Result returned by `srx.schedule.delete`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlScheduleDeleteResult {
+    pub automation_id: String,
+    pub deleted: bool,
+}
+
+/// Delegated subagent summary returned by `srx.subagent.list/spawn`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlSubagentInfo {
+    pub conversation_id: String,
+    pub type_name: String,
+    pub role: String,
+    pub state: String,
+    pub workspace_mode: String,
+    pub inbox_len: u32,
+    pub created_ns: i64,
+}
+
+/// Result returned by `srx.subagent.message`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlSubagentMessageResult {
+    pub conversation_id: String,
+    pub inbox_len: u32,
+}
+
+/// Result returned by `srx.subagent.kill`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlSubagentKillResult {
+    pub killed_count: u32,
 }
 
 /// Caller security context evaluated before every app-control tool call.
@@ -707,6 +819,75 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.usage.summary".to_owned(),
         })
     }
+    fn list_schedules(&self) -> Result<Vec<AppControlScheduleRecord>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.schedule.list".to_owned(),
+        })
+    }
+    fn toggle_schedule(
+        &self,
+        _automation_id: &str,
+        _enabled: bool,
+    ) -> Result<AppControlScheduleRecord, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.schedule.toggle".to_owned(),
+        })
+    }
+    fn delete_schedule(
+        &self,
+        _automation_id: &str,
+    ) -> Result<AppControlScheduleDeleteResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.schedule.delete".to_owned(),
+        })
+    }
+    fn run_schedule_now(&self, _automation_id: &str) -> Result<AppControlScheduleRecord, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.schedule.run_now".to_owned(),
+        })
+    }
+    fn list_subagents(&self) -> Result<Vec<AppControlSubagentInfo>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.subagent.list".to_owned(),
+        })
+    }
+    fn spawn_subagent(
+        &self,
+        _type_name: &str,
+        _role: &str,
+        _prompt: &str,
+        _workspace_mode: Option<&str>,
+    ) -> Result<AppControlSubagentInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.subagent.spawn".to_owned(),
+        })
+    }
+    fn message_subagent(
+        &self,
+        _conversation_id: &str,
+        _message: &str,
+    ) -> Result<AppControlSubagentMessageResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.subagent.message".to_owned(),
+        })
+    }
+    fn kill_subagent(
+        &self,
+        _conversation_id: Option<&str>,
+        _kill_all: bool,
+    ) -> Result<AppControlSubagentKillResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.subagent.kill".to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -716,6 +897,8 @@ struct InMemoryBackendState {
     worktrees: Vec<AppControlWorktreeInfo>,
     commits: Vec<AppControlCommitResult>,
     schedules: Vec<AppControlScheduleInfo>,
+    schedule_records: Vec<AppControlScheduleRecord>,
+    subagents: Vec<AppControlSubagentInfo>,
     skills: Vec<AppControlSkillInstallResult>,
     settings: BTreeMap<String, String>,
     threads: Vec<AppControlThreadInfo>,
@@ -837,16 +1020,27 @@ impl AppControlBackend for InMemoryAppControlBackend {
         &self,
         name: &str,
         cron_expr: &str,
-        _prompt: &str,
+        prompt: &str,
     ) -> Result<AppControlScheduleInfo, McpError> {
         let mut st = self.lock_state()?;
         Self::check_cap(st.schedules.len(), "schedules")?;
+        let schedule_id = Self::next_id(&mut st, "sched");
+        let created_ns = i64::try_from(st.next_id).unwrap_or(1);
         let item = AppControlScheduleInfo {
-            schedule_id: Self::next_id(&mut st, "sched"),
+            schedule_id: schedule_id.clone(),
             name: scrub_text(name),
             cron_expr: cron_expr.to_owned(),
         };
         st.schedules.push(item.clone());
+        st.schedule_records.push(AppControlScheduleRecord {
+            automation_id: schedule_id,
+            repo_root: "/workspace".to_owned(),
+            cron_expr: cron_expr.to_owned(),
+            prompt_text: scrub_text(prompt),
+            enabled: true,
+            last_run_ns: None,
+            created_ns,
+        });
         Ok(item)
     }
 
@@ -1152,9 +1346,147 @@ impl AppControlBackend for InMemoryAppControlBackend {
             task_usd_cap_micros: 0,
             campaign_usd_cap_micros: 0,
             active_sessions: u32::try_from(st.sessions.len()).unwrap_or(u32::MAX),
-            active_schedules: u32::try_from(st.schedules.len()).unwrap_or(u32::MAX),
+            active_schedules: u32::try_from(st.schedule_records.iter().filter(|r| r.enabled).count())
+                .unwrap_or(u32::MAX),
             circuit_breaker_state: "closed".to_owned(),
         })
+    }
+
+    fn list_schedules(&self) -> Result<Vec<AppControlScheduleRecord>, McpError> {
+        Ok(self.lock_state()?.schedule_records.clone())
+    }
+
+    fn toggle_schedule(
+        &self,
+        automation_id: &str,
+        enabled: bool,
+    ) -> Result<AppControlScheduleRecord, McpError> {
+        let mut st = self.lock_state()?;
+        let Some(rec) = st
+            .schedule_records
+            .iter_mut()
+            .find(|r| r.automation_id == automation_id)
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("schedule not found: {automation_id}"),
+            });
+        };
+        rec.enabled = enabled;
+        Ok(rec.clone())
+    }
+
+    fn delete_schedule(
+        &self,
+        automation_id: &str,
+    ) -> Result<AppControlScheduleDeleteResult, McpError> {
+        let mut st = self.lock_state()?;
+        let before = st.schedule_records.len();
+        st.schedule_records
+            .retain(|r| r.automation_id != automation_id);
+        st.schedules.retain(|s| s.schedule_id != automation_id);
+        let deleted = st.schedule_records.len() < before;
+        Ok(AppControlScheduleDeleteResult {
+            automation_id: automation_id.to_owned(),
+            deleted,
+        })
+    }
+
+    fn run_schedule_now(&self, automation_id: &str) -> Result<AppControlScheduleRecord, McpError> {
+        let mut st = self.lock_state()?;
+        let run_ns = i64::try_from(st.next_id.saturating_add(1)).unwrap_or(1);
+        st.next_id = st.next_id.saturating_add(1);
+        let Some(rec) = st
+            .schedule_records
+            .iter_mut()
+            .find(|r| r.automation_id == automation_id)
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("schedule not found: {automation_id}"),
+            });
+        };
+        rec.last_run_ns = Some(run_ns);
+        Ok(rec.clone())
+    }
+
+    fn list_subagents(&self) -> Result<Vec<AppControlSubagentInfo>, McpError> {
+        Ok(self.lock_state()?.subagents.clone())
+    }
+
+    fn spawn_subagent(
+        &self,
+        type_name: &str,
+        role: &str,
+        prompt: &str,
+        workspace_mode: Option<&str>,
+    ) -> Result<AppControlSubagentInfo, McpError> {
+        let mut st = self.lock_state()?;
+        if st.subagents.len() >= MAX_IN_MEMORY_SUBAGENTS {
+            return Err(McpError::PolicyDenied {
+                reason: format!("active subagent cap reached ({MAX_IN_MEMORY_SUBAGENTS})"),
+            });
+        }
+        let mode = workspace_mode.unwrap_or("inherit");
+        let _ = scrub_text(prompt);
+        let conversation_id = Self::next_id(&mut st, "sa");
+        let item = AppControlSubagentInfo {
+            conversation_id,
+            type_name: type_name.to_owned(),
+            role: scrub_text(role),
+            state: "running".to_owned(),
+            workspace_mode: mode.to_owned(),
+            inbox_len: 1,
+            created_ns: i64::try_from(st.next_id).unwrap_or(1),
+        };
+        st.subagents.push(item.clone());
+        Ok(item)
+    }
+
+    fn message_subagent(
+        &self,
+        conversation_id: &str,
+        message: &str,
+    ) -> Result<AppControlSubagentMessageResult, McpError> {
+        let _ = scrub_text(message);
+        let mut st = self.lock_state()?;
+        let Some(sa) = st
+            .subagents
+            .iter_mut()
+            .find(|s| s.conversation_id == conversation_id)
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("subagent not found: {conversation_id}"),
+            });
+        };
+        if sa.inbox_len >= MAX_IN_MEMORY_SUBAGENT_INBOX {
+            return Err(McpError::PolicyDenied {
+                reason: format!("subagent inbox cap reached ({MAX_IN_MEMORY_SUBAGENT_INBOX})"),
+            });
+        }
+        sa.inbox_len = sa.inbox_len.saturating_add(1);
+        Ok(AppControlSubagentMessageResult {
+            conversation_id: sa.conversation_id.clone(),
+            inbox_len: sa.inbox_len,
+        })
+    }
+
+    fn kill_subagent(
+        &self,
+        conversation_id: Option<&str>,
+        kill_all: bool,
+    ) -> Result<AppControlSubagentKillResult, McpError> {
+        let mut st = self.lock_state()?;
+        let killed_count = if kill_all {
+            let count = st.subagents.len();
+            st.subagents.clear();
+            u32::try_from(count).unwrap_or(u32::MAX)
+        } else if let Some(cid) = conversation_id {
+            let before = st.subagents.len();
+            st.subagents.retain(|s| s.conversation_id != cid);
+            u32::try_from(before.saturating_sub(st.subagents.len())).unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(AppControlSubagentKillResult { killed_count })
     }
 }
 
@@ -1777,6 +2109,153 @@ impl AppControlBackend for DaemonAppControlBackend {
             circuit_breaker_state: scrub_text(&resp.circuit_breaker_state),
         })
     }
+
+    fn list_schedules(&self) -> Result<Vec<AppControlScheduleRecord>, McpError> {
+        let rows: Vec<srx_proto::ScheduleRecord> =
+            self.rpc_call(srx_proto::CMD_SCHEDULE_LIST, &())?;
+        Ok(rows
+            .into_iter()
+            .map(|r| AppControlScheduleRecord {
+                automation_id: r.automation_id,
+                repo_root: scrub_text(&r.repo_root),
+                cron_expr: r.cron_expr,
+                prompt_text: scrub_text(&r.prompt_text),
+                enabled: r.enabled,
+                last_run_ns: r.last_run_ns,
+                created_ns: r.created_ns,
+            })
+            .collect())
+    }
+
+    fn toggle_schedule(
+        &self,
+        automation_id: &str,
+        enabled: bool,
+    ) -> Result<AppControlScheduleRecord, McpError> {
+        let req = srx_proto::ScheduleToggleReq {
+            automation_id: automation_id.to_owned(),
+            enabled,
+        };
+        let r: srx_proto::ScheduleRecord = self.rpc_call(srx_proto::CMD_SCHEDULE_TOGGLE, &req)?;
+        Ok(AppControlScheduleRecord {
+            automation_id: r.automation_id,
+            repo_root: scrub_text(&r.repo_root),
+            cron_expr: r.cron_expr,
+            prompt_text: scrub_text(&r.prompt_text),
+            enabled: r.enabled,
+            last_run_ns: r.last_run_ns,
+            created_ns: r.created_ns,
+        })
+    }
+
+    fn delete_schedule(
+        &self,
+        automation_id: &str,
+    ) -> Result<AppControlScheduleDeleteResult, McpError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DeleteResp {
+            deleted: bool,
+        }
+        let req = srx_proto::ScheduleIdReq {
+            automation_id: automation_id.to_owned(),
+        };
+        let resp: DeleteResp = self.rpc_call(srx_proto::CMD_SCHEDULE_DELETE, &req)?;
+        Ok(AppControlScheduleDeleteResult {
+            automation_id: automation_id.to_owned(),
+            deleted: resp.deleted,
+        })
+    }
+
+    fn run_schedule_now(&self, automation_id: &str) -> Result<AppControlScheduleRecord, McpError> {
+        let req = srx_proto::ScheduleIdReq {
+            automation_id: automation_id.to_owned(),
+        };
+        let r: srx_proto::ScheduleRecord = self.rpc_call(srx_proto::CMD_SCHEDULE_RUN_NOW, &req)?;
+        Ok(AppControlScheduleRecord {
+            automation_id: r.automation_id,
+            repo_root: scrub_text(&r.repo_root),
+            cron_expr: r.cron_expr,
+            prompt_text: scrub_text(&r.prompt_text),
+            enabled: r.enabled,
+            last_run_ns: r.last_run_ns,
+            created_ns: r.created_ns,
+        })
+    }
+
+    fn list_subagents(&self) -> Result<Vec<AppControlSubagentInfo>, McpError> {
+        let rows: Vec<srx_proto::SubagentDto> =
+            self.rpc_call(srx_proto::CMD_SUBAGENT_LIST, &())?;
+        Ok(rows
+            .into_iter()
+            .map(|s| AppControlSubagentInfo {
+                conversation_id: s.conversation_id,
+                type_name: s.type_name,
+                role: scrub_text(&s.role),
+                state: s.state,
+                workspace_mode: s.workspace_mode,
+                inbox_len: s.inbox_len,
+                created_ns: s.created_ns,
+            })
+            .collect())
+    }
+
+    fn spawn_subagent(
+        &self,
+        type_name: &str,
+        role: &str,
+        prompt: &str,
+        workspace_mode: Option<&str>,
+    ) -> Result<AppControlSubagentInfo, McpError> {
+        let req = srx_proto::SubagentSpawnReq {
+            type_name: type_name.to_owned(),
+            role: role.to_owned(),
+            prompt: scrub_text(prompt),
+            workspace_mode: workspace_mode.map(str::to_owned),
+        };
+        let s: srx_proto::SubagentDto = self.rpc_call(srx_proto::CMD_SUBAGENT_SPAWN, &req)?;
+        Ok(AppControlSubagentInfo {
+            conversation_id: s.conversation_id,
+            type_name: s.type_name,
+            role: scrub_text(&s.role),
+            state: s.state,
+            workspace_mode: s.workspace_mode,
+            inbox_len: s.inbox_len,
+            created_ns: s.created_ns,
+        })
+    }
+
+    fn message_subagent(
+        &self,
+        conversation_id: &str,
+        message: &str,
+    ) -> Result<AppControlSubagentMessageResult, McpError> {
+        let req = srx_proto::SubagentMessageReq {
+            conversation_id: conversation_id.to_owned(),
+            message: scrub_text(message),
+        };
+        let r: srx_proto::SubagentMessageResp =
+            self.rpc_call(srx_proto::CMD_SUBAGENT_MESSAGE, &req)?;
+        Ok(AppControlSubagentMessageResult {
+            conversation_id: r.conversation_id,
+            inbox_len: r.inbox_len,
+        })
+    }
+
+    fn kill_subagent(
+        &self,
+        conversation_id: Option<&str>,
+        kill_all: bool,
+    ) -> Result<AppControlSubagentKillResult, McpError> {
+        let req = srx_proto::SubagentKillReq {
+            conversation_id: conversation_id.map(str::to_owned),
+            kill_all,
+        };
+        let r: srx_proto::SubagentKillResp = self.rpc_call(srx_proto::CMD_SUBAGENT_KILL, &req)?;
+        Ok(AppControlSubagentKillResult {
+            killed_count: r.killed_count,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -1910,6 +2389,45 @@ struct PushThreadQueueArgs {
 #[serde(deny_unknown_fields)]
 struct ListThreadQueueArgs {
     thread_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleToggleArgs {
+    automation_id: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleIdArgs {
+    automation_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentSpawnArgs {
+    type_name: String,
+    role: String,
+    prompt: String,
+    #[serde(default)]
+    workspace_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentMessageArgs {
+    conversation_id: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentKillArgs {
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    kill_all: bool,
 }
 
 #[derive(Deserialize)]
@@ -2340,6 +2858,76 @@ where
             "srx.usage.summary" => {
                 let _: EmptyArgs = parse_args(args)?;
                 to_value(&self.backend.usage_summary()?)
+            }
+            "srx.schedule.list" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_schedules()?)
+            }
+            "srx.schedule.toggle" => {
+                let parsed: ScheduleToggleArgs = parse_args(args)?;
+                validate_identifier("automation_id", &parsed.automation_id)?;
+                to_value(
+                    &self
+                        .backend
+                        .toggle_schedule(&parsed.automation_id, parsed.enabled)?,
+                )
+            }
+            "srx.schedule.delete" => {
+                let parsed: ScheduleIdArgs = parse_args(args)?;
+                validate_identifier("automation_id", &parsed.automation_id)?;
+                to_value(&self.backend.delete_schedule(&parsed.automation_id)?)
+            }
+            "srx.schedule.run_now" => {
+                let parsed: ScheduleIdArgs = parse_args(args)?;
+                validate_identifier("automation_id", &parsed.automation_id)?;
+                to_value(&self.backend.run_schedule_now(&parsed.automation_id)?)
+            }
+            "srx.subagent.list" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_subagents()?)
+            }
+            "srx.subagent.spawn" => {
+                let parsed: SubagentSpawnArgs = parse_args(args)?;
+                validate_identifier("type_name", &parsed.type_name)?;
+                validate_text("role", &parsed.role, MAX_APP_CONTROL_LABEL_BYTES)?;
+                validate_text("prompt", &parsed.prompt, MAX_APP_CONTROL_VALUE_BYTES)?;
+                let mode = match parsed.workspace_mode.as_deref() {
+                    Some(raw) => Some(validate_workspace_mode(raw)?),
+                    None => None,
+                };
+                to_value(&self.backend.spawn_subagent(
+                    &parsed.type_name,
+                    &parsed.role,
+                    &parsed.prompt,
+                    mode,
+                )?)
+            }
+            "srx.subagent.message" => {
+                let parsed: SubagentMessageArgs = parse_args(args)?;
+                validate_identifier("conversation_id", &parsed.conversation_id)?;
+                validate_text("message", &parsed.message, MAX_APP_CONTROL_VALUE_BYTES)?;
+                to_value(
+                    &self
+                        .backend
+                        .message_subagent(&parsed.conversation_id, &parsed.message)?,
+                )
+            }
+            "srx.subagent.kill" => {
+                let parsed: SubagentKillArgs = parse_args(args)?;
+                if parsed.kill_all == parsed.conversation_id.is_some() {
+                    return Err(McpError::FrameInvalid {
+                        reason: "set either conversation_id or kill_all=true, not both or neither"
+                            .to_owned(),
+                    });
+                }
+                if let Some(ref cid) = parsed.conversation_id {
+                    validate_identifier("conversation_id", cid)?;
+                }
+                to_value(
+                    &self
+                        .backend
+                        .kill_subagent(parsed.conversation_id.as_deref(), parsed.kill_all)?,
+                )
             }
             other => Err(McpError::ToolNotFound {
                 server_id: APP_CONTROL_SERVER_ID.to_owned(),
