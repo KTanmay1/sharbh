@@ -4495,13 +4495,21 @@ fn is_unsafe_proximity_char(c: char) -> bool {
 }
 
 fn is_windows_reserved_stem(id: &str) -> bool {
-    let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
+    let stem = id
+        .split('.')
+        .next()
+        .unwrap_or(id)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
     matches!(
         stem.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -4511,6 +4519,7 @@ fn is_windows_reserved_stem(id: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -8856,5 +8865,25 @@ mod tests {
                 "expected BadRequest for peer_short_fingerprint {bad_fp:?}"
             );
         }
+    }
+
+    #[test]
+    fn proximity_change_id_rejects_extended_windows_reserved_stems() {
+        use super::{WebError, validate_proximity_change_id};
+        for bad in [
+            "CONIN$", "CONOUT$", "COM0", "LPT0", "com0.chg", "lpt0.chg", "con .chg",
+        ] {
+            assert!(
+                matches!(
+                    validate_proximity_change_id(Some(bad)),
+                    Err(WebError::BadRequest(_))
+                ),
+                "expected BadRequest for change_id {bad:?}"
+            );
+        }
+        assert!(matches!(
+            validate_proximity_change_id(Some("console-01")),
+            Ok(Some("console-01"))
+        ));
     }
 }
