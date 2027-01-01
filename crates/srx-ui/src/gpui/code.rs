@@ -11,9 +11,9 @@ use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::security::DropPasteGuard;
 use crate::workspace::GutterMarkKind;
 use gpui::{
-    Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px,
-    uniform_list,
+    Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    div, prelude::FluentBuilder, px, uniform_list,
 };
 use srx_editor::{BufferRev, TextBuffer};
 use std::collections::{BTreeMap, VecDeque};
@@ -22,6 +22,19 @@ use std::ops::Range;
 
 /// Maximum cached `(rel_path, BufferRev, annotations_rev)` line-decoration maps.
 pub const MAX_DECORATION_CACHE_ENTRIES: usize = 64;
+
+/// Estimates the 0-based character column from a click X coordinate inside the code viewport.
+pub(crate) fn estimate_clicked_editor_col(
+    click_x_px: f32,
+    text_origin_x_px: f32,
+    char_advance_px: f32,
+) -> usize {
+    if char_advance_px <= 0.0 || !click_x_px.is_finite() || !text_origin_x_px.is_finite() {
+        return 0;
+    }
+    let rel = (click_x_px - text_origin_x_px).max(0.0);
+    (rel / char_advance_px).floor().max(0.0) as usize
+}
 
 /// Cache key combining path, buffer revision, and annotation/peer-cursor revision.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1060,6 +1073,16 @@ pub fn render_code_pane(
                                 (r, style)
                             })
                             .collect();
+                        let gutter_num_w =
+                            ((doc.line_count().max(1).ilog10() as f32 + 1.0) * 8.0 + 16.0)
+                                .max(40.0);
+                        let left_rail_offset = if this.sidebar_collapsed {
+                            0.0
+                        } else {
+                            this.rail_width_px.max(0.0)
+                        };
+                        let text_origin_x = left_rail_offset + 8.0 + 3.0 + 4.0 + 12.0 + 14.0 + 10.0 + gutter_num_w;
+                        let char_w = (f32::from(this.zed_delta.settings.buffer_font_size.clamp(8, 36)) * 0.60).max(5.0);
                         rows.push(
                             div()
                                 .id(SharedString::from(format!("code-ln-{line_no}")))
@@ -1075,11 +1098,25 @@ pub fn render_code_pane(
                                 }))
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let res = this.select_editor_line(line_idx);
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        let col = estimate_clicked_editor_col(
+                                            f32::from(ev.position.x),
+                                            text_origin_x,
+                                            char_w,
+                                        );
+                                        let res = this.click_editor_canvas(
+                                            line_idx,
+                                            col,
+                                            ev.click_count,
+                                            ev.modifiers.shift,
+                                            ev.modifiers.alt,
+                                        );
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }),
+                                )
                                 .child(div().w(px(3.0)).h_full().mr_1().bg(rgba8(gutter_color)))
                                 .child(
                                     div()
@@ -1087,16 +1124,18 @@ pub fn render_code_pane(
                                         .w(px(12.0))
                                         .text_color(rgba8(bp_color))
                                         .when(!row_kiosk, |el| {
-                                            el.cursor_pointer().on_click(cx.listener(
-                                                move |this, _, _, cx| {
+                                            el.cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
                                                     let res = this
                                                         .toggle_breakpoint_at_line(&rel_bp, line_no)
                                                         .map(|_| ());
                                                     this.apply_action_status(res);
                                                     cx.notify();
-                                                },
-                                            ))
+                                                }))
                                         })
                                         .child(bp_glyph),
                                 )
@@ -1107,7 +1146,10 @@ pub fn render_code_pane(
                                         .text_color(rgba8(chrome.fg_muted))
                                         .cursor_pointer()
                                         .when(is_fold_start, |el| {
-                                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                            el.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 if let Some(d) = this.workspace.active_doc.as_mut()
                                                 {

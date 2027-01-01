@@ -18090,3 +18090,117 @@ fn gfx_m1_pause_chip_and_reopen_required_preserve_session_ids() {
         srx_kit::BackdropMode::Vibrancy
     );
 }
+
+#[test]
+fn zed_phase48_inline_editor_canvas_click_selection_and_multicursor()
+-> Result<(), Box<dyn std::error::Error>> {
+    use srx_editor::TextBuffer as _;
+
+    let dir = std::env::temp_dir().join(format!("srx-gpui-zed-p48a-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "fn alpha() {}\nfn beta() {}\n",
+    )?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/main.rs")?;
+
+    // Single click focuses EditorCanvas directly (not the EditorLine bar) and types inline.
+    view.click_editor_canvas(0, 3, 1, false, false)?;
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| (d.cursor_line, d.cursor_col)),
+        Some((0, 3))
+    );
+    assert!(view.handle_key_input_full("x", Some("x"), false, false, false, false));
+    let after_type = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        })
+        .unwrap_or_default();
+    assert!(after_type.starts_with("fn xalpha()"));
+
+    // Shift+Click extends primary selection.
+    view.click_editor_canvas(0, 3, 1, false, false)?;
+    view.click_editor_canvas(0, 9, 1, true, false)?;
+    let sel = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing primary selection")?;
+    let (s, e) = sel.ordered();
+    assert_eq!((s.0, e.0), (3, 9));
+
+    // Alt+Click adds a second cursor and typing inserts at both cursors simultaneously.
+    view.click_editor_canvas(0, 0, 1, false, false)?;
+    view.click_editor_canvas(1, 0, 1, false, true)?;
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(2)
+    );
+    assert!(view.handle_key_input_full("!", Some("!"), false, false, false, false));
+    let after_multi = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        })
+        .unwrap_or_default();
+    assert!(after_multi.starts_with("!fn xalpha()"));
+    assert!(after_multi.contains("\n!fn beta()"));
+
+    // Double-click selects word; triple-click selects full line.
+    view.click_editor_canvas(1, 5, 2, false, false)?;
+    let word_sel = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing word selection")?;
+    assert!(!word_sel.is_empty());
+    view.click_editor_canvas(1, 2, 3, false, false)?;
+    let line_sel = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.cursors.selections.first().copied())
+        .ok_or("missing line selection")?;
+    let (ls, le) = line_sel.ordered();
+    assert!(le.0 > ls.0);
+
+    // TV kiosk allows read-only selection without activating EditorCanvas input.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/main.rs")?;
+    kiosk.active_input = InputTarget::None;
+    kiosk.click_editor_canvas(0, 2, 1, false, false)?;
+    assert_eq!(kiosk.active_input, InputTarget::None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

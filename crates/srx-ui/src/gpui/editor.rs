@@ -2824,6 +2824,110 @@ impl SharbhDesktopView {
         Ok(())
     }
 
+    /// Places or extends inline editor caret(s) from a mouse click and focuses `EditorCanvas`.
+    ///
+    /// Supports single click (caret), `Shift+Click` (extend selection), `Alt+Click` (multi-cursor),
+    /// double-click (select word), and triple-click (select full line). Read-only in TV kiosk mode.
+    pub fn click_editor_canvas(
+        &mut self,
+        line_idx: usize,
+        col: usize,
+        click_count: usize,
+        shift: bool,
+        alt: bool,
+    ) -> Result<(), SurfaceError> {
+        use srx_editor::{ByteOffset, CharOffset, CursorSelection, MultiCursorState};
+
+        let Some(doc) = self.workspace.active_doc.as_mut() else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        let clamped_line = line_idx.min(doc.line_count().saturating_sub(1));
+        let Some(range) = doc.buffer.line_byte_range(clamped_line as u64) else {
+            return Err(SurfaceError::Platform("line out of range".to_owned()));
+        };
+        let line_text = doc.buffer.slice_utf8(range.clone()).unwrap_or_default();
+        let trimmed = line_text
+            .strip_suffix("\r\n")
+            .or_else(|| line_text.strip_suffix('\n'))
+            .unwrap_or(&line_text);
+        let max_col = trimmed.chars().count();
+        let clamped_col = col.min(max_col);
+        let rel_byte = trimmed
+            .char_indices()
+            .nth(clamped_col)
+            .map(|(b, _)| b)
+            .unwrap_or(trimmed.len());
+        let line_start_char = doc.buffer.byte_to_char(range.start).unwrap_or(CharOffset(0));
+        let pos_byte = ByteOffset(range.start.0.saturating_add(rel_byte as u64));
+        let pos_char = doc.buffer.byte_to_char(pos_byte).unwrap_or(line_start_char);
+        let line_end_char = CharOffset(line_start_char.0.saturating_add(max_col as u64));
+
+        if click_count >= 3 {
+            doc.cursors = MultiCursorState::new(CursorSelection {
+                anchor: line_start_char,
+                head: line_end_char,
+                preferred_col: None,
+            });
+        } else if click_count == 2 {
+            doc.cursors = MultiCursorState::new(CursorSelection::caret(pos_char));
+            doc.sync_cursor_line_col_from_state();
+            let _ = doc.expand_selection_to_word();
+        } else if alt && !shift {
+            let _ = doc.cursors.try_add_cursor(
+                CursorSelection::caret(pos_char),
+                srx_editor::MAX_MULTI_CURSOR_LIMIT,
+            );
+        } else if shift {
+            let anchor = doc
+                .cursors
+                .selections
+                .get(doc.cursors.primary)
+                .map(|s| s.anchor)
+                .unwrap_or(pos_char);
+            doc.cursors = MultiCursorState::new(CursorSelection {
+                anchor,
+                head: pos_char,
+                preferred_col: None,
+            });
+        } else {
+            doc.cursors = MultiCursorState::new(CursorSelection::caret(pos_char));
+        }
+
+        doc.sync_cursor_line_col_from_state();
+        if let Some(vis) = doc.folds.buffer_to_visible_line(doc.cursor_line as u64) {
+            self.code_scroll
+                .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
+        }
+        self.editor_line_buf = doc
+            .visible_lines(doc.cursor_line, 1)
+            .into_iter()
+            .next()
+            .map(|(_, text)| text)
+            .unwrap_or_default();
+        if !self.shell.is_kiosk_tv() {
+            self.active_input = InputTarget::EditorCanvas;
+        }
+        let cursor_count = doc.cursors.selections.len();
+        self.status_message = if cursor_count > 1 {
+            format!(
+                "Ln {}, Col {} ({cursor_count} cursors) in {}.",
+                doc.cursor_line + 1,
+                doc.cursor_col + 1,
+                doc.rel_path
+            )
+        } else {
+            format!(
+                "Ln {}, Col {} in {}.",
+                doc.cursor_line + 1,
+                doc.cursor_col + 1,
+                doc.rel_path
+            )
+        };
+        Ok(())
+    }
+
     /// Applies `editor_line_buf` onto the active cursor line and keeps buffer dirty state current.
     pub fn commit_editor_line(&mut self) -> Result<(), SurfaceError> {
         let kiosk = self.shell.is_kiosk_tv();
