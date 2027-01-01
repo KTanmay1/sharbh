@@ -686,6 +686,7 @@ fn page_shell_with_meta(
         "/learn/play/rover/" => Some(38u32),
         "/learn/play/heli/" => Some(39u32),
         "/learn/play/lift/" => Some(40u32),
+        "/learn/play/dive/" => Some(41u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2146,6 +2147,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/lift/",
             "Cyber Lift — Compartment Floor Lift Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/dive/",
+            "Cyber Dive — Abyss Oxygen Airlock Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4546,6 +4551,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Lift (Flagship Elevator Action)",
         "Tier-2 WebGL2 PBR 3D elevator shaft infiltrator modeling process-compartment floor isolation and Cedar Vault extraction.",
         &render_flagship_page("lift", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/dive/",
+        "Cyber Dive (Flagship Abyss Rescue)",
+        "Tier-2 WebGL2 PBR 3D deep-sea submarine rescue with oxygen gauge, divers, sharks, rival subs, torpedoes, and Cedar Sonar.",
+        &render_flagship_page("dive", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);

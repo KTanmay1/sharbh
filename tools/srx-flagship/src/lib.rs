@@ -1839,4 +1839,45 @@ mod tests {
         assert!(!frame.instances.is_empty());
         assert!(emit_boot_js().contains("gid===40"));
     }
+
+    #[test]
+    fn cyber_dive_initializes_swims_fires_mutates_and_renders() {
+        use crate::core::dive::DiveGame;
+        use crate::core::protocol::{GAME_ID_DIVE, IN_BOARD, IN_ROLL, IN_SWAP};
+        let mut eng = match FlagshipEngine::new(SharbhWorld, GAME_ID_DIVE, 20_816, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("dive init failed"),
+        };
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert!(eng.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = DiveGame::new(SharbhWorld, 20_816, 0, 0);
+        let mut aud = Vec::new();
+        assert!(g.hazard_count() >= 5);
+        assert_eq!(g.crew_count(), 0);
+        assert_eq!(g.rescued_count(), 0);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_ROLL | IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.bolt_count() >= 1);
+        assert!(g.oxygen_pct() <= 100);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.mutator_active());
+        let mut frame = SceneFrame::default();
+        g.build_scene(&mut frame);
+        assert!(!frame.instances.is_empty());
+        assert!(emit_boot_js().contains("gid===41"));
+    }
 }

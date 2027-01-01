@@ -2,12 +2,12 @@
 
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
-    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator,
-    HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator,
-    LiftMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator,
-    PinballMutator, PoolMutator, RaidMutator, RollMutator, RoverMutator, RunnerMutator,
-    SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator,
-    ViperMutator, VortexMutator, WorldPack,
+    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiveMutator, DriftMutator,
+    GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator,
+    LanderMutator, LiftMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator,
+    MissileMutator, PinballMutator, PoolMutator, RaidMutator, RollMutator, RoverMutator,
+    RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator,
+    TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -175,6 +175,10 @@ impl WorldPack for SharbhWorld {
         "CYBER LIFT"
     }
 
+    fn dive_title(self) -> &'static str {
+        "CYBER DIVE"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -333,6 +337,10 @@ impl WorldPack for SharbhWorld {
 
     fn lift_mutator(self) -> LiftMutator {
         LiftMutator::CedarBlackout
+    }
+
+    fn dive_mutator(self) -> DiveMutator {
+        DiveMutator::CedarSonar
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -564,6 +572,10 @@ impl WorldPack for SharbhWorld {
 
     fn lift_caption_start(self) -> &'static str {
         "A/D move, W/S ride lifts or duck, Space fires pulse, B triggers Cedar Blackout."
+    }
+
+    fn dive_caption_start(self) -> &'static str {
+        "A/D swim, W/S surface or dive, Space fires torpedo, B triggers Cedar Sonar."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

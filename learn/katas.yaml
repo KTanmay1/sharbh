@@ -80,3 +80,5 @@ kata: 39-cabin-board-cap|developer|beginner|rustc_test|main.rs|clamps_hostage_bo
 hint: 39-cabin-board-cap|Return (0, waiting) early if onboard >= capacity, then take free = capacity.saturating_sub(onboard) and boarded = waiting.min(free).
 kata: 40-shaft-floor-snap|developer|beginner|rustc_test|main.rs|snaps_elevator_car_to_nearest_valid_floor|Snap Elevator Car to Nearest Floor|Return 0 if floor_height <= 0, max_floor <= 0, or y_tenths <= 0; else round half-up using saturating_add and clamp to max_floor.
 hint: 40-shaft-floor-snap|Guard non-positive inputs first, then compute (y_tenths.saturating_add(floor_height / 2) / floor_height).min(max_floor).
+kata: 41-oxygen-surface-step|developer|beginner|rustc_test|main.rs|steps_sub_oxygen_drain_and_surface_refill|Step Submarine Oxygen Drain and Surface Refill|Return 100 when surfaced is true, otherwise clamp o2 to 100 and subtract drain with saturating_sub.
+hint: 41-oxygen-surface-step|Branch on surfaced early, then return o2.min(100).saturating_sub(drain).
