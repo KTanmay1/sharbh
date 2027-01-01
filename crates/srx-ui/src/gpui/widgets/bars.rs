@@ -3,6 +3,10 @@
 use gpui::{AnyElement, Div, InteractiveElement, ParentElement, Styled, div, px};
 use srx_kit::{OverflowBarItem, pack_overflow_bar};
 
+use super::sanitized_selector;
+
+const MAX_OVERFLOW_BAR_ENTRIES: usize = 64;
+
 /// One item supplied to [`render_overflow_bar`].
 pub struct OverflowBarEntry {
     pub id: &'static str,
@@ -18,6 +22,8 @@ pub fn render_overflow_bar(
     gap_px: u32,
     entries: Vec<OverflowBarEntry>,
 ) -> Div {
+    let mut entries = entries;
+    entries.truncate(MAX_OVERFLOW_BAR_ENTRIES);
     let specs: Vec<OverflowBarItem> = entries
         .iter()
         .map(|e| OverflowBarItem {
@@ -33,7 +39,7 @@ pub fn render_overflow_bar(
             *slot = true;
         }
     }
-    let selector = format!("bar:{bar_id}");
+    let selector = sanitized_selector("bar", bar_id);
     let mut row = div()
         .debug_selector(move || selector.clone())
         .flex()
@@ -44,7 +50,7 @@ pub fn render_overflow_bar(
         .gap(px(gap_px as f32));
     for (idx, entry) in entries.into_iter().enumerate() {
         if vis.get(idx).copied().unwrap_or(false) {
-            let item_sel = format!("bar-item:{}", entry.id);
+            let item_sel = sanitized_selector("bar-item", entry.id);
             row = row.child(
                 div()
                     .debug_selector(move || item_sel.clone())
@@ -54,4 +60,24 @@ pub fn render_overflow_bar(
         }
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::IntoElement;
+
+    #[test]
+    fn bars_sanitizes_and_bounds_hostile_entries() {
+        let dirty = "\x1b[31mbar\x1b[0m\u{202E}id\n";
+        let entries = (0..100)
+            .map(|_| OverflowBarEntry {
+                id: dirty,
+                min_width_px: 10,
+                priority: 1,
+                element: div().into_any_element(),
+            })
+            .collect();
+        let _ = render_overflow_bar(dirty, 500, 4, entries);
+    }
 }

@@ -12,6 +12,11 @@ use srx_kit::{
     should_show_focus_ring,
 };
 
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_ACTION_LIST_ITEMS: usize = 128;
+const MAX_SPLIT_TABS: usize = 32;
+
 /// Shared visual tokens for code-level Prangri GPUI control presenters.
 #[derive(Clone, Copy, Debug)]
 pub struct ControlStyle {
@@ -93,7 +98,8 @@ pub fn render_action_list_with_density(
         style.tv_10ft,
         false,
     );
-    let selector = format!("action-list:{id}");
+    let clean_id = sanitize_ui_text(id);
+    let selector = sanitized_selector("action-list", id);
     let mut root = div()
         .debug_selector(move || selector.clone())
         .flex()
@@ -110,13 +116,17 @@ pub fn render_action_list_with_density(
             |el| el.flex_row().items_center(),
         );
 
-    for idx in model.filtered_indices() {
+    for idx in model
+        .filtered_indices()
+        .into_iter()
+        .take(MAX_ACTION_LIST_ITEMS)
+    {
         let Some(item) = model.items().get(idx) else {
             continue;
         };
         let is_focused = model.focused_index() == Some(idx);
         let is_selected = model.selection().contains(idx);
-        let item_sel = format!("action-item:{id}:{}", item.id);
+        let item_sel = format!("action-item:{clean_id}:{}", item.id);
         let fg = if item.disabled {
             style.muted
         } else if is_selected {
@@ -150,10 +160,11 @@ pub fn render_action_list_with_density(
             .text_color(fg)
             .border_1()
             .border_color(border_color)
-            .child(item.label.clone());
+            .child(sanitize_ui_text(&item.label));
 
-        if !item.detail.is_empty() {
-            row = row.child(div().text_color(style.muted).child(item.detail.clone()));
+        let detail = sanitize_ui_text(&item.detail);
+        if !detail.is_empty() {
+            row = row.child(div().text_color(style.muted).child(detail));
         }
         root = root.child(row);
     }
@@ -187,9 +198,11 @@ pub fn render_split_tab_strip(
         false,
     );
     let collapsed = model.is_collapsed_for_width(viewport_w);
-    let selector = format!("split-tab-strip:{id}");
+    let clean_id = sanitize_ui_text(id);
+    let selector = sanitized_selector("split-tab-strip", id);
+    let strip_sel = format!("tab-bar:{clean_id}");
     let mut strip = div()
-        .debug_selector(move || format!("tab-bar:{id}"))
+        .debug_selector(move || strip_sel.clone())
         .flex()
         .flex_row()
         .items_center()
@@ -198,9 +211,9 @@ pub fn render_split_tab_strip(
         .overflow_hidden()
         .bg(style.bg);
 
-    for (idx, tab) in model.tabs().iter().enumerate() {
+    for (idx, tab) in model.tabs().iter().take(MAX_SPLIT_TABS).enumerate() {
         let active = idx == model.active_tab();
-        let tab_sel = format!("tab:{id}:{}", tab.id);
+        let tab_sel = format!("tab:{clean_id}:{}", tab.id);
         let border_color = if active && show_ring {
             style.accent
         } else {
@@ -224,7 +237,7 @@ pub fn render_split_tab_strip(
                 .border_1()
                 .border_color(border_color)
                 .text_color(fg)
-                .child(tab.label.clone()),
+                .child(sanitize_ui_text(&tab.label)),
         );
     }
 
@@ -240,7 +253,7 @@ pub fn render_split_tab_strip(
             .child(div().flex_1().min_w_0().min_h_0().child(primary))
             .child(div().flex_1().min_w_0().min_h_0().child(secondary))
     } else if is_row {
-        let ratio = f32::from(model.effective_ratio_bp()) / 10_000.0;
+        let ratio = (f32::from(model.effective_ratio_bp().min(10_000)) / 10_000.0).clamp(0.0, 1.0);
         let primary_w = (viewport_w as f32 * ratio).max(1.0);
         div()
             .flex()
@@ -274,4 +287,49 @@ pub fn render_split_tab_strip(
         .child(strip)
         .child(body)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{ActionItemModel, SplitTabItem};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn controls_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let items = (0..200u64)
+            .map(|i| ActionItemModel::new(i, dirty, dirty))
+            .collect();
+        let list = ActionListModel::new(1, dirty, items, ActionListOrientation::Vertical);
+        let tabs = (0..64u64).map(|i| SplitTabItem::new(i, dirty)).collect();
+        let split = SplitTabStripModel::new(2, dirty, tabs, SplitTabOrientation::Row, u16::MAX);
+
+        let _ = render_action_list(dirty, &list, &style);
+        let _ = render_button_bar(dirty, &list, &style);
+        let _ = render_split_tab_strip(
+            dirty,
+            &split,
+            480,
+            &style,
+            div().into_any_element(),
+            div().into_any_element(),
+        );
+        let _ = render_split_tab_strip(
+            dirty,
+            &split,
+            1280,
+            &style,
+            div().into_any_element(),
+            div().into_any_element(),
+        );
+    }
 }

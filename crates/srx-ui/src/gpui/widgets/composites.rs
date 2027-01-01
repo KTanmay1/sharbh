@@ -10,6 +10,11 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_STATUS_SEGMENTS: usize = 32;
+const MAX_VISIBLE_TOASTS: usize = 16;
+const MAX_TREE_ROWS: usize = 256;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -48,7 +53,8 @@ pub fn render_toggle_div(id: impl Into<String>, model: &ToggleModel, style: &Con
     } else {
         style.border
     };
-    let selector = format!("toggle:{}", id.into());
+    let id = id.into();
+    let selector = sanitized_selector("toggle", &id);
     let mut row = div()
         .debug_selector(move || selector.clone())
         .flex()
@@ -63,12 +69,13 @@ pub fn render_toggle_div(id: impl Into<String>, model: &ToggleModel, style: &Con
         .border_color(border)
         .text_color(fg)
         .child(model.marker())
-        .child(model.label().to_owned());
+        .child(sanitize_ui_text(model.label()));
 
-    if let Some(detail) = model.detail()
-        && !detail.is_empty()
-    {
-        row = row.child(div().text_color(style.muted).child(detail.to_owned()));
+    if let Some(detail) = model.detail() {
+        let detail = sanitize_ui_text(detail);
+        if !detail.is_empty() {
+            row = row.child(div().text_color(style.muted).child(detail));
+        }
     }
     row
 }
@@ -89,9 +96,11 @@ pub fn render_select(id: &'static str, model: &SelectModel, style: &ControlStyle
         style.fg
     };
     let chevron = if model.is_open() { "[^]" } else { "[v]" };
-    let selector = format!("select:{id}");
+    let clean_id = sanitize_ui_text(id);
+    let selector = sanitized_selector("select", id);
+    let trigger_sel = format!("select-trigger:{clean_id}");
     let trigger = div()
-        .debug_selector(move || format!("select-trigger:{id}"))
+        .debug_selector(move || trigger_sel.clone())
         .flex()
         .flex_row()
         .items_center()
@@ -104,7 +113,11 @@ pub fn render_select(id: &'static str, model: &SelectModel, style: &ControlStyle
         .border_1()
         .border_color(border)
         .text_color(fg)
-        .child(format!("{}: {}", model.label(), model.display_label()))
+        .child(format!(
+            "{}: {}",
+            sanitize_ui_text(model.label()),
+            sanitize_ui_text(model.display_label())
+        ))
         .child(chevron);
 
     let mut root = div()
@@ -116,8 +129,9 @@ pub fn render_select(id: &'static str, model: &SelectModel, style: &ControlStyle
         .child(trigger);
 
     if model.is_open() && !model.is_disabled() {
+        let popup_sel = format!("select-popup:{clean_id}");
         let mut popup = div()
-            .debug_selector(move || format!("select-popup:{id}"))
+            .debug_selector(move || popup_sel.clone())
             .flex()
             .flex_col()
             .min_w_0()
@@ -145,9 +159,10 @@ pub fn render_select(id: &'static str, model: &SelectModel, style: &ControlStyle
             } else {
                 style.fg
             };
+            let opt_sel = format!("select-option:{clean_id}:{idx}");
             popup = popup.child(
                 div()
-                    .debug_selector(move || format!("select-option:{id}:{idx}"))
+                    .debug_selector(move || opt_sel.clone())
                     .flex()
                     .flex_row()
                     .items_center()
@@ -155,7 +170,7 @@ pub fn render_select(id: &'static str, model: &SelectModel, style: &ControlStyle
                     .px(px(10.0))
                     .gap(px(6.0))
                     .text_color(item_fg)
-                    .child(format!("{mark} {}", item.label)),
+                    .child(format!("{mark} {}", sanitize_ui_text(&item.label))),
             );
         }
         root = root.child(popup);
@@ -174,10 +189,12 @@ pub fn render_status_toast_bar(
 ) -> AnyElement {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let ring = model.is_focused() && show_ring(style);
-    let selector = format!("status-toast-bar:{id}");
+    let clean_id = sanitize_ui_text(id);
+    let selector = sanitized_selector("status-toast-bar", id);
+    let bar_sel = format!("status-bar:{clean_id}");
 
     let mut bar = div()
-        .debug_selector(move || format!("status-bar:{id}"))
+        .debug_selector(move || bar_sel.clone())
         .flex()
         .flex_row()
         .flex_wrap()
@@ -194,11 +211,15 @@ pub fn render_status_toast_bar(
         .border_1()
         .border_color(if ring { style.accent } else { style.border });
 
-    for seg in model.segments() {
+    for seg in model.segments().iter().take(MAX_STATUS_SEGMENTS) {
         bar = bar.child(
             div()
                 .text_color(severity_color(seg.severity, style))
-                .child(format!("{} {}", seg.severity.marker(), seg.label)),
+                .child(format!(
+                    "{} {}",
+                    seg.severity.marker(),
+                    sanitize_ui_text(&seg.label)
+                )),
         );
     }
 
@@ -211,14 +232,18 @@ pub fn render_status_toast_bar(
         .gap(px(4.0));
 
     if !safety_sealed {
-        for toast in model.toasts().iter().rev() {
-            if toast.is_expired_at(now_ms) {
-                continue;
-            }
+        for toast in model
+            .toasts()
+            .iter()
+            .rev()
+            .filter(|t| !t.is_expired_at(now_ms))
+            .take(MAX_VISIBLE_TOASTS)
+        {
             let tid = toast.id;
+            let toast_sel = format!("toast:{clean_id}:{tid}");
             root = root.child(
                 div()
-                    .debug_selector(move || format!("toast:{id}:{tid}"))
+                    .debug_selector(move || toast_sel.clone())
                     .flex()
                     .flex_row()
                     .items_center()
@@ -230,7 +255,11 @@ pub fn render_status_toast_bar(
                     .border_1()
                     .border_color(severity_color(toast.severity, style))
                     .text_color(severity_color(toast.severity, style))
-                    .child(format!("{} {}", toast.severity.marker(), toast.message)),
+                    .child(format!(
+                        "{} {}",
+                        toast.severity.marker(),
+                        sanitize_ui_text(&toast.message)
+                    )),
             );
         }
     }
@@ -251,7 +280,7 @@ pub fn render_theme_picker_div(
     } else {
         "[CVD:OFF]"
     };
-    let selector = format!("theme-picker:{id}");
+    let selector = sanitized_selector("theme-picker", id);
 
     div()
         .debug_selector(move || selector.clone())
@@ -269,7 +298,7 @@ pub fn render_theme_picker_div(
         .text_color(style.fg)
         .child(format!(
             "{}: {} [{}]",
-            model.label(),
+            sanitize_ui_text(model.label()),
             model.selected_theme().slug(),
             model.polarity().as_str()
         ))
@@ -301,7 +330,8 @@ pub fn render_tree_view(
 ) -> AnyElement {
     let min_target = f32::from(ActionListModel::min_target_px(style.touch, style.tv_10ft));
     let ring = model.is_focused() && show_ring(style);
-    let selector = format!("tree-view:{id}");
+    let clean_id = sanitize_ui_text(id);
+    let selector = sanitized_selector("tree-view", id);
     let mut root = div()
         .debug_selector(move || selector.clone())
         .flex()
@@ -313,7 +343,11 @@ pub fn render_tree_view(
         .border_1()
         .border_color(if ring { style.accent } else { style.border });
 
-    for idx in model.filtered_visible_indices() {
+    for idx in model
+        .filtered_visible_indices()
+        .into_iter()
+        .take(MAX_TREE_ROWS)
+    {
         let Some(node) = model.nodes().get(idx) else {
             continue;
         };
@@ -332,9 +366,10 @@ pub fn render_tree_view(
             style.fg
         };
         let node_id = node.id;
+        let node_sel = format!("tree-node:{clean_id}:{node_id}");
         root = root.child(
             div()
-                .debug_selector(move || format!("tree-node:{id}:{node_id}"))
+                .debug_selector(move || node_sel.clone())
                 .flex()
                 .flex_row()
                 .items_center()
@@ -346,9 +381,55 @@ pub fn render_tree_view(
                     el.border_1().border_color(style.accent)
                 })
                 .text_color(fg)
-                .child(format!("{marker} {}", node.label)),
+                .child(format!("{marker} {}", sanitize_ui_text(&node.label))),
         );
     }
 
     root.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{ActionItemModel, StatusSegment, ToastItem, TreeNodeModel};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn composites_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let toggle = ToggleModel::checkbox(1, dirty, true).with_detail(dirty);
+        let opts = (0..20u64)
+            .map(|i| ActionItemModel::new(i, dirty, dirty))
+            .collect();
+        let mut select = SelectModel::new(2, dirty, dirty, opts);
+        let _ = select.open_popup(false);
+        let segs = (0..40u64)
+            .map(|i| StatusSegment::new(i, dirty, ToastSeverity::Info))
+            .collect();
+        let mut bar = StatusToastBarModel::new(3, dirty, segs);
+        for i in 0..40u64 {
+            bar.push_toast(ToastItem::new(i, dirty, ToastSeverity::Warn, 0, 10_000));
+        }
+        let picker = ThemePickerModel::new(4, dirty, ThemeId::SharbhDark, true);
+        let mut nodes = vec![TreeNodeModel::branch(0, None, 0, dirty, true)];
+        for i in 1..300u64 {
+            nodes.push(TreeNodeModel::leaf(i, Some(0), 1, dirty));
+        }
+        let tree = TreeViewModel::new(5, dirty, nodes);
+
+        let _ = render_toggle_div(dirty, &toggle, &style);
+        let _ = render_select(dirty, &select, &style);
+        let _ = render_status_toast_bar(dirty, &bar, 100, false, &style);
+        let _ = render_status_toast_bar(dirty, &bar, 100, true, &style);
+        let _ = render_theme_picker_div(dirty, &picker, &style);
+        let _ = render_tree_view(dirty, &tree, &style);
+    }
 }

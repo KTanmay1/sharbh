@@ -6,6 +6,12 @@ use gpui::{
 };
 use srx_kit::ModalLayoutModel;
 
+use super::{sanitize_ui_text, sanitized_selector};
+
+fn non_negative_finite(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
 /// Visual styling and dismissal options for [`render_clamped_modal`].
 pub struct ModalConfig<'a> {
     pub id: &'static str,
@@ -32,13 +38,16 @@ pub fn render_clamped_modal(
     on_scrim_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let rect = cfg.layout.clamp_to_viewport(cfg.viewport_w, cfg.viewport_h);
-    let scrim_id = SharedString::from(format!("{}-scrim", cfg.id));
+    let clean_id = sanitize_ui_text(cfg.id);
+    let scrim_id = SharedString::from(format!("{clean_id}-scrim"));
     let card_name = cfg
         .card_selector
-        .map_or_else(|| format!("modal:{}", cfg.id), ToOwned::to_owned);
+        .map_or_else(|| sanitized_selector("modal", cfg.id), sanitize_ui_text);
     let card_id = SharedString::from(card_name.clone());
-    let body_id = SharedString::from(format!("{}-body-scroll", cfg.id));
+    let body_id = SharedString::from(format!("{clean_id}-body-scroll"));
     let selector = card_name;
+    let border_px = non_negative_finite(cfg.border_px);
+    let radius_px = non_negative_finite(cfg.radius_px);
 
     div()
         .id(scrim_id)
@@ -46,7 +55,7 @@ pub fn render_clamped_modal(
         .inset_0()
         .p(px(cfg.layout.margin_px as f32))
         .flex()
-        .when_some(cfg.top_padding_px, |el, pt| {
+        .when_some(cfg.top_padding_px.map(non_negative_finite), |el, pt| {
             el.flex_col().items_center().pt(px(pt))
         })
         .when(cfg.top_padding_px.is_none(), |el| {
@@ -73,9 +82,9 @@ pub fn render_clamped_modal(
                 .when(cfg.fixed_height, |el| el.h(px(rect.height as f32)))
                 .max_w_full()
                 .max_h(px(rect.height as f32))
-                .rounded(px(cfg.radius_px))
+                .rounded(px(radius_px))
                 .bg(cfg.bg)
-                .border(px(cfg.border_px))
+                .border(px(border_px))
                 .border_color(cfg.border)
                 .when(cfg.shadow, |el| el.shadow_lg())
                 .overflow_hidden()
@@ -96,4 +105,46 @@ pub fn render_clamped_modal(
                         .child(body),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpui::tokens::rgba8;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+
+    #[test]
+    fn modal_sanitizes_selectors_and_clamps_non_finite_metrics() {
+        let dirty = "\x1b[31mmodal\x1b[0m\u{202E}id\n";
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let c = palette.chrome();
+        let cfg = ModalConfig {
+            id: dirty,
+            card_selector: Some(dirty),
+            layout: ModalLayoutModel {
+                desired_w: 640,
+                desired_h: 480,
+                margin_px: 16,
+                dismissible_by_scrim: true,
+            },
+            viewport_w: 0,
+            viewport_h: 0,
+            bg: rgba8(c.bg_elevated),
+            border: rgba8(c.border_default),
+            border_px: f32::NAN,
+            radius_px: f32::NAN,
+            shadow: true,
+            top_padding_px: Some(f32::NAN),
+            fixed_height: true,
+            body_scrollable: true,
+            on_dismiss: None,
+        };
+        let _ = render_clamped_modal(
+            cfg,
+            div().into_any_element(),
+            div().into_any_element(),
+            |_, _, _| {},
+        );
+    }
 }

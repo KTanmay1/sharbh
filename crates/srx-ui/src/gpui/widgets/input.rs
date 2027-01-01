@@ -9,6 +9,8 @@ use srx_kit::{FocusModality, TextFieldModel, TextFieldValidation, should_show_fo
 use std::cell::Cell;
 use std::rc::Rc;
 
+use super::{sanitize_ui_text, sanitized_selector};
+
 /// Sanitizes untrusted text or IME commit strings using a mandatory [`DropPasteGuard`].
 pub fn sanitize_text_for_input(guard: &DropPasteGuard, raw: &str) -> String {
     match guard.sanitize_text(raw) {
@@ -33,15 +35,15 @@ pub struct SrxTextInput<'a> {
 impl SrxTextInput<'_> {
     /// Renders the input with element-local bounds tracking and a painted caret (no literal `|`).
     pub fn render(self) -> impl IntoElement + use<> {
-        let safe_text = sanitize_text_for_input(self.guard, self.text);
+        let safe_text = sanitize_ui_text(&sanitize_text_for_input(self.guard, self.text));
         let is_empty = safe_text.is_empty();
         let display = if is_empty {
-            self.placeholder.to_owned()
+            sanitize_ui_text(self.placeholder)
         } else {
             safe_text
         };
         let slot = self.bounds_slot;
-        let selector = format!("input:{}", self.id);
+        let selector = sanitized_selector("input", self.id);
         div()
             .debug_selector(move || selector.clone())
             .relative()
@@ -94,7 +96,7 @@ impl SrxTextField<'_> {
             should_show_focus_ring(self.focus_modality, self.high_contrast, self.tv_10ft, true);
         let invalid_msg = match model.validation() {
             TextFieldValidation::Valid => None,
-            TextFieldValidation::Invalid { message } => Some(message.clone()),
+            TextFieldValidation::Invalid { message } => Some(sanitize_ui_text(message)),
         };
         let border_color = if invalid_msg.is_some() {
             self.danger
@@ -103,8 +105,8 @@ impl SrxTextField<'_> {
         } else {
             self.border
         };
-        let display_text = model.display_text();
-        let display_preedit = model.display_preedit();
+        let display_text = sanitize_ui_text(&model.display_text());
+        let display_preedit = sanitize_ui_text(&model.display_preedit());
         let is_empty = display_text.is_empty() && display_preedit.is_empty();
         let selector = format!("text-field:{}", model.widget_id());
         let mut row = div()
@@ -127,7 +129,7 @@ impl SrxTextField<'_> {
             });
 
         if is_empty {
-            row = row.child(model.placeholder().to_owned());
+            row = row.child(sanitize_ui_text(model.placeholder()));
         } else {
             if !display_text.is_empty() {
                 row = row.child(display_text);
@@ -154,5 +156,54 @@ impl SrxTextField<'_> {
             .when_some(invalid_msg, |el, msg| {
                 el.child(div().text_color(self.danger).child(msg))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpui::tokens::rgba8;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+
+    #[test]
+    fn input_sanitizes_hostile_text_preedit_and_validation() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let guard = DropPasteGuard::new();
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let c = palette.chrome();
+
+        let _ = SrxTextInput {
+            id: dirty,
+            guard: &guard,
+            text: dirty,
+            placeholder: dirty,
+            focused: true,
+            fg: rgba8(c.fg_primary),
+            muted: rgba8(c.fg_muted),
+            caret_bg: rgba8(c.accent_primary),
+            bounds_slot: Rc::new(Cell::new(None)),
+        }
+        .render();
+
+        let mut field = TextFieldModel::new(1, dirty, dirty, 128);
+        let _ = field.insert_str(dirty);
+        let _ = field.set_preedit(dirty, &[]);
+        let _ = field.validate_with(|_| TextFieldValidation::Invalid {
+            message: dirty.to_owned(),
+        });
+        let _ = SrxTextField {
+            model: &field,
+            fg: rgba8(c.fg_primary),
+            muted: rgba8(c.fg_muted),
+            accent: rgba8(c.accent_primary),
+            border: rgba8(c.border_default),
+            danger: rgba8(c.status_fail),
+            radius_px: 6.0,
+            high_contrast: false,
+            tv_10ft: false,
+            focus_modality: FocusModality::Keyboard,
+        }
+        .render();
     }
 }
