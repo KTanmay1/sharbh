@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use srx_proto::ByteOffset;
 use std::ops::Range;
 use thiserror::Error;
+use unicode_normalization::UnicodeNormalization;
 
 /// Maximum document byte size parsed into the structured `BlockTree` (`600 KiB`).
 pub const MAX_OUTLINER_BYTES: usize = 600 * 1024;
@@ -357,7 +358,10 @@ pub fn normalize_page_slug(raw: &str) -> Result<String, OutlinerError> {
         if is_reserved {
             return Err(OutlinerError::ReservedDeviceName(upper));
         }
-        segments.push(seg.to_lowercase());
+        // Normalize to NFC so a combining-mark title (NFD, typed on macOS) and its precomposed
+        // form (NFC) map to one slug, per `design/outliner.md`.
+        let lowered = seg.to_lowercase();
+        segments.push(lowered.nfc().collect::<String>());
     }
     Ok(segments.join("/"))
 }
@@ -5188,6 +5192,17 @@ mod tests {
         assert!(!is_safe_property_url("javascript:alert(1)"));
         assert!(!is_safe_property_url("file:///etc/passwd"));
         assert!(!is_safe_property_url("data:text/html,hi"));
+    }
+
+    #[test]
+    fn normalize_page_slug_nfc_normalizes_unicode() {
+        // "café" with a combining acute (NFD, as a Mac types it) and precomposed (NFC).
+        let nfd = "caf\u{65}\u{301}";
+        let nfc = "caf\u{e9}";
+        let from_nfd = normalize_page_slug(nfd).unwrap_or_else(|e| panic!("nfd: {e}"));
+        let from_nfc = normalize_page_slug(nfc).unwrap_or_else(|e| panic!("nfc: {e}"));
+        assert_eq!(from_nfd, from_nfc, "NFD and NFC titles must share one slug");
+        assert_eq!(from_nfd, "caf\u{e9}", "the slug must be NFC (precomposed)");
     }
 
     #[test]
