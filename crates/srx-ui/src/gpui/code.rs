@@ -2,7 +2,7 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    TERM_FONT_PX, TERM_LINE_H, hsla8, morph_card_radius_px, morph_chip_radius_px,
+    TERM_FONT_PX, hsla8, morph_card_radius_px, morph_chip_radius_px,
     morph_chrome_bg_palette, resolve_mono_font, rgba8, surface_pane_border_ref,
     zone1_accent_border_ref,
 };
@@ -34,6 +34,203 @@ pub(crate) fn estimate_clicked_editor_col(
     }
     let rel = (click_x_px - text_origin_x_px).max(0.0);
     (rel / char_advance_px).floor().max(0.0) as usize
+}
+
+/// Computes `(font_px, row_h_px, char_advance_px)` from Zed font size and line-height settings.
+pub(crate) fn compute_editor_line_metrics(
+    font_size_pt: u16,
+    line_height: srx_kit::ZedLineHeight,
+) -> (f32, f32, f32) {
+    let font_px = f32::from(font_size_pt.clamp(8, 36));
+    let mult = match line_height {
+        srx_kit::ZedLineHeight::Comfortable => 1.618,
+        srx_kit::ZedLineHeight::Standard => 1.3,
+        srx_kit::ZedLineHeight::CustomHundredths(h) => f32::from(h.clamp(100, 300)) / 100.0,
+    };
+    let row_h_px = (font_px * mult).round().max(font_px + 4.0);
+    let char_advance_px = (font_px * 0.60).max(5.0);
+    (font_px, row_h_px, char_advance_px)
+}
+
+/// Computes UTF-8 byte selection ranges and 0-based caret columns intersecting a single line.
+pub(crate) fn line_selections_and_carets(
+    line_start_char: u64,
+    line_text: &str,
+    selections: &[srx_editor::CursorSelection],
+) -> (Vec<Range<usize>>, Vec<usize>) {
+    let line_char_len = line_text.chars().count() as u64;
+    let line_end_char = line_start_char.saturating_add(line_char_len);
+    let char_to_byte = |rel_char: usize| -> usize {
+        line_text
+            .char_indices()
+            .nth(rel_char)
+            .map(|(b, _)| b)
+            .unwrap_or(line_text.len())
+    };
+    let mut sel_ranges = Vec::new();
+    let mut caret_cols = Vec::new();
+    for sel in selections {
+        if sel.head.0 >= line_start_char && sel.head.0 <= line_end_char {
+            caret_cols.push((sel.head.0 - line_start_char) as usize);
+        }
+        let (s, e) = sel.ordered();
+        if e.0 > s.0 && e.0 > line_start_char && s.0 < line_end_char {
+            let s_rel = s.0.saturating_sub(line_start_char).min(line_char_len) as usize;
+            let e_rel = e.0.saturating_sub(line_start_char).min(line_char_len) as usize;
+            let bs = char_to_byte(s_rel);
+            let be = char_to_byte(e_rel);
+            if be > bs {
+                sel_ranges.push(bs..be);
+            }
+        }
+    }
+    sel_ranges.sort_by_key(|r| (r.start, r.end));
+    caret_cols.sort_unstable();
+    caret_cols.dedup();
+    (sel_ranges, caret_cols)
+}
+
+/// Splits and merges syntax highlights with selection background spans so output ranges are
+/// strictly ascending, non-overlapping, and preserve underlying foreground colors.
+pub(crate) fn overlay_selection_highlights(
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    sel_ranges: &[Range<usize>],
+    sel_bg: gpui::Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if sel_ranges.is_empty() {
+        return base;
+    }
+    let mut pts = Vec::with_capacity(base.len().saturating_mul(2) + sel_ranges.len().saturating_mul(2));
+    for (r, _) in &base {
+        if r.end > r.start {
+            pts.push(r.start);
+            pts.push(r.end);
+        }
+    }
+    for r in sel_ranges {
+        if r.end > r.start {
+            pts.push(r.start);
+            pts.push(r.end);
+        }
+    }
+    pts.sort_unstable();
+    pts.dedup();
+    let mut out = Vec::with_capacity(pts.len());
+    for pair in pts.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        if b <= a {
+            continue;
+        }
+        let in_sel = sel_ranges.iter().any(|sr| sr.start <= a && sr.end >= b);
+        let base_style = base
+            .iter()
+            .find(|(r, _)| r.start <= a && r.end >= b)
+            .map(|(_, st)| *st);
+        match (base_style, in_sel) {
+            (Some(mut st), true) => {
+                st.background_color = Some(sel_bg);
+                out.push((a..b, st));
+            }
+            (None, true) => {
+                out.push((
+                    a..b,
+                    HighlightStyle {
+                        background_color: Some(sel_bg),
+                        ..HighlightStyle::default()
+                    },
+                ));
+            }
+            (Some(st), false) => out.push((a..b, st)),
+            (None, false) => {}
+        }
+    }
+    out
+}
+
+/// Renders visible whitespace glyphs (`·` for space, `→` for tab) per `mode` and remaps
+/// highlight UTF-8 byte ranges to match the expanded string.
+pub(crate) fn render_visible_whitespace_and_remap(
+    text: &str,
+    mode: srx_kit::ZedShowWhitespaces,
+    sel_ranges: &[Range<usize>],
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
+    if mode == srx_kit::ZedShowWhitespaces::None
+        || (mode == srx_kit::ZedShowWhitespaces::Selection && sel_ranges.is_empty())
+    {
+        return (text.to_owned(), highlights);
+    }
+    let first_non_ws = text.char_indices().find(|(_, c)| *c != ' ' && *c != '\t').map(|(i, _)| i);
+    let last_non_ws_end = text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| *c != ' ' && *c != '\t')
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let mut out = String::with_capacity(text.len());
+    let mut byte_map = vec![0usize; text.len().saturating_add(1)];
+    for (idx, ch) in text.char_indices() {
+        let out_start = out.len();
+        byte_map[idx] = out_start;
+        let is_leading = first_non_ws.is_none_or(|f| idx < f);
+        let is_trailing = idx >= last_non_ws_end;
+        let show = match mode {
+            srx_kit::ZedShowWhitespaces::All => true,
+            srx_kit::ZedShowWhitespaces::Boundary => is_leading || is_trailing,
+            srx_kit::ZedShowWhitespaces::Trailing => is_trailing,
+            srx_kit::ZedShowWhitespaces::Selection => sel_ranges
+                .iter()
+                .any(|sr| idx >= sr.start && idx < sr.end),
+            srx_kit::ZedShowWhitespaces::None => false,
+        };
+        if show && ch == ' ' {
+            out.push('·');
+        } else if show && ch == '\t' {
+            out.push('→');
+        } else {
+            out.push(ch);
+        }
+        let out_end = out.len();
+        for b in (idx + 1)..=(idx + ch.len_utf8()) {
+            if b < byte_map.len() {
+                byte_map[b] = out_end;
+            }
+        }
+    }
+    byte_map[text.len()] = out.len();
+    let remapped = highlights
+        .into_iter()
+        .filter_map(|(r, st)| {
+            let s = *byte_map.get(r.start.min(text.len()))?;
+            let e = *byte_map.get(r.end.min(text.len()))?;
+            (e > s).then_some((s..e, st))
+        })
+        .collect();
+    (out, remapped)
+}
+
+/// Computes visual column offsets for leading indent guide bars (capped at 16 guides).
+pub(crate) fn leading_indent_guide_cols(text: &str, tab_size: usize) -> Vec<usize> {
+    let step = tab_size.max(1);
+    let mut cols = 0usize;
+    for ch in text.chars() {
+        match ch {
+            ' ' => cols = cols.saturating_add(1),
+            '\t' => {
+                let rem = cols % step;
+                cols = cols.saturating_add(step - rem);
+            }
+            _ => break,
+        }
+    }
+    let mut out = Vec::new();
+    let mut g = step;
+    while g < cols && out.len() < 16 {
+        out.push(g);
+        g = g.saturating_add(step);
+    }
+    out
 }
 
 /// Cache key combining path, buffer revision, and annotation/peer-cursor revision.
@@ -1073,6 +1270,17 @@ pub fn render_code_pane(
                                 (r, style)
                             })
                             .collect();
+                        let settings = &this.zed_delta.settings;
+                        let (font_px, row_h_px, char_w) = compute_editor_line_metrics(
+                            settings.buffer_font_size,
+                            settings.buffer_line_height,
+                        );
+                        let cursor_shape = settings.cursor_shape;
+                        let show_inlay_hints = settings.inlay_hints_enabled;
+                        let show_indent_guides = settings.indent_guides_enabled;
+                        let show_ws = settings.show_whitespaces;
+                        let tab_size = settings.tab_size.max(1);
+                        let canvas_focused = this.active_input == InputTarget::EditorCanvas;
                         let gutter_num_w =
                             ((doc.line_count().max(1).ilog10() as f32 + 1.0) * 8.0 + 16.0)
                                 .max(40.0);
@@ -1081,14 +1289,40 @@ pub fn render_code_pane(
                         } else {
                             this.rail_width_px.max(0.0)
                         };
-                        let text_origin_x = left_rail_offset + 8.0 + 3.0 + 4.0 + 12.0 + 14.0 + 10.0 + gutter_num_w;
-                        let char_w = (f32::from(this.zed_delta.settings.buffer_font_size.clamp(8, 36)) * 0.60).max(5.0);
+                        let text_origin_x =
+                            left_rail_offset + 8.0 + 3.0 + 4.0 + 12.0 + 14.0 + 10.0 + gutter_num_w;
+                        let line_start_char = doc
+                            .buffer
+                            .line_byte_range(line_idx as u64)
+                            .and_then(|r| doc.buffer.byte_to_char(r.start).ok())
+                            .map_or(0, |c| c.0);
+                        let (sel_ranges, caret_cols) = line_selections_and_carets(
+                            line_start_char,
+                            &text,
+                            &doc.cursors.selections,
+                        );
+                        let highlights =
+                            overlay_selection_highlights(highlights, &sel_ranges, hsla8(chrome.bg_selection));
+                        let (display_text, highlights) =
+                            render_visible_whitespace_and_remap(&text, show_ws, &sel_ranges, highlights);
+                        let indent_guides = if show_indent_guides {
+                            leading_indent_guide_cols(&text, tab_size)
+                        } else {
+                            Vec::new()
+                        };
+                        let hint_here = show_inlay_hints.then_some(hint_here).flatten();
+                        let caret_color = if canvas_focused {
+                            chrome.accent_primary
+                        } else {
+                            chrome.fg_muted
+                        };
                         rows.push(
                             div()
                                 .id(SharedString::from(format!("code-ln-{line_no}")))
                                 .flex()
                                 .flex_row()
-                                .min_h(px(TERM_LINE_H))
+                                .h(px(row_h_px))
+                                .text_size(px(font_px))
                                 .px_2()
                                 .when(!this.word_wrap, |el| el.whitespace_nowrap())
                                 .bg(rgba8(if is_cursor {
@@ -1191,7 +1425,55 @@ pub fn render_code_pane(
                                         .flex_1()
                                         .gap_2()
                                         .text_color(rgba8(code_fg))
-                                        .child(StyledText::new(text).with_highlights(highlights))
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .children(indent_guides.into_iter().map(|col| {
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .left(px(col as f32 * char_w))
+                                                        .w(px(1.0))
+                                                        .bg(rgba8(chrome.bg_hover))
+                                                }))
+                                                .child(
+                                                    StyledText::new(display_text)
+                                                        .with_highlights(highlights),
+                                                )
+                                                .children(caret_cols.into_iter().map(|col| {
+                                                    let x = col as f32 * char_w;
+                                                    let base = div().absolute().left(px(x));
+                                                    match cursor_shape {
+                                                        srx_kit::ZedCursorShape::Bar => base
+                                                            .top(px(2.0))
+                                                            .bottom(px(2.0))
+                                                            .w(px(2.0))
+                                                            .bg(rgba8(caret_color)),
+                                                        srx_kit::ZedCursorShape::Block => base
+                                                            .top(px(1.0))
+                                                            .bottom(px(1.0))
+                                                            .w(px(char_w))
+                                                            .border_1()
+                                                            .border_color(rgba8(caret_color))
+                                                            .bg(rgba8(chrome.bg_selection)),
+                                                        srx_kit::ZedCursorShape::Underline => base
+                                                            .bottom(px(1.0))
+                                                            .h(px(2.0))
+                                                            .w(px(char_w))
+                                                            .bg(rgba8(caret_color)),
+                                                        srx_kit::ZedCursorShape::Hollow => base
+                                                            .top(px(1.0))
+                                                            .bottom(px(1.0))
+                                                            .w(px(char_w))
+                                                            .border_1()
+                                                            .border_color(rgba8(caret_color)),
+                                                    }
+                                                })),
+                                        )
                                         .when_some(ghost_here, |el, ghost| {
                                             el.child(
                                                 div()

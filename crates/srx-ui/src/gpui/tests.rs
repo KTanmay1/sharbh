@@ -18204,3 +18204,104 @@ fn zed_phase48_inline_editor_canvas_click_selection_and_multicursor()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn zed_phase48_inline_caret_selection_highlights_whitespace_and_metrics() {
+    use crate::gpui::code::{
+        compute_editor_line_metrics, leading_indent_guide_cols, line_selections_and_carets,
+        overlay_selection_highlights, render_visible_whitespace_and_remap,
+    };
+    use gpui::HighlightStyle;
+    use srx_editor::{CharOffset, CursorSelection};
+    use srx_kit::{ZedLineHeight, ZedShowWhitespaces};
+
+    // Font metrics clamp font size to 8..=36 and scale row height by ZedLineHeight.
+    let (f_min, h_min, w_min) = compute_editor_line_metrics(4, ZedLineHeight::Standard);
+    assert_eq!(f_min, 8.0);
+    assert!(h_min >= 12.0 && w_min >= 5.0);
+    let (f_max, h_comf, _) = compute_editor_line_metrics(60, ZedLineHeight::Comfortable);
+    assert_eq!(f_max, 36.0);
+    let (_, h_custom, _) = compute_editor_line_metrics(14, ZedLineHeight::CustomHundredths(180));
+    assert_eq!(h_custom, (14.0_f32 * 1.8).round());
+    assert!(h_comf > h_custom);
+
+    // Line selections and multi-cursor carets.
+    let sels = vec![
+        CursorSelection::caret(CharOffset(12)),
+        CursorSelection {
+            anchor: CharOffset(14),
+            head: CharOffset(18),
+            preferred_col: None,
+        },
+        CursorSelection {
+            anchor: CharOffset(5),
+            head: CharOffset(13),
+            preferred_col: None,
+        },
+    ];
+    let (ranges, carets) = line_selections_and_carets(10, "let x = 42;", &sels);
+    assert_eq!(carets, vec![2, 3, 8]);
+    assert_eq!(ranges, vec![0..3, 4..8]);
+
+    // Selection highlight overlay preserves syntax foreground and stays sorted non-overlapping.
+    let fg = gpui::hsla(0.5, 0.5, 0.5, 1.0);
+    let sel_bg = gpui::hsla(0.6, 0.6, 0.2, 0.5);
+    let base = vec![(
+        0..6,
+        HighlightStyle {
+            color: Some(fg),
+            ..HighlightStyle::default()
+        },
+    )];
+    let merged = overlay_selection_highlights(base, std::slice::from_ref(&(2..8)), sel_bg);
+    assert_eq!(merged.len(), 3);
+    assert_eq!(merged[0].0, 0..2);
+    assert_eq!(merged[0].1.color, Some(fg));
+    assert_eq!(merged[0].1.background_color, None);
+    assert_eq!(merged[1].0, 2..6);
+    assert_eq!(merged[1].1.color, Some(fg));
+    assert_eq!(merged[1].1.background_color, Some(sel_bg));
+    assert_eq!(merged[2].0, 6..8);
+    assert_eq!(merged[2].1.background_color, Some(sel_bg));
+
+    // Visible whitespace expansion keeps remapped highlight byte ranges on UTF-8 boundaries.
+    let sample = "  a\tb ";
+    let hl = vec![(
+        2..3,
+        HighlightStyle {
+            color: Some(fg),
+            ..HighlightStyle::default()
+        },
+    )];
+    let (none_txt, none_hl) =
+        render_visible_whitespace_and_remap(sample, ZedShowWhitespaces::None, &[], hl.clone());
+    assert_eq!(none_txt, sample);
+    assert_eq!(none_hl[0].0, 2..3);
+
+    let (all_txt, all_hl) =
+        render_visible_whitespace_and_remap(sample, ZedShowWhitespaces::All, &[], hl.clone());
+    assert_eq!(all_txt, "··a→b·");
+    assert_eq!(&all_txt[all_hl[0].0.clone()], "a");
+
+    let (trail_txt, _) =
+        render_visible_whitespace_and_remap(sample, ZedShowWhitespaces::Trailing, &[], hl.clone());
+    assert_eq!(trail_txt, "  a\tb·");
+
+    let (bound_txt, _) =
+        render_visible_whitespace_and_remap(sample, ZedShowWhitespaces::Boundary, &[], hl.clone());
+    assert_eq!(bound_txt, "··a\tb·");
+
+    let (sel_txt, sel_hl) = render_visible_whitespace_and_remap(
+        sample,
+        ZedShowWhitespaces::Selection,
+        std::slice::from_ref(&(2..5)),
+        hl,
+    );
+    assert_eq!(sel_txt, "  a→b ");
+    assert_eq!(&sel_txt[sel_hl[0].0.clone()], "a");
+
+    // Leading indent guides for spaces and tabs.
+    assert_eq!(leading_indent_guide_cols("        let x = 1;", 4), vec![4]);
+    assert_eq!(leading_indent_guide_cols("\t\t\tfoo", 4), vec![4, 8]);
+    assert!(leading_indent_guide_cols("  let x = 1;", 4).is_empty());
+}
