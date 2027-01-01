@@ -57,6 +57,168 @@ const MAX_SWARM_DRAIN_EVENTS: usize = 256;
 const MAX_DIFF_HUNKS: usize = 512;
 const MAX_HUNK_LINES: usize = 512;
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DIFF_REVIEW_LINES: usize = 2_000;
+
+/// Loads raw unified diff text into `app.diff_review.hunks`, preserving file headers
+/// so [`crate::app::TuiDiffReview::prioritized_sections`] groups and sorts files by risk.
+///
+/// Redacts secrets and terminal escapes via [`TuiApp::scrub_text`], enforces
+/// `MAX_DIFF_BYTES` and `MAX_DIFF_REVIEW_LINES`, updates `app.diff_truncated`, and
+/// returns the count of risk-grouped file sections.
+pub fn load_unified_diff_into_review(app: &mut TuiApp, raw_diff: &str, truncated: bool) -> usize {
+    if raw_diff.trim().is_empty() {
+        app.diff_review.hunks.clear();
+        app.diff_truncated = false;
+        return 0;
+    }
+    let bounded = utf8_prefix(raw_diff, MAX_DIFF_BYTES);
+    let mut is_truncated = truncated || bounded.len() < raw_diff.len();
+    let mut lines: Vec<String> = Vec::new();
+    for line in bounded.lines() {
+        let keep = line.starts_with("diff --git ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("@@ ")
+            || line.starts_with('+')
+            || line.starts_with('-')
+            || line.starts_with(' ')
+            || line.starts_with('\\');
+        if !keep {
+            continue;
+        }
+        if lines.len() >= MAX_DIFF_REVIEW_LINES {
+            is_truncated = true;
+            break;
+        }
+        lines.push(app.scrub_text(line));
+    }
+    app.diff_review.hunks = lines;
+    app.diff_truncated = is_truncated;
+    if app.diff_review.hunks.is_empty() {
+        0
+    } else {
+        app.diff_review.prioritized_sections().len()
+    }
+}
+
+fn is_safe_diff_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 128
+        && session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn read_regular_diff_capped(path: &Path, cap: usize, label: &str) -> Option<(Vec<u8>, bool)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let limit = u64::try_from(cap.saturating_add(1)).ok()?;
+    let bytes = srx_sys::read_regular_file_capped(path, limit, label).ok()?;
+    let truncated = bytes.len() > cap;
+    let slice = if truncated { &bytes[..cap] } else { &bytes };
+    Some((slice.to_vec(), truncated))
+}
+
+fn list_restore_point_diffs(state_dir: &Path, session_id: &str) -> Vec<PathBuf> {
+    let dir = state_dir.join("restore-points");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let prefix = format!("{session_id}-");
+    let mut rows: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&prefix) || !name.ends_with(".diff") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        rows.push((mtime, name, path));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    rows.into_iter().map(|(_, _, path)| path).collect()
+}
+
+fn read_cuj1_patch_diff(state_dir: &Path, session_id: &str) -> Option<(String, bool)> {
+    let path = state_dir.join("cuj1").join(session_id).join("patch.diff");
+    let (bytes, truncated) = read_regular_diff_capped(&path, MAX_DIFF_BYTES, "cuj1-patch-diff")?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some((text, truncated))
+}
+
+fn read_restore_point_diffs(
+    state_dir: &Path,
+    session_id: &str,
+    newest_only: bool,
+) -> Option<(String, bool)> {
+    let paths = list_restore_point_diffs(state_dir, session_id);
+    if paths.is_empty() {
+        return None;
+    }
+    if newest_only {
+        let latest = paths.last()?;
+        let (bytes, truncated) =
+            read_regular_diff_capped(latest, MAX_DIFF_BYTES, "restore-point-diff")?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        return (!text.trim().is_empty()).then_some((text, truncated));
+    }
+    let mut combined = String::new();
+    let mut truncated = false;
+    for path in paths {
+        let remaining = MAX_DIFF_BYTES.saturating_sub(combined.len());
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        let Some((bytes, file_trunc)) =
+            read_regular_diff_capped(&path, remaining, "restore-point-diff")
+        else {
+            continue;
+        };
+        let piece = String::from_utf8_lossy(&bytes);
+        if piece.trim().is_empty() {
+            continue;
+        }
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&piece);
+        if file_trunc {
+            truncated = true;
+            break;
+        }
+    }
+    (!combined.trim().is_empty()).then_some((combined, truncated))
+}
+
+fn read_cuj1_session_diff_bytes(
+    state_dir: &Path,
+    session_id: &str,
+    scope: crate::app::DiffScopeMode,
+) -> Option<(String, bool)> {
+    if !is_safe_diff_session_id(session_id) {
+        return None;
+    }
+    match scope {
+        crate::app::DiffScopeMode::LastTurnOnly => read_cuj1_patch_diff(state_dir, session_id)
+            .or_else(|| read_restore_point_diffs(state_dir, session_id, true)),
+        crate::app::DiffScopeMode::CumulativeUnreviewed => {
+            read_restore_point_diffs(state_dir, session_id, false)
+                .or_else(|| read_cuj1_patch_diff(state_dir, session_id))
+        }
+    }
+}
 
 /// Validated response returned by `CMD_PROXIMITY_PAIR` (`0x0A0D`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -3043,6 +3205,43 @@ impl DaemonBridge {
         let count = hunks.len();
         app.diff_review.hunks = hunks;
         Ok(count)
+    }
+
+    /// Loads live diff lines for `session_id` (falling back to the first worktree diff)
+    /// into `app.diff_review.hunks` with file headers preserved for risk-grouped rendering.
+    pub fn sync_session_diff(
+        &self,
+        app: &mut TuiApp,
+        session_id: Option<&str>,
+    ) -> Result<usize, String> {
+        let candidate = session_id
+            .filter(|s| !s.is_empty())
+            .or(app.active_chat_session_id.as_deref());
+        if let Some(sid) = candidate
+            && let Some((raw, truncated)) =
+                read_cuj1_session_diff_bytes(self.state_dir(), sid, app.diff_review.scope)
+        {
+            return Ok(load_unified_diff_into_review(app, &raw, truncated));
+        }
+
+        let worktrees = self.list_worktrees()?;
+        if let Some(wt) = worktrees.first() {
+            let resp = self.worktree_diff(&WorktreeDiffReq {
+                id: wt.id.clone(),
+                cached: false,
+            })?;
+            if !resp.diff_utf8.trim().is_empty() {
+                return Ok(load_unified_diff_into_review(
+                    app,
+                    &resp.diff_utf8,
+                    resp.truncated,
+                ));
+            }
+        }
+
+        app.diff_review.hunks.clear();
+        app.diff_truncated = false;
+        Ok(0)
     }
 
     /// Executes a parsed swarm slash envelope against `srxd` and updates `app`.
@@ -7633,5 +7832,173 @@ mod approval_binding_tests {
         let settled = vec![mk("active-1", "sess-active", "allowed")];
         assert!(sync_pending_approval_modal(&mut app, &settled));
         assert!(app.approval_modal.is_none());
+    }
+
+    #[test]
+    fn load_unified_diff_into_review_preserves_headers_risk_sorting_redaction_and_truncation() {
+        let mut app = TuiApp::new();
+        let secret = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef";
+        let sample = format!(
+            "diff --git a/Cargo.lock b/Cargo.lock\n\
+--- a/Cargo.lock\n\
++++ b/Cargo.lock\n\
+@@ -1,2 +1,2 @@\n\
+-version = \"0.0.1\"\n\
++version = \"0.0.2\"\n\
+diff --git a/src/lib.rs b/src/lib.rs\n\
+--- a/src/lib.rs\n\
++++ b/src/lib.rs\n\
+@@ -1,1 +1,2 @@\n\
+ pub fn ok() {{}}\n\
++const KEY: &str = \"{secret}\";\n\
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n\
+--- a/.github/workflows/ci.yml\n\
++++ b/.github/workflows/ci.yml\n\
+@@ -1,1 +1,1 @@\n\
+-runs-on: ubuntu-22.04\n\
++runs-on: ubuntu-24.04\n"
+        );
+
+        let count = load_unified_diff_into_review(&mut app, &sample, false);
+        assert_eq!(count, 3);
+        assert!(!app.diff_truncated);
+        assert!(
+            app.diff_review
+                .hunks
+                .iter()
+                .any(|l| l.starts_with("diff --git "))
+        );
+        assert!(
+            app.diff_review
+                .hunks
+                .iter()
+                .any(|l| l.starts_with("+++ b/"))
+        );
+        assert!(
+            app.diff_review.hunks.iter().all(|l| !l.contains(secret)),
+            "secret token must be redacted"
+        );
+
+        let sections = app.diff_review.prioritized_sections();
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].path, ".github/workflows/ci.yml");
+        assert_eq!(sections[0].risk, srx_kit::DiffHunkRisk::High);
+        assert_eq!(sections[1].path, "src/lib.rs");
+        assert_eq!(sections[1].risk, srx_kit::DiffHunkRisk::Normal);
+        assert_eq!(sections[2].path, "Cargo.lock");
+        assert_eq!(sections[2].risk, srx_kit::DiffHunkRisk::Boilerplate);
+
+        let mut oversized = String::from(
+            "diff --git a/src/big.rs b/src/big.rs\n+++ b/src/big.rs\n@@ -1,1 +1,2100 @@\n",
+        );
+        for i in 0..(MAX_DIFF_REVIEW_LINES + 50) {
+            oversized.push_str(&format!("+line {i}\n"));
+        }
+        let _ = load_unified_diff_into_review(&mut app, &oversized, false);
+        assert!(app.diff_truncated);
+        assert_eq!(app.diff_review.hunks.len(), MAX_DIFF_REVIEW_LINES);
+
+        let empty_count = load_unified_diff_into_review(&mut app, "   \n", false);
+        assert_eq!(empty_count, 0);
+        assert!(app.diff_review.hunks.is_empty());
+        assert!(!app.diff_truncated);
+    }
+
+    #[test]
+    fn sync_session_diff_reads_cuj1_patch_restore_points_and_rejects_symlinks() {
+        use crate::app::{DiffReviewController as _, DiffScopeMode};
+
+        let base = std::env::temp_dir().join(format!(
+            "srx-tui-diff-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let sid = "sess_alpha-1";
+        let cuj1_dir = base.join("cuj1").join(sid);
+        let rp_dir = base.join("restore-points");
+        std::fs::create_dir_all(&cuj1_dir).expect("create cuj1 dir");
+        std::fs::create_dir_all(&rp_dir).expect("create restore-points dir");
+
+        let patch_diff = "\
+diff --git a/src/main.rs b/src/main.rs
++++ b/src/main.rs
+@@ -1,1 +1,1 @@
+-fn a() {}
++fn b() {}
+";
+        let rp1 = "\
+diff --git a/src/one.rs b/src/one.rs
++++ b/src/one.rs
+@@ -1,1 +1,1 @@
+-let x = 1;
++let x = 2;
+";
+        let rp2 = "\
+diff --git a/src/two.rs b/src/two.rs
++++ b/src/two.rs
+@@ -1,1 +1,1 @@
+-let y = 1;
++let y = 2;
+";
+        std::fs::write(cuj1_dir.join("patch.diff"), patch_diff).expect("write patch");
+        std::fs::write(rp_dir.join(format!("{sid}-001.diff")), rp1).expect("write rp1");
+        std::fs::write(rp_dir.join(format!("{sid}-002.diff")), rp2).expect("write rp2");
+        std::fs::write(rp_dir.join("other-001.diff"), patch_diff).expect("write unrelated rp");
+
+        let bridge = DaemonBridge::new(base.clone());
+        let mut app = TuiApp::new();
+        app.active_chat_session_id = Some(sid.to_owned());
+
+        // LastTurnOnly prefers cuj1/<sid>/patch.diff.
+        app.diff_review.set_scope(DiffScopeMode::LastTurnOnly);
+        let last_count = bridge.sync_session_diff(&mut app, None).expect("sync last");
+        assert_eq!(last_count, 1);
+        assert_eq!(
+            app.diff_review.prioritized_sections()[0].path,
+            "src/main.rs"
+        );
+
+        // CumulativeUnreviewed concatenates matching restore-points/<sid>-*.diff.
+        app.diff_review
+            .set_scope(DiffScopeMode::CumulativeUnreviewed);
+        let cum_count = bridge.sync_session_diff(&mut app, None).expect("sync cum");
+        assert_eq!(cum_count, 2);
+        let paths: Vec<String> = app
+            .diff_review
+            .prioritized_sections()
+            .into_iter()
+            .map(|s| s.path)
+            .collect();
+        assert!(paths.contains(&"src/one.rs".to_owned()));
+        assert!(paths.contains(&"src/two.rs".to_owned()));
+
+        // Symlinks and unsafe session IDs must be rejected.
+        let escape_target = base.join("escape.diff");
+        std::fs::write(&escape_target, patch_diff).expect("write escape");
+        assert!(
+            read_cuj1_session_diff_bytes(&base, "../escape", DiffScopeMode::LastTurnOnly).is_none()
+        );
+        #[cfg(unix)]
+        {
+            let sym_sid = "sess_sym";
+            let sym_dir = base.join("cuj1").join(sym_sid);
+            std::fs::create_dir_all(&sym_dir).expect("create sym dir");
+            std::os::unix::fs::symlink(&escape_target, sym_dir.join("patch.diff"))
+                .expect("create patch symlink");
+            std::os::unix::fs::symlink(&escape_target, rp_dir.join(format!("{sym_sid}-001.diff")))
+                .expect("create rp symlink");
+            assert!(
+                read_cuj1_session_diff_bytes(&base, sym_sid, DiffScopeMode::LastTurnOnly).is_none()
+            );
+            assert!(
+                read_cuj1_session_diff_bytes(&base, sym_sid, DiffScopeMode::CumulativeUnreviewed)
+                    .is_none()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

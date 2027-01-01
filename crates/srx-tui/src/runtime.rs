@@ -466,6 +466,7 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
                     app.push_chat_line(tail.trim_start());
                 }
             }
+            refresh_tui_diff_review(app, bridge, false);
             true
         }
         Some(Ok(Err(err))) => {
@@ -492,6 +493,25 @@ const COMPOSER_SEND_RESERVE_BYTES: usize = 2 * 1024;
 const MAX_REPORT_TITLE_BYTES: usize = 256;
 const MAX_REPORT_BODY_BYTES: usize = 8_192;
 const MAX_SEARCH_DISPLAY_HITS: usize = 15;
+
+fn refresh_tui_diff_review(app: &mut TuiApp, bridge: Option<&DaemonBridge>, announce: bool) {
+    if let Some(b) = bridge {
+        let active_sid = app.active_chat_session_id.clone();
+        match b.sync_session_diff(app, active_sid.as_deref()) {
+            Ok(n) if announce => {
+                if n > 0 {
+                    app.push_chat_line(&format!("[diff] Loaded {n} file section(s)."));
+                } else {
+                    app.push_chat_line("[diff] No changes found for active session.");
+                }
+            }
+            Err(e) if announce => app.push_chat_line(&format!("[diff] {e}")),
+            _ => {}
+        }
+    } else if announce && app.diff_review.hunks.is_empty() {
+        app.push_chat_line("[diff] Standalone mode (no --state-dir configured).");
+    }
+}
 
 /// Options passed from the unified `srx` binary into the interactive TUI loop.
 #[derive(Debug, Clone)]
@@ -6019,6 +6039,7 @@ pub fn dispatch_submitted_line(
                 DiffScopeMode::CumulativeUnreviewed => "CumulativeUnreviewed",
             };
             app.push_chat_line(&format!("[diff] Scope: {label}."));
+            refresh_tui_diff_review(app, bridge, false);
         }
         "/diff-fold" => {
             let expanded = app.diff_review.toggle_boilerplate_hunks();
@@ -6163,13 +6184,15 @@ pub fn dispatch_submitted_line(
                     app.active_chat_session_id = None;
                 }
             }
+            SlashCommandResult::OpenedDiff => {
+                refresh_tui_diff_review(app, bridge, true);
+            }
             SlashCommandResult::OpenedReport(_)
             | SlashCommandResult::ToggledMini(_)
             | SlashCommandResult::ThemeChanged(_)
             | SlashCommandResult::EnteredPlanMode
             | SlashCommandResult::EnteredFastMode
             | SlashCommandResult::TriggeredCompaction
-            | SlashCommandResult::OpenedDiff
             | SlashCommandResult::OpenedAgents
             | SlashCommandResult::AddedDir(_)
             | SlashCommandResult::ShowHelp => {}
