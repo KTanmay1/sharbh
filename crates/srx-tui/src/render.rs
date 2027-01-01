@@ -1030,7 +1030,7 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding
     let scrolled_up = app.chat_scrolled_up();
     let widget = Paragraph::new(lines)
         .block(block)
-        .wrap(Wrap { trim: true })
+        .wrap(Wrap { trim: false })
         .scroll((scroll_y, 0));
     frame.render_widget(widget, area);
     // The scrollback hint sits on the pane's last row, right-aligned, so it shows in
@@ -5214,5 +5214,41 @@ mod plugin_render_tests {
         app.overlay = crate::app::TuiOverlay::EvalGate;
         let _ = terminal.draw(|f| render_antigravity_overlay(f, f.area(), &app));
         assert!(buf_text(&terminal).contains("Gate Parity"));
+    }
+}
+
+#[cfg(test)]
+mod chat_indent_tests {
+    use super::*;
+
+    fn chat_row_with(app: &TuiApp, w: u16, h: u16, needle: &str) -> Option<String> {
+        let backend = TestBackend::new(w, h);
+        let mut terminal = match Terminal::new(backend) {
+            Ok(t) => t,
+            Err(e) => match e {},
+        };
+        let _ = terminal.draw(|f| render_app(f, app));
+        let buf = terminal.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(" "))
+                    .collect::<String>()
+            })
+            .find(|r| r.contains(needle))
+    }
+
+    #[test]
+    fn chat_keeps_leading_indentation_of_code_lines() {
+        let mut app = TuiApp::new().with_layout_mode(LayoutMode::Minimal);
+        app.push_chat_line("        indented_marker()");
+        let row = match chat_row_with(&app, 60, 16, "indented_marker()") {
+            Some(r) => r,
+            None => panic!("the chat line was not rendered"),
+        };
+        assert!(
+            row.contains("        indented_marker"),
+            "code indentation must survive in the chat transcript: {row:?}"
+        );
     }
 }
