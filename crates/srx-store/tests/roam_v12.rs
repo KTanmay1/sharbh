@@ -651,3 +651,35 @@ fn redeem_onboarding_mask_ancestor_restore_and_lost_principals_invariants()
 
     Ok(())
 }
+
+#[test]
+fn latest_roam_handoff_returns_newest_handoff_per_session() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = std::env::temp_dir().join(format!("srx-roam-handoff-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&tmp)?;
+    let store = KernelStore::open_at(&tmp.join("srx-kernel.db"), 1_000)?;
+
+    assert!(store.latest_roam_handoff_for_session("s1")?.is_none());
+    assert!(store.latest_roam_handoff_for_session("   ")?.is_none());
+
+    store.index_roam_message("m-user", "s1", "global", "user", "hello", 500)?;
+    assert!(store.latest_roam_handoff_for_session("s1")?.is_none());
+
+    store.index_roam_message("h-old", "s1", "global", "handoff", "older summary", 100)?;
+    store.index_roam_message("h-new", "s1", "global", "handoff", "newer summary", 200)?;
+    store.index_roam_message("h-other", "s2", "global", "handoff", "other session", 900)?;
+
+    assert_eq!(
+        store.latest_roam_handoff_for_session("s1")?,
+        Some(("newer summary".to_owned(), 200))
+    );
+    assert_eq!(
+        store.latest_roam_handoff_for_session("s2")?,
+        Some(("other session".to_owned(), 900))
+    );
+    assert!(store.latest_roam_handoff_for_session("s3")?.is_none());
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}

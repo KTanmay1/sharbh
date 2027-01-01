@@ -83,13 +83,13 @@ const ALLOWED_KEYRING_PREFIXES: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredNodePayload {
-    role: String,
-    content: String,
+pub(crate) struct StoredNodePayload {
+    pub(crate) role: String,
+    pub(crate) content: String,
     #[serde(default)]
-    model_id: Option<String>,
+    pub(crate) model_id: Option<String>,
     #[serde(default)]
-    reasoning: Option<String>,
+    pub(crate) reasoning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,7 +149,7 @@ fn hex_nibble(b: u8) -> Result<u8, DaemonError> {
     }
 }
 
-fn parse_uuid16(raw: &str, label: &str) -> Result<[u8; 16], DaemonError> {
+pub(crate) fn parse_uuid16(raw: &str, label: &str) -> Result<[u8; 16], DaemonError> {
     let parsed = uuid::Uuid::parse_str(raw.trim())
         .map_err(|_| DaemonError::BadRequest(format!("invalid {label} UUID '{raw}'")))?;
     Ok(*parsed.as_bytes())
@@ -611,7 +611,7 @@ impl DaemonRuntime {
         Ok(digest)
     }
 
-    fn read_chat_cas(&self, digest: &[u8; 32]) -> StoredNodePayload {
+    pub(crate) fn read_chat_cas(&self, digest: &[u8; 32]) -> StoredNodePayload {
         let dir = self.chat_cas_dir();
         if fs::symlink_metadata(&dir)
             .is_ok_and(|m| m.file_type().is_symlink() || !m.file_type().is_dir())
@@ -1175,6 +1175,44 @@ impl DaemonRuntime {
     }
 
     /// Submits a prompt via durable `session_inbox` or runs a read-only `/btw` side query (`CMD_CHAT_PROMPT`).
+    /// Builds LLM turn history from `session_nodes`, prepending effective Roam Place
+    /// instructions and applying the latest handoff context reset cutoff when present.
+    pub(crate) fn build_roam_aware_history(
+        &self,
+        nodes: &[srx_store::SessionNodeRow],
+        roam_ctx: &crate::roam::RoamSessionContext,
+    ) -> Vec<(String, String)> {
+        let mut history = Vec::with_capacity(nodes.len().saturating_add(3));
+        if let Some(preamble) = crate::roam::format_roam_instructions_preamble(roam_ctx) {
+            history.push(("user".to_owned(), preamble));
+            history.push((
+                "assistant".to_owned(),
+                "Acknowledged Place instructions.".to_owned(),
+            ));
+        }
+        let handoff_cutoff_ns = if let Some((ref summary, h_ns)) = roam_ctx.latest_handoff {
+            history.push((
+                "assistant".to_owned(),
+                format!("[Roam Handoff Summary]\n{summary}"),
+            ));
+            Some(h_ns)
+        } else {
+            None
+        };
+        for node in nodes {
+            if handoff_cutoff_ns.is_some_and(|cut| node.created_ns <= cut) {
+                continue;
+            }
+            let payload = self.read_chat_cas(&node.payload_cas);
+            if (payload.role == "user" || payload.role == "assistant")
+                && !payload.content.trim().is_empty()
+            {
+                history.push((payload.role, payload.content));
+            }
+        }
+        history
+    }
+
     pub fn handle_chat_prompt(&self, req: &ChatPromptReq) -> Result<ChatPromptResp, DaemonError> {
         if req.prompt.trim().is_empty() {
             return Err(DaemonError::BadRequest("prompt cannot be empty".to_owned()));
@@ -1252,30 +1290,32 @@ impl DaemonRuntime {
         let (prompt_redacted, _) = matcher.redact(&prompt_source);
 
         // Verify session exists before reading workspace skills or mutating inbox state.
-        let pre_existing = {
+        let (sess_worktree_id, pre_existing) = {
             let db = self
                 .kernel_db
                 .lock()
                 .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
-            if db
+            let Some(sess_row) = db
                 .get_chat_session(sid)
                 .map_err(|e| DaemonError::Store(e.to_string()))?
-                .is_none()
-            {
+            else {
                 return Err(DaemonError::BadRequest(format!(
                     "session not found: {}",
                     req.session_id
                 )));
-            }
-            if req.btw {
+            };
+            let pre = if req.btw {
                 Some(
                     db.list_session_nodes(sid)
                         .map_err(|e| DaemonError::Store(e.to_string()))?,
                 )
             } else {
                 None
-            }
+            };
+            (sess_row.worktree_id, pre)
         };
+        let roam_ctx =
+            self.resolve_roam_context_for_session(&req.session_id, sess_worktree_id.as_deref());
 
         let workspace = self.resolve_session_workspace(&req.session_id);
         let turn_prompt = match expand_workspace_skill_prompt(&workspace, &req.prompt, &matcher)? {
@@ -1288,20 +1328,8 @@ impl DaemonRuntime {
 
         if req.btw {
             // Read-only side question: zero mutation to session_nodes, session_inbox, or workspace files.
-            let history: Vec<(String, String)> = pre_existing
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|node| {
-                    let payload = self.read_chat_cas(&node.payload_cas);
-                    if (payload.role == "user" || payload.role == "assistant")
-                        && !payload.content.trim().is_empty()
-                    {
-                        Some((payload.role, payload.content))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let nodes = pre_existing.unwrap_or_default();
+            let history = self.build_roam_aware_history(&nodes, &roam_ctx);
             let tainted = contains_untrusted_web(&prompt_redacted)
                 || contains_untrusted_web(&turn_prompt)
                 || history
@@ -1371,19 +1399,7 @@ impl DaemonRuntime {
         // CAS payloads are immutable files, so they need no lock. One shared limit in
         // write_cuj1_history_file keeps the first task message and the newest turns, so
         // a long chat never drops the task message without a marker.
-        let history: Vec<(String, String)> = existing
-            .iter()
-            .filter_map(|node| {
-                let payload = self.read_chat_cas(&node.payload_cas);
-                if (payload.role == "user" || payload.role == "assistant")
-                    && !payload.content.trim().is_empty()
-                {
-                    Some((payload.role, payload.content))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let history = self.build_roam_aware_history(&existing, &roam_ctx);
 
         // Latch before the steer branch: a steered web selection also taints the session.
         if contains_untrusted_web(&prompt_redacted)
@@ -1423,6 +1439,65 @@ impl DaemonRuntime {
             .map_err(|_| DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned()))?
             .remove(&sid);
 
+        // In Roam "people" mode, record and index human messages without invoking the agent
+        // unless the message explicitly @mentions @srx, @agent, or @pi.
+        if roam_ctx.chat_mode == "people" && !crate::roam::prompt_mentions_agent(&req.prompt) {
+            let tainted = self.chat_session_web_tainted(&req.session_id);
+            let user_rank = if tainted {
+                TrustRank::UntrustedExternal as u8
+            } else {
+                3
+            };
+            let title_source = chat_title_source(&prompt_redacted);
+            {
+                let db = self
+                    .kernel_db
+                    .lock()
+                    .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+                db.append_session_node(
+                    user_nid, sid, parent_nid, next_turn, user_rank, tainted, user_cas, now_ns,
+                )
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+                let _ = db.index_roam_message(
+                    &format!("msg-{}", uuid::Uuid::from_bytes(user_nid).simple()),
+                    &req.session_id,
+                    &roam_ctx.place_id,
+                    "user",
+                    &prompt_redacted,
+                    now_ns,
+                );
+                if let Ok(Some(sess)) = db.get_chat_session(sid)
+                    && sess.title.is_empty()
+                {
+                    let auto_title = sanitize_session_title(&title_source, 72);
+                    if !auto_title.is_empty() {
+                        let _ = db.update_chat_session(sid, Some(&auto_title), None, None, now_ns);
+                    }
+                }
+            }
+            self.append_oc_audit(
+                "srxd:chat",
+                "chat_prompt_people_mode",
+                &serde_json::json!({
+                    "session_id": req.session_id,
+                    "delivery": delivery,
+                    "place_id": roam_ctx.place_id,
+                    "turn_index": next_turn,
+                })
+                .to_string(),
+            );
+            return Ok(ChatPromptResp {
+                session_id: req.session_id.clone(),
+                inbox_id: Some(inbox_id),
+                delivery: delivery.to_owned(),
+                btw: false,
+                assistant_text: String::new(),
+                turn_index: Some(next_turn),
+                model_id,
+                tainted,
+            });
+        }
+
         let asst_turn = next_turn.saturating_add(1);
         let turn_id = format!("turn-{asst_turn}");
         let live = self.cuj1_run_live_turn(
@@ -1434,6 +1509,7 @@ impl DaemonRuntime {
             &turn_id,
         )?;
         let assistant_text = live.assistant_text;
+        let (assistant_redacted, _) = matcher.redact(&assistant_text);
         // When the turn resolved the internal default to a real local model,
         // report that model to the client and store it on the assistant node, so
         // every surface shows the model that answered.
@@ -1478,6 +1554,22 @@ impl DaemonRuntime {
                 now_ns.saturating_add(1),
             )
             .map_err(|e| DaemonError::Store(e.to_string()))?;
+            let _ = db.index_roam_message(
+                &format!("msg-{}", uuid::Uuid::from_bytes(user_nid).simple()),
+                &req.session_id,
+                &roam_ctx.place_id,
+                "user",
+                &prompt_redacted,
+                now_ns,
+            );
+            let _ = db.index_roam_message(
+                &format!("msg-{}", uuid::Uuid::from_bytes(asst_nid).simple()),
+                &req.session_id,
+                &roam_ctx.place_id,
+                "assistant",
+                &assistant_redacted,
+                now_ns.saturating_add(1),
+            );
             if req.delivery == InboxDeliveryMode::Steer {
                 let _ = db.mark_session_inbox_delivered(sid, inbox_id);
             }

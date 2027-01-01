@@ -850,6 +850,32 @@ impl KernelStore {
             .map_err(|e| KernelError::Storage(format!("search_roam_messages row: {e}")))
     }
 
+    /// Returns the latest scrubbed handoff summary and timestamp for `session_id`, if any.
+    pub fn latest_roam_handoff_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, i64)>, KernelError> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Storage("lock poisoned".to_owned()))?;
+        conn.query_row(
+            "SELECT body_scrubbed, committed_ns
+             FROM roam_message_search
+             WHERE session_id = ?1 AND sender_label = 'handoff'
+             ORDER BY committed_ns DESC
+             LIMIT 1",
+            params![trimmed],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(|e| KernelError::Storage(format!("latest_roam_handoff_for_session: {e}")))
+    }
+
     pub fn upsert_roam_onboarding(
         &self,
         state: &RoamOnboardingDto,

@@ -4,18 +4,177 @@ use crate::{DaemonError, DaemonRuntime};
 use srx_policy::{check_roam_elevation, sanitize_roam_handoff, scrub_roam_text};
 use srx_proto::{
     MAX_ROAM_LIST_LIMIT, RoamCanvasOpDto, RoamCanvasOpReq, RoamHandoffResetReq,
-    RoamHandoffResetResp, RoamInboxItemDto, RoamInboxRespondReq, RoamInviteCreateReq,
-    RoamInviteDto, RoamInviteListResp, RoamInviteRevokeReq, RoamOnboardingDto, RoamPlaceDto,
-    RoamPlaceKind, RoamPlaceListReq, RoamPlaceListResp, RoamPresenceDto, RoamPresenceSyncReq,
-    RoamPresenceSyncResp, RoamReadMarkReq, RoamRequestKind, RoamRole, RoamRoleSetReq,
-    RoamRoleSetResp, RoamSearchMessagesReq, RoamSearchMessagesResp, RoamStepDto, RoamStepsInfoReq,
-    RoamStepsInfoResp, RoamThingDto,
+    RoamHandoffResetResp, RoamInboxItemDto, RoamInboxRespondReq, RoamInheritMode,
+    RoamInviteCreateReq, RoamInviteDto, RoamInviteListResp, RoamInviteRevokeReq, RoamOnboardingDto,
+    RoamPlaceDto, RoamPlaceKind, RoamPlaceListReq, RoamPlaceListResp, RoamPresenceDto,
+    RoamPresenceSyncReq, RoamPresenceSyncResp, RoamReadMarkReq, RoamRequestKind, RoamRole,
+    RoamRoleSetReq, RoamRoleSetResp, RoamSearchMessagesReq, RoamSearchMessagesResp, RoamStepDto,
+    RoamStepsInfoReq, RoamStepsInfoResp, RoamThingDto, RoamThingKind,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
 const ROAM_PRESENCE_TTL_NS: i64 = 5 * 60 * 1_000_000_000;
+const MAX_ROAM_INSTRUCTIONS_ITEMS: usize = 16;
+const MAX_ROAM_INSTRUCTIONS_BYTES: usize = 8192;
+const MAX_ROAM_STEP_NODES: usize = 32;
+
+/// Resolved Pi Roam context attached to a live chat session.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RoamSessionContext {
+    pub place_id: String,
+    pub instructions: Vec<(String, String, Option<String>)>,
+    pub latest_handoff: Option<(String, i64)>,
+    pub chat_mode: String,
+}
+
+fn extract_instruction_body(payload_json: &str) -> String {
+    let trimmed = payload_json.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return String::new();
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(serde_json::Value::Object(map)) => {
+            for key in [
+                "body",
+                "text",
+                "instructions",
+                "content",
+                "markdown",
+                "prompt",
+                "note",
+            ] {
+                if let Some(s) = map
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return s.to_owned();
+                }
+            }
+            trimmed.to_owned()
+        }
+        Ok(serde_json::Value::String(s)) => s.trim().to_owned(),
+        _ => trimmed.to_owned(),
+    }
+}
+
+pub(crate) fn resolve_effective_things_daemon(
+    places: &[RoamPlaceDto],
+    things: &[RoamThingDto],
+    target_place_id: &str,
+) -> Vec<(RoamThingDto, Option<String>)> {
+    let by_id: BTreeMap<&str, &RoamPlaceDto> =
+        places.iter().map(|p| (p.place_id.as_str(), p)).collect();
+    let mut chain: Vec<&str> = Vec::new();
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut cur = Some(target_place_id);
+    while let Some(pid) = cur {
+        if chain.len() >= 64 || !visited.insert(pid) {
+            break;
+        }
+        chain.push(pid);
+        let Some(place) = by_id.get(pid) else {
+            break;
+        };
+        if !place.inherit_things {
+            break;
+        }
+        cur = place.parent_id.as_deref();
+    }
+    chain.reverse();
+
+    let mut effective: BTreeMap<(u8, String), (RoamThingDto, Option<String>)> = BTreeMap::new();
+    for pid in chain {
+        for t in things.iter().filter(|t| t.place_id == pid) {
+            let key = (t.kind as u8, t.title.clone());
+            match t.inherit_mode {
+                RoamInheritMode::DisableHere => {
+                    effective.remove(&key);
+                }
+                RoamInheritMode::Inherit | RoamInheritMode::OverrideHere => {
+                    let inherited_from = (pid != target_place_id).then(|| pid.to_owned());
+                    effective.insert(key, (t.clone(), inherited_from));
+                }
+            }
+        }
+    }
+    effective.into_values().collect()
+}
+
+fn resolve_session_place_id(
+    places: &[RoamPlaceDto],
+    session_id: &str,
+    worktree_id: Option<&str>,
+) -> String {
+    let sid = session_id.trim();
+    if !sid.is_empty() && places.iter().any(|p| !p.archived && p.place_id == sid) {
+        return sid.to_owned();
+    }
+    if let Some(wt) = worktree_id.map(str::trim).filter(|s| !s.is_empty())
+        && places.iter().any(|p| !p.archived && p.place_id == wt)
+    {
+        return wt.to_owned();
+    }
+    "global".to_owned()
+}
+
+pub(crate) fn prompt_mentions_agent(prompt: &str) -> bool {
+    let bytes = prompt.as_bytes();
+    const TARGETS: &[&[u8]] = &[b"srx", b"agent", b"pi"];
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b'@' {
+            continue;
+        }
+        if i > 0 {
+            let prev = bytes[i - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'_' {
+                continue;
+            }
+        }
+        let rest = &bytes[i + 1..];
+        for target in TARGETS {
+            if rest.len() >= target.len() && rest[..target.len()].eq_ignore_ascii_case(target) {
+                let after = rest.get(target.len()).copied();
+                let boundary_ok = match after {
+                    None => true,
+                    Some(c) => !(c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
+                };
+                if boundary_ok {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn format_roam_instructions_preamble(ctx: &RoamSessionContext) -> Option<String> {
+    if ctx.instructions.is_empty() {
+        return None;
+    }
+    let mut out = format!("[Roam Place Instructions: {}]\n", ctx.place_id);
+    for (title, body, src) in &ctx.instructions {
+        if let Some(origin) = src {
+            out.push_str(&format!("- {title} (from {origin}): {body}\n"));
+        } else {
+            out.push_str(&format!("- {title}: {body}\n"));
+        }
+    }
+    Some(out.trim_end().to_owned())
+}
+
+fn compact_preview(raw: &str, max_chars: usize) -> String {
+    let single = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() <= max_chars {
+        return single;
+    }
+    let mut out: String = single.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
 
 fn presence_registry() -> &'static Mutex<BTreeMap<String, Vec<RoamPresenceDto>>> {
     static MAP: OnceLock<Mutex<BTreeMap<String, Vec<RoamPresenceDto>>>> = OnceLock::new();
@@ -601,6 +760,55 @@ impl DaemonRuntime {
         Ok(resolved)
     }
 
+    pub(crate) fn resolve_roam_context_for_session(
+        &self,
+        session_id: &str,
+        worktree_id: Option<&str>,
+    ) -> RoamSessionContext {
+        let (places, things, latest_handoff) = match self.lock_roam_kernel() {
+            Ok(k) => (
+                k.list_roam_places(false, MAX_ROAM_LIST_LIMIT)
+                    .unwrap_or_default(),
+                k.list_roam_things(true, MAX_ROAM_LIST_LIMIT)
+                    .unwrap_or_default(),
+                k.latest_roam_handoff_for_session(session_id).ok().flatten(),
+            ),
+            Err(_) => (Vec::new(), Vec::new(), None),
+        };
+        let place_id = resolve_session_place_id(&places, session_id, worktree_id);
+        let resolved = resolve_effective_things_daemon(&places, &things, &place_id);
+        let mut instructions = Vec::new();
+        let mut total_bytes = 0usize;
+        for (thing, inherited_from) in resolved {
+            if thing.kind != RoamThingKind::Instructions {
+                continue;
+            }
+            if instructions.len() >= MAX_ROAM_INSTRUCTIONS_ITEMS {
+                break;
+            }
+            let body = extract_instruction_body(&thing.payload_json);
+            if body.is_empty() {
+                continue;
+            }
+            let body_bytes = body.len();
+            if total_bytes.saturating_add(body_bytes) > MAX_ROAM_INSTRUCTIONS_BYTES {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(body_bytes);
+            instructions.push((thing.title, body, inherited_from));
+        }
+        let chat_mode = self
+            .handle_settings_get()
+            .map(|s| s.roam_chat_mode_default.trim().to_ascii_lowercase())
+            .unwrap_or_else(|_| "auto".to_owned());
+        RoamSessionContext {
+            place_id,
+            instructions,
+            latest_handoff,
+            chat_mode,
+        }
+    }
+
     pub fn handle_roam_steps_info(
         &self,
         req: &RoamStepsInfoReq,
@@ -609,8 +817,27 @@ impl DaemonRuntime {
             let s = req.session_id.trim();
             if s.is_empty() { "default" } else { s }
         };
-        let (inbox, places, things, invites, canvas_ops) = {
+        let (inbox, places, things, invites, sess_row, sess_nodes, direct_handoff) = {
             let k = self.lock_roam_kernel()?;
+            let (sess_row, sess_nodes) =
+                if let Ok(uuid_bytes) = crate::opencode::parse_uuid16(sid, "session_id") {
+                    let row = k.get_chat_session(uuid_bytes).ok().flatten();
+                    let nodes = if row.is_some() {
+                        k.list_session_nodes(uuid_bytes).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (row, nodes)
+                } else if sid == "default" {
+                    let first = k.list_chat_sessions(1).ok().and_then(|mut rows| rows.pop());
+                    let nodes = match first.as_ref() {
+                        Some(row) => k.list_session_nodes(row.session_id).unwrap_or_default(),
+                        None => Vec::new(),
+                    };
+                    (first, nodes)
+                } else {
+                    (None, Vec::new())
+                };
             (
                 k.list_roam_inbox_requests(MAX_ROAM_LIST_LIMIT)
                     .unwrap_or_default(),
@@ -619,10 +846,68 @@ impl DaemonRuntime {
                 k.list_roam_things(true, MAX_ROAM_LIST_LIMIT)
                     .unwrap_or_default(),
                 k.list_roam_invites(MAX_ROAM_LIST_LIMIT).unwrap_or_default(),
-                k.list_roam_canvas_ops("global", MAX_ROAM_LIST_LIMIT)
-                    .unwrap_or_default(),
+                sess_row,
+                sess_nodes,
+                k.latest_roam_handoff_for_session(sid).ok().flatten(),
             )
         };
+        let effective_sid = sess_row
+            .as_ref()
+            .map(|r| Uuid::from_bytes(r.session_id).to_string())
+            .unwrap_or_else(|| sid.to_owned());
+        let sess_worktree_id = sess_row.as_ref().and_then(|r| r.worktree_id.as_deref());
+        let active_places_only: Vec<RoamPlaceDto> =
+            places.iter().filter(|p| !p.archived).cloned().collect();
+        let active_place_id =
+            resolve_session_place_id(&active_places_only, &effective_sid, sess_worktree_id);
+        let (canvas_ops, effective_handoff) = {
+            let k = self.lock_roam_kernel()?;
+            let ops = k
+                .list_roam_canvas_ops(&active_place_id, MAX_ROAM_LIST_LIMIT)
+                .unwrap_or_default();
+            let h = if effective_sid != sid {
+                k.latest_roam_handoff_for_session(&effective_sid)
+                    .ok()
+                    .flatten()
+                    .or(direct_handoff)
+            } else {
+                direct_handoff
+            };
+            (ops, h)
+        };
+        let resolved_things =
+            resolve_effective_things_daemon(&active_places_only, &things, &active_place_id);
+        let instr_titles: Vec<String> = resolved_things
+            .iter()
+            .filter(|(t, _)| t.kind == RoamThingKind::Instructions)
+            .take(4)
+            .map(|(t, _)| t.title.clone())
+            .collect();
+        let instr_count = resolved_things
+            .iter()
+            .filter(|(t, _)| t.kind == RoamThingKind::Instructions)
+            .count();
+
+        let total_nodes = sess_nodes.len();
+        let active_window_nodes = match effective_handoff.as_ref() {
+            Some((_, cut_ns)) => sess_nodes.iter().filter(|n| n.created_ns > *cut_ns).count(),
+            None => total_nodes,
+        };
+        let tail_start = total_nodes.saturating_sub(MAX_ROAM_STEP_NODES);
+        // Hydrate CAS payloads outside the kernel_db lock.
+        let hydrated_turns: Vec<(u32, String, String, Option<String>)> = sess_nodes[tail_start..]
+            .iter()
+            .map(|node| {
+                let payload = self.read_chat_cas(&node.payload_cas);
+                let role = match payload.role.trim().to_ascii_lowercase().as_str() {
+                    "user" => "user".to_owned(),
+                    "assistant" => "assistant".to_owned(),
+                    other => other.to_owned(),
+                };
+                (node.turn_index, role, payload.content, payload.model_id)
+            })
+            .collect();
+
         let plugin_list = self.handle_roam_plugin_list().ok();
         let active_plugins = plugin_list.as_ref().map_or(0, |p| p.active_count);
         let off_plugins = plugin_list.as_ref().map_or(0, |p| p.off_count);
@@ -656,44 +941,103 @@ impl DaemonRuntime {
                 }
             })
             .unwrap_or(0);
+        let chat_mode = self
+            .handle_settings_get()
+            .map(|s| s.roam_chat_mode_default.trim().to_ascii_lowercase())
+            .unwrap_or_else(|_| "auto".to_owned());
+
+        let mut steps = vec![
+            RoamStepDto {
+                step_index: 0,
+                kind: "context".to_owned(),
+                label: format!(
+                    "Hydrated {active_places} active place(s) and {} thing(s) ({} effective in {active_place_id})",
+                    things.len(),
+                    resolved_things.len()
+                ),
+                status: "done".to_owned(),
+                duration_ms: 4,
+            },
+            RoamStepDto {
+                step_index: 1,
+                kind: "plugins".to_owned(),
+                label: format!(
+                    "Verified {active_plugins} active plugin(s), {off_plugins} off, {refused_plugins} refused"
+                ),
+                status: "done".to_owned(),
+                duration_ms: 2,
+            },
+        ];
+        if let Some((ref summary, _)) = effective_handoff {
+            let step_index = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+            steps.push(RoamStepDto {
+                step_index,
+                kind: "handoff".to_owned(),
+                label: format!("Handoff reset · {}", compact_preview(summary, 72)),
+                status: "done".to_owned(),
+                duration_ms: 1,
+            });
+        }
+        for (turn_idx, role, content, model_id) in hydrated_turns {
+            let step_index = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+            let who = if role == "assistant" {
+                model_id
+                    .as_deref()
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("assistant")
+            } else {
+                role.as_str()
+            };
+            let label = format!(
+                "Turn {turn_idx} ({who}) · {}",
+                compact_preview(&content, 80)
+            );
+            steps.push(RoamStepDto {
+                step_index,
+                kind: role,
+                label,
+                status: "done".to_owned(),
+                duration_ms: 1,
+            });
+        }
+
+        let session_label = sess_row
+            .as_ref()
+            .map(|r| {
+                let t = r.title.trim();
+                if t.is_empty() { "untitled" } else { t }
+            })
+            .unwrap_or("idle");
+        let instr_suffix = if instr_titles.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", instr_titles.join(", "))
+        };
+        let handoff_badge = if effective_handoff.is_some() {
+            " · handoff active"
+        } else {
+            ""
+        };
+
         Ok(RoamStepsInfoResp {
             session_id: sid.to_owned(),
-            steps: vec![
-                RoamStepDto {
-                    step_index: 0,
-                    kind: "context".to_owned(),
-                    label: format!(
-                        "Hydrated {active_places} active place(s) and {} thing(s)",
-                        things.len()
-                    ),
-                    status: "done".to_owned(),
-                    duration_ms: 4,
-                },
-                RoamStepDto {
-                    step_index: 1,
-                    kind: "plugins".to_owned(),
-                    label: format!(
-                        "Verified {active_plugins} active plugin(s), {off_plugins} off, {refused_plugins} refused"
-                    ),
-                    status: "done".to_owned(),
-                    duration_ms: 2,
-                },
-            ],
+            steps,
             overview: format!(
-                "Session {sid} · {active_places} active / {archived_places} archived places · {} things · {active_invites} active invites",
+                "Session {sid} ({session_label} · {total_nodes} turn(s)) · {active_places} active / {archived_places} archived places · {} things · {active_invites} active invites",
                 things.len(),
             ),
-            trace_summary: "All Roam RPCs correlated via EXT_TAG_TRACE_CTX".to_owned(),
+            trace_summary: format!(
+                "Place {active_place_id} · Chat mode: {chat_mode} · All Roam RPCs correlated via EXT_TAG_TRACE_CTX"
+            ),
             prompt_summary: format!(
-                "Lean system prompt + {} active plugin(s) + Place instructions",
-                active_plugins
+                "Place {active_place_id} · {instr_count} effective instruction(s){instr_suffix} · {active_plugins} active plugin(s)"
             ),
             context_summary: format!(
-                "Pending Inbox: {pending_inbox} · Presence: {presence_count} · Canvas ops (global): {}",
+                "Context window: {active_window_nodes}/{total_nodes} turn(s){handoff_badge} · Pending Inbox: {pending_inbox} · Presence: {presence_count} · Canvas ops ({active_place_id}): {}",
                 canvas_ops.len()
             ),
             data_summary: format!(
-                "SQLite STRICT Roam tables active ({} places, {} things, {} invites, {} inbox)",
+                "SQLite STRICT Roam tables active ({} places, {} things, {} invites, {} inbox, {total_nodes} session nodes)",
                 places.len(),
                 things.len(),
                 invites.len(),
@@ -798,16 +1142,20 @@ impl DaemonRuntime {
         let (scrubbed, redacted) = sanitize_roam_handoff(&req.summary)
             .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
         let ts = now_ns();
-        self.lock_roam_kernel()?
-            .index_roam_message(
-                &format!("handoff-{}", Uuid::now_v7().simple()),
-                sid,
-                "global",
-                "handoff",
-                &scrubbed,
-                ts,
-            )
-            .map_err(|e| DaemonError::Store(e.to_string()))?;
+        let k = self.lock_roam_kernel()?;
+        let places = k
+            .list_roam_places(false, MAX_ROAM_LIST_LIMIT)
+            .unwrap_or_default();
+        let target_place_id = resolve_session_place_id(&places, sid, None);
+        k.index_roam_message(
+            &format!("handoff-{}", Uuid::now_v7().simple()),
+            sid,
+            &target_place_id,
+            "handoff",
+            &scrubbed,
+            ts,
+        )
+        .map_err(|e| DaemonError::Store(e.to_string()))?;
         Ok(RoamHandoffResetResp {
             session_id: sid.to_owned(),
             scrubbed_bytes: scrubbed.len(),
@@ -3297,6 +3645,195 @@ mod roam_daemon_tests {
             is_tv_kiosk: false,
         })?;
         assert!(ops_after_undo.is_empty());
+
+        let _ = std::fs::remove_dir_all(base);
+        Ok(())
+    }
+
+    #[test]
+    fn roam_wave40_runtime_wiring_search_instructions_handoff_people_mode_and_steps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (rt, base) = temp_runtime("roam-wave40-wiring")?;
+
+        let sess = rt.handle_chat_session_create(&srx_proto::ChatSessionCreateReq::default())?;
+        let sess_id = sess.session_id;
+        rt.handle_roam_place_upsert(&RoamPlaceDto {
+            place_id: sess_id.clone(),
+            parent_id: Some("global".to_owned()),
+            kind: RoamPlaceKind::Session,
+            title: "Wave 40 Session Place".to_owned(),
+            private_flag: false,
+            inherit_things: true,
+            pinned: false,
+            archived: false,
+            updated_ns: 0,
+        })?;
+        rt.handle_roam_thing_upsert(&RoamThingDto {
+            thing_id: "t-global-rule".to_owned(),
+            place_id: "global".to_owned(),
+            kind: RoamThingKind::Instructions,
+            inherit_mode: RoamInheritMode::Inherit,
+            title: "GlobalRule".to_owned(),
+            payload_json: r#"{"body":"Always write pure Rust."}"#.to_owned(),
+            updated_ns: 0,
+        })?;
+        rt.handle_roam_thing_upsert(&RoamThingDto {
+            thing_id: "t-global-old".to_owned(),
+            place_id: "global".to_owned(),
+            kind: RoamThingKind::Instructions,
+            inherit_mode: RoamInheritMode::Inherit,
+            title: "DeprecatedRule".to_owned(),
+            payload_json: r#"{"body":"old"}"#.to_owned(),
+            updated_ns: 0,
+        })?;
+        rt.handle_roam_thing_upsert(&RoamThingDto {
+            thing_id: "t-sess-disable".to_owned(),
+            place_id: sess_id.clone(),
+            kind: RoamThingKind::Instructions,
+            inherit_mode: RoamInheritMode::DisableHere,
+            title: "DeprecatedRule".to_owned(),
+            payload_json: "{}".to_owned(),
+            updated_ns: 0,
+        })?;
+        rt.handle_roam_thing_upsert(&RoamThingDto {
+            thing_id: "t-sess-local".to_owned(),
+            place_id: sess_id.clone(),
+            kind: RoamThingKind::Instructions,
+            inherit_mode: RoamInheritMode::OverrideHere,
+            title: "LocalRule".to_owned(),
+            payload_json: r#"{"text":"Keep diffs small."}"#.to_owned(),
+            updated_ns: 0,
+        })?;
+
+        let ctx = rt.resolve_roam_context_for_session(&sess_id, None);
+        assert_eq!(ctx.place_id, sess_id);
+        assert!(ctx.instructions.iter().any(|(t, b, src)| t == "GlobalRule"
+            && b == "Always write pure Rust."
+            && src.as_deref() == Some("global")));
+        assert!(
+            ctx.instructions
+                .iter()
+                .any(|(t, b, src)| t == "LocalRule" && b == "Keep diffs small." && src.is_none())
+        );
+        assert!(
+            !ctx.instructions
+                .iter()
+                .any(|(t, _, _)| t == "DeprecatedRule")
+        );
+
+        assert!(prompt_mentions_agent("@srx fix"));
+        assert!(prompt_mentions_agent("hey @Agent!"));
+        assert!(prompt_mentions_agent("@pi"));
+        assert!(!prompt_mentions_agent("foo@srx.dev"));
+        assert!(!prompt_mentions_agent("@srxfoo"));
+        assert!(!prompt_mentions_agent("plain message"));
+
+        rt.handle_settings_update(&srx_proto::AntigravitySettingsUpdateReq {
+            roam_chat_mode_default: Some("people".to_owned()),
+            ..srx_proto::AntigravitySettingsUpdateReq::default()
+        })?;
+
+        let people_resp = rt.handle_chat_prompt(&srx_proto::ChatPromptReq {
+            session_id: sess_id.clone(),
+            prompt: "team check-in alpha-wave40".to_owned(),
+            delivery: srx_proto::InboxDeliveryMode::default(),
+            agent_mode: "Build".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        assert!(people_resp.assistant_text.is_empty());
+        let alpha_hits = rt.handle_roam_search_messages(&RoamSearchMessagesReq {
+            query: "alpha-wave40".to_owned(),
+            place_id: Some(sess_id.clone()),
+            limit: 10,
+        })?;
+        assert_eq!(alpha_hits.hits.len(), 1);
+        assert_eq!(alpha_hits.hits[0].sender_label, "user");
+
+        let agent_resp = rt.handle_chat_prompt(&srx_proto::ChatPromptReq {
+            session_id: sess_id.clone(),
+            prompt: "@srx inspect beta-wave40".to_owned(),
+            delivery: srx_proto::InboxDeliveryMode::default(),
+            agent_mode: "Build".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        assert!(!agent_resp.assistant_text.is_empty());
+        let beta_hits = rt.handle_roam_search_messages(&RoamSearchMessagesReq {
+            query: "beta-wave40".to_owned(),
+            place_id: Some(sess_id.clone()),
+            limit: 10,
+        })?;
+        assert_eq!(beta_hits.hits.len(), 1);
+
+        let steps_before = rt.handle_roam_steps_info(&RoamStepsInfoReq {
+            session_id: sess_id.clone(),
+        })?;
+        assert!(steps_before.steps.len() > 2);
+        assert!(steps_before.steps.iter().any(|s| s.label.contains("Turn")));
+        assert!(
+            steps_before
+                .prompt_summary
+                .contains("2 effective instruction(s)")
+        );
+        assert!(steps_before.overview.contains("3 turn(s)"));
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rt.handle_roam_handoff_reset(&RoamHandoffResetReq {
+            session_id: sess_id.clone(),
+            summary: "Carry forward wave40 summary".to_owned(),
+            is_tv_kiosk: false,
+        })?;
+        let steps_after_handoff = rt.handle_roam_steps_info(&RoamStepsInfoReq {
+            session_id: sess_id.clone(),
+        })?;
+        assert!(
+            steps_after_handoff
+                .context_summary
+                .contains("Context window: 0/")
+        );
+        assert!(
+            steps_after_handoff
+                .context_summary
+                .contains("handoff active")
+        );
+        assert!(
+            steps_after_handoff
+                .steps
+                .iter()
+                .any(|s| s.kind == "handoff")
+        );
+
+        let sess_uuid = crate::opencode::parse_uuid16(&sess_id, "session_id")?;
+        let nodes_after_handoff = rt.lock_roam_kernel()?.list_session_nodes(sess_uuid)?;
+        assert_eq!(nodes_after_handoff.len(), 3);
+        let ctx_after_handoff = rt.resolve_roam_context_for_session(&sess_id, None);
+        let history = rt.build_roam_aware_history(&nodes_after_handoff, &ctx_after_handoff);
+        assert_eq!(history.len(), 3);
+        assert!(history[0].1.starts_with("[Roam Place Instructions:"));
+        assert_eq!(history[1].1, "Acknowledged Place instructions.");
+        assert_eq!(
+            history[2].1,
+            "[Roam Handoff Summary]\nCarry forward wave40 summary"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let post_handoff_resp = rt.handle_chat_prompt(&srx_proto::ChatPromptReq {
+            session_id: sess_id.clone(),
+            prompt: "post-handoff gamma-wave40".to_owned(),
+            delivery: srx_proto::InboxDeliveryMode::default(),
+            agent_mode: "Build".to_owned(),
+            model_id: None,
+            attachments: Vec::new(),
+            btw: false,
+        })?;
+        assert!(post_handoff_resp.assistant_text.is_empty());
+        let steps_post = rt.handle_roam_steps_info(&RoamStepsInfoReq {
+            session_id: sess_id.clone(),
+        })?;
+        assert!(steps_post.context_summary.contains("Context window: 1/"));
 
         let _ = std::fs::remove_dir_all(base);
         Ok(())
