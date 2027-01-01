@@ -2018,3 +2018,241 @@ fn srx_machine_ssh_check_and_oauth_check_enforce_ff111_ff118_rules()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn srx_machine_devcontainer_and_cloud_leases_enforce_ff162_ff112_rules()
+-> Result<(), Box<dyn std::error::Error>> {
+    if find_sibling_bin("srx-remote").is_none() {
+        eprintln!(
+            "skipping devcontainer/cloud E2E test: sibling srx-remote binary not yet built"
+        );
+        return Ok(());
+    }
+
+    let raw_dir = temp_dir("devc-cloud")?;
+    let dir = std::fs::canonicalize(&raw_dir)?;
+
+    // FF-162 / FF-164: devcontainer-check through live `srx` -> `srx-remote`.
+    let plain_dc = dir.join("devcontainer-plain.jsonc");
+    std::fs::write(
+        &plain_dc,
+        r#"{
+            // comment allowed
+            "name": "e2e-dev",
+            "image": "mcr.microsoft.com/devcontainers/rust:1",
+            "forwardPorts": [4000]
+        }"#,
+    )?;
+    let ok_plain = run_srx(&[
+        "machine",
+        "devcontainer-check",
+        "--file",
+        plain_dc.to_string_lossy().as_ref(),
+        "--json",
+    ])?;
+    assert!(
+        ok_plain.status.success(),
+        "srx machine devcontainer-check failed: {}",
+        String::from_utf8_lossy(&ok_plain.stderr)
+    );
+    let pj: Value = serde_json::from_slice(&ok_plain.stdout)?;
+    assert_eq!(pj["valid"].as_bool(), Some(true));
+    assert_eq!(pj["hooks_allowed"].as_bool(), Some(false));
+
+    let hook_dc = dir.join("devcontainer-hook.jsonc");
+    std::fs::write(
+        &hook_dc,
+        r#"{
+            "image": "mcr.microsoft.com/devcontainers/rust:1",
+            "postCreateCommand": ["cargo", "--version"]
+        }"#,
+    )?;
+    let hook_str = hook_dc.to_string_lossy().into_owned();
+    assert!(
+        !run_srx(&["machine", "devcontainer-check", "--file", &hook_str])?
+            .status
+            .success()
+    );
+    let ok_hook = run_srx(&[
+        "machine",
+        "devcontainer-check",
+        "--file",
+        &hook_str,
+        "--trust-grant",
+        "--approved-by",
+        "sarvex",
+        "--workspace-digest",
+        "sha256:beef",
+        "--json",
+    ])?;
+    assert!(
+        ok_hook.status.success(),
+        "trusted srx machine devcontainer-check failed: {}",
+        String::from_utf8_lossy(&ok_hook.stderr)
+    );
+    let hj: Value = serde_json::from_slice(&ok_hook.stdout)?;
+    assert_eq!(hj["approved_hook_count"].as_u64(), Some(1));
+    assert_eq!(hj["hooks_allowed"].as_bool(), Some(true));
+
+    let bad_dc = dir.join("devcontainer-mount.json");
+    std::fs::write(
+        &bad_dc,
+        r#"{
+            "image": "mcr.microsoft.com/devcontainers/rust:1",
+            "mounts": ["/var/run/docker.sock:/var/run/docker.sock"]
+        }"#,
+    )?;
+    assert!(
+        !run_srx(&[
+            "machine",
+            "devcontainer-check",
+            "--file",
+            bad_dc.to_string_lossy().as_ref(),
+        ])?
+        .status
+        .success()
+    );
+
+    // FF-112: persistent cloud lease provision -> list -> reap -> list via `srx machine`.
+    let recipes = dir.join("recipes.toml");
+    std::fs::write(
+        &recipes,
+        r#"[environment_recipes.ci]
+provider = "hetzner"
+region = "eu-central"
+image = "ubuntu-24.04"
+cpu_cores = 2
+memory_mib = 4096
+default_ttl_secs = 60
+max_spend_micro_usd = 250000
+"#,
+    )?;
+    let recipes_str = recipes.to_string_lossy().into_owned();
+    let state_dir = dir.join("cloud-state");
+    let state_str = state_dir.to_string_lossy().into_owned();
+
+    // Reject untrusted layer, missing opt-in, and under-funded cost cap.
+    for bad in [
+        vec![
+            "machine",
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "ci",
+            "--layer",
+            "user-global",
+            "--user-global-opt-in",
+            "--approved-cost-micro-usd",
+            "250000",
+            "--approved-ttl-secs",
+            "60",
+        ],
+        vec![
+            "machine",
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "ci",
+            "--approved-cost-micro-usd",
+            "250000",
+            "--approved-ttl-secs",
+            "60",
+        ],
+        vec![
+            "machine",
+            "cloud-provision",
+            "--recipes",
+            &recipes_str,
+            "--recipe",
+            "ci",
+            "--user-global-opt-in",
+            "--approved-cost-micro-usd",
+            "100000",
+            "--approved-ttl-secs",
+            "60",
+        ],
+    ] {
+        assert!(
+            !run_srx(&bad)?.status.success(),
+            "expected failure for {bad:?}"
+        );
+    }
+
+    let start_ns: i64 = 2_000_000_000_000;
+    let expiry_ns: i64 = start_ns + 60 * 1_000_000_000;
+    let prov = run_srx(&[
+        "machine",
+        "cloud-provision",
+        "--recipes",
+        &recipes_str,
+        "--recipe",
+        "ci",
+        "--user-global-opt-in",
+        "--approved-cost-micro-usd",
+        "250000",
+        "--approved-ttl-secs",
+        "120",
+        "--client-token",
+        "e2e-secret-token",
+        "--activate-instance",
+        "vm-e2e-1",
+        "--state-dir",
+        &state_str,
+        "--now-ns",
+        &start_ns.to_string(),
+        "--json",
+    ])?;
+    assert!(
+        prov.status.success(),
+        "srx machine cloud-provision failed: {}",
+        String::from_utf8_lossy(&prov.stderr)
+    );
+    let prov_text = String::from_utf8_lossy(&prov.stdout);
+    assert!(
+        !prov_text.contains("e2e-secret-token"),
+        "srx machine cloud-provision leaked client_token: {prov_text}"
+    );
+    let pv: Value = serde_json::from_str(&prov_text)?;
+    let lease_id = pv["lease_id"].as_str().ok_or("missing lease_id")?.to_owned();
+    assert_eq!(pv["state"].as_str(), Some("active"));
+    assert_eq!(pv["persisted"].as_bool(), Some(true));
+
+    let list1 = run_srx(&["machine", "cloud-list", "--state-dir", &state_str, "--json"])?;
+    assert!(
+        list1.status.success(),
+        "srx machine cloud-list failed: {}",
+        String::from_utf8_lossy(&list1.stderr)
+    );
+    let list1_text = String::from_utf8_lossy(&list1.stdout);
+    assert!(
+        !list1_text.contains("e2e-secret-token"),
+        "srx machine cloud-list leaked client_token: {list1_text}"
+    );
+    let lv1: Value = serde_json::from_str(&list1_text)?;
+    assert_eq!(lv1["count"].as_u64(), Some(1));
+    assert_eq!(lv1["leases"][0]["lease_id"].as_str(), Some(lease_id.as_str()));
+
+    let reap_due = run_srx(&[
+        "machine",
+        "cloud-reap",
+        "--state-dir",
+        &state_str,
+        "--now-ns",
+        &expiry_ns.to_string(),
+        "--json",
+    ])?;
+    assert!(reap_due.status.success());
+    let rv: Value = serde_json::from_slice(&reap_due.stdout)?;
+    assert_eq!(rv["count"].as_u64(), Some(1));
+    assert_eq!(rv["reaped"][0].as_str(), Some(lease_id.as_str()));
+
+    let list2 = run_srx(&["machine", "cloud-list", "--state-dir", &state_str, "--json"])?;
+    assert!(list2.status.success());
+    let lv2: Value = serde_json::from_slice(&list2.stdout)?;
+    assert_eq!(lv2["count"].as_u64(), Some(0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

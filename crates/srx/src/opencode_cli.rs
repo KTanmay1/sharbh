@@ -354,6 +354,60 @@ pub enum MachineAction {
         #[arg(long)]
         json: bool,
     },
+    /// Validate a devcontainer.json JSONC file and trust-gated hooks via srx-remote.
+    DevcontainerCheck {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        trust_grant: bool,
+        #[arg(long)]
+        approved_by: Option<String>,
+        #[arg(long)]
+        workspace_digest: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Provision an ephemeral cloud VM lease from TrustedRepoHead recipes via srx-remote.
+    CloudProvision {
+        #[arg(long)]
+        recipes: PathBuf,
+        #[arg(long)]
+        recipe: String,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long)]
+        user_global_opt_in: bool,
+        #[arg(long)]
+        approved_cost_micro_usd: u64,
+        #[arg(long)]
+        approved_ttl_secs: u64,
+        #[arg(long)]
+        client_token: Option<String>,
+        #[arg(long)]
+        activate_instance: Option<String>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        now_ns: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List active cloud VM leases from srx-kernel.db via srx-remote with tokens redacted.
+    CloudList {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reap expired cloud VM leases from srx-kernel.db via srx-remote.
+    CloudReap {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        now_ns: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Subcommands for `srx skill` (read-only discovery and verification).
@@ -1947,6 +2001,161 @@ fn build_machine_oauth_check_args(
     Ok(out)
 }
 
+fn validate_clean_machine_token(raw: &str, flag: &str) -> Result<(), String> {
+    if raw.trim().is_empty()
+        || raw != raw.trim()
+        || raw.starts_with('-')
+        || raw.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return Err(format!("invalid {flag} value"));
+    }
+    Ok(())
+}
+
+fn validate_clean_machine_path(path: &Path, flag: &str) -> Result<String, String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.as_ref() != raw.trim()
+        || raw.starts_with('-')
+        || raw.chars().any(srx_proto::is_invisible_or_control)
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("invalid {flag} path"));
+    }
+    Ok(raw.into_owned())
+}
+
+fn build_machine_devcontainer_check_args(
+    file: &Path,
+    trust_grant: bool,
+    approved_by: Option<&str>,
+    workspace_digest: Option<&str>,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    let file_str = validate_clean_machine_path(file, "--file")?;
+    if !trust_grant && (approved_by.is_some() || workspace_digest.is_some()) {
+        return Err("--approved-by and --workspace-digest require --trust-grant".to_owned());
+    }
+    let mut out = vec!["devcontainer-check".to_owned(), "--file".to_owned(), file_str];
+    if trust_grant {
+        let approver = approved_by
+            .ok_or_else(|| "missing required --approved-by <id> for --trust-grant".to_owned())?;
+        let digest = workspace_digest.ok_or_else(|| {
+            "missing required --workspace-digest <digest> for --trust-grant".to_owned()
+        })?;
+        validate_clean_machine_token(approver, "--approved-by")?;
+        validate_clean_machine_token(digest, "--workspace-digest")?;
+        out.push("--trust-grant".to_owned());
+        out.push("--approved-by".to_owned());
+        out.push(approver.to_owned());
+        out.push("--workspace-digest".to_owned());
+        out.push(digest.to_owned());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_machine_cloud_provision_args(
+    recipes: &Path,
+    recipe: &str,
+    layer: Option<&str>,
+    user_global_opt_in: bool,
+    approved_cost_micro_usd: u64,
+    approved_ttl_secs: u64,
+    client_token: Option<&str>,
+    activate_instance: Option<&str>,
+    state_dir: Option<&Path>,
+    now_ns: Option<i64>,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    let recipes_str = validate_clean_machine_path(recipes, "--recipes")?;
+    validate_clean_machine_token(recipe, "--recipe")?;
+    let mut out = vec![
+        "cloud-provision".to_owned(),
+        "--recipes".to_owned(),
+        recipes_str,
+        "--recipe".to_owned(),
+        recipe.to_owned(),
+        "--approved-cost-micro-usd".to_owned(),
+        approved_cost_micro_usd.to_string(),
+        "--approved-ttl-secs".to_owned(),
+        approved_ttl_secs.to_string(),
+    ];
+    if let Some(l) = layer {
+        if !matches!(
+            l,
+            "trusted-repo-head" | "built-in" | "user-global" | "cli" | "org-mdm"
+        ) {
+            return Err(format!("invalid --layer '{l}'"));
+        }
+        out.push("--layer".to_owned());
+        out.push(l.to_owned());
+    }
+    if user_global_opt_in {
+        out.push("--user-global-opt-in".to_owned());
+    }
+    if let Some(tok) = client_token {
+        validate_clean_machine_token(tok, "--client-token")?;
+        out.push("--client-token".to_owned());
+        out.push(tok.to_owned());
+    }
+    if let Some(inst) = activate_instance {
+        validate_clean_machine_token(inst, "--activate-instance")?;
+        out.push("--activate-instance".to_owned());
+        out.push(inst.to_owned());
+    }
+    if let Some(dir) = state_dir {
+        let dir_str = validate_clean_machine_path(dir, "--state-dir")?;
+        out.push("--state-dir".to_owned());
+        out.push(dir_str);
+    }
+    if let Some(ns) = now_ns {
+        if ns < 0 {
+            return Err("invalid --now-ns: must be non-negative".to_owned());
+        }
+        out.push("--now-ns".to_owned());
+        out.push(ns.to_string());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
+fn build_machine_cloud_list_args(state_dir: &Path, json: bool) -> Result<Vec<String>, String> {
+    let dir_str = validate_clean_machine_path(state_dir, "--state-dir")?;
+    let mut out = vec!["cloud-list".to_owned(), "--state-dir".to_owned(), dir_str];
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
+fn build_machine_cloud_reap_args(
+    state_dir: &Path,
+    now_ns: Option<i64>,
+    json: bool,
+) -> Result<Vec<String>, String> {
+    let dir_str = validate_clean_machine_path(state_dir, "--state-dir")?;
+    let mut out = vec!["cloud-reap".to_owned(), "--state-dir".to_owned(), dir_str];
+    if let Some(ns) = now_ns {
+        if ns < 0 {
+            return Err("invalid --now-ns: must be non-negative".to_owned());
+        }
+        out.push("--now-ns".to_owned());
+        out.push(ns.to_string());
+    }
+    if json {
+        out.push("--json".to_owned());
+    }
+    Ok(out)
+}
+
 fn run_remote_helper(args: &[String]) -> Result<(), String> {
     let bin = srx_sys::resolve_helper_bin("srx-remote")
         .ok_or_else(|| "helper binary 'srx-remote' not found next to srx".to_owned())?;
@@ -2159,6 +2368,62 @@ pub fn run_machine(action: MachineAction) -> Result<(), String> {
             json,
         } => {
             let args = build_machine_oauth_check_args(&bind, &provider_host, ttl_secs, json)?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::DevcontainerCheck {
+            file,
+            trust_grant,
+            approved_by,
+            workspace_digest,
+            json,
+        } => {
+            let args = build_machine_devcontainer_check_args(
+                &file,
+                trust_grant,
+                approved_by.as_deref(),
+                workspace_digest.as_deref(),
+                json,
+            )?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::CloudProvision {
+            recipes,
+            recipe,
+            layer,
+            user_global_opt_in,
+            approved_cost_micro_usd,
+            approved_ttl_secs,
+            client_token,
+            activate_instance,
+            state_dir,
+            now_ns,
+            json,
+        } => {
+            let args = build_machine_cloud_provision_args(
+                &recipes,
+                &recipe,
+                layer.as_deref(),
+                user_global_opt_in,
+                approved_cost_micro_usd,
+                approved_ttl_secs,
+                client_token.as_deref(),
+                activate_instance.as_deref(),
+                state_dir.as_deref(),
+                now_ns,
+                json,
+            )?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::CloudList { state_dir, json } => {
+            let args = build_machine_cloud_list_args(&state_dir, json)?;
+            run_remote_helper(&args)?;
+        }
+        MachineAction::CloudReap {
+            state_dir,
+            now_ns,
+            json,
+        } => {
+            let args = build_machine_cloud_reap_args(&state_dir, now_ns, json)?;
             run_remote_helper(&args)?;
         }
     }
@@ -4787,6 +5052,141 @@ mod tests {
         assert!(
             super::build_machine_oauth_check_args("127.0.0.1:48080", "--inject", None, false)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn machine_devcontainer_and_cloud_arg_builders_fail_closed() {
+        let ok_dc = super::build_machine_devcontainer_check_args(
+            std::path::Path::new("/tmp/devcontainer.json"),
+            true,
+            Some("sarvex"),
+            Some("sha256:abcd"),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid devcontainer args failed: {e}"));
+        assert_eq!(ok_dc[0], "devcontainer-check");
+        assert!(ok_dc.contains(&"--trust-grant".to_owned()));
+
+        assert!(
+            super::build_machine_devcontainer_check_args(
+                std::path::Path::new("../bad.json"),
+                false,
+                None,
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_devcontainer_check_args(
+                std::path::Path::new("/tmp/dc.json"),
+                false,
+                Some("sarvex"),
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_devcontainer_check_args(
+                std::path::Path::new("/tmp/dc.json"),
+                true,
+                Some("sarvex"),
+                None,
+                false,
+            )
+            .is_err()
+        );
+
+        let ok_prov = super::build_machine_cloud_provision_args(
+            std::path::Path::new("/tmp/recipes.toml"),
+            "dev",
+            Some("trusted-repo-head"),
+            true,
+            500_000,
+            60,
+            Some("tok-1"),
+            Some("vm-1"),
+            Some(std::path::Path::new("/tmp/state")),
+            Some(1_000),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid cloud-provision args failed: {e}"));
+        assert_eq!(ok_prov[0], "cloud-provision");
+        assert!(ok_prov.contains(&"--user-global-opt-in".to_owned()));
+
+        assert!(
+            super::build_machine_cloud_provision_args(
+                std::path::Path::new("/tmp/recipes.toml"),
+                "--inject",
+                None,
+                true,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_cloud_provision_args(
+                std::path::Path::new("/tmp/recipes.toml"),
+                "dev",
+                Some("untrusted-bogus"),
+                true,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            super::build_machine_cloud_provision_args(
+                std::path::Path::new("/tmp/recipes.toml"),
+                "dev",
+                None,
+                true,
+                1,
+                1,
+                None,
+                None,
+                None,
+                Some(-5),
+                false,
+            )
+            .is_err()
+        );
+
+        let ok_list =
+            super::build_machine_cloud_list_args(std::path::Path::new("/tmp/state"), true)
+                .unwrap_or_else(|e| panic!("valid cloud-list args failed: {e}"));
+        assert_eq!(ok_list[0], "cloud-list");
+        assert!(
+            super::build_machine_cloud_list_args(std::path::Path::new("../bad"), false).is_err()
+        );
+
+        let ok_reap = super::build_machine_cloud_reap_args(
+            std::path::Path::new("/tmp/state"),
+            Some(5_000),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("valid cloud-reap args failed: {e}"));
+        assert_eq!(ok_reap[0], "cloud-reap");
+        assert!(
+            super::build_machine_cloud_reap_args(
+                std::path::Path::new("/tmp/state"),
+                Some(-1),
+                false,
+            )
+            .is_err()
         );
     }
 
