@@ -14,7 +14,7 @@ The repository stays at the current `VERSION` until Checkpoint `0A` starts.
 
 ```mermaid
 flowchart LR
-    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-269)"]
+    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-276)"]
     R["RSCode (Apache-2.0, 1.151.0.4)"] --> F
     C["OpenCode v2.6.4 (MIT)"] --> F
     Z["Zed (Clean-Room Apache-2.0 Spec)"] --> F
@@ -488,6 +488,18 @@ Rows `FF-204`–`FF-207` cover Zed and Zed Delta parity. All rows below land cle
 | `FF-267` | Track A assurance controls (`SRX-ASSURE-01..03, 05..08`), `KERNEL_V15_DDL` `ReviewUnit`, `StateSyncAdapter`, and `6` SDLC providers | [ADR-0040](../adr/0040-convergence.md), [design/assurance.md](../design/assurance.md) | `srx-proto`, `srx-store`, `srx-cluster`, `srx-verify`, `srxd` | `v0.1.0` | Supersede. Zero added crates; offline `srx verify gate` receipts; fail-closed MVP `.wasm` allowlist. |
 | `FF-268` | Single-authority GPUI workbench (`CHAT_STREAM_V1`, `ChromePosture::Canvas`, `SrxRefUri` jump routing, `0x0350..=0x0353`) | [design/workbench.md](../design/workbench.md), [design/minimal.md](../design/minimal.md), [design/view.md](../design/view.md) | `srx-kit`, `srx-ui`, `srxd`, `srx-proto` | `v0.1.0` | Supersede. Sole `srx-proxy` keychain owner; zero-reflow ephemeral overlays; unconditional `Zone0PinReason` pierce. |
 | `FF-269` | Release code signatures, `ReleaseTrustBundle`, `UpdateRelease` Cedar policy, `Boot Watchdog` `N-1` rollback, and 5-table SQLite replay | [ADR-0043](../adr/0043-updater.md), [design/updater.md](../design/updater.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-sys`, `srx-sandbox`, `srx`, `srxd` | `v0.2.0` | Supersede. Disjoint `threshold: 2/3` release root; never rewind revocations, receipts, policy epochs, or revoked devices; split `client-fetch`. |
+
+### 10.22 Frontier Execution, Bootstrap, Solo Parity, Attention, Ingress, Twins, and Speculate (`FF-270`–`FF-276`)
+
+| ID | Capability | Source Lineage | Owner Crate(s) | Milestone | Reuse Posture & Security Rule |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `FF-270` | Self-host bootstrap verifier (`N-1` external bundle, `ed25519_dalek` `DSSE` receipts, `is_bootstrap_protected_path`, `< 5 s` `FREEZE`) | [ADR-0042](../adr/0042-bootstrap.md), [design/bootstrap.md](../design/bootstrap.md) | `srx-verify`, `srx-policy`, `srx-store`, `srxd` | `v0.1.0` | Supersede. Require `quorum_m >= 2` audit custody and scrubbed sandbox launcher outside candidate worktrees. |
+| `FF-271` | Solo workflow parity (Step Fence, zero-token `Silent Check` Task Wakeups, `Draft` cron merge, `KERNEL_V20_DDL`, `0x0140..=0x0146`) | [ADR-0044](../adr/0044-multica.md), [design/multica.md](../design/multica.md) | `srx-proto`, `srx-sandbox-sys`, `srx-sandbox`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-bots`, `srx-agent`, `srxd`, `srx` | `v0.1.0` | Supersede. Enforce `scrub_child_env_allowlist`, Loop Breaker caps, and `< 150 ms` `srxd` reload checks. |
+| `FF-272` | Lexicographic `HAVO`, `Lane 0` `Checkers-First`, `FocusTimer`, `srx taste`, `KERNEL_V21_DDL`, `0x0DF0..=0x0DF5`, and `0 B JS` review badges | [ADR-0045](../adr/0045-attention.md), [design/attention.md](../design/attention.md), [design/havo.md](../design/havo.md) | `srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-agent`, `srx-verify`, `srx-vcs`, `srx-telemetry`, `srx-kit`, `srxd`, `srx`, `srx-web` | `v0.1.0` | Supersede. Keep hard correctness gates strictly ahead of human-wait ordering (`inv-havo-1..3`). |
+| `FF-273` | Edge ingress webhooks, `ScheduledGrantV1`, `KERNEL_V22`/`V23` grant ledger, `srx-bots.db` v4, `RFC 9728`/`RFC 8707` custody, and `ManagedCliCatalog` | [ADR-0046](../adr/0046-ingress.md), [design/ingress.md](../design/ingress.md) | `srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-bots`, `srx-mcp`, `srx-relay`, `srx-sandbox`, `srx-agent`, `srx-sys`, `srxd`, `srx` | `v0.2.0` | Supersede. Enforce `inv-sched-1..5`, `jiff` timezone checks, and `7 d` pinned CLI catalog expiry. |
+| `FF-274` | Stateful runtime twins (`EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`, `RuntimeTwinProvider`, `4 KiB` scrubbed `OTLP`, `0 B JS` `/twin`) | [ADR-0048](../adr/0048-twin.md), [design/twin.md](../design/twin.md) | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srxd`, `srx`, `srx-tui`, `srx-ui`, `srx-web` | `v0.4.0` | Supersede + Interop (`Mandrh` `fork_world()` / `Tier1MicroVm`). Keep twins sealed in `AirgapLocal` with `inv-twin-*`. |
+| `FF-275` | Speculative background drafts, fail-closed `PowerSourceProbe` AC gate, `KERNEL_V24_DDL`, `srx speculate`, and `0 B JS` `/speculate` | [ADR-0049](../adr/0049-speculate.md), [design/speculate.md](../design/speculate.md) | `srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `v0.2.0` | Supersede. Enforce `inv-speculate-1..4` and freeze kill-switch; skip drafts whenever AC power is unconfirmed. |
+| `FF-276` | Verified execution context (`ContextIR`, `kv_prefix_leases`, `PtcVmCheckpoint` v2, `KERNEL_V14_DDL`, `FRONTIER_RANGE` `0x0DB0..=0x0DBF`) | [ADR-0038](../adr/0038-frontier.md), [design/frontier.md](../design/frontier.md) | `srx-store`, `srx-kernel`, `srx-oracle`, `srx-verify`, `srx-wasm`, `srx-llm`, `srx-agent`, `srx-policy` | `v0.1.0` | Supersede. Reject v1 checkpoints and deny marginal cache writes under `SpendReservationGuard`. |
 
 ---
 

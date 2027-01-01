@@ -210,6 +210,12 @@ For the locked pre-code feature freeze across `ORCA`, `RSCode`, `OpenCode v2.6.4
 | Lead-Worker routing + `Zeta2` next-edit prediction | `Native` (local `srx-llm`) | `Native` (`Zeta2`) | `Native` (Fusion) | `Partial` | `None` | `None` | `None` | `srx-llm` ([spec](./frontier.md)) |
 | Cross-agent discovery + live CLI semantic bridge | `Native` (`TrustRank`) | `Partial` (`ACP`) | `Native` (`.cursor/`) | `Partial` | `None` | `Native` | `None` | `srx-agent`, `srx` ([spec](./frontier.md)) |
 | Sensible zero-config defaults and fail-closed precedence | `Native` (zero-config + `srx doctor`) | `Partial` | `Partial` | `Partial` | `None` (Full Access) | `Partial` | `Partial` | `srxd`, `srx` ([spec](./defaults.md)) |
+| Self-host bootstrap verifier (`DSSE` `N-1` bundle) | `Native` (`quorum_m >= 2`) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-verify` ([spec](./assurance.md)) |
+| Step-fenced task wakeups (zero-token `Silent Check`) | `Native` (`Loop Breaker`) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-kernel` ([spec](./orchestration.md)) |
+| Lexicographic attention routing (`Checkers-First`) | `Native` (`0 B JS` badges) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-verify`, `srx-web` ([spec](./havo.md)) |
+| Edge webhooks and `ScheduledGrantV1` leases | `Native` (`jiff` + OAuth wall) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-bots`, `srx-relay` ([spec](./ingress.md)) |
+| Stateful runtime twins (`4 KiB` scrubbed `OTLP`) | `Native` (`AirgapLocal`) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-sandbox`, `srx-verify` ([spec](./twin.md)) |
+| Speculative background drafts (AC power-gated) | `Native` (`PowerSourceProbe`) | `None` | `None` | `None` | `None` | `None` | `None` | `srx-dream`, `srx-store` ([spec](./speculate.md)) |
 
 ### 1.19 Internet Wishlist Additions (`W-01`–`W-14` and `U-01`–`U-12`)
 
