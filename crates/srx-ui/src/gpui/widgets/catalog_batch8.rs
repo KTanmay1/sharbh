@@ -7,6 +7,10 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_CHART_BARS: usize = 64;
+const MAX_NOTIFICATION_ROWS: usize = 128;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -23,8 +27,7 @@ pub fn render_hotkey_recorder_div(
     model: &HotkeyRecorderModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("hotkey-recorder:{id}");
+    let selector = sanitized_selector("hotkey-recorder", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let state_tag = if model.is_recording() {
         " [REC]"
@@ -63,7 +66,7 @@ pub fn render_hotkey_recorder_div(
                 } else {
                     style.fg
                 })
-                .child(format!("{}{}", model.label(), state_tag)),
+                .child(format!("{}{}", sanitize_ui_text(model.label()), state_tag)),
         )
         .child(
             div()
@@ -81,7 +84,7 @@ pub fn render_hotkey_recorder_div(
                 } else {
                     style.fg
                 })
-                .child(model.display_chord()),
+                .child(sanitize_ui_text(&model.display_chord())),
         )
 }
 
@@ -100,8 +103,7 @@ pub fn render_rating_control_div(
     model: &RatingControlModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("rating-control:{id}");
+    let selector = sanitized_selector("rating-control", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let tag = if model.is_disabled() {
         " [-]"
@@ -135,7 +137,7 @@ pub fn render_rating_control_div(
                 } else {
                     style.fg
                 })
-                .child(format!("{}{}", model.label(), tag)),
+                .child(format!("{}{}", sanitize_ui_text(model.label()), tag)),
         )
         .child(
             div()
@@ -144,7 +146,7 @@ pub fn render_rating_control_div(
                 } else {
                     style.accent
                 })
-                .child(model.format_stars()),
+                .child(sanitize_ui_text(&model.format_stars())),
         )
 }
 
@@ -163,8 +165,7 @@ pub fn render_time_input_div(
     model: &TimeInputModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("time-input:{id}");
+    let selector = sanitized_selector("time-input", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let tag = if model.is_disabled() { " [-]" } else { "" };
 
@@ -194,8 +195,8 @@ pub fn render_time_input_div(
                 })
                 .child(format!(
                     "{} {}{}",
-                    model.label(),
-                    model.active_segment().tag(),
+                    sanitize_ui_text(model.label()),
+                    sanitize_ui_text(model.active_segment().tag()),
                     tag
                 )),
         )
@@ -206,7 +207,7 @@ pub fn render_time_input_div(
                 } else {
                     style.fg
                 })
-                .child(model.format_display()),
+                .child(sanitize_ui_text(&model.format_display())),
         )
 }
 
@@ -226,14 +227,18 @@ pub fn render_metric_bar_chart_div(
     max_bars: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("metric-bar-chart:{id}");
+    let selector = sanitized_selector("metric-bar-chart", &id.into());
     let ring = model.is_focused() && show_ring(style);
-    let unit = model.unit();
+    let unit = sanitize_ui_text(model.unit());
 
     let mut rows = div().flex().flex_col().w_full().min_w_0().gap(px(4.0));
-    for (idx, bar) in model.bars().iter().take(max_bars).enumerate() {
-        let ratio_bp = model.bar_ratio_bps(bar.value);
+    for (idx, bar) in model
+        .bars()
+        .iter()
+        .take(max_bars.min(MAX_CHART_BARS))
+        .enumerate()
+    {
+        let ratio_bp = model.bar_ratio_bps(bar.value).min(10_000);
         let fill_grow = f32::from(ratio_bp.max(1));
         let rest_grow = f32::from(10_000u16.saturating_sub(ratio_bp).max(1));
         let bar_color = match bar.severity {
@@ -262,7 +267,11 @@ pub fn render_metric_bar_chart_div(
                         .child(
                             div()
                                 .text_color(if active { style.fg } else { style.muted })
-                                .child(format!("{} {}", bar.severity_marker(), bar.label)),
+                                .child(format!(
+                                    "{} {}",
+                                    sanitize_ui_text(bar.severity_marker()),
+                                    sanitize_ui_text(&bar.label)
+                                )),
                         )
                         .child(
                             div()
@@ -310,7 +319,7 @@ pub fn render_metric_bar_chart_div(
                 .child(
                     div()
                         .text_color(style.muted)
-                        .child(model.label().to_owned()),
+                        .child(sanitize_ui_text(model.label())),
                 )
                 .child(div().text_color(style.muted).child(if unit.is_empty() {
                     format!("max {}", model.effective_max_value())
@@ -338,8 +347,7 @@ pub fn render_notification_center_div(
     max_rows: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("notification-center:{id}");
+    let selector = sanitized_selector("notification-center", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let filter_tag = if model.unread_only() {
         "[Unread]"
@@ -348,7 +356,11 @@ pub fn render_notification_center_div(
     };
 
     let mut rows = div().flex().flex_col().w_full().min_w_0().gap(px(3.0));
-    for (idx, entry) in model.visible_entries(max_rows).into_iter().enumerate() {
+    for (idx, entry) in model
+        .visible_entries(max_rows.min(MAX_NOTIFICATION_ROWS))
+        .into_iter()
+        .enumerate()
+    {
         let active = idx == model.active_index() && model.is_focused();
         let row_color = match entry.severity {
             ToastSeverity::Fail => style.danger,
@@ -371,7 +383,7 @@ pub fn render_notification_center_div(
                 .border_color(if active { style.accent } else { style.bg })
                 .text_xs()
                 .text_color(row_color)
-                .child(entry.format_row()),
+                .child(sanitize_ui_text(&entry.format_row())),
         );
     }
 
@@ -401,7 +413,7 @@ pub fn render_notification_center_div(
                 .child(
                     div()
                         .text_color(style.muted)
-                        .child(model.label().to_owned()),
+                        .child(sanitize_ui_text(model.label())),
                 )
                 .child(
                     div()
@@ -424,4 +436,55 @@ pub fn render_notification_center(
     style: &ControlStyle,
 ) -> AnyElement {
     render_notification_center_div(id, model, max_rows, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::{ChartBar, KeyBinding, NotificationEntry, TimeValue};
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch8_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let hk = HotkeyRecorderModel::new(
+            1,
+            dirty,
+            Some(KeyBinding::new(true, false, false, false, dirty)),
+        );
+        let rating = RatingControlModel::new(2, dirty, 5, 3);
+        let time = TimeInputModel::new(3, dirty, TimeValue::new(8, 0, 0));
+        let chart = MetricBarChartModel::new(
+            4,
+            dirty,
+            (0..100u64)
+                .map(|i| ChartBar::new(i + 1, dirty, i + 1, ToastSeverity::Info))
+                .collect(),
+        )
+        .with_unit(dirty);
+        let mut inbox = NotificationCenterModel::new(5, dirty);
+        for i in 0..200u64 {
+            inbox.push(NotificationEntry::new(
+                i + 1,
+                ToastSeverity::Warn,
+                dirty,
+                dirty,
+                i,
+            ));
+        }
+
+        let _ = render_hotkey_recorder_div(dirty, &hk, &style);
+        let _ = render_rating_control_div(dirty, &rating, &style);
+        let _ = render_time_input_div(dirty, &time, &style);
+        let _ = render_metric_bar_chart_div(dirty, &chart, usize::MAX, &style);
+        let _ = render_notification_center_div(dirty, &inbox, usize::MAX, &style);
+    }
 }

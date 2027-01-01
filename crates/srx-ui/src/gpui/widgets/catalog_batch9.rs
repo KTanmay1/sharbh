@@ -7,6 +7,12 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::{sanitize_ui_text, sanitized_selector};
+
+const MAX_SKELETON_ROWS: usize = 32;
+const MAX_ALLOWED_EXTS: usize = 16;
+const MAX_DROP_FILES: usize = 128;
+const MAX_MARKDOWN_ROWS: usize = 256;
 
 fn show_ring(style: &ControlStyle) -> bool {
     should_show_focus_ring(
@@ -23,23 +29,26 @@ pub fn render_avatar_badge_div(
     model: &AvatarBadgeModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("avatar-badge:{id}");
+    let selector = sanitized_selector("avatar-badge", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let fg = if model.is_disabled() {
         style.muted
     } else {
         style.fg
     };
+    let status_tag = sanitize_ui_text(model.status().tag());
+    let status_label = sanitize_ui_text(model.status().label());
     let status_text = if model.is_disabled() {
-        format!("{} [-]", model.status().tag())
+        format!("{status_tag} [-]")
     } else {
-        format!("{} {}", model.status().tag(), model.status().label())
+        format!("{status_tag} {status_label}")
     };
-    let name_line = if model.subtitle().is_empty() {
-        model.display_name().to_owned()
+    let display_name = sanitize_ui_text(model.display_name());
+    let subtitle = sanitize_ui_text(model.subtitle());
+    let name_line = if subtitle.is_empty() {
+        display_name
     } else {
-        format!("{} · {}", model.display_name(), model.subtitle())
+        format!("{display_name} · {subtitle}")
     };
 
     div()
@@ -74,7 +83,7 @@ pub fn render_avatar_badge_div(
                         .border_1()
                         .border_color(style.border)
                         .text_color(fg)
-                        .child(model.initials().to_owned()),
+                        .child(sanitize_ui_text(model.initials())),
                 )
                 .child(div().min_w_0().truncate().text_color(fg).child(name_line)),
         )
@@ -96,8 +105,7 @@ pub fn render_pin_code_input_div(
     model: &PinCodeInputModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("pin-code-input:{id}");
+    let selector = sanitized_selector("pin-code-input", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let tag = if model.is_disabled() {
         " [-]"
@@ -140,7 +148,7 @@ pub fn render_pin_code_input_div(
                 })
                 .child(format!(
                     "{} ({}/{}){}",
-                    model.label(),
+                    sanitize_ui_text(model.label()),
                     model.filled_count(),
                     model.length(),
                     tag
@@ -158,7 +166,7 @@ pub fn render_pin_code_input_div(
                 } else {
                     style.fg
                 })
-                .child(model.format_cells()),
+                .child(sanitize_ui_text(&model.format_cells())),
         )
 }
 
@@ -177,8 +185,7 @@ pub fn render_skeleton_placeholder_div(
     model: &SkeletonPlaceholderModel,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("skeleton-placeholder:{id}");
+    let selector = sanitized_selector("skeleton-placeholder", &id.into());
     if !model.is_active() {
         return div()
             .debug_selector(move || selector.clone())
@@ -187,10 +194,11 @@ pub fn render_skeleton_placeholder_div(
             .overflow_hidden();
     }
 
-    let heading = if model.label().is_empty() {
+    let label = sanitize_ui_text(model.label());
+    let heading = if label.is_empty() {
         "[LOADING]".to_owned()
     } else {
-        format!("[LOADING] {}", model.label())
+        format!("[LOADING] {label}")
     };
     let mut root = div()
         .debug_selector(move || selector.clone())
@@ -212,8 +220,8 @@ pub fn render_skeleton_placeholder_div(
         root = root.child(div().w_full().h(px(14.0)).rounded(px(2.0)).bg(style.border));
     }
 
-    for idx in 0..model.rows() {
-        let pct = f32::from(SkeletonPlaceholderModel::row_width_bps(idx)) / 10_000.0;
+    for idx in 0..model.rows().min(MAX_SKELETON_ROWS) {
+        let pct = f32::from(SkeletonPlaceholderModel::row_width_bps(idx).min(10_000)) / 10_000.0;
         let width_px = (pct * 220.0).max(40.0);
         let row = if matches!(model.variant(), SkeletonVariant::MediaRow) {
             div()
@@ -263,13 +271,18 @@ pub fn render_file_drop_zone_div(
     max_visible: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("file-drop-zone:{id}");
+    let selector = sanitized_selector("file-drop-zone", &id.into());
     let ring = model.is_focused() && show_ring(style);
     let allow = if model.allowed_extensions().is_empty() {
         "any".to_owned()
     } else {
-        model.allowed_extensions().join(", ")
+        model
+            .allowed_extensions()
+            .iter()
+            .take(MAX_ALLOWED_EXTS)
+            .map(|e| sanitize_ui_text(e))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let tag = if model.is_disabled() { " [-]" } else { "" };
 
@@ -302,7 +315,7 @@ pub fn render_file_drop_zone_div(
                         })
                         .child(format!(
                             "{}{} ({} files)",
-                            model.label(),
+                            sanitize_ui_text(model.label()),
                             tag,
                             model.files().len()
                         )),
@@ -317,7 +330,12 @@ pub fn render_file_drop_zone_div(
     if model.files().is_empty() {
         root = root.child(div().text_color(style.muted).child("[No files queued]"));
     } else {
-        for (idx, file) in model.files().iter().take(max_visible.max(1)).enumerate() {
+        for (idx, file) in model
+            .files()
+            .iter()
+            .take(max_visible.clamp(1, MAX_DROP_FILES))
+            .enumerate()
+        {
             let marker = if idx == model.active_index() {
                 ">"
             } else {
@@ -338,7 +356,7 @@ pub fn render_file_drop_zone_div(
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(format!("{marker} {}", file.name)),
+                            .child(format!("{marker} {}", sanitize_ui_text(&file.name))),
                     )
                     .child(
                         div()
@@ -368,8 +386,7 @@ pub fn render_markdown_viewer_div(
     visible_rows: usize,
     style: &ControlStyle,
 ) -> Div {
-    let id = id.into();
-    let selector = format!("markdown-viewer:{id}");
+    let selector = sanitized_selector("markdown-viewer", &id.into());
     let ring = model.is_focused() && show_ring(style);
 
     let mut root = div()
@@ -392,7 +409,11 @@ pub fn render_markdown_viewer_div(
                 .flex_row()
                 .justify_between()
                 .gap(px(6.0))
-                .child(div().text_color(style.fg).child(model.title().to_owned()))
+                .child(
+                    div()
+                        .text_color(style.fg)
+                        .child(sanitize_ui_text(model.title())),
+                )
                 .child(div().text_color(style.muted).child(format!(
                     "row {}/{}",
                     model.scroll_row(),
@@ -400,13 +421,13 @@ pub fn render_markdown_viewer_div(
                 ))),
         );
 
-    for line in model.visible_lines(visible_rows.max(1)) {
+    for line in model.visible_lines(visible_rows.clamp(1, MAX_MARKDOWN_ROWS)) {
         root = root.child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(style.muted)
-                .child(line.format_row()),
+                .child(sanitize_ui_text(&line.format_row())),
         );
     }
     root
@@ -420,4 +441,45 @@ pub fn render_markdown_viewer(
     style: &ControlStyle,
 ) -> AnyElement {
     render_markdown_viewer_div(id, model, visible_rows, style).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+    use srx_kit::PresenceStatus;
+
+    fn test_style() -> ControlStyle {
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        ControlStyle::from_chrome(palette.chrome(), 6.0, false, false)
+    }
+
+    #[test]
+    fn batch9_sanitizes_and_bounds_hostile_models() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let style = test_style();
+
+        let avatar = AvatarBadgeModel::new(1, dirty, PresenceStatus::Online)
+            .with_initials(dirty)
+            .with_subtitle(dirty);
+        let mut pin = PinCodeInputModel::new(2, dirty, 4).with_masked(true);
+        assert!(pin.push_char('6'));
+        let skel = SkeletonPlaceholderModel::new(3, dirty, SkeletonVariant::Lines, 64);
+        let mut drop_zone = FileDropZoneModel::new(4, dirty);
+        for i in 0..160 {
+            let _ = drop_zone.try_add_file(i + 1, &format!("f{i}.txt"), 1024);
+        }
+        let md_src = (0..300)
+            .map(|i| format!("{dirty}-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let md = MarkdownViewerModel::new(5, dirty, &md_src);
+
+        let _ = render_avatar_badge_div(dirty, &avatar, &style);
+        let _ = render_pin_code_input_div(dirty, &pin, &style);
+        let _ = render_skeleton_placeholder_div(dirty, &skel, &style);
+        let _ = render_file_drop_zone_div(dirty, &drop_zone, usize::MAX, &style);
+        let _ = render_markdown_viewer_div(dirty, &md, usize::MAX, &style);
+    }
 }
