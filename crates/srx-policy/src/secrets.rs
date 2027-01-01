@@ -2,6 +2,7 @@
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
 
@@ -130,11 +131,38 @@ const CASE_INSENSITIVE_SECRET_RULE_IDS: &[&str] = &[
 
 const REDACTION_TOKEN: &str = "[REDACTED:SRX]";
 
+static SHARED_AUTOMATA: OnceLock<(AhoCorasick, AhoCorasick)> = OnceLock::new();
+
+fn build_automaton(patterns: &[&str], ascii_case_insensitive: bool) -> AhoCorasick {
+    let mut builder = AhoCorasickBuilder::new();
+    builder
+        .match_kind(MatchKind::LeftmostFirst)
+        .ascii_case_insensitive(ascii_case_insensitive);
+    #[cfg(miri)]
+    {
+        builder
+            .kind(Some(aho_corasick::AhoCorasickKind::NoncontiguousNFA))
+            .prefilter(false);
+    }
+    builder
+        .build(patterns)
+        .unwrap_or_else(|e| panic!("static secret prefix table must compile: {e}"))
+}
+
+fn shared_automata() -> &'static (AhoCorasick, AhoCorasick) {
+    SHARED_AUTOMATA.get_or_init(|| {
+        (
+            build_automaton(SECRET_PREFIXES, false),
+            build_automaton(CASE_INSENSITIVE_SECRET_PREFIXES, true),
+        )
+    })
+}
+
 /// `aho-corasick` DFA implementation of [`SecretMatcher`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LinearSecretMatcher {
-    automaton: AhoCorasick,
-    ci_automaton: AhoCorasick,
+    automaton: &'static AhoCorasick,
+    ci_automaton: &'static AhoCorasick,
 }
 
 impl Default for LinearSecretMatcher {
@@ -146,15 +174,7 @@ impl Default for LinearSecretMatcher {
 impl LinearSecretMatcher {
     /// Builds the linear-time secret matcher from the built-in prefix table.
     pub fn new() -> Self {
-        let automaton = AhoCorasickBuilder::new()
-            .match_kind(MatchKind::LeftmostFirst)
-            .build(SECRET_PREFIXES)
-            .unwrap_or_else(|e| panic!("static secret prefix table must compile: {e}"));
-        let ci_automaton = AhoCorasickBuilder::new()
-            .match_kind(MatchKind::LeftmostFirst)
-            .ascii_case_insensitive(true)
-            .build(CASE_INSENSITIVE_SECRET_PREFIXES)
-            .unwrap_or_else(|e| panic!("static ci secret prefix table must compile: {e}"));
+        let (automaton, ci_automaton) = shared_automata();
         Self {
             automaton,
             ci_automaton,
@@ -1266,5 +1286,13 @@ mod tests {
         let (kept, zero) = matcher.redact(benign_ansi);
         assert_eq!(zero, 0);
         assert_eq!(kept, benign_ansi);
+    }
+
+    #[test]
+    fn repeated_matchers_share_cached_automata() {
+        let first = LinearSecretMatcher::new();
+        let second = LinearSecretMatcher::new();
+        assert!(std::ptr::eq(first.automaton, second.automaton));
+        assert!(std::ptr::eq(first.ci_automaton, second.ci_automaton));
     }
 }
