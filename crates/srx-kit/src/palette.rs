@@ -33,6 +33,24 @@ pub fn builtin_actions() -> Vec<ActionEntry> {
         act("editor: undo", "Undo Last Edit", "Editor", Some("Cmd+Z")),
         act("editor: redo", "Redo Edit", "Editor", Some("Cmd+Shift+Z")),
         act(
+            "editor: switch undo branch",
+            "Switch Undo Branch",
+            "Editor",
+            None,
+        ),
+        act(
+            "editor: open search multibuffer",
+            "Open Search Results in MultiBuffer",
+            "Editor",
+            None,
+        ),
+        act(
+            "editor: open diagnostics multibuffer",
+            "Open Diagnostics in MultiBuffer",
+            "Editor",
+            None,
+        ),
+        act(
             "editor: toggle fold",
             "Toggle Code Fold at Cursor",
             "Editor",

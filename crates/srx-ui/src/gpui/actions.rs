@@ -3333,30 +3333,139 @@ impl SharbhDesktopView {
     }
 
     /// Executes a Zed-style palette action identifier on the active workbench state.
+    /// Applies an edit to `virtual_line` in the active [`MultiBuffer`] and syncs backing docs.
+    pub fn edit_multibuffer_line(
+        &mut self,
+        virtual_line: u64,
+        col_byte_start: u64,
+        col_byte_end: u64,
+        replacement: &str,
+    ) -> Result<Option<(String, u64)>, SurfaceError> {
+        let kiosk = self.shell.is_kiosk_tv();
+        let res = self.workspace.edit_multibuffer_line(
+            virtual_line,
+            col_byte_start,
+            col_byte_end,
+            replacement,
+            kiosk,
+        )?;
+        if let Some((ref path, line)) = res {
+            self.status_message = format!("Edited {path}:{} via multibuffer.", line + 1);
+            self.refresh_active_code_lenses();
+        }
+        Ok(res)
+    }
+
+    /// Selects and applies redo branch `branch_index` on the active document's [`UndoTree`].
+    pub fn switch_undo_branch(&mut self, branch_index: usize) -> Result<bool, SurfaceError> {
+        let kiosk = self.shell.is_kiosk_tv();
+        let mut rel_path = None;
+        let changed = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            let ok = doc.switch_undo_branch(branch_index, kiosk)?;
+            rel_path = Some(doc.rel_path.clone());
+            self.status_message = if ok {
+                format!("Switched to undo branch {branch_index}.")
+            } else {
+                "Undo branch not available.".to_owned()
+            };
+            ok
+        } else {
+            false
+        };
+        if let Some(path) = rel_path {
+            self.workspace.sync_active_doc_into_map();
+            self.workspace.refresh_multibuffer_buffer(&path);
+        }
+        self.refresh_active_code_lenses();
+        Ok(changed)
+    }
+
+    /// Restores the active document to any [`UndoTree`] node (`None` for the initial root).
+    pub fn restore_undo_node(&mut self, target_id: Option<u64>) -> Result<bool, SurfaceError> {
+        let kiosk = self.shell.is_kiosk_tv();
+        let mut rel_path = None;
+        let changed = if let Some(doc) = self.workspace.active_doc.as_mut() {
+            let ok = doc.restore_undo_node(target_id, kiosk)?;
+            rel_path = Some(doc.rel_path.clone());
+            self.status_message = if ok {
+                "Restored undo tree node.".to_owned()
+            } else {
+                "Undo tree node already active or missing.".to_owned()
+            };
+            ok
+        } else {
+            false
+        };
+        if let Some(path) = rel_path {
+            self.workspace.sync_active_doc_into_map();
+            self.workspace.refresh_multibuffer_buffer(&path);
+        }
+        self.refresh_active_code_lenses();
+        Ok(changed)
+    }
+
     pub fn execute_palette_action(&mut self, action_id: &str) -> Result<(), SurfaceError> {
         let kiosk = self.shell.is_kiosk_tv();
         match action_id {
             "editor: undo" => {
+                let mut rel_path = None;
                 if let Some(doc) = self.workspace.active_doc.as_mut() {
                     let changed = doc.undo(kiosk)?;
+                    rel_path = Some(doc.rel_path.clone());
                     self.status_message = if changed {
                         "Undid last edit.".to_owned()
                     } else {
                         "Nothing to undo.".to_owned()
                     };
                 }
+                if let Some(path) = rel_path {
+                    self.workspace.sync_active_doc_into_map();
+                    self.workspace.refresh_multibuffer_buffer(&path);
+                }
                 self.refresh_active_code_lenses();
             }
             "editor: redo" => {
+                let mut rel_path = None;
                 if let Some(doc) = self.workspace.active_doc.as_mut() {
                     let changed = doc.redo(kiosk)?;
+                    rel_path = Some(doc.rel_path.clone());
                     self.status_message = if changed {
                         "Redid edit.".to_owned()
                     } else {
                         "Nothing to redo.".to_owned()
                     };
                 }
+                if let Some(path) = rel_path {
+                    self.workspace.sync_active_doc_into_map();
+                    self.workspace.refresh_multibuffer_buffer(&path);
+                }
                 self.refresh_active_code_lenses();
+            }
+            "editor: switch undo branch" => {
+                let mut rel_path = None;
+                if let Some(doc) = self.workspace.active_doc.as_mut() {
+                    let changed = doc.cycle_undo_branch(kiosk)?;
+                    rel_path = Some(doc.rel_path.clone());
+                    self.status_message = if changed {
+                        "Switched undo branch.".to_owned()
+                    } else {
+                        "No alternate undo branch.".to_owned()
+                    };
+                }
+                if let Some(path) = rel_path {
+                    self.workspace.sync_active_doc_into_map();
+                    self.workspace.refresh_multibuffer_buffer(&path);
+                }
+                self.refresh_active_code_lenses();
+            }
+            "editor: open search multibuffer" => {
+                let count = self.workspace.build_multibuffer_from_search();
+                self.status_message = format!("Opened search multibuffer ({count} excerpts).");
+            }
+            "editor: open diagnostics multibuffer" => {
+                let diags = self.shell.ide().lsp_overlay.diagnostics.clone();
+                let count = self.workspace.build_multibuffer_from_diagnostics(&diags);
+                self.status_message = format!("Opened diagnostics multibuffer ({count} excerpts).");
             }
             "editor: toggle fold" => {
                 if let Some(doc) = self.workspace.active_doc.as_mut() {

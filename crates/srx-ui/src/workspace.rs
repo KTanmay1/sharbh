@@ -3715,6 +3715,89 @@ impl EditorDocument {
         Ok(false)
     }
 
+    /// Returns the active [`UndoTree`] transaction ID (`None` at root).
+    pub fn current_undo_node(&self) -> Option<u64> {
+        self.undo_tree.current_id()
+    }
+
+    /// Returns `(id, label)` for direct redo branches at the current [`UndoTree`] node.
+    pub fn undo_branches(&self) -> Vec<(u64, String)> {
+        self.undo_tree
+            .children_of(self.undo_tree.current_id())
+            .into_iter()
+            .filter_map(|id| self.undo_tree.get(id).map(|tx| (id, tx.label.clone())))
+            .collect()
+    }
+
+    /// Returns the number of direct redo branches at the current [`UndoTree`] node.
+    pub fn undo_branch_count(&self) -> usize {
+        self.undo_tree.branch_count_at_current()
+    }
+
+    /// Selects redo child `branch_index` at the current node and applies it.
+    pub fn switch_undo_branch(
+        &mut self,
+        branch_index: usize,
+        kiosk_tv: bool,
+    ) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !self.undo_tree.switch_branch(branch_index) {
+            return Ok(false);
+        }
+        self.redo(kiosk_tv)
+    }
+
+    /// Cycles to the next sibling branch at the current node or its parent.
+    pub fn cycle_undo_branch(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let children = self.undo_tree.children_of(self.undo_tree.current_id());
+        if children.len() >= 2 {
+            let next = self
+                .undo_tree
+                .active_branch_index()
+                .map_or(0, |idx| (idx + 1) % children.len());
+            return self.switch_undo_branch(next, kiosk_tv);
+        }
+        if let Some(cur_id) = self.undo_tree.current_id() {
+            let parent = self.undo_tree.get(cur_id).and_then(|tx| tx.parent);
+            let siblings = self.undo_tree.children_of(parent);
+            if siblings.len() >= 2
+                && let Some(pos) = siblings.iter().position(|&id| id == cur_id)
+            {
+                let _ = self.undo(kiosk_tv)?;
+                return self.switch_undo_branch((pos + 1) % siblings.len(), kiosk_tv);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Restores this document to any node (`None` for root) across [`UndoTree`] branches.
+    pub fn restore_undo_node(
+        &mut self,
+        target_id: Option<u64>,
+        kiosk_tv: bool,
+    ) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let restored = self
+            .undo_tree
+            .restore_node(&mut self.buffer, target_id)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        if let Some(cursors) = restored {
+            self.cursors = cursors;
+            self.sync_cursor_line_col_from_state();
+            self.dirty = !self.undo_tree.is_at_saved_checkpoint();
+            self.refresh_derived();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Toggles the code fold starting at the cursor line.
     pub fn toggle_fold_at_cursor(&mut self) -> Option<bool> {
         self.folds.toggle_fold(self.cursor_line as u64)
@@ -4433,6 +4516,146 @@ impl WorkspaceWorkbenchState {
         let count = mb.excerpts().len();
         self.multibuffer = Some(mb);
         count
+    }
+
+    /// Builds an editable [`MultiBuffer`] from LSP overlay diagnostics.
+    pub fn build_multibuffer_from_diagnostics(
+        &mut self,
+        diagnostics: &[crate::ide::LspOverlayDiagnostic],
+    ) -> usize {
+        let Some(ref root) = self.root else {
+            self.multibuffer = None;
+            return 0;
+        };
+        let mut mb = MultiBuffer::new();
+        for diag in diagnostics {
+            if is_sensitive_search_path(&diag.path) || is_protected_write_path_for_human(&diag.path)
+            {
+                continue;
+            }
+            let buf_id = if let Some(existing) = mb.buffer_id_for_path(&diag.path) {
+                existing
+            } else {
+                let text_opt = if let Some(doc) = self
+                    .active_doc
+                    .as_ref()
+                    .filter(|d| d.rel_path == diag.path)
+                    .or_else(|| self.open_docs.get(&diag.path))
+                {
+                    doc.buffer
+                        .slice_utf8(srx_editor::ByteOffset(0)..doc.buffer.len_bytes())
+                        .ok()
+                } else if let Ok(target) = resolve_confined_path(root, &diag.path)
+                    && let Ok(bytes) =
+                        read_capped_regular_file(&target, MAX_EDITOR_FILE_BYTES, &diag.path)
+                    && !is_likely_binary(&bytes)
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                {
+                    Some(text.to_owned())
+                } else {
+                    None
+                };
+                let Some(text) = text_opt else {
+                    continue;
+                };
+                mb.insert_buffer(diag.path.clone(), RopeBuffer::from_str(&text))
+            };
+            let total_lines = mb.buffer(buf_id).map_or(0, TextBuffer::len_lines);
+            if total_lines == 0 {
+                continue;
+            }
+            let line0 = u64::from(diag.line).min(total_lines.saturating_sub(1));
+            let start = line0.saturating_sub(1);
+            let end = line0.saturating_add(2).min(total_lines);
+            let _ = mb.add_excerpt(buf_id, diag.path.clone(), start..end, 1);
+        }
+        let count = mb.excerpts().len();
+        self.multibuffer = if count > 0 { Some(mb) } else { None };
+        count
+    }
+
+    /// Applies an edit to `virtual_line` in the active [`MultiBuffer`] and records it in the
+    /// backing document's [`UndoTree`].
+    pub fn edit_multibuffer_line(
+        &mut self,
+        virtual_line: u64,
+        col_byte_start: u64,
+        col_byte_end: u64,
+        replacement: &str,
+        kiosk_tv: bool,
+    ) -> Result<Option<(String, u64)>, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let (rel_path, buf_line, updated_buf) = {
+            let Some(ref mut mb) = self.multibuffer else {
+                return Ok(None);
+            };
+            let Some((_ex_id, buf_id, buf_line)) = mb.multi_line_to_excerpt(virtual_line) else {
+                return Ok(None);
+            };
+            let Some(rel_path) = mb
+                .excerpts()
+                .iter()
+                .find(|ex| ex.buffer_id == buf_id)
+                .map(|ex| ex.path.clone())
+            else {
+                return Ok(None);
+            };
+            if is_protected_write_path_for_human(&rel_path) {
+                return Err(SurfaceError::Platform(
+                    "protected path is read-only in multibuffer".to_owned(),
+                ));
+            }
+            let changed = mb
+                .edit_at_multi_line(virtual_line, col_byte_start, col_byte_end, replacement)
+                .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+            if !changed {
+                return Ok(None);
+            }
+            let Some(updated_buf) = mb.buffer(buf_id).cloned() else {
+                return Ok(None);
+            };
+            mb.clear_dirty(buf_id);
+            (rel_path, buf_line, updated_buf)
+        };
+
+        let apply = |doc: &mut EditorDocument| {
+            doc.record_change("editor.multibuffer_edit", |d| d.buffer = updated_buf);
+        };
+        if let Some(doc) = self.active_doc.as_mut().filter(|d| d.rel_path == rel_path) {
+            apply(doc);
+            self.sync_active_doc_into_map();
+        } else if let Some(doc) = self.open_docs.get_mut(&rel_path) {
+            apply(doc);
+        } else if let Some(ref root) = self.root {
+            let mut doc = EditorDocument::open_confined(root, &rel_path)?;
+            apply(&mut doc);
+            self.open_docs.insert(rel_path.clone(), doc);
+        }
+        self.splits.root.set_dirty_all(&rel_path, true);
+        Ok(Some((rel_path, buf_line)))
+    }
+
+    /// Synchronizes the active [`MultiBuffer`] backing copy with the latest [`EditorDocument`]
+    /// buffer for `rel_path`.
+    pub fn refresh_multibuffer_buffer(&mut self, rel_path: &str) {
+        let latest = self
+            .active_doc
+            .as_ref()
+            .filter(|d| d.rel_path == rel_path)
+            .or_else(|| self.open_docs.get(rel_path))
+            .map(|d| d.buffer.clone());
+        let Some(latest_buf) = latest else {
+            return;
+        };
+        if let Some(ref mut mb) = self.multibuffer
+            && let Some(buf_id) = mb.buffer_id_for_path(rel_path)
+            && let Some(slot) = mb.buffer_mut(buf_id)
+        {
+            *slot = latest_buf;
+            mb.clear_dirty(buf_id);
+        }
     }
 
     /// Runs project-wide replace-all across the active search [`MultiBuffer`].
@@ -5880,6 +6103,190 @@ mod tests {
             }
             other => panic!("expected Tabular, got {other:?}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multibuffer_edits_and_branching_undo_tree_restore() {
+        let dir = tabular_tmp_dir("mb-undo");
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap_or_else(|e| panic!("mkdir src: {e}"));
+        std::fs::write(src.join("a.rs"), "pub fn alpha() -> u32 {\n    1\n}\n")
+            .unwrap_or_else(|e| panic!("write a.rs: {e}"));
+        std::fs::write(src.join("b.rs"), "pub fn beta() -> u32 {\n    alpha()\n}\n")
+            .unwrap_or_else(|e| panic!("write b.rs: {e}"));
+
+        let mut ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let doc_a = EditorDocument::open_confined(&dir, "src/a.rs")
+            .unwrap_or_else(|e| panic!("open a.rs: {e}"));
+        ws.active_doc = Some(doc_a);
+        ws.sync_active_doc_into_map();
+
+        // 1. Search multibuffer edit across both src/a.rs and src/b.rs.
+        ws.workspace_search_query = "alpha".to_owned();
+        let hits = ws
+            .search_workspace()
+            .unwrap_or_else(|e| panic!("search: {e}"));
+        assert!(hits >= 2, "expected hits in both files, got {hits}");
+        let excerpts = ws.build_multibuffer_from_search();
+        assert!(excerpts >= 2);
+
+        let mb_ref = ws
+            .multibuffer
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected multibuffer"));
+        let total = mb_ref.total_virtual_lines();
+        let mut line_a = None;
+        let mut line_b = None;
+        for vl in 0..total {
+            if let Some((_, bid, _)) = mb_ref.multi_line_to_excerpt(vl)
+                && let Some(text) = mb_ref.virtual_line_text(vl)
+                && let Some(path) = mb_ref
+                    .excerpts()
+                    .iter()
+                    .find(|e| e.buffer_id == bid)
+                    .map(|e| e.path.as_str())
+            {
+                if path == "src/a.rs" && text.contains("alpha") {
+                    line_a = Some((vl, text.len() as u64));
+                }
+                if path == "src/b.rs" && text.contains("alpha") {
+                    line_b = Some((vl, text.len() as u64));
+                }
+            }
+        }
+        let (vl_a, len_a) = line_a.unwrap_or_else(|| panic!("missing src/a.rs alpha line"));
+        let (vl_b, len_b) = line_b.unwrap_or_else(|| panic!("missing src/b.rs alpha line"));
+
+        // Kiosk mode fails closed.
+        assert!(matches!(
+            ws.edit_multibuffer_line(vl_a, 0, len_a, "x", true),
+            Err(SurfaceError::TvKioskReadOnly)
+        ));
+
+        let edited_a = ws
+            .edit_multibuffer_line(vl_a, 0, len_a, "pub fn alpha_v1() -> u32 {", false)
+            .unwrap_or_else(|e| panic!("edit a: {e}"));
+        assert_eq!(edited_a.as_ref().map(|(p, _)| p.as_str()), Some("src/a.rs"));
+        let edited_b = ws
+            .edit_multibuffer_line(vl_b, 0, len_b, "    alpha_v1()", false)
+            .unwrap_or_else(|e| panic!("edit b: {e}"));
+        assert_eq!(edited_b.as_ref().map(|(p, _)| p.as_str()), Some("src/b.rs"));
+
+        let a_text = ws
+            .active_doc
+            .as_ref()
+            .and_then(|d| {
+                d.buffer
+                    .slice_utf8(ByteOffset(0)..d.buffer.len_bytes())
+                    .ok()
+            })
+            .unwrap_or_default();
+        assert!(a_text.contains("alpha_v1"));
+        let b_text = ws
+            .open_docs
+            .get("src/b.rs")
+            .and_then(|d| {
+                d.buffer
+                    .slice_utf8(ByteOffset(0)..d.buffer.len_bytes())
+                    .ok()
+            })
+            .unwrap_or_default();
+        assert!(b_text.contains("alpha_v1"));
+
+        // 2. Diagnostics multibuffer creation and edit.
+        let diags = vec![
+            crate::ide::LspOverlayDiagnostic {
+                path: "src/a.rs".to_owned(),
+                line: 0,
+                character: 0,
+                severity: 1,
+                code: None,
+                message: "diag a".to_owned(),
+            },
+            crate::ide::LspOverlayDiagnostic {
+                path: "src/b.rs".to_owned(),
+                line: 1,
+                character: 4,
+                severity: 2,
+                code: None,
+                message: "diag b".to_owned(),
+            },
+        ];
+        assert_eq!(ws.build_multibuffer_from_diagnostics(&diags), 2);
+        let d_res = ws
+            .edit_multibuffer_line(0, 0, 26, "pub fn alpha_diag() -> u32 {", false)
+            .unwrap_or_else(|e| panic!("diag edit: {e}"));
+        assert_eq!(d_res.as_ref().map(|(p, _)| p.as_str()), Some("src/a.rs"));
+
+        // 3. Branching UndoTree navigation & restoration on src/a.rs.
+        let doc = ws
+            .active_doc
+            .as_mut()
+            .unwrap_or_else(|| panic!("missing active_doc"));
+        let branch_a_id = doc.current_undo_node();
+        assert!(branch_a_id.is_some());
+        assert!(doc.undo(false).unwrap_or_else(|e| panic!("undo: {e}")));
+        doc.record_change("branch-b", |d| {
+            d.buffer = RopeBuffer::from_str("pub fn alpha_branch_b() -> u32 {\n    2\n}\n");
+        });
+        let branch_b_id = doc.current_undo_node();
+        assert_ne!(branch_a_id, branch_b_id);
+
+        assert!(matches!(
+            doc.switch_undo_branch(0, true),
+            Err(SurfaceError::TvKioskReadOnly)
+        ));
+        assert!(matches!(
+            doc.cycle_undo_branch(true),
+            Err(SurfaceError::TvKioskReadOnly)
+        ));
+        assert!(matches!(
+            doc.restore_undo_node(branch_a_id, true),
+            Err(SurfaceError::TvKioskReadOnly)
+        ));
+
+        assert!(
+            doc.cycle_undo_branch(false)
+                .unwrap_or_else(|e| panic!("cycle: {e}"))
+        );
+        assert_eq!(doc.current_undo_node(), branch_a_id);
+        assert!(
+            doc.buffer
+                .slice_utf8(ByteOffset(0)..doc.buffer.len_bytes())
+                .unwrap_or_default()
+                .contains("alpha_diag")
+        );
+
+        assert!(
+            doc.restore_undo_node(branch_b_id, false)
+                .unwrap_or_else(|e| panic!("restore b: {e}"))
+        );
+        assert!(
+            doc.buffer
+                .slice_utf8(ByteOffset(0)..doc.buffer.len_bytes())
+                .unwrap_or_default()
+                .contains("alpha_branch_b")
+        );
+
+        assert!(
+            doc.restore_undo_node(None, false)
+                .unwrap_or_else(|e| panic!("restore root: {e}"))
+        );
+        assert!(
+            doc.buffer
+                .slice_utf8(ByteOffset(0)..doc.buffer.len_bytes())
+                .unwrap_or_default()
+                .contains("pub fn alpha()")
+        );
+        ws.refresh_multibuffer_buffer("src/a.rs");
+        let synced_line = ws
+            .multibuffer
+            .as_ref()
+            .and_then(|mb| mb.virtual_line_text(0))
+            .unwrap_or_default();
+        assert!(synced_line.contains("pub fn alpha()"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

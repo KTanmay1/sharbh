@@ -393,6 +393,88 @@ impl UndoTree {
         }
     }
 
+    /// Returns the active redo child index at the current node, if any.
+    pub fn active_branch_index(&self) -> Option<usize> {
+        match self.current {
+            None => self.root_active_child,
+            Some(id) => self.nodes.get(&id).and_then(|n| n.active_child),
+        }
+    }
+
+    /// Returns the number of direct redo branches at the current node.
+    pub fn branch_count_at_current(&self) -> usize {
+        self.children_of(self.current).len()
+    }
+
+    /// Selects `child_index` at the current node and reapplies that branch.
+    pub fn redo_branch(
+        &mut self,
+        buf: &mut RopeBuffer,
+        child_index: usize,
+    ) -> Result<Option<MultiCursorState>, BufferError> {
+        if !self.switch_branch(child_index) {
+            return Ok(None);
+        }
+        self.redo(buf)
+    }
+
+    /// Restores `buf` to any node in the tree (`None` for the initial root) across branches.
+    pub fn restore_node(
+        &mut self,
+        buf: &mut RopeBuffer,
+        target_id: Option<u64>,
+    ) -> Result<Option<MultiCursorState>, BufferError> {
+        if target_id == self.current {
+            return Ok(None);
+        }
+        if let Some(tid) = target_id
+            && !self.nodes.contains_key(&tid)
+        {
+            return Ok(None);
+        }
+
+        let chain_from_root = |start: Option<u64>| -> Vec<u64> {
+            let mut chain = Vec::new();
+            let mut cursor = start;
+            let limit = self.nodes.len().saturating_add(1);
+            for _ in 0..limit {
+                let Some(id) = cursor else {
+                    break;
+                };
+                chain.push(id);
+                cursor = self.nodes.get(&id).and_then(|n| n.tx.parent);
+            }
+            chain.reverse();
+            chain
+        };
+
+        let cur_chain = chain_from_root(self.current);
+        let target_chain = chain_from_root(target_id);
+        let common_len = cur_chain
+            .iter()
+            .zip(target_chain.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+
+        let mut last_cursors = None;
+        for _ in common_len..cur_chain.len() {
+            if let Some(cursors) = self.undo(buf)? {
+                last_cursors = Some(cursors);
+            }
+        }
+        for &next_id in &target_chain[common_len..] {
+            let children = self.children_of(self.current);
+            let Some(idx) = children.iter().position(|&id| id == next_id) else {
+                break;
+            };
+            self.switch_branch(idx);
+            if let Some(cursors) = self.redo(buf)? {
+                last_cursors = Some(cursors);
+            }
+        }
+        Ok(last_cursors)
+    }
+
     /// Returns `true` when `undo()` has a transaction to revert.
     pub fn can_undo(&self) -> bool {
         self.current.is_some()
@@ -692,6 +774,75 @@ mod tests {
             true,
         )?;
         assert_ne!(noop2, ins_id);
+        Ok(())
+    }
+
+    #[test]
+    fn undo_tree_restore_node_jumps_across_branches_and_root() -> Result<(), BufferError> {
+        let mut buf = RopeBuffer::from_str("base");
+        let mut tree = UndoTree::new();
+        let c0 = MultiCursorState::new(CursorSelection::caret(CharOffset(4)));
+        let c1 = MultiCursorState::new(CursorSelection::caret(CharOffset(6)));
+        let c2 = MultiCursorState::new(CursorSelection::caret(CharOffset(8)));
+
+        let id_shared = tree.apply_and_record(
+            &mut buf,
+            "shared",
+            vec![TextEdit {
+                range: ByteOffset(4)..ByteOffset(4),
+                replacement: "-s".to_owned(),
+            }],
+            c0.clone(),
+            c1.clone(),
+            10,
+            false,
+        )?;
+        let id_branch_a = tree.apply_and_record(
+            &mut buf,
+            "branch-a",
+            vec![TextEdit {
+                range: ByteOffset(6)..ByteOffset(6),
+                replacement: "-a".to_owned(),
+            }],
+            c1.clone(),
+            c2.clone(),
+            20,
+            false,
+        )?;
+        let _ = tree.undo(&mut buf)?;
+        let id_branch_b = tree.apply_and_record(
+            &mut buf,
+            "branch-b",
+            vec![TextEdit {
+                range: ByteOffset(6)..ByteOffset(6),
+                replacement: "-b".to_owned(),
+            }],
+            c1.clone(),
+            c2.clone(),
+            30,
+            false,
+        )?;
+        assert_eq!(buf.slice_utf8(ByteOffset(0)..buf.len_bytes())?, "base-s-b");
+        assert_eq!(
+            tree.children_of(Some(id_shared)),
+            vec![id_branch_a, id_branch_b]
+        );
+
+        // Branch B -> Branch A.
+        let restored = tree.restore_node(&mut buf, Some(id_branch_a))?;
+        assert_eq!(restored, Some(c2.clone()));
+        assert_eq!(buf.slice_utf8(ByteOffset(0)..buf.len_bytes())?, "base-s-a");
+
+        // Branch A -> Branch B.
+        let restored = tree.restore_node(&mut buf, Some(id_branch_b))?;
+        assert_eq!(restored, Some(c2));
+        assert_eq!(buf.slice_utf8(ByteOffset(0)..buf.len_bytes())?, "base-s-b");
+
+        // Branch B -> Root (None).
+        let restored = tree.restore_node(&mut buf, None)?;
+        assert_eq!(restored, Some(c0));
+        assert_eq!(buf.slice_utf8(ByteOffset(0)..buf.len_bytes())?, "base");
+        assert_eq!(tree.branch_count_at_current(), 1);
         Ok(())
     }
 }

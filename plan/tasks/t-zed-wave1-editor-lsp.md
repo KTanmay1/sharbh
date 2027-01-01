@@ -23,9 +23,9 @@ spec = "features/editor.md"
 
 ## Status Evidence
 
-The [multibuffer code](../../crates/srx-editor/src/multibuffer.rs) and [LSP client](../../crates/srx-index/src/lsp_client.rs) do not establish a live desktop edit path or full modal conformance.
+The [multibuffer code](../../crates/srx-editor/src/multibuffer.rs) and [LSP client](../../crates/srx-index/src/lsp_client.rs) pair with `UndoTree::restore_node` and editable search/diagnostics multibuffer actions in [workspace.rs](../../crates/srx-ui/src/workspace.rs). Closed gap: [#1542](https://github.com/Tantrh/sharbh/issues/1542).
 
-Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1533](https://github.com/Tantrh/sharbh/issues/1533), [#1535](https://github.com/Tantrh/sharbh/issues/1535), [#1542](https://github.com/Tantrh/sharbh/issues/1542), [#1543](https://github.com/Tantrh/sharbh/issues/1543).
+Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1533](https://github.com/Tantrh/sharbh/issues/1533), [#1535](https://github.com/Tantrh/sharbh/issues/1535), [#1543](https://github.com/Tantrh/sharbh/issues/1543).
 
 ## Scope
 
