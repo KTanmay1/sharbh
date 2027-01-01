@@ -763,15 +763,28 @@ pub fn run_chat_prompt(
     };
     let stream_path = dir.join("cuj1").join(&sid).join("stream.txt");
     let mut shown = 0usize;
+    // Until this turn writes stream.txt, the file holds the reply of the turn before.
+    let stream_identity = || {
+        std::fs::metadata(&stream_path)
+            .ok()
+            .and_then(|m| m.modified().ok().map(|t| (t, m.len())))
+    };
+    let stream_baseline = stream_identity();
+    let mut turn_started = false;
     // `srx chat` watches Ctrl-C (SIGINT) only; the shared loop asks the daemon to
     // stop the turn on the first press and quits on the second.
     let (resp, _interrupt) = run_turn_with_interrupt(&dir, &sid, req, false, || {
-        if !json
+        if json {
+            return;
+        }
+        turn_started = turn_started || turn_write_seen(stream_baseline, stream_identity());
+        if turn_started
             && let Some(text) =
                 srx_sys::read_regular_file_capped(&stream_path, 4 * 1024 * 1024, "cuj1-stream")
                     .ok()
                     .and_then(|b| String::from_utf8(b).ok())
             && text.len() > shown
+            && text.is_char_boundary(shown)
         {
             print!("{}", &text[shown..]);
             let _ = std::io::stdout().flush();
@@ -806,22 +819,11 @@ pub fn run_chat_prompt(
         .ok()
         .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default();
-    if streamed.len() > shown && streamed.is_char_boundary(shown) {
-        print!("{}", &streamed[shown..]);
-        shown = streamed.len();
-    }
-    if shown == 0 {
-        println!("{}", resp.assistant_text);
-    } else {
-        let tail = unshown_suffix(&streamed, &resp.assistant_text);
-        // A zero overlap means no suffix of the preview matched the start of the
-        // final text, so the preview diverged. Separate the authoritative text.
-        if tail.len() == resp.assistant_text.len() && !tail.is_empty() {
-            println!();
-        }
-        print!("{tail}");
-        println!();
-    }
+    turn_started = turn_started || turn_write_seen(stream_baseline, stream_identity());
+    print!(
+        "{}",
+        finish_headless_text(turn_started, &streamed, shown, &resp.assistant_text)
+    );
     let _ = std::io::stdout().flush();
     Ok(())
 }

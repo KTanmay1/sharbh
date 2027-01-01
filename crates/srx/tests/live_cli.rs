@@ -315,6 +315,114 @@ mod unix_cli_tests {
         let _ = std::fs::remove_dir_all(&work_dir);
     }
 
+    /// Answers each model request: `SECOND` when the body has the second question.
+    fn start_two_answer_model() -> u16 {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let port = listener
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or_else(|e| panic!("model port: {e}"));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(&stream);
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                let _ = reader.read_exact(&mut body);
+                let body = String::from_utf8_lossy(&body).into_owned();
+                let (kind, reply) = if first.contains("/chat/completions") {
+                    let text = if body.contains("second question") {
+                        "SECOND"
+                    } else {
+                        "FIRST ANSWER, which is longer"
+                    };
+                    let delta = serde_json::json!({
+                        "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}]
+                    });
+                    let done = serde_json::json!({
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                    });
+                    (
+                        "text/event-stream",
+                        format!("data: {delta}\n\ndata: {done}\n\ndata: [DONE]\n\n"),
+                    )
+                } else {
+                    ("application/json", r#"{"data":[{"id":"q"}]}"#.to_owned())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn live_chat_that_continues_prints_the_reply_of_this_turn() {
+        let Some(srxd_bin) = find_srxd() else {
+            eprintln!("skipping continued chat test: sibling srxd binary not yet built");
+            return;
+        };
+        let state_dir = temp_dir("cc-s");
+        let work_dir = temp_dir("cc-w");
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let port = start_two_answer_model().to_string();
+        let _daemon = Daemon(
+            Command::new(srxd_bin)
+                .args(["--state-dir", &state_str, "--workspace"])
+                .arg(&work_dir)
+                .env("HOME", &state_str)
+                .env("SRX_LLM_HOST", "127.0.0.1")
+                .env("SRX_LLM_PORT", &port)
+                .env("SRX_LLM_PROTOCOL", "openai")
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sock.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock.exists(), "srxd client.sock did not appear");
+
+        let chat = |args: &[&str]| -> String {
+            let out = Command::new(srx_bin())
+                .arg("chat")
+                .args(args)
+                .args(["--model", "q", "--state-dir"])
+                .arg(&state_dir)
+                .current_dir(&work_dir)
+                .env("HOME", &state_str)
+                .output()
+                .unwrap_or_else(|e| panic!("run srx chat: {e}"));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(chat(&["first question"]), "FIRST ANSWER, which is longer\n");
+        assert_eq!(chat(&["second question", "-c"]), "SECOND\n");
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
     #[test]
     fn live_srx_sessions_show_bad_id_shows_clean_message_not_envelope() {
         let Some(srxd_bin) = find_srxd() else {
