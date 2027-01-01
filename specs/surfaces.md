@@ -1441,6 +1441,9 @@ pub trait ComputerControl: Send + Sync {
 * **CLI activation:** `srx auth activate <fp> --ring <local|org_zdr|personal>` seals shell-local API keys via `srx-proxy --keychain-set` into `keychain://srx/<provider>-<fp>`. It registers references via `0x0094` and `0x032E`.
 * **Recovery card:** When zero active accounts pass policy, surfaces show a turn-one recovery hint for `srx auth activate`, `srx wrap`, or API key env vars.
 * **Capability and kiosk guards:** `srx`, `srx-tui`, and `srx-ui` negotiate `EXT_CAP_HOST_DISCOVERY_V1` and return `Ok(None)` on older daemons. `srxd` and `DesktopShell` reject `0x0381` and `0x0382` on `tv` and `tv_kiosk` surfaces.
+* **Relay (`srx-relay`):** Exposes `GET /api/v1/host-discovery/status`, `POST /api/v1/host-discovery/rescan`, and `POST /api/v1/config/explain` (`<= 16 KiB`, `EXT_CAP_HOST_DISCOVERY_V1`). Denies `ReadOnlyKiosk` with `403` and drops `host_discovery.updated` SSE v2 frames.
+* **Web (`srx-web`):** Exposes `GET /api/v1/daemon/host-discovery`, `POST /api/v1/daemon/host-discovery/rescan` (Operator-only), and `POST /api/v1/daemon/config/explain` (`<= 16 KiB`, kiosk `403`). Strips `host_discovery` in `DaemonSnapshot::for_kiosk()` and renders a zero-JS, zero-`style=` SSR card on `/workspace` with Operator-only `/workspace/daemon/host-discovery/rescan`.
+* **Mobile (`srx-mobile`):** Appends tail-only `postcard` frames (`SyncHostDiscovery` tag `39`, `GetHostDiscovery` tag `40`, `HostDiscoveryUpdated`, `HostDiscoveryState`, `HostDiscoveryEpochChanged` tag `14`). Enforces monotonic `discovery_epoch`, secret scrubbing, `64`-account cap, and `TvKiosk` denial. Frozen 8-symbol `srx_mobile.h` stays at `SRX_MOBILE_ABI_VERSION = 1`.
 
 ---
 
