@@ -163,7 +163,7 @@ pub fn render_titlebar(
         .child(
             div()
                 .flex_1()
-                .min_w(px(8.0))
+                .min_w(px(80.0))
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
         )
@@ -354,6 +354,9 @@ pub fn render_titlebar(
                 })
                 .child({
                     let active_pending = pending > 0;
+                    let show_label = active_pending
+                        || view.workbench_surface_cfg.chrome_posture
+                            == srx_kit::ChromePosture::Pinned;
                     let cap = cedar_capsule_palette(spec);
                     let (fg, label) = if active_pending {
                         (cap.fg(), format!("{pending} pending · Alt+A"))
@@ -385,7 +388,7 @@ pub fn render_titlebar(
                             cx.notify();
                         }))
                         .child(icon("shield", 12.0, fg))
-                        .child(label)
+                        .when(show_label, |el| el.child(label))
                 })
                 .when_some(
                     multiplayer_pill_label(
@@ -1242,50 +1245,6 @@ pub fn render_status_bar(
                 });
             }
             right_entries.push(OverflowBarEntry {
-                id: "zed-agent",
-                min_width_px: 88,
-                priority: 6,
-                element: div()
-                    .id("status-zed-agent")
-                    .px_1()
-                    .rounded(px(status_chip_r))
-                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .text_color(rgba8(chrome.fg_secondary))
-                    .when(!kiosk, |el| {
-                        el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("agent: cycle profile");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
-                    })
-                    .child(format!("Agent: {}", view.oc.agent_profile.label()))
-                    .into_any_element(),
-            });
-            right_entries.push(OverflowBarEntry {
-                id: "zed-delta",
-                min_width_px: 132,
-                priority: 7,
-                element: div()
-                    .id("status-zed-delta")
-                    .px_1()
-                    .rounded(px(status_chip_r))
-                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .text_color(rgba8(chrome.accent_primary))
-                    .when(!kiosk, |el| {
-                        el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("zed: toggle layout style");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
-                    })
-                    .child(format!(
-                        "Worktree: {} ({} ops)",
-                        view.zed_delta.active_worktree_id,
-                        view.zed_delta.ops().len()
-                    ))
-                    .into_any_element(),
-            });
-            right_entries.push(OverflowBarEntry {
                 id: "theme-slug",
                 min_width_px: 84,
                 priority: 8,
@@ -1428,7 +1387,7 @@ pub(crate) fn resolve_status_quota_and_alert(
 pub fn render_canvas_drag_strip(
     view: &SharbhDesktopView,
     is_fullscreen: bool,
-    _viewport_w: f32,
+    viewport_w: f32,
     policy: &srx_kit::ResolvedChromePolicy,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
@@ -1436,6 +1395,7 @@ pub fn render_canvas_drag_strip(
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
     let border = surface_divider_ref(theme_id, chrome);
+    let kiosk = view.shell.is_kiosk_tv();
     let left_pad = if cfg!(target_os = "macos") && !is_fullscreen {
         MACOS_TRAFFIC_LIGHT_INSET
     } else {
@@ -1448,6 +1408,12 @@ pub fn render_canvas_drag_strip(
     let raw_lock = (policy.pin_reasons & srx_kit::Zone0PinReason::PtyRawLockActive.bit()) != 0;
     let cloud_egress = (policy.pin_reasons & srx_kit::Zone0PinReason::CloudEgressActive.bit()) != 0;
     let offline_err = (policy.pin_reasons & srx_kit::Zone0PinReason::OfflineError.bit()) != 0;
+    let policy_trust_blocked =
+        (policy.pin_reasons & srx_kit::Zone0PinReason::PolicyOrTrustBlocked.bit()) != 0;
+    let capture_autonomy =
+        (policy.pin_reasons & srx_kit::Zone0PinReason::LiveCaptureOrAutonomy.bit()) != 0;
+    let quota_degraded =
+        (policy.pin_reasons & srx_kit::Zone0PinReason::QuotaOrBreakerDegraded.bit()) != 0;
 
     let mut beacon_slot = div()
         .flex()
@@ -1455,8 +1421,7 @@ pub fn render_canvas_drag_strip(
         .items_center()
         .justify_end()
         .gap_2()
-        .flex_shrink_0()
-        .min_w(px(220.0));
+        .flex_shrink_0();
 
     if policy.zone0_pierced {
         let cap = if theme_id.is_high_contrast() {
@@ -1464,10 +1429,12 @@ pub fn render_canvas_drag_strip(
         } else {
             tv_capsule_palette(&spec)
         };
+        let mut pills: Vec<gpui::AnyElement> = Vec::new();
         if pending > 0 || view.approval_capsule_open {
-            beacon_slot = beacon_slot.child(
+            pills.push(
                 div()
                     .id("canvas-zone0-approval-beacon")
+                    .debug_selector(|| "canvas-zone0-approval-beacon".to_owned())
                     .px_2()
                     .py(px(2.0))
                     .rounded(px(4.0))
@@ -1490,11 +1457,15 @@ pub fn render_canvas_drag_strip(
                         "{} approval{} (Alt+A)",
                         pending.max(1),
                         if pending == 1 { "" } else { "s" }
-                    )),
+                    ))
+                    .into_any_element(),
             );
-        } else if raw_lock {
-            beacon_slot = beacon_slot.child(
+        }
+        if raw_lock {
+            pills.push(
                 div()
+                    .id("canvas-zone0-rawlock-beacon")
+                    .debug_selector(|| "canvas-zone0-rawlock-beacon".to_owned())
                     .px_2()
                     .py(px(2.0))
                     .rounded(px(4.0))
@@ -1503,11 +1474,15 @@ pub fn render_canvas_drag_strip(
                     .border_color(rgba8(cap.border()))
                     .text_xs()
                     .text_color(rgba8(cap.fg()))
-                    .child("PTY RAW · Shift+Esc"),
+                    .child("PTY RAW · Shift+Esc")
+                    .into_any_element(),
             );
-        } else if offline_err {
-            beacon_slot = beacon_slot.child(
+        }
+        if policy_trust_blocked {
+            pills.push(
                 div()
+                    .id("canvas-zone0-policy-beacon")
+                    .debug_selector(|| "canvas-zone0-policy-beacon".to_owned())
                     .px_2()
                     .py(px(2.0))
                     .rounded(px(4.0))
@@ -1516,11 +1491,32 @@ pub fn render_canvas_drag_strip(
                     .border_color(rgba8(chrome.status_fail))
                     .text_xs()
                     .text_color(rgba8(chrome.status_fail))
-                    .child("Offline error"),
+                    .child("Policy · trust")
+                    .into_any_element(),
             );
-        } else if cloud_egress {
-            beacon_slot = beacon_slot.child(
+        }
+        if offline_err {
+            pills.push(
                 div()
+                    .id("canvas-zone0-offline-beacon")
+                    .debug_selector(|| "canvas-zone0-offline-beacon".to_owned())
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(rgba8(chrome.bg_elevated))
+                    .border_1()
+                    .border_color(rgba8(chrome.status_fail))
+                    .text_xs()
+                    .text_color(rgba8(chrome.status_fail))
+                    .child("Offline error")
+                    .into_any_element(),
+            );
+        }
+        if capture_autonomy {
+            pills.push(
+                div()
+                    .id("canvas-zone0-capture-beacon")
+                    .debug_selector(|| "canvas-zone0-capture-beacon".to_owned())
                     .px_2()
                     .py(px(2.0))
                     .rounded(px(4.0))
@@ -1529,9 +1525,111 @@ pub fn render_canvas_drag_strip(
                     .border_color(rgba8(chrome.status_warn))
                     .text_xs()
                     .text_color(rgba8(chrome.status_warn))
-                    .child("Cloud egress"),
+                    .child("Live · autonomy")
+                    .into_any_element(),
             );
         }
+        if quota_degraded {
+            pills.push(
+                div()
+                    .id("canvas-zone0-quota-beacon")
+                    .debug_selector(|| "canvas-zone0-quota-beacon".to_owned())
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(rgba8(chrome.bg_elevated))
+                    .border_1()
+                    .border_color(rgba8(chrome.status_warn))
+                    .text_xs()
+                    .text_color(rgba8(chrome.status_warn))
+                    .child("Quota · degraded")
+                    .into_any_element(),
+            );
+        }
+        if cloud_egress {
+            pills.push(
+                div()
+                    .id("canvas-zone0-egress-beacon")
+                    .debug_selector(|| "canvas-zone0-egress-beacon".to_owned())
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(rgba8(chrome.bg_elevated))
+                    .border_1()
+                    .border_color(rgba8(chrome.status_warn))
+                    .text_xs()
+                    .text_color(rgba8(chrome.status_warn))
+                    .child("Cloud egress")
+                    .into_any_element(),
+            );
+        }
+        if viewport_w < 960.0 && pills.len() > 1 {
+            let overflow = pills.len() - 1;
+            if let Some(first) = pills.into_iter().next() {
+                beacon_slot = beacon_slot.child(first).child(
+                    div()
+                        .id("canvas-zone0-overflow")
+                        .debug_selector(|| "canvas-zone0-overflow".to_owned())
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(rgba8(chrome.bg_elevated))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .child(format!("+{overflow}")),
+                );
+            }
+        } else {
+            beacon_slot = beacon_slot.children(pills);
+        }
+    }
+
+    let mut anchors = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0();
+    if !kiosk {
+        anchors = anchors
+            .child(
+                div()
+                    .id("canvas-anchor-posture")
+                    .debug_selector(|| "canvas-anchor-posture".to_owned())
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_morph_popover();
+                        cx.notify();
+                    }))
+                    .child(icon("shield", 13.0, chrome.fg_secondary)),
+            )
+            .child(
+                div()
+                    .id("canvas-anchor-palette")
+                    .debug_selector(|| "canvas-anchor-palette".to_owned())
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_palette();
+                        cx.notify();
+                    }))
+                    .child(icon("search", 13.0, chrome.fg_secondary)),
+            );
     }
 
     div()
@@ -1551,10 +1649,13 @@ pub fn render_canvas_drag_strip(
         .child(
             div()
                 .flex_1()
+                .min_w(px(80.0))
+                .flex_shrink_0()
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(beacon_slot)
+        .child(anchors)
 }
 
 /// Renders the calm matte turn-0 discoverability hint chip (`design/minimal.md` FMEA mitigation).

@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra
 * **Date:** 2026-12-31
 * **Version:** `0.0.1`
-* **Status:** Draft (Stages 1–2 Shipped: `fb4977a3e` + `ADR-0051`; Stages 3–4 Addendum to [minimal.md](./minimal.md))
+* **Status:** Draft (Stages 1–3 Shipped: `fb4977a3e` + `ADR-0051` + Stage 3 `chrome.rs`; Stage 4 Remaining)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Consolidated Review](./reviews/canvas/consolidated_review_report.md) | [Pure-Canvas Contract](./minimal.md) | [Workbench Design](./workbench.md) | [Morph Design](./morph.md) | [Core Principles](../principles/README.md) | [P-14 Ergonomics](../principles/ergonomics.md) | [Brand Design](../brand/DESIGN.md) | [Iconography](../brand/ICONOGRAPHY.md) | [Surfaces Spec](../specs/surfaces.md) | [Feature Freeze](../features/freeze.md) | [ADR-0001](../adr/0001-ui.md) | [ADR-0021](../adr/0021-morph.md) | [ADR-0030](../adr/0030-quota.md) | [ADR Index](../adr/README.md) | [Workspace Rules](../AGENTS.md)
 

@@ -826,9 +826,29 @@ impl SharbhDesktopView {
                 self.apply_action_status(res);
                 return true;
             }
-            if !mod_primary && !shift && !alt && lower_key == "f6" {
+            if !mod_primary && !shift && !alt && lower_key == "f6" && self.zed_dap.active {
                 let res = self.execute_palette_action("debug: pause");
                 self.apply_action_status(res);
+                return true;
+            }
+            if !mod_primary && !alt && lower_key == "f6" && !self.zed_dap.active {
+                if let Ok(Some(region)) = self.shell.cycle_focus_landmark(shift) {
+                    match region {
+                        srx_kit::PartRegion::TopBar => {
+                            self.tab_strip.revealed = true;
+                            self.status_bar_peek_open = false;
+                        }
+                        srx_kit::PartRegion::StatusBar => {
+                            self.status_bar_peek_open = true;
+                            self.tab_strip.revealed = false;
+                        }
+                        _ => {
+                            self.tab_strip.revealed = false;
+                            self.status_bar_peek_open = false;
+                        }
+                    }
+                    self.shell.focus_modality = srx_kit::FocusModality::Keyboard;
+                }
                 return true;
             }
             if (!mod_primary && !shift && !alt && lower_key == "f7")
@@ -932,7 +952,7 @@ impl SharbhDesktopView {
             self.open_goto_line();
             return true;
         }
-        if mod_primary && lower_key == "p" {
+        if mod_primary && !shift && lower_key == "p" {
             self.active_stage_overlay = None;
             self.active_input = InputTarget::QuickOpen;
             self.status_message = "Jump Anywhere active. Type to filter, Enter to open.".to_owned();

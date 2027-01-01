@@ -7158,3 +7158,97 @@ fn pure_canvas_default_hides_chrome_and_peeks_status_bar() {
     assert!(vcx.refresh().is_ok());
     assert!(vcx.debug_bounds("titlebar").is_some());
 }
+
+#[test]
+fn stage3_canvas_resting_anchors_ratio_f6_and_zone0_escalation() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut view =
+            SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+        view.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        view
+    });
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let drag_strip = must_some(vcx.debug_bounds("canvas-drag-strip"), "canvas-drag-strip");
+    let posture_anchor = must_some(
+        vcx.debug_bounds("canvas-anchor-posture"),
+        "canvas-anchor-posture",
+    );
+    let palette_anchor = must_some(
+        vcx.debug_bounds("canvas-anchor-palette"),
+        "canvas-anchor-palette",
+    );
+    assert!(f32::from(posture_anchor.size.width) >= 24.0);
+    assert!(f32::from(posture_anchor.size.height) >= 24.0);
+    assert!(f32::from(palette_anchor.size.width) >= 24.0);
+    assert!(f32::from(palette_anchor.size.height) >= 24.0);
+    assert!(f32::from(drag_strip.size.width) >= 80.0);
+    assert!(vcx.debug_bounds("status-bar").is_none());
+    assert!(vcx.debug_bounds("titlebar").is_none());
+
+    let center_before = must_some(vcx.debug_bounds("center-stage"), "center-stage resting");
+    let canvas_area = f64::from(f32::from(center_before.size.width))
+        * f64::from(f32::from(center_before.size.height));
+    let canvas_ratio_bps = (canvas_area / (1360.0 * 860.0)) * 10_000.0;
+    assert!(
+        canvas_ratio_bps >= 9_300.0,
+        "expected canvas_ratio_bps >= 9300, got {canvas_ratio_bps}"
+    );
+
+    // Legacy zed chips stay absent even when status bar is peeked.
+    view.update(vcx, |v, cx| {
+        v.toggle_status_bar_peek();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("status-bar").is_some());
+    assert!(vcx.debug_bounds("status-zed-agent").is_none());
+    assert!(vcx.debug_bounds("status-zed-delta").is_none());
+    view.update(vcx, |v, cx| {
+        v.toggle_status_bar_peek();
+        cx.notify();
+    });
+
+    // Stage 2 PolicyOrTrustBlocked and QuotaOrBreakerDegraded beacons pierce Canvas with 0 px shift.
+    view.update(vcx, |v, cx| {
+        let mut live = v.shell.live_state().clone();
+        live.plugins_safe_mode = true;
+        live.quota_summary = Some(srx_proto::QuotaSummaryResp {
+            quota_revision: 1,
+            active_provider: None,
+            active_account_fp: None,
+            quarantined_accounts: 0,
+            draining_accounts: 1,
+            windows: Vec::new(),
+        });
+        let _ = v.shell.apply_live_state_snapshot(live);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("canvas-zone0-policy-beacon").is_some());
+    assert!(vcx.debug_bounds("canvas-zone0-quota-beacon").is_some());
+    let center_after = must_some(vcx.debug_bounds("center-stage"), "center-stage escalated");
+    assert_eq!(center_before.origin.x, center_after.origin.x);
+    assert_eq!(center_before.origin.y, center_after.origin.y);
+    assert_eq!(center_before.size.width, center_after.size.width);
+    assert_eq!(center_before.size.height, center_after.size.height);
+
+    // F6 cycles FocusRegionRing when debugger is inactive; Cmd+Shift+P never opens QuickOpen.
+    view.update(vcx, |v, _cx| {
+        assert!(!v.zed_dap.active);
+        let before = v.shell.focus_ring().current();
+        assert!(v.handle_key_input_full("f6", None, false, false, false, false));
+        let after = v.shell.focus_ring().current();
+        assert_ne!(before, after);
+        v.active_input = srx_ui::gpui_app::InputTarget::None;
+        let _ = v.handle_key_input_full("p", None, true, true, true, false);
+        assert_ne!(v.active_input, srx_ui::gpui_app::InputTarget::QuickOpen);
+    });
+}
