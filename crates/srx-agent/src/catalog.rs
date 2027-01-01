@@ -8,10 +8,13 @@ use crate::acp_client::AcpClientConfig;
 use crate::types::ByoExecutionTier;
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
-use srx_policy::verify_single_dsse_ed25519;
+use srx_policy::{
+    ReleaseVerifyOptions, VerifiedReleaseBundle, verify_cli_catalog_bundle,
+    verify_single_dsse_ed25519,
+};
 use srx_proto::{
     CliCatalogEntryDto, CliCatalogStatusReq, EgressTier, HubDsseEnvelope, PluginCrlState,
-    SandboxTier,
+    SandboxTier, TufClientState, TufRootMetadata, TufTargetsMetadata,
 };
 use srx_sandbox::{BinLockEntry, BinLockStore, verify_canonical_binary_nofollow};
 use std::collections::BTreeSet;
@@ -814,4 +817,54 @@ pub fn build_cli_catalog_status(
             }
         })
         .collect()
+}
+
+/// Verifies a signed TUF v2 `cli_catalog` bundle and matches `(slug, version, expected_sha256_hex)`.
+///
+/// Delegates root-chain, snapshot, revocation, and rollback checks to
+/// [`srx_policy::verify_cli_catalog_bundle`], then checks the manifest key
+/// `cli-catalog/<slug>/<version>` in constant time.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_managed_cli_tuf_bundle(
+    bundle_json: &[u8],
+    slug: &str,
+    version: &str,
+    expected_sha256_hex: &str,
+    compiled_root: &TufRootMetadata,
+    persisted_root: Option<&TufRootMetadata>,
+    local_state: &TufClientState,
+    now_utc_secs: i64,
+    opts: ReleaseVerifyOptions,
+) -> Result<(VerifiedReleaseBundle, TufTargetsMetadata), CliCatalogError> {
+    if find_managed_cli(slug).is_none() {
+        return Err(CliCatalogError::UnknownTool(slug.to_owned()));
+    }
+    validate_safe_version(version)?;
+    validate_sha256_hex(expected_sha256_hex)?;
+    let (verified, targets) = verify_cli_catalog_bundle(
+        bundle_json,
+        compiled_root,
+        persisted_root,
+        local_state,
+        now_utc_secs,
+        opts,
+    )
+    .map_err(|e| CliCatalogError::SignatureInvalid(e.to_string()))?;
+    let manifest_key = format!("cli-catalog/{slug}/{version}");
+    let Some(digest) = targets.manifests.get(&manifest_key) else {
+        return Err(CliCatalogError::PayloadMismatch(format!(
+            "missing manifest '{manifest_key}' in cli_catalog targets"
+        )));
+    };
+    if !bool::from(
+        digest
+            .sha256
+            .as_bytes()
+            .ct_eq(expected_sha256_hex.as_bytes()),
+    ) {
+        return Err(CliCatalogError::PayloadMismatch(format!(
+            "cli_catalog sha256 mismatch for '{manifest_key}'"
+        )));
+    }
+    Ok((verified, targets))
 }

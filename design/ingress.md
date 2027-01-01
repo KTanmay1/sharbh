@@ -563,6 +563,12 @@ All four implementation phases landed on `main` inside the frozen `44`-crate Tra
   * Upgraded `srx-bots.db` to v4 (`bot_trigger_rules`, additive `bot_edge_endpoints` columns, pre-version backup, `Ed25519` anti-downgrade, and `MAX(hop_count)` loop guard).
   * Hardened `oauth-issuers.json` signatures, split refresh timeouts (`5 s` lock wait `EX_TEMPFAIL 75`, `8 s` HTTP grant), `srx-proxy --hmac-verify-stdin`, offline `srx.mcp.cap.v1\0` tokens, single `7 d` (`168 h`) witness age-gate, and `bin-locks.toml` v2 `bundle_merkle_blake3` pinning.
   * Moved `0x0148..=0x0151` to `Lane::Serial` in `srxd`, added zero-SQLite `edge-ingress.json` capability URLs and `b"srx.relay.arrival.v1\0"` attestations in `srx-relay`, added `revoke-all`, `verify`, and `install` CLI subcommands, and landed Tier 1 external tests (`oauth_edge`, `edge_ingress_cap`, `oauth_ingress`, `ingress_rpc`, `kernel_v23`).
+* **Gateway mailbox, custody, and TUF verification waves (`6829e22ea`, `4b492075a`, `bcb086300`, `8f9c868f0`):**
+  * Reconciled [ADR-0046](../adr/0046-ingress.md), [updater.md](./updater.md), and [sandbox.md](../specs/sandbox.md) with live `KERNEL_V23` and `srx-bots.db` v4 behavior.
+  * Wired live gateway edge webhooks and real `Cedar` policy evaluation inside `srx-mcp`.
+  * Added OAuth refresh slot custody in `srx-mcp` and pinned `fexecve` execution helpers in `srx-sandbox-sys`.
+  * Enqueued accepted gateway webhooks into `BlindMailbox` with signed arrival attestations, and added `srx-bots` drain verification.
+  * Added `--trusted-relay-pubkey-hex` to `srx-bots webhook drain`, added `verify_managed_cli_tuf_bundle` in `srx-agent`, and expanded Tier 1 E2E coverage.
 
 Named IANA timezone activation stays gated on the `v0.2.0` `jiff` binary-size audit.
 

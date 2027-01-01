@@ -795,4 +795,302 @@ mod unix_relay_http_drain_e2e {
         stop.notify_waiters();
         let _ = task.await;
     }
+
+    async fn http_post_webhook(
+        addr: SocketAddr,
+        path: &str,
+        sig_header: &str,
+        delivery_id: &str,
+        body: &[u8],
+    ) -> (u16, serde_json::Value) {
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .unwrap_or_else(|e| panic!("connect {addr}: {e}"));
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Hub-Signature-256: {sig_header}\r\nX-GitHub-Delivery: {delivery_id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .unwrap_or_else(|e| panic!("write head: {e}"));
+        stream
+            .write_all(body)
+            .await
+            .unwrap_or_else(|e| panic!("write body: {e}"));
+        let mut raw = Vec::new();
+        stream
+            .read_to_end(&mut raw)
+            .await
+            .unwrap_or_else(|e| panic!("read resp: {e}"));
+        let text = String::from_utf8_lossy(&raw);
+        let (_, resp_body) = text
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("bad HTTP resp: {text}"));
+        let status = text
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let json = serde_json::from_str(resp_body)
+            .unwrap_or_else(|e| panic!("decode json '{resp_body}': {e}"));
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn live_gateway_edge_webhook_drains_via_cli_with_trusted_relay_pubkey() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let srxd_bin = find_bin("srxd");
+        let bots_bin = find_bin("srx-bots");
+        let daemon_state = temp_dir("att-dm-st");
+        let daemon_work = temp_dir("att-dm-wk");
+        let relay_state = temp_dir("att-rly");
+        let bots_state = temp_dir("att-bots");
+        let secrets_dir = temp_dir("att-sec");
+
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &daemon_state.0.to_string_lossy(),
+                    "--workspace",
+                    &daemon_work.0.to_string_lossy(),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let client_sock = daemon_state.0.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !client_sock.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(client_sock.exists(), "srxd client.sock did not appear");
+
+        let token = "tok-att-cli-e2e";
+        let secret = b"whsec_att_cli_e2e_signing_key".to_vec();
+        let recipient = [0x51u8; 32];
+        let recipient_hex = hex_lower(&recipient);
+        let cap_token = "cap_cli_e2e_secret_0123456789abcdef";
+        let cap_sha = hex_lower(&Sha256::digest(cap_token.as_bytes()));
+
+        let ingress_path = relay_state.0.join(srx_relay::EDGE_INGRESS_CONFIG_FILENAME);
+        let ingress_json = serde_json::json!({
+            "schema_ver": 1,
+            "endpoints": [
+                {
+                    "endpoint_id": vec![0x71u8; 16],
+                    "provider": "github",
+                    "route_slug": "repo-pr",
+                    "cap_token_sha256_hex": cap_sha,
+                    "enabled": true,
+                    "max_body_bytes": 65536u32,
+                    "recipient_node_id_hex": recipient_hex,
+                }
+            ]
+        });
+        fs::write(
+            &ingress_path,
+            serde_json::to_vec(&ingress_json).unwrap_or_else(|e| panic!("ser ingress: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("write edge-ingress.json: {e}"));
+        fs::set_permissions(&ingress_path, fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod edge-ingress.json: {e}"));
+
+        let (addr, stop, task) = start_gateway(relay_state.0.clone(), token).await;
+        let _handle = create_profile_space(&bots_state.0, "ops-bot")
+            .unwrap_or_else(|e| panic!("create profile: {e}"));
+        let token_path = secrets_dir.0.join("token");
+        let secret_path = secrets_dir.0.join("secret");
+        fs::write(&token_path, token).unwrap_or_else(|e| panic!("write token: {e}"));
+        fs::write(&secret_path, &secret).unwrap_or_else(|e| panic!("write secret: {e}"));
+
+        let hook_path = format!("/webhooks/github/repo-pr/{cap_token}");
+        let body1 = br#"{"action":"opened","number":101}"#;
+        let (st1, resp1) = http_post_webhook(
+            addr,
+            &hook_path,
+            &github_sig(&secret, body1),
+            "11111111-2222-3333-4444-555555555501",
+            body1,
+        )
+        .await;
+        assert_eq!(st1, 202, "webhook #1 failed: {resp1}");
+        assert_eq!(
+            resp1
+                .get("mailbox_enqueued")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            resp1
+                .get("envelopes_enqueued")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        let relay_pubkey_hex = resp1
+            .get("relay_pubkey_hex")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("missing relay_pubkey_hex: {resp1}"))
+            .to_owned();
+        assert_eq!(relay_pubkey_hex.len(), 64);
+
+        // Run #1 with a wrong trusted relay pubkey: must reject and ack without dispatching.
+        let wrong_pk = "99".repeat(32);
+        let bots_bin_1 = bots_bin.clone();
+        let args_1 = [
+            "webhook".to_owned(),
+            "drain".to_owned(),
+            "ops-bot".to_owned(),
+            "--relay-addr".to_owned(),
+            addr.to_string(),
+            "--token-file".to_owned(),
+            token_path.to_string_lossy().into_owned(),
+            "--recipient-hex".to_owned(),
+            recipient_hex.clone(),
+            "--secret-file".to_owned(),
+            secret_path.to_string_lossy().into_owned(),
+            "--trusted-relay-pubkey-hex".to_owned(),
+            wrong_pk,
+            "--daemon-state-dir".to_owned(),
+            daemon_state.0.to_string_lossy().into_owned(),
+            "--state-dir".to_owned(),
+            bots_state.0.to_string_lossy().into_owned(),
+            "--json".to_owned(),
+        ];
+        let out1 = tokio::task::spawn_blocking(move || {
+            Command::new(&bots_bin_1)
+                .args(&args_1)
+                .output()
+                .unwrap_or_else(|e| panic!("run srx-bots wrong key: {e}"))
+        })
+        .await
+        .unwrap_or_else(|e| panic!("join cli 1: {e}"));
+        assert!(
+            out1.status.success(),
+            "cli wrong key exited non-zero: {}",
+            String::from_utf8_lossy(&out1.stderr)
+        );
+        let j1: serde_json::Value = serde_json::from_slice(&out1.stdout)
+            .unwrap_or_else(|e| panic!("decode cli 1 json: {e}"));
+        assert_eq!(
+            j1.get("verified_webhooks")
+                .and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            j1.get("rejected_envelopes")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            j1.get("acked_envelopes")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            j1.get("dispatched_routines")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
+
+        // Request #2 with the real relay pubkey: must verify, dispatch to srxd, and ack.
+        let body2 = br#"{"action":"opened","number":102}"#;
+        let (st2, resp2) = http_post_webhook(
+            addr,
+            &hook_path,
+            &github_sig(&secret, body2),
+            "11111111-2222-3333-4444-555555555502",
+            body2,
+        )
+        .await;
+        assert_eq!(st2, 202, "webhook #2 failed: {resp2}");
+        assert_eq!(
+            resp2
+                .get("mailbox_enqueued")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            resp2
+                .get("envelopes_enqueued")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+
+        let args_2 = [
+            "webhook".to_owned(),
+            "drain".to_owned(),
+            "ops-bot".to_owned(),
+            "--relay-addr".to_owned(),
+            addr.to_string(),
+            "--token-file".to_owned(),
+            token_path.to_string_lossy().into_owned(),
+            "--recipient-hex".to_owned(),
+            recipient_hex,
+            "--secret-file".to_owned(),
+            secret_path.to_string_lossy().into_owned(),
+            "--trusted-relay-pubkey-hex".to_owned(),
+            relay_pubkey_hex,
+            "--daemon-state-dir".to_owned(),
+            daemon_state.0.to_string_lossy().into_owned(),
+            "--state-dir".to_owned(),
+            bots_state.0.to_string_lossy().into_owned(),
+            "--json".to_owned(),
+        ];
+        let out2 = tokio::task::spawn_blocking(move || {
+            Command::new(&bots_bin)
+                .args(&args_2)
+                .output()
+                .unwrap_or_else(|e| panic!("run srx-bots valid key: {e}"))
+        })
+        .await
+        .unwrap_or_else(|e| panic!("join cli 2: {e}"));
+        assert!(
+            out2.status.success(),
+            "cli valid key exited non-zero: {}",
+            String::from_utf8_lossy(&out2.stderr)
+        );
+        let j2: serde_json::Value = serde_json::from_slice(&out2.stdout)
+            .unwrap_or_else(|e| panic!("decode cli 2 json: {e}"));
+        assert_eq!(
+            j2.get("verified_webhooks")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            j2.get("rejected_envelopes")
+                .and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            j2.get("acked_envelopes")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        let dispatched = j2
+            .get("dispatched_routines")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| panic!("missing dispatched_routines: {j2}"));
+        assert_eq!(dispatched.len(), 1);
+        assert!(
+            dispatched[0]
+                .get("daemon_run_id")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        );
+        assert!(
+            dispatched[0]
+                .get("daemon_task_id")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        );
+
+        stop.notify_waiters();
+        let _ = task.await;
+    }
 }

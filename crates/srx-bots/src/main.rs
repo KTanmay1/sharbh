@@ -259,6 +259,8 @@ enum WebhookCliAction {
         #[arg(long)]
         secret_file: PathBuf,
         #[arg(long)]
+        trusted_relay_pubkey_hex: Option<String>,
+        #[arg(long)]
         daemon_state_dir: Option<PathBuf>,
         #[arg(long, default_value_t = srx_bots::DEFAULT_DRAIN_BATCH_LIMIT)]
         batch_limit: usize,
@@ -1105,6 +1107,7 @@ fn run(action: BotsAction) -> ExitCode {
                 token_file,
                 recipient_hex,
                 secret_file,
+                trusted_relay_pubkey_hex,
                 daemon_state_dir,
                 batch_limit,
                 allow_remote,
@@ -1153,6 +1156,18 @@ fn run(action: BotsAction) -> ExitCode {
                             return ExitCode::FAILURE;
                         }
                     };
+                let trusted_relay_pubkey = match trusted_relay_pubkey_hex.as_deref() {
+                    Some(pk_hex) => {
+                        match decode_hex_fixed::<32>(pk_hex, "trusted_relay_pubkey_hex") {
+                            Ok(v) => Some(v),
+                            Err(e) => {
+                                eprintln!("ERROR: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                    None => None,
+                };
 
                 let base = state_dir.unwrap_or_else(default_bots_state_dir);
                 let handle = match open_profile_space(&base, &profile) {
@@ -1187,6 +1202,9 @@ fn run(action: BotsAction) -> ExitCode {
                 wh_cfg.max_body_bytes = 1024 * 1024;
                 let mut drainer =
                     RelayWebhookDrainer::new(WebhookVerifier::with_state_store(wh_cfg, store_arc));
+                if let Some(pk) = trusted_relay_pubkey {
+                    drainer = drainer.with_trusted_relay_pubkey(pk);
+                }
                 let drain_cfg = RelayHttpDrainConfig {
                     relay_addr,
                     bearer_token: token.to_string(),
