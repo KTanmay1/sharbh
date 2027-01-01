@@ -69,12 +69,18 @@ const UNIX_O_NOFOLLOW: i32 = 0;
 ))]
 const UNIX_O_NONBLOCK: i32 = 0;
 
-pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+pub(crate) fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let meta =
         fs::symlink_metadata(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(
             "Refusing to read non-regular or symlink file {}.",
+            path.display()
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File {} exceeds {max_bytes} byte limit.",
             path.display()
         ));
     }
@@ -107,6 +113,12 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<St
             ));
         }
     }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "File {} exceeds {max_bytes} byte limit.",
+            path.display()
+        ));
+    }
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
@@ -117,6 +129,11 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<St
             path.display()
         ));
     }
+    Ok(buf)
+}
+
+pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let buf = read_regular_bytes_capped(path, max_bytes)?;
     String::from_utf8(buf).map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
 }
 
@@ -677,5 +694,38 @@ mod tests {
         let _ = fs::write(dir.join("rust-toolchain.toml"), "[toolchain]\n");
         assert!(!prebuilt_is_fresh(&bin, &crate_dir));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hardening_read_regular_bytes_capped_rejects_symlink_and_oversize()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = unique_tmp_dir("read-bytes-capped");
+        fs::create_dir_all(&dir)?;
+
+        let real = dir.join("sample.bin");
+        fs::write(&real, b"\0asm\x01\0\0\0")?;
+        let got = read_regular_bytes_capped(&real, 128)?;
+        assert_eq!(got, b"\0asm\x01\0\0\0");
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("sample-link.bin");
+            std::os::unix::fs::symlink(&real, &link)?;
+            assert!(
+                read_regular_bytes_capped(&link, 128).is_err(),
+                "expected symlink read to be rejected"
+            );
+        }
+
+        let oversized = dir.join("oversized.bin");
+        let file = fs::File::create(&oversized)?;
+        file.set_len(129)?;
+        assert!(
+            read_regular_bytes_capped(&oversized, 128).is_err(),
+            "expected oversized read to be rejected"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

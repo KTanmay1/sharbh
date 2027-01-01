@@ -13,8 +13,9 @@
 //!   fails if any legacy edge remains.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
+
+const MAX_ARCH_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Canonical 44-crate workspace layer assignment (`L0` = `0` .. `L4` = `4`).
 pub const LAYER_MAP: &[(&str, u8)] = &[
@@ -176,16 +177,18 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
 pub fn check_repo(repo_root: &Path) -> Result<ArchReport, String> {
     let root_toml_path = repo_root.join("Cargo.toml");
-    let root_toml = fs::read_to_string(&root_toml_path)
-        .map_err(|e| format!("Failed to read {}: {e}", root_toml_path.display()))?;
+    let root_toml =
+        crate::dispatch::read_regular_utf8_capped(&root_toml_path, MAX_ARCH_MANIFEST_BYTES)
+            .map_err(|e| format!("Failed to read {}: {e}", root_toml_path.display()))?;
     let member_paths = parse_workspace_members(&root_toml)?;
 
     let mut manifests = BTreeMap::new();
     for rel in member_paths {
         let name = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned();
         let manifest_path = repo_root.join(&rel).join("Cargo.toml");
-        let src = fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
+        let src =
+            crate::dispatch::read_regular_utf8_capped(&manifest_path, MAX_ARCH_MANIFEST_BYTES)
+                .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
         manifests.insert(name, src);
     }
     Ok(evaluate(&manifests, LAYER_MAP, LEGACY_UPWARD_RATCHET))
@@ -933,5 +936,30 @@ helper_c = { path = "../shulni/crates/srx-sn" }
                 ),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardening_check_repo_rejects_symlink_cargo_toml() -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "srx-xtask-arch-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let real = dir.join("real-Cargo.toml");
+        fs::write(&real, "[workspace]\nmembers = []\n")?;
+        std::os::unix::fs::symlink(&real, dir.join("Cargo.toml"))?;
+        assert!(
+            check_repo(&dir).is_err(),
+            "expected symlinked Cargo.toml to be rejected"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

@@ -605,7 +605,8 @@ fn copy_dir_regular_files(src: &Path, dst: &Path, depth: usize) -> Result<(), St
         if meta.is_dir() {
             copy_dir_regular_files(&path, &target, depth + 1)?;
         } else if meta.is_file() {
-            let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            let bytes = crate::dispatch::read_regular_bytes_capped(&path, 16 * 1024 * 1024)
+                .map_err(|e| format!("read {}: {e}", path.display()))?;
             fs::write(&target, bytes).map_err(|e| format!("write {}: {e}", target.display()))?;
         }
     }

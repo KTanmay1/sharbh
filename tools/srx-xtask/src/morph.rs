@@ -586,15 +586,18 @@ const PRANGRI_FIXTURE_PAIRS: &[(&str, &str)] = &[
 fn check_prangri_fixture_parity(repo_root: &Path) -> Result<(), String> {
     for (sharbh_rel, prangri_rel) in PRANGRI_FIXTURE_PAIRS {
         let prangri_path = repo_root.join(prangri_rel);
-        if !prangri_path.is_file() {
+        if matches!(std::fs::symlink_metadata(&prangri_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             println!("NOTE: skipped parity check for missing '{prangri_rel}'.");
             continue;
         }
         let sharbh_path = repo_root.join(sharbh_rel);
-        let sharbh_bytes = std::fs::read(&sharbh_path)
-            .map_err(|e| format!("Failed reading '{sharbh_rel}': {e}"))?;
-        let prangri_bytes = std::fs::read(&prangri_path)
-            .map_err(|e| format!("Failed reading '{prangri_rel}': {e}"))?;
+        let sharbh_bytes =
+            crate::dispatch::read_regular_bytes_capped(&sharbh_path, 4 * 1024 * 1024)
+                .map_err(|e| format!("Failed reading '{sharbh_rel}': {e}"))?;
+        let prangri_bytes =
+            crate::dispatch::read_regular_bytes_capped(&prangri_path, 4 * 1024 * 1024)
+                .map_err(|e| format!("Failed reading '{prangri_rel}': {e}"))?;
         if sharbh_bytes != prangri_bytes {
             return Err(format!(
                 "Fixture byte parity mismatch: '{sharbh_rel}' ({} B) != '{prangri_rel}' ({} B).",

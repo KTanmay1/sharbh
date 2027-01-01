@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+const MAX_ENTERPRISE_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Required Track A `deny.toml` crypto bans preserved until `OQ-B2` closes (`ADR-0010`).
 const REQUIRED_TRACK_A_BANS: [&str; 4] = ["aws-lc-rs", "aws-lc-sys", "openssl-sys", "native-tls"];
 
@@ -256,7 +258,10 @@ fn audit_pilot(repo_root: &Path, skip_drill: bool) -> PilotAudit {
     crate::validate::check_zero_entitlement_boundary(repo_root, &mut zero_entitlement_errors);
     let zero_entitlement_ok = zero_entitlement_errors.is_empty();
 
-    let (org_mdm_ok, org_addon_ok) = match fs::read_to_string(repo_root.join("design/pilot.md")) {
+    let (org_mdm_ok, org_addon_ok) = match crate::dispatch::read_regular_utf8_capped(
+        &repo_root.join("design/pilot.md"),
+        MAX_ENTERPRISE_TEXT_BYTES,
+    ) {
         Ok(md) => validate_pilot_markdown(&md),
         Err(_) => (false, false),
     };
@@ -264,7 +269,10 @@ fn audit_pilot(repo_root: &Path, skip_drill: bool) -> PilotAudit {
     let mut seams_present = Vec::new();
     let mut seams_missing = Vec::new();
     for (name, rel, needle) in REQUIRED_PUBLIC_SEAMS {
-        match fs::read_to_string(repo_root.join(rel)) {
+        match crate::dispatch::read_regular_utf8_capped(
+            &repo_root.join(rel),
+            MAX_ENTERPRISE_TEXT_BYTES,
+        ) {
             Ok(text) if text.contains(needle) => seams_present.push(name.to_owned()),
             _ => seams_missing.push(format!("{name} ({rel}:{needle})")),
         }
@@ -357,7 +365,9 @@ fn audit_gates(repo_root: &Path) -> GateLedgerSummary {
     let shulni_yaml = repo_root.join("shulni/.srx/gates.yaml");
     let shulni_present = shulni_yaml.is_file();
     if shulni_present {
-        if let Ok(text) = fs::read_to_string(&shulni_yaml) {
+        if let Ok(text) =
+            crate::dispatch::read_regular_utf8_capped(&shulni_yaml, MAX_ENTERPRISE_TEXT_BYTES)
+        {
             for (section, id, status) in parse_gates_yaml(&text) {
                 if section == "gates" && SHULNI_TRACKED_GATES.contains(&id.as_str()) {
                     if !GateLedgerSummary::gate_is_ready(Some(&status)) {
@@ -380,7 +390,9 @@ fn audit_gates(repo_root: &Path) -> GateLedgerSummary {
     let prangri_yaml = repo_root.join("prangri/.srx/gates.yaml");
     let prangri_present = prangri_yaml.is_file();
     if prangri_present {
-        if let Ok(text) = fs::read_to_string(&prangri_yaml) {
+        if let Ok(text) =
+            crate::dispatch::read_regular_utf8_capped(&prangri_yaml, MAX_ENTERPRISE_TEXT_BYTES)
+        {
             for (section, id, status) in parse_gates_yaml(&text) {
                 if section == "live_gates" {
                     prangri_live_total += 1;
@@ -431,7 +443,8 @@ fn count_blake3_hits_in_dir(dir: &Path, hits: &mut usize) {
             }
             count_blake3_hits_in_dir(&path, hits);
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && let Ok(text) = fs::read_to_string(&path)
+            && let Ok(text) =
+                crate::dispatch::read_regular_utf8_capped(&path, MAX_ENTERPRISE_TEXT_BYTES)
         {
             *hits += text.matches("blake3").count();
         }
@@ -460,7 +473,9 @@ fn audit_fips(repo_root: &Path) -> FipsAudit {
         for entry in crate_dirs {
             let name = entry.file_name().to_string_lossy().into_owned();
             let cargo_path = entry.path().join("Cargo.toml");
-            if let Ok(toml) = fs::read_to_string(&cargo_path) {
+            if let Ok(toml) =
+                crate::dispatch::read_regular_utf8_capped(&cargo_path, MAX_ENTERPRISE_TEXT_BYTES)
+            {
                 let mut in_deps = false;
                 let mut has_b3 = false;
                 let mut has_s2 = false;
@@ -517,7 +532,11 @@ fn audit_fips(repo_root: &Path) -> FipsAudit {
         }
     }
 
-    let deny_text = fs::read_to_string(repo_root.join("deny.toml")).unwrap_or_default();
+    let deny_text = crate::dispatch::read_regular_utf8_capped(
+        &repo_root.join("deny.toml"),
+        MAX_ENTERPRISE_TEXT_BYTES,
+    )
+    .unwrap_or_default();
     let mut deny_bans_present = Vec::new();
     let mut deny_bans_missing = Vec::new();
     for ban in REQUIRED_TRACK_A_BANS {
