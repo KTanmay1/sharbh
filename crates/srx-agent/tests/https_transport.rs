@@ -418,3 +418,158 @@ async fn stalled_batch_stream_times_out() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn custom_https_port_is_forwarded_in_upstream_host_header() -> TestResult {
+    let pki = test_pki(&["proxy.example.test"])?;
+    let (upstream, seen) =
+        fake_provider(pki.server, OPENAI_FRAMES.to_vec(), Duration::from_millis(1)).await?;
+    let route = HttpsRoute::from_base_url(
+        "https://proxy.example.test:8443/v1",
+        WireProtocol::OpenAiChat,
+    )?
+    .with_credential("keychain://sharbh/test")?
+    .with_egress(EgressTier::InternetRelay);
+    let proxy = start_proxy(&route, Some(pki.client), upstream).await?;
+
+    let (chunks, _) = route
+        .transport(proxy, SEED)?
+        .stream(&account(), request(), CancelToken::new())
+        .await?;
+
+    assert_eq!(text_of(&chunks), "Hello");
+    let sent = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let lower = sent.to_ascii_lowercase();
+    assert!(
+        lower.contains("host: proxy.example.test:8443\r\n"),
+        "custom port missing from upstream Host header: {sent}"
+    );
+
+    // Even if a loopback client omits `:8443`, `srx-proxy` canonicalizes Host for RemoteHttps.
+    let pki2 = test_pki(&["proxy.example.test"])?;
+    let (upstream2, seen2) = fake_provider(
+        pki2.server,
+        OPENAI_FRAMES.to_vec(),
+        Duration::from_millis(1),
+    )
+    .await?;
+    let proxy2 = start_proxy(&route, Some(pki2.client), upstream2).await?;
+    let transport_without_port =
+        LoopbackProxyTransport::new(&proxy2.ip().to_string(), proxy2.port())?
+            .with_protocol(WireProtocol::OpenAiChat)
+            .with_upstream_host("proxy.example.test")?
+            .with_request_path("/v1/chat/completions")?
+            .with_receipt_seed(SEED);
+    let (chunks2, _) = transport_without_port
+        .stream(&account(), request(), CancelToken::new())
+        .await?;
+    assert_eq!(text_of(&chunks2), "Hello");
+    let sent2 = seen2.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(
+        sent2
+            .to_ascii_lowercase()
+            .contains("host: proxy.example.test:8443\r\n"),
+        "srx-proxy must canonicalize Host port for RemoteHttps: {sent2}"
+    );
+    Ok(())
+}
+
+#[test]
+fn catalog_provider_presets_resolve_to_pinned_https_routes() -> TestResult {
+    use srx_agent::PRESET_PROVIDERS;
+
+    assert!(PRESET_PROVIDERS.len() >= 20);
+    for &name in PRESET_PROVIDERS {
+        let route = HttpsRoute::preset(name)?;
+        assert_eq!(route.egress(), EgressTier::AirgapLocal, "{name}");
+        let json = route
+            .with_credential("keychain://sharbh/test")?
+            .with_egress(EgressTier::InternetRelay)
+            .proxy_config_json(SessionId([2u8; 16]))?;
+        let cfg: ProxyRunConfig = serde_json::from_str(&json)?;
+        assert!(cfg.upstream_base_url.starts_with("https://"), "{name}");
+        assert_eq!(cfg.proxy.allowlist.len(), 1, "{name}");
+    }
+
+    let check_path = |provider: &str, expected_host: &str, expected_path: &str| -> TestResult {
+        let json = HttpsRoute::preset(provider)?
+            .with_credential("keychain://sharbh/test")?
+            .with_egress(EgressTier::InternetRelay)
+            .proxy_config_json(SessionId([3u8; 16]))?;
+        let cfg: ProxyRunConfig = serde_json::from_str(&json)?;
+        assert_eq!(cfg.proxy.allowlist[0].host, expected_host);
+        assert_eq!(cfg.proxy.allowlist[0].path_prefix, expected_path);
+        Ok(())
+    };
+    check_path("anthropic", "api.anthropic.com", "/v1/messages")?;
+    check_path("openai", "api.openai.com", "/v1/chat/completions")?;
+    check_path("openrouter", "openrouter.ai", "/api/v1/chat/completions")?;
+    check_path(
+        "google",
+        "generativelanguage.googleapis.com",
+        "/v1beta/openai/chat/completions",
+    )?;
+    check_path(
+        "gemini",
+        "generativelanguage.googleapis.com",
+        "/v1beta/openai/chat/completions",
+    )?;
+    check_path("groq", "api.groq.com", "/openai/v1/chat/completions")?;
+    check_path(
+        "fireworks",
+        "api.fireworks.ai",
+        "/inference/v1/chat/completions",
+    )?;
+    check_path("perplexity", "api.perplexity.ai", "/chat/completions")?;
+    check_path("xai", "api.x.ai", "/v1/chat/completions")?;
+    check_path("deepseek", "api.deepseek.com", "/v1/chat/completions")?;
+    check_path(
+        "huggingface",
+        "router.huggingface.co",
+        "/v1/chat/completions",
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn route_proxy_passes_parent_pid_watcher_flag() -> TestResult {
+    use srx_agent::RouteProxy;
+    use std::os::unix::fs::PermissionsExt;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "srx-route-proxy-pid-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let argv_file = dir.join("argv.txt");
+    let stub = dir.join("fake-proxy");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '{{\"listen_addr\":\"127.0.0.1:1\"}}\\n'\nsleep 30\n",
+            argv_file.display()
+        ),
+    )?;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700))?;
+
+    let route = internet_route("openai")?;
+    let (proxy, _transport) = RouteProxy::spawn(&route, &stub, SessionId([4u8; 16])).await?;
+    let argv = std::fs::read_to_string(&argv_file)?;
+    drop(proxy);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let lines: Vec<&str> = argv.lines().collect();
+    let idx = lines
+        .iter()
+        .position(|line| *line == "--parent-pid")
+        .ok_or("missing --parent-pid in RouteProxy::spawn args")?;
+    assert_eq!(
+        lines.get(idx + 1).copied(),
+        Some(std::process::id().to_string().as_str())
+    );
+    Ok(())
+}

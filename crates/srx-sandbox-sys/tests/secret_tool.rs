@@ -43,6 +43,16 @@ fn secret_tool_store_keeps_the_secret_off_argv_and_fails_closed() -> TestResult 
     )?;
     let store = SecretToolStore::at(fake, Duration::from_secs(10));
     assert_eq!(store.read_secret(&reference), Err(KeychainError::NotFound));
+    assert_eq!(
+        store.write_secret(&reference, ""),
+        Err(KeychainError::InvalidSecret("secret must not be empty"))
+    );
+    assert_eq!(
+        store.write_secret(&reference, "bad\0secret"),
+        Err(KeychainError::InvalidSecret(
+            "secret must not contain NUL bytes"
+        ))
+    );
     store.write_secret(&reference, SECRET)?;
     assert_eq!(store.read_secret(&reference)?.as_str(), SECRET);
     store.delete_secret(&reference)?;

@@ -108,7 +108,7 @@ fn validate_segment(label: &str, seg: &str) -> Result<(), KeychainError> {
     Ok(())
 }
 
-fn validate_secret(secret: &str) -> Result<(), KeychainError> {
+pub(crate) fn validate_secret(secret: &str) -> Result<(), KeychainError> {
     if secret.is_empty() {
         return Err(KeychainError::InvalidSecret("secret must not be empty"));
     }
@@ -179,7 +179,7 @@ impl KeychainStore for InMemoryKeychainStore {
     }
 }
 
-/// Native OS keychain store (`Security.framework` on macOS, Credential Manager on Windows).
+/// Native OS keychain store (`Security.framework` on macOS, Secret Service via `secret-tool` on Linux, Credential Manager on Windows).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsKeychainStore;
 
@@ -549,26 +549,48 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{KeychainError, KeychainRef, KeychainStore};
+    use crate::keyring::SecretToolStore;
+    use std::time::Duration;
+    use zeroize::Zeroizing;
+
+    const SECRET_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+
+    pub fn write_secret(reference: &KeychainRef, secret: &str) -> Result<(), KeychainError> {
+        SecretToolStore::system(SECRET_TOOL_TIMEOUT).write_secret(reference, secret)
+    }
+
+    pub fn read_secret(reference: &KeychainRef) -> Result<Zeroizing<String>, KeychainError> {
+        SecretToolStore::system(SECRET_TOOL_TIMEOUT).read_secret(reference)
+    }
+
+    pub fn delete_secret(reference: &KeychainRef) -> Result<(), KeychainError> {
+        SecretToolStore::system(SECRET_TOOL_TIMEOUT).delete_secret(reference)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
     use super::{KeychainError, KeychainRef};
     use zeroize::Zeroizing;
 
     pub fn write_secret(_reference: &KeychainRef, _secret: &str) -> Result<(), KeychainError> {
         Err(KeychainError::Unsupported(
-            "OS keychain leaf requires macOS Security.framework or Windows Credential Manager",
+            "OS keychain leaf requires macOS Security.framework, Linux Secret Service, or Windows Credential Manager",
         ))
     }
 
     pub fn read_secret(_reference: &KeychainRef) -> Result<Zeroizing<String>, KeychainError> {
         Err(KeychainError::Unsupported(
-            "OS keychain leaf requires macOS Security.framework or Windows Credential Manager",
+            "OS keychain leaf requires macOS Security.framework, Linux Secret Service, or Windows Credential Manager",
         ))
     }
 
     pub fn delete_secret(_reference: &KeychainRef) -> Result<(), KeychainError> {
         Err(KeychainError::Unsupported(
-            "OS keychain leaf requires macOS Security.framework or Windows Credential Manager",
+            "OS keychain leaf requires macOS Security.framework, Linux Secret Service, or Windows Credential Manager",
         ))
     }
 }

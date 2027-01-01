@@ -207,12 +207,9 @@ mod secret_service {
 
     impl KeychainStore for SecretToolStore {
         fn write_secret(&self, reference: &KeychainRef, secret: &str) -> Result<(), KeychainError> {
-            self.run(
-                &["store", "--label=Sharbh checkpoint key"],
-                reference,
-                Some(secret),
-            )
-            .map(|_| ())
+            crate::keychain::validate_secret(secret)?;
+            self.run(&["store", "--label=Sharbh secret"], reference, Some(secret))
+                .map(|_| ())
         }
 
         fn read_secret(&self, reference: &KeychainRef) -> Result<Zeroizing<String>, KeychainError> {

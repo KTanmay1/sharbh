@@ -64,24 +64,93 @@ pub struct HttpsRoute {
     egress: EgressTier,
 }
 
+/// Canonical hosted HTTPS provider presets supported by [`HttpsRoute::preset`].
+///
+/// Regional, tenant-scoped, and local loopback providers use `--base-url https://...`
+/// or `--host`/`--port`.
+pub const PRESET_PROVIDERS: &[&str] = &[
+    "anthropic",
+    "openai",
+    "openrouter",
+    "google",
+    "gemini",
+    "xai",
+    "deepseek",
+    "mistral",
+    "cohere",
+    "groq",
+    "cerebras",
+    "fireworks",
+    "together",
+    "perplexity",
+    "nvidia-nim",
+    "huggingface",
+    "deepinfra",
+    "sambanova",
+    "hyperbolic",
+    "nebius",
+    "chutes",
+    "novita",
+    "moonshot",
+];
+
 impl HttpsRoute {
-    /// Returns the built-in route for `anthropic`, `openai`, `gemini`, `openrouter`, or `huggingface`.
+    /// Returns the built-in route for a canonical hosted HTTPS provider in [`PRESET_PROVIDERS`].
     pub fn preset(provider: &str) -> Result<Self, LlmError> {
-        let (base, protocol) = match provider {
+        let norm = provider.trim().to_ascii_lowercase();
+        if norm == "perplexity" {
+            return Ok(Self {
+                host: "api.perplexity.ai".to_owned(),
+                port: 443,
+                path: "/chat/completions".to_owned(),
+                protocol: WireProtocol::OpenAiChat,
+                credential_ref: None,
+                egress: EgressTier::AirgapLocal,
+            });
+        }
+        let (base, protocol) = match norm.as_str() {
             "anthropic" => (
                 "https://api.anthropic.com/v1",
                 WireProtocol::AnthropicMessages,
             ),
             "openai" => ("https://api.openai.com/v1", WireProtocol::OpenAiChat),
-            "gemini" => (
+            "gemini" | "google" => (
                 "https://generativelanguage.googleapis.com/v1beta/openai",
                 WireProtocol::OpenAiChat,
             ),
             "openrouter" => ("https://openrouter.ai/api/v1", WireProtocol::OpenAiChat),
+            "xai" => ("https://api.x.ai/v1", WireProtocol::OpenAiChat),
+            "deepseek" => ("https://api.deepseek.com/v1", WireProtocol::OpenAiChat),
+            "mistral" => ("https://api.mistral.ai/v1", WireProtocol::OpenAiChat),
+            "cohere" => (
+                "https://api.cohere.ai/compatibility/v1",
+                WireProtocol::OpenAiChat,
+            ),
+            "groq" => ("https://api.groq.com/openai/v1", WireProtocol::OpenAiChat),
+            "cerebras" => ("https://api.cerebras.ai/v1", WireProtocol::OpenAiChat),
+            "fireworks" => (
+                "https://api.fireworks.ai/inference/v1",
+                WireProtocol::OpenAiChat,
+            ),
+            "together" => ("https://api.together.xyz/v1", WireProtocol::OpenAiChat),
+            "nvidia-nim" => (
+                "https://integrate.api.nvidia.com/v1",
+                WireProtocol::OpenAiChat,
+            ),
             "huggingface" => ("https://router.huggingface.co/v1", WireProtocol::OpenAiChat),
+            "deepinfra" => (
+                "https://api.deepinfra.com/v1/openai",
+                WireProtocol::OpenAiChat,
+            ),
+            "sambanova" => ("https://api.sambanova.ai/v1", WireProtocol::OpenAiChat),
+            "hyperbolic" => ("https://api.hyperbolic.xyz/v1", WireProtocol::OpenAiChat),
+            "nebius" => ("https://api.studio.nebius.com/v1", WireProtocol::OpenAiChat),
+            "chutes" => ("https://llm.chutes.ai/v1", WireProtocol::OpenAiChat),
+            "novita" => ("https://api.novita.ai/v3/openai", WireProtocol::OpenAiChat),
+            "moonshot" => ("https://api.moonshot.ai/v1", WireProtocol::OpenAiChat),
             _ => {
                 return Err(invalid(
-                    "unknown provider; use anthropic, openai, gemini, openrouter, huggingface",
+                    "unknown provider preset; pass a catalog preset name or use --base-url https://...",
                 ));
             }
         };
@@ -205,6 +274,7 @@ impl HttpsRoute {
             LoopbackProxyTransport::new(&proxy.ip().to_string(), proxy.port())?
                 .with_protocol(self.protocol)
                 .with_upstream_host(&self.host)?
+                .with_upstream_port(self.port)?
                 .with_request_path(&self.path)?
                 .with_receipt_seed(receipt_seed),
         )
@@ -239,6 +309,7 @@ impl RouteProxy {
             .arg(hex(&pubkey))
             .arg("--config-json")
             .arg(&config_file.0)
+            .args(srx_sys::parent_pid_args())
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

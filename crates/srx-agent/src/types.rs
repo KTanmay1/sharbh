@@ -236,6 +236,7 @@ pub struct LoopbackProxyTransport {
     port: u16,
     protocol: WireProtocol,
     upstream_host: Option<String>,
+    upstream_port: Option<u16>,
     receipt_seed: Option<[u8; 32]>,
     request_path: Option<String>,
     idle_timeout: std::time::Duration,
@@ -249,6 +250,7 @@ impl fmt::Debug for LoopbackProxyTransport {
             .field("port", &self.port)
             .field("protocol", &self.protocol)
             .field("upstream_host", &self.upstream_host)
+            .field("upstream_port", &self.upstream_port)
             .field(
                 "receipt_seed",
                 &self.receipt_seed.as_ref().map(|_| "<redacted>"),
@@ -312,9 +314,17 @@ fn sign_loopback_receipt(seed: &[u8; 32], body: &[u8], scope: &str) -> Result<St
     Ok(b64url_encode(&json))
 }
 
-fn loopback_host_header(connect_host: &str, port: u16, upstream_host: Option<&str>) -> String {
+fn loopback_host_header(
+    connect_host: &str,
+    port: u16,
+    upstream_host: Option<&str>,
+    upstream_port: Option<u16>,
+) -> String {
     if let Some(host) = upstream_host {
-        return host.to_owned();
+        return match upstream_port {
+            Some(p) if p != 443 => format!("{host}:{p}"),
+            _ => host.to_owned(),
+        };
     }
     if connect_host.contains(':') {
         format!("[{connect_host}]:{port}")
@@ -410,7 +420,7 @@ fn validate_loopback_request(
     let addr = std::net::SocketAddr::new(ip, port);
     let path = loopback_request_path(protocol);
     let body = build_loopback_request_body(protocol, req, stream)?;
-    let host_hdr = loopback_host_header(host, port, None);
+    let host_hdr = loopback_host_header(host, port, None, None);
     let anth_hdr = if protocol == WireProtocol::AnthropicMessages {
         format!("anthropic-version: {ANTHROPIC_API_VERSION}\r\n")
     } else {
@@ -1456,6 +1466,7 @@ impl LoopbackProxyTransport {
             port,
             protocol: WireProtocol::OpenAiChat,
             upstream_host: None,
+            upstream_port: None,
             receipt_seed: None,
             request_path: None,
             idle_timeout: LOOPBACK_IDLE_TIMEOUT,
@@ -1523,6 +1534,17 @@ impl LoopbackProxyTransport {
         Ok(self)
     }
 
+    /// Sets the upstream HTTPS port included in `Host` when non-default (`!= 443`).
+    pub fn with_upstream_port(mut self, port: u16) -> Result<Self, LlmError> {
+        if port == 0 {
+            return Err(LlmError::TransportFailed {
+                detail: "invalid upstream port".to_owned(),
+            });
+        }
+        self.upstream_port = Some(port);
+        Ok(self)
+    }
+
     /// Attaches a receipt signing seed for `srx-proxy` declassification checks.
     pub fn with_receipt_seed(mut self, seed: [u8; 32]) -> Self {
         self.receipt_seed = Some(seed);
@@ -1545,7 +1567,12 @@ impl LoopbackProxyTransport {
         {
             body = with_completion_token_limit(&body)?;
         }
-        let host_hdr = loopback_host_header(&self.host, self.port, self.upstream_host.as_deref());
+        let host_hdr = loopback_host_header(
+            &self.host,
+            self.port,
+            self.upstream_host.as_deref(),
+            self.upstream_port,
+        );
         let anth_hdr = if self.protocol == WireProtocol::AnthropicMessages {
             format!("anthropic-version: {ANTHROPIC_API_VERSION}\r\n")
         } else {
@@ -3048,6 +3075,22 @@ mod tools_json_tests {
         assert!(http_req.contains("Host: api.openai.com\r\n"));
         assert!(http_req.contains("X-Srx-Declassification-Receipt: "));
         assert!(!http_req.to_ascii_lowercase().contains("authorization:"));
+
+        assert!(transport.clone().with_upstream_port(0).is_err());
+        let (_, default_port_req) = transport
+            .clone()
+            .with_upstream_port(443)
+            .unwrap_or_else(|e| panic!("port 443: {e}"))
+            .build_http_request(&account, &req, false)
+            .unwrap_or_else(|e| panic!("default port request: {e}"));
+        assert!(default_port_req.contains("Host: api.openai.com\r\n"));
+
+        let (_, custom_port_req) = transport
+            .with_upstream_port(8443)
+            .unwrap_or_else(|e| panic!("port 8443: {e}"))
+            .build_http_request(&account, &req, false)
+            .unwrap_or_else(|e| panic!("custom port request: {e}"));
+        assert!(custom_port_req.contains("Host: api.openai.com:8443\r\n"));
     }
 
     #[test]

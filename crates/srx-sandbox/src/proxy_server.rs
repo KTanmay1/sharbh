@@ -1303,6 +1303,26 @@ async fn handle_proxy_request(
     let needs_anthropic_version = is_anthropic_target(&host, clean_path) && !has_anthropic_version;
     let is_bodyless_read =
         matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD) && body_bytes.is_empty();
+    let canonical_remote_host = match &state.upstream {
+        UpstreamTarget::RemoteHttps {
+            host: up_host,
+            port: up_port,
+        } => {
+            let formatted = if up_host.contains(':') {
+                if *up_port == 443 {
+                    format!("[{up_host}]")
+                } else {
+                    format!("[{up_host}]:{up_port}")
+                }
+            } else if *up_port == 443 {
+                up_host.clone()
+            } else {
+                format!("{up_host}:{up_port}")
+            };
+            Some(formatted)
+        }
+        _ => None,
+    };
     let mut out_builder = Request::builder().method(parts.method).uri(raw_path);
     for (name, val) in header_vec {
         let lower = name.to_ascii_lowercase();
@@ -1319,17 +1339,21 @@ async fn handle_proxy_request(
                 | "upgrade"
                 | "proxy-connection"
                 | "content-length"
-        ) || (strip_client_auth
-            && matches!(
-                lower.as_str(),
-                "authorization" | "x-api-key" | "x-goog-api-key"
-            ))
+        ) || (canonical_remote_host.is_some() && lower == "host")
+            || (strip_client_auth
+                && matches!(
+                    lower.as_str(),
+                    "authorization" | "x-api-key" | "x-goog-api-key"
+                ))
             || lower == CREDENTIAL_SLOT_HEADER
             || connection_nominated.iter().any(|h| h == &lower)
         {
             continue;
         }
         out_builder = out_builder.header(name, val);
+    }
+    if let Some(canonical_host) = canonical_remote_host {
+        out_builder = out_builder.header(HOST, canonical_host);
     }
     if let Some((hdr_name, hdr_val)) = injected_auth {
         out_builder = out_builder.header(hdr_name, hdr_val.as_str());
