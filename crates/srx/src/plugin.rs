@@ -1097,6 +1097,20 @@ fn open_kernel_store(state_dir: Option<PathBuf>) -> Result<KernelStore, String> 
     KernelStore::open(&dir.join("srx-kernel.db")).map_err(|e| format!("open kernel db failed: {e}"))
 }
 
+/// Opens the kernel store read-only for list and read commands, so they succeed
+/// while a running daemon holds the writer custody lock. Falls back to a writable
+/// open only when no database exists yet, matching the previous create-on-read
+/// behavior for a first run without a daemon (#2164).
+fn open_kernel_store_read_only(state_dir: Option<PathBuf>) -> Result<KernelStore, String> {
+    let dir = state_dir.unwrap_or_else(crate::default_state_dir);
+    let db_path = dir.join("srx-kernel.db");
+    if db_path.exists() {
+        KernelStore::open_read_only(&db_path).map_err(|e| format!("open kernel db failed: {e}"))
+    } else {
+        open_kernel_store(Some(dir))
+    }
+}
+
 fn build_dev_json_payload(
     parsed: &srx_kernel::plugin::ParsedPluginManifest,
     merkle: &str,
@@ -1799,32 +1813,43 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
             via_daemon,
             json,
         } => {
-            if via_daemon {
-                let dir = state_dir.unwrap_or_else(crate::default_state_dir);
-                let resp: PluginListResp = crate::client::rpc_call_empty(
-                    &dir,
-                    SocketPlane::Client,
-                    rpc_kind::PLUGIN_LIST,
-                )?;
-                if json {
-                    emit_json(&resp)?;
-                } else {
-                    println!(
-                        "Plugins (via_daemon=true, safe_mode={}, count={}):",
-                        resp.safe_mode,
-                        resp.plugins.len()
-                    );
-                    for p in &resp.plugins {
+            // The kernel db is owned by a running daemon, which also lazily revokes
+            // stale plugins on list (a write). Ask it over the existing RPC first, so
+            // the list works while srxd holds the writer lock. Fall back to a local
+            // open only when the daemon is not reachable and the caller did not force
+            // the RPC with --via-daemon (#2164).
+            let dir = state_dir.clone().unwrap_or_else(crate::default_state_dir);
+            match crate::client::rpc_call_empty::<PluginListResp>(
+                &dir,
+                SocketPlane::Client,
+                rpc_kind::PLUGIN_LIST,
+            ) {
+                Ok(resp) => {
+                    if json {
+                        emit_json(&resp)?;
+                    } else {
                         println!(
-                            "  {} [{}] crl={} {}",
-                            p.plugin_id,
-                            p.state.as_str(),
-                            p.crl_state.as_cedar_str(),
-                            p.bundle_cas_digest
+                            "Plugins (via_daemon=true, safe_mode={}, count={}):",
+                            resp.safe_mode,
+                            resp.plugins.len()
                         );
+                        for p in &resp.plugins {
+                            println!(
+                                "  {} [{}] crl={} {}",
+                                p.plugin_id,
+                                p.state.as_str(),
+                                p.crl_state.as_cedar_str(),
+                                p.bundle_cas_digest
+                            );
+                        }
+                    }
+                    return Ok(());
+                }
+                Err(e) => {
+                    if via_daemon {
+                        return Err(e);
                     }
                 }
-                return Ok(());
             }
             let store = open_kernel_store(state_dir)?;
             let now_ns = now_unix_ns();
@@ -2292,7 +2317,7 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
                 Ok(())
             }
             TapAction::List { state_dir, json } => {
-                let store = open_kernel_store(state_dir)?;
+                let store = open_kernel_store_read_only(state_dir)?;
                 let now_ns = now_unix_ns();
                 let taps = store.list_plugin_taps().map_err(|e| e.to_string())?;
                 let rows: Vec<serde_json::Value> = taps
@@ -4829,6 +4854,47 @@ mod tests {
                 "expected digest refusal for {bad_digest:?}"
             );
         }
+    }
+
+    #[test]
+    fn tap_list_reads_while_daemon_holds_writer_lock() {
+        use super::{KernelStore, PluginAction, TapAction, now_unix_ns, run_plugin};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!(
+            "srx-plugin-tap-list-lock-{}-{}",
+            std::process::id(),
+            now_unix_ns()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        // Simulate a running daemon that owns the kernel db writer custody lock.
+        let writer = KernelStore::open(&dir.join("srx-kernel.db"))
+            .unwrap_or_else(|e| panic!("open writer kernel store: {e}"));
+
+        // A second writable open must conflict, which is what the old tap-list path did.
+        assert!(
+            KernelStore::open(&dir.join("srx-kernel.db")).is_err(),
+            "expected custody-lock conflict for a second writer while one is held"
+        );
+
+        // The fixed tap-list path opens read-only and so succeeds under the held lock.
+        let result = run_plugin(
+            PluginAction::Tap {
+                action: TapAction::List {
+                    state_dir: Some(dir.clone()),
+                    json: true,
+                },
+            },
+            false,
+        );
+        assert!(
+            result.is_ok(),
+            "tap list must succeed while the daemon holds the writer lock: {result:?}"
+        );
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
