@@ -134,6 +134,9 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0050](./0050-checkers.md) | Lane 1 Wasm Checker Lifecycle, Canonical ReplayTapeV2, and Contention-Gated OCC (`RFC-H1C`) | **Accepted** | `EXT_CAP_CHECKER_LIB_V1`, `0x0DF6..=0x0DF8`, `KERNEL_V25_DDL` (`99` tables), `inv-checker-1..3`, `ReplayTapeV2`, `0 B JS` `/checkers` | `Apache-2.0` | [design/checkers.md](../design/checkers.md) |
 | [ADR-0051](./0051-chrome.md) | Pointer-Desktop Icon-First Minimal Canvas and Anomaly-Loud Chrome | **Accepted** | Amends `ADR-0001`, `ADR-0030`, `P-14`; icon-first minimal canvas and unconditional `Zone 0` anomaly chrome | `Apache-2.0` | [design/canvas.md](../design/canvas.md) |
 | [ADR-0052](./0052-envelopes.md) | Delegated Policy Envelopes, Dev/Prod Loops, and Ratified A2A Contracts (`RFC-H2`) | **Accepted** | `EXT_CAP_DELEGATED_POLICY_V1`, `EXT_CAP_A2A_CONTRACT_V1`, `0x0DF9..=0x0DFF`, `KERNEL_V26_DDL` (`102` tables), `inv-envelope-1..5`, `0 B JS` `/envelopes` | `Apache-2.0` | [design/envelopes.md](../design/envelopes.md) |
+| [ADR-0053](./0053-evolution.md) | Off-Box GPU LoRA Adaptation, Value Ranking, and Non-Widening Evolution (`RFC-H3`) | **Accepted** | `EXT_CAP_EVOLUTION_V1`, `0x0BE4..=0x0BE9`, `KERNEL_V27_DDL` (`105` tables), `inv-evolution-1..5`, `ChangeValueRanker`, `0 B JS` `/evolution` | `Apache-2.0` | [design/evolution.md](../design/evolution.md) |
+| [ADR-0054](./0054-rewrite.md) | First-Party Clean-Room Rewrite Boundary and Composite Surface Ratchet | **Accepted** | Bans net-new `Zone 2` code, defines five `ExitClass` lanes, adds `.srx/ratchet.toml`, updates `REUSE.toml` and `6`-submodule allowlist | `Apache-2.0` | [design/rewrite.md](../design/rewrite.md) |
+| [ADR-0055](./0055-graphics.md) | Track A Graphics Policy, Live OrgMdm Surface Wiring, and Confined Shader Path Guard | **Accepted** | Track A `Gfx-M1` opacity policy, `INV-SURF-02` lockdown, live `FsMdmPolicyLoader` wiring, `K-INV-15` wall, confined `Gfx-M2` shader path guard | `Apache-2.0` | [design/graphics.md](../design/graphics.md) |
 
 ## Trade-offs and Future Enhancements Matrix
 
@@ -191,6 +194,8 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0050](./0050-checkers.md) | Custom checker modules add `KERNEL_V25_DDL` (`99` tables) and OCC contention checks | Sandbox isolation, `inv-checker-1..3`, canonical `ReplayTapeV2`, `0 B JS` `/checkers` review | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `RFC-H2` delegated policy envelopes and A2A ratification |
 | [ADR-0051](./0051-chrome.md) | Icon-first chrome hides secondary labels behind hover/focus states on pointer desktops | Unconditional `Zone 0` anomaly pierce, accessible labels, zero-reflow overlays | `srx-kit`, `srx-ui`, `srxd` | Full Stage 2–4 `design/canvas.md` adaptive FX rollout |
 | [ADR-0052](./0052-envelopes.md) | Delegated envelopes add `KERNEL_V26_DDL` (`102` tables) and `0x0DF9..=0x0DFF` revocation RPCs | Non-widening overlay checks, `inv-envelope-1..5`, `TrustRank 0` A2A gate, `Lane::Control` revoke | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-agent`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `RFC-H3` off-box GPU adaptation under non-widening envelopes |
+| [ADR-0053](./0053-evolution.md) | Live GPU fleet activation waits for `H1 -> H2` and `H2 -> H3` exit gates (`>= 500` trajectories, `>= +5 pp` `pass^3`) | Off-box `>= 64 GiB` VRAM check, `>= 64` canaries, `cedar_smt` non-widening proof, `Lane::Control` freeze | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web` | Off-box GPU LoRA and population rollout after exit gates pass |
+| [ADR-0054](./0054-rewrite.md) | Strict `Zone 2` ban and ratchet ceilings require explicit review on deliberate dependency growth | Auto-passes neutral swaps, isolates `ExitClass::OsAbi` and frozen `DisposableShim` crates, locks `.srx/ratchet.toml` | `srx-xtask`, `REUSE.toml`, `.srx/ratchet.toml`, `Cargo.toml` | Retire frozen `vendor/` shims as Prangri native leaves land |
 | [ADR-0055](./0055-graphics.md) | Stock GPUI has no custom shaders, HDR, or offscreen targets; Track B stays excluded | Live `FsMdmPolicyLoader` fail-closed wiring, `INV-SURF-02`, `load_confined_user_shader`, `K-INV-15` wall | `srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask` | Track B `Gfx-M2`/`Gfx-M3` `SrxShaderPack` and `Shulni-FX` integration |
 
 ## Dependency Map to Normative Specs
@@ -249,6 +254,8 @@ flowchart LR
     ADR50["ADR-0050: Lane 1 Wasm Checkers & Gated OCC (RFC-H1C)"] --> S50["EXT_CAP_CHECKER_LIB_V1 + KERNEL_V25 (99) + 0x0DF6..0x0DF8"]
     ADR51["ADR-0051: Icon-First Minimal Canvas & Chrome"] --> S51["Pointer-Desktop Canvas + Anomaly-Loud Zone 0"]
     ADR52["ADR-0052: Delegated Policy Envelopes (RFC-H2)"] --> S52["EXT_CAP_DELEGATED_POLICY_V1 + KERNEL_V26 (102) + 0x0DF9..0x0DFF"]
+    ADR53["ADR-0053: Off-Box GPU LoRA & Evolution (RFC-H3)"] --> S53["EXT_CAP_EVOLUTION_V1 + KERNEL_V27 (105) + 0x0BE4..0x0BE9"]
+    ADR54["ADR-0054: Clean-Room Rewrite & Surface Ratchet"] --> S54["Zone 2 Ban + 5 ExitClass Lanes + .srx/ratchet.toml"]
     ADR55["ADR-0055: Track A Graphics Policy & Shader Guard"] --> S55["OrgMdm surface wiring + shader_path + K-INV-15"]
 ```
 
