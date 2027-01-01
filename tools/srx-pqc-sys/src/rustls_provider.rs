@@ -252,6 +252,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn is_all_zero_detects_zero_and_nonzero_slices() {
+        assert!(is_all_zero(&[0u8; 32]));
+        assert!(!is_all_zero(&[0, 0, 1, 0]));
+    }
+
+    #[cfg_attr(
+        miri,
+        ignore = "ring C/asm FFI and libcrux-platform cpuid inline asm are unsupported by Miri"
+    )]
+    #[test]
     fn all_zero_detector_and_x25519_mlkem768_kx_roundtrip() -> Result<(), Error> {
         assert!(is_all_zero(&[0u8; 32]));
         assert!(!is_all_zero(&[0, 0, 1, 0]));
@@ -269,6 +279,10 @@ mod tests {
         Ok(())
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "ring C/asm FFI and libcrux-platform cpuid inline asm are unsupported by Miri"
+    )]
     #[test]
     fn rejects_all_zero_shares_hybrid_component_and_empty_roots() -> Result<(), Error> {
         let client = X25519MLKEM768.start()?;

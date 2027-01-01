@@ -1158,6 +1158,10 @@ mod tests {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg_attr(
+        miri,
+        ignore = "reads host /proc/net/tcp which mismatches Miri synthetic euid and bypasses the Abstract Machine"
+    )]
     #[test]
     fn listener_uid_matches_current_process_for_live_loopback_listener() -> Result<(), String> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
