@@ -5527,6 +5527,11 @@ fn cmd_doctor(
             ack_status.egress_tier
         ),
     }
+    if ack_status.required && !ack_status.acknowledged {
+        println!(
+            "  remediation:        record this acknowledgment with `srx --acknowledge-best-effort`"
+        );
+    }
     println!("  cedar_schema_valid: {}", report.cedar_schema_valid);
     println!(
         "  ptc:                wasm_available={} self_test_ok={} jail_plan_ok={}",
