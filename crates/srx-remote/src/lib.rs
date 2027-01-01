@@ -36,12 +36,13 @@ pub use dispatch::{
     ALLOWED_FEDERATED_TRANSPORTS, CargoOffloadPlan, DEFAULT_MESH_CACHE_QUOTA_BYTES,
     DEFAULT_PROBE_RATE_PER_SEC, DEFAULT_RESERVE_RATE_PER_SEC, DEFAULT_TENTATIVE_HOLD_TTL_MS,
     FederatedDispatchRouter, FederatedHostSpec, FederatedLeaseAssignment, GangLeaseState,
-    HeadroomHintCache, MAX_FEDERATED_HOSTS, MAX_GANG_STAGES, MAX_HEADROOM_HINT_TTL_MS,
-    MAX_MESH_PROBE_PEERS, MAX_RATE_LIMIT_PEERS, MAX_RETRY_TRACKED_PEERS,
+    HeadroomHintCache, LoraJobAdapter, MAX_FEDERATED_HOSTS, MAX_GANG_STAGES,
+    MAX_HEADROOM_HINT_TTL_MS, MAX_MESH_PROBE_PEERS, MAX_RATE_LIMIT_PEERS, MAX_RETRY_TRACKED_PEERS,
     MESH_CACHE_EVICT_HIGH_WATER_PCT, MESH_CACHE_OWNER_MARKER, MIN_DONOR_FREE_RAM_HEADROOM_MIB,
     MeshRetryTracker, PeerProbeCandidate, PeerRateLimiter, PipelineGangCoordinator, StageHoldSlot,
     TeamVerifyPayload, check_donor_ram_prefilter, compute_mesh_cache_key, encode_hop_trailer,
-    plan_mesh_cache_lru_eviction, prepare_team_verify_payload, verify_toolchain_parity,
+    plan_mesh_cache_lru_eviction, prepare_team_verify_payload, validate_offbox_lora_dispatch,
+    verify_toolchain_parity,
 };
 pub use env_sync::{
     ENV_SYNC_STATE_FILE, MAX_ENV_SYNC_STATE_BYTES, MAX_SYNC_ENV_KEY_BYTES,

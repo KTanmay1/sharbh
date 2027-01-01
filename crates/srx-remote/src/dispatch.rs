@@ -1101,3 +1101,93 @@ mod cargo_offload_hardening_tests {
         assert!(bad_dir.validate().is_err());
     }
 }
+
+/// Adapter trait implemented by off-box GPU hosts executing LoRA training jobs (`RFC-H3`, `P-13`).
+pub trait LoraJobAdapter {
+    /// Dispatches a validated LoRA training specification and returns the remote job handle.
+    fn submit_lora_job(&self, spec: &srx_proto::LoraJobSpecV1) -> Result<[u8; 16], RemoteError>;
+}
+
+/// Validates off-box GPU LoRA dispatch requirements (`>= 64 GiB` VRAM, no airgap,
+/// no `SelfHostedIrohRelay` transport for `100-500 MiB` adapter weights, `OQ-H3-1`).
+pub fn validate_offbox_lora_dispatch(spec: &srx_proto::LoraJobSpecV1) -> Result<(), RemoteError> {
+    if spec.airgap_local {
+        return Err(RemoteError::AirgapBlocked(
+            "off-box LoRA dispatch blocked in AirgapLocal".to_owned(),
+        ));
+    }
+    if spec.min_host_vram_gib < srx_proto::MIN_LORA_HOST_VRAM_GIB {
+        return Err(RemoteError::InvalidInput(format!(
+            "LoRA host VRAM {} GiB < required {} GiB",
+            spec.min_host_vram_gib,
+            srx_proto::MIN_LORA_HOST_VRAM_GIB
+        )));
+    }
+    if !spec.transport.is_allowed_for_weights() {
+        return Err(RemoteError::InvalidInput(format!(
+            "disallowed LoRA weight transport {:?}",
+            spec.transport
+        )));
+    }
+    if (spec.source_min_trust_rank as u8) < (srx_proto::TrustRank::VerifiedArtifact as u8) {
+        return Err(RemoteError::InvalidInput(format!(
+            "LoRA training source rank {:?} < VerifiedArtifact",
+            spec.source_min_trust_rank
+        )));
+    }
+    if spec.base_model_sha256 == [0u8; 32]
+        || spec.weights_blake3 == [0u8; 32]
+        || spec.training_manifest_blake3 == [0u8; 32]
+    {
+        return Err(RemoteError::InvalidInput(
+            "LoRA job digests must be non-zero".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod lora_dispatch_tests {
+    use super::*;
+
+    fn valid_spec() -> srx_proto::LoraJobSpecV1 {
+        srx_proto::LoraJobSpecV1 {
+            adapter_id: [0x11; 16],
+            workspace_id: [0x22; 16],
+            base_model_sha256: [0x33; 32],
+            weights_blake3: [0x44; 32],
+            training_manifest_blake3: [0x55; 32],
+            min_host_vram_gib: 64,
+            source_min_trust_rank: srx_proto::TrustRank::VerifiedArtifact,
+            airgap_local: false,
+            transport: srx_proto::LoraWeightTransport::MtlsArtifactStore,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn offbox_lora_dispatch_enforces_vram_transport_airgap_and_rank() {
+        let ok = valid_spec();
+        assert!(validate_offbox_lora_dispatch(&ok).is_ok());
+
+        let mut oci = ok.clone();
+        oci.transport = srx_proto::LoraWeightTransport::OciRegistry;
+        assert!(validate_offbox_lora_dispatch(&oci).is_ok());
+
+        let mut relay = ok.clone();
+        relay.transport = srx_proto::LoraWeightTransport::SelfHostedIrohRelay;
+        assert!(validate_offbox_lora_dispatch(&relay).is_err());
+
+        let mut low_vram = ok.clone();
+        low_vram.min_host_vram_gib = 32;
+        assert!(validate_offbox_lora_dispatch(&low_vram).is_err());
+
+        let mut airgap = ok.clone();
+        airgap.airgap_local = true;
+        assert!(validate_offbox_lora_dispatch(&airgap).is_err());
+
+        let mut low_rank = ok.clone();
+        low_rank.source_min_trust_rank = srx_proto::TrustRank::ToolOutput;
+        assert!(validate_offbox_lora_dispatch(&low_rank).is_err());
+    }
+}

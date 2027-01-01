@@ -2373,3 +2373,87 @@ mod tests {
         }
     }
 }
+
+/// Heuristic branch candidate emitted by [`ChangeValueRanker`] (`RFC-H3`).
+///
+/// A probabilistic ranker may order and prune candidates, but never emits `Verified`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankedBranchCandidate {
+    pub branch_id: String,
+    pub score_bp: i32,
+    pub estimated_cost_micro_usd: u64,
+}
+
+impl RankedBranchCandidate {
+    /// Hard compile-time guard confirming rankers never emit `Verified` verdicts.
+    pub const EMITS_VERIFIED: bool = false;
+}
+
+/// Heuristic value ranker seam ordering candidate branches inside bounded search (`RFC-H3`).
+pub trait ChangeValueRanker {
+    /// Scores and sorts candidates highest-value first without accessing holdout suites.
+    fn rank_candidates(
+        &self,
+        candidates: &[RankedBranchCandidate],
+    ) -> Result<Vec<RankedBranchCandidate>, AgentError>;
+}
+
+/// Selects highest-value branches within `min(configured_cap, single_shot_cap * 2)`.
+pub fn prune_search_branches_within_budget(
+    mut candidates: Vec<RankedBranchCandidate>,
+    single_shot_cap_micro_usd: u64,
+    configured_search_cap_micro_usd: u64,
+) -> (Vec<RankedBranchCandidate>, u64) {
+    let hard_cap =
+        single_shot_cap_micro_usd.saturating_mul(srx_proto::MAX_SEARCH_BUDGET_MULTIPLIER);
+    let effective_cap = configured_search_cap_micro_usd.min(hard_cap);
+    candidates.sort_by(|a, b| {
+        b.score_bp
+            .cmp(&a.score_bp)
+            .then_with(|| a.estimated_cost_micro_usd.cmp(&b.estimated_cost_micro_usd))
+            .then_with(|| a.branch_id.cmp(&b.branch_id))
+    });
+    let mut kept = Vec::new();
+    let mut total = 0u64;
+    for cand in candidates {
+        let next = total.saturating_add(cand.estimated_cost_micro_usd);
+        if next <= effective_cap {
+            total = next;
+            kept.push(cand);
+        }
+    }
+    (kept, total)
+}
+
+#[cfg(test)]
+mod ranker_tests {
+    use super::*;
+
+    #[test]
+    fn ranker_never_emits_verified_and_caps_search_budget_at_2x() {
+        const { assert!(!RankedBranchCandidate::EMITS_VERIFIED) };
+        let cands = vec![
+            RankedBranchCandidate {
+                branch_id: "b-low".to_owned(),
+                score_bp: 100,
+                estimated_cost_micro_usd: 800,
+            },
+            RankedBranchCandidate {
+                branch_id: "b-high".to_owned(),
+                score_bp: 900,
+                estimated_cost_micro_usd: 1_200,
+            },
+            RankedBranchCandidate {
+                branch_id: "b-mid".to_owned(),
+                score_bp: 500,
+                estimated_cost_micro_usd: 900,
+            },
+        ];
+        // Configured cap 5_000 is clamped to 2 * 1_000 = 2_000.
+        let (kept, total) = prune_search_branches_within_budget(cands, 1_000, 5_000);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].branch_id, "b-high");
+        assert_eq!(kept[1].branch_id, "b-low");
+        assert_eq!(total, 2_000);
+    }
+}

@@ -8,6 +8,7 @@ pub mod checkers;
 pub mod distill;
 pub mod envelopes;
 pub mod error;
+pub mod evolution;
 pub mod otlp;
 pub mod ring;
 pub mod sarif;
@@ -22,10 +23,11 @@ pub use distill::{
     DISTILLATION_ALLOWED_LICENSES, MAX_DISTILL_EVIDENCE, MAX_DISTILL_FIELD_BYTES,
     MAX_DISTILL_SPAN_IDS, MAX_DISTILL_TAINT_LABELS, export_clean_distillation_jsonl,
     filter_clean_distillation_records, is_allowed_distillation_license,
-    validate_distillation_record,
+    validate_distillation_record, validate_lora_training_source,
 };
 pub use envelopes::{EnvelopeMetricsSnapshot, EnvelopeTelemetryCounters};
 pub use error::TelemetryError;
+pub use evolution::{EvolutionTelemetryCounters, EvolutionTelemetrySnapshot};
 pub use otlp::{
     MAX_OTLP_BATCH_SPANS, MAX_OTLP_ENDPOINT_BYTES, MAX_OTLP_HTTP_RESPONSE_BYTES, OtlpExportConfig,
     export_otlp_batch, map_span_to_otlp_json, map_span_to_otlp_json_with_havo,

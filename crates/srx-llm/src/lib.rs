@@ -19,6 +19,7 @@ pub mod ipc;
 #[cfg(feature = "local-infer")]
 pub mod kv;
 pub mod lease;
+pub mod lora;
 pub mod pipeline;
 pub mod pool;
 pub mod probe;
@@ -99,6 +100,7 @@ pub use lease::{
     SpendReservationSink, SpendReservationState, estimate_max_request_cost_micros,
     shadow_eval_cap_micro_usd,
 };
+pub use lora::{VerifiedLoraMount, verify_lora_adapter_mount};
 pub use pipeline::{
     ACTIVATION_WIRE_HEADER_LEN, FINAL_LOGITS_HEADER_LEN, FleetNodeSpec, FleetPipelineOptions,
     FleetPipelinePlan, FleetStageAssignment, MAX_ACTIVATION_WIRE_BYTES, MAX_FLEET_PIPELINE_NODES,

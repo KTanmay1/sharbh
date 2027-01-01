@@ -207,3 +207,58 @@ pub fn export_clean_distillation_jsonl(
     }
     Ok((out, dropped))
 }
+
+/// Validates provenance before a record enters an off-box LoRA training corpus (`RFC-H3`).
+///
+/// Rejects airgapped sessions, trust ranks below [`srx_proto::TrustRank::VerifiedArtifact`],
+/// and records not marked `scrubbed_clean`.
+pub fn validate_lora_training_source(
+    rank: srx_proto::TrustRank,
+    airgap_local: bool,
+    scrubbed_clean: bool,
+) -> Result<(), TelemetryError> {
+    if airgap_local {
+        return Err(TelemetryError::DistillationRejected(
+            "airgap_local session cannot export LoRA training data".to_owned(),
+        ));
+    }
+    if (rank as u8) < (srx_proto::TrustRank::VerifiedArtifact as u8) {
+        return Err(TelemetryError::DistillationRejected(format!(
+            "LoRA training source rank {rank:?} < VerifiedArtifact"
+        )));
+    }
+    if !scrubbed_clean {
+        return Err(TelemetryError::DistillationRejected(
+            "LoRA training source must be scrubbed_clean".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod lora_source_tests {
+    use super::*;
+
+    #[test]
+    fn lora_training_source_rejects_airgap_low_rank_and_unscrubbed() {
+        assert!(
+            validate_lora_training_source(srx_proto::TrustRank::VerifiedArtifact, false, true)
+                .is_ok()
+        );
+        assert!(
+            validate_lora_training_source(srx_proto::TrustRank::OperatorSigned, false, true)
+                .is_ok()
+        );
+        assert!(
+            validate_lora_training_source(srx_proto::TrustRank::VerifiedArtifact, true, true)
+                .is_err()
+        );
+        assert!(
+            validate_lora_training_source(srx_proto::TrustRank::ToolOutput, false, true).is_err()
+        );
+        assert!(
+            validate_lora_training_source(srx_proto::TrustRank::VerifiedArtifact, false, false)
+                .is_err()
+        );
+    }
+}

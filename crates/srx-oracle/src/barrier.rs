@@ -284,3 +284,87 @@ mod tests {
         Ok(())
     }
 }
+
+/// Extraction-audit report for a nightly off-box LoRA canary run (`RFC-H3`, `OQ-H3-2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanaryExtractionReport {
+    pub canaries_tested: u32,
+    pub leaks_found: u32,
+    pub eval_pass3_delta_bp: i32,
+}
+
+/// Enforces the blind canary extraction gate: `>= 64` synthetic canaries tested,
+/// `0` leaks found, and `eval_pass3_delta_bp >= +500` (`+5 pp`).
+pub fn evaluate_lora_canary_gate(report: &CanaryExtractionReport) -> Result<(), OracleError> {
+    if report.canaries_tested < srx_proto::MIN_LORA_CANARY_CORPUS_SIZE {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!(
+                "canary corpus {} < required {}",
+                report.canaries_tested,
+                srx_proto::MIN_LORA_CANARY_CORPUS_SIZE
+            ),
+        });
+    }
+    if report.leaks_found > 0 {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!(
+                "canary extraction leaked {} synthetic secret(s)",
+                report.leaks_found
+            ),
+        });
+    }
+    if report.eval_pass3_delta_bp < srx_proto::MIN_LORA_EVAL_PASS3_DELTA_BP {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!(
+                "LoRA pass^3 delta {} bp < required {} bp",
+                report.eval_pass3_delta_bp,
+                srx_proto::MIN_LORA_EVAL_PASS3_DELTA_BP
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Unconditionally blocks heuristic `ChangeValueRanker` callers from reading holdout suites.
+pub fn deny_ranker_holdout_access() -> Result<(), OracleError> {
+    Err(OracleError::IsolationCheckFailed {
+        reason: "ChangeValueRanker is barred from holdout oracle access".to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod evolution_oracle_tests {
+    use super::*;
+
+    #[test]
+    fn canary_gate_enforces_corpus_zero_leaks_delta_and_denies_ranker() {
+        let ok = CanaryExtractionReport {
+            canaries_tested: 64,
+            leaks_found: 0,
+            eval_pass3_delta_bp: 500,
+        };
+        assert!(evaluate_lora_canary_gate(&ok).is_ok());
+        assert!(
+            evaluate_lora_canary_gate(&CanaryExtractionReport {
+                canaries_tested: 63,
+                ..ok
+            })
+            .is_err()
+        );
+        assert!(
+            evaluate_lora_canary_gate(&CanaryExtractionReport {
+                leaks_found: 1,
+                ..ok
+            })
+            .is_err()
+        );
+        assert!(
+            evaluate_lora_canary_gate(&CanaryExtractionReport {
+                eval_pass3_delta_bp: 499,
+                ..ok
+            })
+            .is_err()
+        );
+        assert!(deny_ranker_holdout_access().is_err());
+    }
+}

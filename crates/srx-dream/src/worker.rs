@@ -536,3 +536,96 @@ mod tests {
         assert!(validate_config_field(&matcher, "task_id", "task-1 ", 128).is_err());
     }
 }
+
+/// Proposed self-improvement candidate checked before `srx-dream` promotion (`RFC-H3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvolutionCandidateProposal {
+    pub candidate_id: [u8; 16],
+    pub source_min_trust_rank: TrustRank,
+    pub derived_trust_rank: TrustRank,
+    pub cedar_non_widening_proof_blake3: [u8; 32],
+    pub zone01_hash_sha256: [u8; 32],
+}
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    core::hint::black_box(diff) == 0
+}
+
+/// Validates an evolution candidate proposal against freeze state, `SRX-ASSURE-04`
+/// non-amplifying trust rank bounds, proof digest presence, and `Zone 0/1` hash parity.
+pub fn validate_evolution_candidate_proposal(
+    proposal: &EvolutionCandidateProposal,
+    expected_zone01_hash_sha256: &[u8; 32],
+    evolution_frozen: bool,
+) -> Result<(), DreamError> {
+    if evolution_frozen {
+        return Err(DreamError::InvalidBudget(
+            "evolution scope is frozen; candidate proposal denied".to_owned(),
+        ));
+    }
+    if (proposal.source_min_trust_rank as u8) < (TrustRank::VerifiedArtifact as u8) {
+        return Err(DreamError::InvalidBudget(format!(
+            "candidate source_min_trust_rank {:?} < VerifiedArtifact",
+            proposal.source_min_trust_rank
+        )));
+    }
+    if (proposal.derived_trust_rank as u8) > (proposal.source_min_trust_rank as u8) {
+        return Err(DreamError::InvalidBudget(
+            "candidate derived_trust_rank cannot exceed source_min_trust_rank".to_owned(),
+        ));
+    }
+    if proposal.cedar_non_widening_proof_blake3 == [0u8; 32] {
+        return Err(DreamError::InvalidBudget(
+            "candidate cedar_non_widening_proof_blake3 must be non-zero".to_owned(),
+        ));
+    }
+    if proposal.zone01_hash_sha256 == [0u8; 32]
+        || !ct_eq_32(&proposal.zone01_hash_sha256, expected_zone01_hash_sha256)
+    {
+        return Err(DreamError::InvalidBudget(
+            "candidate zone01_hash_sha256 mismatch or zero".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod evolution_candidate_tests {
+    use super::*;
+
+    fn valid_proposal() -> EvolutionCandidateProposal {
+        EvolutionCandidateProposal {
+            candidate_id: [0x11; 16],
+            source_min_trust_rank: TrustRank::VerifiedArtifact,
+            derived_trust_rank: TrustRank::VerifiedArtifact,
+            cedar_non_widening_proof_blake3: [0x22; 32],
+            zone01_hash_sha256: [0x33; 32],
+        }
+    }
+
+    #[test]
+    fn candidate_proposal_enforces_freeze_rank_proof_and_zone01() {
+        let ok = valid_proposal();
+        assert!(validate_evolution_candidate_proposal(&ok, &[0x33; 32], false).is_ok());
+        assert!(validate_evolution_candidate_proposal(&ok, &[0x33; 32], true).is_err());
+
+        let mut low = ok.clone();
+        low.source_min_trust_rank = TrustRank::ToolOutput;
+        low.derived_trust_rank = TrustRank::ToolOutput;
+        assert!(validate_evolution_candidate_proposal(&low, &[0x33; 32], false).is_err());
+
+        let mut amp = ok.clone();
+        amp.derived_trust_rank = TrustRank::OperatorSigned;
+        assert!(validate_evolution_candidate_proposal(&amp, &[0x33; 32], false).is_err());
+
+        let mut zero_proof = ok.clone();
+        zero_proof.cedar_non_widening_proof_blake3 = [0u8; 32];
+        assert!(validate_evolution_candidate_proposal(&zero_proof, &[0x33; 32], false).is_err());
+
+        assert!(validate_evolution_candidate_proposal(&ok, &[0x44; 32], false).is_err());
+    }
+}

@@ -2587,3 +2587,69 @@ forbid (principal, action == Srx::Action::"ForcePush", resource);
         );
     }
 }
+
+/// Verified non-widening Cedar overlay proof and `Zone 0/1` hash binding (`RFC-H3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyNonWideningProof {
+    pub overlay_blake3: [u8; 32],
+    pub zone01_hash_sha256: [u8; 32],
+}
+
+/// Verifies an evolution candidate's Cedar overlay is strictly non-widening (reusing
+/// [`verify_delegated_envelope_overlay`]) and matches `expected_zone01_hash_sha256`
+/// in constant time.
+pub fn verify_evolution_non_widening_proof(
+    overlay_cedar_src: &str,
+    candidate_zone01_hash_sha256: &[u8; 32],
+    expected_zone01_hash_sha256: &[u8; 32],
+) -> Result<PolicyNonWideningProof, VerifyError> {
+    if candidate_zone01_hash_sha256 == &[0u8; 32] || expected_zone01_hash_sha256 == &[0u8; 32] {
+        return Err(VerifyError::InvalidInput(
+            "evolution zone01_hash_sha256 must be non-zero".to_owned(),
+        ));
+    }
+    if !ct_eq_32(candidate_zone01_hash_sha256, expected_zone01_hash_sha256) {
+        return Err(VerifyError::PolicyDenied(
+            "evolution candidate zone01_hash_sha256 mismatch".to_owned(),
+        ));
+    }
+    let overlay_blake3 = verify_delegated_envelope_overlay(overlay_cedar_src)?;
+    Ok(PolicyNonWideningProof {
+        overlay_blake3,
+        zone01_hash_sha256: *candidate_zone01_hash_sha256,
+    })
+}
+
+#[cfg(test)]
+mod evolution_proof_tests {
+    use super::*;
+
+    #[test]
+    fn evolution_non_widening_proof_checks_zone01_and_forbid_only() {
+        let valid = r#"
+@id("evo-tighten-1")
+forbid (principal, action == Srx::Action::"EgressHttp", resource);
+"#;
+        let proof = verify_evolution_non_widening_proof(valid, &[0xAB; 32], &[0xAB; 32]);
+        assert!(proof.is_ok());
+
+        // Zone 0/1 drift denied.
+        assert!(matches!(
+            verify_evolution_non_widening_proof(valid, &[0xAB; 32], &[0xCD; 32]),
+            Err(VerifyError::PolicyDenied(_))
+        ));
+
+        // Zero digest rejected.
+        assert!(verify_evolution_non_widening_proof(valid, &[0u8; 32], &[0u8; 32]).is_err());
+
+        // Permit widening rejected via reused verify_delegated_envelope_overlay.
+        let widen = r#"
+@id("evo-widen-1")
+permit (principal, action == Srx::Action::"ForcePush", resource);
+"#;
+        assert!(matches!(
+            verify_evolution_non_widening_proof(widen, &[0xAB; 32], &[0xAB; 32]),
+            Err(VerifyError::PolicyDenied(_))
+        ));
+    }
+}

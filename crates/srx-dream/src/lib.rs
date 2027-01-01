@@ -31,7 +31,7 @@ pub use rules::{
 };
 pub use worker::{
     CandidateProposer, DeterministicVerifier, DreamRunConfig, DreamRunSummary, DreamWorker,
-    RoundContext,
+    EvolutionCandidateProposal, RoundContext, validate_evolution_candidate_proposal,
 };
 
 #[cfg(test)]

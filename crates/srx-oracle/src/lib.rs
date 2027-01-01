@@ -29,7 +29,10 @@ pub(crate) fn sanitize_oracle_text(raw: &str, max_bytes: usize) -> String {
     out
 }
 
-pub use barrier::LocalOracleBarrier;
+pub use barrier::{
+    CanaryExtractionReport, LocalOracleBarrier, deny_ranker_holdout_access,
+    evaluate_lora_canary_gate,
+};
 pub use custody::{
     MAX_CUSTODY_DEPTH, MAX_CUSTODY_FILE_BYTES, MAX_CUSTODY_FILES, MAX_CUSTODY_TOTAL_BYTES,
     walk_tree_custody,
