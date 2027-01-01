@@ -566,6 +566,7 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     is_chunked: bool,
     chunk_rem: &mut usize,
+    chunk_eof: &mut bool,
     pending: &mut Vec<u8>,
     silence: std::time::Duration,
 ) -> Result<Option<String>, LlmError> {
@@ -573,9 +574,20 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
         return read_bounded_line(reader, MAX_SSE_LINE_BYTES, silence).await;
     }
     use tokio::io::AsyncReadExt;
+    let mut empty_size_lines = 0usize;
     loop {
         if let Some(pos) = pending.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
+            let line = String::from_utf8(line_bytes).map_err(|_| LlmError::TransportFailed {
+                detail: "non-UTF-8 chunked SSE line".to_owned(),
+            })?;
+            return Ok(Some(line));
+        }
+        if *chunk_eof {
+            if pending.is_empty() {
+                return Ok(None);
+            }
+            let line_bytes = std::mem::take(pending);
             let line = String::from_utf8(line_bytes).map_err(|_| LlmError::TransportFailed {
                 detail: "non-UTF-8 chunked SSE line".to_owned(),
             })?;
@@ -590,13 +602,27 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
             };
             let trimmed = size_line.trim_end_matches(['\r', '\n']);
             if trimmed.is_empty() {
+                empty_size_lines += 1;
+                if empty_size_lines > 1 {
+                    return Err(LlmError::TransportFailed {
+                        detail: "malformed chunked response: excessive empty chunk size lines"
+                            .to_owned(),
+                    });
+                }
                 continue;
             }
+            empty_size_lines = 0;
             let hex = trimmed.split(';').next().unwrap_or("").trim();
+            if hex.is_empty() || hex.len() > 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(LlmError::TransportFailed {
+                    detail: "invalid HTTP chunk size".to_owned(),
+                });
+            }
             let sz = usize::from_str_radix(hex, 16).map_err(|_| LlmError::TransportFailed {
                 detail: "invalid HTTP chunk size".to_owned(),
             })?;
             if sz == 0 {
+                *chunk_eof = true;
                 if pending.is_empty() {
                     return Ok(None);
                 }
@@ -636,7 +662,24 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
         *chunk_rem -= n;
         if *chunk_rem == 0 {
             let mut crlf = [0u8; 2];
-            let _ = tokio::time::timeout(silence, reader.read_exact(&mut crlf)).await;
+            match tokio::time::timeout(silence, reader.read_exact(&mut crlf)).await {
+                Ok(Ok(_)) if crlf == *b"\r\n" => {}
+                Ok(Ok(_)) => {
+                    return Err(LlmError::TransportFailed {
+                        detail: "malformed chunked response: missing CRLF terminator".to_owned(),
+                    });
+                }
+                Ok(Err(_)) => {
+                    return Err(LlmError::TransportFailed {
+                        detail: "truncated chunked response: EOF before chunk CRLF".to_owned(),
+                    });
+                }
+                Err(_) => {
+                    return Err(LlmError::TransportFailed {
+                        detail: "loopback SSE stream timed out".to_owned(),
+                    });
+                }
+            }
         }
     }
 }
@@ -847,7 +890,7 @@ fn stream_error_code(event: &serde_json::Value) -> Option<Option<&str>> {
         Some("response.failed") => Some(
             event
                 .pointer("/response/error")
-                .and_then(|err| text(err, "code")),
+                .and_then(|err| text(err, "code").or_else(|| text(err, "type"))),
         ),
         _ => None,
     }
@@ -1991,6 +2034,7 @@ impl LlmTransport for LoopbackProxyTransport {
             };
             let mut finish_reason = FinishReason::Stop;
             let mut chunk_rem = 0usize;
+            let mut chunk_eof = false;
             let mut pending = Vec::new();
             let mut saw_usage = false;
             let mut saw_data = false;
@@ -2014,7 +2058,7 @@ impl LlmTransport for LoopbackProxyTransport {
                         let _ = tx.send(Ok(StreamEvent::Done(FinishReason::Cancelled))).await;
                         return;
                     }
-                    res = read_sse_body_line(&mut reader, is_chunked, &mut chunk_rem, &mut pending, silence) => res,
+                    res = read_sse_body_line(&mut reader, is_chunked, &mut chunk_rem, &mut chunk_eof, &mut pending, silence) => res,
                 };
                 let line = match line_res {
                     Ok(Some(l)) => l,

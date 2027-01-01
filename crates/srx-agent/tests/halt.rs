@@ -191,3 +191,37 @@ fn a_responses_api_failure_event_fails_and_gives_the_code() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn chunked_sse_rejects_bad_chunk_framing_and_completes_without_trailing_newline() -> TestResult {
+    // Reject signed chunk size (`+5`).
+    let bad_size_port = serve_raw(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n"
+            .to_owned(),
+    )?;
+    let out_bad_size = run("chunk-plus", &bad_size_port, &[])?;
+    expect_halt(&out_bad_size, "invalid HTTP chunk size");
+
+    // Reject missing CRLF terminator after chunk payload.
+    let bad_crlf_port = serve_raw(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n"
+            .to_owned(),
+    )?;
+    let out_bad_crlf = run("chunk-crlf", &bad_crlf_port, &[])?;
+    expect_halt(&out_bad_crlf, "CRLF");
+
+    // Complete cleanly when the final SSE data line omits trailing '\n' before the zero chunk.
+    let delta = serde_json::json!({
+        "choices": [{ "delta": { "content": "chunk ok" }, "finish_reason": "stop" }]
+    });
+    let body = format!("data: {delta}");
+    let ok_port = serve_chunked(&body, true)?;
+    let out_ok = run("chunk-no-nl", &ok_port, &[])?;
+    assert!(
+        out_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_ok.stdout).trim(), "chunk ok");
+    Ok(())
+}
