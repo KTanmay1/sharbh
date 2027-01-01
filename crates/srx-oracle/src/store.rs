@@ -460,6 +460,37 @@ impl OracleStore {
         Ok((campaign_id, consumed_u32, max_u32))
     }
 
+    /// Returns the persisted `rule_pack_sha256` digest for `suite_id`.
+    pub fn suite_rule_pack_sha256(&self, suite_id: &str) -> Result<[u8; 32], OracleError> {
+        if !is_valid_identifier(suite_id) {
+            return Err(OracleError::BarrierSchemaViolation);
+        }
+        let conn = self.lock()?;
+        let row: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT rule_pack_sha256 FROM probe_budgets WHERE suite_id = ?1",
+                params![suite_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| OracleError::IsolationCheckFailed {
+                reason: format!("query rule_pack_sha256 failed: {e}"),
+            })?;
+        let Some(bytes) = row else {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: format!("unknown probe suite `{suite_id}`"),
+            });
+        };
+        if bytes.len() != 32 {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: "corrupt rule_pack_sha256 length".to_owned(),
+            });
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        Ok(out)
+    }
+
     /// Rehydrates `budget` monotonically from persisted `srx-oracle.db` counts for `suite_id`.
     ///
     /// Uses `probe_budgets.probes_consumed` as a fail-closed lower bound so restarts, forks,

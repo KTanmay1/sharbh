@@ -674,3 +674,138 @@ fn hardening_blocks_symlink_root_bad_probe_args_and_symlink_db() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn suite_binding_pins_program_content_digest_and_rejects_mismatched_or_tampered_cmd() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-oracle");
+    let dir = std::env::temp_dir().join(format!("srx-oracle-bind-{}", Uuid::now_v7()));
+    let ws = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws);
+    std::fs::write(ws.join("ok.txt"), "hello\n").unwrap_or_else(|e| panic!("write ok.txt: {e}"));
+    let db = dir.join("srx-oracle.db");
+    let script = dir.join("check.sh");
+    std::fs::write(&script, "#!/bin/sh\ntest -f ok.txt\n")
+        .unwrap_or_else(|e| panic!("write check.sh: {e}"));
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+        .unwrap_or_else(|e| panic!("chmod check.sh: {e}"));
+    let script_str = script.to_string_lossy().into_owned();
+
+    // Register a bound suite and verify emitted digests.
+    let init_out = Command::new(bin)
+        .args([
+            "init-budget",
+            "--db",
+            &db.to_string_lossy(),
+            "--suite",
+            "bound-suite",
+            "--max-probes",
+            "3",
+            "--cmd",
+            &script_str,
+            "--json",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("init-budget: {e}"));
+    assert!(init_out.status.success(), "{init_out:?}");
+    let init_json: serde_json::Value =
+        serde_json::from_slice(&init_out.stdout).unwrap_or_else(|e| panic!("init json: {e}"));
+    assert_eq!(init_json["suite_bound"], true);
+    assert_eq!(
+        init_json["holdout_program_sha256"].as_str().map(str::len),
+        Some(64)
+    );
+    assert_eq!(
+        init_json["suite_binding_sha256"].as_str().map(str::len),
+        Some(64)
+    );
+
+    // Re-registering the same suite with a different command fails closed.
+    let conflict = Command::new(bin)
+        .args([
+            "init-budget",
+            "--db",
+            &db.to_string_lossy(),
+            "--suite",
+            "bound-suite",
+            "--max-probes",
+            "3",
+            "--cmd",
+            "true",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("conflict init-budget: {e}"));
+    assert!(!conflict.status.success());
+
+    // Substituting `true` fails with binding_mismatch and consumes 0 probes.
+    let mismatch = Command::new(bin)
+        .args([
+            "eval",
+            "--db",
+            &db.to_string_lossy(),
+            "--workspace",
+            &ws.to_string_lossy(),
+            "--suite",
+            "bound-suite",
+            "--task",
+            "t-1",
+            "--cmd",
+            "true",
+            "--json",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("eval mismatch: {e}"));
+    assert!(!mismatch.status.success());
+    let mismatch_json: serde_json::Value =
+        serde_json::from_slice(&mismatch.stdout).unwrap_or_else(|e| panic!("mismatch json: {e}"));
+    assert_eq!(mismatch_json["binding_mismatch"], true);
+    assert_eq!(mismatch_json["suite_binding_verified"], false);
+
+    // Tampering script contents after binding fails with binding_mismatch and consumes 0 probes.
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n")
+        .unwrap_or_else(|e| panic!("tamper check.sh: {e}"));
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+        .unwrap_or_else(|e| panic!("chmod tampered check.sh: {e}"));
+    let tampered = Command::new(bin)
+        .args([
+            "eval",
+            "--db",
+            &db.to_string_lossy(),
+            "--workspace",
+            &ws.to_string_lossy(),
+            "--suite",
+            "bound-suite",
+            "--task",
+            "t-1",
+            "--cmd",
+            &script_str,
+            "--json",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("eval tampered: {e}"));
+    assert!(!tampered.status.success());
+    let tampered_json: serde_json::Value =
+        serde_json::from_slice(&tampered.stdout).unwrap_or_else(|e| panic!("tampered json: {e}"));
+    assert_eq!(tampered_json["binding_mismatch"], true);
+
+    let status_out = Command::new(bin)
+        .args([
+            "status",
+            "--db",
+            &db.to_string_lossy(),
+            "--suite",
+            "bound-suite",
+            "--json",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("status: {e}"));
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_out.stdout).unwrap_or_else(|e| panic!("status json: {e}"));
+    assert_eq!(status_json["probes_consumed"], 0);
+    assert_eq!(status_json["suite_bound"], true);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

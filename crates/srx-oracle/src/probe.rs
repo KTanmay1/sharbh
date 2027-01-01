@@ -7,7 +7,7 @@ use srx_proto::{
     VerificationEnvelope, VerificationStatus,
 };
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,9 +33,190 @@ pub const MAX_PROBE_ARGS: usize = 256;
 pub const MAX_PROBE_ARG_BYTES: usize = 16 * 1024;
 /// Maximum combined byte length across all probe arguments.
 pub const MAX_PROBE_TOTAL_ARG_BYTES: usize = 64 * 1024;
+/// Maximum byte length allowed for a pinned holdout executable (`128 MiB`).
+pub const MAX_HOLDOUT_PROGRAM_BYTES: u64 = 128 * 1024 * 1024;
+/// Fixed minimal `PATH` searched for bare holdout program names.
+#[cfg(windows)]
+pub const SAFE_PROBE_PATH: &str = r"C:\Windows\System32";
+/// Fixed minimal `PATH` searched for bare holdout program names.
+#[cfg(not(windows))]
+pub const SAFE_PROBE_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const STREAM_CHUNK_BYTES: usize = 16 * 1024;
+
+/// Constant-time equality comparison for 32-byte digests.
+#[must_use]
+pub fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Legacy placeholder `rule_pack_sha256` written by unbound `init-budget` calls.
+#[must_use]
+pub fn legacy_unbound_rule_pack_sha256(suite_id: &str) -> [u8; 32] {
+    let digest = Sha256::digest(suite_id.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Computes the domain-separated SHA-256 binding a suite to a holdout binary digest and `argv`.
+#[must_use]
+pub fn compute_suite_binding_sha256(
+    suite_id: &str,
+    program_sha256: &[u8; 32],
+    args: &[String],
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"srx-oracle-holdout-binding-v1\0");
+    h.update((suite_id.len() as u64).to_le_bytes());
+    h.update(suite_id.as_bytes());
+    h.update(program_sha256);
+    h.update((args.len() as u64).to_le_bytes());
+    for arg in args {
+        h.update((arg.len() as u64).to_le_bytes());
+        h.update(arg.as_bytes());
+    }
+    let digest = h.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Validates probe arguments against count, length, NUL, and invisible-character rules.
+pub fn validate_probe_args(args: &[String]) -> Result<(), OracleError> {
+    let total_arg_bytes = args
+        .iter()
+        .try_fold(0usize, |acc, a| acc.checked_add(a.len()))
+        .unwrap_or(usize::MAX);
+    if args.len() > MAX_PROBE_ARGS
+        || total_arg_bytes > MAX_PROBE_TOTAL_ARG_BYTES
+        || args.iter().any(|a| {
+            a.len() > MAX_PROBE_ARG_BYTES
+                || a.contains('\0')
+                || a.chars().any(crate::is_invisible_format)
+        })
+    {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!(
+                "probe args must be <= {MAX_PROBE_ARGS} entries of <= {MAX_PROBE_ARG_BYTES} bytes (<= {MAX_PROBE_TOTAL_ARG_BYTES} total) without NUL or invisible chars"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Resolves a holdout program against absolute path or [`SAFE_PROBE_PATH`] and hashes its bytes.
+pub fn resolve_and_hash_holdout_program(program: &str) -> Result<(PathBuf, [u8; 32]), OracleError> {
+    let safe_prog = crate::sanitize_oracle_text(program, 128);
+    if program.trim().is_empty()
+        || program.trim() != program
+        || program.starts_with('-')
+        || program.len() > MAX_PROBE_PROGRAM_BYTES
+        || Path::new(program)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || program
+            .chars()
+            .any(|c| c.is_control() || crate::is_invisible_format(c))
+    {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!(
+                "probe program must be a trimmed 1..={MAX_PROBE_PROGRAM_BYTES} byte path without leading '-', parent traversal, control, or invisible chars"
+            ),
+        });
+    }
+    let canonical = if program.contains(std::path::is_separator) {
+        let p = Path::new(program);
+        if !p.is_absolute() {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: format!(
+                    "holdout program '{safe_prog}' must be a bare name or absolute path"
+                ),
+            });
+        }
+        std::fs::canonicalize(p).map_err(|_| OracleError::IsolationCheckFailed {
+            reason: format!("holdout program '{safe_prog}' not found"),
+        })?
+    } else {
+        let mut found = None;
+        for dir in std::env::split_paths(SAFE_PROBE_PATH) {
+            let candidate = dir.join(program);
+            if let Ok(real) = std::fs::canonicalize(&candidate)
+                && std::fs::metadata(&real).is_ok_and(|m| m.is_file())
+            {
+                found = Some(real);
+                break;
+            }
+        }
+        found.ok_or_else(|| OracleError::IsolationCheckFailed {
+            reason: format!("holdout program '{safe_prog}' not found"),
+        })?
+    };
+
+    let meta = std::fs::metadata(&canonical).map_err(|e| OracleError::IsolationCheckFailed {
+        reason: format!("inspect holdout program '{safe_prog}' failed: {e}"),
+    })?;
+    if !meta.is_file() {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!("holdout program '{safe_prog}' must be a regular file"),
+        });
+    }
+    if meta.len() == 0 || meta.len() > MAX_HOLDOUT_PROGRAM_BYTES {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!(
+                "holdout program '{safe_prog}' size must be in 1..={MAX_HOLDOUT_PROGRAM_BYTES} bytes"
+            ),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o002) != 0 {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: format!("probe program '{safe_prog}' must not be world-writable"),
+            });
+        }
+    }
+
+    let mut file =
+        std::fs::File::open(&canonical).map_err(|e| OracleError::IsolationCheckFailed {
+            reason: format!("open holdout program '{safe_prog}' failed: {e}"),
+        })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; STREAM_CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > MAX_HOLDOUT_PROGRAM_BYTES {
+                    return Err(OracleError::IsolationCheckFailed {
+                        reason: format!(
+                            "holdout program '{safe_prog}' exceeds {MAX_HOLDOUT_PROGRAM_BYTES} bytes"
+                        ),
+                    });
+                }
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(OracleError::IsolationCheckFailed {
+                    reason: format!("read holdout program '{safe_prog}' failed: {e}"),
+                });
+            }
+        }
+    }
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    Ok((canonical, out))
+}
 
 /// Maps a process exit code to a [`VerificationStatus`].
 pub fn classify_exit_code(code: Option<i32>) -> VerificationStatus {
@@ -195,25 +376,7 @@ impl HoldoutProbe for BoundedCommandProbe {
                 });
             }
         }
-        let total_arg_bytes = self
-            .args
-            .iter()
-            .try_fold(0usize, |acc, a| acc.checked_add(a.len()))
-            .unwrap_or(usize::MAX);
-        if self.args.len() > MAX_PROBE_ARGS
-            || total_arg_bytes > MAX_PROBE_TOTAL_ARG_BYTES
-            || self.args.iter().any(|a| {
-                a.len() > MAX_PROBE_ARG_BYTES
-                    || a.contains('\0')
-                    || a.chars().any(crate::is_invisible_format)
-            })
-        {
-            return Err(OracleError::IsolationCheckFailed {
-                reason: format!(
-                    "probe args must be <= {MAX_PROBE_ARGS} entries of <= {MAX_PROBE_ARG_BYTES} bytes (<= {MAX_PROBE_TOTAL_ARG_BYTES} total) without NUL or invisible chars"
-                ),
-            });
-        }
+        validate_probe_args(&self.args)?;
         if target_root.as_os_str().is_empty()
             || target_root
                 .components()
@@ -243,11 +406,7 @@ impl HoldoutProbe for BoundedCommandProbe {
             });
         }
 
-        let safe_path = if cfg!(windows) {
-            r"C:\Windows\System32"
-        } else {
-            "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
-        };
+        let safe_path = SAFE_PROBE_PATH;
         let timeout = Duration::from_millis(self.timeout_ms);
         let start = Instant::now();
         let mut child = Command::new(&self.program)

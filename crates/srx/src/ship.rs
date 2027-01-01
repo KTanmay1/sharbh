@@ -236,6 +236,7 @@ impl ShipTools {
             args.push("--arg".into());
             args.push(arg.into());
         }
+        args.push("--require-binding".into());
         let deadline = self
             .margin
             .saturating_add(Duration::from_millis(timeout_ms));
@@ -292,9 +293,18 @@ fn judge_holdout(run: &ToolRun, suite: &str) -> Judged {
     if json.get("suite_id").and_then(Value::as_str) != Some(suite) {
         return unreadable();
     }
+    if json.get("binding_mismatch").and_then(Value::as_bool) == Some(true) {
+        return Judged::new(
+            Receipt::Fail,
+            "the holdout program does not match the suite binding",
+        );
+    }
     let read_only = json.get("read_only_verified").and_then(Value::as_bool);
     let pre = digest(&json, "pre_tree_sha384");
     let post = digest(&json, "post_tree_sha384");
+    let binding_verified = json.get("suite_binding_verified").and_then(Value::as_bool);
+    let program_digest = hex32(&json, "holdout_program_sha256");
+    let binding_digest = hex32(&json, "suite_binding_sha256");
     match (
         json.get("verdict").and_then(Value::as_str),
         read_only,
@@ -303,7 +313,17 @@ fn judge_holdout(run: &ToolRun, suite: &str) -> Judged {
     ) {
         (Some("Fail"), ..) => Judged::new(Receipt::Fail, "the holdout failed"),
         (Some("Pass"), Some(read_only), Some(pre), Some(post)) => {
-            if !read_only || pre != post {
+            if binding_verified == Some(false) {
+                Judged::new(
+                    Receipt::Fail,
+                    "srx-oracle did not verify suite program binding",
+                )
+            } else if binding_verified != Some(true)
+                || program_digest.is_none()
+                || binding_digest.is_none()
+            {
+                unreadable()
+            } else if !read_only || pre != post {
                 Judged::new(Receipt::Fail, "the holdout changed the tree")
             } else if run.success {
                 Judged::new(Receipt::Pass(pre), "the holdout passed")
@@ -313,6 +333,19 @@ fn judge_holdout(run: &ToolRun, suite: &str) -> Judged {
         }
         _ => unreadable(),
     }
+}
+
+/// Reads a 64-character hexadecimal SHA-256 member.
+fn hex32(json: &Value, member: &str) -> Option<[u8; 32]> {
+    let hex = json.get(member)?.as_str()?.as_bytes();
+    if hex.len() != 64 || !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(hex.as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
 }
 
 /// Reads a 96-character hexadecimal SHA-384 member.
@@ -458,8 +491,9 @@ mod tests {
     }
 
     fn eval_json(verdict: &str, suite: &str, read_only: bool, pre: &str, post: &str) -> String {
+        let pin = "11".repeat(32);
         format!(
-            r#"{{"suite_id":"{suite}","verdict":"{verdict}","read_only_verified":{read_only},"pre_tree_sha384":"{}","post_tree_sha384":"{}"}}"#,
+            r#"{{"suite_id":"{suite}","verdict":"{verdict}","read_only_verified":{read_only},"suite_binding_verified":true,"holdout_program_sha256":"{pin}","suite_binding_sha256":"{pin}","pre_tree_sha384":"{}","post_tree_sha384":"{}"}}"#,
             tree_hex(pre),
             tree_hex(post)
         )
@@ -640,6 +674,39 @@ mod tests {
             ),
             (
                 emit(&eval_json("Pass", SUITE, true, "aa", "bb"), 0),
+                Receipt::Fail,
+            ),
+            (
+                emit(
+                    &format!(
+                        r#"{{"suite_id":"{SUITE}","verdict":"Pass","read_only_verified":true,"suite_binding_verified":false,"holdout_program_sha256":"{}","suite_binding_sha256":"{}","pre_tree_sha384":"{}","post_tree_sha384":"{}"}}"#,
+                        "11".repeat(32),
+                        "11".repeat(32),
+                        tree_hex("aa"),
+                        tree_hex("aa")
+                    ),
+                    0,
+                ),
+                Receipt::Fail,
+            ),
+            (
+                emit(
+                    &format!(
+                        r#"{{"suite_id":"{SUITE}","verdict":"Pass","read_only_verified":true,"pre_tree_sha384":"{}","post_tree_sha384":"{}"}}"#,
+                        tree_hex("aa"),
+                        tree_hex("aa")
+                    ),
+                    0,
+                ),
+                Receipt::Missing,
+            ),
+            (
+                emit(
+                    &format!(
+                        r#"{{"suite_id":"{SUITE}","verdict":"Fail","read_only_verified":false,"suite_binding_verified":false,"binding_mismatch":true}}"#
+                    ),
+                    1,
+                ),
                 Receipt::Fail,
             ),
         ] {

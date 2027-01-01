@@ -44,20 +44,44 @@ impl Fixture {
         }))
     }
 
-    fn register_suite(&self) -> Result<(), Box<dyn Error>> {
+    fn register_suite_unbound(&self, suite: &str) -> Result<(), Box<dyn Error>> {
         let out = Command::new(&self.oracle)
-            .args([
-                "init-budget",
-                "--suite",
-                "release",
-                "--max-probes",
-                "3",
-                "--db",
-            ])
+            .args(["init-budget", "--suite", suite, "--max-probes", "3", "--db"])
             .arg(&self.db)
             .output()?;
-        assert!(out.status.success(), "init-budget: {out:?}");
+        assert!(out.status.success(), "init-budget unbound: {out:?}");
         Ok(())
+    }
+
+    fn register_suite_for(
+        &self,
+        suite: &str,
+        cmd: &str,
+        args: &[&str],
+    ) -> Result<(), Box<dyn Error>> {
+        let mut command = Command::new(&self.oracle);
+        command
+            .args(["init-budget", "--suite", suite, "--max-probes", "3", "--db"])
+            .arg(&self.db)
+            .args(["--cmd", cmd]);
+        for arg in args {
+            command.args(["--arg", arg]);
+        }
+        let out = command.output()?;
+        assert!(out.status.success(), "init-budget bound: {out:?}");
+        Ok(())
+    }
+
+    fn write_holdout_script(&self, name: &str, body: &str) -> Result<PathBuf, Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.root.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(path)
+    }
+
+    fn register_suite(&self) -> Result<(), Box<dyn Error>> {
+        self.register_suite_for("release", "true", &[])
     }
 
     fn probes_consumed(&self) -> Result<u64, Box<dyn Error>> {
@@ -131,7 +155,7 @@ fn a_failed_holdout_blocks() -> Result<(), Box<dyn Error>> {
     let Some(fx) = Fixture::new("fail")? else {
         return Ok(());
     };
-    fx.register_suite()?;
+    fx.register_suite_for("release", "false", &[])?;
     let (code, disposition, ship) = fx.gate(Some("false"))?;
     assert_eq!(ship, ["SHIP-VERIFY=pass", "SHIP-ORACLE=deny"]);
     assert_eq!((code, disposition), (1, BLOCK));
@@ -176,9 +200,10 @@ fn holdout_arguments_timeout_and_receipt_pins() -> Result<(), Box<dyn Error>> {
     let Some(fx) = Fixture::new("flags")? else {
         return Ok(());
     };
-    fx.register_suite()?;
+    fx.register_suite_for("release", "test", &["-f", "lib.rs"])?;
+    fx.register_suite_for("slow", "sleep", &["30"])?;
     let cas = fx.root.join("cas");
-    let gate = |extra: &[&str]| -> Result<serde_json::Value, Box<dyn Error>> {
+    let gate = |suite: &str, extra: &[&str]| -> Result<serde_json::Value, Box<dyn Error>> {
         let out = Command::new(SRX_BIN)
             .args(["verify", "gate", "--json", "--repo"])
             .arg(&fx.repo)
@@ -186,7 +211,7 @@ fn holdout_arguments_timeout_and_receipt_pins() -> Result<(), Box<dyn Error>> {
             .arg(&cas)
             .arg("--oracle-db")
             .arg(&fx.db)
-            .args(["--oracle-suite", "release", "--oracle-task", "task-1"])
+            .args(["--oracle-suite", suite, "--oracle-task", "task-1"])
             .args(extra)
             .env("HOME", &fx.root)
             .env_remove("SRX_LIBEXEC_DIR")
@@ -195,14 +220,17 @@ fn holdout_arguments_timeout_and_receipt_pins() -> Result<(), Box<dyn Error>> {
             .map_err(|e| format!("{e}: {}", String::from_utf8_lossy(&out.stderr)))?)
     };
 
-    let report = gate(&[
-        "--oracle-cmd",
-        "test",
-        "--oracle-arg",
-        "-f",
-        "--oracle-arg",
-        "lib.rs",
-    ])?;
+    let report = gate(
+        "release",
+        &[
+            "--oracle-cmd",
+            "test",
+            "--oracle-arg",
+            "-f",
+            "--oracle-arg",
+            "lib.rs",
+        ],
+    )?;
     assert_eq!(report["exit_code"], 0, "{report}");
     let kinds: Vec<&str> = report["evidence_cas_pins"]
         .as_array()
@@ -213,15 +241,101 @@ fn holdout_arguments_timeout_and_receipt_pins() -> Result<(), Box<dyn Error>> {
         .collect();
     assert_eq!(kinds, ["verify_receipt", "oracle_receipt"]);
 
-    let report = gate(&[
-        "--oracle-cmd",
-        "sleep",
-        "--oracle-arg",
-        "30",
-        "--oracle-timeout-ms",
-        "200",
-    ])?;
+    let report = gate(
+        "slow",
+        &[
+            "--oracle-cmd",
+            "sleep",
+            "--oracle-arg",
+            "30",
+            "--oracle-timeout-ms",
+            "200",
+        ],
+    )?;
     assert_eq!(report["exit_code"], 75, "{report}");
+    Ok(())
+}
+
+#[test]
+fn a_noop_program_cannot_pass_a_bound_suite() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fixture::new("binding")? else {
+        return Ok(());
+    };
+    let holdout = fx.write_holdout_script("holdout.sh", "grep -q 'pub fn one' lib.rs")?;
+    let holdout_str = holdout.to_string_lossy().into_owned();
+    fx.register_suite_for("release", &holdout_str, &[])?;
+
+    // Substituting a no-op program (`true`) is refused without spending probe budget.
+    let (code, disposition, ship) = fx.gate(Some("true"))?;
+    assert_eq!(ship, ["SHIP-VERIFY=pass", "SHIP-ORACLE=deny"]);
+    assert_eq!((code, disposition), (1, BLOCK));
+    assert_eq!(fx.probes_consumed()?, 0);
+
+    // Passing extra arguments that do not match the bound suite is refused.
+    let out = Command::new(SRX_BIN)
+        .args(["verify", "gate", "--json", "--repo"])
+        .arg(&fx.repo)
+        .arg("--oracle-db")
+        .arg(&fx.db)
+        .args([
+            "--oracle-suite",
+            "release",
+            "--oracle-task",
+            "task-1",
+            "--oracle-cmd",
+            &holdout_str,
+            "--oracle-arg",
+            "extra",
+        ])
+        .env("HOME", &fx.root)
+        .env_remove("SRX_LIBEXEC_DIR")
+        .output()?;
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(out.status.code(), Some(1), "{json}");
+    assert_eq!(json["disposition"], u64::from(BLOCK));
+    assert_eq!(fx.probes_consumed()?, 0);
+
+    // Modifying the holdout script bytes after binding is refused.
+    let _ = fx.write_holdout_script("holdout.sh", "exit 0")?;
+    let (code, disposition, ship) = fx.gate(Some(&holdout_str))?;
+    assert_eq!(ship, ["SHIP-VERIFY=pass", "SHIP-ORACLE=deny"]);
+    assert_eq!((code, disposition), (1, BLOCK));
+    assert_eq!(fx.probes_consumed()?, 0);
+    Ok(())
+}
+
+#[test]
+fn an_unbound_suite_cannot_yield_ship_eligibility() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fixture::new("unbound")? else {
+        return Ok(());
+    };
+    fx.register_suite_unbound("legacy")?;
+    let out = Command::new(SRX_BIN)
+        .args(["verify", "gate", "--json", "--repo"])
+        .arg(&fx.repo)
+        .arg("--oracle-db")
+        .arg(&fx.db)
+        .args([
+            "--oracle-suite",
+            "legacy",
+            "--oracle-task",
+            "task-1",
+            "--oracle-cmd",
+            "true",
+        ])
+        .env("HOME", &fx.root)
+        .env_remove("SRX_LIBEXEC_DIR")
+        .output()?;
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(out.status.code(), Some(1), "{json}");
+    assert_eq!(json["disposition"], u64::from(BLOCK));
+    let status_out = Command::new(&fx.oracle)
+        .args(["status", "--suite", "legacy", "--json", "--db"])
+        .arg(&fx.db)
+        .output()?;
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout)?;
+    assert_eq!(status_json["probes_consumed"], 0);
+    assert_eq!(status_json["suite_bound"], false);
     Ok(())
 }
 

@@ -4,12 +4,13 @@
 //! `srx-oracle` isolated holdout CLI supporting `hash`, `init-budget`, `eval`, `status`,
 //! `receipts`, `ack-receipts`, and `--self-test`.
 
-use sha2::{Digest, Sha256};
 use srx_oracle::{
     AuthorView, BoundedCommandProbe, DEFAULT_PROBE_OUTPUT_BYTES, DEFAULT_PROBE_TIMEOUT_MS, EvalUtc,
     ExperimentCandidate, HoldoutProbe, LocalOracleBarrier, MAX_PARALLEL_ORACLE_ARMS,
     MAX_PROBE_ARGS, MAX_RECEIPT_QUERY_LIMIT, OracleBarrier, OracleStore, ProbeLiveness,
-    decode_author_view_json, evaluate_experiment_arms, walk_tree_custody,
+    compute_suite_binding_sha256, constant_time_eq_32, decode_author_view_json,
+    evaluate_experiment_arms, legacy_unbound_rule_pack_sha256, resolve_and_hash_holdout_program,
+    validate_probe_args, walk_tree_custody,
 };
 use srx_proto::{Sha256Digest, Sha384Digest, Verdict};
 use std::collections::BTreeSet;
@@ -29,10 +30,12 @@ fn print_help() {
     println!();
     println!("USAGE:");
     println!("  srx-oracle hash --workspace <dir> [--json]");
-    println!("  srx-oracle init-budget --db <path> --suite <id> --max-probes <N> [--json]");
+    println!(
+        "  srx-oracle init-budget --db <path> --suite <id> --max-probes <N> [--cmd <prog> [--arg <val>]...] [--json]"
+    );
     println!("  srx-oracle status --db <path> --suite <id> [--json]");
     println!(
-        "  srx-oracle eval --db <path> --workspace <dir> --suite <id> --task <id> --cmd <prog> [--arg <val>]... [--eval-utc <rfc3339>] [--timeout-ms <ms>] [--max-output-bytes <bytes>] [--json]"
+        "  srx-oracle eval --db <path> --workspace <dir> --suite <id> --task <id> --cmd <prog> [--arg <val>]... [--require-binding] [--eval-utc <rfc3339>] [--timeout-ms <ms>] [--max-output-bytes <bytes>] [--json]"
     );
     println!(
         "  srx-oracle experiment --db <path> --suite <id> --arm <arm_id>=<dir>... --cmd <prog> [--arg <val>]... [--eval-utc <rfc3339>] [--timeout-ms <ms>] [--max-output-bytes <bytes>] [--json]"
@@ -245,6 +248,8 @@ fn cmd_init_budget(args: &[String]) -> Result<ExitCode, String> {
     let mut db_path: Option<PathBuf> = None;
     let mut suite: Option<String> = None;
     let mut max_probes: Option<u32> = None;
+    let mut cmd_prog: Option<String> = None;
+    let mut cmd_args: Vec<String> = Vec::new();
     let mut as_json = false;
     let mut i = 0;
     while i < args.len() {
@@ -266,6 +271,17 @@ fn cmd_init_budget(args: &[String]) -> Result<ExitCode, String> {
                     .map_err(|_| format!("invalid --max-probes value: {raw}"))?;
                 set_once(&mut max_probes, parsed, "--max-probes")?;
             }
+            "--cmd" => set_once(
+                &mut cmd_prog,
+                next_flag(args, &mut i, "--cmd")?.to_owned(),
+                "--cmd",
+            )?,
+            "--arg" => {
+                if cmd_args.len() >= MAX_PROBE_ARGS {
+                    return Err(format!("too many --arg entries (max {MAX_PROBE_ARGS})"));
+                }
+                cmd_args.push(next_flag(args, &mut i, "--arg")?.to_owned());
+            }
             "--json" => as_json = true,
             other => return Err(format!("unknown init-budget option: {other}")),
         }
@@ -275,32 +291,53 @@ fn cmd_init_budget(args: &[String]) -> Result<ExitCode, String> {
     validate_db_path_syntax(&db)?;
     let suite_id = suite.ok_or_else(|| "missing required --suite <id>".to_owned())?;
     let cap = max_probes.ok_or_else(|| "missing required --max-probes <N>".to_owned())?;
+    if !cmd_args.is_empty() && cmd_prog.is_none() {
+        return Err("--arg requires --cmd".to_owned());
+    }
     let (_, now_ns) = now_utc_and_ns();
+    let (rule_hash, program_sha256, suite_bound) = if let Some(prog) = cmd_prog {
+        validate_probe_args(&cmd_args).map_err(|e| e.to_string())?;
+        let (_, prog_hash) = resolve_and_hash_holdout_program(&prog).map_err(|e| e.to_string())?;
+        let binding = compute_suite_binding_sha256(&suite_id, &prog_hash, &cmd_args);
+        (binding, Some(prog_hash), true)
+    } else {
+        (legacy_unbound_rule_pack_sha256(&suite_id), None, false)
+    };
     let store = OracleStore::open(&db, now_ns).map_err(|e| e.to_string())?;
     let campaign_id = *Uuid::now_v7().as_bytes();
-    let rule_hash = {
-        let mut h = Sha256::new();
-        h.update(suite_id.as_bytes());
-        let d = h.finalize();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&d);
-        out
-    };
     store
         .register_budget(&suite_id, campaign_id, rule_hash, cap, now_ns)
         .map_err(|e| e.to_string())?;
+    if suite_bound {
+        let stored = store
+            .suite_rule_pack_sha256(&suite_id)
+            .map_err(|e| e.to_string())?;
+        if !constant_time_eq_32(&stored, &rule_hash) {
+            return Err(format!(
+                "suite '{suite_id}' is already registered with a different holdout binding"
+            ));
+        }
+    }
     if as_json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "suite_id": suite_id,
-                "max_probes": cap,
-                "probes_consumed": 0,
-                "probes_remaining": cap,
-            })
-        );
+        let mut payload = serde_json::json!({
+            "suite_id": suite_id,
+            "max_probes": cap,
+            "probes_consumed": 0,
+            "probes_remaining": cap,
+            "suite_bound": suite_bound,
+            "suite_binding_sha256": to_hex(&rule_hash),
+        });
+        if let Some(prog_hash) = program_sha256
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert(
+                "holdout_program_sha256".to_owned(),
+                serde_json::Value::String(to_hex(&prog_hash)),
+            );
+        }
+        println!("{payload}");
     } else {
-        println!("srx-oracle init-budget: suite={suite_id} max_probes={cap}");
+        println!("srx-oracle init-budget: suite={suite_id} max_probes={cap} bound={suite_bound}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -331,6 +368,11 @@ fn cmd_status(args: &[String]) -> Result<ExitCode, String> {
     let suite_id = suite.ok_or_else(|| "missing required --suite <id>".to_owned())?;
     let store = OracleStore::open_read_only(&db).map_err(|e| e.to_string())?;
     let (consumed, remaining) = store.budget_status(&suite_id).map_err(|e| e.to_string())?;
+    let stored_hash = store
+        .suite_rule_pack_sha256(&suite_id)
+        .map_err(|e| e.to_string())?;
+    let suite_bound =
+        !constant_time_eq_32(&stored_hash, &legacy_unbound_rule_pack_sha256(&suite_id));
     let pending = store
         .pending_receipts_for_suite(&suite_id, MAX_RECEIPT_QUERY_LIMIT)
         .map_err(|e| e.to_string())?;
@@ -342,15 +384,46 @@ fn cmd_status(args: &[String]) -> Result<ExitCode, String> {
                 "probes_consumed": consumed,
                 "probes_remaining": remaining,
                 "pending_receipts": pending.len(),
+                "suite_bound": suite_bound,
+                "suite_binding_sha256": to_hex(&stored_hash),
             })
         );
     } else {
         println!(
-            "srx-oracle status: suite={suite_id} consumed={consumed} remaining={remaining} pending_receipts={}",
+            "srx-oracle status: suite={suite_id} consumed={consumed} remaining={remaining} pending_receipts={} bound={suite_bound}",
             pending.len()
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn emit_binding_failure(
+    as_json: bool,
+    suite_id: &str,
+    program_sha256: &[u8; 32],
+    expected_binding: &[u8; 32],
+    actual_binding: &[u8; 32],
+    summary: &str,
+) -> Result<ExitCode, String> {
+    if as_json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "suite_id": suite_id,
+                "verdict": "Fail",
+                "read_only_verified": false,
+                "suite_binding_verified": false,
+                "binding_mismatch": true,
+                "holdout_program_sha256": to_hex(program_sha256),
+                "expected_binding_sha256": to_hex(expected_binding),
+                "actual_binding_sha256": to_hex(actual_binding),
+                "summary": summary,
+            })
+        );
+        Ok(ExitCode::FAILURE)
+    } else {
+        Err(summary.to_owned())
+    }
 }
 
 fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
@@ -360,6 +433,7 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let mut task: Option<String> = None;
     let mut cmd_prog: Option<String> = None;
     let mut cmd_args: Vec<String> = Vec::new();
+    let mut require_binding = false;
     let mut eval_utc_arg: Option<String> = None;
     let mut timeout_ms_arg: Option<u64> = None;
     let mut max_output_bytes_arg: Option<u64> = None;
@@ -398,6 +472,7 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
                 }
                 cmd_args.push(next_flag(args, &mut i, "--arg")?.to_owned());
             }
+            "--require-binding" => require_binding = true,
             "--eval-utc" => set_once(
                 &mut eval_utc_arg,
                 next_flag(args, &mut i, "--eval-utc")?.to_owned(),
@@ -431,20 +506,52 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let timeout_ms = timeout_ms_arg.unwrap_or(DEFAULT_PROBE_TIMEOUT_MS);
     let max_output_bytes = max_output_bytes_arg.unwrap_or(DEFAULT_PROBE_OUTPUT_BYTES);
 
-    let probe = BoundedCommandProbe::new(program, cmd_args)
+    validate_probe_args(&cmd_args).map_err(|e| e.to_string())?;
+    ensure_existing_regular_db(&db)?;
+    let (default_utc, now_ns) = now_utc_and_ns();
+    let eval_utc = eval_utc_arg.unwrap_or(default_utc);
+    let store = Arc::new(OracleStore::open(&db, now_ns).map_err(|e| e.to_string())?);
+    let stored_binding = store
+        .suite_rule_pack_sha256(&suite_id)
+        .map_err(|e| e.to_string())?;
+    let (resolved_program, program_sha256) =
+        resolve_and_hash_holdout_program(&program).map_err(|e| e.to_string())?;
+    let actual_binding = compute_suite_binding_sha256(&suite_id, &program_sha256, &cmd_args);
+    let legacy_hash = legacy_unbound_rule_pack_sha256(&suite_id);
+    let is_legacy_unbound = constant_time_eq_32(&stored_binding, &legacy_hash);
+
+    if is_legacy_unbound && require_binding {
+        return emit_binding_failure(
+            as_json,
+            &suite_id,
+            &program_sha256,
+            &stored_binding,
+            &actual_binding,
+            "oracle suite has no pinned holdout program binding",
+        );
+    }
+    if !is_legacy_unbound && !constant_time_eq_32(&stored_binding, &actual_binding) {
+        return emit_binding_failure(
+            as_json,
+            &suite_id,
+            &program_sha256,
+            &stored_binding,
+            &actual_binding,
+            "holdout program does not match suite binding",
+        );
+    }
+
+    let resolved_prog_str = resolved_program.to_string_lossy().into_owned();
+    let probe = BoundedCommandProbe::new(resolved_prog_str.clone(), cmd_args)
         .with_timeout_ms(timeout_ms)
         .map_err(|e| e.to_string())?
         .with_max_output_bytes(max_output_bytes)
         .map_err(|e| e.to_string())?;
 
-    ensure_existing_regular_db(&db)?;
-    let (default_utc, now_ns) = now_utc_and_ns();
-    let eval_utc = eval_utc_arg.unwrap_or(default_utc);
     let (pre_sha, _) = walk_tree_custody(&ws).map_err(|e| e.to_string())?;
     let mut bundle_sha = [0u8; 32];
     bundle_sha.copy_from_slice(&pre_sha.0[..32]);
 
-    let store = Arc::new(OracleStore::open(&db, now_ns).map_err(|e| e.to_string())?);
     let barrier = LocalOracleBarrier::new(ws, store, probe);
     let view = AuthorView {
         run_id: *Uuid::now_v7().as_bytes(),
@@ -452,10 +559,27 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
         candidate_bundle_sha256: Sha256Digest(bundle_sha),
         candidate_tree_sha384: pre_sha,
         eval_utc: EvalUtc(eval_utc),
-        requested_suite_id: suite_id,
+        requested_suite_id: suite_id.clone(),
     };
 
     let auditor = barrier.evaluate(view).map_err(|e| e.to_string())?;
+    if !is_legacy_unbound {
+        let post_check = resolve_and_hash_holdout_program(&resolved_prog_str);
+        let unchanged = post_check
+            .as_ref()
+            .is_ok_and(|(_, post_hash)| constant_time_eq_32(post_hash, &program_sha256));
+        if !unchanged {
+            return emit_binding_failure(
+                as_json,
+                &suite_id,
+                &program_sha256,
+                &stored_binding,
+                &actual_binding,
+                "holdout program changed during evaluation",
+            );
+        }
+    }
+    let suite_binding_verified = !is_legacy_unbound;
     let passed = matches!(auditor.envelope.verdict, Verdict::Pass) && auditor.read_only_verified;
     if as_json {
         println!(
@@ -464,6 +588,9 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
                 "suite_id": auditor.suite_id,
                 "verdict": format!("{:?}", auditor.envelope.verdict),
                 "read_only_verified": auditor.read_only_verified,
+                "suite_binding_verified": suite_binding_verified,
+                "holdout_program_sha256": to_hex(&program_sha256),
+                "suite_binding_sha256": to_hex(&actual_binding),
                 "probes_remaining": auditor.probes_remaining,
                 "pre_tree_sha384": to_hex(&auditor.pre_tree_sha384.0),
                 "post_tree_sha384": to_hex(&auditor.post_tree_sha384.0),
@@ -473,10 +600,11 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
         );
     } else {
         println!(
-            "srx-oracle eval: suite={} verdict={:?} read_only={} remaining={} duration_ms={}",
+            "srx-oracle eval: suite={} verdict={:?} read_only={} bound={} remaining={} duration_ms={}",
             auditor.suite_id,
             auditor.envelope.verdict,
             auditor.read_only_verified,
+            suite_binding_verified,
             auditor.probes_remaining,
             auditor.envelope.duration_ms
         );
