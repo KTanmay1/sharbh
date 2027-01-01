@@ -116,7 +116,7 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
             .and_then(|v| v.get("tools"))
             .and_then(|t| t.as_array())
             .map(Vec::len),
-        Some(29)
+        Some(37)
     );
     let sess_list = server.handle_jsonrpc(
         &JsonRpcRequest::new(
@@ -325,7 +325,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert!(resps[1]["result"].is_object());
     assert_eq!(
         resps[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(29)
+        Some(37)
     );
     assert_eq!(resps[3]["result"]["isError"].as_bool(), Some(false));
     assert!(resps[4]["error"].is_object());
@@ -372,7 +372,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(airgap_resps.len(), 2);
     assert_eq!(
         airgap_resps[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(29)
+        Some(37)
     );
     assert!(
         airgap_resps[1]["error"]["message"]
@@ -1394,6 +1394,99 @@ fn schedule_lifecycle_and_subagent_delegation_enforce_policy_and_scrub() -> Resu
             .map(Vec::len),
         Some(0)
     );
+
+    Ok(())
+}
+
+#[test]
+fn review_ship_and_redacted_pairing_tools_enforce_policy_and_redact_tickets() -> Result<(), McpError>
+{
+    let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
+    let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
+    let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
+    let approved = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, true);
+
+    assert!(server.call_tool("srx.approval.list", &json!({}), &plan).is_ok());
+    assert!(server.call_tool("srx.pair.list", &json!({}), &plan).is_ok());
+
+    let wt = server.call_tool(
+        "srx.worktree.create",
+        &json!({"slug": "review-wt", "base_ref": "main"}),
+        &build,
+    )?;
+    let wt_id = wt["worktree_id"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        server
+            .call_tool("srx.worktree.diff_summary", &json!({"worktree_id": wt_id}), &plan)
+            .is_ok()
+    );
+    let pr = server.call_tool(
+        "srx.worktree.pr_draft",
+        &json!({"worktree_id": wt_id, "base_branch": "main", "title": "ship token=sk-proj-1234567890abcdefghijklmnop"}),
+        &plan,
+    )?;
+    assert!(!pr.to_string().contains("sk-proj-"));
+
+    // All 4 destructive tools require explicit human approval.
+    for (tool, args) in [
+        ("srx.worktree.remove", json!({"worktree_id": wt_id})),
+        ("srx.session.kill", json!({"session_id": "sess-1"})),
+        ("srx.pair.create", json!({"surface": "mobile"})),
+        ("srx.pair.revoke", json!({"device_id": "dev-1"})),
+    ] {
+        assert!(
+            matches!(
+                server.call_tool(tool, &args, &plan),
+                Err(McpError::PolicyDenied { .. })
+            ),
+            "expected Plan denial for {tool}"
+        );
+        assert!(
+            matches!(
+                server.call_tool(tool, &args, &build),
+                Err(McpError::PolicyDenied { .. })
+            ),
+            "expected unapproved Build denial for {tool}"
+        );
+    }
+
+    let removed = server.call_tool(
+        "srx.worktree.remove",
+        &json!({"worktree_id": wt_id, "force": true}),
+        &approved,
+    )?;
+    assert_eq!(removed["removed"].as_bool(), Some(true));
+
+    let sess = server.call_tool("srx.session.create", &json!({"name": "tmp"}), &build)?;
+    let sess_id = sess["session_id"].as_str().unwrap_or_default().to_owned();
+    let killed = server.call_tool("srx.session.kill", &json!({"session_id": sess_id}), &approved)?;
+    assert_eq!(killed["killed"].as_bool(), Some(true));
+
+    // Pairing validation + strict ticket_code redaction.
+    assert!(matches!(
+        server.call_tool("srx.pair.create", &json!({"surface": "watch"}), &approved),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    assert!(matches!(
+        server.call_tool(
+            "srx.pair.create",
+            &json!({"surface": "mobile", "ttl_secs": 15}),
+            &approved
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    let dev = server.call_tool(
+        "srx.pair.create",
+        &json!({"surface": "mobile", "ttl_secs": 60}),
+        &approved,
+    )?;
+    assert_eq!(dev["ticket_issued"].as_bool(), Some(true));
+    assert!(dev.get("ticket_code").is_none());
+    let dev_id = dev["id"].as_str().unwrap_or_default().to_owned();
+    let listed = server.call_tool("srx.pair.list", &json!({}), &plan)?;
+    assert!(!listed.to_string().contains("ticket_code"));
+    let rev = server.call_tool("srx.pair.revoke", &json!({"device_id": dev_id}), &approved)?;
+    assert_eq!(rev["revoked"].as_bool(), Some(true));
 
     Ok(())
 }

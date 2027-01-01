@@ -21,16 +21,19 @@ pub mod stdio;
 pub mod wire;
 
 pub use app_control::{
-    APP_CONTROL_SERVER_ID, AppControlBackend, AppControlCallContext, AppControlCheckpointInfo,
-    AppControlCheckpointRevertResult, AppControlCommitResult, AppControlReceipt,
-    AppControlScheduleDeleteResult, AppControlScheduleInfo, AppControlScheduleRecord,
-    AppControlServer, AppControlSessionInfo, AppControlSettingEntry, AppControlSkillInstallResult,
+    APP_CONTROL_SERVER_ID, AppControlApprovalInfo, AppControlBackend, AppControlCallContext,
+    AppControlCheckpointInfo, AppControlCheckpointRevertResult, AppControlCommitResult,
+    AppControlDiffFileSummary, AppControlPairRevokeResult, AppControlPairedDevice,
+    AppControlReceipt, AppControlScheduleDeleteResult, AppControlScheduleInfo,
+    AppControlScheduleRecord, AppControlServer, AppControlSessionInfo,
+    AppControlSessionKillResult, AppControlSettingEntry, AppControlSkillInstallResult,
     AppControlSubagentInfo, AppControlSubagentKillResult, AppControlSubagentMessageResult,
     AppControlThreadHandoffResult, AppControlThreadInfo, AppControlThreadQueueItem,
-    AppControlUsageSummary, AppControlWorktreeInfo,
-    DaemonAppControlBackend, InMemoryAppControlBackend, MAX_APP_CONTROL_ARGS_BYTES,
-    MAX_APP_CONTROL_LABEL_BYTES, MAX_APP_CONTROL_LIST_ITEMS, MAX_APP_CONTROL_RECEIPTS,
-    MAX_APP_CONTROL_VALUE_BYTES, is_locked_app_setting_key,
+    AppControlUsageSummary, AppControlWorktreeDiffSummary, AppControlWorktreeInfo,
+    AppControlWorktreePrDraft, AppControlWorktreeRemoveResult, DaemonAppControlBackend,
+    InMemoryAppControlBackend, MAX_APP_CONTROL_ARGS_BYTES, MAX_APP_CONTROL_LABEL_BYTES,
+    MAX_APP_CONTROL_LIST_ITEMS, MAX_APP_CONTROL_RECEIPTS, MAX_APP_CONTROL_VALUE_BYTES,
+    is_locked_app_setting_key,
 };
 pub use customizations::{
     CustomizationKind, CustomizationLayer, CustomizationSnapshot, DiscoveredCustomization,

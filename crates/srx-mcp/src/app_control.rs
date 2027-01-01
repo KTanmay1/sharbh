@@ -239,6 +239,54 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         schema_json: r#"{"type":"object","additionalProperties":false,"properties":{"conversation_id":{"type":"string"},"kill_all":{"type":"boolean"}}}"#,
         action_risk: ActionRisk::DestructiveOrPrivilege,
     },
+    ToolSpec {
+        name: "srx.worktree.diff_summary",
+        summary: "Read per-file diff statistics for a worktree.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id"],"properties":{"worktree_id":{"type":"string"},"base_ref":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.worktree.pr_draft",
+        summary: "Generate an offline structured pull request draft for a worktree.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id"],"properties":{"worktree_id":{"type":"string"},"base_branch":{"type":"string"},"title":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.worktree.remove",
+        summary: "Remove a worktree with human approval.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id"],"properties":{"worktree_id":{"type":"string"},"force":{"type":"boolean"}}}"#,
+        action_risk: ActionRisk::DestructiveOrPrivilege,
+    },
+    ToolSpec {
+        name: "srx.session.kill",
+        summary: "Terminate a PTY session with human approval.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::DestructiveOrPrivilege,
+    },
+    ToolSpec {
+        name: "srx.approval.list",
+        summary: "List pending and decided human approvals (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.pair.list",
+        summary: "List paired remote devices with ticket codes redacted.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.pair.create",
+        summary: "Create a redacted device pairing ticket with human approval.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["surface"],"properties":{"surface":{"type":"string","enum":["mobile","web","tablet","desktop","tui"]},"ttl_secs":{"type":"integer","minimum":30,"maximum":120}}}"#,
+        action_risk: ActionRisk::DestructiveOrPrivilege,
+    },
+    ToolSpec {
+        name: "srx.pair.revoke",
+        summary: "Revoke a paired remote device with human approval.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["device_id"],"properties":{"device_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::DestructiveOrPrivilege,
+    },
 ];
 
 /// Returns `true` when `key` is malformed or protected by `SafetyCapsuleLock` rules.
@@ -439,6 +487,20 @@ fn validate_workspace_mode(value: &str) -> Result<&'static str, McpError> {
     }
 }
 
+fn validate_pair_surface(value: &str) -> Result<&'static str, McpError> {
+    validate_text("surface", value, MAX_APP_CONTROL_LABEL_BYTES)?;
+    match value.trim() {
+        "mobile" => Ok("mobile"),
+        "web" => Ok("web"),
+        "tablet" => Ok("tablet"),
+        "desktop" => Ok("desktop"),
+        "tui" => Ok("tui"),
+        _ => Err(McpError::FrameInvalid {
+            reason: "surface must be one of mobile, web, tablet, desktop, or tui".to_owned(),
+        }),
+    }
+}
+
 const MAX_IN_MEMORY_SUBAGENTS: usize = 16;
 const MAX_IN_MEMORY_SUBAGENT_INBOX: u32 = 64;
 
@@ -622,6 +684,91 @@ pub struct AppControlScheduleRecord {
 pub struct AppControlScheduleDeleteResult {
     pub automation_id: String,
     pub deleted: bool,
+}
+
+/// Per-file diff stat returned inside [`AppControlWorktreeDiffSummary`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlDiffFileSummary {
+    pub rel_path: String,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub hunk_count: u16,
+    pub binary: bool,
+}
+
+/// Worktree diff summary returned by `srx.worktree.diff_summary`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorktreeDiffSummary {
+    pub worktree_id: String,
+    pub files: Vec<AppControlDiffFileSummary>,
+    pub truncated: bool,
+}
+
+/// Offline PR draft returned by `srx.worktree.pr_draft`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorktreePrDraft {
+    pub worktree_id: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub title: String,
+    pub body_markdown: String,
+    pub files_changed: u32,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Result returned by `srx.worktree.remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorktreeRemoveResult {
+    pub worktree_id: String,
+    pub removed: bool,
+}
+
+/// Result returned by `srx.session.kill`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlSessionKillResult {
+    pub session_id: String,
+    pub killed: bool,
+}
+
+/// Read-only approval record returned by `srx.approval.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlApprovalInfo {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub title: String,
+    pub scope: String,
+    pub status: String,
+    pub created_ns: i64,
+    pub decided_ns: Option<i64>,
+}
+
+/// Redacted paired-device record returned by `srx.pair.list` and `srx.pair.create`.
+/// Intentionally omits `ticket_code` so pairing secrets never enter agent context.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlPairedDevice {
+    pub id: String,
+    pub surface: String,
+    pub approved: bool,
+    pub revoked: bool,
+    pub created_ns: i64,
+    pub expires_ns: i64,
+    pub ticket_issued: bool,
+}
+
+/// Result returned by `srx.pair.revoke`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlPairRevokeResult {
+    pub device_id: String,
+    pub revoked: bool,
 }
 
 /// Delegated subagent summary returned by `srx.subagent.list/spawn`.
@@ -888,6 +1035,71 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.subagent.kill".to_owned(),
         })
     }
+    fn worktree_diff_summary(
+        &self,
+        _worktree_id: &str,
+        _base_ref: Option<&str>,
+    ) -> Result<AppControlWorktreeDiffSummary, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.worktree.diff_summary".to_owned(),
+        })
+    }
+    fn worktree_pr_draft(
+        &self,
+        _worktree_id: &str,
+        _base_branch: Option<&str>,
+        _title: Option<&str>,
+    ) -> Result<AppControlWorktreePrDraft, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.worktree.pr_draft".to_owned(),
+        })
+    }
+    fn remove_worktree(
+        &self,
+        _worktree_id: &str,
+        _force: bool,
+    ) -> Result<AppControlWorktreeRemoveResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.worktree.remove".to_owned(),
+        })
+    }
+    fn kill_session(&self, _session_id: &str) -> Result<AppControlSessionKillResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.session.kill".to_owned(),
+        })
+    }
+    fn list_approvals(&self) -> Result<Vec<AppControlApprovalInfo>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.approval.list".to_owned(),
+        })
+    }
+    fn list_paired_devices(&self) -> Result<Vec<AppControlPairedDevice>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.pair.list".to_owned(),
+        })
+    }
+    fn create_pair(
+        &self,
+        _surface: &str,
+        _ttl_secs: Option<u32>,
+    ) -> Result<AppControlPairedDevice, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.pair.create".to_owned(),
+        })
+    }
+    fn revoke_pair(&self, _device_id: &str) -> Result<AppControlPairRevokeResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.pair.revoke".to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -899,6 +1111,8 @@ struct InMemoryBackendState {
     schedules: Vec<AppControlScheduleInfo>,
     schedule_records: Vec<AppControlScheduleRecord>,
     subagents: Vec<AppControlSubagentInfo>,
+    approvals: Vec<AppControlApprovalInfo>,
+    paired_devices: Vec<AppControlPairedDevice>,
     skills: Vec<AppControlSkillInstallResult>,
     settings: BTreeMap<String, String>,
     threads: Vec<AppControlThreadInfo>,
@@ -1487,6 +1701,129 @@ impl AppControlBackend for InMemoryAppControlBackend {
             0
         };
         Ok(AppControlSubagentKillResult { killed_count })
+    }
+
+    fn worktree_diff_summary(
+        &self,
+        worktree_id: &str,
+        _base_ref: Option<&str>,
+    ) -> Result<AppControlWorktreeDiffSummary, McpError> {
+        let st = self.lock_state()?;
+        if !st
+            .worktrees
+            .iter()
+            .any(|w| w.worktree_id == worktree_id || w.slug == worktree_id)
+        {
+            return Err(McpError::FrameInvalid {
+                reason: format!("worktree not found: {worktree_id}"),
+            });
+        }
+        Ok(AppControlWorktreeDiffSummary {
+            worktree_id: worktree_id.to_owned(),
+            files: Vec::new(),
+            truncated: false,
+        })
+    }
+
+    fn worktree_pr_draft(
+        &self,
+        worktree_id: &str,
+        base_branch: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<AppControlWorktreePrDraft, McpError> {
+        let st = self.lock_state()?;
+        let Some(wt) = st
+            .worktrees
+            .iter()
+            .find(|w| w.worktree_id == worktree_id || w.slug == worktree_id)
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("worktree not found: {worktree_id}"),
+            });
+        };
+        let draft_title = title
+            .map(scrub_text)
+            .unwrap_or_else(|| format!("Draft: {}", wt.slug));
+        Ok(AppControlWorktreePrDraft {
+            worktree_id: wt.worktree_id.clone(),
+            head_branch: format!("wt/{}", wt.slug),
+            base_branch: base_branch.unwrap_or("main").to_owned(),
+            title: draft_title,
+            body_markdown: "Offline draft summary.".to_owned(),
+            files_changed: 0,
+            insertions: 0,
+            deletions: 0,
+        })
+    }
+
+    fn remove_worktree(
+        &self,
+        worktree_id: &str,
+        _force: bool,
+    ) -> Result<AppControlWorktreeRemoveResult, McpError> {
+        let mut st = self.lock_state()?;
+        let before = st.worktrees.len();
+        st.worktrees
+            .retain(|w| w.worktree_id != worktree_id && w.slug != worktree_id);
+        Ok(AppControlWorktreeRemoveResult {
+            worktree_id: worktree_id.to_owned(),
+            removed: st.worktrees.len() < before,
+        })
+    }
+
+    fn kill_session(&self, session_id: &str) -> Result<AppControlSessionKillResult, McpError> {
+        let mut st = self.lock_state()?;
+        let before = st.sessions.len();
+        st.sessions.retain(|s| s.session_id != session_id);
+        Ok(AppControlSessionKillResult {
+            session_id: session_id.to_owned(),
+            killed: st.sessions.len() < before,
+        })
+    }
+
+    fn list_approvals(&self) -> Result<Vec<AppControlApprovalInfo>, McpError> {
+        Ok(self.lock_state()?.approvals.clone())
+    }
+
+    fn list_paired_devices(&self) -> Result<Vec<AppControlPairedDevice>, McpError> {
+        Ok(self.lock_state()?.paired_devices.clone())
+    }
+
+    fn create_pair(
+        &self,
+        surface: &str,
+        ttl_secs: Option<u32>,
+    ) -> Result<AppControlPairedDevice, McpError> {
+        let mut st = self.lock_state()?;
+        Self::check_cap(st.paired_devices.len(), "paired_devices")?;
+        let ttl = ttl_secs.unwrap_or(120).clamp(30, 120);
+        let id = Self::next_id(&mut st, "dev");
+        let created_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let dev = AppControlPairedDevice {
+            id,
+            surface: surface.to_owned(),
+            approved: false,
+            revoked: false,
+            created_ns,
+            expires_ns: created_ns.saturating_add(i64::from(ttl).saturating_mul(1_000_000_000)),
+            ticket_issued: true,
+        };
+        st.paired_devices.push(dev.clone());
+        Ok(dev)
+    }
+
+    fn revoke_pair(&self, device_id: &str) -> Result<AppControlPairRevokeResult, McpError> {
+        let mut st = self.lock_state()?;
+        let Some(dev) = st.paired_devices.iter_mut().find(|d| d.id == device_id) else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("paired device not found: {device_id}"),
+            });
+        };
+        dev.revoked = true;
+        Ok(AppControlPairRevokeResult {
+            device_id: device_id.to_owned(),
+            revoked: true,
+        })
     }
 }
 
@@ -2256,6 +2593,168 @@ impl AppControlBackend for DaemonAppControlBackend {
             killed_count: r.killed_count,
         })
     }
+
+    fn worktree_diff_summary(
+        &self,
+        worktree_id: &str,
+        base_ref: Option<&str>,
+    ) -> Result<AppControlWorktreeDiffSummary, McpError> {
+        let req = srx_proto::WorktreeDiffSummaryReq {
+            worktree_id: worktree_id.to_owned(),
+            base_ref: base_ref.map(str::to_owned),
+        };
+        let resp: srx_proto::WorktreeDiffSummaryResp =
+            self.rpc_call(srx_proto::CMD_WORKTREE_DIFF_SUMMARY, &req)?;
+        Ok(AppControlWorktreeDiffSummary {
+            worktree_id: resp.worktree_id,
+            files: resp
+                .files
+                .into_iter()
+                .map(|f| AppControlDiffFileSummary {
+                    rel_path: scrub_text(&f.rel_path),
+                    added_lines: f.added_lines,
+                    removed_lines: f.removed_lines,
+                    hunk_count: f.hunk_count,
+                    binary: f.binary,
+                })
+                .collect(),
+            truncated: resp.truncated,
+        })
+    }
+
+    fn worktree_pr_draft(
+        &self,
+        worktree_id: &str,
+        base_branch: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<AppControlWorktreePrDraft, McpError> {
+        let req = srx_proto::WorktreePrDraftReq {
+            worktree_id: worktree_id.to_owned(),
+            base_branch: base_branch.map(str::to_owned),
+            title: title.map(scrub_text),
+        };
+        let resp: srx_proto::WorktreePrDraftResp =
+            self.rpc_call(srx_proto::CMD_WORKTREE_PR_DRAFT, &req)?;
+        Ok(AppControlWorktreePrDraft {
+            worktree_id: resp.worktree_id,
+            head_branch: scrub_text(&resp.head_branch),
+            base_branch: scrub_text(&resp.base_branch),
+            title: scrub_text(&resp.title),
+            body_markdown: scrub_text(&resp.body_markdown),
+            files_changed: resp.files_changed,
+            insertions: resp.insertions,
+            deletions: resp.deletions,
+        })
+    }
+
+    fn remove_worktree(
+        &self,
+        worktree_id: &str,
+        force: bool,
+    ) -> Result<AppControlWorktreeRemoveResult, McpError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RemoveResp {
+            removed: bool,
+        }
+        let req = srx_proto::WorktreeRemoveReq {
+            id: worktree_id.to_owned(),
+            force,
+        };
+        let resp: RemoveResp = self.rpc_call(srx_proto::CMD_WORKTREE_REMOVE, &req)?;
+        Ok(AppControlWorktreeRemoveResult {
+            worktree_id: worktree_id.to_owned(),
+            removed: resp.removed,
+        })
+    }
+
+    fn kill_session(&self, session_id: &str) -> Result<AppControlSessionKillResult, McpError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct KillResp {
+            killed: bool,
+        }
+        let req = srx_proto::SessionKillReq {
+            session_id: session_id.to_owned(),
+        };
+        let resp: KillResp = self.rpc_call(srx_proto::CMD_SESSION_KILL, &req)?;
+        Ok(AppControlSessionKillResult {
+            session_id: session_id.to_owned(),
+            killed: resp.killed,
+        })
+    }
+
+    fn list_approvals(&self) -> Result<Vec<AppControlApprovalInfo>, McpError> {
+        let rows: Vec<srx_proto::PendingApprovalRecord> =
+            self.rpc_call(srx_proto::CMD_APPROVAL_LIST, &())?;
+        Ok(rows
+            .into_iter()
+            .map(|r| AppControlApprovalInfo {
+                id: r.id,
+                session_id: r.session_id,
+                title: scrub_text(&r.title),
+                scope: scrub_text(&r.scope),
+                status: scrub_text(&r.status),
+                created_ns: r.created_ns,
+                decided_ns: r.decided_ns,
+            })
+            .collect())
+    }
+
+    fn list_paired_devices(&self) -> Result<Vec<AppControlPairedDevice>, McpError> {
+        let page: srx_proto::PairListPageResp =
+            self.rpc_call(srx_proto::CMD_PAIR_LIST, &srx_proto::PairListPageReq::default())?;
+        Ok(page
+            .items
+            .into_iter()
+            .map(|d| AppControlPairedDevice {
+                id: d.id,
+                surface: scrub_text(&d.surface),
+                approved: d.approved,
+                revoked: d.revoked,
+                created_ns: d.created_ns,
+                expires_ns: d.expires_ns,
+                ticket_issued: !d.ticket_code.is_empty(),
+            })
+            .collect())
+    }
+
+    fn create_pair(
+        &self,
+        surface: &str,
+        ttl_secs: Option<u32>,
+    ) -> Result<AppControlPairedDevice, McpError> {
+        let req = srx_proto::PairCreateReq {
+            surface: surface.to_owned(),
+            ttl_secs,
+        };
+        let d: srx_proto::PairedDeviceRecord = self.rpc_call(srx_proto::CMD_PAIR_CREATE, &req)?;
+        Ok(AppControlPairedDevice {
+            id: d.id,
+            surface: scrub_text(&d.surface),
+            approved: d.approved,
+            revoked: d.revoked,
+            created_ns: d.created_ns,
+            expires_ns: d.expires_ns,
+            ticket_issued: !d.ticket_code.is_empty(),
+        })
+    }
+
+    fn revoke_pair(&self, device_id: &str) -> Result<AppControlPairRevokeResult, McpError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RevokeResp {
+            revoked: bool,
+        }
+        let req = srx_proto::PairRevokeReq {
+            device_id: device_id.to_owned(),
+        };
+        let resp: RevokeResp = self.rpc_call(srx_proto::CMD_PAIR_REVOKE, &req)?;
+        Ok(AppControlPairRevokeResult {
+            device_id: device_id.to_owned(),
+            revoked: resp.revoked,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -2428,6 +2927,52 @@ struct SubagentKillArgs {
     conversation_id: Option<String>,
     #[serde(default)]
     kill_all: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeDiffSummaryArgs {
+    worktree_id: String,
+    #[serde(default)]
+    base_ref: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreePrDraftArgs {
+    worktree_id: String,
+    #[serde(default)]
+    base_branch: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeRemoveArgs {
+    worktree_id: String,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionKillArgs {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairCreateArgs {
+    surface: String,
+    #[serde(default)]
+    ttl_secs: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairRevokeArgs {
+    device_id: String,
 }
 
 #[derive(Deserialize)]
@@ -2928,6 +3473,68 @@ where
                         .backend
                         .kill_subagent(parsed.conversation_id.as_deref(), parsed.kill_all)?,
                 )
+            }
+            "srx.worktree.diff_summary" => {
+                let parsed: WorktreeDiffSummaryArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                if let Some(ref b) = parsed.base_ref {
+                    validate_identifier("base_ref", b)?;
+                }
+                to_value(
+                    &self
+                        .backend
+                        .worktree_diff_summary(&parsed.worktree_id, parsed.base_ref.as_deref())?,
+                )
+            }
+            "srx.worktree.pr_draft" => {
+                let parsed: WorktreePrDraftArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                if let Some(ref b) = parsed.base_branch {
+                    validate_identifier("base_branch", b)?;
+                }
+                if let Some(ref t) = parsed.title {
+                    validate_text("title", t, MAX_APP_CONTROL_LABEL_BYTES)?;
+                }
+                to_value(&self.backend.worktree_pr_draft(
+                    &parsed.worktree_id,
+                    parsed.base_branch.as_deref(),
+                    parsed.title.as_deref(),
+                )?)
+            }
+            "srx.worktree.remove" => {
+                let parsed: WorktreeRemoveArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                to_value(&self.backend.remove_worktree(&parsed.worktree_id, parsed.force)?)
+            }
+            "srx.session.kill" => {
+                let parsed: SessionKillArgs = parse_args(args)?;
+                validate_identifier("session_id", &parsed.session_id)?;
+                to_value(&self.backend.kill_session(&parsed.session_id)?)
+            }
+            "srx.approval.list" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_approvals()?)
+            }
+            "srx.pair.list" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_paired_devices()?)
+            }
+            "srx.pair.create" => {
+                let parsed: PairCreateArgs = parse_args(args)?;
+                let surface = validate_pair_surface(&parsed.surface)?;
+                if let Some(ttl) = parsed.ttl_secs
+                    && !(30..=120).contains(&ttl)
+                {
+                    return Err(McpError::FrameInvalid {
+                        reason: "ttl_secs must be within 30..=120".to_owned(),
+                    });
+                }
+                to_value(&self.backend.create_pair(surface, parsed.ttl_secs)?)
+            }
+            "srx.pair.revoke" => {
+                let parsed: PairRevokeArgs = parse_args(args)?;
+                validate_identifier("device_id", &parsed.device_id)?;
+                to_value(&self.backend.revoke_pair(&parsed.device_id)?)
             }
             other => Err(McpError::ToolNotFound {
                 server_id: APP_CONTROL_SERVER_ID.to_owned(),
