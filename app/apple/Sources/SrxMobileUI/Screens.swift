@@ -3070,10 +3070,12 @@ private struct PdfKitPreviewView: NSViewRepresentable {
 struct QuotaScreen: View {
     @ObservedObject var store: SharbhStore
     let palette: SrxThemeColors
+    @State private var switchScope: String = "default"
 
     var body: some View {
         let minTarget = CGFloat(max(44, Int(store.appearance.touchTargetIosPt)))
         let nowNs = QuotaFormatting.currentNowNs(pool: store.poolStatus, summary: store.quotaSummary)
+        let activeSessionId = store.selectedChatSessionId ?? store.chatSessions.first?.sessionId
         List {
             Section("Subscription Quota") {
                 if let q = store.quotaSummary {
@@ -3154,6 +3156,18 @@ struct QuotaScreen: View {
                             .foregroundStyle(Color(srxHex: palette.errorHex))
                             .frame(minHeight: minTarget, alignment: .leading)
                     }
+                    if !store.client.tvKiosk, activeSessionId != nil {
+                        HStack(spacing: 6) {
+                            ForEach([("default", "Default"), ("pin_thread", "This thread"), ("next_turn", "Next turn")], id: \.0) { value, label in
+                                Button(label) {
+                                    switchScope = value
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(switchScope == value ? Color(srxHex: palette.accentHex) : .secondary)
+                                .frame(minHeight: minTarget)
+                            }
+                        }
+                    }
                     ForEach(pool.accounts, id: \.accountFp) { acct in
                         let effStatus = QuotaFormatting.effectiveAccountStatus(acct, nowNs: nowNs)
                         let drainLabel = acct.draining ? "Undrain" : "Drain"
@@ -3177,7 +3191,17 @@ struct QuotaScreen: View {
                                     .buttonStyle(.bordered)
                                     .frame(minHeight: minTarget)
                                     Button("Switch") {
-                                        Task { await store.runPoolAction(action: "switch", provider: acct.provider, accountFp: acct.accountFp) }
+                                        let resolvedScope = (activeSessionId != nil) ? switchScope : "default"
+                                        let resolvedSid = (resolvedScope == "default") ? nil : activeSessionId
+                                        Task {
+                                            await store.runPoolAction(
+                                                action: "switch",
+                                                provider: acct.provider,
+                                                accountFp: acct.accountFp,
+                                                scope: resolvedScope,
+                                                sessionId: resolvedSid
+                                            )
+                                        }
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .frame(minHeight: minTarget)

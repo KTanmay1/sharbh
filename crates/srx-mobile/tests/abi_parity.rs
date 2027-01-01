@@ -1052,6 +1052,30 @@ fn native_ui_wires_quota_pool_and_tv_kiosk_guard() {
             && gateway_kt.contains("body.put(\"session_id\", sessionId)"),
         "GatewayClient.kt missing scoped pool action fields"
     );
+    assert!(
+        screens_swift.contains("\"pin_thread\"") && screens_swift.contains("\"next_turn\""),
+        "Screens.swift missing scoped switch controls"
+    );
+    assert!(
+        sharbh_kt.contains("\"pin_thread\"") && sharbh_kt.contains("\"next_turn\""),
+        "SharbhApp.kt missing scoped switch controls"
+    );
+    let swift_detect = models_swift
+        .find("func detectRotation(")
+        .map(|i| &models_swift[i..])
+        .unwrap_or("");
+    assert!(
+        swift_detect.contains("effectiveAccountStatus("),
+        "Models.swift detectRotation must use effectiveAccountStatus"
+    );
+    let kt_detect = models_kt
+        .find("fun detectRotation(")
+        .map(|i| &models_kt[i..])
+        .unwrap_or("");
+    assert!(
+        kt_detect.contains("effectiveAccountStatus("),
+        "Models.kt detectRotation must use effectiveAccountStatus"
+    );
 
     for token in [
         "refreshQuotaAndPool",

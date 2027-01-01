@@ -5450,17 +5450,21 @@ private fun QuotaScreen(
     var rotationNotice by remember { mutableStateOf<dev.sharbh.app.net.QuotaFormatting.QuotaRotationNotice?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
+    var switchScope by remember { mutableStateOf("default") }
+    var activeSessionId by remember { mutableStateOf<String?>(null) }
     fun dispatchPoolAction(
         action: String,
         provider: String,
         accountFp: String,
         clearNotice: Boolean = false,
         trustRing: String? = null,
+        overrideScope: String? = null,
+        sessionId: String? = null,
     ) {
         scope.launch {
             val res = runCatching {
                 withContext(Dispatchers.IO) {
-                    client.runPoolAction(action, provider, accountFp, trustRing)
+                    client.runPoolAction(action, provider, accountFp, trustRing, overrideScope, sessionId)
                 }
             }
             res.fold(
@@ -5483,6 +5487,9 @@ private fun QuotaScreen(
         val (nextQuota, nextPool) = withContext(Dispatchers.IO) {
             runCatching { client.fetchQuotaSummary() }.getOrNull() to
                 runCatching { client.fetchPoolStatus() }.getOrNull()
+        }
+        activeSessionId = withContext(Dispatchers.IO) {
+            runCatching { client.listChatSessions().firstOrNull()?.sessionId }.getOrNull()
         }
         quotaSummary = nextQuota
         poolStatus = nextPool
@@ -5612,6 +5619,25 @@ private fun QuotaScreen(
                     }
                 }
             }
+            if (!client.tvKiosk && activeSessionId != null) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("default" to "Default", "pin_thread" to "This thread", "next_turn" to "Next turn").forEach { (value, label) ->
+                            if (switchScope == value) {
+                                Button(
+                                    modifier = Modifier.minimumInteractiveComponentSize(),
+                                    onClick = { switchScope = value },
+                                ) { Text(label) }
+                            } else {
+                                OutlinedButton(
+                                    modifier = Modifier.minimumInteractiveComponentSize(),
+                                    onClick = { switchScope = value },
+                                ) { Text(label) }
+                            }
+                        }
+                    }
+                }
+            }
             items(pool.accounts) { acct ->
                 val effStatus = dev.sharbh.app.net.QuotaFormatting.effectiveAccountStatus(acct, nowNs)
                 val drainLabel = if (acct.draining) "Undrain" else "Drain"
@@ -5641,7 +5667,15 @@ private fun QuotaScreen(
                                 Button(
                                     modifier = Modifier.minimumInteractiveComponentSize(),
                                     onClick = {
-                                        dispatchPoolAction("switch", acct.provider, acct.accountFp)
+                                        val resolvedScope = if (activeSessionId != null) switchScope else "default"
+                                        val resolvedSid = if (resolvedScope == "default") null else activeSessionId
+                                        dispatchPoolAction(
+                                            "switch",
+                                            acct.provider,
+                                            acct.accountFp,
+                                            overrideScope = resolvedScope,
+                                            sessionId = resolvedSid,
+                                        )
                                     },
                                 ) { Text("Switch") }
                             }
