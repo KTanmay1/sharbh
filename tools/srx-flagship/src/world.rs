@@ -1,13 +1,14 @@
 //! Sharbh-specific `WorldPack` implementation (`metro` runner + `vault` Match-3).
 
 use crate::core::sim::{
-    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
-    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator, DiveMutator,
-    DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator,
-    InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator, Match3Mutator,
-    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator,
-    RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator,
-    StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
+    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ChefMutator,
+    ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator,
+    DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
+    HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
+    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
+    RaidMutator, RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator,
+    StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
+    WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -191,6 +192,10 @@ impl WorldPack for SharbhWorld {
         "CYBER DISC"
     }
 
+    fn chef_title(self) -> &'static str {
+        "CYBER CHEF"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -365,6 +370,10 @@ impl WorldPack for SharbhWorld {
 
     fn disc_mutator(self) -> DiscMutator {
         DiscMutator::CedarRicochet
+    }
+
+    fn chef_mutator(self) -> ChefMutator {
+        ChefMutator::CedarPepper
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -612,6 +621,10 @@ impl WorldPack for SharbhWorld {
 
     fn disc_caption_start(self) -> &'static str {
         "A/D move deck, Space throws disc, S parries, B triggers Cedar Ricochet."
+    }
+
+    fn chef_caption_start(self) -> &'static str {
+        "A/D walk, W/S ladders, E pepper cloud, B triggers Cedar Pepper."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

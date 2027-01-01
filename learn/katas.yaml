@@ -88,3 +88,5 @@ kata: 43-gate-altitude-clear|developer|beginner|rustc_test|main.rs|checks_ship_a
 hint: 43-gate-altitude-clear|Combine gap_low <= gap_high && alt >= gap_low && alt <= gap_high.
 kata: 44-disc-wall-reflect|developer|beginner|rustc_test|main.rs|reflects_disc_velocity_on_wall_impact_safely|Reflect Disc Velocity Safely|Negate vx when hit_x_wall is true and vy when hit_y_wall is true using saturating_neg.
 hint: 44-disc-wall-reflect|Use vx.saturating_neg() and vy.saturating_neg() so i32::MIN never overflows.
+kata: 45-slab-step-drop|developer|beginner|rustc_test|main.rs|triggers_slab_drop_only_when_all_segments_stepped|Trigger Ingredient Slab Drop|Return true only when segment_count > 0 and segments_hit >= segment_count.
+hint: 45-slab-step-drop|Guard segment_count > 0 before comparing segments_hit >= segment_count.
