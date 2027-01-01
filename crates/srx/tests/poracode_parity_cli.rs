@@ -1506,6 +1506,233 @@ mod unix_mcp_live_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn srx_mcp_app_control_live_schedules_and_subagents() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let Some(srxd_bin) = find_sibling_bin("srxd") else {
+            eprintln!("skipping live schedule/subagent test: sibling srxd binary not yet built");
+            return Ok(());
+        };
+        if find_sibling_bin("srx-mcp").is_none() {
+            eprintln!(
+                "skipping live schedule/subagent test: sibling srx-mcp binary not yet built"
+            );
+            return Ok(());
+        }
+
+        let state_dir = temp_dir("sc-s")?;
+        let repo_dir = temp_dir("sc-r")?;
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+
+        let srxd = Command::new(&srxd_bin)
+            .args(["--state-dir", &state_str, "--workspace", &repo_str])
+            .spawn()?;
+
+        struct DaemonGuard {
+            child: Option<std::process::Child>,
+            state_dir: std::path::PathBuf,
+            repo_dir: std::path::PathBuf,
+            state_str: String,
+        }
+        impl Drop for DaemonGuard {
+            fn drop(&mut self) {
+                let _ = run_srx(&["daemon", "stop", "--state-dir", &self.state_str]);
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.state_dir);
+                let _ = std::fs::remove_dir_all(&self.repo_dir);
+            }
+        }
+        let _guard = DaemonGuard {
+            child: Some(srxd),
+            state_dir: state_dir.clone(),
+            repo_dir: repo_dir.clone(),
+            state_str: state_str.clone(),
+        };
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !sock.exists() {
+            return Err("srxd did not bind client.sock within 5s".into());
+        }
+
+        let plan_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "plan",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let unapproved_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let approved_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--human-approved",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+
+        // 1. Plan mode allows read-only list tools, denies spawn/toggle.
+        let r_plan = run_app_control_ndjson(
+            &plan_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.schedule.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.subagent.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srx.subagent.spawn","arguments":{"type_name":"research","role":"scout","prompt":"check"}}}"#,
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"srx.schedule.toggle","arguments":{"automation_id":"00000000-0000-0000-0000-000000000001","enabled":false}}}"#,
+            ],
+        )?;
+        assert_eq!(r_plan.len(), 4);
+        assert!(!is_denied_response(&r_plan[0]));
+        assert!(!is_denied_response(&r_plan[1]));
+        assert!(is_denied_response(&r_plan[2]));
+        assert!(is_denied_response(&r_plan[3]));
+
+        // 2. Live schedule lifecycle: create -> list -> toggle -> run_now -> deny delete -> delete -> list empty.
+        let r_create = run_app_control_ndjson(
+            &approved_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.schedule.create","arguments":{"name":"parity-cron","cron_expr":"0 4 * * *","prompt":"daily audit"}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.schedule.list","arguments":{}}}"#,
+            ],
+        )?;
+        assert_eq!(r_create.len(), 2);
+        assert!(
+            !is_denied_response(&r_create[0]),
+            "schedule.create failed: {}",
+            r_create[0]
+        );
+        let sched_id = r_create[0]["result"]["structuredContent"]["schedule_id"]
+            .as_str()
+            .ok_or("missing schedule_id")?
+            .to_owned();
+        assert!(r_create[1].to_string().contains(&sched_id));
+
+        let toggle_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.schedule.toggle","arguments":{{"automation_id":"{sched_id}","enabled":false}}}}}}"#
+        );
+        let run_req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"srx.schedule.run_now","arguments":{{"automation_id":"{sched_id}"}}}}}}"#
+        );
+        let r_ops = run_app_control_ndjson(&approved_args, &[&toggle_req, &run_req])?;
+        assert_eq!(r_ops.len(), 2);
+        assert!(!is_denied_response(&r_ops[0]), "toggle failed: {}", r_ops[0]);
+        assert_eq!(
+            r_ops[0]["result"]["structuredContent"]["enabled"].as_bool(),
+            Some(false)
+        );
+        assert!(!is_denied_response(&r_ops[1]), "run_now failed: {}", r_ops[1]);
+        assert!(r_ops[1]["result"]["structuredContent"]["last_run_ns"].is_i64());
+
+        let del_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.schedule.delete","arguments":{{"automation_id":"{sched_id}"}}}}}}"#
+        );
+        let r_del_deny = run_app_control_ndjson(&unapproved_args, &[&del_req])?;
+        assert!(is_denied_response(&r_del_deny[0]));
+
+        let r_del = run_app_control_ndjson(
+            &approved_args,
+            &[
+                &del_req,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.schedule.list","arguments":{}}}"#,
+            ],
+        )?;
+        assert_eq!(
+            r_del[0]["result"]["structuredContent"]["deleted"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            r_del[1]["result"]["structuredContent"]
+                .as_array()
+                .map(Vec::len),
+            Some(0)
+        );
+
+        // 3. Live subagent lifecycle: spawn (branch, secret scrubbed) -> list -> message -> deny kill -> kill -> list empty.
+        let r_sa = run_app_control_ndjson(
+            &approved_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.subagent.spawn","arguments":{"type_name":"research","role":"scout","prompt":"token=sk-proj-1234567890abcdefghijklmnop","workspace_mode":"branch"}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.subagent.list","arguments":{}}}"#,
+            ],
+        )?;
+        assert_eq!(r_sa.len(), 2);
+        assert!(!is_denied_response(&r_sa[0]), "spawn failed: {}", r_sa[0]);
+        assert!(!r_sa[0].to_string().contains("sk-proj-"));
+        let cid = r_sa[0]["result"]["structuredContent"]["conversation_id"]
+            .as_str()
+            .ok_or("missing conversation_id")?
+            .to_owned();
+        assert_eq!(
+            r_sa[0]["result"]["structuredContent"]["workspace_mode"].as_str(),
+            Some("branch")
+        );
+        assert!(r_sa[1].to_string().contains(&cid));
+
+        let msg_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.subagent.message","arguments":{{"conversation_id":"{cid}","message":"follow up token=sk-proj-1234567890abcdefghijklmnop"}}}}}}"#
+        );
+        let r_msg = run_app_control_ndjson(&approved_args, &[&msg_req])?;
+        assert!(!is_denied_response(&r_msg[0]), "message failed: {}", r_msg[0]);
+        assert_eq!(
+            r_msg[0]["result"]["structuredContent"]["inbox_len"].as_u64(),
+            Some(2)
+        );
+
+        let kill_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.subagent.kill","arguments":{{"conversation_id":"{cid}"}}}}}}"#
+        );
+        let r_kill_deny = run_app_control_ndjson(&unapproved_args, &[&kill_req])?;
+        assert!(is_denied_response(&r_kill_deny[0]));
+
+        let r_kill = run_app_control_ndjson(
+            &approved_args,
+            &[
+                &kill_req,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.subagent.list","arguments":{}}}"#,
+            ],
+        )?;
+        assert_eq!(
+            r_kill[0]["result"]["structuredContent"]["killed_count"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(
+            r_kill[1]["result"]["structuredContent"]
+                .as_array()
+                .map(Vec::len),
+            Some(0)
+        );
+
+        Ok(())
+    }
 }
 
 #[test]
