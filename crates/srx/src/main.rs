@@ -2623,6 +2623,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         },
         _ => None,
     };
+    if let Some(slug) = cli.theme.as_deref()
+        && ThemeRef::from_slug(slug).is_none()
+    {
+        let suggestion = closest_theme_slug(slug);
+        return Err(format!(
+            "Unknown theme slug '{slug}'. Did you mean '{suggestion}'?"
+        ));
+    }
     let theme_ctx = resolve_cli_theme(
         cli.theme.as_deref(),
         cli.cvd_safe,
