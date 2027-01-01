@@ -754,7 +754,25 @@ impl DaemonRuntime {
                     .map(|p| sanitize_session_title(&format!("Fork: {}", p.title), 120))
             })
             .unwrap_or_default();
-        let row = db
+        let effective_worktree_id = match req
+            .worktree_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(trimmed) => {
+                let raw = req.worktree_id.as_deref().unwrap_or(trimmed);
+                if trimmed.len() > 128
+                    || trimmed.chars().any(char::is_whitespace)
+                    || has_unsafe_opencode_field_char(raw)
+                {
+                    return Err(DaemonError::BadRequest("invalid worktree_id".to_owned()));
+                }
+                Some(trimmed.to_owned())
+            }
+            None => parent_row.as_ref().and_then(|p| p.worktree_id.clone()),
+        };
+        let mut row = db
             .create_chat_session(
                 sid,
                 parent,
@@ -767,6 +785,12 @@ impl DaemonRuntime {
                 now_ns,
             )
             .map_err(|e| DaemonError::Store(e.to_string()))?;
+        if let Some(ref wt_id) = effective_worktree_id {
+            let _ = db
+                .update_session_bindings(&sid, Some(wt_id.as_str()), None, None)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+            row.worktree_id = Some(wt_id.clone());
+        }
         if let Some(parent_sid) = parent {
             let parent_nodes = db
                 .list_session_nodes(parent_sid)
@@ -4480,7 +4504,17 @@ mod tests {
             title: None,
             agent_mode: Some("Plan".to_owned()),
             parent_session_id: None,
+            worktree_id: Some("wt-alpha".to_owned()),
         })?;
+        assert_eq!(parent_sess.worktree_id.as_deref(), Some("wt-alpha"));
+        assert_eq!(
+            rt.handle_chat_session_list(false)?
+                .into_iter()
+                .find(|s| s.session_id == parent_sess.session_id)
+                .and_then(|s| s.worktree_id)
+                .as_deref(),
+            Some("wt-alpha")
+        );
         assert!(parent_sess.title.is_empty());
         // Read-only /btw must not auto-title the session.
         let _ = rt.handle_chat_prompt(&ChatPromptReq {
@@ -4569,7 +4603,9 @@ mod tests {
             title: None,
             agent_mode: None,
             parent_session_id: Some(parent_sess.session_id.clone()),
+            worktree_id: None,
         })?;
+        assert_eq!(forked.worktree_id.as_deref(), Some("wt-alpha"));
         assert_eq!(
             forked.parent_session_id.as_deref(),
             Some(parent_sess.session_id.as_str())
@@ -4611,6 +4647,7 @@ mod tests {
                 title: None,
                 agent_mode: None,
                 parent_session_id: Some(missing_parent),
+                worktree_id: None,
             }),
             Err(DaemonError::BadRequest(_))
         ));
@@ -4727,6 +4764,7 @@ mod tests {
             repo_id: None,
             parent_session_id: None,
             agent_mode: Some("Build".to_owned()),
+            worktree_id: None,
         })?;
         let _ = rt.handle_chat_prompt(&ChatPromptReq {
             session_id: sess.session_id.clone(),
@@ -4849,6 +4887,7 @@ mod tests {
             repo_id: None,
             parent_session_id: None,
             agent_mode: Some("Build".to_owned()),
+            worktree_id: None,
         })?;
         let _ = rt.handle_chat_prompt(&ChatPromptReq {
             session_id: sess.session_id.clone(),
@@ -5726,6 +5765,7 @@ mod tests {
             title: Some("Wave 24".to_owned()),
             agent_mode: Some("Build".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
 
         // Valid move succeeds; unsafe targets fail closed.
@@ -5840,6 +5880,7 @@ mod tests {
             title: Some("Wave 25".to_owned()),
             agent_mode: Some("Build".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
         let exported = rt.handle_chat_session_export(&ChatSessionIdReq {
             session_id: sess.session_id,
@@ -5854,6 +5895,7 @@ mod tests {
             title: Some("Workspace path".to_owned()),
             agent_mode: Some("Build".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
         let path_export = rt.handle_chat_session_export(&ChatSessionIdReq {
             session_id: in_workspace.session_id,
@@ -5992,6 +6034,7 @@ mod tests {
             title: Some("Wave 26".to_owned()),
             agent_mode: Some("plan".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
         assert_eq!(sess.agent_mode, "Plan");
         for bad_create in [
@@ -6000,18 +6043,35 @@ mod tests {
                 title: None,
                 agent_mode: None,
                 parent_session_id: None,
+                worktree_id: None,
             },
             ChatSessionCreateReq {
                 repo_id: Some("repo\u{202E}bad".to_owned()),
                 title: None,
                 agent_mode: None,
                 parent_session_id: None,
+                worktree_id: None,
             },
             ChatSessionCreateReq {
                 repo_id: None,
                 title: None,
                 agent_mode: Some("Root".to_owned()),
                 parent_session_id: None,
+                worktree_id: None,
+            },
+            ChatSessionCreateReq {
+                repo_id: None,
+                title: None,
+                agent_mode: None,
+                parent_session_id: None,
+                worktree_id: Some("wt bad".to_owned()),
+            },
+            ChatSessionCreateReq {
+                repo_id: None,
+                title: None,
+                agent_mode: None,
+                parent_session_id: None,
+                worktree_id: Some("wt\u{202E}1".to_owned()),
             },
         ] {
             assert!(matches!(
@@ -6098,6 +6158,7 @@ mod tests {
             title: Some("Wave 27".to_owned()),
             agent_mode: Some("Build".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
 
         // Valid /btw prompt passes; unsafe agent_mode, model_id, and attachment fields fail closed.
@@ -6746,6 +6807,7 @@ mod tests {
             title: None,
             agent_mode: Some("Build".to_owned()),
             parent_session_id: None,
+            worktree_id: None,
         })?;
 
         // Initial /btw on empty session: zero nodes, zero inbox rows, empty title, no fake stub.

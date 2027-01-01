@@ -32492,6 +32492,7 @@ mod editor_web_tests {
                 title: None,
                 agent_mode: None,
                 parent_session_id: None,
+                worktree_id: None,
             })
             .is_err()
         );
@@ -32501,6 +32502,7 @@ mod editor_web_tests {
                 title: None,
                 agent_mode: Some("Root".to_owned()),
                 parent_session_id: None,
+                worktree_id: None,
             })
             .is_err()
         );

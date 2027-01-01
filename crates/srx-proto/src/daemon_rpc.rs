@@ -2529,6 +2529,8 @@ pub struct ChatSessionCreateReq {
     pub agent_mode: Option<String>,
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
 }
 
 /// Request payload for `CMD_CHAT_SESSION_LIST` (`0x0081`).
@@ -5154,6 +5156,24 @@ mod opencode_phase1_tests {
         assert!(!sess_json.contains("worktree_id"));
         assert!(!sess_json.contains("terminal_session_id"));
         assert!(!sess_json.contains("browser_profile_id"));
+
+        let legacy_create = r#"{"repo_id":null,"title":"t","agent_mode":"Build","parent_session_id":null}"#;
+        let dec_create: ChatSessionCreateReq =
+            serde_json::from_str(legacy_create).unwrap_or_default();
+        assert_eq!(dec_create.worktree_id, None);
+        assert!(
+            !serde_json::to_string(&dec_create)
+                .unwrap_or_default()
+                .contains("worktree_id")
+        );
+        let bound_create = ChatSessionCreateReq {
+            worktree_id: Some(String::from("wt-1")),
+            ..dec_create
+        };
+        let bound_json = serde_json::to_string(&bound_create).unwrap_or_default();
+        let bound_back: ChatSessionCreateReq =
+            serde_json::from_str(&bound_json).unwrap_or_default();
+        assert_eq!(bound_back.worktree_id.as_deref(), Some("wt-1"));
 
         let rev = ChatRevertReq {
             session_id: String::from("s1"),

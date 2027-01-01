@@ -1141,6 +1141,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                     title: None,
                     agent_mode,
                     parent_session_id: Some(id.clone()),
+                    worktree_id: None,
                 },
             )?;
             if json {

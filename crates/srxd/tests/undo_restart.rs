@@ -151,6 +151,7 @@ fn chat_undo_with_locked_keyring_keeps_transcript_nodes() -> TestResult {
         repo_id: None,
         parent_session_id: None,
         agent_mode: Some("Build".to_owned()),
+        worktree_id: None,
     })?;
     let _ = first.handle_chat_prompt(&ChatPromptReq {
         session_id: sess.session_id.clone(),
@@ -278,6 +279,7 @@ fn open_chat(
         repo_id: None,
         parent_session_id: None,
         agent_mode: Some("Build".to_owned()),
+        worktree_id: None,
     })?;
     Ok((runtime, session.session_id))
 }

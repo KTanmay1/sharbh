@@ -3041,6 +3041,7 @@ mod unix_desktop_tests {
                 title: Some("Workbench Live".to_owned()),
                 agent_mode: None,
                 parent_session_id: None,
+                worktree_id: None,
             })
             .unwrap_or_else(|e| panic!("create_chat_session failed: {e}"));
         assert!(!session.session_id.is_empty());
