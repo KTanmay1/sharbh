@@ -1588,6 +1588,7 @@ pub(crate) fn guide_eyebrow(slug: &str) -> Option<&'static str> {
         "canvas" => Some("Guide &middot; Minimal Canvas"),
         "critique" => Some("Guide &middot; Auto-Discovery Review"),
         "havo" => Some("Guide &middot; Self-Improving ADE &amp; HAVO"),
+        "envelopes" => Some("Guide &middot; Delegated Policy Envelopes"),
         "storage" => Some("Guide &middot; Disk-Bounded Workflow"),
         "contracts" => Some("Guide &middot; Cross-Repo Contracts"),
         "repro" => Some("Guide &middot; Causal Incident Reproducers"),

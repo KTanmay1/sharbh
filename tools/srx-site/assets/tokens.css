@@ -1576,7 +1576,7 @@ table code { overflow-wrap: normal; white-space: nowrap; }
 }
 .home-band[data-band="1"] {
   border-top: 0;
-  padding-block: clamp(2.5rem, 5vw, 4rem);
+  padding-block: var(--nx-band-py);
 }
 .home-band + .home-band { margin-top: 0; }
 
