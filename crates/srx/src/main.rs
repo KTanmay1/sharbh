@@ -203,9 +203,9 @@ struct Cli {
     /// Default model ID for chat turns.
     #[arg(short = 'm', long = "model")]
     model: Option<String>,
-    /// Default agent mode (`Build`, `Plan`, `General`, `Explore`).
-    #[arg(long = "agent", default_value = "Build")]
-    agent_mode: String,
+    /// Default agent mode (`Build`, `Plan`, `General`, `Explore`) for headless prompts.
+    #[arg(long = "agent")]
+    agent_mode: Option<String>,
     /// Export flat schema-1 reference facts YAML for golden parity tests.
     #[arg(long = "export-reference-facts", hide = true)]
     export_reference_facts: bool,
@@ -840,8 +840,8 @@ enum AgentCommands {
         continue_last: bool,
         #[arg(short = 'm', long)]
         model: Option<String>,
-        #[arg(long, default_value = "Build")]
-        agent: String,
+        #[arg(long)]
+        agent: Option<String>,
         #[arg(long, default_value = "steer")]
         delivery: String,
         #[arg(long)]
@@ -2323,6 +2323,39 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             }
             let mode = normalize_headless_mode(cli.mode.as_deref(), trimmed)?;
+            // `--agent` names the agent mode, as `srx chat` does. Resolve it with
+            // `--mode` and refuse a pair that selects different modes, before any
+            // daemon work, so a read-only run never turns into one that can edit.
+            let explicit_agent = match cli.agent_mode.as_deref() {
+                Some(raw) => Some(opencode_cli::validate_cli_agent_mode(raw)?),
+                None => None,
+            };
+            let mode_flag = cli
+                .mode
+                .is_some()
+                .then(|| headless_mode_agent(mode).to_owned());
+            let daemon_agent_mode: String = match resolve_agent_mode(explicit_agent, mode_flag) {
+                AgentModeChoice::Conflict { mode: m, agent: a } => {
+                    eprintln!(
+                        "--mode selects {m} but --agent selects {a}. Pass only one, or make them agree."
+                    );
+                    return Ok(ExitCode::from(2));
+                }
+                AgentModeChoice::Resolved(resolved) => {
+                    if cli.agent_mode.is_none() && cli.mode.is_none() {
+                        headless_mode_agent(mode).to_owned()
+                    } else {
+                        resolved
+                    }
+                }
+            };
+            // `--agent` decides the mode of the turn, so the output names it. Else keep the
+            // value of `--mode` or of the slash command.
+            let shown_mode = if cli.agent_mode.is_some() {
+                daemon_agent_mode.as_str()
+            } else {
+                mode
+            };
             let validated_model = match cli.model.as_deref() {
                 Some(raw) => Some(validate_headless_model_id(raw)?),
                 None => None,
@@ -2337,12 +2370,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             client::ensure_daemon_running_with_options(&state_dir, &workspace_root, cli.safe_mode)
                 .map_err(|err| format!("failed to connect to srxd: {err}"))?;
-            let daemon_agent_mode = match mode {
-                "Plan" => "Plan",
-                "Explore" => "Explore",
-                "General" => "General",
-                _ => "Build",
-            };
             let existing_session_id = match validated_session_id {
                 None if cli.continue_last => opencode_cli::newest_chat_session_id(&state_dir)?,
                 explicit => explicit,
@@ -2371,7 +2398,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     "{}",
                     serde_json::json!({
                         "event": "prompt_accepted",
-                        "mode": mode,
+                        "mode": shown_mode,
                         "model": model,
                         "thinking": thinking,
                         "sandbox": cli.sandbox,
@@ -2520,7 +2547,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         "{}",
                         serde_json::json!({
                             "prompt": prompt_text,
-                            "mode": mode,
+                            "mode": shown_mode,
                             "model": effective_model,
                             "thinking": thinking,
                             "sandbox": cli.sandbox,
@@ -2537,7 +2564,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         "{}",
                         serde_json::json!({
                             "event": "prompt_completed",
-                            "mode": mode,
+                            "mode": shown_mode,
                             "model": effective_model,
                             "thinking": thinking,
                             "session_id": sid,
@@ -3246,12 +3273,35 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let _ = init::harvest_and_isolate_provider_keys(&sd);
                 let text = prompt.join(" ");
                 let use_json = json || cli.output_format.eq_ignore_ascii_case("json");
+                // Resolve the agent mode from `--agent` and the global `--mode`,
+                // and refuse a pair that disagrees, so `srx chat --mode plan` stays
+                // read-only instead of silently running as Build.
+                let explicit_agent = match agent.as_deref() {
+                    Some(raw) => Some(opencode_cli::validate_cli_agent_mode(raw)?),
+                    None => None,
+                };
+                let mode_flag = match cli.mode.as_deref() {
+                    Some(raw) => Some(
+                        headless_mode_agent(normalize_headless_mode(Some(raw), text.trim())?)
+                            .to_owned(),
+                    ),
+                    None => None,
+                };
+                let resolved_agent = match resolve_agent_mode(explicit_agent, mode_flag) {
+                    AgentModeChoice::Conflict { mode: m, agent: a } => {
+                        eprintln!(
+                            "--mode selects {m} but --agent selects {a}. Pass only one, or make them agree."
+                        );
+                        return Ok(ExitCode::from(2));
+                    }
+                    AgentModeChoice::Resolved(resolved) => resolved,
+                };
                 opencode_cli::run_chat_prompt(
                     text,
                     session.or(cli.session_id),
                     continue_last || cli.continue_last,
                     model.or(cli.model),
-                    agent,
+                    resolved_agent,
                     &delivery,
                     btw,
                     use_json,
@@ -10066,6 +10116,42 @@ mod cli_docs_parity_tests {
     }
 
     #[test]
+    fn resolve_agent_mode_honors_both_flags_and_rejects_conflict() {
+        use super::{AgentModeChoice, headless_mode_agent, resolve_agent_mode};
+
+        // Plan and Explore stay read-only; Fast/Agent map to Build.
+        assert_eq!(headless_mode_agent("Plan"), "Plan");
+        assert_eq!(headless_mode_agent("Explore"), "Explore");
+        assert_eq!(headless_mode_agent("General"), "General");
+        assert_eq!(headless_mode_agent("Fast"), "Build");
+        assert_eq!(headless_mode_agent("Agent"), "Build");
+
+        assert_eq!(
+            resolve_agent_mode(Some("Plan".to_owned()), None),
+            AgentModeChoice::Resolved("Plan".to_owned())
+        );
+        assert_eq!(
+            resolve_agent_mode(None, Some("Plan".to_owned())),
+            AgentModeChoice::Resolved("Plan".to_owned())
+        );
+        assert_eq!(
+            resolve_agent_mode(None, None),
+            AgentModeChoice::Resolved("Build".to_owned())
+        );
+        assert_eq!(
+            resolve_agent_mode(Some("Plan".to_owned()), Some("Plan".to_owned())),
+            AgentModeChoice::Resolved("Plan".to_owned())
+        );
+        assert_eq!(
+            resolve_agent_mode(Some("Build".to_owned()), Some("Plan".to_owned())),
+            AgentModeChoice::Conflict {
+                mode: "Plan".to_owned(),
+                agent: "Build".to_owned()
+            }
+        );
+    }
+
+    #[test]
     fn headless_prompt_validators_fail_closed() {
         use super::{
             MAX_HEADLESS_ADD_DIRS, MAX_HEADLESS_ID_BYTES, MAX_HEADLESS_PROMPT_BYTES,
@@ -10188,6 +10274,43 @@ fn normalize_headless_mode(
     } else {
         "Build"
     })
+}
+
+/// Maps a normalized headless `--mode` to the agent mode it runs under. Plan and
+/// Explore are read-only; General runs as General; every other mode is Build.
+fn headless_mode_agent(mode: &str) -> &'static str {
+    match mode {
+        "Plan" => "Plan",
+        "Explore" => "Explore",
+        "General" => "General",
+        _ => "Build",
+    }
+}
+
+/// Outcome of resolving the agent mode from `--agent` and `--mode`.
+#[derive(Debug, PartialEq, Eq)]
+enum AgentModeChoice {
+    /// The turn runs under this agent mode.
+    Resolved(String),
+    /// `--mode` and `--agent` select different modes.
+    Conflict { mode: String, agent: String },
+}
+
+/// Resolves the agent mode for a headless or chat turn. `explicit_agent` is the
+/// validated `--agent`; `mode_agent` is the agent that an explicit `--mode`
+/// selects, or `None` when the caller passed no `--mode`. An explicit `--agent`
+/// wins. With only `--mode`, its agent runs. With neither, the turn runs as
+/// Build. A pair that disagrees is a conflict.
+fn resolve_agent_mode(
+    explicit_agent: Option<String>,
+    mode_agent: Option<String>,
+) -> AgentModeChoice {
+    match (explicit_agent, mode_agent) {
+        (Some(agent), Some(mode)) if agent != mode => AgentModeChoice::Conflict { mode, agent },
+        (Some(agent), _) => AgentModeChoice::Resolved(agent),
+        (None, Some(mode)) => AgentModeChoice::Resolved(mode),
+        (None, None) => AgentModeChoice::Resolved("Build".to_owned()),
+    }
 }
 
 fn normalize_headless_thinking(raw: Option<&str>) -> Result<&'static str, String> {

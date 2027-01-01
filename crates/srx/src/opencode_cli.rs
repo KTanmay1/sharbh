@@ -4706,7 +4706,7 @@ fn validate_cli_compact_ratio(ratio_pct: Option<u8>) -> Result<Option<u8>, Strin
     Ok(ratio_pct)
 }
 
-fn validate_cli_agent_mode(mode: &str) -> Result<String, String> {
+pub(crate) fn validate_cli_agent_mode(mode: &str) -> Result<String, String> {
     if has_unsafe_cli_char(mode) {
         return Err("agent_mode contains invalid characters.".to_owned());
     }
