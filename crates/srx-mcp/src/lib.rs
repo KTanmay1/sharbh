@@ -86,9 +86,11 @@ pub use policy::{
     scrub_mcp_json_value, scrub_mcp_text, validate_app_manifest, validate_launcher,
 };
 pub use remote::{
-    OAUTH_PROXY_GRANT_TIMEOUT_SECS, ProxyOAuthRefreshPlan, RemoteMcpTransport,
-    TaintedReverseRpcFrame, build_remote_pkce_authorize_url, gate_inbound_reverse_rpc,
-    prepare_proxy_oauth_refresh, prepare_remote_oauth_discovery, resolve_remote_bearer_from_vault,
+    OAUTH_PROXY_GRANT_TIMEOUT_SECS, ProxyOAuthRefreshOutcome, ProxyOAuthRefreshPlan,
+    RemoteMcpTransport, TaintedReverseRpcFrame, build_remote_pkce_authorize_url,
+    gate_inbound_reverse_rpc, invoke_proxy_oauth_refresh, prepare_proxy_oauth_refresh,
+    prepare_proxy_oauth_refresh_for_endpoint, prepare_remote_oauth_discovery,
+    resolve_remote_bearer_from_vault,
 };
 pub use serve::{ServedToolDef, ServedToolGate, ServedToolGateConfig};
 pub use skill::{

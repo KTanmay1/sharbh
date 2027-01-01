@@ -598,3 +598,118 @@ fn offline_mcp_cap_token_accepts_valid_and_rejects_wrong_aud_expired_or_tampered
     handle.join().map_err(|_| "server thread panicked")??;
     Ok(())
 }
+
+#[test]
+fn prepare_proxy_oauth_refresh_for_endpoint_binds_origin_and_blocks_airgap() -> TestResult {
+    let ep = RemoteMcpEndpoint {
+        scheme: "https".to_owned(),
+        host: "MCP.Example.Test".to_owned(),
+        port: 443,
+        path_prefix: "/v1/mcp".to_owned(),
+        proxy_listen_addr: "127.0.0.1:9".to_owned(),
+        allow_rule: PinnedAllowRule {
+            scheme: "https".to_owned(),
+            host: "mcp.example.test".to_owned(),
+            path_prefix: "/v1/mcp".to_owned(),
+            credential_slot: "keychain://srx/oauth".to_owned(),
+            account_handle_header: None,
+            require_cedar_permit: true,
+            max_redirects: 0,
+        },
+    };
+    let plan = srx_mcp::prepare_proxy_oauth_refresh_for_endpoint(
+        "keychain://srx/oauth",
+        &ep,
+        EgressTier::InternetRelay,
+        None,
+    )?;
+    assert_eq!(plan.refresh_ref, "keychain://srx/oauth");
+    assert_eq!(
+        plan.resource_uri.as_deref(),
+        Some("https://mcp.example.test")
+    );
+    assert!(!plan.allow_lan_rfc1918);
+    assert!(
+        srx_mcp::prepare_proxy_oauth_refresh_for_endpoint(
+            "keychain://srx/oauth",
+            &ep,
+            EgressTier::AirgapLocal,
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        srx_mcp::prepare_proxy_oauth_refresh_for_endpoint(
+            "env://OAUTH_TOKEN",
+            &ep,
+            EgressTier::InternetRelay,
+            None,
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn invoke_proxy_oauth_refresh_maps_exits_passes_stdin_and_scrubs_env() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("srx-mcp-refresh-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let script = dir.join("fake-proxy");
+    let capture = dir.join("stdin.json");
+    let body = format!(
+        "#!/bin/sh\nif [ \"$1\" != \"--oauth-refresh-stdin\" ]; then exit 99; fi\nif [ -n \"$SRX_TEST_SECRET\" ]; then exit 98; fi\ncat > \"{}\"\nexit \"$FAKE_EXIT\"\n",
+        capture.display()
+    );
+    std::fs::write(&script, body)?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+
+    let ep = RemoteMcpEndpoint {
+        scheme: "https".to_owned(),
+        host: "mcp.example.test".to_owned(),
+        port: 443,
+        path_prefix: "/mcp".to_owned(),
+        proxy_listen_addr: "127.0.0.1:9".to_owned(),
+        allow_rule: PinnedAllowRule {
+            scheme: "https".to_owned(),
+            host: "mcp.example.test".to_owned(),
+            path_prefix: "/mcp".to_owned(),
+            credential_slot: "keychain://srx/oauth".to_owned(),
+            account_handle_header: None,
+            require_cedar_permit: true,
+            max_redirects: 0,
+        },
+    };
+    let plan = srx_mcp::prepare_proxy_oauth_refresh_for_endpoint(
+        "keychain://srx/oauth",
+        &ep,
+        EgressTier::InternetRelay,
+        None,
+    )?;
+
+    // Build small wrapper scripts per exit code since env_clear() strips FAKE_EXIT.
+    for (code, label) in [(0, "ok"), (75, "lock"), (2, "reauth"), (1, "fail")] {
+        let wrapper = dir.join(format!("fake-proxy-{label}"));
+        let content = format!(
+            "#!/bin/sh\nif [ \"$1\" != \"--oauth-refresh-stdin\" ]; then exit 99; fi\nif [ -n \"$SRX_TEST_SECRET\" ]; then exit 98; fi\ncat > \"{}\"\nexit {code}\n",
+            capture.display()
+        );
+        std::fs::write(&wrapper, content)?;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700))?;
+        let res = srx_mcp::invoke_proxy_oauth_refresh(&wrapper, &plan);
+        match code {
+            0 => assert_eq!(res?, srx_mcp::ProxyOAuthRefreshOutcome::Refreshed),
+            75 => assert_eq!(res?, srx_mcp::ProxyOAuthRefreshOutcome::LockTimeout),
+            2 => assert_eq!(res?, srx_mcp::ProxyOAuthRefreshOutcome::ReauthRequired),
+            _ => assert!(res.is_err(), "expected error on exit {code}"),
+        }
+        let captured: serde_json::Value = serde_json::from_slice(&std::fs::read(&capture)?)?;
+        assert_eq!(captured["refresh_ref"], "keychain://srx/oauth");
+        assert_eq!(captured["resource_uri"], "https://mcp.example.test");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

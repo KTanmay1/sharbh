@@ -379,6 +379,18 @@ pub struct ProxyOAuthRefreshPlan {
     pub refresh_ref: String,
     pub egress_tier: EgressTier,
     pub allow_lan_rfc1918: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_dir: Option<String>,
+}
+
+/// Exit classification returned by `srx-proxy --oauth-refresh-stdin` (`ADR-0046`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProxyOAuthRefreshOutcome {
+    Refreshed,
+    LockTimeout,
+    ReauthRequired,
 }
 
 /// Verified and scrubbed server-initiated MCP reverse-RPC tagged `UntrustedExternal` (`ADR-0046`).
@@ -485,7 +497,126 @@ pub fn prepare_proxy_oauth_refresh(
         refresh_ref: refresh_ref.to_owned(),
         egress_tier,
         allow_lan_rfc1918: false,
+        resource_uri: None,
+        lock_dir: None,
     })
+}
+
+/// Validates and builds an RFC 8707-bound `srx-proxy --oauth-refresh-stdin` request (`ADR-0046`).
+pub fn prepare_proxy_oauth_refresh_for_endpoint(
+    refresh_ref: &str,
+    endpoint: &RemoteMcpEndpoint,
+    egress_tier: EgressTier,
+    lock_dir: Option<String>,
+) -> Result<ProxyOAuthRefreshPlan, McpError> {
+    if egress_tier == EgressTier::AirgapLocal {
+        return Err(McpError::PolicyDenied {
+            reason: "OAuth token refresh is blocked in AirgapLocal".to_owned(),
+        });
+    }
+    if !refresh_ref.starts_with("keychain://") || parse_broker_secret_ref(refresh_ref).is_err() {
+        return Err(McpError::PolicyDenied {
+            reason: "OAuth refresh_ref must be a valid keychain://service/account reference"
+                .to_owned(),
+        });
+    }
+    Ok(ProxyOAuthRefreshPlan {
+        refresh_ref: refresh_ref.to_owned(),
+        egress_tier,
+        allow_lan_rfc1918: false,
+        resource_uri: Some(canonical_remote_resource_origin(endpoint)),
+        lock_dir,
+    })
+}
+
+/// Runs `srx-proxy --oauth-refresh-stdin` with a scrubbed environment and bounded wall timeout.
+pub fn invoke_proxy_oauth_refresh(
+    proxy_bin: &Path,
+    plan: &ProxyOAuthRefreshPlan,
+) -> Result<ProxyOAuthRefreshOutcome, McpError> {
+    const MAX_STDERR_BYTES: u64 = 2 * 1024;
+    if plan.egress_tier == EgressTier::AirgapLocal {
+        return Err(McpError::PolicyDenied {
+            reason: "OAuth token refresh is blocked in AirgapLocal".to_owned(),
+        });
+    }
+    if !plan.refresh_ref.starts_with("keychain://")
+        || parse_broker_secret_ref(&plan.refresh_ref).is_err()
+    {
+        return Err(McpError::PolicyDenied {
+            reason: "OAuth refresh_ref must be a valid keychain://service/account reference"
+                .to_owned(),
+        });
+    }
+    let payload = serde_json::to_vec(plan)
+        .map_err(|e| failed(format!("failed to encode OAuth refresh plan: {e}")))?;
+    let mut command = Command::new(proxy_bin);
+    command
+        .arg("--oauth-refresh-stdin")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for name in PROXY_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let mut child = ProxyChild(
+        command
+            .spawn()
+            .map_err(|e| failed(format!("cannot start srx-proxy oauth refresh: {e}")))?,
+    );
+    if let Some(mut stdin) = child.0.stdin.take() {
+        stdin
+            .write_all(&payload)
+            .map_err(|e| failed(format!("cannot write OAuth refresh stdin: {e}")))?;
+    } else {
+        return Err(failed("srx-proxy oauth refresh stdin unavailable"));
+    }
+    let deadline =
+        std::time::Instant::now() + Duration::from_secs(OAUTH_PROXY_GRANT_TIMEOUT_SECS + 7);
+    let status = loop {
+        match child.0.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(failed("srx-proxy oauth refresh timed out"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                return Err(failed(format!(
+                    "failed waiting on srx-proxy oauth refresh: {e}"
+                )));
+            }
+        }
+    };
+    match status.code() {
+        Some(0) => Ok(ProxyOAuthRefreshOutcome::Refreshed),
+        Some(75) => Ok(ProxyOAuthRefreshOutcome::LockTimeout),
+        Some(2) => Ok(ProxyOAuthRefreshOutcome::ReauthRequired),
+        other => {
+            let mut stderr_buf = Vec::new();
+            if let Some(stderr) = child.0.stderr.take() {
+                let _ = stderr.take(MAX_STDERR_BYTES).read_to_end(&mut stderr_buf);
+            }
+            let detail: String = String::from_utf8_lossy(&stderr_buf)
+                .chars()
+                .filter(|c| !c.is_control() && !srx_proto::is_invisible_or_control(*c))
+                .take(256)
+                .collect();
+            let detail = if detail.trim().is_empty() {
+                format!("srx-proxy oauth refresh failed (exit {other:?})")
+            } else {
+                format!(
+                    "srx-proxy oauth refresh failed (exit {other:?}): {}",
+                    detail.trim()
+                )
+            };
+            Err(failed(detail))
+        }
+    }
 }
 
 fn sanitize_method_for_error(raw: &str) -> String {

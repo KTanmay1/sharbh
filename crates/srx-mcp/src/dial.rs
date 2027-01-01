@@ -26,6 +26,7 @@ srx-mcp remote - call one tool on a remote StreamableHTTP MCP server
 USAGE:
   srx-mcp remote --url https://host[:port]/path --tool <name> --egress lan|internet
       [--args <json-object>] [--credential keychain://<service>/<account>]
+      [--oauth-slot-ref keychain://<service>/<account>]
       [--risk read-only|local-reversible|local-state-write|network-read|external-mutation|destructive]
       [--mode build|plan|explore] [--pin <tool-fingerprint>] [--json]
 
@@ -41,6 +42,7 @@ The command needs the srx-proxy helper binary next to srx-mcp or in SRX_LIBEXEC_
 
 struct DialOpts {
     endpoint: RemoteMcpEndpoint,
+    oauth_slot_ref: Option<String>,
     tool: String,
     args: String,
     egress: EgressTier,
@@ -117,8 +119,8 @@ fn parse_flags(flags: &[String]) -> Result<DialOpts, String> {
             continue;
         }
         let name = match flag.as_str() {
-            "--url" | "--tool" | "--args" | "--credential" | "--egress" | "--mode" | "--risk"
-            | "--pin" => flag.as_str(),
+            "--url" | "--tool" | "--args" | "--credential" | "--oauth-slot-ref" | "--egress"
+            | "--mode" | "--risk" | "--pin" => flag.as_str(),
             // A mistyped flag can carry a secret, so print the option name only.
             other if other.starts_with("--") => {
                 let option = other.split('=').next().unwrap_or_default();
@@ -151,6 +153,11 @@ fn parse_flags(flags: &[String]) -> Result<DialOpts, String> {
     if !matches!(mode.as_str(), "build" | "plan" | "explore") {
         return Err("invalid --mode; expected build, plan, or explore".to_owned());
     }
+    let oauth_slot_ref = values.remove("--oauth-slot-ref");
+    let credential_slot = values
+        .remove("--credential")
+        .or_else(|| oauth_slot_ref.clone())
+        .unwrap_or_default();
     let (host, port, path) = parse_url(&url)?;
     let endpoint = RemoteMcpEndpoint {
         scheme: "https".to_owned(),
@@ -163,7 +170,7 @@ fn parse_flags(flags: &[String]) -> Result<DialOpts, String> {
             scheme: "https".to_owned(),
             host,
             path_prefix: path,
-            credential_slot: values.remove("--credential").unwrap_or_default(),
+            credential_slot,
             account_handle_header: None,
             require_cedar_permit: true,
             max_redirects: 0,
@@ -171,6 +178,7 @@ fn parse_flags(flags: &[String]) -> Result<DialOpts, String> {
     };
     Ok(DialOpts {
         endpoint,
+        oauth_slot_ref,
         tool,
         args: values.remove("--args").unwrap_or_else(|| "{}".to_owned()),
         egress,
@@ -330,6 +338,26 @@ fn dial(opts: &DialOpts) -> Result<(), String> {
         .map_err(text)?;
     let proxy = srx_sys::resolve_helper_bin("srx-proxy")
         .ok_or_else(|| "helper binary 'srx-proxy' not found next to srx-mcp".to_owned())?;
+    if let Some(ref slot_ref) = opts.oauth_slot_ref {
+        let plan = srx_mcp::prepare_proxy_oauth_refresh_for_endpoint(
+            slot_ref,
+            &opts.endpoint,
+            opts.egress,
+            None,
+        )
+        .map_err(text)?;
+        match srx_mcp::invoke_proxy_oauth_refresh(&proxy, &plan).map_err(text)? {
+            srx_mcp::ProxyOAuthRefreshOutcome::Refreshed => {}
+            srx_mcp::ProxyOAuthRefreshOutcome::LockTimeout => {
+                return Err("OAuth refresh lock busy (EX_TEMPFAIL 75); retry shortly".to_owned());
+            }
+            srx_mcp::ProxyOAuthRefreshOutcome::ReauthRequired => {
+                return Err(
+                    "OAuth refresh grant rejected (exit 2); re-authentication required".to_owned(),
+                );
+            }
+        }
+    }
     let transport = manager
         .connect_remote(scope.session_id, SERVER_ID, &proxy)
         .map_err(text)?;
@@ -412,6 +440,41 @@ mod tests {
         }
         assert!(parse_flags(&flags(&base[..2])).is_err());
         assert!(parse_flags(&flags(&base[2..])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn oauth_slot_ref_defaults_credential_slot_and_rejects_duplicate() -> Result<(), String> {
+        let flags = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let ok = parse_flags(&flags(&[
+            "--url",
+            "https://mcp.example.com/mcp",
+            "--tool",
+            "echo",
+            "--egress",
+            "internet",
+            "--oauth-slot-ref",
+            "keychain://srx/mcp-oauth",
+        ]))?;
+        assert_eq!(
+            ok.oauth_slot_ref.as_deref(),
+            Some("keychain://srx/mcp-oauth")
+        );
+        assert_eq!(
+            ok.endpoint.allow_rule.credential_slot,
+            "keychain://srx/mcp-oauth"
+        );
+        let dup = parse_flags(&flags(&[
+            "--url",
+            "https://mcp.example.com/mcp",
+            "--tool",
+            "echo",
+            "--oauth-slot-ref",
+            "keychain://srx/a",
+            "--oauth-slot-ref",
+            "keychain://srx/b",
+        ]));
+        assert!(dup.is_err());
         Ok(())
     }
 }

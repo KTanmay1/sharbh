@@ -1005,3 +1005,259 @@ fn apply_seccomp_filter(allow_udp: bool, allow_debugger: bool) -> Result<(), San
     }
     Ok(())
 }
+
+/// Opens an absolute, symlink-free, regular executable file with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW`
+/// and verifies ownership/permission invariants via `fstat` on the open descriptor (`ADR-0046`).
+pub fn open_pinned_executable_nofollow(
+    canonical_path: &std::path::Path,
+) -> Result<std::fs::File, SandboxSysError> {
+    if !canonical_path.is_absolute() {
+        return Err(SandboxSysError::SpawnFailed(
+            "pinned executable path must be absolute".to_owned(),
+        ));
+    }
+    let Some(path_str) = canonical_path.to_str() else {
+        return Err(SandboxSysError::SpawnFailed(
+            "pinned executable path must be valid UTF-8".to_owned(),
+        ));
+    };
+    if path_str.is_empty()
+        || path_str
+            .chars()
+            .any(|c| c.is_control() || crate::is_bidi_or_invisible(c))
+    {
+        return Err(SandboxSysError::SpawnFailed(
+            "pinned executable path contains control or invisible characters".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true)
+            .custom_flags(libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW);
+        let file = opts.open(canonical_path).map_err(|e| {
+            SandboxSysError::SpawnFailed(format!(
+                "open pinned executable {}: {e}",
+                canonical_path.display()
+            ))
+        })?;
+        let meta = file.metadata().map_err(|e| {
+            SandboxSysError::SpawnFailed(format!(
+                "fstat pinned executable {}: {e}",
+                canonical_path.display()
+            ))
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(SandboxSysError::SpawnFailed(
+                "pinned executable must be a regular file".to_owned(),
+            ));
+        }
+        if meta.len() == 0 {
+            return Err(SandboxSysError::SpawnFailed(
+                "pinned executable must not be empty".to_owned(),
+            ));
+        }
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o022 != 0 {
+            return Err(SandboxSysError::SpawnFailed(format!(
+                "pinned executable must not be group/world-writable (mode {mode:o})"
+            )));
+        }
+        if mode & 0o100 == 0 {
+            return Err(SandboxSysError::SpawnFailed(format!(
+                "pinned executable missing owner execute bit (mode {mode:o})"
+            )));
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = canonical_path;
+        Err(SandboxSysError::Unsupported(
+            "pinned executable fd open requires Unix".to_owned(),
+        ))
+    }
+}
+
+/// Replaces the current Linux process image with the executable referenced by `fd` (`fexecve`).
+#[cfg(target_os = "linux")]
+pub fn fexecve_pinned_fd(
+    fd: std::os::fd::BorrowedFd<'_>,
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+) -> Result<std::convert::Infallible, SandboxSysError> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+
+    if argv.is_empty() || argv.len() > MAX_COMMAND_ARGS {
+        return Err(SandboxSysError::SpawnFailed(
+            "fexecve argv must contain 1..=MAX_COMMAND_ARGS entries".to_owned(),
+        ));
+    }
+    let argv_c: Vec<CString> = argv
+        .iter()
+        .map(|s| {
+            CString::new(s.as_str())
+                .map_err(|_| SandboxSysError::SpawnFailed("argv contains NUL byte".to_owned()))
+        })
+        .collect::<Result<_, _>>()?;
+    let env_c: Vec<CString> = env
+        .iter()
+        .map(|(k, v)| {
+            CString::new(format!("{k}={v}"))
+                .map_err(|_| SandboxSysError::SpawnFailed("env contains NUL byte".to_owned()))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv_c.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|s| s.as_ptr()).collect();
+    env_ptrs.push(std::ptr::null());
+    #[allow(unsafe_code)]
+    // SAFETY: `fd` is borrowed and live; `argv_ptrs` and `env_ptrs` are valid null-terminated
+    // arrays pointing into live `CString` allocations in `argv_c` and `env_c`.
+    unsafe {
+        libc::fexecve(fd.as_raw_fd(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+    }
+    Err(SandboxSysError::SpawnFailed(format!(
+        "fexecve failed: {}",
+        std::io::Error::last_os_error()
+    )))
+}
+
+#[cfg(target_os = "linux")]
+struct PreparedFexecArgs {
+    _argv_c: Vec<std::ffi::CString>,
+    _env_c: Vec<std::ffi::CString>,
+    argv_ptrs: Vec<*const libc::c_char>,
+    env_ptrs: Vec<*const libc::c_char>,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+// SAFETY: `PreparedFexecArgs` is immutable after construction and all raw pointers reference
+// heap buffers owned by `_argv_c` and `_env_c`, which stay alive for the struct lifetime.
+unsafe impl Send for PreparedFexecArgs {}
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+// SAFETY: Same immutability and ownership guarantee as `Send` above.
+unsafe impl Sync for PreparedFexecArgs {}
+
+/// Executes a pinned executable with a scrubbed environment, using `fexecve` on Linux and
+/// `(dev, ino)` verification on non-Linux Unix (`ADR-0046`).
+pub fn spawn_pinned_executable(
+    canonical_path: &std::path::Path,
+    args: &[String],
+    clean_env: &BTreeMap<String, String>,
+) -> Result<std::process::Output, SandboxSysError> {
+    if args.len() >= MAX_COMMAND_ARGS {
+        return Err(SandboxSysError::SpawnFailed(
+            "pinned executable arg count exceeds limit".to_owned(),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+
+        let file = open_pinned_executable_nofollow(canonical_path)?;
+        let raw_fd = file.as_raw_fd();
+        let mut argv_c = Vec::with_capacity(args.len() + 1);
+        argv_c.push(
+            CString::new(canonical_path.to_str().ok_or_else(|| {
+                SandboxSysError::SpawnFailed("pinned executable path must be UTF-8".to_owned())
+            })?)
+            .map_err(|_| SandboxSysError::SpawnFailed("path contains NUL byte".to_owned()))?,
+        );
+        for arg in args {
+            argv_c.push(
+                CString::new(arg.as_str()).map_err(|_| {
+                    SandboxSysError::SpawnFailed("arg contains NUL byte".to_owned())
+                })?,
+            );
+        }
+        let mut env_c = Vec::with_capacity(clean_env.len());
+        for (k, v) in clean_env {
+            env_c.push(
+                CString::new(format!("{k}={v}")).map_err(|_| {
+                    SandboxSysError::SpawnFailed("env contains NUL byte".to_owned())
+                })?,
+            );
+        }
+        let mut argv_ptrs: Vec<*const libc::c_char> = argv_c.iter().map(|s| s.as_ptr()).collect();
+        argv_ptrs.push(std::ptr::null());
+        let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|s| s.as_ptr()).collect();
+        env_ptrs.push(std::ptr::null());
+        let prepared = PreparedFexecArgs {
+            _argv_c: argv_c,
+            _env_c: env_c,
+            argv_ptrs,
+            env_ptrs,
+        };
+        let mut command = std::process::Command::new(canonical_path);
+        command
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[allow(unsafe_code)]
+        // SAFETY: `pre_exec` runs only async-signal-safe `libc::fexecve` with pre-built
+        // null-terminated `CString` arrays and zero heap allocations. `file` stays alive until
+        // `command.output()` completes.
+        unsafe {
+            command.pre_exec(move || {
+                libc::fexecve(
+                    raw_fd,
+                    prepared.argv_ptrs.as_ptr(),
+                    prepared.env_ptrs.as_ptr(),
+                );
+                Err(std::io::Error::last_os_error())
+            });
+        }
+        let out = command.output().map_err(|e| {
+            SandboxSysError::SpawnFailed(format!("fexecve spawn {}: {e}", canonical_path.display()))
+        })?;
+        drop(file);
+        Ok(out)
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let file = open_pinned_executable_nofollow(canonical_path)?;
+        let opened_meta = file
+            .metadata()
+            .map_err(|e| SandboxSysError::SpawnFailed(format!("fstat pinned executable: {e}")))?;
+        let path_meta = std::fs::symlink_metadata(canonical_path)
+            .map_err(|e| SandboxSysError::SpawnFailed(format!("lstat pinned executable: {e}")))?;
+        if !path_meta.file_type().is_file()
+            || path_meta.dev() != opened_meta.dev()
+            || path_meta.ino() != opened_meta.ino()
+        {
+            return Err(SandboxSysError::SpawnFailed(
+                "pinned executable identity changed before spawn".to_owned(),
+            ));
+        }
+        let out = std::process::Command::new(canonical_path)
+            .args(args)
+            .env_clear()
+            .envs(clean_env)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| {
+                SandboxSysError::SpawnFailed(format!(
+                    "spawn pinned executable {}: {e}",
+                    canonical_path.display()
+                ))
+            })?;
+        drop(file);
+        Ok(out)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (canonical_path, args, clean_env);
+        Err(SandboxSysError::Unsupported(
+            "pinned executable spawn requires Unix".to_owned(),
+        ))
+    }
+}
