@@ -50,7 +50,7 @@ fn validate_clean_arg(raw: &str, flag: &str) -> Result<(), String> {
 }
 
 fn validate_clean_arg_capped(raw: &str, flag: &str, max_bytes: usize) -> Result<(), String> {
-    if raw.is_empty() || raw.len() > max_bytes || raw.chars().any(is_invisible_or_control) {
+    if raw.trim().is_empty() || raw.len() > max_bytes || raw.chars().any(is_invisible_or_control) {
         return Err(format!("invalid {flag} value"));
     }
     Ok(())
@@ -149,12 +149,18 @@ fn parse_args() -> Result<Option<WorkerCli>, String> {
             "--relay-url" => {
                 let val = args.get(i + 1).ok_or("missing value for --relay-url")?;
                 validate_clean_arg(val, "--relay-url")?;
+                if val.starts_with('-') {
+                    return Err("invalid --relay-url value".to_owned());
+                }
                 relay_url = Some(val.clone());
                 i += 2;
             }
             "--room-id" => {
                 let val = args.get(i + 1).ok_or("missing value for --room-id")?;
                 validate_clean_arg(val, "--room-id")?;
+                if val.starts_with('-') {
+                    return Err("invalid --room-id value".to_owned());
+                }
                 room_id = val.clone();
                 i += 2;
             }
@@ -775,4 +781,31 @@ fn main() -> ExitCode {
     }
     engine.leave_room();
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_cli_arg_and_node_id_validators_fail_closed() {
+        let too_long = "a".repeat(2049);
+        for bad in [
+            "",
+            "   ",
+            "room\u{202E}1",
+            "tag\u{E0001}",
+            too_long.as_str(),
+        ] {
+            assert!(
+                validate_clean_arg(bad, "--room-id").is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(validate_clean_arg("room-01", "--room-id").is_ok());
+
+        let zeros = "0".repeat(64);
+        assert!(parse_node_id_hex(&zeros).is_err());
+        assert!(parse_node_id_hex("abcd").is_err());
+    }
 }
