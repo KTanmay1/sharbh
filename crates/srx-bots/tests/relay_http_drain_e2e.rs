@@ -219,6 +219,8 @@ mod unix_relay_http_drain_e2e {
             delivery_key: Some("11111111-2222-3333-4444-555555555555".to_owned()),
             received_ns: now_ns,
             raw_body: gh_body,
+            relay_pubkey_hex: None,
+            relay_arrival_attestation: None,
         };
         let gh_bytes = serde_json::to_vec(&gh_payload).unwrap_or_else(|e| panic!("ser gh: {e}"));
         let (gh_chunks, gh_manifest) =
@@ -256,6 +258,8 @@ mod unix_relay_http_drain_e2e {
             delivery_key: Some("Ev01SLACK".to_owned()),
             received_ns: now_ns,
             raw_body: slack_body,
+            relay_pubkey_hex: None,
+            relay_arrival_attestation: None,
         };
         let slack_bytes =
             serde_json::to_vec(&slack_payload).unwrap_or_else(|e| panic!("ser slack: {e}"));
@@ -289,6 +293,8 @@ mod unix_relay_http_drain_e2e {
             delivery_key: Some("Ev01FORGED".to_owned()),
             received_ns: now_ns,
             raw_body: br#"{"event":"forged"}"#.to_vec(),
+            relay_pubkey_hex: None,
+            relay_arrival_attestation: None,
         };
         let forged_bytes =
             serde_json::to_vec(&forged_payload).unwrap_or_else(|e| panic!("ser forged: {e}"));
@@ -413,6 +419,8 @@ mod unix_relay_http_drain_e2e {
             delivery_key: Some("Ev02SLACKCLI".to_owned()),
             received_ns: now_ns,
             raw_body: slack2_body,
+            relay_pubkey_hex: None,
+            relay_arrival_attestation: None,
         };
         let slack2_bytes =
             serde_json::to_vec(&slack2_payload).unwrap_or_else(|e| panic!("ser slack2: {e}"));
@@ -532,6 +540,8 @@ mod unix_relay_http_drain_e2e {
             delivery_key: Some("Ev01RECOVER".to_owned()),
             received_ns: now_ns,
             raw_body: slack_body,
+            relay_pubkey_hex: None,
+            relay_arrival_attestation: None,
         };
         let slack_bytes =
             serde_json::to_vec(&slack_payload).unwrap_or_else(|e| panic!("ser slack: {e}"));

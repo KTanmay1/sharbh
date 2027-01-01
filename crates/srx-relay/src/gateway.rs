@@ -1129,7 +1129,8 @@ async fn handle_client(
             )
             .await;
         }
-        let arrival_secs = gateway_now_ns() / 1_000_000_000;
+        let arrival_secs = gateway_now_ns().div_euclid(1_000_000_000);
+        let arrival_ns = arrival_secs.saturating_mul(1_000_000_000);
         let attestation = crate::sign_relay_arrival_attestation(
             &runtime.arrival_signing_key,
             entry.endpoint_id,
@@ -1138,10 +1139,97 @@ async fn handle_client(
             arrival_secs,
             &req.body,
         )?;
-        let relay_pubkey_hex =
-            encode_hex_lower(&runtime.arrival_signing_key.verifying_key().to_bytes());
+        let relay_pubkey_bytes = runtime.arrival_signing_key.verifying_key().to_bytes();
+        let relay_pubkey_hex = encode_hex_lower(&relay_pubkey_bytes);
+        let (mailbox_enqueued, envelopes_enqueued) = if let Some(recipient_node_id) =
+            table.recipient_node_id_for_endpoint(&entry.endpoint_id)
+        {
+            let payload_json = crate::build_relayed_webhook_payload_json(
+                &entry.provider,
+                &req.headers,
+                arrival_ns,
+                &req.body,
+                &relay_pubkey_hex,
+                &attestation,
+            );
+            let payload_bytes =
+                serde_json::to_vec(&payload_json).map_err(|_| RelayError::ConfigInvalid {
+                    detail: "encode relayed webhook payload failed".to_owned(),
+                })?;
+            let expires_ns = arrival_ns.saturating_add(
+                i64::try_from(MAX_MAILBOX_TTL_SECS)
+                    .unwrap_or(1_209_600)
+                    .saturating_mul(1_000_000_000),
+            );
+            let rng = ring::rand::SystemRandom::new();
+            let next_env_id = || -> Result<[u8; 16], RelayError> {
+                let mut id = [0u8; 16];
+                ring::rand::SecureRandom::fill(&rng, &mut id)
+                    .map_err(|_| RelayError::Io("generate envelope_id failed".to_owned()))?;
+                if id == [0u8; 16] {
+                    id[0] = 1;
+                }
+                Ok(id)
+            };
+            let envelopes = if payload_bytes.len() <= crate::MAX_WEBHOOK_CHUNK_NET_BYTES {
+                vec![crate::push::BlindMailboxEnvelope::new_padded(
+                    next_env_id()?,
+                    recipient_node_id,
+                    relay_pubkey_bytes,
+                    expires_ns,
+                    &payload_bytes,
+                )?]
+            } else {
+                let (chunks, manifest) = crate::split_webhook_chunks(&payload_bytes)?;
+                let chunk_count =
+                    u8::try_from(chunks.len()).map_err(|_| RelayError::PushBoxTooLarge {
+                        bytes: payload_bytes.len(),
+                    })?;
+                let mut out = Vec::with_capacity(chunks.len());
+                for (idx, chunk) in chunks.iter().enumerate() {
+                    let idx_u8 = u8::try_from(idx).map_err(|_| RelayError::PushBoxTooLarge {
+                        bytes: payload_bytes.len(),
+                    })?;
+                    let frame =
+                        crate::encode_webhook_chunk_frame(&manifest, idx_u8, chunk_count, chunk);
+                    out.push(crate::push::BlindMailboxEnvelope::new_padded(
+                        next_env_id()?,
+                        recipient_node_id,
+                        relay_pubkey_bytes,
+                        expires_ns,
+                        &frame,
+                    )?);
+                }
+                out
+            };
+            let count = envelopes.len();
+            let deposit_res = {
+                let mut guard = mailbox
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                envelopes
+                    .into_iter()
+                    .try_for_each(|env| guard.deposit(env, arrival_ns).map(|_| ()))
+            };
+            if deposit_res.is_err() {
+                let err = serde_json::json!({ "error": "mailbox backpressure" });
+                return write_json(
+                    &mut stream,
+                    503,
+                    "Service Unavailable",
+                    &err,
+                    origin.as_deref(),
+                )
+                .await;
+            }
+            (true, count)
+        } else {
+            (false, 0)
+        };
         let body = serde_json::json!({
             "accepted": true,
+            "mailbox_enqueued": mailbox_enqueued,
+            "envelopes_enqueued": envelopes_enqueued,
             "endpoint_id_hex": encode_hex_lower(&entry.endpoint_id),
             "provider": entry.provider,
             "route_slug": entry.route_slug,

@@ -118,6 +118,7 @@ fn edge_ingress_json_enforces_0600_mode_and_authorizes_cap_url() -> TestResult {
             cap_token_sha256_hex: sha256_hex(b"a"),
             enabled: true,
             max_body_bytes: 4096,
+            recipient_node_id_hex: None,
         },
         EdgeIngressEndpointEntry {
             endpoint_id: [4u8; 16],
@@ -126,6 +127,7 @@ fn edge_ingress_json_enforces_0600_mode_and_authorizes_cap_url() -> TestResult {
             cap_token_sha256_hex: sha256_hex(b"b"),
             enabled: true,
             max_body_bytes: 4096,
+            recipient_node_id_hex: None,
         },
     ]);
     assert!(dup.is_err());
@@ -255,6 +257,86 @@ async fn live_gateway_routes_edge_webhook_cap_and_signs_arrival() -> TestResult 
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_gateway_enqueues_edge_webhook_into_blind_mailbox() -> TestResult {
+    let tmp = TempDir::new("enqueue")?;
+    let cap_token = "cap_enqueue_secret_abcdef0123456789";
+    let recipient_hex = "42".repeat(32);
+    let bearer = "tok-edge-enqueue-test";
+    let cfg_path = tmp.0.join(EDGE_INGRESS_CONFIG_FILENAME);
+    let json = serde_json::json!({
+        "schema_ver": 1,
+        "endpoints": [
+            {
+                "endpoint_id": vec![0xBBu8; 16],
+                "provider": "github",
+                "route_slug": "repo-pr",
+                "cap_token_sha256_hex": sha256_hex(cap_token.as_bytes()),
+                "enabled": true,
+                "max_body_bytes": 4096,
+                "recipient_node_id_hex": recipient_hex,
+            }
+        ]
+    });
+    std::fs::write(&cfg_path, serde_json::to_vec(&json)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+    let sd_srv = std::sync::Arc::clone(&shutdown);
+    let mut cfg = srx_relay::GatewayConfig::loopback(tmp.0.clone());
+    cfg.listen_addr = addr.to_string();
+    cfg.bearer_token = Some(bearer.to_owned());
+    let srv = tokio::spawn(async move { srx_relay::serve_gateway(cfg, listener, sd_srv).await });
+
+    let ok_body = br#"{"action":"opened"}"#;
+    let ok_path = format!("/webhooks/github/repo-pr/{cap_token}");
+    let ok_resp = send_post(addr, &ok_path, ok_body).await?;
+    assert!(
+        ok_resp.starts_with("HTTP/1.1 202"),
+        "expected 202, got: {ok_resp}"
+    );
+    let body_text = ok_resp.split_once("\r\n\r\n").ok_or("missing HTTP body")?.1;
+    let parsed: serde_json::Value = serde_json::from_str(body_text)?;
+    assert_eq!(parsed["mailbox_enqueued"], true);
+    assert_eq!(parsed["envelopes_enqueued"], 1);
+
+    // Peek mailbox and confirm one envelope was deposited for recipient_hex.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    let peek_body = serde_json::to_vec(&serde_json::json!({
+        "recipient_node_id_hex": recipient_hex,
+        "after_seq": 0,
+        "limit": 8,
+    }))?;
+    let head = format!(
+        "POST /api/v1/identity/mailbox/peek HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        addr.port(),
+        peek_body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&peek_body).await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let peek_text = String::from_utf8_lossy(&raw);
+    assert!(peek_text.starts_with("HTTP/1.1 200"), "got: {peek_text}");
+    let peek_json: serde_json::Value =
+        serde_json::from_str(peek_text.split_once("\r\n\r\n").ok_or("missing body")?.1)?;
+    let envs = peek_json["envelopes"]
+        .as_array()
+        .ok_or("missing envelopes array")?;
+    assert_eq!(envs.len(), 1);
+
+    shutdown.notify_waiters();
+    let _ = srv.await;
+    Ok(())
+}
+
 #[test]
 fn edge_ingress_rejects_dup_tokens_weak_keys_symlink_dir_and_deep_json() -> TestResult {
     // Duplicate cap_token_sha256 across distinct endpoints must fail closed.
@@ -267,6 +349,7 @@ fn edge_ingress_rejects_dup_tokens_weak_keys_symlink_dir_and_deep_json() -> Test
             cap_token_sha256_hex: shared_sha.clone(),
             enabled: true,
             max_body_bytes: 4096,
+            recipient_node_id_hex: None,
         },
         EdgeIngressEndpointEntry {
             endpoint_id: [11u8; 16],
@@ -275,6 +358,7 @@ fn edge_ingress_rejects_dup_tokens_weak_keys_symlink_dir_and_deep_json() -> Test
             cap_token_sha256_hex: shared_sha,
             enabled: true,
             max_body_bytes: 4096,
+            recipient_node_id_hex: None,
         },
     ]);
     assert!(dup_tok.is_err());
@@ -287,6 +371,7 @@ fn edge_ingress_rejects_dup_tokens_weak_keys_symlink_dir_and_deep_json() -> Test
         cap_token_sha256_hex: sha256_hex(b"tok3"),
         enabled: true,
         max_body_bytes: 4096,
+        recipient_node_id_hex: None,
     }]) {
         Err(e) => e.to_string(),
         Ok(_) => return Err("expected unsupported provider error".into()),

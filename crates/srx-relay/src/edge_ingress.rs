@@ -94,6 +94,84 @@ pub struct EdgeIngressEndpointEntry {
     pub cap_token_sha256_hex: String,
     pub enabled: bool,
     pub max_body_bytes: u32,
+    /// Optional 64-hex recipient node ID for enqueuing accepted webhooks into the blind mailbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_node_id_hex: Option<String>,
+}
+
+/// Compact binary header magic (`"SRXC"`) matching `srx-bots`'s chunk frame codec (`38 B` header).
+pub const WEBHOOK_CHUNK_FRAME_MAGIC: &[u8; 4] = b"SRXC";
+
+/// Encodes one webhook chunk into `"SRXC" || manifest[32] || idx[1] || count[1] || payload`.
+pub fn encode_webhook_chunk_frame(
+    manifest_sha256: &[u8; 32],
+    chunk_index: u8,
+    chunk_count: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + 32 + 2 + payload.len());
+    out.extend_from_slice(WEBHOOK_CHUNK_FRAME_MAGIC);
+    out.extend_from_slice(manifest_sha256);
+    out.push(chunk_index);
+    out.push(chunk_count);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Builds the JSON payload matching `srx-bots`'s `RelayedWebhookPayload` wire schema.
+pub fn build_relayed_webhook_payload_json(
+    provider: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    arrival_ns: i64,
+    raw_body: &[u8],
+    relay_pubkey_hex: &str,
+    attestation: &RelayArrivalAttestation,
+) -> serde_json::Value {
+    let wire_provider = if provider == "github" {
+        "git_hub"
+    } else {
+        provider
+    };
+    let get = |name: &str| headers.get(name).map(String::as_str);
+    let parse_ts = |name: &str| get(name).and_then(|v| v.trim().parse::<i64>().ok());
+    let (signature_header, timestamp_secs, delivery_key) = match provider {
+        "github" => (
+            get("x-hub-signature-256").unwrap_or_default(),
+            None,
+            get("x-github-delivery"),
+        ),
+        "slack" => (
+            get("x-slack-signature").unwrap_or_default(),
+            parse_ts("x-slack-request-timestamp"),
+            get("x-slack-delivery"),
+        ),
+        "stripe" => (get("stripe-signature").unwrap_or_default(), None, None),
+        "linear" => (
+            get("linear-signature").unwrap_or_default(),
+            None,
+            get("linear-delivery"),
+        ),
+        "jira" => (get("x-hub-signature").unwrap_or_default(), None, None),
+        "ci" => (get("x-ci-signature-256").unwrap_or_default(), None, None),
+        "sentry" => (get("sentry-hook-signature").unwrap_or_default(), None, None),
+        "datadog" => (get("x-datadog-signature").unwrap_or_default(), None, None),
+        "srx" => (
+            get("x-srx-signature").unwrap_or_default(),
+            parse_ts("x-srx-timestamp"),
+            get("x-srx-nonce"),
+        ),
+        _ => ("", None, None),
+    };
+    serde_json::json!({
+        "provider": wire_provider,
+        "signature_header": signature_header,
+        "timestamp_secs": timestamp_secs,
+        "delivery_key": delivery_key,
+        "received_ns": arrival_ns,
+        "raw_body": raw_body,
+        "relay_pubkey_hex": relay_pubkey_hex,
+        "relay_arrival_attestation": attestation,
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,7 +184,7 @@ struct EdgeIngressConfigFile {
 /// Validated, zero-SQLite in-memory routing table loaded from `edge-ingress.json`.
 #[derive(Clone, Debug, Default)]
 pub struct EdgeIngressTable {
-    entries: Vec<(EdgeIngressEndpointEntry, [u8; 32])>,
+    entries: Vec<(EdgeIngressEndpointEntry, [u8; 32], Option<[u8; 32]>)>,
 }
 
 fn decode_hex_32(raw: &str) -> Result<[u8; 32], RelayError> {
@@ -179,20 +257,24 @@ impl EdgeIngressTable {
                 });
             }
             let cap_sha = decode_hex_32(&entry.cap_token_sha256_hex)?;
-            if entries
-                .iter()
-                .any(|(prev, prev_sha): &(EdgeIngressEndpointEntry, [u8; 32])| {
+            let recipient_node_id = entry
+                .recipient_node_id_hex
+                .as_deref()
+                .map(decode_hex_32)
+                .transpose()?;
+            if entries.iter().any(
+                |(prev, prev_sha, _): &(EdgeIngressEndpointEntry, [u8; 32], Option<[u8; 32]>)| {
                     prev.endpoint_id == entry.endpoint_id
                         || (prev.provider == entry.provider && prev.route_slug == entry.route_slug)
                         || bool::from(prev_sha.ct_eq(&cap_sha))
-                })
-            {
+                },
+            ) {
                 return Err(RelayError::ConfigInvalid {
                     detail: "duplicate endpoint_id, (provider, route_slug), or cap_token_sha256"
                         .to_owned(),
                 });
             }
-            entries.push((entry, cap_sha));
+            entries.push((entry, cap_sha, recipient_node_id));
         }
         Ok(Self { entries })
     }
@@ -266,6 +348,14 @@ impl EdgeIngressTable {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Returns the validated blind-mailbox recipient node ID configured for `endpoint_id`, if any.
+    pub fn recipient_node_id_for_endpoint(&self, endpoint_id: &[u8; 16]) -> Option<[u8; 32]> {
+        self.entries
+            .iter()
+            .find(|(entry, _, _)| &entry.endpoint_id == endpoint_id)
+            .and_then(|(_, _, recipient)| *recipient)
+    }
 }
 
 /// Parses `/webhooks/<provider>/<route_slug>/<cap_token>` and checks `SHA-256(cap_token)` in
@@ -290,7 +380,7 @@ pub fn parse_and_authorize_webhook_path<'a>(
     }
     let token_digest = digest(&SHA256, cap_token.as_bytes());
     let mut matched: Option<&'a EdgeIngressEndpointEntry> = None;
-    for (entry, expected_sha) in &table.entries {
+    for (entry, expected_sha, _) in &table.entries {
         let eq = bool::from(token_digest.as_ref().ct_eq(expected_sha));
         if entry.enabled && entry.provider == provider && entry.route_slug == route_slug && eq {
             matched = Some(entry);

@@ -1513,11 +1513,12 @@ pub use webhook::{
     MAILBOX_REPLAY_RETENTION_SECS, MAX_DRAIN_ASSEMBLED_BYTES, MAX_DRAIN_CHUNK_COUNT,
     MAX_DRAIN_CHUNK_NET_BYTES, MAX_DRAIN_INFLIGHT_MANIFESTS, MAX_FUTURE_SKEW_SECS,
     MAX_REPLAY_WINDOW_SECS, MAX_SDLC_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_BODY_BYTES,
-    MAX_WEBHOOK_SEEN_NONCES, MailboxDrainBatchOutcome, PeekedMailboxItem, RelayWebhookDrainer,
-    RelayedWebhookChunkEnvelope, RelayedWebhookPayload, VerifiedWebhook,
-    WEBHOOK_CHUNK_FRAME_HEADER_LEN, WEBHOOK_CHUNK_FRAME_MAGIC, WebhookConfig,
-    WebhookProviderProfile, WebhookVerifier, decode_peeked_mailbox_envelope, encode_chunk_frame,
-    http_status_for_webhook_error, unpad_mailbox_ciphertext,
+    MAX_WEBHOOK_SEEN_NONCES, MailboxDrainBatchOutcome, PeekedMailboxItem, RELAY_ARRIVAL_DOMAIN,
+    RelayArrivalAttestationEnvelope, RelayWebhookDrainer, RelayedWebhookChunkEnvelope,
+    RelayedWebhookPayload, VerifiedWebhook, WEBHOOK_CHUNK_FRAME_HEADER_LEN,
+    WEBHOOK_CHUNK_FRAME_MAGIC, WebhookConfig, WebhookProviderProfile, WebhookVerifier,
+    decode_peeked_mailbox_envelope, encode_chunk_frame, http_status_for_webhook_error,
+    unpad_mailbox_ciphertext, verify_relay_arrival_attestation_envelope,
 };
 
 /// Typed errors returned by `srx-bots`.

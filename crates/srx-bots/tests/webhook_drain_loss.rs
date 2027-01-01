@@ -315,6 +315,8 @@ fn slack_payload(secret: &[u8], ts: i64, key: &str, text: &str) -> RelayedWebhoo
         delivery_key: Some(key.to_owned()),
         received_ns: ts * 1_000_000_000,
         raw_body: body,
+        relay_pubkey_hex: None,
+        relay_arrival_attestation: None,
     }
 }
 

@@ -1100,6 +1100,95 @@ impl WebhookVerifier {
     }
 }
 
+/// Domain-separation prefix for Ed25519 relay arrival attestations (`ADR-0046`).
+pub const RELAY_ARRIVAL_DOMAIN: &[u8] = b"srx.relay.arrival.v1\0";
+
+/// Signed arrival attestation attached by `srx-relay` to edge-ingested webhooks (`ADR-0046`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayArrivalAttestationEnvelope {
+    pub endpoint_id: [u8; 16],
+    pub provider: String,
+    pub route_slug: String,
+    pub arrival_secs: i64,
+    pub body_sha256: [u8; 32],
+    pub signature: Vec<u8>,
+}
+
+fn decode_hex_32(raw: &str) -> Result<[u8; 32], BotError> {
+    if raw.len() != 64 {
+        return Err(BotError::InvalidInput(
+            "expected 64 hexadecimal characters".to_owned(),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in raw.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| BotError::InvalidInput("invalid hex digit".to_owned()))?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| BotError::InvalidInput("invalid hex digit".to_owned()))?;
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    Ok(out)
+}
+
+/// Strictly verifies a [`RelayArrivalAttestationEnvelope`] against the relay Ed25519 key,
+/// raw webhook body, and expected `arrival_secs` (`ADR-0046`).
+pub fn verify_relay_arrival_attestation_envelope(
+    pubkey: &[u8; 32],
+    att: &RelayArrivalAttestationEnvelope,
+    raw_body: &[u8],
+    expected_arrival_secs: i64,
+) -> Result<(), BotError> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    if bool::from(pubkey.ct_eq(&[0u8; 32]))
+        || att.endpoint_id == [0u8; 16]
+        || att.arrival_secs < 0
+        || att.arrival_secs != expected_arrival_secs
+    {
+        return Err(BotError::SignatureInvalid(
+            "relay arrival attestation metadata invalid".to_owned(),
+        ));
+    }
+    let body_hash = Sha256::digest(raw_body);
+    if !bool::from(body_hash.as_slice().ct_eq(&att.body_sha256)) {
+        return Err(BotError::SignatureInvalid(
+            "relay arrival attestation body digest mismatch".to_owned(),
+        ));
+    }
+    let vk = VerifyingKey::from_bytes(pubkey)
+        .map_err(|_| BotError::SignatureInvalid("relay arrival pubkey invalid".to_owned()))?;
+    if vk.is_weak() {
+        return Err(BotError::SignatureInvalid(
+            "relay arrival pubkey is weak".to_owned(),
+        ));
+    }
+    let sig_arr: [u8; 64] = att.signature.as_slice().try_into().map_err(|_| {
+        BotError::SignatureInvalid("relay arrival signature length invalid".to_owned())
+    })?;
+    let mut msg = Vec::with_capacity(
+        RELAY_ARRIVAL_DOMAIN.len() + 16 + 8 + 32 + 4 + att.provider.len() + att.route_slug.len(),
+    );
+    msg.extend_from_slice(RELAY_ARRIVAL_DOMAIN);
+    msg.extend_from_slice(&att.endpoint_id);
+    msg.extend_from_slice(&att.arrival_secs.to_le_bytes());
+    msg.extend_from_slice(&att.body_sha256);
+    msg.extend_from_slice(&u16::try_from(att.provider.len()).unwrap_or(0).to_le_bytes());
+    msg.extend_from_slice(att.provider.as_bytes());
+    msg.extend_from_slice(
+        &u16::try_from(att.route_slug.len())
+            .unwrap_or(0)
+            .to_le_bytes(),
+    );
+    msg.extend_from_slice(att.route_slug.as_bytes());
+    vk.verify_strict(&msg, &Signature::from_bytes(&sig_arr))
+        .map_err(|_| {
+            BotError::SignatureInvalid("relay arrival Ed25519 signature invalid".to_owned())
+        })
+}
+
 /// Decrypted webhook body and arrival metadata delivered through `srx-relay`'s `BlindMailbox`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1112,6 +1201,10 @@ pub struct RelayedWebhookPayload {
     pub delivery_key: Option<String>,
     pub received_ns: i64,
     pub raw_body: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_pubkey_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_arrival_attestation: Option<RelayArrivalAttestationEnvelope>,
 }
 
 /// One non-destructively peeked `BlindMailbox` item passed into [`RelayWebhookDrainer`].
@@ -1173,6 +1266,7 @@ struct PendingChunkManifest {
 pub struct RelayWebhookDrainer {
     verifier: WebhookVerifier,
     pending_chunks: BTreeMap<[u8; 32], PendingChunkManifest>,
+    trusted_relay_pubkey: Option<[u8; 32]>,
 }
 
 impl RelayWebhookDrainer {
@@ -1181,7 +1275,15 @@ impl RelayWebhookDrainer {
         Self {
             verifier,
             pending_chunks: BTreeMap::new(),
+            trusted_relay_pubkey: None,
         }
+    }
+
+    /// Requires every drained webhook payload to carry a valid `srx-relay` arrival attestation
+    /// signed by `pubkey` (`ADR-0046`).
+    pub fn with_trusted_relay_pubkey(mut self, pubkey: [u8; 32]) -> Self {
+        self.trusted_relay_pubkey = Some(pubkey);
+        self
     }
 
     /// Borrows the underlying [`WebhookVerifier`].
@@ -1303,6 +1405,46 @@ impl RelayWebhookDrainer {
             }
         };
         let arrival_secs = payload.received_ns.div_euclid(1_000_000_000);
+        let attest_check = match (
+            self.trusted_relay_pubkey,
+            payload.relay_pubkey_hex.as_deref(),
+            payload.relay_arrival_attestation.as_ref(),
+        ) {
+            (Some(expected_pk), Some(pk_hex), Some(att)) => decode_hex_32(pk_hex).and_then(|pk| {
+                if !bool::from(pk.ct_eq(&expected_pk)) {
+                    return Err(BotError::SignatureInvalid(
+                        "relay arrival pubkey mismatch".to_owned(),
+                    ));
+                }
+                verify_relay_arrival_attestation_envelope(
+                    &expected_pk,
+                    att,
+                    &payload.raw_body,
+                    arrival_secs,
+                )
+            }),
+            (Some(_), _, _) => Err(BotError::SignatureInvalid(
+                "missing required relay arrival attestation".to_owned(),
+            )),
+            (None, Some(pk_hex), Some(att)) => decode_hex_32(pk_hex).and_then(|pk| {
+                verify_relay_arrival_attestation_envelope(&pk, att, &payload.raw_body, arrival_secs)
+            }),
+            (None, None, Some(_)) => Err(BotError::SignatureInvalid(
+                "relay arrival attestation missing relay_pubkey_hex".to_owned(),
+            )),
+            (None, _, None) => Ok(()),
+        };
+        if let Err(err) = attest_check {
+            self.verifier.record_dlq_best_effort(
+                payload.provider,
+                &err,
+                &payload.raw_body,
+                arrival_secs,
+            );
+            outcome.rejected_envelope_ids.extend_from_slice(env_ids);
+            outcome.ackable_envelope_ids.extend_from_slice(env_ids);
+            return;
+        }
         // A replay returns the verified webhook instead of an error, so the drain uses the durable
         // step intent, not the replay cache, to decide completion. A DLQ row is recorded only for a
         // genuine signature or input failure.

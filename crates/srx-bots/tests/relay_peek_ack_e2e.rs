@@ -5,7 +5,7 @@
 //! two-phase `peek`/`ack` [`RelayWebhookDrainer`] and crash-before-ack restart recovery.
 
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use srx_bots::{
     BotStateStore, PeekedMailboxItem, RelayWebhookDrainer, RelayedWebhookPayload, WebhookConfig,
     WebhookProviderProfile, WebhookVerifier,
@@ -78,6 +78,8 @@ fn two_phase_peek_ack_handles_chunked_github_slack_crash_recovery_and_forged_dlq
         delivery_key: Some(gh_delivery.to_owned()),
         received_ns: arrival_ns,
         raw_body: gh_body,
+        relay_pubkey_hex: None,
+        relay_arrival_attestation: None,
     };
     let gh_bytes = serde_json::to_vec(&gh_payload).unwrap_or_else(|e| panic!("ser gh: {e}"));
     let (gh_chunks, gh_manifest) =
@@ -93,6 +95,8 @@ fn two_phase_peek_ack_handles_chunked_github_slack_crash_recovery_and_forged_dlq
         delivery_key: Some("Ev01SLACK".to_owned()),
         received_ns: arrival_ns,
         raw_body: slack_body,
+        relay_pubkey_hex: None,
+        relay_arrival_attestation: None,
     };
     let slack_bytes =
         serde_json::to_vec(&slack_payload).unwrap_or_else(|e| panic!("ser slack: {e}"));
@@ -105,6 +109,8 @@ fn two_phase_peek_ack_handles_chunked_github_slack_crash_recovery_and_forged_dlq
         delivery_key: Some("Ev01FORGED".to_owned()),
         received_ns: arrival_ns,
         raw_body: br#"{"event":"forged"}"#.to_vec(),
+        relay_pubkey_hex: None,
+        relay_arrival_attestation: None,
     };
     let forged_bytes =
         serde_json::to_vec(&forged_payload).unwrap_or_else(|e| panic!("ser forged: {e}"));
@@ -257,6 +263,251 @@ fn two_phase_peek_ack_handles_chunked_github_slack_crash_recovery_and_forged_dlq
         assert!(relay.peek(recipient, 0, 16, wake_ns + 3_000).is_empty());
     }
 
+    let _ = std::fs::remove_dir_all(&relay_dir);
+    let _ = std::fs::remove_dir_all(&bot_dir);
+}
+
+fn decode_hex_fixed<const N: usize>(raw: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    for (i, pair) in raw.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = (pair[0] as char).to_digit(16).unwrap_or(0);
+        let lo = (pair[1] as char).to_digit(16).unwrap_or(0);
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    out
+}
+
+fn decode_hex_vec(raw: &str) -> Vec<u8> {
+    raw.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| {
+            let hi = (p[0] as char).to_digit(16).unwrap_or(0);
+            let lo = (p[1] as char).to_digit(16).unwrap_or(0);
+            ((hi << 4) | lo) as u8
+        })
+        .collect()
+}
+
+fn sha256_hex_str(bytes: &[u8]) -> String {
+    hex_lower(&sha2::Sha256::digest(bytes))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_gateway_edge_webhook_drains_with_verified_arrival_attestation() {
+    use srx_bots::webhook::decode_peeked_mailbox_envelope;
+    use srx_relay::{EDGE_INGRESS_CONFIG_FILENAME, GatewayConfig, serve_gateway};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::Notify;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let relay_dir = std::env::temp_dir().join(format!("srx-eg-rly-{}-{stamp}", std::process::id()));
+    let bot_dir = std::env::temp_dir().join(format!("srx-eg-bot-{}-{stamp}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&relay_dir);
+    let _ = std::fs::remove_dir_all(&bot_dir);
+    std::fs::create_dir_all(&relay_dir).unwrap_or_else(|e| panic!("mkdir relay: {e}"));
+    std::fs::create_dir_all(&bot_dir).unwrap_or_else(|e| panic!("mkdir bot: {e}"));
+
+    let cap_token = "cap_e2e_edge_secret_0123456789abcdef";
+    let bearer = "tok-e2e-edge-drain";
+    let recipient_hex = "42".repeat(32);
+    let recipient = [0x42u8; 32];
+    let cfg_path = relay_dir.join(EDGE_INGRESS_CONFIG_FILENAME);
+    let edge_cfg = serde_json::json!({
+        "schema_ver": 1,
+        "endpoints": [
+            {
+                "endpoint_id": vec![0xCCu8; 16],
+                "provider": "github",
+                "route_slug": "repo-pr",
+                "cap_token_sha256_hex": sha256_hex_str(cap_token.as_bytes()),
+                "enabled": true,
+                "max_body_bytes": 65536,
+                "recipient_node_id_hex": recipient_hex,
+            }
+        ]
+    });
+    std::fs::write(
+        &cfg_path,
+        serde_json::to_vec(&edge_cfg).unwrap_or_else(|e| panic!("ser edge cfg: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write edge cfg: {e}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod 0600: {e}"));
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("local_addr: {e}"));
+    let shutdown = Arc::new(Notify::new());
+    let sd_srv = Arc::clone(&shutdown);
+    let mut cfg = GatewayConfig::loopback(relay_dir.clone());
+    cfg.listen_addr = addr.to_string();
+    cfg.bearer_token = Some(bearer.to_owned());
+    let srv = tokio::spawn(async move { serve_gateway(cfg, listener, sd_srv).await });
+
+    // Send real signed GitHub webhook directly to cap URL (no bearer token).
+    let secret = b"whsec_edge_e2e_github_secret".to_vec();
+    let gh_body = br#"{"action":"opened","number":7}"#;
+    let sig = github_sig(&secret, gh_body);
+    let delivery = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let mut post = TcpStream::connect(addr)
+        .await
+        .unwrap_or_else(|e| panic!("connect: {e}"));
+    let req = format!(
+        "POST /webhooks/github/repo-pr/{cap_token} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Hub-Signature-256: {sig}\r\nX-GitHub-Delivery: {delivery}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        addr.port(),
+        gh_body.len()
+    );
+    post.write_all(req.as_bytes())
+        .await
+        .unwrap_or_else(|e| panic!("write head: {e}"));
+    post.write_all(gh_body)
+        .await
+        .unwrap_or_else(|e| panic!("write body: {e}"));
+    let mut post_raw = Vec::new();
+    post.read_to_end(&mut post_raw)
+        .await
+        .unwrap_or_else(|e| panic!("read post: {e}"));
+    let post_text = String::from_utf8_lossy(&post_raw);
+    assert!(post_text.starts_with("HTTP/1.1 202"), "got: {post_text}");
+    let post_json: serde_json::Value = serde_json::from_str(
+        post_text
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("missing body"))
+            .1,
+    )
+    .unwrap_or_else(|e| panic!("decode 202 json: {e}"));
+    assert_eq!(post_json["mailbox_enqueued"], true);
+    let relay_pk: [u8; 32] = decode_hex_fixed(
+        post_json["relay_pubkey_hex"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing relay_pubkey_hex")),
+    );
+
+    // Peek via authenticated gateway endpoint and decode padded envelopes.
+    let mut peek = TcpStream::connect(addr)
+        .await
+        .unwrap_or_else(|e| panic!("connect peek: {e}"));
+    let peek_body = serde_json::to_vec(&serde_json::json!({
+        "recipient_node_id_hex": recipient_hex,
+        "after_seq": 0,
+        "limit": 8,
+    }))
+    .unwrap_or_else(|e| panic!("ser peek: {e}"));
+    let peek_req = format!(
+        "POST /api/v1/identity/mailbox/peek HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        addr.port(),
+        peek_body.len()
+    );
+    peek.write_all(peek_req.as_bytes())
+        .await
+        .unwrap_or_else(|e| panic!("write peek head: {e}"));
+    peek.write_all(&peek_body)
+        .await
+        .unwrap_or_else(|e| panic!("write peek body: {e}"));
+    let mut peek_raw = Vec::new();
+    peek.read_to_end(&mut peek_raw)
+        .await
+        .unwrap_or_else(|e| panic!("read peek: {e}"));
+    let peek_json: serde_json::Value = serde_json::from_str(
+        String::from_utf8_lossy(&peek_raw)
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("missing peek body"))
+            .1,
+    )
+    .unwrap_or_else(|e| panic!("decode peek: {e}"));
+    let items: Vec<PeekedMailboxItem> = peek_json["envelopes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing envelopes"))
+        .iter()
+        .map(|e| {
+            let env_id: [u8; 16] =
+                decode_hex_fixed(e["envelope_id_hex"].as_str().unwrap_or_default());
+            let seq = e["seq"].as_u64().unwrap_or(0);
+            let ct = decode_hex_vec(e["ciphertext_hex"].as_str().unwrap_or_default());
+            decode_peeked_mailbox_envelope(env_id, seq, &ct)
+                .unwrap_or_else(|err| panic!("decode env: {err}"))
+        })
+        .collect();
+    assert_eq!(items.len(), 1);
+
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(1_700_000_000_000_000_000);
+
+    // Wrong trusted relay pubkey must reject fail-closed.
+    let bad_store = Arc::new(
+        BotStateStore::open(&bot_dir.join("bad.db")).unwrap_or_else(|e| panic!("open bad db: {e}")),
+    );
+    let bad_cfg = WebhookConfig::new(secret.clone()).unwrap_or_else(|e| panic!("cfg: {e}"));
+    let mut bad_drainer =
+        RelayWebhookDrainer::new(WebhookVerifier::with_state_store(bad_cfg, bad_store))
+            .with_trusted_relay_pubkey([0x99u8; 32]);
+    let bad_out = bad_drainer
+        .drain_peeked_batch(&items, now_ns)
+        .unwrap_or_else(|e| panic!("bad drain: {e}"));
+    assert!(bad_out.verified.is_empty());
+    assert_eq!(bad_out.rejected_envelope_ids.len(), 1);
+
+    // Matching trusted relay pubkey verifies attestation + GitHub HMAC cleanly, then acks.
+    let store = Arc::new(
+        BotStateStore::open(&bot_dir.join("ok.db")).unwrap_or_else(|e| panic!("open ok db: {e}")),
+    );
+    let ok_cfg = WebhookConfig::new(secret).unwrap_or_else(|e| panic!("cfg: {e}"));
+    let mut drainer = RelayWebhookDrainer::new(WebhookVerifier::with_state_store(ok_cfg, store))
+        .with_trusted_relay_pubkey(relay_pk);
+    let outcome = drainer
+        .drain_peeked_batch(&items, now_ns)
+        .unwrap_or_else(|e| panic!("ok drain: {e}"));
+    assert_eq!(outcome.verified.len(), 1);
+    assert!(outcome.rejected_envelope_ids.is_empty());
+    assert_eq!(outcome.ackable_envelope_ids.len(), 1);
+
+    let ack_ids: Vec<String> = outcome
+        .ackable_envelope_ids
+        .iter()
+        .map(|id| hex_lower(id))
+        .collect();
+    let mut ack = TcpStream::connect(addr)
+        .await
+        .unwrap_or_else(|e| panic!("connect ack: {e}"));
+    let ack_body = serde_json::to_vec(&serde_json::json!({
+        "recipient_node_id_hex": hex_lower(&recipient),
+        "envelope_ids_hex": ack_ids,
+    }))
+    .unwrap_or_else(|e| panic!("ser ack: {e}"));
+    let ack_req = format!(
+        "POST /api/v1/identity/mailbox/ack HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        addr.port(),
+        ack_body.len()
+    );
+    ack.write_all(ack_req.as_bytes())
+        .await
+        .unwrap_or_else(|e| panic!("write ack head: {e}"));
+    ack.write_all(&ack_body)
+        .await
+        .unwrap_or_else(|e| panic!("write ack body: {e}"));
+    let mut ack_raw = Vec::new();
+    ack.read_to_end(&mut ack_raw)
+        .await
+        .unwrap_or_else(|e| panic!("read ack: {e}"));
+    assert!(String::from_utf8_lossy(&ack_raw).starts_with("HTTP/1.1 200"));
+
+    shutdown.notify_waiters();
+    let _ = srv.await;
     let _ = std::fs::remove_dir_all(&relay_dir);
     let _ = std::fs::remove_dir_all(&bot_dir);
 }
