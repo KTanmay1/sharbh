@@ -7870,6 +7870,110 @@ pub fn symbol_lease_status(
     }
 }
 
+/// Calls `CMD_DELEGATED_ENVELOPE_LIST` (`0x0DFA`) after negotiating `EXT_CAP_DELEGATED_POLICY_V1`.
+pub fn delegated_envelope_list(
+    state_dir: &Path,
+    req: &srx_proto::EnvelopeListReqV1,
+) -> Result<srx_proto::EnvelopeListRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("envelope list encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_DELEGATED_POLICY_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_DELEGATED_ENVELOPE_LIST,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_DELEGATED_ENVELOPE_REVOKE` (`0x0DFC`) after negotiating `EXT_CAP_DELEGATED_POLICY_V1`.
+pub fn delegated_envelope_revoke(
+    state_dir: &Path,
+    req: &srx_proto::EnvelopeRevokeReqV1,
+) -> Result<srx_proto::EnvelopeRevokeRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("envelope revoke encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_DELEGATED_POLICY_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_DELEGATED_ENVELOPE_REVOKE,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_RATIFY_PROPOSAL_LIST` (`0x0DFD`) after negotiating `EXT_CAP_DELEGATED_POLICY_V1`.
+pub fn ratify_proposal_list(
+    state_dir: &Path,
+    req: &srx_proto::RatifyProposalListReqV1,
+) -> Result<srx_proto::RatifyProposalListRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("ratify list encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_DELEGATED_POLICY_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_RATIFY_PROPOSAL_LIST,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Calls `CMD_RATIFY_PROPOSAL_DECIDE` (`0x0DFE`) after negotiating `EXT_CAP_DELEGATED_POLICY_V1`.
+pub fn ratify_proposal_decide(
+    state_dir: &Path,
+    req: &srx_proto::RatifyProposalDecideReqV1,
+) -> Result<srx_proto::RatifyProposalDecideRespV1, WebError> {
+    #[cfg(unix)]
+    {
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("ratify decide encode error: {e}")))?;
+        let mut client =
+            unix::connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_DELEGATED_POLICY_V1])?;
+        unix::call_json(
+            &mut client,
+            srx_proto::rpc_kind::CMD_RATIFY_PROPOSAL_DECIDE,
+            &body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
 /// Calls a HAVO JSON RPC on `srxd` Client plane after negotiating `EXT_CAP_HAVO_V1`.
 fn call_daemon_havo_json<Req, Resp>(state_dir: &Path, cmd: u16, req: &Req) -> Result<Resp, WebError>
 where

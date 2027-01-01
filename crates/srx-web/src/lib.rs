@@ -11,6 +11,8 @@ pub mod contract;
 pub mod csp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod daemon;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod envelopes;
 pub mod error;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod frontier;
@@ -58,6 +60,8 @@ pub mod workspace;
 #[cfg(not(target_arch = "wasm32"))]
 pub use checkers::{CheckersPageModel, render_checkers_page};
 #[cfg(not(target_arch = "wasm32"))]
+pub use envelopes::{EnvelopesPageModel, render_envelopes_page};
+#[cfg(not(target_arch = "wasm32"))]
 pub use contract::{
     ContractDetailPageModel, ContractListPageModel, render_contract_detail_page,
     render_contract_list_page,
@@ -72,7 +76,8 @@ pub use daemon::{
     browser_daemon_add_to_chat, browser_daemon_logs, browser_daemon_navigate, browser_daemon_open,
     browser_daemon_snapshot, call_daemon_mcp_tool, checker_lib_list, checker_lib_mutate,
     create_daemon_pair, create_daemon_run, create_daemon_schedule, create_daemon_worktree,
-    decide_daemon_approval, delete_daemon_schedule, dispatch_daemon_work, draft_daemon_learn,
+    decide_daemon_approval, delegated_envelope_list, delegated_envelope_revoke,
+    delete_daemon_schedule, dispatch_daemon_work, draft_daemon_learn,
     explain_daemon_blob_target, explain_daemon_plugin, fetch_daemon_pool_status,
     fetch_daemon_quota_summary, fetch_daemon_usage, fetch_daemon_worktree_diff,
     fork_daemon_session, frontier_daemon_call_json, get_daemon_plan_item, get_daemon_settings,
@@ -83,7 +88,8 @@ pub use daemon::{
     patch_daemon_outliner_file, query_daemon_blob_surface, query_daemon_graph_backlinks,
     query_daemon_graph_neighbors, query_daemon_graph_status, query_daemon_mcp_grants,
     query_daemon_mcp_status, query_daemon_protocol_surface, query_daemon_snapshot,
-    query_daemon_swarm_events, read_daemon_session, read_daemon_session_v2,
+    query_daemon_swarm_events, ratify_proposal_decide, ratify_proposal_list,
+    read_daemon_session, read_daemon_session_v2,
     reindex_daemon_graph_path, remove_daemon_worktree, resolve_daemon_gate,
     resolve_daemon_graph_ref, revoke_daemon_mcp_tool, revoke_daemon_pair, run_daemon_graph_query,
     run_daemon_mcp_probe, run_daemon_pool_action, run_daemon_relay_probe, run_daemon_schedule_now,

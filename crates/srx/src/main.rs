@@ -19,6 +19,7 @@ mod diag;
 mod doctor;
 mod drill;
 mod drill_card;
+mod envelopes;
 mod eval;
 mod frontier_cli;
 mod gateway;
@@ -741,6 +742,16 @@ enum AgentCommands {
     Checker {
         #[command(subcommand)]
         action: checkers::CheckerAction,
+    },
+    /// Mint, list, preview, or revoke delegated policy envelopes (`0x0DF9..=0x0DFC`).
+    Envelope {
+        #[command(subcommand)]
+        action: envelopes::EnvelopeAction,
+    },
+    /// List or decide queued human ratification proposals (`0x0DFD..=0x0DFE`).
+    Ratify {
+        #[command(subcommand)]
+        action: envelopes::RatifyAction,
     },
     /// Fork an active or completed session into the same folder or an isolated worktree.
     Fork {
@@ -3048,6 +3059,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             AgentCommands::Checker { action } => {
                 let use_json = cli.output_format.eq_ignore_ascii_case("json");
                 checkers::cmd_checker(action, use_json)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::Envelope { action } => {
+                let use_json = cli.output_format.eq_ignore_ascii_case("json");
+                envelopes::cmd_envelope(action, use_json)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::Ratify { action } => {
+                let use_json = cli.output_format.eq_ignore_ascii_case("json");
+                envelopes::cmd_ratify(action, use_json)?;
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Fork {

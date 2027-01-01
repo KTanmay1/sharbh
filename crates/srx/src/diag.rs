@@ -736,15 +736,35 @@ pub fn cmd_diag(action: DiagAction) -> Result<(), String> {
             };
             #[cfg(not(unix))]
             let (checker_pruned, checker_quarantined) = (0u64, 0u64);
+            #[cfg(unix)]
+            let (delegated_frozen, delegated_envelope_denials_total) = {
+                match crate::client::rpc_call_structured_with_ext_caps::<
+                    _,
+                    srx_proto::EnvelopeListRespV1,
+                >(
+                    &sd,
+                    srx_proto::SocketPlane::Client,
+                    srx_proto::rpc_kind::CMD_DELEGATED_ENVELOPE_LIST,
+                    &srx_proto::EnvelopeListReqV1::default(),
+                    &[srx_proto::EXT_CAP_DELEGATED_POLICY_V1],
+                ) {
+                    Ok(resp) => (resp.frozen, resp.denials_total),
+                    Err(_) => (false, 0),
+                }
+            };
+            #[cfg(not(unix))]
+            let (delegated_frozen, delegated_envelope_denials_total) = (false, 0u64);
             let payload = serde_json::json!({
                 "speculate_frozen": frozen,
                 "speculative_evictions_total": evictions,
                 "ac_power_skips_total": power_skips,
                 "checker_pruned_total": checker_pruned,
                 "checker_quarantined_count": checker_quarantined,
+                "delegated_frozen": delegated_frozen,
+                "delegated_envelope_denials_total": delegated_envelope_denials_total,
             });
             let human = format!(
-                "speculate_frozen={frozen} speculative_evictions_total={evictions} ac_power_skips_total={power_skips} checker_pruned_total={checker_pruned} checker_quarantined_count={checker_quarantined}"
+                "speculate_frozen={frozen} speculative_evictions_total={evictions} ac_power_skips_total={power_skips} checker_pruned_total={checker_pruned} checker_quarantined_count={checker_quarantined} delegated_frozen={delegated_frozen} delegated_envelope_denials_total={delegated_envelope_denials_total}"
             );
             crate::print_or_json(&payload, json, &human)
         }

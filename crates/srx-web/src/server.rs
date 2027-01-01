@@ -1909,6 +1909,27 @@ fn dispatch(
                 .unwrap_or("");
             handle_checkers_retire_post(id_seg, req, cfg, auth, now_ns)
         }
+        ("GET", "/envelopes") => handle_envelopes_get(req, cfg, auth, now_ns),
+        ("POST", "/envelopes") => handle_rfc_nav_post("/envelopes", req, cfg, auth, now_ns),
+        ("POST", "/envelopes/revoke-all") => {
+            handle_envelopes_revoke_all_post(req, cfg, auth, now_ns)
+        }
+        ("POST", path)
+            if path
+                .strip_prefix("/ratify/")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(id, dec)| {
+                    !id.is_empty()
+                        && !dec.contains('/')
+                        && matches!(dec, "ratify" | "reject")
+                }) =>
+        {
+            let (id_seg, dec_seg) = path
+                .strip_prefix("/ratify/")
+                .and_then(|rest| rest.split_once('/'))
+                .unwrap_or(("", ""));
+            handle_ratify_decide_post(id_seg, dec_seg == "ratify", req, cfg, auth, now_ns)
+        }
         ("POST", path)
             if path
                 .strip_prefix("/speculate/")
@@ -29759,6 +29780,198 @@ fn handle_checkers_retire_post(
         "retire_failed"
     };
     HttpResponse::see_other(format!("/checkers?notice={notice}"))
+}
+
+fn allowlisted_envelope_notice(raw: Option<&str>) -> Option<String> {
+    match raw {
+        Some("revoked_all") => Some("All delegated envelopes revoked.".to_owned()),
+        Some("revoke_failed") => Some("Failed to revoke delegated envelopes.".to_owned()),
+        Some("ratified") => Some("Proposal ratified.".to_owned()),
+        Some("rejected") => Some("Proposal rejected.".to_owned()),
+        Some("decide_failed") => Some("Failed to record proposal decision.".to_owned()),
+        _ => None,
+    }
+}
+
+fn parse_envelope_hex_16(raw: &str) -> Result<[u8; 16], WebError> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 32 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(WebError::BadRequest(
+            "proposal_id must be 32 hex characters.".to_owned(),
+        ));
+    }
+    let mut out = [0u8; 16];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let pair = &trimmed[idx * 2..idx * 2 + 2];
+        *slot = u8::from_str_radix(pair, 16)
+            .map_err(|_| WebError::BadRequest("Invalid proposal_id hex.".to_owned()))?;
+    }
+    Ok(out)
+}
+
+fn handle_envelopes_get(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let csrf_token = match auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.mint_review_csrf_token(&token, now_ns))
+    {
+        Ok(tok) => tok,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let (envelopes, proposals, frozen, denials_total) = match cfg.state_dir.as_deref() {
+        Some(state_dir) => {
+            let env_resp = crate::daemon::delegated_envelope_list(
+                state_dir,
+                &srx_proto::EnvelopeListReqV1::default(),
+            );
+            let prop_resp = crate::daemon::ratify_proposal_list(
+                state_dir,
+                &srx_proto::RatifyProposalListReqV1::default(),
+            );
+            let (envelopes, frozen, denials_total) = match env_resp {
+                Ok(r) => (r.envelopes, r.frozen, r.denials_total),
+                Err(_) => (Vec::new(), false, 0),
+            };
+            let proposals = match prop_resp {
+                Ok(r) => r.proposals,
+                Err(_) => Vec::new(),
+            };
+            (envelopes, proposals, frozen, denials_total)
+        }
+        None => (Vec::new(), Vec::new(), false, 0),
+    };
+    let html = crate::envelopes::render_envelopes_page(&crate::envelopes::EnvelopesPageModel {
+        envelopes,
+        proposals,
+        frozen,
+        denials_total,
+        csrf_token,
+        notice: allowlisted_envelope_notice(req.query.get("notice").map(String::as_str)),
+        read_only: session.role != "Operator",
+    });
+    let mut headers = document_headers();
+    if used_bearer && let Ok(set_cookie) = crate::security::build_session_set_cookie_header(&token)
+    {
+        headers.push(("Set-Cookie", set_cookie));
+    }
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/html; charset=utf-8",
+        headers,
+        body: html.into_bytes(),
+    }
+}
+
+fn handle_envelopes_revoke_all_post(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let payload = srx_proto::EnvelopeRevokeReqV1 {
+        envelope_id: None,
+        revoke_all: true,
+        reason: Some("web operator revoke all".to_owned()),
+    };
+    let notice = if crate::daemon::delegated_envelope_revoke(state_dir, &payload).is_ok() {
+        "revoked_all"
+    } else {
+        "revoke_failed"
+    };
+    HttpResponse::see_other(format!("/envelopes?notice={notice}"))
+}
+
+fn handle_ratify_decide_post(
+    id_seg: &str,
+    ratify: bool,
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    let (token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if let Err(err) = require_review_operator(&session) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let form = parse_form(&req.body);
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    if let Err(err) = auth
+        .lock()
+        .ok()
+        .ok_or_else(|| WebError::Forbidden("Auth state unavailable.".to_owned()))
+        .and_then(|mut a| a.consume_review_csrf_token(&token, csrf, now_ns))
+    {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let proposal_id = match parse_envelope_hex_16(id_seg) {
+        Ok(id) => id,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let receipt = match parse_checker_hex_32(
+        form.get("receipt_blake3").map(String::as_str).unwrap_or(""),
+    ) {
+        Ok(d) => d,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Daemon state unavailable.".to_owned()),
+        );
+    };
+    let payload = srx_proto::RatifyProposalDecideReqV1 {
+        proposal_id,
+        ratify,
+        decision_receipt_blake3: receipt,
+        reason: Some(if ratify {
+            "web operator ratify".to_owned()
+        } else {
+            "web operator reject".to_owned()
+        }),
+    };
+    let notice = if crate::daemon::ratify_proposal_decide(state_dir, &payload).is_ok() {
+        if ratify { "ratified" } else { "rejected" }
+    } else {
+        "decide_failed"
+    };
+    HttpResponse::see_other(format!("/envelopes?notice={notice}"))
 }
 
 fn allowlisted_speculate_notice(raw: Option<&str>) -> Option<String> {
