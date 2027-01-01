@@ -2035,4 +2035,40 @@ mod tests {
         assert!(g.mutator_active());
         assert!(emit_boot_js().contains("gid===45"));
     }
+
+    #[test]
+    fn cyber_serve_initializes_pours_mutates_and_renders() {
+        use crate::core::protocol::{GAME_ID_SERVE, IN_BOARD, IN_JUMP, IN_SWAP};
+        use crate::core::serve::ServeGame;
+        let mut eng = match FlagshipEngine::new(SharbhWorld, GAME_ID_SERVE, 20_816, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("serve init failed"),
+        };
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert!(eng.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = ServeGame::new(SharbhWorld, 20_816, 0, 0);
+        let mut aud = Vec::new();
+        assert_eq!(g.lane_count(), 4);
+        assert!(g.patron_count() >= 3);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_JUMP | IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.mug_count() >= 1);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.mutator_active());
+        assert!(emit_boot_js().contains("gid===46"));
+    }
 }

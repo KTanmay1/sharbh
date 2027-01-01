@@ -692,6 +692,7 @@ fn page_shell_with_meta(
         "/learn/play/fort/" => Some(43u32),
         "/learn/play/disc/" => Some(44u32),
         "/learn/play/chef/" => Some(45u32),
+        "/learn/play/serve/" => Some(46u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2180,6 +2181,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/chef/",
             "Cyber Chef — Slab Cascade Kitchen Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/serve/",
+            "Cyber Serve — Counter Lane Arcade Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4610,6 +4615,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Chef (Flagship Neon Chef)",
         "Tier-2 WebGL2 PBR 3D multi-floor girder kitchen slab-cascade platformer with ladders, pepper stuns, drones, and Cedar Pepper.",
         &render_flagship_page("chef", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/serve/",
+        "Cyber Serve (Flagship Neon Serve)",
+        "Tier-2 WebGL2 PBR 3D parallel-counter synth-bar arcade with advancing patrons, sliding energy mugs, returning empty catches, and Cedar Tap.",
+        &render_flagship_page("serve", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);

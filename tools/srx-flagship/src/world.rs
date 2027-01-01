@@ -6,9 +6,9 @@ use crate::core::sim::{
     DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
     HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
     Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
-    RaidMutator, RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator,
-    StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
-    WorldPack,
+    RaidMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator,
+    SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator,
+    VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -196,6 +196,10 @@ impl WorldPack for SharbhWorld {
         "CYBER CHEF"
     }
 
+    fn serve_title(self) -> &'static str {
+        "CYBER SERVE"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -374,6 +378,10 @@ impl WorldPack for SharbhWorld {
 
     fn chef_mutator(self) -> ChefMutator {
         ChefMutator::CedarPepper
+    }
+
+    fn serve_mutator(self) -> ServeMutator {
+        ServeMutator::CedarTap
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -625,6 +633,10 @@ impl WorldPack for SharbhWorld {
 
     fn chef_caption_start(self) -> &'static str {
         "A/D walk, W/S ladders, E pepper cloud, B triggers Cedar Pepper."
+    }
+
+    fn serve_caption_start(self) -> &'static str {
+        "W/S switch bars, A/D slide, E pours mug, B triggers Cedar Tap."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

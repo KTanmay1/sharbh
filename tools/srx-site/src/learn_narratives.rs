@@ -62,7 +62,7 @@ macro_rules! rec {
     };
 }
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 45;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 46;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -1241,6 +1241,29 @@ pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify drill",
     ),
+    rec!(
+        "serve",
+        Flagship,
+        "Parallel Counter Lane Guard",
+        "Containment and Policy",
+        "Steps bar counter indices with wrapping while rejecting empty or out-of-range lane states.",
+        "P-02",
+        "principles/confinement.md",
+        "specs/sandbox.md",
+        "adr/0034-rings.md",
+        "crates/srx-sandbox/src/lib.rs",
+        "security",
+        "10.1145/3381052.3381315",
+        "Containers and VMs (2020)",
+        [
+            ("Counter shift", "Fail-closed wrapping lane index"),
+            ("Mug catch", "Bounded return interception check"),
+            ("Cedar Tap", "Lane knockback and auto-catch burst")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx verify drill",
+    ),
 ];
 
 pub fn find_game_narrative(slug: &str) -> Option<&'static GameNarrativeRecord> {
@@ -1400,7 +1423,7 @@ mod tests {
     fn all_46_game_narratives_validate_against_live_repo() {
         let res = validate_flagship_narratives(&repo_root());
         assert!(res.is_ok(), "validation failed: {:?}", res.err());
-        assert_eq!(GAME_NARRATIVES.len(), 51);
+        assert_eq!(GAME_NARRATIVES.len(), 52);
     }
 
     #[test]
