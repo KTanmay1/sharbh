@@ -6095,10 +6095,18 @@ fn resolve_config_with_provenance(
             && let Some(raw) = read_capped_utf8(path, MAX_CFG_BYTES)
         {
             let mut touched_user = false;
-            if let Ok(Some(user_egress)) = srx_kernel::read_network_egress_tier_from_toml(&raw) {
-                axes.egress = user_egress;
-                egress_layer = "UserGlobal";
-                touched_user = true;
+            // read_network_egress_tier_from_toml parses the whole document first, so any
+            // malformed config.toml returns Err here and is reported with the file name,
+            // as config set egress does. A broken file therefore never reaches the
+            // toml::from_str block below, which reads the same text.
+            match srx_kernel::read_network_egress_tier_from_toml(&raw) {
+                Ok(Some(user_egress)) => {
+                    axes.egress = user_egress;
+                    egress_layer = "UserGlobal";
+                    touched_user = true;
+                }
+                Ok(None) => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
             }
             if let Ok(doc) = toml::from_str::<toml::Value>(&raw)
                 && let Some(sec) = doc.get("security").and_then(toml::Value::as_table)
