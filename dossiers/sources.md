@@ -350,6 +350,9 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `containers/composefs` | [composefs](./composefs/README.md) | Transferred to `composefs/composefs` (verified 2027-01-01) |
 | `coreos/fcct` | [butane](./butane/README.md) | Transferred to `coreos/butane` (verified 2027-01-01) |
 | `GNOME/ostree` | [ostree](./ostree/README.md) | Transferred to `ostreedev/ostree` (verified 2027-01-01) |
+| `rust-secure-code/cargo-geiger` | [cargo-geiger](./cargo-geiger/README.md) | Transferred to `geiger-rs/cargo-geiger` (verified 2027-01-01) |
+| `messense/cargo-xwin` | [cargo-xwin](./cargo-xwin/README.md) | Transferred to `rust-cross/cargo-xwin` (verified 2027-01-01) |
+| `passcod/cargo-watch` | [cargo-watch](./cargo-watch/README.md) | Transferred to `watchexec/cargo-watch` (verified 2027-01-01) |
 
 ---
 

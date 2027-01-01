@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1214 (7 manual source-level audits + 1207 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 746 | `Disqualified`: 126
+* **Total Tool Dossiers:** 1222 (7 manual source-level audits + 1215 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 752 | `Disqualified`: 128
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 51 ADRs | 35 feature docs (31 subsystem) | 608 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1425,3 +1425,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | cargo-minimal-versions | [cargo-minimal-versions](./cargo-minimal-versions/README.md) | Open-source, **Apache-2.0** and **MIT** *(Automates -Z minimal-versions and direct-minimal-versions)* | **Interop** |
 | cargo-public-api | [cargo-public-api](./cargo-public-api/README.md) | Open-source, **MIT** *(Compiler-accurate rustdoc JSON public API listing and diff CLI)* | **Interop** |
 | trybuild | [trybuild](./trybuild/README.md) | Open-source, **Apache-2.0** and **MIT** *(Compile-fail UI diagnostic snapshot test harness)* | **Interop** |
+| crun | [crun](./crun/README.md) | Copyleft, **`GPL-2.0-or-later`** and **`LGPL-2.1-or-later`** *(Fast C OCI runtime; 11 GHSAs incl. 8 in 2026, root SECURITY.md + THREAT_MODEL.md)* | **Disqualified** |
+| gittuf | [gittuf](./gittuf/README.md) | Open-source, **Apache-2.0** *(TUF/in-toto Git policy layer; 5 2026 GHSAs, root SECURITY.md + SECURITY_INSIGHTS.yml)* | **Interop** |
+| wit-bindgen | [wit-bindgen](./wit-bindgen/README.md) | Open-source, **Apache-2.0 WITH LLVM-exception**, **Apache-2.0**, and **MIT** *(Bytecode Alliance WIT Component Model bindings; resolver = "3")* | **Interop** |
+| cargo-geiger | [cargo-geiger](./cargo-geiger/README.md) | Open-source, **Apache-2.0** and **MIT** *(Unsafe Rust counter; Cargo.toml verified, alias rust-secure-code/cargo-geiger)* | **Interop** |
+| cargo-msrv | [cargo-msrv](./cargo-msrv/README.md) | Open-source, **Apache-2.0** and **MIT** *(MSRV finder and verifier; 9-crate workspace, deny.toml)* | **Interop** |
+| cargo-xwin | [cargo-xwin](./cargo-xwin/README.md) | Open-source, **MIT** *(Windows MSVC cross-compiler; LICENSE verified, MS SDK EULA, alias messense/cargo-xwin)* | **Interop** |
+| cargo-tarpaulin | [cargo-tarpaulin](./cargo-tarpaulin/README.md) | Open-source, **Apache-2.0** and **MIT** *(Rust coverage CLI with LLVM, Wasm, and Linux ptrace engines)* | **Interop** |
+| cargo-watch | [cargo-watch](./cargo-watch/README.md) | Public domain, **CC0-1.0** *(Archived 2025-01-14 watch wrapper; superseded by watchexec, alias passcod/cargo-watch)* | **Disqualified** |
