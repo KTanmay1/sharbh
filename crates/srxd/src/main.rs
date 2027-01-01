@@ -201,6 +201,10 @@ async fn run() -> ExitCode {
         };
     }
     let workspace_root = workspace_opt.unwrap_or_else(|| PathBuf::from("."));
+    if let Err(err) = validate_workspace_dir(&workspace_root) {
+        eprintln!("ERROR: {err}");
+        return ExitCode::FAILURE;
+    }
     let boot_log_dir = state_dir.clone();
     let install_prefix = install_prefix_opt.or_else(infer_standalone_install_prefix);
 
@@ -494,6 +498,20 @@ fn default_state_dir() -> PathBuf {
     std::env::temp_dir().join("srx-daemon")
 }
 
+fn validate_workspace_dir(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => Err(format!(
+            "workspace '{}' must be a regular non-symlink directory",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("workspace '{}' does not exist", path.display()))
+        }
+        Err(e) => Err(format!("cannot stat workspace '{}': {e}", path.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_safe_cli_path, sanitize_err_token};
@@ -549,5 +567,19 @@ mod tests {
         assert_eq!(sanitize_err_token(dirty), "bad[31mflag");
         let long = "x".repeat(120);
         assert_eq!(sanitize_err_token(&long).len(), 64);
+    }
+
+    #[test]
+    fn validate_workspace_dir_requires_existing_regular_directory() {
+        let base = std::env::temp_dir().join(format!("srxd-ws-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let missing = base.join("missing");
+        assert!(super::validate_workspace_dir(&missing).is_err());
+        let _ = std::fs::create_dir_all(&base);
+        assert!(super::validate_workspace_dir(&base).is_ok());
+        let file = base.join("not-a-dir");
+        let _ = std::fs::write(&file, b"x");
+        assert!(super::validate_workspace_dir(&file).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

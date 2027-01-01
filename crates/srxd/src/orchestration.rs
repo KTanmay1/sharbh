@@ -464,6 +464,7 @@ impl OrchestrationStore {
 
         // Run real `git worktree add` when workspace_root is a Git repository.
         let is_git_repo = self.workspace_root.join(".git").exists();
+        let branch_existed_before = is_git_repo && self.git_branch_exists(&branch);
         if is_git_repo {
             let has_submodules = self.workspace_root.join(".gitmodules").exists();
             let use_cow_checkout = req.cow_seed && !has_submodules;
@@ -477,16 +478,23 @@ impl OrchestrationStore {
                 .arg("--")
                 .arg(&target_path)
                 .arg(&base_ref);
-            let output = run_command_bounded(
+            let output = match run_command_bounded(
                 &mut cmd,
                 "git worktree add",
                 None,
                 GIT_WRITE_TIMEOUT,
                 MAX_GIT_STDOUT_BYTES,
                 MAX_GIT_STDERR_BYTES,
-            )?;
+            ) {
+                Ok(out) => out,
+                Err(err) => {
+                    self.cleanup_failed_git_worktree(&target_path, &branch, branch_existed_before);
+                    return Err(err);
+                }
+            };
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                self.cleanup_failed_git_worktree(&target_path, &branch, branch_existed_before);
                 return Err(DaemonError::Io(format!("git worktree add: {stderr}")));
             }
             if use_cow_checkout {
@@ -531,16 +539,31 @@ impl OrchestrationStore {
                 } else {
                     let mut co = hardened_git_command(&target_path);
                     co.args(["checkout", "-f", "HEAD"]);
-                    let co_out = run_command_bounded(
+                    let co_out = match run_command_bounded(
                         &mut co,
                         "git checkout fallback",
                         None,
                         GIT_WRITE_TIMEOUT,
                         MAX_GIT_STDOUT_BYTES,
                         MAX_GIT_STDERR_BYTES,
-                    )?;
+                    ) {
+                        Ok(out) => out,
+                        Err(err) => {
+                            self.cleanup_failed_git_worktree(
+                                &target_path,
+                                &branch,
+                                branch_existed_before,
+                            );
+                            return Err(err);
+                        }
+                    };
                     if !co_out.status.success() {
                         let stderr = String::from_utf8_lossy(&co_out.stderr).trim().to_owned();
+                        self.cleanup_failed_git_worktree(
+                            &target_path,
+                            &branch,
+                            branch_existed_before,
+                        );
                         return Err(DaemonError::Io(format!(
                             "git checkout fallback failed: {stderr}"
                         )));
@@ -595,28 +618,87 @@ impl OrchestrationStore {
         };
         if let Err(err) = insert_res {
             if is_git_repo {
-                let mut cmd = hardened_git_command(&self.workspace_root);
-                cmd.arg("worktree")
-                    .arg("remove")
-                    .arg("--force")
-                    .arg("--")
-                    .arg(&target_path);
-                let _ = run_command_bounded(
-                    &mut cmd,
-                    "git worktree remove",
-                    None,
-                    GIT_WRITE_TIMEOUT,
-                    MAX_GIT_STDOUT_BYTES,
-                    MAX_GIT_STDERR_BYTES,
-                );
-            }
-            if target_path.exists() {
+                self.cleanup_failed_git_worktree(&target_path, &rec.branch, branch_existed_before);
+            } else if target_path.exists() {
                 let _ = srx_sys::remove_dir_all_nofollow(&target_path, "worktree-cleanup");
             }
             return Err(err);
         }
-        self.isolate_worktree_target(&rec)?;
+        if let Err(err) = self.isolate_worktree_target(&rec) {
+            if let Ok(conn) = self.conn.lock() {
+                let _ = conn.execute("DELETE FROM worktrees WHERE id = ?1", params![rec.id]);
+            }
+            if is_git_repo {
+                self.cleanup_failed_git_worktree(&target_path, &rec.branch, branch_existed_before);
+            } else if target_path.exists() {
+                let _ = srx_sys::remove_dir_all_nofollow(&target_path, "worktree-cleanup");
+            }
+            return Err(err);
+        }
         Ok(rec)
+    }
+
+    fn git_branch_exists(&self, branch: &str) -> bool {
+        let mut cmd = hardened_git_command(&self.workspace_root);
+        cmd.args(["show-ref", "--verify", "--quiet", "--"])
+            .arg(format!("refs/heads/{branch}"));
+        run_command_bounded(
+            &mut cmd,
+            "git show-ref",
+            None,
+            GIT_WRITE_TIMEOUT,
+            MAX_GIT_STDOUT_BYTES,
+            MAX_GIT_STDERR_BYTES,
+        )
+        .is_ok_and(|out| out.status.success())
+    }
+
+    fn cleanup_failed_git_worktree(
+        &self,
+        target_path: &Path,
+        branch: &str,
+        branch_existed_before: bool,
+    ) {
+        let mut rm_cmd = hardened_git_command(&self.workspace_root);
+        rm_cmd
+            .arg("worktree")
+            .arg("remove")
+            .arg("--force")
+            .arg("--")
+            .arg(target_path);
+        let _ = run_command_bounded(
+            &mut rm_cmd,
+            "git worktree remove",
+            None,
+            GIT_WRITE_TIMEOUT,
+            MAX_GIT_STDOUT_BYTES,
+            MAX_GIT_STDERR_BYTES,
+        );
+        let mut prune_cmd = hardened_git_command(&self.workspace_root);
+        prune_cmd.args(["worktree", "prune"]);
+        let _ = run_command_bounded(
+            &mut prune_cmd,
+            "git worktree prune",
+            None,
+            GIT_WRITE_TIMEOUT,
+            MAX_GIT_STDOUT_BYTES,
+            MAX_GIT_STDERR_BYTES,
+        );
+        if target_path.exists() {
+            let _ = srx_sys::remove_dir_all_nofollow(target_path, "worktree-cleanup");
+        }
+        if !branch_existed_before {
+            let mut br_cmd = hardened_git_command(&self.workspace_root);
+            br_cmd.args(["branch", "-D", "--"]).arg(branch);
+            let _ = run_command_bounded(
+                &mut br_cmd,
+                "git branch -D",
+                None,
+                GIT_WRITE_TIMEOUT,
+                MAX_GIT_STDOUT_BYTES,
+                MAX_GIT_STDERR_BYTES,
+            );
+        }
     }
 
     fn state_root(&self) -> &Path {
@@ -7001,6 +7083,75 @@ mod tests {
             !std::path::Path::new(&wt_path).exists(),
             "an unlocked worktree must remove cleanly"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_failed_git_worktree_deletes_new_branch_and_keeps_existing() {
+        let dir = std::env::temp_dir().join(format!("srxd-wtcl-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Test User"]);
+        git(&["config", "user.email", "test@example.com"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap_or_else(|e| panic!("write: {e}"));
+        git(&["add", "README.md"]);
+        git(&["-c", "commit.gpgsign=false", "commit", "-m", "init"]);
+
+        let store = OrchestrationStore::open(&dir.join("state"), repo.clone())
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+
+        // Failing worktree_create with invalid base_ref leaves no stray branch.
+        let bad = store.worktree_create(&WorktreeCreateReq {
+            slug: "bad-base".to_owned(),
+            branch: Some("task/bad-base".to_owned()),
+            base_ref: Some("nonexistent-ref".to_owned()),
+            cow_seed: false,
+        });
+        assert!(bad.is_err());
+        assert!(!store.git_branch_exists("task/bad-base"));
+
+        // Direct cleanup deletes a newly created branch so retry succeeds.
+        let wt_path = store.worktrees_dir.join("failed-wt");
+        git(&[
+            "worktree",
+            "add",
+            "-b",
+            "task/failed-wt",
+            &wt_path.to_string_lossy(),
+            "HEAD",
+        ]);
+        assert!(store.git_branch_exists("task/failed-wt"));
+        store.cleanup_failed_git_worktree(&wt_path, "task/failed-wt", false);
+        assert!(!store.git_branch_exists("task/failed-wt"));
+        assert!(!wt_path.exists());
+        let retry = store.worktree_create(&WorktreeCreateReq {
+            slug: "failed-wt".to_owned(),
+            branch: Some("task/failed-wt".to_owned()),
+            base_ref: Some("HEAD".to_owned()),
+            cow_seed: false,
+        });
+        assert!(retry.is_ok(), "retry after cleanup should succeed");
+
+        // cleanup_failed_git_worktree preserves a branch that existed before.
+        git(&["branch", "task/preexisting"]);
+        store.cleanup_failed_git_worktree(
+            &store.worktrees_dir.join("preexisting"),
+            "task/preexisting",
+            true,
+        );
+        assert!(store.git_branch_exists("task/preexisting"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

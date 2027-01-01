@@ -3449,24 +3449,45 @@ impl DaemonRuntime {
         &self,
         req: &SessionForkReq,
     ) -> Result<SessionForkResp, DaemonError> {
-        if req.session_id.trim().is_empty() {
+        let parent_raw = req.session_id.trim();
+        if parent_raw.is_empty() {
             return Err(DaemonError::BadRequest(
                 "session_id must be non-empty.".to_owned(),
             ));
         }
-        let new_session_id = uuid::Uuid::now_v7().to_string();
+        let parent_sid_opt = if let Ok(parsed) = uuid::Uuid::parse_str(parent_raw) {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            if db
+                .get_chat_session(*parsed.as_bytes())
+                .map_err(|e| DaemonError::Store(e.to_string()))?
+                .is_none()
+            {
+                return Err(DaemonError::BadRequest(format!(
+                    "session not found: {parent_raw}"
+                )));
+            }
+            Some(parent_raw.to_owned())
+        } else {
+            None
+        };
+        let mut created_wt_id: Option<String> = None;
         let (workspace_path, worktree_slug) = if req.isolated_worktree {
+            let temp_id = uuid::Uuid::now_v7().to_string();
             let slug = req
                 .worktree_slug
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| format!("fork-{}", &new_session_id[..8]));
+                .unwrap_or_else(|| format!("fork-{}", &temp_id[..8]));
             let wt = self.orch.worktree_create(&WorktreeCreateReq {
                 slug: slug.clone(),
                 branch: Some(format!("fork/{slug}")),
                 base_ref: None,
                 cow_seed: true,
             })?;
+            created_wt_id = Some(wt.id);
             (wt.path, Some(wt.slug))
         } else {
             (
@@ -3474,11 +3495,33 @@ impl DaemonRuntime {
                 None,
             )
         };
+        let created = match self.handle_chat_session_create(&srx_proto::ChatSessionCreateReq {
+            repo_id: Some(workspace_path.clone()),
+            title: if parent_sid_opt.is_none() {
+                Some(format!("Fork of {parent_raw}"))
+            } else {
+                None
+            },
+            agent_mode: None,
+            parent_session_id: parent_sid_opt,
+        }) {
+            Ok(rec) => rec,
+            Err(err) => {
+                if let Some(wt_id) = created_wt_id {
+                    let _ = self.orch.worktree_remove(&srx_proto::WorktreeRemoveReq {
+                        id: wt_id,
+                        force: true,
+                    });
+                }
+                return Err(err);
+            }
+        };
+        let new_session_id = created.session_id;
         self.append_ag_audit(
             "srxd:fork",
             "session_forked",
             &serde_json::json!({
-                "parent_session_id": req.session_id,
+                "parent_session_id": parent_raw,
                 "new_session_id": new_session_id,
                 "turn_index": req.turn_index,
                 "isolated_worktree": req.isolated_worktree,
@@ -3488,7 +3531,7 @@ impl DaemonRuntime {
         );
         Ok(SessionForkResp {
             new_session_id,
-            parent_session_id: req.session_id.clone(),
+            parent_session_id: parent_raw.to_owned(),
             turn_index: req.turn_index,
             workspace_path,
             worktree_slug,
@@ -4272,6 +4315,50 @@ mod tests {
         })?;
         assert_eq!(forked.parent_session_id, "sess-1");
         assert_eq!(forked.turn_index, Some(2));
+        let fetched = runtime.handle_chat_session_get(&srx_proto::ChatSessionIdReq {
+            session_id: forked.new_session_id.clone(),
+        })?;
+        assert_eq!(fetched.session.session_id, forked.new_session_id);
+
+        // Real UUID parent session is persisted and linked.
+        let parent = runtime.handle_chat_session_create(&srx_proto::ChatSessionCreateReq {
+            repo_id: Some(runtime.config.workspace_root.to_string_lossy().into_owned()),
+            title: Some("Original".to_owned()),
+            agent_mode: Some("Build".to_owned()),
+            parent_session_id: None,
+        })?;
+        let uuid_fork = runtime.handle_session_fork(&SessionForkReq {
+            session_id: parent.session_id.clone(),
+            turn_index: None,
+            isolated_worktree: false,
+            worktree_slug: None,
+        })?;
+        let uuid_detail = runtime.handle_chat_session_get(&srx_proto::ChatSessionIdReq {
+            session_id: uuid_fork.new_session_id.clone(),
+        })?;
+        assert_eq!(
+            uuid_detail.session.parent_session_id.as_deref(),
+            Some(parent.session_id.as_str())
+        );
+        let listed = runtime.handle_chat_session_list(false)?;
+        assert!(
+            listed
+                .iter()
+                .any(|s| s.session_id == uuid_fork.new_session_id)
+        );
+
+        // Nonexistent UUID fails before creating a worktree.
+        let missing_uuid = "00000000-0000-7000-8000-000000000099".to_owned();
+        let fork_err = runtime.handle_session_fork(&SessionForkReq {
+            session_id: missing_uuid,
+            turn_index: None,
+            isolated_worktree: true,
+            worktree_slug: Some("should-not-exist".to_owned()),
+        });
+        assert!(
+            matches!(fork_err, Err(DaemonError::BadRequest(ref m)) if m.contains("session not found"))
+        );
+        assert!(runtime.orch.worktree_list()?.is_empty());
 
         assert!(runtime.handle_schedule_delete(&ScheduleIdReq {
             automation_id: created.automation_id,
