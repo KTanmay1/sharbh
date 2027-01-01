@@ -875,3 +875,4 @@ These rules align `srx-pty` with Section 3.3.1, `PTY-18`, and [features/freeze.m
 | [`10.1145/3832094`](https://doi.org/10.1145/3832094) | `adopt` | [terminal](../research/terminal.md) | BashCoder-R1 penalizes fragile shell scripts via R-GRPO; apply robustness checks to `srx-pty` previews. |
 | [`10.1145/3811545`](https://doi.org/10.1145/3811545) | `validate` | [terminal](../research/terminal.md) | KOALA curates real POSIX shell scripts; validate `srx-pty` helpers against diverse shell workflows. |
 | [`10.1145/3830418.3843858`](https://doi.org/10.1145/3830418.3843858) | `baseline` | [terminal](../research/terminal.md) | 40% of reported agent filesystem damage is unrecoverable; baseline `srx-pty` staging and snapshot guards. |
+| [`10.1145/3839494`](https://doi.org/10.1145/3839494) | `threat` | [terminal](../research/terminal.md) | Effect lock files stop 48 of 51 supply-chain malware samples; bound `srx-pty` build-hook file and net effects. |

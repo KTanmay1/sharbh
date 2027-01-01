@@ -1151,6 +1151,27 @@ swept:
     admitted: 12
     rejected: 393
     notes: "Batch 54 targeted OpenAlex + CrossRef sweep: 12 peer-reviewed T1 baseline DOIs (1 per domain) raising floors to >=46 papers, >=31 peer-reviewed, >=32 recent, >=9 baseline."
+  - from: 2018-01-01
+    to: 2027-01-01
+    run: 2027-01-01
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 273
+    admitted: 12
+    rejected: 261
+    notes: "Batch 55 targeted OpenAlex + CrossRef sweep: 12 peer-reviewed T1 threat DOIs (1 per domain) crossing 600 papers and raising floors to >=47 papers, >=32 peer-reviewed, >=33 recent, >=9 threat."
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -28059,6 +28080,513 @@ papers:
         sharbh_implication: Benchmark srx-voice silence-timeout VAD against dual-channel turn prediction baselines before local deployment.
         target_artifact: specs/surfaces.md
     limitations: A 0.5B generative speech model requires quantization and CPU/NPU profiling for always-on desktop idle budgets.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.18653/v1/2026.eacl-long.2
+    pinned_id: 10.18653/v1/2026.eacl-long.2
+    channel: doi
+    title: Teams of LLM Agents can Exploit Zero-Day Vulnerabilities
+    authors:
+      - Yuxuan Zhu
+      - Antony Kellermann
+      - Akul Gupta
+      - Philip Li
+      - Richard Fang
+      - Rohan Bindu
+      - Daniel Kang
+    published: 2026-01-01
+    venue: "Proceedings of the 19th Conference of the European Chapter of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.eacl-long.2
+    pdf_url: null
+    doi: 10.18653/v1/2026.eacl-long.2
+    code_url: null
+    domain: agents
+    subdomain: multi-agent-zero-day-threat
+    sharbh_components:
+      - srx-agent
+      - srx-sandbox
+    target_artifacts:
+      - specs/agent.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "EACL 2026 introduces HPTSA, a hierarchical team of LLM agents that coordinates specialized subagents to exploit real-world zero-day flaws."
+    claims:
+      - id: C1
+        claim: Coordinated planner-and-subagent teams exploit real zero-day bugs up to 4.3x to 4.5x better than single-agent baselines.
+        evidence: EACL 2026 evaluates HPTSA on 14 to 15 real-world vulnerabilities without prior patch descriptions.
+        sharbh_implication: Enforce capability scopes on every spawned srx-agent subagent to stop coordinated escalation.
+        target_artifact: specs/agent.md
+    limitations: Evaluation focuses on web and software vulnerability benchmarks rather than sandboxed desktop IDE hosts.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3856378
+    pinned_id: 10.1145/3856378
+    channel: doi
+    title: "Transaction Order Under Attack: Benchmarking MEV in DAG-based BFT Consensus Protocols"
+    authors:
+      - Iliya Mirzaei
+      - Zichun Cai
+      - Chenyuan Wu
+      - Mohammad Javad Amiri
+    published: 2026-12-10
+    venue: Proceedings of the ACM on Management of Data
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3856378
+    pdf_url: null
+    doi: 10.1145/3856378
+    code_url: null
+    domain: crdt
+    subdomain: dag-order-manipulation-threat
+    sharbh_components:
+      - srx-collab
+    target_artifacts:
+      - specs/collab.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This SIGMOD 2026 paper models order-manipulation attacks across DAG-based BFT protocols and links exploitability to tie-breaker rules.
+    claims:
+      - id: C1
+        claim: Concurrent DAG block proposals expose deterministic tie-breakers and latency skew to adversary transaction reordering attacks.
+        evidence: SIGMOD 2026 benchmarks order manipulation across multiple DAG-based BFT protocols over four threat dimensions.
+        sharbh_implication: Audit deterministic tie-break rules in srx-collab causal DAG merges so peer delay cannot bias edit priority.
+        target_artifact: specs/collab.md
+    limitations: Experiments target Byzantine ledger workloads rather than trusted-team collaborative text editors.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1016/j.cose.2025.104810
+    pinned_id: 10.1016/j.cose.2025.104810
+    channel: doi
+    title: "Memory under siege: A comprehensive survey of side-Channel attacks on memory"
+    authors:
+      - MD Mahady Hassan
+      - Shanto Roy
+      - Reza Rahaeimehr
+    published: 2026-04-01
+    venue: Computers & Security
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1016/j.cose.2025.104810
+    pdf_url: null
+    doi: 10.1016/j.cose.2025.104810
+    code_url: null
+    domain: decoding
+    subdomain: memory-side-channel-threat
+    sharbh_components:
+      - srx-llm
+      - srx-sandbox
+    target_artifacts:
+      - specs/agent.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Computers & Security 2026 survey classifies cache, transient-execution, TLB, and Rowhammer memory side-channel attacks and mitigations."
+    claims:
+      - id: C1
+        claim: "Shared caches, speculative execution, TLBs, and DRAM row disturbance expose co-located memory secrets across local and remote vectors."
+        evidence: "Computers & Security 2026 maps SCAM attacks across timing, fault, power, and architectural mitigation layers."
+        sharbh_implication: Isolate shared prefix KV caches per trust tenant in srx-llm to prevent cross-session cache leakage.
+        target_artifact: specs/agent.md
+    limitations: General memory taxonomy does not measure quantized LLM KV-cache timing leakage directly.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3832783.3837555
+    pinned_id: 10.1145/3832783.3837555
+    channel: doi
+    title: Evaluating Inference-Time Defenses against Package Hallucination in LLM-Generated Code
+    authors:
+      - Alberick Euraste Djire
+      - Iyiola E. Olatunji
+      - Melissa Tessa
+      - Earl T. Barr
+      - Jacques Klein
+      - Tegawendé F. Bissyandé
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3837555
+    pdf_url: null
+    doi: 10.1145/3832783.3837555
+    code_url: null
+    domain: editor
+    subdomain: package-hallucination-threat
+    sharbh_components:
+      - srx-editor
+      - srx-verify
+    target_artifacts:
+      - specs/surfaces.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "ASE 2026 evaluates seven inference-time defenses against package hallucination across eight models and four languages, including Rust."
+    claims:
+      - id: C1
+        claim: "Adversarial prompts with fabricated names raise package hallucination by up to 45 percentage points, defeating decoding-only defenses."
+        evidence: "ASE 2026 tests five guided-decoding methods, Self-Refine, and RAG across Python, JavaScript, Ruby, and Rust."
+        sharbh_implication: Verify every suggested dependency against local lockfiles or registry lookups inside srx-editor.
+        target_artifact: specs/surfaces.md
+    limitations: Benchmarks test snippet completion rather than full IDE Cargo or npm install approval flows.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3767295.3803614
+    pinned_id: 10.1145/3767295.3803614
+    channel: doi
+    title: "Proactive Change Risk Detection in Production Cloud Systems: ByteDance’s Experience"
+    authors:
+      - Jinyang Liu
+      - Yichen Li
+      - Tieying Zhang
+      - Binbin Chen
+      - Xiao He
+      - Zhihan Jiang
+      - Haipeng Zhang
+      - Gang Wu
+      - Yi Li
+    published: 2026-04-27
+    venue: Proceedings of the 21st European Conference on Computer Systems
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3767295.3803614
+    pdf_url: null
+    doi: 10.1145/3767295.3803614
+    code_url: null
+    domain: fuzzing
+    subdomain: low-risk-change-blindspot-threat
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "EuroSys 2026 reports that low-risk changes cause most cloud incidents and presents Aegis, a precedent-grounded risk detector."
+    claims:
+      - id: C1
+        claim: Low-risk changes that skip deep scrutiny cause 78.1% of change-induced production incidents in Volcano Engine.
+        evidence: EuroSys 2026 deploys Aegis across five months in production and reports a 75% engineer warning acceptance rate.
+        sharbh_implication: Do not exempt small patches from srx-verify regression fuzzing and historical-precedent checks.
+        target_artifact: specs/verify.md
+    limitations: Production data comes from one hyperscale cloud operator and may not match small repository failure distributions.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.18653/2026.emnlp-main.2296
+    pinned_id: 10.18653/2026.emnlp-main.2296
+    channel: doi
+    title: "A Survey on Long-Term Memory Security in LLM Agents: Attacks, Defenses, and Governance Across the Memory Lifecycle"
+    authors:
+      - Zehao Lin
+      - Xixuan Hao
+      - Renyu Fu
+      - Shaobo Cui
+      - Kai Chen
+      - Chunyu Li
+      - Zhiyu li
+      - Feiyu Xiong
+    published: 2026-01-01
+    venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.emnlp-main.2296
+    pdf_url: null
+    doi: 10.18653/2026.emnlp-main.2296
+    code_url: null
+    domain: memory
+    subdomain: memory-lifecycle-threat
+    sharbh_components:
+      - srx-memory
+    target_artifacts:
+      - specs/kernel.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: EMNLP 2026 maps agent memory risks across six lifecycle phases and argues for storage-time provenance and rollback governance.
+    claims:
+      - id: C1
+        claim: "Retrieval-only filters fail against persistent, stateful, and propagating memory attacks without storage-time provenance and rollback."
+        evidence: "EMNLP 2026 classifies attacks and defenses across Write, Store, Retrieve, Execute, Share, and Forget phases."
+        sharbh_implication: "Bind every srx-memory record to write-time provenance, versioning, and deterministic rollback controls."
+        target_artifact: specs/kernel.md
+    limitations: Survey framework proposes Verifiable Memory Governance without reporting new end-to-end runtime overhead numbers.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3837083
+    pinned_id: 10.1145/3837083
+    channel: doi
+    title: "A Comparative Survey of Security Risks in AI Systems: From LLMs to AI Agents and Embodied Agents"
+    authors:
+      - Baiqi Wu
+      - Qingming Li
+      - Chunyi Zhou
+      - Ting Wang
+      - Shouling Ji
+    published: 2026-11-30
+    venue: ACM Computing Surveys
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3837083
+    pdf_url: null
+    doi: 10.1145/3837083
+    code_url: null
+    domain: orchestration
+    subdomain: agent-risk-taxonomy-threat
+    sharbh_components:
+      - srx-flow
+      - srx-policy
+    target_artifacts:
+      - specs/kernel.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "ACM Computing Surveys 2026 catalogs 24 threats across data, models, systems, content, and applications as LLMs gain agency."
+    claims:
+      - id: C1
+        claim: "Agentic autonomy widens static LLM risks into indirect prompt injection, tool misuse, and cascading multi-agent workflow failures."
+        evidence: "ACM Computing Surveys 2026 compares 24 threats across passive LLMs, tool-using agents, and embodied systems."
+        sharbh_implication: Enforce least-privilege tool grants and fault containment at every srx-flow orchestration boundary.
+        target_artifact: specs/kernel.md
+    limitations: Broad cross-domain survey does not benchmark specific Rust orchestration kernels or Cedar policy latencies.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1109/access.2026.3740448
+    pinned_id: 10.1109/access.2026.3740448
+    channel: doi
+    title: "Stop Means Stop: Measuring and Repairing the Enforcement Gap in Agent-Framework Control Primitives"
+    authors:
+      - Sajjad Khan
+    published: 2026-01-01
+    venue: IEEE Access
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/access.2026.3740448
+    pdf_url: null
+    doi: 10.1109/access.2026.3740448
+    code_url: null
+    domain: security
+    subdomain: control-primitive-gap-threat
+    sharbh_components:
+      - srx-sandbox
+      - srxd
+    target_artifacts:
+      - specs/sandbox.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "IEEE Access 2026 exposes approval, cancel, and timeout enforcement gaps in six agent frameworks and verifies Rust SOUNDGATE."
+    claims:
+      - id: C1
+        claim: "All six tested agent frameworks leak side effects through sibling branches, replay double-execution, cancellation orphans, or timeout zombies."
+        evidence: "IEEE Access 2026 verifies Rust SOUNDGATE with Verus, TLA+, and Loom to fence side effects at ~1 ms write cost."
+        sharbh_implication: "Gate every srx-sandbox external effect with hold-until-decided, reject-cancels, dedup-on-replay, and fence-on-cancel."
+        target_artifact: specs/sandbox.md
+    limitations: SOUNDGATE adds an external durable gate process that needs crash-recovery tests across multi-host relays.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3839494
+    pinned_id: 10.1145/3839494
+    channel: doi
+    title: Fighting Supply Chain Attacks with Effect Systems
+    authors:
+      - Magnus Madsen
+      - Andreas Stenbæk Larsen
+      - Jakob Schneider Villumsen
+      - Aslan Askarov
+    published: 2026-10-01
+    venue: Proceedings of the ACM on Programming Languages
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3839494
+    pdf_url: null
+    doi: 10.1145/3839494
+    code_url: null
+    domain: terminal
+    subdomain: supply-chain-effect-threat
+    sharbh_components:
+      - srx-pty
+      - srx-sandbox
+    target_artifacts:
+      - specs/pty.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This PACMPL 2026 paper builds an effect-aware package manager with lock files that blocks unauthorized dependency effects.
+    claims:
+      - id: C1
+        claim: "Effect lock files stop 48 of 51 real supply-chain malware attacks by blocking new file, network, or state effects."
+        evidence: PACMPL 2026 tests its Flix prototype against 51 malware samples from the Backstabbers Knife Collection.
+        sharbh_implication: Track declared filesystem and network effects for shell build hooks and extensions launched via srx-pty.
+        target_artifact: specs/pty.md
+    limitations: Flix enforces static effect types natively; arbitrary POSIX shell scripts require runtime sandbox containment.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.3390/math14142555
+    pinned_id: 10.3390/math14142555
+    channel: doi
+    title: "Post-Quantum DNSSEC: A Systematic Review of Transport Constraints, Security Vulnerabilities, and Migration Pathways"
+    authors:
+      - Maksim Iavich
+      - Audrius Lopata
+      - Nino Bagalishvili
+    published: 2026-07-15
+    venue: Mathematics
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.3390/math14142555
+    pdf_url: null
+    doi: 10.3390/math14142555
+    code_url: null
+    domain: transport
+    subdomain: pq-dnssec-dos-threat
+    sharbh_components:
+      - srx-relay
+    target_artifacts:
+      - specs/proto.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Mathematics 2026 PRISMA review analyzes post-quantum DNSSEC payload bloat, KeyTrap DoS amplification, and downgrade risks."
+    claims:
+      - id: C1
+        claim: Large NIST post-quantum signatures breach the 1232-byte UDP limit and amplify KeyTrap validation DoS super-linearly.
+        evidence: Mathematics 2026 models quadratic DNSKEY-RRSIG validation growth and reviews agility downgrade threats through 2029.
+        sharbh_implication: "Enforce strict MTU bounds, validation work budgets, and downgrade resistance in srx-relay discovery paths."
+        target_artifact: specs/proto.md
+    limitations: Review focuses on DNSSEC transport constraints rather than QUIC handshake packet pacing directly.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.1145/3797128
+    pinned_id: 10.1145/3797128
+    channel: doi
+    title: Detecting Bugs in Rust Compiler Fix Suggestions via Constraint-Violation-Guided Mutation
+    authors:
+      - Zixi Liu
+      - Yang Feng
+      - Jialiang Jiang
+      - Baowen Xu
+    published: 2026-06-30
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3797128
+    pdf_url: null
+    doi: 10.1145/3797128
+    code_url: null
+    domain: verification
+    subdomain: rustc-fix-suggestion-bug-threat
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This PACMSE 2026 paper presents SugBreaker, which mutates valid Rust programs to expose bugs inside rustc fix suggestions."
+    claims:
+      - id: C1
+        claim: "Type, borrow, and lifetime errors trigger faulty rustc fix suggestions that mislead edits or crash the compiler."
+        evidence: PACMSE 2026 discovers previously unknown diagnostic bugs inside core rustc type-checker and borrow-checker modules.
+        sharbh_implication: Re-verify every compiler-suggested quick fix with cargo check and tests inside srx-verify before commit.
+        target_artifact: specs/verify.md
+    limitations: Testing concentrates on rustc diagnostic suggestions rather than semantic logic bugs introduced by valid fixes.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-01
+  - canonical_id: doi:10.18653/2026.findings-emnlp.739
+    pinned_id: 10.18653/2026.findings-emnlp.739
+    channel: doi
+    title: Analyzing Reasoning Shifts in Audio Deepfake Detection Under Adversarial Attacks
+    authors:
+      - Binh Nguyen
+      - Charles Fleming
+      - Thai Le
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.739
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.739
+    code_url: https://github.com/nqbinh17/sara_reasoning_shifts
+    domain: voice
+    subdomain: audio-deepfake-adversarial-threat
+    sharbh_components:
+      - srx-voice
+    target_artifacts:
+      - specs/surfaces.md
+    relation: threat
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: EMNLP 2026 Findings builds SARA to audit audio language model deepfake reasoning traces under acoustic and linguistic attacks.
+    claims:
+      - id: C1
+        claim: "Acoustic attacks drop reasoning-verdict coherence by ~14.2%, while linguistic attacks fool verdicts with fluent traces (~3.9% drop)."
+        evidence: EMNLP 2026 Findings evaluates five open-source audio models and flags attacks at up to 74.41% F1 via coherence shifts.
+        sharbh_implication: Do not treat fluent audio-model rationales as proof of authentic speech inside srx-voice trust gates.
+        target_artifact: specs/surfaces.md
+    limitations: SARA audits offline five-model benchmarks and does not measure streaming desktop microphone spoofing latency.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2027-01-01
