@@ -644,6 +644,27 @@ fn has_unsafe_text(s: &str) -> bool {
             .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
 }
 
+fn is_valid_key_id(s: &str) -> bool {
+    !has_unsafe_text(s) && s.trim() == s && !s.chars().any(char::is_whitespace)
+}
+
+fn is_hub_key_revoked(
+    key_id: &str,
+    vk_fingerprint_lower: Option<&str>,
+    revoked_keys: &BTreeSet<String>,
+) -> bool {
+    revoked_keys.iter().any(|rev| {
+        let stripped = rev
+            .strip_prefix("sigstore:")
+            .or_else(|| rev.strip_prefix("sha256:"))
+            .unwrap_or(rev.as_str());
+        rev == key_id
+            || stripped == key_id
+            || vk_fingerprint_lower
+                .is_some_and(|fp| stripped.len() == 64 && stripped.eq_ignore_ascii_case(fp))
+    })
+}
+
 const MAX_SPDX_TOKENS: usize = 64;
 const MAX_SPDX_DEPTH: usize = 16;
 
@@ -825,7 +846,7 @@ pub fn sign_dsse_envelope(
     let mut seen = BTreeSet::new();
     let mut signatures = Vec::with_capacity(signers.len());
     for &(key_id, sk) in signers {
-        if has_unsafe_text(key_id) || !seen.insert(key_id) {
+        if !is_valid_key_id(key_id) || !seen.insert(key_id) {
             return Err(HubTrustError::SignatureInvalid {
                 detail: format!("invalid or duplicate signer keyid '{key_id}'"),
             });
@@ -873,7 +894,7 @@ fn validate_delegation(
     }
     let mut seen = BTreeSet::new();
     for key_id in &delegation.key_ids {
-        if has_unsafe_text(key_id) || !seen.insert(key_id.as_str()) {
+        if !is_valid_key_id(key_id) || !seen.insert(key_id.as_str()) {
             return Err(HubTrustError::SignatureInvalid {
                 detail: format!("invalid or duplicate keyid '{key_id}' in role '{role}'"),
             });
@@ -903,7 +924,7 @@ fn validate_root_structure(root: &TufRootMetadata) -> Result<(), HubTrustError> 
         });
     }
     for (key_id, pk_hex) in &root.keys {
-        if has_unsafe_text(key_id) {
+        if !is_valid_key_id(key_id) {
             return Err(HubTrustError::InvalidEncoding {
                 detail: "invalid keyid in TUF root keys map".to_owned(),
             });
@@ -997,12 +1018,12 @@ pub fn verify_dsse_threshold(
     let mut seen = BTreeSet::new();
     let mut verified_key_ids = Vec::with_capacity(envelope.signatures.len());
     for entry in &envelope.signatures {
-        if has_unsafe_text(&entry.keyid) || !seen.insert(entry.keyid.as_str()) {
+        if !is_valid_key_id(&entry.keyid) || !seen.insert(entry.keyid.as_str()) {
             return Err(HubTrustError::SignatureInvalid {
                 detail: format!("invalid or duplicate signature keyid '{}'", entry.keyid),
             });
         }
-        if revoked_keys.contains(&entry.keyid) {
+        if is_hub_key_revoked(&entry.keyid, None, revoked_keys) {
             return Err(HubTrustError::KeyRevoked {
                 key_id: entry.keyid.clone(),
             });
@@ -1024,6 +1045,12 @@ pub fn verify_dsse_threshold(
             });
         };
         let vk = parse_strict_verifying_key(&entry.keyid, pk_hex)?;
+        let key_fp = sha256_hex_lower(vk.as_bytes());
+        if is_hub_key_revoked(&entry.keyid, Some(&key_fp), revoked_keys) {
+            return Err(HubTrustError::KeyRevoked {
+                key_id: entry.keyid.clone(),
+            });
+        }
         let sig_bytes = decode_base64_bounded(&entry.sig, 64)?;
         let sig_arr: [u8; 64] =
             sig_bytes
@@ -1239,6 +1266,8 @@ fn validate_https_mirror_url(url: &str) -> Result<String, HubTrustError> {
         || lower_path.contains("%2f")
         || lower_path.contains("%5c")
         || lower_path.contains("%00")
+        || lower_path.contains("%0a")
+        || lower_path.contains("%0d")
     {
         return Err(HubTrustError::InvalidMirrorUrl {
             url: url.to_owned(),
@@ -1579,7 +1608,9 @@ pub fn validate_wasi_capability_proof(manifest: &HubManifest) -> Result<(), HubT
             });
         }
     }
-    if !is_valid_sha256_lower(&proof.cedar_policy_sha256) {
+    if !is_valid_sha256_lower(&proof.cedar_policy_sha256)
+        || proof.cedar_policy_sha256.bytes().all(|b| b == b'0')
+    {
         return Err(HubTrustError::InvalidWasiCapabilityProof {
             id: manifest.id.clone(),
             detail: "invalid cedar_policy_sha256".to_owned(),
@@ -1607,7 +1638,8 @@ pub fn validate_wasi_capability_proof(manifest: &HubManifest) -> Result<(), HubT
             detail: "max_wall_timeout_ms out of bounds".to_owned(),
         });
     }
-    if proof.max_table_elements > HUB_WASI_HARD_MAX_TABLE_ELEMENTS {
+    if proof.max_table_elements == 0 || proof.max_table_elements > HUB_WASI_HARD_MAX_TABLE_ELEMENTS
+    {
         return Err(HubTrustError::InvalidWasiCapabilityProof {
             id: manifest.id.clone(),
             detail: "max_table_elements out of bounds".to_owned(),

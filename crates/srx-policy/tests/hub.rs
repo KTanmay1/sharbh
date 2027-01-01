@@ -1379,6 +1379,8 @@ fn mirror_url_rejects_ssrf_and_encoded_traversal_and_validates_wasi_mirrors() {
         "https://cdn.example.com/a/%2f/model.gguf",
         "https://cdn.example.com/a/%5c/model.gguf",
         "https://cdn.example.com/a%00.gguf",
+        "https://cdn.example.com/a%0d.gguf",
+        "https://cdn.example.com/a%0A.gguf",
     ] {
         let req = UserPinnedWeightRequest {
             mirror_url: bad_url.to_owned(),
@@ -1445,4 +1447,114 @@ fn mirror_url_rejects_ssrf_and_encoded_traversal_and_validates_wasi_mirrors() {
             "expected InvalidMirrorUrl for {bad_wasi_url}"
         );
     }
+
+    let mut zero_cedar = make_wasi(vec![mirror_locator(
+        "https://cdn.example.com/a.wasm",
+        None,
+        "cdn",
+    )]);
+    if let Some(proof) = zero_cedar.wasi_capability_proof.as_mut() {
+        proof.cedar_policy_sha256 = "0".repeat(64);
+    }
+    assert!(matches!(
+        validate_wasi_capability_proof(&zero_cedar),
+        Err(HubTrustError::InvalidWasiCapabilityProof { .. })
+    ));
+
+    let mut zero_tables = make_wasi(vec![mirror_locator(
+        "https://cdn.example.com/a.wasm",
+        None,
+        "cdn",
+    )]);
+    if let Some(proof) = zero_tables.wasi_capability_proof.as_mut() {
+        proof.max_table_elements = 0;
+    }
+    assert!(matches!(
+        validate_wasi_capability_proof(&zero_tables),
+        Err(HubTrustError::InvalidWasiCapabilityProof { .. })
+    ));
+}
+
+#[test]
+fn hub_enforces_ed25519_fingerprint_revocations_and_rejects_padded_root_key_ids() {
+    let pki = TestPki::new();
+    let root = pki.root(1, 2_000_000_000);
+    let manifests = vec![sample_weight_manifest()];
+    let weights_fp = sha256_hex_lower(pki.weights.verifying_key().as_bytes());
+
+    for rev_entry in [
+        weights_fp.clone(),
+        format!("sha256:{}", weights_fp.to_ascii_uppercase()),
+        format!("sigstore:{weights_fp}"),
+        "sha256:weights-1".to_owned(),
+    ] {
+        let rev = TufRevocationMetadata {
+            epoch: 1,
+            expires_utc_secs: 2_000_000_000,
+            revoked_key_ids: vec![rev_entry.clone()],
+            revoked_manifest_sha256s: Vec::new(),
+        };
+        let snap = build_signed_hub_snapshot(
+            &root,
+            &rev,
+            &manifests,
+            &versions(1, 1, 2_000_000_000),
+            &pki.signing_keys(),
+        )
+        .unwrap_or_else(|e| panic!("build snap for '{rev_entry}': {e}"));
+        let json = serde_json::to_vec(&snap).unwrap_or_else(|e| panic!("json: {e}"));
+        assert!(
+            matches!(
+                verify_static_hub_snapshot(
+                    &json,
+                    &root,
+                    &TufClientState::default(),
+                    1_800_000_000,
+                    HubVerifyOptions::default(),
+                ),
+                Err(HubTrustError::KeyRevoked { .. })
+            ),
+            "expected KeyRevoked for '{rev_entry}'"
+        );
+    }
+
+    let valid_rev = TufRevocationMetadata {
+        epoch: 1,
+        expires_utc_secs: 2_000_000_000,
+        revoked_key_ids: Vec::new(),
+        revoked_manifest_sha256s: Vec::new(),
+    };
+    let valid_snap = build_signed_hub_snapshot(
+        &root,
+        &valid_rev,
+        &manifests,
+        &versions(1, 1, 2_000_000_000),
+        &pki.signing_keys(),
+    )
+    .unwrap_or_else(|e| panic!("build valid snap: {e}"));
+    let valid_json = serde_json::to_vec(&valid_snap).unwrap_or_else(|e| panic!("json: {e}"));
+
+    let mut padded_root = root;
+    padded_root
+        .keys
+        .insert(" padded-key ".to_owned(), key_hex(&pki.weights));
+    assert!(matches!(
+        verify_static_hub_snapshot(
+            &valid_json,
+            &padded_root,
+            &TufClientState::default(),
+            1_800_000_000,
+            HubVerifyOptions::default(),
+        ),
+        Err(HubTrustError::InvalidEncoding { .. })
+    ));
+
+    assert!(matches!(
+        sign_dsse_envelope(
+            HUB_DSSE_MANIFEST_PAYLOAD_TYPE,
+            b"{}",
+            &[(" padded-key ", &pki.weights)],
+        ),
+        Err(HubTrustError::SignatureInvalid { .. })
+    ));
 }
