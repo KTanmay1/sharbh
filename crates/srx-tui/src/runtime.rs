@@ -1824,7 +1824,7 @@ pub fn handle_key_event(
                 let q = &buf[at_pos + 1..];
                 let mentions = crate::antigravity::mention_completions(
                     q,
-                    &[],
+                    &app.workspace_files,
                     &app.sessions,
                     &["AGENTS.md".to_owned()],
                     &[],
@@ -1834,7 +1834,11 @@ pub fn handle_key_event(
                     return TuiLoopAction::Continue;
                 }
             }
-            app.active_pane = app.active_pane.next();
+            if app.layout_mode == LayoutMode::Minimal {
+                let _ = app.toggle_agent_mode();
+            } else {
+                app.active_pane = app.active_pane.next();
+            }
         }
         (KeyCode::BackTab, _) => app.composer.shift_tab(),
         (KeyCode::Enter, mods) if mods.contains(KeyModifiers::ALT) => {
@@ -9692,6 +9696,7 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     let workspace_root = env::current_dir().ok();
     if let Some(root) = workspace_root.as_deref() {
         app.discovered_skills = crate::antigravity::discover_workspace_skills(root);
+        app.workspace_files = crate::antigravity::discover_workspace_files(root);
     }
     let default_ctx = PathRedactionContext {
         repo_root: workspace_root
@@ -13883,5 +13888,77 @@ mod browser_add_to_chat_tests {
             assert!(write_tui_session_export(Some(&dir), "link.json", "abcdef12", &exp).is_err());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tab_toggles_build_and_plan_in_minimal_layout_and_switches_pane_in_full() {
+        let mut app = TuiApp::new();
+        assert_eq!(app.layout_mode, LayoutMode::Minimal);
+        assert_eq!(app.active_mode, "Build");
+        assert_eq!(app.active_pane, crate::app::TuiPane::ChatPty);
+        let ctx = PathRedactionContext::default();
+
+        assert_eq!(
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            ),
+            TuiLoopAction::Continue
+        );
+        assert_eq!(app.active_mode, "Plan");
+        assert_eq!(app.active_pane, crate::app::TuiPane::ChatPty);
+
+        assert_eq!(
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            ),
+            TuiLoopAction::Continue
+        );
+        assert_eq!(app.active_mode, "Build");
+        assert_eq!(app.active_pane, crate::app::TuiPane::ChatPty);
+
+        let mut full_app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+        assert_eq!(full_app.active_pane, crate::app::TuiPane::ChatPty);
+        assert_eq!(
+            handle_key_event(
+                &mut full_app,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            ),
+            TuiLoopAction::Continue
+        );
+        assert_ne!(full_app.active_pane, crate::app::TuiPane::ChatPty);
+        assert_eq!(full_app.active_mode, "Build");
+    }
+
+    #[test]
+    fn tab_completes_workspace_file_mentions() {
+        let mut app = TuiApp::new();
+        app.workspace_files = vec!["src/main.rs".to_owned(), "Cargo.toml".to_owned()];
+        app.composer.buffer = "inspect @src/m".to_owned();
+        let ctx = PathRedactionContext::default();
+
+        assert_eq!(
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            ),
+            TuiLoopAction::Continue
+        );
+        assert_eq!(app.composer.buffer, "inspect @src/main.rs ");
+        assert_eq!(app.active_mode, "Build");
+        assert_eq!(app.active_pane, crate::app::TuiPane::ChatPty);
     }
 }

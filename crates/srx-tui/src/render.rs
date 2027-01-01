@@ -445,6 +445,11 @@ fn render_hint_bar(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         idx256_for_palette_role(spec, role),
         app.output_cap,
     );
+    let tab_hint = if app.layout_mode == LayoutMode::Minimal {
+        "[Tab] mode"
+    } else {
+        "[Tab] pane"
+    };
     let entries = [
         (
             srx_kit::OverflowBarItem {
@@ -470,7 +475,7 @@ fn render_hint_bar(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 min_width_px: 10,
                 priority: 2,
             },
-            "[Tab] pane".to_owned(),
+            tab_hint.to_owned(),
             style,
         ),
         (
@@ -999,6 +1004,136 @@ fn render_sessions(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Pad
     frame.render_widget(widget, area);
 }
 
+fn inline_code_spans(text: &str, code_style: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        if open > 0 {
+            spans.push(Span::raw(rest[..open].to_owned()));
+        }
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('`') {
+            let end = open + 1 + close + 1;
+            spans.push(Span::styled(rest[open..end].to_owned(), code_style));
+            rest = &rest[end..];
+        } else {
+            spans.push(Span::raw(rest[open..].to_owned()));
+            rest = "";
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        spans.push(Span::raw(rest.to_owned()));
+    }
+    if spans.is_empty() {
+        spans.push(Span::raw(String::new()));
+    }
+    spans
+}
+
+fn format_chat_lines(app: &TuiApp) -> Vec<Line<'static>> {
+    let spec = app.active_palette();
+    let spec = &spec;
+    let accent_bold = fg_style(
+        spec.ansi().role_accent,
+        spec.chrome().accent_primary,
+        idx256_for_palette_role(spec, spec.ansi().role_accent),
+        app.output_cap,
+    )
+    .add_modifier(Modifier::BOLD);
+    let primary_bold = Style::default().add_modifier(Modifier::BOLD);
+    let muted_style = fg_style(
+        spec.ansi().role_muted,
+        spec.chrome().fg_muted,
+        idx256_for_palette_role(spec, spec.ansi().role_muted),
+        app.output_cap,
+    );
+    let pass_bold = fg_style(
+        spec.ansi().role_pass,
+        spec.chrome().status_pass,
+        idx256_for_palette_role(spec, spec.ansi().role_pass),
+        app.output_cap,
+    )
+    .add_modifier(Modifier::BOLD);
+    let warn_bold = fg_style(
+        spec.ansi().role_warn,
+        spec.chrome().status_warn,
+        idx256_for_palette_role(spec, spec.ansi().role_warn),
+        app.output_cap,
+    )
+    .add_modifier(Modifier::BOLD);
+    let fail_bold =
+        safety_badge_style_for_palette(spec, false, app.output_cap).add_modifier(Modifier::BOLD);
+    let code_style = fg_style(
+        spec.ansi().role_hunk,
+        spec.diff().hunk_fg,
+        idx256_for_palette_role(spec, spec.ansi().role_hunk),
+        app.output_cap,
+    );
+
+    let mut in_code_fence = false;
+    app.chat_lines
+        .iter()
+        .map(|raw| {
+            let clean = srx_kit::text::expand_tabs(&app.scrub_text(raw), 4);
+            if clean.trim_start().starts_with("```") {
+                in_code_fence = !in_code_fence;
+                Line::from(Span::styled(clean, muted_style))
+            } else if in_code_fence {
+                Line::from(Span::styled(clean, code_style))
+            } else if let Some(rest) = clean.strip_prefix("> ") {
+                Line::from(vec![
+                    Span::styled("> ".to_owned(), accent_bold),
+                    Span::styled(rest.to_owned(), primary_bold),
+                ])
+            } else if let Some(rest) = clean.strip_prefix("[tool ok]") {
+                Line::from(vec![
+                    Span::styled("[tool ok]".to_owned(), pass_bold),
+                    Span::raw(rest.to_owned()),
+                ])
+            } else if let Some(rest) = clean.strip_prefix("[tool err]") {
+                Line::from(vec![
+                    Span::styled("[tool err]".to_owned(), fail_bold),
+                    Span::raw(rest.to_owned()),
+                ])
+            } else if let Some(rest) = clean.strip_prefix("[tool denied]") {
+                Line::from(vec![
+                    Span::styled("[tool denied]".to_owned(), fail_bold),
+                    Span::raw(rest.to_owned()),
+                ])
+            } else if let Some(rest) = clean.strip_prefix("[tool]") {
+                Line::from(vec![
+                    Span::styled("[tool]".to_owned(), warn_bold),
+                    Span::raw(rest.to_owned()),
+                ])
+            } else if clean.starts_with("### ")
+                || clean.starts_with("## ")
+                || clean.starts_with("# ")
+            {
+                Line::from(Span::styled(clean, accent_bold))
+            } else if let Some((prefix, rest)) = clean
+                .strip_prefix("- ")
+                .map(|r| ("- ", r))
+                .or_else(|| clean.strip_prefix("* ").map(|r| ("* ", r)))
+            {
+                let mut spans = vec![Span::styled(prefix.to_owned(), accent_bold)];
+                spans.extend(inline_code_spans(rest, code_style));
+                Line::from(spans)
+            } else if clean.starts_with('[')
+                && let Some(end) = clean.find(']')
+            {
+                let split = end + 1;
+                Line::from(vec![
+                    Span::styled(clean[..split].to_owned(), muted_style),
+                    Span::raw(clean[split..].to_owned()),
+                ])
+            } else {
+                Line::from(inline_code_spans(&clean, code_style))
+            }
+        })
+        .collect()
+}
+
 fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding) {
     let inner_w = usize::from(
         area.width
@@ -1012,11 +1147,7 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding
             .saturating_sub(padding.top.saturating_add(padding.bottom)),
     )
     .max(1);
-    let lines: Vec<Line<'_>> = app
-        .chat_lines
-        .iter()
-        .map(|s| Line::from(srx_kit::text::expand_tabs(&app.scrub_text(s), 4)))
-        .collect();
+    let lines = format_chat_lines(app);
     let wrapped_rows: usize = lines
         .iter()
         .map(|l| {
@@ -1619,7 +1750,7 @@ fn render_typeahead_popup(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     {
         let hits = crate::antigravity::mention_completions(
             &buf[at_pos + 1..],
-            &[],
+            &app.workspace_files,
             &app.sessions,
             &["AGENTS.md".to_owned()],
             &[],
@@ -5266,5 +5397,113 @@ mod chat_indent_tests {
             row.contains("        indented_marker"),
             "code indentation must survive in the chat transcript: {row:?}"
         );
+    }
+
+    #[test]
+    fn hint_bar_shows_tab_mode_in_minimal_layout() {
+        let app = TuiApp::new();
+        assert_eq!(app.layout_mode, LayoutMode::Minimal);
+        let backend = TestBackend::new(80, 1);
+        let mut terminal = match Terminal::new(backend) {
+            Ok(t) => t,
+            Err(e) => panic!("test terminal failed: {e}"),
+        };
+        let _ = terminal.draw(|f| render_hint_bar(f, f.area(), &app));
+        let line: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            line.contains("[Tab] mode"),
+            "expected [Tab] mode in: {line}"
+        );
+    }
+
+    #[test]
+    fn render_chat_styles_user_tools_markdown_and_preserves_text() {
+        let mut app = TuiApp::new();
+        app.chat_lines = vec![
+            "> fix bug".to_owned(),
+            "[tool] bash cargo test".to_owned(),
+            "[tool ok] bash ok".to_owned(),
+            "[tool err] bash fail".to_owned(),
+            "[tool denied] bash blocked".to_owned(),
+            "# Heading".to_owned(),
+            "```rust".to_owned(),
+            "let x = 1;".to_owned(),
+            "```".to_owned(),
+            "- check `src/lib.rs`".to_owned(),
+            "[mode] Build".to_owned(),
+            "unmatched `tick".to_owned(),
+        ];
+
+        let spec = app.active_palette();
+        let expected_code_style = fg_style(
+            spec.ansi().role_hunk,
+            spec.diff().hunk_fg,
+            idx256_for_palette_role(&spec, spec.ansi().role_hunk),
+            app.output_cap,
+        );
+        let lines = format_chat_lines(&app);
+        assert_eq!(lines.len(), app.chat_lines.len());
+        for (line, raw) in lines.iter().zip(app.chat_lines.iter()) {
+            assert_eq!(&line.to_string(), raw);
+        }
+
+        // User prompt: both spans bold.
+        assert_eq!(lines[0].spans.len(), 2);
+        assert!(
+            lines[0].spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        assert!(
+            lines[0].spans[1]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+
+        // Tool rows: styled bold badge span distinct from trailing text.
+        for idx in [1usize, 2, 3, 4] {
+            assert_eq!(lines[idx].spans.len(), 2);
+            assert!(
+                lines[idx].spans[0]
+                    .style
+                    .add_modifier
+                    .contains(Modifier::BOLD)
+            );
+        }
+
+        // Heading: single bold accent span.
+        assert_eq!(lines[5].spans.len(), 1);
+        assert!(
+            lines[5].spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+
+        // Code block body: uses code_style.
+        assert_eq!(lines[7].spans.len(), 1);
+        assert_eq!(lines[7].spans[0].style, expected_code_style);
+
+        // Bullet with inline backtick code span.
+        assert_eq!(lines[9].spans.len(), 3);
+        assert_eq!(lines[9].spans[0].content.as_ref(), "- ");
+        assert_eq!(lines[9].spans[2].content.as_ref(), "`src/lib.rs`");
+        assert_eq!(lines[9].spans[2].style, expected_code_style);
+
+        // Generic bracket tag muted.
+        assert_eq!(lines[10].spans.len(), 2);
+        assert_eq!(lines[10].spans[0].content.as_ref(), "[mode]");
+
+        // Unmatched backtick stays plain raw text.
+        assert_eq!(lines[11].spans.len(), 2);
+        assert_eq!(lines[11].spans[1].style, Style::default());
     }
 }

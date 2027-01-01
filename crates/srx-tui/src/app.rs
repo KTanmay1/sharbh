@@ -1237,6 +1237,7 @@ pub struct TuiApp {
     pub active_viewport_bytes: u64,
     pub last_live_approval_poll: Option<std::time::Instant>,
     pub discovered_skills: Vec<crate::antigravity::DiscoveredSkill>,
+    pub workspace_files: Vec<String>,
     secrets: LinearSecretMatcher,
 }
 
@@ -1456,10 +1457,10 @@ impl TuiApp {
             canvas_hint_dismissed: false,
             pending_question: None,
             last_learn_draft: None,
-            sessions: vec!["session-main (PairXp)".to_owned()],
+            sessions: Vec::new(),
             active_chat_session_id: None,
             chat_lines: vec![
-                "Sharbh ready. Press Tab to switch panes. Press Ctrl+Q to quit.".to_owned(),
+                "Sharbh ready (Build). Tab: Build/Plan, / cmd, @ file. Ctrl+Q to quit.".to_owned(),
             ],
             chat_scroll_offset: 0,
             chat_follow_tail: true,
@@ -1534,8 +1535,20 @@ impl TuiApp {
             active_viewport_bytes: 0,
             last_live_approval_poll: None,
             discovered_skills: Vec::new(),
+            workspace_files: Vec::new(),
             host_discovery: None,
             secrets: LinearSecretMatcher::new(),
+        }
+    }
+
+    /// Toggles the active agent mode between `Build` and `Plan`.
+    pub fn toggle_agent_mode(&mut self) -> &'static str {
+        if self.active_mode.eq_ignore_ascii_case("Build") {
+            self.active_mode = "Plan".to_owned();
+            "Plan"
+        } else {
+            self.active_mode = "Build".to_owned();
+            "Build"
         }
     }
 

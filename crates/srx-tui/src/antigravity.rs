@@ -672,6 +672,95 @@ pub struct MentionCandidate {
     pub insert_text: String,
 }
 
+/// Maximum number of relative file paths collected for `@` mention completion.
+const MAX_WORKSPACE_FILE_ENTRIES: usize = 512;
+/// Maximum directory recursion depth relative to workspace root for `@` file discovery.
+const MAX_WORKSPACE_FILE_DEPTH: usize = 6;
+/// Directory names skipped during workspace `@` file discovery.
+const IGNORED_WORKSPACE_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    ".srx",
+    ".venv",
+    "dist",
+    "build",
+    ".ssh",
+    ".aws",
+    ".gnupg",
+];
+
+/// Discovers bounded, non-symlink workspace files for `@` mention completion.
+///
+/// Uses BFS so shallower files are preferred when a repository exceeds `MAX_WORKSPACE_FILE_ENTRIES`.
+pub fn discover_workspace_files(workspace_root: &std::path::Path) -> Vec<String> {
+    use std::collections::VecDeque;
+
+    let Ok(root_meta) = std::fs::symlink_metadata(workspace_root) else {
+        return Vec::new();
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let Ok(canon_root) = std::fs::canonicalize(workspace_root) else {
+        return Vec::new();
+    };
+
+    let mut queue: VecDeque<(std::path::PathBuf, usize)> = VecDeque::new();
+    queue.push_back((canon_root.clone(), 0));
+    let mut files: Vec<String> = Vec::new();
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if files.len() >= MAX_WORKSPACE_FILE_ENTRIES {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        children.sort();
+        for path in children {
+            if files.len() >= MAX_WORKSPACE_FILE_ENTRIES {
+                break;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Ok(rel_path) = path.strip_prefix(&canon_root) else {
+                continue;
+            };
+            let rel = rel_path
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => s.to_str(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            if rel.is_empty() || rel.chars().any(srx_proto::is_invisible_or_control) {
+                continue;
+            }
+            if meta.file_type().is_dir() {
+                if depth < MAX_WORKSPACE_FILE_DEPTH && !IGNORED_WORKSPACE_DIRS.contains(&file_name)
+                {
+                    queue.push_back((path, depth + 1));
+                }
+            } else if meta.file_type().is_file() && !srx_policy::is_sensitive_search_path(&rel) {
+                files.push(rel);
+            }
+        }
+    }
+
+    files.sort();
+    files
+}
+
 /// Builds bounded `@` mention candidates across files, terminals, rules, and MCP servers.
 pub fn mention_completions(
     query: &str,
@@ -1354,6 +1443,64 @@ mod tests {
             })
         );
         assert_eq!(classify_slash_forward("/unknown-skill arg", &found), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_file_discovery_skips_ignored_dirs_symlinks_and_sensitive_files() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-tui-files-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("src");
+        let ignored_git = base.join(".git");
+        let ignored_target = base.join("target");
+        let ignored_nm = base.join("node_modules");
+        for d in [&src_dir, &ignored_git, &ignored_target, &ignored_nm] {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("mkdir {d:?}: {e}"));
+        }
+        std::fs::write(base.join("Cargo.toml"), "[package]\n")
+            .unwrap_or_else(|e| panic!("write Cargo.toml: {e}"));
+        std::fs::write(src_dir.join("main.rs"), "fn main() {}\n")
+            .unwrap_or_else(|e| panic!("write main.rs: {e}"));
+        std::fs::write(src_dir.join("lib.rs"), "pub fn ok() {}\n")
+            .unwrap_or_else(|e| panic!("write lib.rs: {e}"));
+        std::fs::write(base.join(".env"), "SECRET=1\n")
+            .unwrap_or_else(|e| panic!("write .env: {e}"));
+        std::fs::write(ignored_git.join("config"), "[core]\n")
+            .unwrap_or_else(|e| panic!("write .git/config: {e}"));
+        std::fs::write(ignored_target.join("app"), "bin")
+            .unwrap_or_else(|e| panic!("write target/app: {e}"));
+        std::fs::write(ignored_nm.join("index.js"), "")
+            .unwrap_or_else(|e| panic!("write node_modules/index.js: {e}"));
+
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(src_dir.join("main.rs"), base.join("link.rs"));
+        }
+
+        let discovered = discover_workspace_files(&base);
+        assert_eq!(
+            discovered,
+            vec![
+                "Cargo.toml".to_owned(),
+                "src/lib.rs".to_owned(),
+                "src/main.rs".to_owned(),
+            ]
+        );
+
+        #[cfg(unix)]
+        {
+            let link_root = base.join("root-link");
+            let _ = std::os::unix::fs::symlink(&base, &link_root);
+            assert!(discover_workspace_files(&link_root).is_empty());
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }
