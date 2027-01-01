@@ -137,6 +137,21 @@ fn validate_dir_if_exists(path: &Path, label: &str) -> Result<(), String> {
     }
 }
 
+fn validate_existing_dir(path: &Path, label: &str) -> Result<(), String> {
+    validate_cli_dir(path, label)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => Err(format!(
+            "{label} '{}' must be a regular non-symlink directory",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("{label} '{}' does not exist", path.display()))
+        }
+        Err(e) => Err(format!("cannot stat {label} '{}': {e}", path.display())),
+    }
+}
+
 #[cfg(unix)]
 fn validate_state_dir_for_rpc(state_dir: &Path) -> Result<(), String> {
     validate_dir_if_exists(state_dir, "state_dir")
@@ -610,7 +625,7 @@ pub fn ensure_daemon_running_with_options(
     safe_mode: bool,
 ) -> Result<PathBuf, String> {
     validate_dir_if_exists(state_dir, "state_dir")?;
-    validate_dir_if_exists(workspace_root, "workspace_root")?;
+    validate_existing_dir(workspace_root, "workspace_root")?;
     let sock = state_dir.join("client.sock");
     let opts = srx_sys::DaemonBootOptions::for_state_dir(state_dir.to_path_buf());
     let log = srx_sys::RotatingPrivateLog::for_state_dir(state_dir);
@@ -889,5 +904,19 @@ mod tests {
             msg.contains("SHM_REF"),
             "non-chat error must keep raw text: {msg}"
         );
+    }
+
+    #[test]
+    fn validate_existing_dir_rejects_missing_and_file() {
+        let base = std::env::temp_dir().join(format!("srx-ws-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let missing = base.join("missing");
+        assert!(validate_existing_dir(&missing, "workspace_root").is_err());
+        let _ = std::fs::create_dir_all(&base);
+        assert!(validate_existing_dir(&base, "workspace_root").is_ok());
+        let file = base.join("not-a-dir");
+        let _ = std::fs::write(&file, b"x");
+        assert!(validate_existing_dir(&file, "workspace_root").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
