@@ -15,6 +15,7 @@ pub mod gguf_engine;
 pub mod gqa;
 pub mod guard;
 pub mod http;
+pub mod https;
 pub mod ipc;
 #[cfg(feature = "local-infer")]
 pub mod kv;
@@ -87,6 +88,7 @@ pub use http::{
     parse_gateway_headers_from_map, strip_untrusted_policy_attributes,
     strip_untrusted_policy_headers,
 };
+pub use https::{HttpsRoute, PRESET_PROVIDERS, RouteProxy};
 pub use ipc::{
     MAX_WORKER_MODEL_PATH_BYTES, WorkerEvent, WorkerPipeClient, WorkerRequest, decode_worker_event,
     decode_worker_request, encode_worker_event, encode_worker_request, validate_worker_infer_caps,

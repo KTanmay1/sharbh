@@ -5,8 +5,9 @@
 
 use srx_llm::{
     AccountHandle, BlobDigest, CacheRetention, CancelToken, EngineKind, FallbackLadder,
-    GrammarConstraint, HyperLocalClient, LlmRequest, LlmTransport, LocalEndpointProbe,
-    ModelCatalog, ModelIntent, OverrideModelCatalog, SpendLeaseLedger, StaticModelCatalog,
+    GrammarConstraint, HttpsRoute, HyperLocalClient, LlmRequest, LlmTransport, LocalEndpointProbe,
+    ModelCatalog, ModelIntent, OverrideModelCatalog, RouteProxy, SpendLeaseLedger,
+    StaticModelCatalog, WireProtocol,
 };
 use srx_proto::{
     ContentDigest, EgressTier, IdempotencyKey, LlmStatusResponse, PricingRateCardV1, SessionId,
@@ -34,7 +35,7 @@ fn print_help() {
         "  srx-llm route [--intent <quick|standard|deep|verify|local-private|edit-predict>] [--egress <airgap|lan|internet>] [--author-family <family>] [--json]"
     );
     println!(
-        "  srx-llm chat --host 127.0.0.1 --port <p> --model <m> --prompt <text> [--engine <llama-server|ollama|mlx-lm|lm-studio|vllm>] [--stream] [--json] [--admin-sock <path>]"
+        "  srx-llm chat --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--engine <llama-server|ollama|mlx-lm|lm-studio|vllm>] | --provider <preset>|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>] [--protocol openai|anthropic|openai-responses]) [--stream] [--json] [--admin-sock <path>]"
     );
     println!("  srx-llm status [--worker-sock <path>] [--json]");
     println!(
@@ -154,14 +155,48 @@ fn reject_cli_control(raw: &str, flag: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn flag_present(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| {
+        a.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
+}
+
+fn chat_protocol(args: &[String]) -> Result<WireProtocol, String> {
+    let raw = parse_flag_val(args, "--protocol")?.unwrap_or("openai");
+    reject_cli_control(raw, "--protocol")?;
+    WireProtocol::parse_slug(raw).ok_or_else(|| format!("unknown --protocol '{raw}'"))
+}
+
+fn chat_egress(args: &[String]) -> Result<EgressTier, String> {
+    match parse_flag_val(args, "--egress")? {
+        None | Some("airgap-local") => Ok(EgressTier::AirgapLocal),
+        Some("lan-vpn-mesh") => Ok(EgressTier::LanVpnMesh),
+        Some("internet-relay") => Ok(EgressTier::InternetRelay),
+        Some(_) => {
+            Err("invalid --egress; use airgap-local, lan-vpn-mesh, or internet-relay".to_owned())
+        }
+    }
+}
+
+/// `--proxy-bin`, else the `srx-proxy` installed beside this binary. `PATH` is not searched.
+fn chat_proxy_bin(args: &[String]) -> Result<PathBuf, String> {
+    if let Some(path) = parse_flag_val(args, "--proxy-bin")? {
+        reject_cli_control(path, "--proxy-bin")?;
+        return Ok(PathBuf::from(path));
+    }
+    let name = if cfg!(windows) {
+        "srx-proxy.exe"
+    } else {
+        "srx-proxy"
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(name)))
+        .ok_or_else(|| "cannot locate srx-proxy; pass --proxy-bin".to_owned())
+}
+
 async fn run_chat(args: &[String]) -> Result<(), String> {
-    let host = parse_flag_val(args, "--host")?.unwrap_or("127.0.0.1");
-    reject_cli_control(host, "--host")?;
-    let port_raw =
-        parse_flag_val(args, "--port")?.ok_or_else(|| "missing required --port".to_owned())?;
-    let port: u16 = port_raw
-        .parse()
-        .map_err(|_| format!("invalid --port '{port_raw}'"))?;
     let model = parse_flag_val(args, "--model")?
         .ok_or_else(|| "missing required --model".to_owned())?
         .to_owned();
@@ -169,32 +204,15 @@ async fn run_chat(args: &[String]) -> Result<(), String> {
     let prompt = parse_flag_val(args, "--prompt")?
         .ok_or_else(|| "missing required --prompt".to_owned())?
         .to_owned();
-    let engine_raw = parse_flag_val(args, "--engine")?.unwrap_or("llama-server");
-    reject_cli_control(engine_raw, "--engine")?;
-    let kind = EngineKind::parse_slug(engine_raw)
-        .ok_or_else(|| format!("unknown --engine '{engine_raw}'"))?;
     let do_stream = args.iter().any(|a| a == "--stream");
     let as_json = args.iter().any(|a| a == "--json");
     let admin_sock = parse_flag_val(args, "--admin-sock")?.map(PathBuf::from);
-
-    let norm_host = if host.eq_ignore_ascii_case("localhost") {
-        "127.0.0.1"
-    } else {
-        host
-    };
-    let base_url = if norm_host.contains(':') && !norm_host.starts_with('[') {
-        format!("http://[{norm_host}]:{port}")
-    } else {
-        format!("http://{norm_host}:{port}")
-    };
-    let client = HyperLocalClient::new(base_url, kind, None, Some(model.clone()), None, 0)
-        .map_err(|e| e.to_string())?;
     let messages_json = serde_json::json!([{ "role": "user", "content": prompt }]).to_string();
-    let req = LlmRequest {
+    let mut req = LlmRequest {
         session: SessionId([0u8; 16]),
         idempotency_key: IdempotencyKey([0u8; 16]),
         prefix_hash: BlobDigest(ContentDigest::compute(prompt.as_bytes())),
-        model_id: model,
+        model_id: model.clone(),
         intent: ModelIntent::Quick,
         cache_retention: CacheRetention::Default,
         grammar: GrammarConstraint::None,
@@ -207,8 +225,133 @@ async fn run_chat(args: &[String]) -> Result<(), String> {
         wire_protocol: None,
         trace_ctx: None,
     };
-    let acct = AccountHandle("local".to_owned());
 
+    let provider = parse_flag_val(args, "--provider")?;
+    let base_url_flag = parse_flag_val(args, "--base-url")?;
+    let https_mode = provider.is_some() || base_url_flag.is_some();
+    if https_mode {
+        const LOOPBACK_ONLY: [&str; 3] = ["--host", "--port", "--engine"];
+        if let Some(flag) = LOOPBACK_ONLY.iter().find(|f| flag_present(args, f)) {
+            return Err(format!(
+                "{flag} cannot be combined with --provider or --base-url"
+            ));
+        }
+        if let Some(raw) = provider {
+            reject_cli_control(raw, "--provider")?;
+        }
+        if let Some(raw) = base_url_flag {
+            reject_cli_control(raw, "--base-url")?;
+        }
+        let route = match (provider, base_url_flag) {
+            (Some(_), Some(_)) => {
+                return Err("--provider and --base-url are mutually exclusive".to_owned());
+            }
+            (Some(_), None) if flag_present(args, "--protocol") => {
+                return Err("--protocol applies to --base-url; a --provider fixes it".to_owned());
+            }
+            (Some(name), None) => HttpsRoute::preset(name).map_err(|e| e.to_string())?,
+            (None, Some(url)) => {
+                HttpsRoute::from_base_url(url, chat_protocol(args)?).map_err(|e| e.to_string())?
+            }
+            (None, None) => return Err("missing --provider or --base-url".to_owned()),
+        };
+        let egress = chat_egress(args)?;
+        let credential = parse_flag_val(args, "--credential")?.ok_or_else(|| {
+            "missing required --credential <keychain://service/account>".to_owned()
+        })?;
+        reject_cli_control(credential, "--credential")?;
+        let route = route
+            .with_credential(credential)
+            .map_err(|e| e.to_string())?
+            .with_egress(egress);
+        let mut session = [0u8; 16];
+        getrandom::fill(&mut session).map_err(|_| "session id generation failed".to_owned())?;
+        req.session = SessionId(session);
+        let session_id = req.session;
+        let proxy_bin = chat_proxy_bin(args)?;
+        // Fail closed on airgap and a missing proxy binary before the spend store.
+        route
+            .proxy_config_json(session_id)
+            .map_err(|e| e.to_string())?;
+        if !proxy_bin.is_file() {
+            return Err(format!(
+                "cannot start srx-proxy: {} is missing",
+                proxy_bin.display()
+            ));
+        }
+        let spend_target = provider.unwrap_or("https");
+        return finish_chat(
+            admin_sock,
+            spend_target,
+            do_stream,
+            as_json,
+            req,
+            move || async move {
+                let (proxy, client) = RouteProxy::spawn(&route, &proxy_bin, session_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok((Some(proxy), client))
+            },
+        )
+        .await;
+    }
+
+    const ROUTE_ONLY: [&str; 3] = ["--credential", "--egress", "--proxy-bin"];
+    if let Some(flag) = ROUTE_ONLY.iter().find(|f| flag_present(args, f)) {
+        return Err(format!("{flag} requires --provider or --base-url"));
+    }
+    if flag_present(args, "--protocol") {
+        return Err("--protocol requires --base-url".to_owned());
+    }
+
+    let host = parse_flag_val(args, "--host")?.unwrap_or("127.0.0.1");
+    reject_cli_control(host, "--host")?;
+    let port_raw =
+        parse_flag_val(args, "--port")?.ok_or_else(|| "missing required --port".to_owned())?;
+    let port: u16 = port_raw
+        .parse()
+        .map_err(|_| format!("invalid --port '{port_raw}'"))?;
+    let engine_raw = parse_flag_val(args, "--engine")?.unwrap_or("llama-server");
+    reject_cli_control(engine_raw, "--engine")?;
+    let kind = EngineKind::parse_slug(engine_raw)
+        .ok_or_else(|| format!("unknown --engine '{engine_raw}'"))?;
+
+    let norm_host = if host.eq_ignore_ascii_case("localhost") {
+        "127.0.0.1"
+    } else {
+        host
+    };
+    let base_url = if norm_host.contains(':') && !norm_host.starts_with('[') {
+        format!("http://[{norm_host}]:{port}")
+    } else {
+        format!("http://{norm_host}:{port}")
+    };
+    let client = HyperLocalClient::new(base_url, kind, None, Some(model), None, 0)
+        .map_err(|e| e.to_string())?;
+    finish_chat(
+        admin_sock,
+        engine_raw,
+        do_stream,
+        as_json,
+        req,
+        move || async move { Ok((None, client)) },
+    )
+    .await
+}
+
+async fn finish_chat<F, Fut>(
+    admin_sock: Option<PathBuf>,
+    spend_target: &str,
+    do_stream: bool,
+    as_json: bool,
+    req: LlmRequest,
+    open: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(Option<RouteProxy>, HyperLocalClient), String>>,
+{
+    let acct = AccountHandle("local".to_owned());
     #[cfg(unix)]
     {
         let admin_sock =
@@ -217,7 +360,7 @@ async fn run_chat(args: &[String]) -> Result<(), String> {
         let mut spend_leg = srx_llm::DaemonSpendLeg::reserve(
             srx_llm::SpendChannel::Admin(admin_sock.clone()),
             format!("chat-{}", std::process::id()),
-            format!("llm:{engine_raw}"),
+            format!("llm:{spend_target}"),
             None,
             0,
         )
@@ -230,13 +373,27 @@ async fn run_chat(args: &[String]) -> Result<(), String> {
                 admin_sock.display()
             )
         })?;
-        let sent = send_chat(&client, &acct, req, do_stream, as_json, &mut spend_leg).await;
+        let opened = open().await;
+        let sent = match opened {
+            Ok((_proxy, client)) => {
+                send_chat(&client, &acct, req, do_stream, as_json, &mut spend_leg).await
+            }
+            Err(err) => Err(err),
+        };
         spend_leg.finish(0, false).await;
         sent
     }
     #[cfg(not(unix))]
     {
-        let _ = (client, acct, req, do_stream, as_json, admin_sock);
+        let _ = (
+            admin_sock,
+            spend_target,
+            do_stream,
+            as_json,
+            req,
+            open,
+            acct,
+        );
         Err("chat needs the srxd spend store, which is available on Unix only".to_owned())
     }
 }

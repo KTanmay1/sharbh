@@ -203,6 +203,11 @@ pub struct HyperLocalClient {
     attestation_verifier: Option<Arc<crate::GatewayAttestationVerifier>>,
     last_verified_attestation: Arc<Mutex<Option<srx_proto::SignedRouteAttestation>>>,
     default_extras: Option<crate::LlmRequestExtras>,
+    proxy_protocol: Option<crate::sse::WireProtocol>,
+    proxy_upstream_host: Option<String>,
+    proxy_upstream_port: Option<u16>,
+    proxy_request_path: Option<String>,
+    receipt_seed: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for HyperLocalClient {
@@ -213,6 +218,10 @@ impl std::fmt::Debug for HyperLocalClient {
             .field("active_model", &self.active_model)
             .field("has_api_key", &self.api_key.is_some())
             .field("slot_id", &self.slot_id)
+            .field(
+                "receipt_seed",
+                &self.receipt_seed.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -418,7 +427,74 @@ impl HyperLocalClient {
             attestation_verifier: None,
             last_verified_attestation: Arc::new(Mutex::new(None)),
             default_extras: None,
+            proxy_protocol: None,
+            proxy_upstream_host: None,
+            proxy_upstream_port: None,
+            proxy_request_path: None,
+            receipt_seed: None,
         })
+    }
+
+    /// Sets the default wire protocol used when a proxy request omits `wire_protocol`.
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: crate::sse::WireProtocol) -> Self {
+        self.proxy_protocol = Some(protocol);
+        self
+    }
+
+    /// Sets the pinned upstream `Host` used when talking to `srx-proxy`.
+    pub fn with_upstream_host(mut self, host: &str) -> Result<Self, LlmError> {
+        if host.is_empty()
+            || host.len() > 253
+            || host.contains(['/', ':', '@', ' ', '\\'])
+            || host.chars().any(|c| c.is_control() || is_bidi_override(c))
+        {
+            return Err(LlmError::TransportFailed {
+                detail: "invalid upstream host".to_owned(),
+            });
+        }
+        self.proxy_upstream_host = Some(host.to_ascii_lowercase());
+        Ok(self)
+    }
+
+    /// Sets the upstream HTTPS port included in `Host` when non-default (`!= 443`).
+    pub fn with_upstream_port(mut self, port: u16) -> Result<Self, LlmError> {
+        if port == 0 {
+            return Err(LlmError::TransportFailed {
+                detail: "invalid upstream port".to_owned(),
+            });
+        }
+        self.proxy_upstream_port = Some(port);
+        Ok(self)
+    }
+
+    /// Sets the default request path used when a proxy request omits `upstream_path`.
+    pub fn with_request_path(mut self, path: &str) -> Result<Self, LlmError> {
+        validate_upstream_path(path)?;
+        self.proxy_request_path = Some(path.to_owned());
+        Ok(self)
+    }
+
+    /// Attaches a receipt signing seed for `srx-proxy` declassification checks.
+    #[must_use]
+    pub fn with_receipt_seed(mut self, seed: [u8; 32]) -> Self {
+        self.receipt_seed = Some(seed);
+        self
+    }
+
+    fn apply_proxy_defaults(&self, req: &mut LlmRequest) {
+        if self.kind != EngineKind::Proxy {
+            return;
+        }
+        if req.upstream_host.is_none() {
+            req.upstream_host.clone_from(&self.proxy_upstream_host);
+        }
+        if req.upstream_path.is_none() {
+            req.upstream_path.clone_from(&self.proxy_request_path);
+        }
+        if req.wire_protocol.is_none() {
+            req.wire_protocol = self.proxy_protocol;
+        }
     }
 
     /// Attaches default [`LlmRequestExtras`](crate::LlmRequestExtras) propagated into provider bodies.
@@ -1039,8 +1115,17 @@ impl HyperLocalClient {
             | EngineKind::DockerModelRunner
             | EngineKind::Ktransformers
             | EngineKind::Proxy => {
+                // OpenAI deprecates `max_tokens`; other compatible servers still expect it.
+                let token_limit_key = if self.kind == EngineKind::Proxy
+                    && self.effective_wire_protocol(req) == crate::sse::WireProtocol::OpenAiChat
+                    && self.normalized_upstream_host(req).as_deref() == Some("api.openai.com")
+                {
+                    "max_completion_tokens"
+                } else {
+                    "max_tokens"
+                };
                 obj.insert(
-                    "max_tokens".to_owned(),
+                    token_limit_key.to_owned(),
                     serde_json::json!(req.max_output_tokens),
                 );
                 if stream {
@@ -1104,10 +1189,12 @@ impl HyperLocalClient {
         self.build_chat_body_with_extras(req, extras, stream)
     }
 
-    fn proxy_headers<'a>(
+    fn proxy_headers(
         &self,
-        req: &'a LlmRequest,
-    ) -> Result<(Option<&'a str>, Option<&'a str>), LlmError> {
+        req: &LlmRequest,
+        path: &str,
+        body: &[u8],
+    ) -> Result<(Option<String>, Option<String>), LlmError> {
         if self.kind != EngineKind::Proxy {
             return Ok((None, None));
         }
@@ -1117,21 +1204,91 @@ impl HyperLocalClient {
             });
         };
         validate_upstream_host(host)?;
-        let Some(receipt) = req.declassification_receipt_b64.as_deref() else {
+        let host_hdr = match self.proxy_upstream_port {
+            Some(port) if port != 443 && !host.contains(':') => format!("{host}:{port}"),
+            _ => host.to_owned(),
+        };
+        if let Some(receipt) = req.declassification_receipt_b64.as_deref() {
+            validate_receipt_header(receipt)?;
+            return Ok((Some(host_hdr), Some(receipt.to_owned())));
+        }
+        let Some(seed) = self.receipt_seed.as_ref() else {
             return Err(LlmError::AirgapBlocked);
         };
-        if receipt.trim().is_empty()
-            || receipt.len() > MAX_DECLASSIFICATION_RECEIPT_BYTES
-            || !receipt.is_ascii()
-            || receipt.trim() != receipt
-            || receipt
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || is_bidi_override(c))
-        {
-            return Err(LlmError::AirgapBlocked);
-        }
-        Ok((Some(host), Some(receipt)))
+        let scope_host = host.split_once(':').map_or(host, |(h, _)| h);
+        let scope = format!("https://{scope_host}{path}");
+        let receipt = sign_loopback_receipt(seed, body, &scope)?;
+        Ok((Some(host_hdr), Some(receipt)))
     }
+}
+
+fn validate_receipt_header(receipt: &str) -> Result<(), LlmError> {
+    if receipt.trim().is_empty()
+        || receipt.len() > MAX_DECLASSIFICATION_RECEIPT_BYTES
+        || !receipt.is_ascii()
+        || receipt.trim() != receipt
+        || receipt
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || is_bidi_override(c))
+    {
+        return Err(LlmError::AirgapBlocked);
+    }
+    Ok(())
+}
+
+fn b64url_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    let mut i = 0;
+    while i < data.len() {
+        let b0 = data[i];
+        let b1 = if i + 1 < data.len() { data[i + 1] } else { 0 };
+        let b2 = if i + 2 < data.len() { data[i + 2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if i + 1 < data.len() {
+            out.push(TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char);
+        }
+        if i + 2 < data.len() {
+            out.push(TABLE[(b2 & 0x3F) as usize] as char);
+        }
+        i += 3;
+    }
+    out
+}
+
+fn sign_loopback_receipt(seed: &[u8; 32], body: &[u8], scope: &str) -> Result<String, LlmError> {
+    use ed25519_dalek::{Signer, SigningKey};
+    use srx_policy::{
+        ActionRisk, ContentDigest, DeclassificationReceipt, canonical_declassification_bytes,
+    };
+
+    let mut receipt_id = [0u8; 16];
+    getrandom::fill(&mut receipt_id).map_err(|e| LlmError::TransportFailed {
+        detail: format!("receipt nonce failed: {e}"),
+    })?;
+    if receipt_id == [0u8; 16] {
+        receipt_id[0] = 1;
+    }
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let mut receipt = DeclassificationReceipt {
+        receipt_id,
+        source_digest: ContentDigest(*blake3::hash(body).as_bytes()),
+        destination_scope: scope.to_owned(),
+        action_risk: ActionRisk::ExternalMutation,
+        approved_by: "srx-llm".to_owned(),
+        expires_ns: now_ns.saturating_add(60_000_000_000),
+        signature: [0u8; 64],
+    };
+    let msg = canonical_declassification_bytes(&receipt);
+    receipt.signature = SigningKey::from_bytes(seed).sign(&msg).to_bytes();
+    let json = serde_json::to_vec(&receipt).map_err(|e| LlmError::TransportFailed {
+        detail: format!("receipt json failed: {e}"),
+    })?;
+    Ok(b64url_encode(&json))
 }
 
 #[async_trait]
@@ -1149,10 +1306,12 @@ impl LlmTransport for HyperLocalClient {
             self.clear_gateway_meta();
             return Err(err);
         }
-        let (host_ov, receipt_hdr) = self.proxy_headers(&req)?;
+        let mut req = req;
+        self.apply_proxy_defaults(&mut req);
         let req_path = self.resolved_request_path(&req, false)?;
         let req_proto = self.effective_wire_protocol(&req);
         let payload = self.build_chat_body(&req, false)?;
+        let (host_ov, receipt_hdr) = self.proxy_headers(&req, &req_path, &payload)?;
         let req_id_hex =
             (self.kind == EngineKind::Proxy).then(|| format_hex_16(&req.idempotency_key.0));
         let traceparent = req.trace_ctx.map(|ctx| derive_child_traceparent(ctx, 1));
@@ -1163,8 +1322,8 @@ impl LlmTransport for HyperLocalClient {
                 Method::POST,
                 &req_path,
                 payload,
-                host_ov,
-                receipt_hdr,
+                host_ov.as_deref(),
+                receipt_hdr.as_deref(),
                 req_id_hex.as_deref(),
                 traceparent.as_deref(),
                 anthropic_version,
@@ -1251,10 +1410,12 @@ impl LlmTransport for HyperLocalClient {
             self.clear_gateway_meta();
             return Err(err);
         }
-        let (host_ov, receipt_hdr) = self.proxy_headers(&req)?;
+        let mut req = req;
+        self.apply_proxy_defaults(&mut req);
         let req_path = self.resolved_request_path(&req, true)?;
         let req_proto = self.effective_wire_protocol(&req);
         let payload = self.build_chat_body(&req, true)?;
+        let (host_ov, receipt_hdr) = self.proxy_headers(&req, &req_path, &payload)?;
         let req_id_hex =
             (self.kind == EngineKind::Proxy).then(|| format_hex_16(&req.idempotency_key.0));
         let traceparent = req.trace_ctx.map(|ctx| derive_child_traceparent(ctx, 1));
@@ -1265,8 +1426,8 @@ impl LlmTransport for HyperLocalClient {
                 Method::POST,
                 &req_path,
                 payload,
-                host_ov,
-                receipt_hdr,
+                host_ov.as_deref(),
+                receipt_hdr.as_deref(),
                 req_id_hex.as_deref(),
                 traceparent.as_deref(),
                 anthropic_version,
