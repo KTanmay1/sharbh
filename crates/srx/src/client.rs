@@ -660,6 +660,7 @@ pub fn ensure_daemon_running_with_options(
         matcher.redact(line).0
     };
     let outcome = srx_sys::ensure_daemon_ready(&opts, probe_daemon_ready, |dir| {
+        let log_len_before = srxd_log_len(dir);
         let srxd_bin = find_srxd_binary();
         let mut cmd = Command::new(&srxd_bin);
         cmd.args(build_srxd_spawn_args(dir, &ws, safe_mode))
@@ -681,11 +682,11 @@ pub fn ensure_daemon_running_with_options(
                 );
                 #[cfg(unix)]
                 {
-                    watch_srxd_boot(child, dir, opts.startup_timeout)
+                    watch_srxd_boot(child, dir, opts.startup_timeout, log_len_before)
                 }
                 #[cfg(not(unix))]
                 {
-                    let _ = child;
+                    let _ = (child, log_len_before);
                     Ok(())
                 }
             }
@@ -725,6 +726,16 @@ fn find_srxd_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(srx_sys::platform_bin_name("srxd")))
 }
 
+/// Returns the current byte length of `state_dir/srxd.log`, or 0 when it is absent.
+///
+/// The caller records this before a spawn. It then reads only the lines that the new
+/// `srxd` run writes, never a stale fault from an earlier run in the same state directory.
+fn srxd_log_len(state_dir: &Path) -> u64 {
+    std::fs::metadata(state_dir.join("srxd.log"))
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
 /// Waits until `srxd` is ready or exits during start.
 ///
 /// A ready daemon returns `Ok`. An early exit returns the real reason from `srxd.log`,
@@ -735,6 +746,7 @@ fn watch_srxd_boot(
     mut child: std::process::Child,
     state_dir: &Path,
     timeout: std::time::Duration,
+    log_len_before: u64,
 ) -> Result<(), srx_sys::SysError> {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + timeout;
@@ -745,7 +757,7 @@ fn watch_srxd_boot(
         }
         if let Ok(Some(status)) = child.try_wait() {
             let log_path = state_dir.join("srxd.log");
-            let msg = match read_srxd_log_tail(state_dir) {
+            let msg = match read_srxd_log_tail(state_dir, log_len_before) {
                 Some(reason) => {
                     format!("srxd exited during start ({status}): {reason}")
                 }
@@ -765,20 +777,29 @@ fn watch_srxd_boot(
     }
 }
 
-/// Reads the newest fault line that `srxd` wrote to `state_dir/srxd.log`.
+/// Reads the newest fault line that the current `srxd` run wrote to `state_dir/srxd.log`.
 ///
-/// Returns `None` when the newest line is not a `srxd` fault, for example when
-/// `srxd` stopped before it wrote one. The read is symlink-safe and bounded.
+/// Reads only the bytes after `from_offset`, the log length recorded before the spawn, so a
+/// stale fault from an earlier run never leaks in. Within that region it returns the newest
+/// fault line, even when a non-fault line (such as the parent's `srxd spawned` marker) trails
+/// it, because both processes append to the log concurrently and the order is not fixed under
+/// load. Returns `None` when the current run wrote no fault line. The read is symlink-safe and
+/// bounded.
 #[cfg(unix)]
-fn read_srxd_log_tail(state_dir: &Path) -> Option<String> {
+fn read_srxd_log_tail(state_dir: &Path, from_offset: u64) -> Option<String> {
     let path = state_dir.join("srxd.log");
     let bytes = srx_sys::read_regular_file_capped(&path, 5 * 1024 * 1024, "srxd.log").ok()?;
-    let text = String::from_utf8_lossy(&bytes);
+    // A shorter file means that the log was rotated during this start, so all lines are new.
+    let start = usize::try_from(from_offset)
+        .ok()
+        .filter(|offset| *offset <= bytes.len())
+        .unwrap_or(0);
+    let text = String::from_utf8_lossy(&bytes[start..]);
     text.lines()
         .rev()
         .map(str::trim)
-        .find(|line| !line.is_empty())
-        .filter(|line| {
+        .filter(|line| !line.is_empty())
+        .find(|line| {
             line.starts_with("srxd boot failed: ") || line.starts_with("srxd serve failed: ")
         })
         .map(str::to_owned)
@@ -790,27 +811,44 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn read_srxd_log_tail_returns_newest_nonempty_line() {
+    fn read_srxd_log_tail_finds_current_fault_past_stale_and_trailing_lines() {
         let dir = std::env::temp_dir().join(format!("srx-cli-logtail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let log = dir.join("srxd.log");
+        let reason = "srxd boot failed: storage fault: file is not a database";
+
+        // Normal order: the parent marker, then the current run's fault line.
         std::fs::write(
-            dir.join("srxd.log"),
-            "srxd spawned workspace=/x bin=/y\nsrxd boot failed: storage fault: file is not a database\n\n",
+            &log,
+            format!("srxd spawned workspace=/x bin=/y\n{reason}\n"),
         )
         .unwrap_or_else(|e| panic!("write log: {e}"));
-        let tail = read_srxd_log_tail(&dir);
+        assert_eq!(read_srxd_log_tail(&dir, 0).as_deref(), Some(reason));
+
+        // Under load the current run writes its fault first and the parent's
+        // "srxd spawned" marker trails it. The real reason must still surface.
+        std::fs::write(
+            &log,
+            format!("{reason}\nsrxd spawned workspace=/x bin=/y\n"),
+        )
+        .unwrap_or_else(|e| panic!("write log: {e}"));
+        assert_eq!(read_srxd_log_tail(&dir, 0).as_deref(), Some(reason));
+
+        // A fault from an earlier run (before the recorded offset) stays ignored;
+        // the current run wrote only a spawn marker, so there is no current reason.
+        let stale = "srxd boot failed: old fault\n";
+        std::fs::write(&log, format!("{stale}srxd spawned workspace=/x bin=/y\n"))
+            .unwrap_or_else(|e| panic!("write log: {e}"));
+        assert_eq!(read_srxd_log_tail(&dir, stale.len() as u64), None);
+
+        // The log was rotated during this start, so the file is shorter than before.
+        std::fs::write(&log, format!("{reason}\n")).unwrap_or_else(|e| panic!("write log: {e}"));
         assert_eq!(
-            tail.as_deref(),
-            Some("srxd boot failed: storage fault: file is not a database")
+            read_srxd_log_tail(&dir, 4 * 1024 * 1024).as_deref(),
+            Some(reason)
         );
-        // A line that is not a fault gives no reason, even after an old fault.
-        std::fs::write(
-            dir.join("srxd.log"),
-            "srxd boot failed: old fault\nsrxd spawned workspace=/x bin=/y\n",
-        )
-        .unwrap_or_else(|e| panic!("write log: {e}"));
-        assert_eq!(read_srxd_log_tail(&dir), None);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
