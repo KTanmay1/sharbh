@@ -499,7 +499,7 @@ fn print_help() {
         "  srx-agent mode-check <build|plan|general|explore> <tool_name> [--path <rel>] [--tainted] [--json]"
     );
     println!(
-        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--receipt-stdin] | --provider anthropic|openai|openrouter|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--stream-file <path>] [--events-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
+        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--receipt-stdin] | --provider anthropic|openai|openrouter|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--stream-file <path>] [--events-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--btw] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
     );
     println!(
         "  srx-agent undo [turn_id] [--workspace <dir>] [--state-dir <path>] [--force] [--json]"
@@ -1178,6 +1178,7 @@ fn reject_unknown_run_flags(args: &[String]) -> Result<(), String> {
                 | "--force"
                 | "--ephemeral-checkpoints"
                 | "--untrusted-web"
+                | "--btw"
         ) || RUN_VALUE_FLAGS.iter().any(|f| {
             arg.strip_prefix(f)
                 .is_some_and(|rest| rest.starts_with('='))
@@ -1242,7 +1243,8 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     if args.iter().any(|a| a == "--untrusted-web") {
         runner.observe_taint(TrustRank::UntrustedExternal);
     }
-    if !args.iter().any(|a| a == "--ephemeral-checkpoints") {
+    let is_btw = args.iter().any(|a| a == "--btw");
+    if !is_btw && !args.iter().any(|a| a == "--ephemeral-checkpoints") {
         let store = open_turn_checkpoints(
             &checkpoint_state_dir(args)?,
             &runner.config().workspace_root,
@@ -1283,6 +1285,58 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
             }
         })
     });
+    if is_btw {
+        let btw_res = runner.run_btw(&prompt, cancel).await;
+        watch_done.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = watch_handle {
+            let _ = h.join();
+        }
+        return match btw_res {
+            Ok(btw_outcome) => {
+                let safe_answer = cached_secret_matcher().redact(&btw_outcome.answer).0;
+                if let Some(path) = stream_file.as_deref() {
+                    let _ = append_stream_chunk(path, &safe_answer);
+                }
+                if let Some(dir) = daemon_state_dir.as_deref() {
+                    push_ag_ui_event_to_daemon(
+                        dir,
+                        srx_proto::AgUiSurfaceEvent::RunFinished {
+                            thread_id: "agent-cli".to_owned(),
+                            run_id: ag_ui_run_id.clone(),
+                        },
+                    );
+                }
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "final_text": safe_answer,
+                            "halted": false,
+                            "events": [],
+                            "btw": true,
+                        })
+                    );
+                } else {
+                    println!("{safe_answer}");
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if let Some(dir) = daemon_state_dir.as_deref() {
+                    let safe_msg = cached_secret_matcher().redact(&msg).0;
+                    push_ag_ui_event_to_daemon(
+                        dir,
+                        srx_proto::AgUiSurfaceEvent::RunError {
+                            message: safe_msg,
+                            code: None,
+                        },
+                    );
+                }
+                Err(msg)
+            }
+        };
+    }
     let mut outcome = match runner
         .run_prompt(&prompt, cancel, |ev| {
             if let Some(path) = cancel_file.as_ref()
@@ -2297,6 +2351,7 @@ mod run_flag_tests {
             "/tmp/approvals",
             "--receipt-stdin",
             "--untrusted-web",
+            "--btw",
             "--json",
         ]);
         assert_eq!(reject_unknown_run_flags(&valid), Ok(()));
