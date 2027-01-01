@@ -206,6 +206,77 @@ fn workspace_tools_reject_path_traversal() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
+#[test]
+fn workspace_tools_report_missing_file_as_not_found() {
+    let ws = temp_dir("missing");
+    std::fs::create_dir_all(ws.join("src")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let mut tools = BuiltinWorkspaceTools::new(&ws).unwrap_or_else(|e| panic!("tools: {e}"));
+    // Read-only tools: a missing in-workspace file is not found, not an escape.
+    let ro_cases = [
+        ("read_file", serde_json::json!({ "path": "src/missing.rs" })),
+        ("list_dir", serde_json::json!({ "path": "src/missing_dir" })),
+        (
+            "grep_search",
+            serde_json::json!({ "pattern": "x", "path": "src/missing.rs" }),
+        ),
+    ];
+    for (tool, args) in ro_cases {
+        let (ok, msg) = tools.execute(1, tool, &args);
+        assert!(!ok, "{tool} on a missing path should fail: {msg}");
+        assert!(msg.contains("not found"), "{tool} msg: {msg}");
+        assert!(!msg.contains("escapes workspace root"), "{tool} msg: {msg}");
+    }
+    // Write tools: the same report when the target must exist.
+    let (ok_e, msg_e) = tools.execute(
+        1,
+        "edit_file",
+        &serde_json::json!({ "path": "src/missing.rs", "line": 1, "anchor": "abc", "replacement": "y" }),
+    );
+    assert!(!ok_e, "edit_file on a missing file should fail: {msg_e}");
+    assert!(msg_e.contains("not found"), "edit_file msg: {msg_e}");
+    let (ok_p, msg_p) = tools.execute(
+        1,
+        "apply_patch",
+        &serde_json::json!({ "path": "src/missing.rs", "old_text": "x", "new_text": "y" }),
+    );
+    assert!(!ok_p, "apply_patch on a missing file should fail: {msg_p}");
+    assert!(msg_p.contains("not found"), "apply_patch msg: {msg_p}");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn workspace_tools_hide_outside_existence() {
+    // Security: an escaping path refuses the same way whether or not the target
+    // outside the workspace exists, so it never reveals outside existence.
+    let outside = temp_dir("outside-real");
+    std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::write(outside.join("present.txt"), "secret").unwrap_or_else(|e| panic!("write: {e}"));
+    let ws = temp_dir("hide");
+    let mut tools = BuiltinWorkspaceTools::new(&ws).unwrap_or_else(|e| panic!("tools: {e}"));
+    let present_abs = outside.join("present.txt");
+    let missing_abs = outside.join("missing.txt");
+    let (ok1, m1) = tools.execute(
+        1,
+        "read_file",
+        &serde_json::json!({ "path": present_abs.to_string_lossy() }),
+    );
+    let (ok2, m2) = tools.execute(
+        2,
+        "read_file",
+        &serde_json::json!({ "path": missing_abs.to_string_lossy() }),
+    );
+    assert!(
+        !ok1 && !ok2,
+        "absolute escapes must be refused: {m1} / {m2}"
+    );
+    // Neither refusal says "not found", so the outside file's existence never
+    // leaks through the message.
+    assert!(!m1.contains("not found"), "present msg leaked: {m1}");
+    assert!(!m2.contains("not found"), "missing msg leaked: {m2}");
+    let _ = std::fs::remove_dir_all(&ws);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
 #[tokio::test]
 async fn loop_thrash_guard_halts_after_three_identical_errors() {
     let ws = temp_dir("thrash");

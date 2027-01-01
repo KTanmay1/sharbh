@@ -35,7 +35,9 @@ use uuid::Uuid;
 pub(crate) fn map_sys_error(err: srx_sys::SysError) -> BotError {
     match err {
         srx_sys::SysError::PathTraversal(msg) => BotError::InvalidInput(msg),
-        srx_sys::SysError::Io(msg) | srx_sys::SysError::Unsupported(msg) => BotError::Io(msg),
+        srx_sys::SysError::Io(msg)
+        | srx_sys::SysError::Unsupported(msg)
+        | srx_sys::SysError::NotFound(msg) => BotError::Io(msg),
     }
 }
 

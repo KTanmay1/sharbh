@@ -168,8 +168,13 @@ fn resolve_existing_dir(
     let mut cur = root.as_path().to_path_buf();
     for seg in parts {
         cur.push(seg);
-        let meta = std::fs::symlink_metadata(&cur)
-            .map_err(|e| SysError::Io(format!("stat {}: {e}", cur.display())))?;
+        let meta = std::fs::symlink_metadata(&cur).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                SysError::NotFound(parts.join("/"))
+            } else {
+                SysError::Io(format!("stat {}: {e}", parts.join("/")))
+            }
+        })?;
         if meta.file_type().is_symlink() {
             return Err(SysError::PathTraversal(format!(
                 "symlink rejected: {}",
@@ -535,8 +540,13 @@ pub fn grep_search_ro(
         let joined = parts.join("/");
         let parent_dir = resolve_existing_dir(root, &parts[..parts.len() - 1])?;
         let candidate = parent_dir.join(&parts[parts.len() - 1]);
-        let meta = std::fs::symlink_metadata(&candidate)
-            .map_err(|e| SysError::Io(format!("stat {joined}: {e}")))?;
+        let meta = std::fs::symlink_metadata(&candidate).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                SysError::NotFound(joined.clone())
+            } else {
+                SysError::Io(format!("stat {joined}: {e}"))
+            }
+        })?;
         if meta.file_type().is_symlink() {
             return Err(SysError::PathTraversal(format!(
                 "symlink rejected: {joined}"
@@ -665,6 +675,96 @@ mod tests {
         assert!(glob_files_ro(&root, "../**/*.rs", 10).is_err());
 
         let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_file_reports_not_found_not_escape() {
+        let root_dir = temp_root();
+        fs::create_dir_all(root_dir.join("src")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open root: {e}"));
+        // A missing file inside the workspace is not found, not an escape.
+        let err = match read_file_ro(&root, "src/missing.rs", None, None, 1024) {
+            Ok(o) => panic!("expected not-found, got {o:?}"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, SysError::NotFound(_)),
+            "want NotFound, got {err:?}"
+        );
+        assert!(err.to_string().contains("src/missing.rs"));
+        assert!(!err.to_string().contains("escape"));
+        // A missing directory segment is also not found, and the message carries
+        // the relative path only, never the absolute workspace path.
+        let derr = match list_dir_ro(&root, Some("no/such/dir"), 10) {
+            Ok(o) => panic!("expected not-found, got {o:?}"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(derr, SysError::NotFound(_)),
+            "want NotFound, got {derr:?}"
+        );
+        assert!(
+            !derr
+                .to_string()
+                .contains(root_dir.to_string_lossy().as_ref())
+        );
+        let gerr = match grep_search_ro(&root, "x", Some("src/missing.rs"), 10, 1024) {
+            Ok(o) => panic!("expected not-found, got {o:?}"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(gerr, SysError::NotFound(_)),
+            "want NotFound, got {gerr:?}"
+        );
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn traversal_stays_escape_not_not_found() {
+        let root_dir = temp_root();
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open root: {e}"));
+        // A `..` path escapes and must stay a traversal, never a not-found.
+        assert!(matches!(
+            read_file_ro(&root, "../outside.txt", None, None, 1024),
+            Err(SysError::PathTraversal(_))
+        ));
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_out_hides_whether_the_outside_file_exists() {
+        // Security: a symlink that leaves the root refuses the read the same way
+        // whether its target exists or not, so a not-found reply never reveals
+        // whether an outside file exists.
+        let present_dir = temp_root();
+        let present = present_dir.join("present.txt");
+        fs::write(&present, "x").unwrap_or_else(|e| panic!("write: {e}"));
+        let missing = present_dir.join("missing.txt"); // never created
+
+        let root_dir = temp_root();
+        std::os::unix::fs::symlink(&present, root_dir.join("to_present.txt"))
+            .unwrap_or_else(|e| panic!("symlink present: {e}"));
+        std::os::unix::fs::symlink(&missing, root_dir.join("to_missing.txt"))
+            .unwrap_or_else(|e| panic!("symlink missing: {e}"));
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open root: {e}"));
+
+        let e_present = match read_file_ro(&root, "to_present.txt", None, None, 1024) {
+            Ok(o) => panic!("expected escape, got {o:?}"),
+            Err(e) => e,
+        };
+        let e_missing = match read_file_ro(&root, "to_missing.txt", None, None, 1024) {
+            Ok(o) => panic!("expected escape, got {o:?}"),
+            Err(e) => e,
+        };
+        // Both are traversals, neither is NotFound; the outside file's existence
+        // does not change the error kind.
+        assert!(matches!(e_present, SysError::PathTraversal(_)));
+        assert!(matches!(e_missing, SysError::PathTraversal(_)));
+        let _ = fs::remove_dir_all(&root_dir);
+        let _ = fs::remove_dir_all(&present_dir);
     }
 
     #[cfg(unix)]

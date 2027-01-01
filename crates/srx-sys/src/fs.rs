@@ -279,10 +279,24 @@ mod imp {
         Ok(fd)
     }
 
+    /// Classifies a `rustix` error from a confined `openat` walk. `NOENT` means
+    /// the name resolved inside the root but does not exist, so it maps to
+    /// [`SysError::NotFound`] with the relative path. Every other error keeps
+    /// [`SysError::PathTraversal`], so a symlink or other escape never turns into
+    /// a not-found reply that could reveal whether an outside file exists.
+    fn classify_confined_err(e: rustix::io::Errno, rel_path: &str, what: &str) -> SysError {
+        if e == rustix::io::Errno::NOENT {
+            SysError::NotFound(rel_path.to_owned())
+        } else {
+            SysError::PathTraversal(format!("{what}: {e}"))
+        }
+    }
+
     fn walk_parents(
         root: &ConfinedDir,
         parents: &[String],
         create: bool,
+        rel_path: &str,
     ) -> Result<OwnedFd, SysError> {
         let mut dir_fd = open_root_dir(root)?;
         for seg in parents {
@@ -295,7 +309,9 @@ mod imp {
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )
-            .map_err(|e| SysError::PathTraversal(format!("segment `{seg}` rejected: {e}")))?;
+            .map_err(|e| {
+                classify_confined_err(e, rel_path, &format!("segment `{seg}` rejected"))
+            })?;
         }
         Ok(dir_fd)
     }
@@ -335,14 +351,14 @@ mod imp {
             Some(pair) => pair,
             None => return Err(SysError::PathTraversal(rel_path.to_owned())),
         };
-        let parent_fd = walk_parents(root, parents, false)?;
+        let parent_fd = walk_parents(root, parents, false, rel_path)?;
         let file_fd = openat(
             &parent_fd,
             leaf.as_str(),
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|e| SysError::PathTraversal(format!("open `{rel_path}` rejected: {e}")))?;
+        .map_err(|e| classify_confined_err(e, rel_path, &format!("open `{rel_path}` rejected")))?;
 
         let st: Stat = fstat(&file_fd).map_err(|e| SysError::Io(format!("fstat failed: {e}")))?;
         if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
@@ -392,7 +408,7 @@ mod imp {
     fn existing_regular_mode(root: &ConfinedDir, rel_path: &str) -> Option<u32> {
         let parts = validate_rel_components(rel_path).ok()?;
         let (leaf, parents) = parts.split_last()?;
-        let parent_fd = walk_parents(root, parents, false).ok()?;
+        let parent_fd = walk_parents(root, parents, false, rel_path).ok()?;
         let st = rustix::fs::statat(&parent_fd, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
         (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
             .then(|| u32::from(st.st_mode) & 0o777)
@@ -411,7 +427,7 @@ mod imp {
             Some(pair) => pair,
             None => return Err(SysError::PathTraversal(rel_path.to_owned())),
         };
-        let parent_fd = walk_parents(root, parents, true)?;
+        let parent_fd = walk_parents(root, parents, true, rel_path)?;
 
         // Reject pre-existing symlink or non-regular file at the target name before writing.
         if let Ok(st) = rustix::fs::statat(&parent_fd, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW)
