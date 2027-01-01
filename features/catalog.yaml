@@ -1453,6 +1453,8 @@ capabilities:
       - desktop
     parity_pages:
       - /benchmarks/
+    adrs:
+      - ADR-0052
     design_docs:
       - design/checkers.md
       - design/envelopes.md

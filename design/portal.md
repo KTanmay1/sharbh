@@ -53,7 +53,7 @@ Raw Markdown on GitHub leaves five concrete user, learning, and security gaps fo
 * **Total Tool Dossiers:** 1222 (7 manual source-level audits + 1215 track dossiers)
 * **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 65 | `Interop`: 752 | `Disqualified`: 128
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
-* **Core Artifacts:** 15 principles | 10 crate specs | 51 ADRs | 35 feature docs (31 subsystem) | 608 papers
+* **Core Artifacts:** 15 principles | 10 crate specs | 52 ADRs | 35 feature docs (31 subsystem) | 608 papers
 <!-- srx:sync:end:design_index_stats -->
 2. **No role-based onboarding or interactive drills:** Interns, Developers, Architects, and Product Managers need different reading paths. Raw specs provide no guided exercises for Cedar policies, prompt budgets, Trishula postures, or CAS `/undo` recovery.
 3. **Pre-GA engineering bandwidth and JS supply-chain risk:** Runtime crate work has priority through Checkpoint `0C`. A Node/npm frontend, hand-written JavaScript, or premature `wasm32` + Binaryen CI stack diverts build time and expands supply-chain risk.

@@ -9,7 +9,7 @@
 These records lock Sharbh's foundation crates and runtime boundaries. Each record documents trade-offs, a first-party library or fork path, future enhancements, rejected options, and an exit trigger.
 
 <!-- srx:sync:start:adr_index_summary -->
-* **Records:** 51 (48 Accepted, 3 Proposed) | **Version:** `0.0.1`
+* **Records:** 52 (49 Accepted, 3 Proposed) | **Version:** `0.0.1`
 
 | ID | Title | Status | Scope |
 | :--- | :--- | :--- | :--- |
@@ -64,6 +64,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0049](./0049-speculate.md) | Speculative Drafts, Fail-Closed AC Power Gate, and Bounded Dream Worker (`RFC-H1B`) | **Accepted** | `EXT_CAP_SPECULATE_V1`, `DREAM` range `0x0BE0..=0x0BE3`, `KERNEL_V24_DDL` (`97` tables), `PowerSourceProbe`, `inv-speculate-1..4`, `"srx_speculate_v1"` audit `ext_jcs`, `srx-dream --serve`, `srx-telemetry` counters, `srxd` lane isolation, `srx speculate` CLI, `srx diag top`, and `0 B JS` `srx-web` `/speculate` UI (`srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
 | [ADR-0050](./0050-checkers.md) | Lane 1 Wasm Checker Lifecycle, Canonical ReplayTapeV2, and Contention-Gated OCC (`RFC-H1C`) | **Accepted** | `EXT_CAP_CHECKER_LIB_V1`, `HAVO` tail `0x0DF6..=0x0DF8`, `KERNEL_V25_DDL` (`99` tables), `inv-checker-1..3`, `"srx_checker_lib_v1"` audit `ext_jcs`, canonical `ReplayTapeV2` unification, `srx-telemetry` counters, `srxd` broker helpers, `srx checker` CLI, and `0 B JS` `srx-web` `/checkers` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
 | [ADR-0051](./0051-chrome.md) | Pointer-Desktop Icon-First Minimal Canvas and Anomaly-Loud Chrome | **Accepted** | — |
+| [ADR-0052](./0052-envelopes.md) | Delegated Policy Envelopes, Dev/Prod Loops, and Ratified A2A Contracts (`RFC-H2`) | **Accepted** | `EXT_CAP_DELEGATED_POLICY_V1`, `EXT_CAP_A2A_CONTRACT_V1`, `HAVO` tail `0x0DF9..=0x0DFF`, `KERNEL_V26_DDL` (`102` tables), `inv-envelope-1..5`, `"srx_envelope_v1"` audit `ext_jcs`, tighten-only overlay verification, `A2A` `TrustRank 0` gate, `srx-telemetry` counters, `srxd` `Lane::Control` revoke, `srx envelope` and `srx ratify` CLI, and `0 B JS` `srx-web` `/envelopes` UI (`srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-verify`, `srx-agent`, `srx-telemetry`, `srxd`, `srx`, `srx-web`). |
 <!-- srx:sync:end:adr_index_summary -->
 
 ## First-Party Library and Fork Policy
@@ -236,6 +237,7 @@ flowchart LR
     ADR48["ADR-0048: Stateful Runtime Twins (RFC-C2)"] --> S48["EXT_CAP_TWIN_V1 + 0x0D99..0x0D9C + inv-twin-*"]
     ADR49["ADR-0049: Speculative Drafts & Dream Worker (RFC-H1B)"] --> S49["EXT_CAP_SPECULATE_V1 + KERNEL_V24 (97) + 0x0BE0..0x0BE3"]
     ADR50["ADR-0050: Lane 1 Wasm Checkers & Gated OCC (RFC-H1C)"] --> S50["EXT_CAP_CHECKER_LIB_V1 + KERNEL_V25 (99) + 0x0DF6..0x0DF8"]
+    ADR52["ADR-0052: Delegated Policy Envelopes (RFC-H2)"] --> S52["EXT_CAP_DELEGATED_POLICY_V1 + KERNEL_V26 (102) + 0x0DF9..0x0DFF"]
 ```
 
 ## Cross-References
