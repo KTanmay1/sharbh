@@ -2146,7 +2146,7 @@ impl LlmTransport for LoopbackProxyTransport {
                 let chunk = StreamChunk {
                     seq,
                     text_delta: block,
-                    done: false,
+                    done: true,
                     usage: None,
                 };
                 if tx.send(Ok(StreamEvent::Delta(chunk))).await.is_err() {

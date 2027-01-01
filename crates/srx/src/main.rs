@@ -2173,7 +2173,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let _ = init::save_default_mode(&sd, mode)?;
                 saved = true;
             }
-            if !interactive_tty || cli.save_default {
+            if (!interactive_tty || cli.save_default) && cli.prompt.is_none() {
                 println!("mode={} saved={saved}", mode.as_str());
                 return Ok(ExitCode::SUCCESS);
             }
@@ -2368,6 +2368,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 btw: trimmed.starts_with("/btw"),
             };
             let cuj1_session_dir = state_dir.join("cuj1").join(&sid);
+            if cli.offline {
+                let root = srx_sys::ensure_clean_dir(&cuj1_session_dir, "cuj1-session-dir")
+                    .map_err(|e| format!("create cuj1 session dir failed: {e}"))?;
+                NativeFs
+                    .write_atomic_under(&root, "offline", b"1")
+                    .map_err(|e| format!("write offline flag failed: {e}"))?;
+            } else if cli.cloud {
+                let _ = srx_sys::remove_regular_file_nofollow(
+                    &cuj1_session_dir.join("offline"),
+                    "cuj1-offline-flag",
+                );
+            }
             let stream_path = cuj1_session_dir.join("stream.txt");
             let events_path = cuj1_session_dir.join("events.jsonl");
             let events_baseline = std::fs::metadata(&events_path)

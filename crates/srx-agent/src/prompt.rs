@@ -700,13 +700,13 @@ pub fn zone0_tools_json() -> String {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Apply a hash-anchored line edit in Build mode.",
+                "description": "Apply a hash-anchored line edit in Build mode. Call read_file first to get each line's 3-char anchor.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
                         "line": { "type": "integer" },
-                        "anchor": { "type": "string" },
+                        "anchor": { "type": "string", "description": "3-char line tag from read_file." },
                         "replacement": { "type": "string" }
                     },
                     "required": ["path", "line", "anchor", "replacement"]

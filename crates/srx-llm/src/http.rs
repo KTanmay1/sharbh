@@ -1306,6 +1306,7 @@ impl LlmTransport for HyperLocalClient {
             let mut bedrock_saw_stop = false;
             let mut total_read = 0u64;
             let mut pending_event: Option<String> = None;
+            let mut openai_tool_calls = OpenAiToolCallAccumulator::default();
             let stream_gw_meta = gw_meta;
 
             loop {
@@ -1394,6 +1395,7 @@ impl LlmTransport for HyperLocalClient {
                         &mut last_usage,
                         &mut sent_done,
                         &mut bedrock_saw_stop,
+                        &mut openai_tool_calls,
                         &stream_gw_meta,
                         &tx,
                     )
@@ -1433,6 +1435,7 @@ impl LlmTransport for HyperLocalClient {
                         &mut last_usage,
                         &mut sent_done,
                         &mut bedrock_saw_stop,
+                        &mut openai_tool_calls,
                         &stream_gw_meta,
                         &tx,
                     )
@@ -1444,10 +1447,11 @@ impl LlmTransport for HyperLocalClient {
 
             if !sent_done {
                 let final_usage = finalize_gateway_usage(last_usage, &stream_gw_meta);
+                let final_text = openai_tool_calls.finalize_payload().unwrap_or_default();
                 let _ = tx
                     .send(Ok(StreamChunk {
                         seq,
-                        text_delta: String::new(),
+                        text_delta: final_text,
                         done: true,
                         usage: final_usage,
                     }))
@@ -1553,6 +1557,132 @@ fn finalize_gateway_usage(
     }
 }
 
+/// Maximum bytes buffered across all streaming OpenAI tool calls.
+const MAX_OPENAI_TOOL_CALL_BYTES: usize = 1024 * 1024;
+const MAX_OPENAI_TOOL_CALL_SLOTS: usize = 32;
+
+#[derive(Default)]
+struct PendingOpenAiToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Default)]
+struct OpenAiToolCallAccumulator {
+    calls: std::collections::BTreeMap<usize, PendingOpenAiToolCall>,
+    total_bytes: usize,
+    saw_text: bool,
+}
+
+impl OpenAiToolCallAccumulator {
+    fn append_capped(&mut self, dst: &mut String, chunk: &str) {
+        if chunk.is_empty() || self.total_bytes >= MAX_OPENAI_TOOL_CALL_BYTES {
+            return;
+        }
+        let remain = MAX_OPENAI_TOOL_CALL_BYTES - self.total_bytes;
+        let mut end = chunk.len().min(remain);
+        while end > 0 && !chunk.is_char_boundary(end) {
+            end -= 1;
+        }
+        dst.push_str(&chunk[..end]);
+        self.total_bytes = self.total_bytes.saturating_add(end);
+    }
+
+    fn ingest_delta_json(&mut self, raw: &str) {
+        let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(raw)
+        else {
+            return;
+        };
+        for item in items {
+            let idx = item
+                .get("index")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize;
+            if !self.calls.contains_key(&idx) && self.calls.len() >= MAX_OPENAI_TOOL_CALL_SLOTS {
+                continue;
+            }
+            let mut id_chunk = None;
+            let mut name_chunk = None;
+            let mut args_chunk = None;
+            if let Some(id) = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                id_chunk = Some(id);
+            }
+            if let Some(name) = item
+                .pointer("/function/name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                name_chunk = Some(name);
+            }
+            if let Some(args) = item
+                .pointer("/function/arguments")
+                .and_then(serde_json::Value::as_str)
+            {
+                args_chunk = Some(args);
+            }
+            if id_chunk.is_none() && name_chunk.is_none() && args_chunk.is_none() {
+                continue;
+            }
+            let mut entry = self.calls.remove(&idx).unwrap_or_default();
+            if let Some(id) = id_chunk
+                && entry.id.is_empty()
+            {
+                self.append_capped(&mut entry.id, id);
+            }
+            if let Some(name) = name_chunk {
+                self.append_capped(&mut entry.name, name);
+            }
+            if let Some(args) = args_chunk {
+                self.append_capped(&mut entry.arguments, args);
+            }
+            self.calls.insert(idx, entry);
+        }
+    }
+
+    fn finalize_payload(&mut self) -> Option<String> {
+        let calls = std::mem::take(&mut self.calls);
+        self.total_bytes = 0;
+        let mut items = Vec::new();
+        for (idx, call) in calls {
+            if call.name.trim().is_empty() {
+                continue;
+            }
+            let id = if call.id.is_empty() {
+                format!("call-{idx}")
+            } else {
+                call.id
+            };
+            let arguments = if call.arguments.trim().is_empty() {
+                "{}".to_owned()
+            } else {
+                call.arguments
+            };
+            items.push(serde_json::json!({
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": call.name,
+                    "arguments": arguments,
+                }
+            }));
+        }
+        if items.is_empty() {
+            return None;
+        }
+        let payload = serde_json::json!({ "tool_calls": items }).to_string();
+        if self.saw_text {
+            Some(format!("\n```srx-tool\n{payload}\n```\n"))
+        } else {
+            Some(payload)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn process_stream_line(
     trimmed: &str,
@@ -1562,6 +1692,7 @@ async fn process_stream_line(
     last_usage: &mut Option<LlmUsage>,
     sent_done: &mut bool,
     bedrock_saw_stop: &mut bool,
+    openai_tool_calls: &mut OpenAiToolCallAccumulator,
     gw_meta: &srx_proto::GatewayResponseMeta,
     tx: &mpsc::Sender<Result<StreamChunk, LlmError>>,
 ) -> bool {
@@ -1720,10 +1851,11 @@ async fn process_stream_line(
         if payload == "[DONE]" {
             if !*sent_done {
                 let final_usage = finalize_gateway_usage(last_usage.take(), gw_meta);
+                let final_text = openai_tool_calls.finalize_payload().unwrap_or_default();
                 let _ = tx
                     .send(Ok(StreamChunk {
                         seq: *seq,
-                        text_delta: String::new(),
+                        text_delta: final_text,
                         done: true,
                         usage: final_usage,
                     }))
@@ -1761,14 +1893,22 @@ async fn process_stream_line(
             let acc = last_usage.get_or_insert_with(zero_usage);
             crate::sse::merge_stream_usage(acc, &parsed);
         }
-        let delta = val
-            .pointer("/choices/0/delta/content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let finish = val
-            .pointer("/choices/0/finish_reason")
-            .is_some_and(|v| !v.is_null());
+        let parsed_oai = match crate::sse::parse_sse_event(
+            crate::sse::WireProtocol::OpenAiChat,
+            None,
+            payload,
+        ) {
+            Ok(d) => d,
+            Err(_) => return true,
+        };
+        if let Some(tc_raw) = parsed_oai.tool_call_delta.as_deref() {
+            openai_tool_calls.ingest_delta_json(tc_raw);
+        }
+        let delta = parsed_oai.text_delta;
+        let finish = parsed_oai.done;
+        if !delta.is_empty() {
+            openai_tool_calls.saw_text = true;
+        }
         if !delta.is_empty() || (finish && last_usage.is_some()) {
             if tx
                 .send(Ok(StreamChunk {
@@ -2207,5 +2347,71 @@ mod batch4_extras_tests {
                 "expected rejection for {bad:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn openai_stream_accumulates_chunked_tool_calls_without_leaking_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut pending = None;
+        let mut seq = 0u64;
+        let mut last_usage = None;
+        let mut sent_done = false;
+        let mut bedrock_stop = false;
+        let mut acc = OpenAiToolCallAccumulator::default();
+        let gw_meta = srx_proto::GatewayResponseMeta::default();
+
+        let lines = [
+            r#"data: {"choices":[{"delta":{"content":"Checking file."}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_","arguments":"{\"pa"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"file","arguments":"th\":\"lib.rs\"}"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ];
+        for line in lines {
+            let keep_going = process_stream_line(
+                line,
+                StreamDialect::OpenAi,
+                &mut pending,
+                &mut seq,
+                &mut last_usage,
+                &mut sent_done,
+                &mut bedrock_stop,
+                &mut acc,
+                &gw_meta,
+                &tx,
+            )
+            .await;
+            if !keep_going {
+                break;
+            }
+        }
+        drop(tx);
+
+        let mut chunks = Vec::new();
+        while let Some(item) = rx.recv().await {
+            chunks.push(item?);
+        }
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].text_delta, "Checking file.");
+        assert!(!chunks[0].done);
+        assert!(chunks[1].done);
+        assert!(chunks[1].text_delta.contains("```srx-tool"));
+        assert!(chunks[1].text_delta.contains("read_file"));
+        assert!(chunks[1].text_delta.contains("lib.rs"));
+        Ok(())
+    }
+
+    #[test]
+    fn openai_tool_call_accumulator_emits_bare_envelope_without_prose() {
+        let mut acc = OpenAiToolCallAccumulator::default();
+        acc.ingest_delta_json(r#"[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\"path\":\"a.rs\"}"}}]"#);
+        let out = acc.finalize_payload().unwrap_or_default();
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+        assert_eq!(parsed["tool_calls"][0]["function"]["name"], "read_file");
+        assert_eq!(
+            parsed["tool_calls"][0]["function"]["arguments"],
+            r#"{"path":"a.rs"}"#
+        );
     }
 }

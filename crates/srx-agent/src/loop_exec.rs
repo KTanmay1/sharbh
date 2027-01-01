@@ -1470,7 +1470,7 @@ impl BuiltinWorkspaceTools {
         if anchor_str.len() != 3 || !anchor_str.is_ascii() {
             return (
                 false,
-                "anchor must be exactly 3 ASCII characters".to_owned(),
+                "anchor must be exactly 3 ASCII characters (the 3-char line tag printed by read_file; call read_file on the file first, or use write_file)".to_owned(),
             );
         }
         let (path, rel_norm) = match self.confine_path_with_rel(rel, true, true) {
@@ -2598,6 +2598,37 @@ fn json_before_closing_fence(after: &str) -> Option<(serde_json::Value, &str)> {
     tail.strip_prefix("```").map(|rest| (val, rest))
 }
 
+fn is_known_builtin_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "list_dir"
+            | "glob_files"
+            | "grep_files"
+            | "grep_search"
+            | "edit_file"
+            | "write_file"
+            | "apply_patch"
+            | "read_cas_span"
+            | "run_command"
+            | "todo_write"
+            | "todo_read"
+            | "ask_question"
+            | "skill_search"
+            | "search_tools"
+            | "execute_code"
+            | "mcp_search"
+            | "mcp_invoke"
+            | "webfetch"
+            | "websearch"
+            | "subagent_spawn"
+            | "subagent_wait"
+            | "subagent_cancel"
+            | "subagent_list"
+            | "list_subagents"
+    )
+}
+
 /// Parses every tool call in `assistant_text` with no per-reply cap.
 fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
     let trimmed = assistant_text.trim();
@@ -2632,6 +2663,42 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
             break;
         };
         rest = &after[end + 3..];
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    // Fallback for local/open-weights models that emit standard ```json or bare ```
+    // Markdown code blocks containing a known built-in tool call.
+    let mut rest = assistant_text;
+    while let Some(start) = rest.find("```") {
+        let after_ticks = &rest[start + 3..];
+        let after_tag = if let Some(line_end) = after_ticks.find('\n') {
+            let tag = after_ticks[..line_end].trim();
+            if tag.is_empty() || tag.eq_ignore_ascii_case("json") {
+                &after_ticks[line_end + 1..]
+            } else {
+                let Some(close) = after_ticks[line_end + 1..].find("```") else {
+                    break;
+                };
+                rest = &after_ticks[line_end + 1 + close + 3..];
+                continue;
+            }
+        } else {
+            break;
+        };
+        if let Some((val, tail)) = json_before_closing_fence(after_tag) {
+            if let Some(mut parsed) = parse_tool_call_value(&val)
+                && parsed.iter().all(|c| is_known_builtin_tool_name(&c.name))
+            {
+                out.append(&mut parsed);
+            }
+            rest = tail;
+            continue;
+        }
+        let Some(end) = after_tag.find("```") else {
+            break;
+        };
+        rest = &after_tag[end + 3..];
     }
     out
 }
@@ -5441,12 +5508,35 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 match item {
                     Ok(srx_proto::StreamEvent::Delta(chunk)) => {
                         if !chunk.text_delta.is_empty() {
-                            let safe = redactor.push_str(&chunk.text_delta);
-                            if !safe.is_empty() {
+                            let suppress_delta =
+                                chunk.done && !extract_tool_calls(&chunk.text_delta).is_empty();
+                            if suppress_delta {
+                                let prior_tail = redactor.finish();
+                                if !prior_tail.is_empty() {
+                                    assistant_text.push_str(&prior_tail);
+                                    let delta_ev = AgentTurnEvent::AssistantDelta {
+                                        turn,
+                                        text: prior_tail,
+                                    };
+                                    on_event(&delta_ev);
+                                    events.push(delta_ev);
+                                }
+                                let mut tool_redactor = srx_policy::StreamingTokenRedactor::new();
+                                let safe = tool_redactor.push_str(&chunk.text_delta);
                                 assistant_text.push_str(&safe);
-                                let delta_ev = AgentTurnEvent::AssistantDelta { turn, text: safe };
-                                on_event(&delta_ev);
-                                events.push(delta_ev);
+                                let tool_tail = tool_redactor.finish();
+                                if !tool_tail.is_empty() {
+                                    assistant_text.push_str(&tool_tail);
+                                }
+                            } else {
+                                let safe = redactor.push_str(&chunk.text_delta);
+                                if !safe.is_empty() {
+                                    assistant_text.push_str(&safe);
+                                    let delta_ev =
+                                        AgentTurnEvent::AssistantDelta { turn, text: safe };
+                                    on_event(&delta_ev);
+                                    events.push(delta_ev);
+                                }
                             }
                         }
                     }
@@ -8303,6 +8393,47 @@ mod cut_tool_call_tests {
     fn open_fence_is_detected() {
         let txt = "```srx-tool\n{\"name\":\"read\",\"arguments\":{\"path\":\"a";
         assert!(reply_is_cut_tool_call(txt, srx_proto::FinishReason::Stop));
+    }
+
+    #[test]
+    fn fenced_json_parses_only_known_builtin_tools() {
+        let valid = "```json\n{\n  \"name\": \"read_file\",\n  \"arguments\": {\n    \"path\": \"lib.rs\"\n  }\n}\n```";
+        let calls = extract_tool_calls(valid);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(calls[0].arguments["path"], "lib.rs");
+
+        let bare = "```\n{\"name\":\"glob_files\",\"arguments\":{\"pattern\":\"*.rs\"}}\n```";
+        let bare_calls = extract_tool_calls(bare);
+        assert_eq!(bare_calls.len(), 1);
+        assert_eq!(bare_calls[0].name, "glob_files");
+
+        let unknown = "```json\n{\"name\":\"not_a_tool\",\"arguments\":{\"x\":1}}\n```";
+        assert!(extract_tool_calls(unknown).is_empty());
+
+        let example = "```json\n{\"answer\":\"ok\"}\n```";
+        assert!(extract_tool_calls(example).is_empty());
+    }
+
+    #[test]
+    fn edit_file_invalid_anchor_guides_model_to_read_file() {
+        let dir = std::env::temp_dir().join(format!("srx-anchor-hint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let mut tools = BuiltinWorkspaceTools::new(&dir).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, msg) = tools.tool_edit_file(
+            1,
+            &serde_json::json!({
+                "path": "lib.rs",
+                "line": 1,
+                "anchor": "fn add(a, b)",
+                "replacement": "fn add(a: i32, b: i32) -> i32 { a + b }"
+            }),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!ok);
+        assert!(msg.contains("anchor must be exactly 3 ASCII characters"));
+        assert!(msg.contains("read_file"));
     }
 
     #[test]

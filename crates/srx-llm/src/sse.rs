@@ -1073,11 +1073,7 @@ pub fn parse_sse_event(
                         && !tc.is_null()
                         && let Ok(serialized) = serde_json::to_string(tc)
                     {
-                        delta.tool_call_delta = Some(serialized.clone());
-                        if !delta.text_delta.is_empty() {
-                            delta.text_delta.push('\n');
-                        }
-                        delta.text_delta.push_str(&serialized);
+                        delta.tool_call_delta = Some(serialized);
                     }
                 }
                 if choice.get("finish_reason").is_some_and(|v| !v.is_null()) {
@@ -1934,6 +1930,14 @@ mod adr0035_tests {
             r#"{"type":"response.function_call_arguments.delta","delta":"{\"q\":\"rust\"}"}"#,
         )?;
         assert_eq!(args.tool_call_delta.as_deref(), Some(r#"{"q":"rust"}"#));
+
+        let oai_tc = parse_sse_event(
+            WireProtocol::OpenAiChat,
+            None,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}"#,
+        )?;
+        assert!(oai_tc.text_delta.is_empty());
+        assert!(oai_tc.tool_call_delta.is_some());
         Ok(())
     }
 

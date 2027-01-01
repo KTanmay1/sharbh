@@ -908,6 +908,9 @@ fn llm_endpoint_from_state(state_dir: &Path) -> Option<(String, u16, String)> {
 }
 
 fn probe_loopback_engine() -> Option<(String, u16, String)> {
+    if env_flag_truthy("SRX_DISABLE_LOOPBACK_PROBE") {
+        return None;
+    }
     for port in [11434_u16, 8080, 1234, 8000] {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(60)).is_ok() {
@@ -2087,9 +2090,17 @@ fn unlink_turn_git_worktree(repo_root: &Path, path: &Path) {
         return;
     }
     let path_str = path.to_string_lossy().into_owned();
+    let _ = git_output(repo_root, &["worktree", "unlock", "--", path_str.as_str()]);
     let _ = git_output(
         repo_root,
-        &["worktree", "remove", "--force", "--", path_str.as_str()],
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            "--force",
+            "--",
+            path_str.as_str(),
+        ],
     );
     if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
         let branch = format!("task/{name}");
@@ -2248,7 +2259,9 @@ impl DaemonRuntime {
             });
         };
         let airgap = env_flag_truthy("SRX_AIRGAP");
+        let session_offline = dir.join("offline").is_file();
         let offline_mode = saved_mode_is_offline(&self.config.state_dir)
+            || session_offline
             || airgap
             || user_config_egress_is_airgap(None);
         let mut cloud_proxy = None;
@@ -2267,6 +2280,8 @@ impl DaemonRuntime {
                         endpoint
                     }
                     Err(err) => {
+                        let _ = write_flag(&dir.join("model-error"), "proxy_start_failed");
+                        let _ = write_flag(&dir.join("bucket"), "failed");
                         return Ok(Cuj1TurnOutput {
                             assistant_text: format!("Cloud API proxy failed to start: {err}"),
                             streamed_live: false,
@@ -2275,7 +2290,11 @@ impl DaemonRuntime {
                         });
                     }
                 }
+            } else if let Some(endpoint) = probe_loopback_engine() {
+                endpoint
             } else {
+                let _ = write_flag(&dir.join("model-error"), "no_endpoint");
+                let _ = write_flag(&dir.join("bucket"), "failed");
                 return Ok(Cuj1TurnOutput {
                     assistant_text: empty_laptop_guidance(),
                     streamed_live: false,
@@ -2284,6 +2303,8 @@ impl DaemonRuntime {
                 });
             }
         } else {
+            let _ = write_flag(&dir.join("model-error"), "no_endpoint");
+            let _ = write_flag(&dir.join("bucket"), "failed");
             return Ok(Cuj1TurnOutput {
                 assistant_text: empty_laptop_guidance(),
                 streamed_live: false,
@@ -2326,6 +2347,8 @@ impl DaemonRuntime {
                         }
                     }
                     crate::modellist::ModelListOutcome::EmptyOllama => {
+                        let _ = write_flag(&dir.join("model-error"), "empty_ollama");
+                        let _ = write_flag(&dir.join("bucket"), "failed");
                         return Ok(Cuj1TurnOutput {
                             assistant_text:
                                 "Ollama runs but has no model. Run: `ollama pull <name>`, then retry."
@@ -2359,7 +2382,8 @@ impl DaemonRuntime {
         let mut primary_turn = false;
         let mut turn_lease: Option<[u8; 16]> = None;
         let mut turn_worktree_disposable = false;
-        if workspace.join(".git").exists() {
+        if workspace.join(".git").exists() && !is_read_only_agent_mode(agent_mode) && !ephemeral_btw
+        {
             let nonce = uuid::Uuid::now_v7().simple().to_string();
             let nonce = &nonce[..TURN_WORKTREE_NONCE_LEN.min(nonce.len())];
             let slug = format!("{TURN_WORKTREE_PREFIX}{nonce}");
@@ -5839,6 +5863,74 @@ mod tests {
                 .trim()
                 .is_empty(),
             "branch leaked",
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unlink_turn_git_worktree_removes_locked_worktree_and_branch() {
+        let base =
+            std::env::temp_dir().join(format!("srxd-unlink-locked-{}", uuid::Uuid::now_v7()));
+        let repo = base.join("repo");
+        let worktrees = base.join("worktrees");
+        fs::create_dir_all(&repo).ok();
+        fs::create_dir_all(&worktrees).ok();
+        let git = |cwd: &std::path::Path, args: &[&str]| -> (bool, String) {
+            let out = std::process::Command::new("git")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(args)
+                .current_dir(cwd)
+                .output();
+            match out {
+                Ok(o) => (
+                    o.status.success(),
+                    String::from_utf8_lossy(&o.stdout).into_owned(),
+                ),
+                Err(_) => (false, String::new()),
+            }
+        };
+        assert!(git(&repo, &["init", "-b", "main"]).0);
+        assert!(git(&repo, &["config", "user.name", "Test"]).0);
+        assert!(git(&repo, &["config", "user.email", "test@example.com"]).0);
+        fs::write(repo.join("a.txt"), "one\n").ok();
+        assert!(git(&repo, &["add", "a.txt"]).0);
+        assert!(git(&repo, &["commit", "-m", "init"]).0);
+        let turn = worktrees.join("cuj1-abcdef012345");
+        let turn_str = turn.to_string_lossy().into_owned();
+        assert!(
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    "task/cuj1-abcdef012345",
+                    "--",
+                    turn_str.as_str(),
+                    "HEAD",
+                ],
+            )
+            .0
+        );
+        assert!(git(&repo, &["worktree", "lock", "--", turn_str.as_str()]).0);
+
+        super::unlink_turn_git_worktree(&repo, &turn);
+
+        assert!(!turn.exists(), "locked turn directory should be gone");
+        assert!(
+            !git(&repo, &["worktree", "list"])
+                .1
+                .contains("cuj1-abcdef012345"),
+            "locked registration leaked",
+        );
+        assert!(
+            git(&repo, &["branch", "--list", "task/cuj1-abcdef012345"])
+                .1
+                .trim()
+                .is_empty(),
+            "locked branch leaked",
         );
         let _ = fs::remove_dir_all(&base);
     }
