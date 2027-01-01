@@ -1497,6 +1497,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Implements RFC-C2 runtime twins end-to-end (6e1a97608, e29b2ccd4, 536a77e69, 8a15c886a, 305b18b5c, /twin 0 B JS route), adds secret-safe outliner transclusion (ef2f26375), scoped pool quota overrides (eb71db916, 9b42ec6ee, 44d5e42b0), OpenCode Wave 30 (64fb05231), Orca hardening (92c333241), and Zed editor/TUI commands (04e62e70e, 445cdbf29).",
         local_cmd: "cargo test -p srx-verify --lib",
     },
+    Act1ProofAnchor {
+        title: "584 Verified Papers, 49 ADRs, Brand v3 Polish, & Wave 34 Lift Quartet (160 Games)",
+        commit_ref: "327227c49",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 24 peer-reviewed T1 DOIs (a1cc3a5d3 572, 327227c49 584 verified research papers, 372 peer-reviewed, 704 claims, >=45 papers, >=30 peer-reviewed, >=31 recent, >=9 validate per domain, 353b2e521), reaches 49 ADRs (ADR-0049 8c56b3732), ships brand v3 emblem cutouts, bold lockups, and 520x128 SVG viewBox across all five repos (b0f17ba64), and seals 160-game Wave 34 Lift quartet parity (Summit Lift, Forge Lift, Prism Lift).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "RFC-H1B Speculative Shadow Synthesis (ADR-0049), AC Idle Gate, & /speculate UI",
+        commit_ref: "8c56b3732",
+        anchor_rel: "adr/0049-speculate.md",
+        boundary: "Implements RFC-H1B speculative shadow synthesis end-to-end with wire DTOs, PowerSourceProbe, Cedar inv-speculate-1..4, KERNEL_V24_DDL (01e444d71), fail-closed AC power idle gate and --serve tick (65e0899a9), srxd speculate RPC handlers and freeze kill-switch (0ed44915f), srx speculate CLI, diag top counters, 0 B JS /speculate UI (3c61bb6ca), and accepted ADR-0049 (8c56b3732).",
+        local_cmd: "cargo test -p srx-policy --lib",
+    },
+    Act1ProofAnchor {
+        title: "Live Tool-Call Streaming, Pure-Rust Zstd Deltas, Wave 6R GGUF, & Edge Webhooks",
+        commit_ref: "3c52d0e69",
+        anchor_rel: "crates/srx-agent/src/lib.rs",
+        boundary: "Streams redacted live tool-call progress via --events-file, srxd chat stream, srx-tui, and srx -p (f857a8d91, 0991e95bb, 3c52d0e69), adds pure-Rust ruzstd .tar.zst and ocpatch-v1 updater deltas (837f43cae), Wave 6R native granite_swa/bienenelfe1/nanbeige GGUF (0540cb932), live gateway edge webhooks and Cedar policy in srx-mcp (4b492075a, 73cf62855), and srx machine ssh-check/oauth-check (40d67ec0b, 11b1bc492).",
+        local_cmd: "cargo test -p srx-agent --lib",
+    },
+    Act1ProofAnchor {
+        title: "44/44 Clippy Ratchet Clean, Wave 6E Editor, Outliner Aliases, & Hardening Sweep",
+        commit_ref: "5988b08c1",
+        anchor_rel: "crates/srx-tui/src/lib.rs",
+        boundary: "Achieves 44/44 workspace clippy-ratchet clean (headroom=88, 5988b08c1, 645a90f0f), ships Wave 6E editor line/codec/wrap ops (79ea009e9, 1d44ae830), outliner page aliases (263e5615c), Allow session (S) approvals (33406256d), crash-safe DAP recovery (6fcf3a9d4), fail-fast Orca worktree/run guards (421e6e066), OpenCode Wave 33 (0359f2d36), and srxd/srx security hardening (a8bb48759, e6eddbc05, 86bd80581).",
+        local_cmd: "cargo test -p srx-tui --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1543,7 +1571,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 212);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 216);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -1816,6 +1844,10 @@ mod tests {
             "ADR-0046",
             "ADR-0047",
             "ADR-0048",
+            "584 verified research papers",
+            "ADR-0049",
+            "ruzstd",
+            "44/44",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
