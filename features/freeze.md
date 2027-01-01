@@ -14,7 +14,7 @@ The repository stays at the current `VERSION` until Checkpoint `0A` starts.
 
 ```mermaid
 flowchart LR
-    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-281)"]
+    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-282)"]
     R["RSCode (Apache-2.0, 1.151.0.4)"] --> F
     C["OpenCode v2.6.4 (MIT)"] --> F
     Z["Zed (Clean-Room Apache-2.0 Spec)"] --> F
@@ -489,7 +489,7 @@ Rows `FF-204`–`FF-207` cover Zed and Zed Delta parity. All rows below land cle
 | `FF-268` | Single-authority GPUI workbench (`CHAT_STREAM_V1`, `ChromePosture::Canvas`, `SrxRefUri` jump routing, `0x0350..=0x0353`) | [design/workbench.md](../design/workbench.md), [design/minimal.md](../design/minimal.md), [design/view.md](../design/view.md) | `srx-kit`, `srx-ui`, `srxd`, `srx-proto` | `v0.1.0` | Supersede. Sole `srx-proxy` keychain owner; zero-reflow ephemeral overlays; unconditional `Zone0PinReason` pierce. |
 | `FF-269` | Release code signatures, `ReleaseTrustBundle`, `UpdateRelease` Cedar policy, `Boot Watchdog` `N-1` rollback, and 5-table SQLite replay | [ADR-0043](../adr/0043-updater.md), [design/updater.md](../design/updater.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-sys`, `srx-sandbox`, `srx`, `srxd` | `v0.2.0` | Supersede. Disjoint `threshold: 2/3` release root; never rewind revocations, receipts, policy epochs, or revoked devices; split `client-fetch`. |
 
-### 10.22 Frontier Execution, Bootstrap, Solo Parity, Attention, Ingress, Twins, and Speculate (`FF-270`–`FF-276`)
+### 10.22 Frontier, Bootstrap, Attention, Ingress, Twins, Checkers, Envelopes, Chrome, and Evolution (`FF-270`–`FF-282`)
 
 | ID | Capability | Source Lineage | Owner Crate(s) | Milestone | Reuse Posture & Security Rule |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -505,6 +505,7 @@ Rows `FF-204`–`FF-207` cover Zed and Zed Delta parity. All rows below land cle
 | `FF-279` | Delegated policy envelopes, dev/prod feedback loops, ratified A2A contracts, and `0 B JS` `/envelopes` | [ADR-0052](../adr/0052-envelopes.md), [design/envelopes.md](../design/envelopes.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-telemetry`, `srxd`, `srx`, `srx-web` | `v0.3.0` | Supersede. Enforce non-widening delegated scopes and explicit human ratification. |
 | `FF-280` | Pointer-desktop icon-first minimal canvas and anomaly-loud chrome | [ADR-0051](../adr/0051-chrome.md), [design/canvas.md](../design/canvas.md), [design/graphics.md](../design/graphics.md) | `srx-kit`, `srx-ui`, `srxd` | `v0.1.0` | Supersede. Preserve unconditional `Zone 0` anomaly visibility and zero-reflow overlays. |
 | `FF-281` | Track A graphics opacity policy, live `OrgMdm` surface wiring, and confined `Gfx-M2` user shader path guard (`MAX_USER_SHADER_BYTES = 16_384`, `BLAKE3`) | [ADR-0055](../adr/0055-graphics.md), [design/graphics.md](../design/graphics.md) | `srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask` | `v0.1.0` | Supersede. Fail closed on `OrgMdm` errors; enforce `INV-SURF-02`, `K-INV-15`, private modes, symlink rejection, and constant-time `BLAKE3`. |
+| `FF-282` | Off-box GPU LoRA contracts, heuristic value ranking, canary gates, `< 5 s` `Lane::Control` freeze (`0x0BE9`), `KERNEL_V27_DDL`, and `0 B JS` `/evolution` | [ADR-0053](../adr/0053-evolution.md), [design/evolution.md](../design/evolution.md) | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web` | `v0.4.0` | Supersede. Enforce `inv-evolution-1..5`, `EMITS_VERIFIED = false`, `cedar_smt` non-widening proofs, and zero `srx-verify`/`srx-cluster` deps in `srxd`. |
 
 ---
 

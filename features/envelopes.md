@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Active Specification
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **References:** [Features Index](./README.md) | [Feature Freeze](./freeze.md) | [design/envelopes.md](../design/envelopes.md) | [specs/verify.md](../specs/verify.md) | [specs/policy.md](../specs/sandbox.md) | [ADR-0052](../adr/0052-envelopes.md)
+* **References:** [Features Index](./README.md) | [Feature Freeze](./freeze.md) | [design/envelopes.md](../design/envelopes.md) | [specs/verify.md](../specs/verify.md) | [specs/sandbox.md](../specs/sandbox.md) | [ADR-0052](../adr/0052-envelopes.md)
 
 This document summarizes delegated policy envelopes, dev-to-prod feedback loops, ratified agent-to-agent contracts, and zero-JS web review controls.
 

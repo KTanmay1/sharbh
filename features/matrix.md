@@ -9,7 +9,7 @@
 
 Status markers: `Native` (built-in pure Rust), `Plugin` (requires third-party add-on), `Partial` (limited scope), `Cloud` (hosted service required), `External` (separate runtime or CLI), and `None` (absent).
 
-For the locked pre-code feature freeze across `ORCA`, `RSCode`, `OpenCode v2.6.4`, `Zed`, `T3 Code`, and converged ADRs (`FF-001`–`FF-269` plus refused anti-features), see [freeze.md](./freeze.md). For the generated catalog of all analyzed `dossiers/` tools, ADE pain points, feature requests, and `pending-approval` items, see [unified.md](./unified.md) (`cargo xtask track`).
+For the locked pre-code feature freeze across `ORCA`, `RSCode`, `OpenCode v2.6.4`, `Zed`, `T3 Code`, and converged ADRs (`FF-001`–`FF-282` plus refused anti-features), see [freeze.md](./freeze.md). For the generated catalog of all analyzed `dossiers/` tools, ADE pain points, feature requests, and `pending-approval` items, see [unified.md](./unified.md) (`cargo xtask track`).
 
 ---
 

@@ -8,7 +8,7 @@
 * **References:** [Core Principles](../principles/README.md) | [Feature Matrix](./matrix.md) | [Normative Specs](../specs/README.md) | [README](../README.md) | [Design Index](../dossiers/README.md) | [ADR Index](../adr/README.md) | [Iconography](../brand/ICONOGRAPHY.md) | [arXiv Research](../research/README.md)
 
 <!-- srx:sync:start:features_index_summary -->
-* **Version:** `0.0.1` | **Feature Docs:** 37 (`33` subsystem specs, `matrix.md`, `freeze.md`, `unified.md`, `wishlist.md`) | **Planned Crates:** `44` (`21 + 8 + 5 + 10 = 44`)
+* **Version:** `0.0.1` | **Feature Docs:** 38 (`34` subsystem specs, `matrix.md`, `freeze.md`, `unified.md`, `wishlist.md`) | **Planned Crates:** `44` (`21 + 8 + 5 + 10 = 44`)
 <!-- srx:sync:end:features_index_summary -->
 <!-- srx:sync:start:features_catalog_summary -->
 * **Cataloged Capabilities:** 66 across 10 domains | **Built Today (Source):** 63 | **Target `v0.1.0`:** 1 | **Planned `v0.2`–`v0.4`:** 2 | **Draft RFC:** 0
@@ -22,8 +22,8 @@ This folder defines every Sharbh product capability. Each specification maps use
 
 | Document | Primary Owner | Frozen ADRs | Scope |
 | :--- | :--- | :--- | :--- |
-| [matrix.md](./matrix.md) | All crates | `ADR-0001`–`0052` | Master cross-ADE matrix, token-saving matrix, auth-rotation matrix, and binary ownership table. |
-| [freeze.md](./freeze.md) | All `44` crates | `ADR-0001`–`0052` | Full feature freeze ledger (`FF-001`–`FF-280` plus cut anti-features) across `ORCA`, `RSCode`, `OpenCode v2.6.4`, `Zed`, `T3 Code`, `Pi Roam`, and converged ADRs. |
+| [matrix.md](./matrix.md) | All crates | `ADR-0001`–`0055` | Master cross-ADE matrix, token-saving matrix, auth-rotation matrix, and binary ownership table. |
+| [freeze.md](./freeze.md) | All `44` crates | `ADR-0001`–`0055` | Full feature freeze ledger (`FF-001`–`FF-282` plus cut anti-features) across `ORCA`, `RSCode`, `OpenCode v2.6.4`, `Zed`, `T3 Code`, `Pi Roam`, and converged ADRs. |
 | [plan.md](./plan.md) | `srx-kernel`, `srx-kit`, `srx-sys`, `srx-vcs`, `srx-policy`, `srx-collab` | `ADR-0001`–`0004` | Git-native Markdown + Mermaid project management (`plan/tasks/*.md`, `<!-- srx:plan:meta -->`, `Refinery` sync, `v0.1.0`–`v0.3.0`). |
 | [unified.md](./unified.md) | `srx-track` | `ADR-0001`–`0007` | Generated unified matrix for all `design/` tools, ADE pain points, feature requests, and pending approvals (`features/ledger.yaml`). |
 | [tokens.md](./tokens.md) | `srx-agent`, `srx-pty`, `srx-index` | `ADR-0003`, `ADR-0006` | Six-stage context compression, lossless `CAS`, prefix stabilization, and `ADEMark` budgets. |
@@ -36,7 +36,7 @@ This folder defines every Sharbh product capability. Each specification maps use
 | [vcs.md](./vcs.md) | `srx-vcs` | `ADR-0002` | Git 3.0 (`SHA-1`/`SHA-256`), `gix` reads, CoW worktrees, `HolisticCheckpoint`, and Refinery. |
 | [collaboration.md](./collaboration.md) | `srx-collab`, `srx-relay`, `srx-vcs` | `ADR-0002`, `ADR-0003`, `ADR-0016` | Zero-SaaS Git COBs, `iroh-blobs 0.105` + allowlisted `BEP 19` WebSeeds + opt-in `blob-bt` (`BEP 52`), `iroh 1.7` A/V, and `srx-relay`. |
 | [voice.md](./voice.md) | `srx-voice` (`v0.4.0`), `srx-onnx`, `srx-index` | `ADR-0003` | Local PTT (`Hold Fn`/`RightAlt`), `srx-vad`/`srx-speech`, `Parakeet`/`Kokoro`, `loqui-g2p`, `<150 ms` barge-in. |
-| [surfaces.md](./surfaces.md) | `srx`, `srx-tui`, `srx-ui`, `srx-mobile`, `srx-webview`, `srx-web`, `srx-computer`, `srx-kit` | `ADR-0001`, `ADR-0002`, `ADR-0004`, `ADR-0040` | All six interfaces across `v0.1.0` converged `44` crates, `0 B JS` web SSR, frozen C-ABI mobile, and TV kiosk. |
+| [surfaces.md](./surfaces.md) | `srx`, `srx-tui`, `srx-ui`, `srx-mobile`, `srx-webview`, `srx-web`, `srx-computer`, `srx-kit` | `ADR-0001`, `ADR-0002`, `ADR-0004`, `ADR-0040`, `ADR-0051`, `ADR-0055` | All six interfaces across `v0.1.0` converged `44` crates, `0 B JS` web SSR, frozen C-ABI mobile, and TV kiosk. |
 | [compute.md](./compute.md) | `srx-llm`, `srx-remote`, `srx-cluster`, `srx-telemetry` | `ADR-0006` | Local inference, routed multi-arch remote compute (SSH/cloud/pools), and K8s burst. |
 | [workloads.md](./workloads.md) | `srxd`, `srx-vcs`, `srx-sandbox`, `srx-oracle` | `ADR-0001`–`0007` | De-facto ADE host for complex, multi-agent software factories. |
 | [frontier.md](./frontier.md) | `srxd`, `srx-ui`, `srx-agent`, `srx-index`, `srx-llm`, `srx-kit` | `ADR-0001`–`0007` | Multi-surface variations, 10 frontier capabilities, and December 2026 tech baseline. |
@@ -59,6 +59,7 @@ This folder defines every Sharbh product capability. Each specification maps use
 | [twin.md](./twin.md) | `srx-proto`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srx-web` | `ADR-0048` | Isolated stateful runtime twins, `4 KiB` scrubbed `OTLP` ingestion, and clean lease teardown. |
 | [checkers.md](./checkers.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-verify`, `srx-wasm`, `srx-web` | `ADR-0050` | `Lane 1` Wasm checker lifecycle, canonical `ReplayTapeV2`, contention-gated OCC, and `0 B JS` `/checkers`. |
 | [envelopes.md](./envelopes.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-telemetry`, `srxd`, `srx-web` | `ADR-0052` | Delegated policy envelopes, dev/prod feedback loops, ratified A2A contracts, and `0 B JS` `/envelopes`. |
+| [evolution.md](./evolution.md) | `srx-proto`, `srx-policy`, `srx-store`, `srx-verify`, `srx-oracle`, `srxd`, `srx-web` | `ADR-0053` | Off-box GPU LoRA contracts, heuristic value ranking, non-widening proofs, and `0 B JS` `/evolution`. |
 
 ---
 

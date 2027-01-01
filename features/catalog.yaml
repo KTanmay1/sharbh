@@ -1536,6 +1536,9 @@ capabilities:
     specs:
       - specs/verify.md
       - features/frontier.md
+      - features/evolution.md
+    freeze_ids:
+      - FF-282
     crates:
       - srx-proto
       - srx-policy
@@ -2320,7 +2323,7 @@ non_product_design_docs:
     reason: "Cross-ADE settings synthesis reference."
   - path: design/apps.md
     category: meta
-    reason: "Modular headless application engine architecture and naming catalog (proposed ADR-0053)."
+    reason: "Modular headless application engine architecture and naming catalog (proposed ADR-0056)."
   - path: design/audit.md
     category: meta
     reason: "Consolidated 5-stage EGM Goldfish review report for design/rewrite.md."

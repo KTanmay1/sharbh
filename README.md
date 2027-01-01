@@ -534,7 +534,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [principles/README.md](./principles/README.md) — 15 normative core principles (`P-01`–`P-15`), conflict precedence, and literature backing.
 * [dossiers/README.md](./dossiers/README.md) — Master index of 1231 tool dossiers, 3 Room A source-inspected audits, and 23 `anomalyco` projects.
 * [design/landscape.md](./design/landscape.md) — 16-track verdict ledger (`277 Supersede`, `65 Foundation`, `759 Interop`, `130 Disqualified`), crate audit, and threat model.
-* [features/README.md](./features/README.md) — 37 feature docs (`33` subsystem specs, `matrix.md`, `freeze.md`, `unified.md`, and `wishlist.md`).
+* [features/README.md](./features/README.md) — 38 feature docs (`34` subsystem specs, `matrix.md`, `freeze.md`, `unified.md`, and `wishlist.md`).
 * [research/README.md](./research/README.md) — 620 verified academic papers (`catalog.yaml`, `papers.yaml`, `references.bib`, and 12 domain briefs).
 * [design/sharbh.md](./design/sharbh.md) — Concept brief and cross-track analysis.
 * [design/gtm.md](./design/gtm.md) — Master Go-to-Market (GTM) strategy, ICPs, PLG flywheel, and 16-track displacement playbook.
