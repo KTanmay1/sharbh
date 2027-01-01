@@ -257,3 +257,175 @@ async fn freeze_completes_under_5s_while_review_lane_is_saturated() -> TestResul
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn speculate_rpcs_reject_worker_list_zero_ids_and_terminal_discard() -> TestResult {
+    let (rt, dir) = open_temp_daemon()?;
+    let caps = vec![EXT_CAP_SPECULATE_V1.to_owned()];
+    let ws = [0x11; 16];
+    let d_open = [0x21; 16];
+    let d_discard = [0x22; 16];
+
+    drop(rt);
+    {
+        let db = KernelStore::open_at(&dir.join("srx-kernel.db"), 1_000_000)?;
+        db.insert_speculative_prebuild(&sample_row(d_open, ws, 0xAA), 1_000_000)?;
+        db.insert_speculative_prebuild(&sample_row(d_discard, ws, 0xAA), 1_000_000)?;
+    }
+    let rt = DaemonRuntime::open(DaemonConfig::zero_config(dir.clone(), dir.join("ws")))?;
+
+    // Worker plane cannot list or trigger head_drift eviction.
+    let worker_list = call_with_caps::<_, SpeculateDraftListRespV1>(
+        &rt,
+        SocketPlane::Worker,
+        rpc_kind::CMD_SPECULATE_DRAFT_LIST,
+        &SpeculateDraftListReqV1 {
+            workspace_id: Some(ws),
+            current_head_oid: Some(vec![0xCC; 20]),
+            limit: 16,
+        },
+        &caps,
+    );
+    assert!(matches!(
+        worker_list,
+        Err(DaemonError::UnauthorizedPlane(
+            rpc_kind::CMD_SPECULATE_DRAFT_LIST
+        ))
+    ));
+    let listed: SpeculateDraftListRespV1 = call_with_caps(
+        &rt,
+        SocketPlane::Client,
+        rpc_kind::CMD_SPECULATE_DRAFT_LIST,
+        &SpeculateDraftListReqV1 {
+            workspace_id: Some(ws),
+            current_head_oid: Some(vec![0xAA; 20]),
+            limit: 16,
+        },
+        &caps,
+    )?;
+    assert_eq!(listed.speculative_evictions_total, 0);
+    assert_eq!(listed.drafts.len(), 2);
+
+    // Reject all-zero current_head_oid and all-zero draft_id.
+    assert!(matches!(
+        call_with_caps::<_, SpeculateDraftListRespV1>(
+            &rt,
+            SocketPlane::Client,
+            rpc_kind::CMD_SPECULATE_DRAFT_LIST,
+            &SpeculateDraftListReqV1 {
+                workspace_id: Some(ws),
+                current_head_oid: Some(vec![0u8; 20]),
+                limit: 16,
+            },
+            &caps,
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
+    assert!(matches!(
+        call_with_caps::<_, SpeculateDraftOpenRespV1>(
+            &rt,
+            SocketPlane::Client,
+            rpc_kind::CMD_SPECULATE_DRAFT_OPEN,
+            &SpeculateDraftOpenReqV1 {
+                draft_id: d_open,
+                current_head_oid: vec![0u8; 20],
+            },
+            &caps,
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
+    assert!(matches!(
+        call_with_caps::<_, SpeculateDraftOpenRespV1>(
+            &rt,
+            SocketPlane::Client,
+            rpc_kind::CMD_SPECULATE_DRAFT_OPEN,
+            &SpeculateDraftOpenReqV1 {
+                draft_id: [0u8; 16],
+                current_head_oid: vec![0xAA; 20],
+            },
+            &caps,
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
+    assert!(matches!(
+        call_with_caps::<_, SpeculateDraftDiscardRespV1>(
+            &rt,
+            SocketPlane::Client,
+            rpc_kind::CMD_SPECULATE_DRAFT_DISCARD,
+            &SpeculateDraftDiscardReqV1 {
+                draft_id: [0u8; 16],
+                reason: Some("zero".to_owned()),
+            },
+            &caps,
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
+
+    // Open d_open and discard d_discard; terminal discards must fail without incrementing evictions.
+    let opened: SpeculateDraftOpenRespV1 = call_with_caps(
+        &rt,
+        SocketPlane::Client,
+        rpc_kind::CMD_SPECULATE_DRAFT_OPEN,
+        &SpeculateDraftOpenReqV1 {
+            draft_id: d_open,
+            current_head_oid: vec![0xAA; 20],
+        },
+        &caps,
+    )?;
+    assert_eq!(opened.state, SpeculateDraftState::Opened);
+
+    let discarded: SpeculateDraftDiscardRespV1 = call_with_caps(
+        &rt,
+        SocketPlane::Client,
+        rpc_kind::CMD_SPECULATE_DRAFT_DISCARD,
+        &SpeculateDraftDiscardReqV1 {
+            draft_id: d_discard,
+            reason: Some("done".to_owned()),
+        },
+        &caps,
+    )?;
+    assert_eq!(discarded.state, SpeculateDraftState::Evicted);
+
+    assert!(matches!(
+        call_with_caps::<_, SpeculateDraftDiscardRespV1>(
+            &rt,
+            SocketPlane::Client,
+            rpc_kind::CMD_SPECULATE_DRAFT_DISCARD,
+            &SpeculateDraftDiscardReqV1 {
+                draft_id: d_open,
+                reason: Some("cannot discard opened".to_owned()),
+            },
+            &caps,
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
+    assert!(matches!(
+        call_with_caps::<_, SpeculateDraftDiscardRespV1>(
+            &rt,
+            SocketPlane::Client,
+            rpc_kind::CMD_SPECULATE_DRAFT_DISCARD,
+            &SpeculateDraftDiscardReqV1 {
+                draft_id: d_discard,
+                reason: Some("duplicate discard".to_owned()),
+            },
+            &caps,
+        ),
+        Err(DaemonError::BadRequest(_))
+    ));
+    let after: SpeculateDraftListRespV1 = call_with_caps(
+        &rt,
+        SocketPlane::Client,
+        rpc_kind::CMD_SPECULATE_DRAFT_LIST,
+        &SpeculateDraftListReqV1 {
+            workspace_id: Some(ws),
+            current_head_oid: None,
+            limit: 16,
+        },
+        &caps,
+    )?;
+    assert_eq!(after.speculative_evictions_total, 1);
+
+    drop(rt);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

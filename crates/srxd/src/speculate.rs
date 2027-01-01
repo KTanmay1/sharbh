@@ -48,7 +48,25 @@ fn validate_oid(raw: &[u8], label: &str) -> Result<(), DaemonError> {
             "{label} must be 20 or 32 bytes"
         )));
     }
+    if raw.iter().all(|&b| b == 0) {
+        return Err(DaemonError::BadRequest(format!(
+            "{label} must not be all-zero"
+        )));
+    }
     Ok(())
+}
+
+fn validate_draft_id(draft_id: &[u8; 16]) -> Result<(), DaemonError> {
+    if *draft_id == [0u8; 16] {
+        return Err(DaemonError::BadRequest(
+            "draft_id must not be all-zero".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_actor(actor: &str) -> Result<(), DaemonError> {
+    validate_speculate_text(actor, 128, "actor").map_err(|e| DaemonError::BadRequest(e.to_string()))
 }
 
 fn evaluate_speculate_human_action(
@@ -59,6 +77,7 @@ fn evaluate_speculate_human_action(
     frozen: bool,
     now_ns: i64,
 ) -> Result<(), DaemonError> {
+    validate_actor(actor)?;
     let principal_type = match plane {
         SocketPlane::Worker => "Worker",
         SocketPlane::Client | SocketPlane::Admin => "User",
@@ -138,9 +157,14 @@ impl DaemonRuntime {
     /// Handles `CMD_SPECULATE_DRAFT_LIST` (`0x0BE0`, `Lane::Review`).
     pub fn handle_speculate_draft_list(
         &self,
-        _plane: SocketPlane,
+        plane: SocketPlane,
         req: &SpeculateDraftListReqV1,
     ) -> Result<SpeculateDraftListRespV1, DaemonError> {
+        if plane == SocketPlane::Worker {
+            return Err(DaemonError::UnauthorizedPlane(
+                rpc_kind::CMD_SPECULATE_DRAFT_LIST,
+            ));
+        }
         let workspace_id = req.workspace_id.unwrap_or([0u8; 16]);
         let limit = usize::from(req.limit.max(1)).min(MAX_SPECULATE_DRAFT_LIST);
         let now_ns = SystemClock.now_ns();
@@ -196,6 +220,7 @@ impl DaemonRuntime {
         actor: &str,
         req: &SpeculateDraftOpenReqV1,
     ) -> Result<SpeculateDraftOpenRespV1, DaemonError> {
+        validate_draft_id(&req.draft_id)?;
         validate_oid(&req.current_head_oid, "current_head_oid")?;
         let now_ns = SystemClock.now_ns();
         let frozen = self.speculate_frozen.load(Ordering::SeqCst);
@@ -308,6 +333,7 @@ impl DaemonRuntime {
         actor: &str,
         req: &SpeculateDraftDiscardReqV1,
     ) -> Result<SpeculateDraftDiscardRespV1, DaemonError> {
+        validate_draft_id(&req.draft_id)?;
         let now_ns = SystemClock.now_ns();
         let frozen = self.speculate_frozen.load(Ordering::SeqCst);
         evaluate_speculate_human_action(
@@ -340,6 +366,16 @@ impl DaemonRuntime {
                 .map_err(|e| DaemonError::Store(e.to_string()))?
         }
         .ok_or_else(|| DaemonError::BadRequest("speculative draft not found".to_owned()))?;
+
+        if matches!(
+            row.state,
+            SpeculateDraftState::Evicted | SpeculateDraftState::Opened
+        ) {
+            return Err(DaemonError::BadRequest(format!(
+                "draft in terminal state {} cannot be discarded",
+                row.state.as_str()
+            )));
+        }
 
         let cas_unpinned = u32::from(row.evidence_cas_blake3.is_some());
         {
