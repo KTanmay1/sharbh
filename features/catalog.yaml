@@ -2213,12 +2213,18 @@ non_product_design_docs:
   - path: design/reliability.md
     category: ops
     reason: "Internal UI reliability gate plan."
+  - path: design/rewrite.md
+    category: governance
+    reason: "Clean-room rewrite boundary, ExitClass taxonomy, and Composite Surface Ratchet."
   - path: design/roadmap.md
     category: meta
     reason: "Release milestone roadmap and crate partition."
   - path: design/settings.md
     category: meta
     reason: "Cross-ADE settings synthesis reference."
+  - path: design/audit.md
+    category: meta
+    reason: "Consolidated 5-stage EGM Goldfish review report for design/rewrite.md."
   - path: design/critique.md
     category: meta
     reason: "Consolidated 5-stage EGM Goldfish review report for design/autodetect.md."

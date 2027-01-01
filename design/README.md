@@ -33,6 +33,8 @@ This directory contains Sharbh architecture and technical design documents. Exte
 | [roadmap.md](./roadmap.md) | Release roadmap (`v0.1.0` through `v1.0.0`), crate partition, ADE capability plan, and exit gates. |
 | [landscape.md](./landscape.md) | 16-track verdict matrix, crate audit, STRIDE threat model, category SWOT, and GTM displacement matrix. |
 | [principles.md](./principles.md) | Core principles EGM brainstorm brief and review ledgers. |
+| [rewrite.md](./rewrite.md) | (Draft, post-review revision) Clean-room first-party rewrite boundary, net-new `Zone 2` code ban, five `ExitClass` lanes, Composite Surface Ratchet (`.srx/ratchet.toml`), and staged rollout across `Sharbh`, `Shulni`, `Prangri`, and `Mandrh`. |
+| [audit.md](./audit.md) | (Resolved in [rewrite.md](./rewrite.md)) Consolidated 5-stage EGM Goldfish review report for [rewrite.md](./rewrite.md) (`10` Blockers, `10` Majors, `8` Nits, and resolution triage). |
 | [gui.md](./gui.md) | Active Pointer to `prangri/design/gui.md` (Rust GUI stack audit). |
 | [renderer.md](./renderer.md) | Active Pointer to `prangri/design/renderer.md` (GPU renderer and `StranglerSeam`). |
 | [shulini.md](./shulini.md) | Active Pointer to `shulni/design/shulni.md` (Track B language and SBC architecture). |
