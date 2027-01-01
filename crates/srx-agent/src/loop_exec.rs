@@ -2103,12 +2103,6 @@ fn builtin_dts_stubs(mode: AgentMode, egress: EgressTier, query_lower: &str) -> 
             false,
         ),
         (
-            "run_command",
-            "declare function run_command(args: { program: string; args?: string[] }): string; // [mutating]",
-            false,
-            false,
-        ),
-        (
             "todo_write",
             "declare function todo_write(args: { items: unknown[] }): string; // [mutating]",
             false,
