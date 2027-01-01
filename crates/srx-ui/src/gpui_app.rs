@@ -878,7 +878,7 @@ impl Render for SharbhDesktopView {
         let theme_id = self.shell.theme_ref();
         let chrome = self.shell.active_palette();
         let chrome = chrome.chrome();
-        let sash_line = crate::gpui::tokens::chrome_border_ref(theme_id, chrome);
+        let sash_line = crate::gpui::tokens::surface_divider_ref(theme_id, chrome);
         let blur_active = self.shell.active_effect_intent().blur_enabled
             && !theme_id.is_high_contrast()
             && !theme_id.true_black_canvas();

@@ -27,6 +27,7 @@ pub fn render_vertical_sash(
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
     let accent = rgba8(accent_color);
+    let hover_accent = crate::gpui::tokens::with_alpha(accent_color, 140);
     let line = rgba8(line_color);
     div()
         .id(id)
@@ -37,7 +38,7 @@ pub fn render_vertical_sash(
         .w(px(4.0))
         .flex_shrink_0()
         .cursor_col_resize()
-        .hover(move |s| s.bg(accent))
+        .hover(move |s| s.bg(hover_accent))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -67,6 +68,7 @@ pub fn render_horizontal_sash(
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
     let accent = rgba8(accent_color);
+    let hover_accent = crate::gpui::tokens::with_alpha(accent_color, 140);
     let line = rgba8(line_color);
     div()
         .id(id)
@@ -77,7 +79,7 @@ pub fn render_horizontal_sash(
         .h(px(4.0))
         .flex_shrink_0()
         .cursor_row_resize()
-        .hover(move |s| s.bg(accent))
+        .hover(move |s| s.bg(hover_accent))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {

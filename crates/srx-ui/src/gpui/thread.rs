@@ -4,8 +4,8 @@
 use crate::antigravity::{ThreadCard, format_short_change_id};
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
-    chrome_border_ref, hsla8, morph_card_radius_px, morph_chip_radius_px, pane_border_ref,
-    resolve_mono_font, rgba8,
+    hsla8, morph_card_radius_px, morph_chip_radius_px, resolve_mono_font, rgba8,
+    surface_divider_ref, surface_pane_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
@@ -412,6 +412,7 @@ fn render_workbench_markdown_timeline(
 ) -> impl IntoElement {
     use crate::gpui::markdown::MarkdownBlock;
     let spec = view.shell.active_palette();
+    let theme_id = view.shell.theme_ref();
     let chrome = spec.chrome();
     let mono_font = resolve_mono_font(view.shell.font_profile());
     let count = view.chat_timeline.block_count();
@@ -478,9 +479,10 @@ fn render_workbench_markdown_timeline(
                     .flex_shrink_0()
                     .overflow_hidden()
                     .rounded(px(card_r.max(8.0)))
-                    .bg(rgba8(chrome.bg_recessed))
-                    .border_1()
-                    .border_color(rgba8(border));
+                    .bg(rgba8(chrome.bg_elevated))
+                    .when(theme_id.is_high_contrast(), |el| {
+                        el.border_1().border_color(rgba8(border))
+                    });
                 let copy_text = lines
                     .iter()
                     .map(|l| l.text.as_str())
@@ -500,8 +502,10 @@ fn render_workbench_markdown_timeline(
                         .gap_2()
                         .px_3()
                         .py_1p5()
-                        .border_b_1()
-                        .border_color(rgba8(border))
+                        .bg(rgba8(chrome.bg_recessed))
+                        .when(theme_id.is_high_contrast(), |el| {
+                            el.border_b_1().border_color(rgba8(border))
+                        })
                         .child(
                             div()
                                 .font_family(mono_font.clone())
@@ -628,9 +632,10 @@ fn render_workbench_markdown_timeline(
                     .gap_0p5()
                     .p_2()
                     .rounded(px(card_r))
-                    .bg(rgba8(chrome.bg_recessed))
-                    .border_1()
-                    .border_color(rgba8(border));
+                    .bg(rgba8(chrome.bg_elevated))
+                    .when(theme_id.is_high_contrast(), |el| {
+                        el.border_1().border_color(rgba8(border))
+                    });
                 if !headers.is_empty() {
                     tbl = tbl.child(
                         div()
@@ -726,9 +731,10 @@ fn render_workbench_markdown_timeline(
                             .px_1p5()
                             .py_0p5()
                             .rounded(px(chip_r))
-                            .bg(rgba8(chrome.bg_elevated))
-                            .border_1()
-                            .border_color(rgba8(border))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .when(theme_id.is_high_contrast(), |el| {
+                                el.border_1().border_color(rgba8(border))
+                            })
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                             .font_family(mono_font.clone())
                             .text_xs()
@@ -753,9 +759,10 @@ fn render_workbench_markdown_timeline(
                     .px_3()
                     .py_2()
                     .rounded(px(chip_r))
-                    .bg(rgba8(chrome.bg_recessed))
-                    .border_1()
-                    .border_color(rgba8(border))
+                    .bg(rgba8(chrome.bg_elevated))
+                    .when(theme_id.is_high_contrast(), |el| {
+                        el.border_1().border_color(rgba8(border))
+                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = this.chat_timeline.toggle_row(row_id);
@@ -805,7 +812,7 @@ pub fn render_thread_stage(
     let spec = view.shell.active_palette();
     let spec = &spec;
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
@@ -1606,7 +1613,7 @@ pub fn render_thread_stage(
                         .bg(rgba8(chrome.bg_recessed))
                         .when(find_focused, |el| {
                             el.border_1()
-                                .border_color(rgba8(pane_border_ref(true, theme_id, chrome)))
+                                .border_color(rgba8(surface_pane_border_ref(true, theme_id, chrome)))
                         })
                         .text_xs()
                         .cursor_pointer()
@@ -1694,7 +1701,7 @@ pub fn render_thread_stage(
                                 .rounded(px(chip_r))
                                 .bg(rgba8(chrome.bg_canvas))
                                 .border_1()
-                                .border_color(rgba8(pane_border_ref(
+                                .border_color(rgba8(surface_pane_border_ref(
                                     rename_focused,
                                     theme_id,
                                     chrome,
@@ -1800,7 +1807,7 @@ pub fn render_thread_stage(
                                 .rounded(px(chip_r))
                                 .bg(rgba8(chrome.bg_canvas))
                                 .border_1()
-                                .border_color(rgba8(pane_border_ref(
+                                .border_color(rgba8(surface_pane_border_ref(
                                     move_focused,
                                     theme_id,
                                     chrome,
@@ -2105,8 +2112,9 @@ pub fn render_thread_stage(
                         .p_4()
                         .rounded(px(card_r.max(10.0)))
                         .bg(rgba8(chrome.bg_elevated))
-                        .border_1()
-                        .border_color(rgba8(border))
+                        .when(theme_id.is_high_contrast(), |el| {
+                            el.border_1().border_color(rgba8(border))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -2432,7 +2440,11 @@ pub fn render_thread_stage(
                     .rounded(px(card_r.max(10.0)))
                     .bg(rgba8(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8(pane_border_ref(composer_focused, theme_id, chrome)))
+                    .border_color(rgba8(surface_pane_border_ref(
+                        composer_focused,
+                        theme_id,
+                        chrome,
+                    )))
                     .child(
                         div()
                             .id("thread-composer-input")
@@ -2686,7 +2698,7 @@ fn render_thread_card(
     let theme_id = view.shell.theme_ref();
     let chrome = view.shell.active_palette();
     let chrome = chrome.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
@@ -2737,7 +2749,7 @@ fn render_thread_card(
             chrome.bg_elevated
         }))
         .border_1()
-        .border_color(rgba8(pane_border_ref(selected, theme_id, chrome)))
+        .border_color(rgba8(surface_pane_border_ref(selected, theme_id, chrome)))
         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
         .child(
             div()
@@ -2816,7 +2828,7 @@ fn render_oc_mention_suggest(
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let mut row = div()
         .id("thread-oc-mention-suggest")
         .debug_selector(|| "thread-oc-mention-suggest".to_owned())

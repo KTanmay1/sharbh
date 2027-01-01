@@ -7,8 +7,8 @@
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
     TERM_CELL_W_APPROX, TERM_FONT_PX, TERM_LINE_H, hsla8, morph_card_radius_px,
-    morph_chip_radius_px, morph_chrome_bg_palette, pane_border_ref, pty_padding_insets_px,
-    resolve_mono_font, rgba8, zone1_accent_border_ref,
+    morph_chip_radius_px, morph_chrome_bg_palette, pty_padding_insets_px, resolve_mono_font, rgba8,
+    surface_pane_border_ref, zone1_accent_border_ref,
 };
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::terminal::{
@@ -660,8 +660,9 @@ pub fn render_terminal_pane(
         .h(px(32.0))
         .px_2()
         .bg(chrome_bg)
-        .border_b_1()
-        .border_color(rgba8(z1_border))
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1().border_color(rgba8(z1_border))
+        })
         .child(
             div()
                 .flex()
@@ -997,8 +998,9 @@ pub fn render_terminal_pane(
         .h(px(26.0))
         .px_2()
         .bg(chrome_bg)
-        .border_b_1()
-        .border_color(rgba8(z1_border));
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1().border_color(rgba8(z1_border))
+        });
     for (tab, label) in drawer_tabs {
         let active = view.bottom_drawer_tab == tab;
         drawer_bar = drawer_bar.child(
@@ -1360,8 +1362,8 @@ pub fn render_terminal_pane(
             "terminal-pane",
             is_focused,
             1.0,
-            rgba8(pane_border_ref(false, theme_id, chrome)),
-            rgba8(pane_border_ref(true, theme_id, chrome)),
+            rgba8(surface_pane_border_ref(false, theme_id, chrome)),
+            rgba8(surface_pane_border_ref(true, theme_id, chrome)),
             inner.into_any_element(),
         )
         .rounded(px(card_r))
@@ -1381,8 +1383,8 @@ pub fn render_terminal_pane(
         "terminal-pane",
         is_focused,
         1.0,
-        rgba8(pane_border_ref(false, theme_id, chrome)),
-        rgba8(pane_border_ref(true, theme_id, chrome)),
+        rgba8(surface_pane_border_ref(false, theme_id, chrome)),
+        rgba8(surface_pane_border_ref(true, theme_id, chrome)),
         inner.into_any_element(),
     )
     .rounded(px(card_r))

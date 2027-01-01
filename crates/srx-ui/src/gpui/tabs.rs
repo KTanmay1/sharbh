@@ -4,7 +4,7 @@
 //! `evaluate_two_finger_swipe`) so desktop, web, mobile, and TUI share one source of truth.
 
 use crate::gpui::assets::icon;
-use crate::gpui::tokens::{chrome_border_ref, morph_chrome_bg_palette, rgba8};
+use crate::gpui::tokens::{morph_chrome_bg_palette, rgba8, surface_divider_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -177,7 +177,7 @@ pub fn render_integrated_top_bar(
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let live = view.shell.live_state();
     let pending = live
         .pending_approval_count

@@ -2,8 +2,8 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    TERM_FONT_PX, TERM_LINE_H, chrome_border_ref, hsla8, morph_card_radius_px,
-    morph_chip_radius_px, morph_chrome_bg_palette, pane_border_ref, resolve_mono_font, rgba8,
+    TERM_FONT_PX, TERM_LINE_H, hsla8, morph_card_radius_px, morph_chip_radius_px,
+    morph_chrome_bg_palette, resolve_mono_font, rgba8, surface_pane_border_ref,
     zone1_accent_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
@@ -155,7 +155,7 @@ pub fn render_code_pane(
     let spec = &spec;
     let chrome = spec.chrome();
     let syn = spec.syntax();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = crate::gpui::tokens::surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
@@ -189,8 +189,9 @@ pub fn render_code_pane(
         .h(px(32.0))
         .px_2()
         .bg(chrome_bg)
-        .border_b_1()
-        .border_color(rgba8(z1_border));
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1().border_color(rgba8(z1_border))
+        });
 
     for rel in &view.open_tabs {
         let is_active = active_rel.as_deref() == Some(rel.as_str());
@@ -320,8 +321,9 @@ pub fn render_code_pane(
                 .h(px(28.0))
                 .px_3()
                 .bg(rgba8(chrome.bg_canvas))
-                .border_b_1()
-                .border_color(rgba8(border))
+                .when(theme_id.is_high_contrast(), |el| {
+                    el.border_b_1().border_color(rgba8(border))
+                })
                 .child(
                     div()
                         .flex()
@@ -725,8 +727,9 @@ pub fn render_code_pane(
                     .flex()
                     .flex_col()
                     .bg(rgba8(chrome.bg_elevated))
-                    .border_b_1()
-                    .border_color(rgba8(chrome.border_subtle))
+                    .when(theme_id.is_high_contrast(), |el| {
+                        el.border_b_1().border_color(rgba8(chrome.border_default))
+                    })
                     .child(find_row);
                 if !kiosk && (replace_focused || !view.editor_replace_buf.is_empty()) {
                     bar = bar.child(
@@ -1374,8 +1377,9 @@ pub fn render_code_pane(
                     .h(px(24.0))
                     .px_3()
                     .bg(chrome_bg)
-                    .border_b_1()
-                    .border_color(rgba8(z1_border))
+                    .when(theme_id.is_high_contrast(), |el| {
+                        el.border_b_1().border_color(rgba8(z1_border))
+                    })
                     .child(
                         div().flex().flex_row().items_center().gap_1().children(
                             [
@@ -1748,8 +1752,9 @@ pub fn render_code_pane(
                         .px_3()
                         .py_1()
                         .bg(rgba8(chrome.bg_elevated))
-                        .border_b_1()
-                        .border_color(rgba8(border))
+                        .when(theme_id.is_high_contrast(), |el| {
+                            el.border_b_1().border_color(rgba8(border))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -1869,8 +1874,9 @@ pub fn render_code_pane(
                             .px_3()
                             .py_1()
                             .bg(rgba8(chrome.bg_elevated))
-                            .border_b_1()
-                            .border_color(rgba8(border))
+                            .when(theme_id.is_high_contrast(), |el| {
+                                el.border_b_1().border_color(rgba8(border))
+                            })
                             .children(sticky_items.into_iter().map(|t| {
                                 div()
                                     .text_xs()
@@ -1947,8 +1953,9 @@ pub fn render_code_pane(
                         .px_3()
                         .py_1()
                         .bg(rgba8(chrome.bg_elevated))
-                        .border_b_1()
-                        .border_color(rgba8(border))
+                        .when(theme_id.is_high_contrast(), |el| {
+                            el.border_b_1().border_color(rgba8(border))
+                        })
                         .text_xs()
                         .child(
                             div()
@@ -2201,8 +2208,8 @@ pub fn render_code_pane(
         "code-pane",
         is_code_focused,
         1.0,
-        rgba8(pane_border_ref(false, theme_id, chrome)),
-        rgba8(pane_border_ref(true, theme_id, chrome)),
+        rgba8(surface_pane_border_ref(false, theme_id, chrome)),
+        rgba8(surface_pane_border_ref(true, theme_id, chrome)),
         inner.into_any_element(),
     )
     .rounded(px(card_r))

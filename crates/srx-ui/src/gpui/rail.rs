@@ -2,8 +2,8 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette,
-    pane_border_ref, rgba8,
+    chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette, rgba8,
+    surface_pane_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
@@ -50,7 +50,7 @@ fn render_rail_session_search(
                 .rounded(px(chip_r))
                 .bg(rgba8(chrome.bg_canvas))
                 .border_1()
-                .border_color(rgba8(pane_border_ref(focused, theme_id, chrome)))
+                .border_color(rgba8(surface_pane_border_ref(focused, theme_id, chrome)))
                 .text_xs()
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -898,8 +898,9 @@ pub fn render_rail(
                 .flex_col()
                 .gap_1()
                 .pt_2()
-                .border_t_1()
-                .border_color(rgba8(border))
+                .when(theme_id.is_high_contrast(), |el| {
+                    el.border_t_1().border_color(rgba8(border))
+                })
                 .child(
                     div()
                         .flex()
@@ -975,8 +976,9 @@ pub fn render_rail(
                 .flex_col()
                 .gap_1()
                 .pt_2()
-                .border_t_1()
-                .border_color(rgba8(border))
+                .when(theme_id.is_high_contrast(), |el| {
+                    el.border_t_1().border_color(rgba8(border))
+                })
                 .child(
                     div()
                         .flex()
@@ -1041,8 +1043,9 @@ pub fn render_rail(
                 .flex_col()
                 .gap_1()
                 .pt_2()
-                .border_t_1()
-                .border_color(rgba8(border))
+                .when(theme_id.is_high_contrast(), |el| {
+                    el.border_t_1().border_color(rgba8(border))
+                })
                 .child(
                     div()
                         .flex()
@@ -1292,8 +1295,9 @@ pub fn render_rail(
         .justify_between()
         .px_3()
         .py_2()
-        .border_t_1()
-        .border_color(rgba8(border))
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_t_1().border_color(rgba8(border))
+        })
         .child(
             div()
                 .flex()

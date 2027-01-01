@@ -127,6 +127,14 @@ pub const fn pane_border(focused: bool, theme_id: ThemeId, chrome: &ChromeTokens
     }
 }
 
+/// Fully transparent color for borderless tonal surface separation on non-HC themes.
+pub const TRANSPARENT_RGBA8: Rgba8 = Rgba8 {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 0,
+};
+
 /// Returns the outer border token for a pane on any [`ThemeRef`].
 #[must_use]
 pub const fn pane_border_ref(focused: bool, theme_ref: ThemeRef, chrome: &ChromeTokens) -> Rgba8 {
@@ -134,6 +142,42 @@ pub const fn pane_border_ref(focused: bool, theme_ref: ThemeRef, chrome: &Chrome
         chrome.focus_ring
     } else {
         chrome_border_ref(theme_ref, chrome)
+    }
+}
+
+/// Returns a structural divider color: `border_default` on high-contrast themes, transparent on tonal themes.
+#[must_use]
+pub const fn surface_divider_ref(theme_ref: ThemeRef, chrome: &ChromeTokens) -> Rgba8 {
+    if theme_ref.is_high_contrast() {
+        chrome.border_default
+    } else {
+        TRANSPARENT_RGBA8
+    }
+}
+
+/// Returns a focus-stable pane border: `focus_ring` when focused, `border_default` on HC, else transparent.
+#[must_use]
+pub const fn surface_pane_border_ref(
+    focused: bool,
+    theme_ref: ThemeRef,
+    chrome: &ChromeTokens,
+) -> Rgba8 {
+    if focused {
+        chrome.focus_ring
+    } else if theme_ref.is_high_contrast() {
+        chrome.border_default
+    } else {
+        TRANSPARENT_RGBA8
+    }
+}
+
+/// Returns a subtle floating overlay rim (`border_default` on HC, 7% luminance hairline on tonal themes).
+#[must_use]
+pub fn surface_overlay_hairline_ref(theme_ref: ThemeRef, chrome: &ChromeTokens) -> Rgba {
+    if theme_ref.is_high_contrast() {
+        rgba8(chrome.border_default)
+    } else {
+        with_alpha(chrome.fg_primary, 18)
     }
 }
 
@@ -502,5 +546,42 @@ mod tests {
         assert!(c.capsule_gap_px >= n.capsule_gap_px);
         assert_eq!(TERM_FONT_PX, 13.0);
         assert_eq!(TERM_LINE_H, 18.0);
+    }
+
+    #[test]
+    fn tonal_surface_border_helpers_keep_hc_and_focus_rings_while_clearing_resting_lines() {
+        let dark = spec_for(ThemeId::SharbhDark, false).chrome();
+        let light = spec_for(ThemeId::SharbhLight, false).chrome();
+        let hc = spec_for(ThemeId::HcDark, false).chrome();
+
+        assert_eq!(
+            surface_divider_ref(ThemeRef::Builtin(ThemeId::SharbhDark), dark),
+            TRANSPARENT_RGBA8
+        );
+        assert_eq!(
+            surface_divider_ref(ThemeRef::Builtin(ThemeId::SharbhLight), light),
+            TRANSPARENT_RGBA8
+        );
+        assert_eq!(
+            surface_divider_ref(ThemeRef::Builtin(ThemeId::HcDark), hc),
+            hc.border_default
+        );
+        assert_eq!(
+            surface_pane_border_ref(false, ThemeRef::Builtin(ThemeId::SharbhDark), dark),
+            TRANSPARENT_RGBA8
+        );
+        assert_eq!(
+            surface_pane_border_ref(true, ThemeRef::Builtin(ThemeId::SharbhDark), dark),
+            dark.focus_ring
+        );
+        assert_eq!(
+            surface_pane_border_ref(false, ThemeRef::Builtin(ThemeId::HcDark), hc),
+            hc.border_default
+        );
+        assert!(surface_overlay_hairline_ref(ThemeRef::Builtin(ThemeId::SharbhDark), dark).a < 0.1);
+        assert_eq!(
+            surface_overlay_hairline_ref(ThemeRef::Builtin(ThemeId::HcDark), hc).a,
+            1.0
+        );
     }
 }

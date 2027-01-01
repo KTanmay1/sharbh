@@ -96,8 +96,10 @@ pub fn render_inspector(
         .gap(px(item_gap))
         .px(px(item_gap))
         .py(px(4.0))
-        .border_b_1()
-        .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)));
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1()
+                .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
+        });
     for (tool, sub, glyph, label) in tabs {
         let active =
             view.active_drawer_tool == tool && sub.is_none_or(|s| view.review_sub_tab == s);

@@ -2,9 +2,10 @@
 
 use crate::gpui::assets::{icon, icon_id_styled, resolve_icon_id};
 use crate::gpui::tokens::{
-    MACOS_TRAFFIC_LIGHT_INSET, STATUSBAR_H, TITLEBAR_H, cedar_capsule_palette, chrome_border_ref,
+    MACOS_TRAFFIC_LIGHT_INSET, STATUSBAR_H, TITLEBAR_H, cedar_capsule_palette,
     morph_chip_radius_px, morph_chrome_bg_palette, morph_control_radius_px, morph_inner_radius_px,
-    morph_pill_radius_px, pill_padding_metrics, rgba8, tv_capsule_palette, zone1_accent_border_ref,
+    morph_pill_radius_px, pill_padding_metrics, rgba8, surface_divider_ref, tv_capsule_palette,
+    zone1_accent_border_ref,
 };
 use crate::gpui::widgets::{OverflowBarEntry, render_overflow_bar};
 use crate::gpui_app::{ReviewSubTab, SettingsSection, SharbhDesktopView, native_backend_label};
@@ -32,7 +33,7 @@ pub fn render_titlebar(
     let spec = view.shell.active_palette();
     let spec = &spec;
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let inner_r = morph_inner_radius_px(intent);
     let pill_r = morph_control_radius_px(intent);
@@ -94,8 +95,10 @@ pub fn render_titlebar(
         .pl(px(left_pad))
         .pr_3()
         .bg(morph_chrome_bg_palette(spec, intent))
-        .border_b_1()
-        .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1()
+                .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
+        })
         .child(
             div()
                 .flex()
@@ -749,7 +752,7 @@ pub fn render_status_bar(
     let spec = view.shell.active_palette();
     let spec = &spec;
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let status_intent = view.shell.active_effect_intent();
     let status_chip_r = morph_chip_radius_px(status_intent);
     let live = view.shell.live_state();
@@ -1091,8 +1094,9 @@ pub fn render_status_bar(
                         .px_2()
                         .rounded(px(status_chip_r))
                         .bg(rgba8(chrome.bg_elevated))
-                        .border_1()
-                        .border_color(rgba8(chrome.status_warn))
+                        .when(theme_id.is_high_contrast(), |el| {
+                            el.border_1().border_color(rgba8(chrome.status_warn))
+                        })
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(chrome.status_warn))
                         .cursor_pointer()
@@ -1431,7 +1435,7 @@ pub fn render_canvas_drag_strip(
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let left_pad = if cfg!(target_os = "macos") && !is_fullscreen {
         MACOS_TRAFFIC_LIGHT_INSET
     } else {
@@ -1563,7 +1567,7 @@ pub fn render_canvas_turn0_hint_chip(
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = surface_divider_ref(theme_id, chrome);
     let label = if cfg!(target_os = "macos") {
         "Cmd+Shift+P Palette  ·  Alt+S Status  ·  ×"
     } else {

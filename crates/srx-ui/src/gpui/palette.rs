@@ -3,8 +3,8 @@
 use crate::fonts::default_sidecar_font_dirs;
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
-    UiDensity, allows_elevation_shadow_for_intent_ref, chrome_border_ref, morph_card_radius_px,
-    morph_chip_radius_px, rgba8, zone1_accent_border_ref, zone1_overlay_bg_palette,
+    UiDensity, allows_elevation_shadow_for_intent_ref, morph_card_radius_px, morph_chip_radius_px,
+    rgba8, surface_overlay_hairline_ref, zone1_accent_border_ref, zone1_overlay_bg_palette,
 };
 use crate::gpui::widgets::{ModalConfig, SrxTextInput, render_clamped_modal};
 use crate::gpui_app::{MainStageOverlay, SettingsSection, SharbhDesktopView};
@@ -106,8 +106,9 @@ pub fn render_palette(
         .gap_2()
         .px_4()
         .py_3()
-        .border_b_1()
-        .border_color(rgba8(chrome_border_ref(theme_id, chrome)))
+        .when(hc, |el| {
+            el.border_b_1().border_color(rgba8(chrome.border_default))
+        })
         .child(icon("search", 14.0, chrome.accent_primary))
         .child(
             div().flex_1().min_w_0().text_sm().child(
@@ -149,7 +150,7 @@ pub fn render_palette(
             viewport_w,
             viewport_h,
             bg: zone1_overlay_bg_palette(spec, intent),
-            border: rgba8(zone1_accent_border_ref(theme_id, chrome, intent)),
+            border: surface_overlay_hairline_ref(theme_id, chrome),
             border_px: if hc { 2.0 } else { 1.0 },
             radius_px: morph_card_radius_px(intent),
             shadow: shadows_allowed,
@@ -178,7 +179,7 @@ pub fn render_settings(
     let spec = view.shell.active_palette();
     let spec = &spec;
     let chrome = spec.chrome();
-    let border = chrome_border_ref(theme_id, chrome);
+    let border = crate::gpui::tokens::surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent).min(10.0);
     let chip_r = morph_chip_radius_px(intent);
@@ -212,8 +213,8 @@ pub fn render_settings(
         .gap_0p5()
         .w(px(160.0))
         .p_2()
-        .border_r_1()
-        .border_color(rgba8(border));
+        .bg(rgba8(chrome.bg_recessed))
+        .when(hc, |el| el.border_r_1().border_color(rgba8(border)));
     for (sec, label) in sections {
         let active = view.settings_section == sec;
         nav = nav.child(
@@ -263,9 +264,8 @@ pub fn render_settings(
                         .gap_2()
                         .p_2()
                         .rounded(px(chip_r))
-                        .bg(rgba8(chrome.bg_elevated))
-                        .border_1()
-                        .border_color(rgba8(border))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .when(hc, |el| el.border_1().border_color(rgba8(border)))
                         .text_xs()
                         .child(
                             div()
@@ -292,9 +292,8 @@ pub fn render_settings(
                             .px_3()
                             .py_1()
                             .rounded(px(card_r))
-                            .bg(rgba8(chrome.bg_elevated))
-                            .border_1()
-                            .border_color(rgba8(border))
+                            .bg(rgba8(chrome.bg_canvas))
+                            .when(hc, |el| el.border_1().border_color(rgba8(border)))
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                             .text_xs()
                             .text_color(rgba8(chrome.fg_primary))
@@ -465,9 +464,8 @@ pub fn render_settings(
                                     .px_3()
                                     .py_1()
                                     .rounded(px(card_r))
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgba8(border))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
                                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                     .text_xs()
                                     .text_color(rgba8(chrome.fg_primary))
@@ -493,9 +491,8 @@ pub fn render_settings(
                                     .px_2()
                                     .py_1()
                                     .rounded(px(card_r))
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgba8(border))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
                                     .text_xs()
                                     .text_color(rgba8(
                                         if view.zed_delta.settings.relative_line_numbers {
@@ -527,9 +524,8 @@ pub fn render_settings(
                                     .px_2()
                                     .py_1()
                                     .rounded(px(card_r))
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgba8(border))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
                                     .text_xs()
                                     .text_color(rgba8(if view.zed_delta.show_agent_blame {
                                         chrome.accent_primary
@@ -555,9 +551,8 @@ pub fn render_settings(
                                     .px_2()
                                     .py_1()
                                     .rounded(px(card_r))
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgba8(border))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
                                     .text_xs()
                                     .text_color(rgba8(chrome.fg_primary))
                                     .cursor_pointer()
@@ -578,9 +573,8 @@ pub fn render_settings(
                                     .px_2()
                                     .py_1()
                                     .rounded(px(card_r))
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgba8(border))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
                                     .text_xs()
                                     .text_color(rgba8(chrome.fg_primary))
                                     .when(!kiosk, |el| {
@@ -615,9 +609,8 @@ pub fn render_settings(
                                     .px_3()
                                     .py_1()
                                     .rounded(px(card_r))
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgba8(border))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
                                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                     .text_xs()
                                     .text_color(rgba8(chrome.accent_primary))
@@ -1801,9 +1794,8 @@ pub fn render_settings(
                                     .px_3()
                                     .py_1()
                                     .rounded(px(card_r))
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgba8(border))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
                                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                     .text_xs()
                                     .text_color(rgba8(chrome.fg_primary))
@@ -2340,9 +2332,8 @@ pub fn render_settings(
                             .px_3()
                             .py_1()
                             .rounded(px(card_r))
-                            .bg(rgba8(chrome.bg_elevated))
-                            .border_1()
-                            .border_color(rgba8(border))
+                            .bg(rgba8(chrome.bg_canvas))
+                            .when(hc, |el| el.border_1().border_color(rgba8(border)))
                             .text_xs()
                             .text_color(rgba8(chrome.fg_primary))
                             .cursor_pointer()
@@ -3189,9 +3180,8 @@ pub fn render_settings(
                             .px_3()
                             .py_2()
                             .rounded(px(card_r))
-                            .bg(rgba8(chrome.bg_elevated))
-                            .border_1()
-                            .border_color(rgba8(border))
+                            .bg(rgba8(chrome.bg_canvas))
+                            .when(hc, |el| el.border_1().border_color(rgba8(border)))
                             .text_xs()
                             .text_color(rgba8(chrome.fg_primary))
                             .when(!kiosk, |el| {
@@ -4116,8 +4106,7 @@ pub fn render_settings(
                 .justify_between()
                 .px_4()
                 .py_3()
-                .border_b_1()
-                .border_color(rgba8(border))
+                .when(hc, |el| el.border_b_1().border_color(rgba8(border)))
                 .child(
                     div()
                         .text_sm()
@@ -4148,8 +4137,7 @@ pub fn render_settings(
                 .gap_2()
                 .px_4()
                 .py_2()
-                .border_b_1()
-                .border_color(rgba8(border))
+                .when(hc, |el| el.border_b_1().border_color(rgba8(border)))
                 .bg(rgba8(chrome.bg_canvas))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -4209,7 +4197,7 @@ pub fn render_settings(
             viewport_w,
             viewport_h,
             bg: zone1_overlay_bg_palette(spec, intent),
-            border: rgba8(zone1_accent_border_ref(theme_id, chrome, intent)),
+            border: surface_overlay_hairline_ref(theme_id, chrome),
             border_px: if hc { 2.0 } else { 1.0 },
             radius_px: morph_card_radius_px(intent),
             shadow: shadows_allowed,
@@ -4248,9 +4236,10 @@ fn oc_settings_chip(
         .px_2()
         .py_1()
         .rounded(px(style.card_r))
-        .bg(rgba8(style.chrome.bg_elevated))
-        .border_1()
-        .border_color(rgba8(style.border))
+        .bg(rgba8(style.chrome.bg_canvas))
+        .when(style.border.a > 0, |el| {
+            el.border_1().border_color(rgba8(style.border))
+        })
         .text_xs()
         .text_color(rgba8(if style.kiosk {
             style.chrome.fg_muted

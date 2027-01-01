@@ -129,7 +129,14 @@ fn render_ide_split_stage(
     )
     .absolute()
     .inset_0();
-    let mut stage = div().relative().flex().min_w_0().min_h_0().flex_1().p_2();
+    let mut stage = div()
+        .relative()
+        .flex()
+        .min_w_0()
+        .min_h_0()
+        .flex_1()
+        .p_2()
+        .bg(crate::gpui::tokens::rgba8(chrome.bg_recessed));
     stage = if stacked {
         stage.flex_col()
     } else {
@@ -429,8 +436,11 @@ fn render_vertical_autohide_rail(
             .bottom_0()
             .left_0()
             .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
-            .border_r_1()
-            .border_color(crate::gpui::tokens::rgba8(sash_line))
+            .shadow_lg()
+            .when(view.shell.theme_ref().is_high_contrast(), |el| {
+                el.border_r_1()
+                    .border_color(crate::gpui::tokens::rgba8(sash_line))
+            })
             .child(crate::gpui::rail::render_rail(view, overlay_rail_px, cx))
             .into_any_element(),
     );
@@ -477,8 +487,10 @@ fn render_horizontal_autohide_tabs(
         .px_3()
         .py_2()
         .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
-        .border_b_1()
-        .border_color(crate::gpui::tokens::rgba8(sash_line))
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1()
+                .border_color(crate::gpui::tokens::rgba8(sash_line))
+        })
         .shadow_lg()
         .flex()
         .flex_row()
@@ -653,7 +665,10 @@ fn render_approval_beacon_popover(
         .rounded(px(10.0))
         .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
         .border_1()
-        .border_color(crate::gpui::tokens::rgba8(chrome.border_default))
+        .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
+            view.shell.theme_ref(),
+            chrome,
+        ))
         .shadow_lg()
         .flex()
         .flex_col()
@@ -690,7 +705,7 @@ fn render_approval_beacon_popover(
 fn render_tab_overflow_menu(
     view: &mut SharbhDesktopView,
     chrome: &ChromeTokens,
-    sash_line: Rgba8,
+    _sash_line: Rgba8,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> AnyElement {
     let (overflow_tabs, overflow_active_idx) = crate::gpui::tabs::build_top_bar_tabs(&view.oc);
@@ -707,7 +722,11 @@ fn render_tab_overflow_menu(
         .rounded(px(8.0))
         .bg(crate::gpui::tokens::rgba8(chrome.bg_elevated))
         .border_1()
-        .border_color(crate::gpui::tokens::rgba8(sash_line))
+        .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
+            view.shell.theme_ref(),
+            chrome,
+        ))
+        .shadow_lg()
         .flex()
         .flex_col()
         .gap_0p5();

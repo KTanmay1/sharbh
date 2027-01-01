@@ -42,7 +42,11 @@ impl ControlStyle {
             fg: rgba8(chrome.fg_primary),
             muted: rgba8(chrome.fg_muted),
             accent: rgba8(chrome.accent_primary),
-            border: rgba8(chrome.border_subtle),
+            border: if high_contrast {
+                rgba8(chrome.border_default)
+            } else {
+                rgba8(crate::gpui::tokens::TRANSPARENT_RGBA8)
+            },
             danger: rgba8(chrome.status_fail),
             radius_px,
             high_contrast,

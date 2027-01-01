@@ -1693,8 +1693,10 @@ mod gpui_views {
                 .px_3()
                 .overflow_hidden()
                 .bg(rgba8_to_gpui(chrome.bg_canvas))
-                .border_b_1()
-                .border_color(rgba8_to_gpui(chrome.border_subtle));
+                .when(self.shell.theme_ref().is_high_contrast(), |el| {
+                    el.border_b_1()
+                        .border_color(rgba8_to_gpui(chrome.border_default))
+                });
 
             if self.ide_assist.ide_completion.is_active() {
                 let kind_label = format!("Tab: {:?}", self.ide_assist.ide_completion.kind);
