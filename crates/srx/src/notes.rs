@@ -287,6 +287,15 @@ pub enum NotesAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show namespace breadcrumbs and descendant hierarchy tree for the vault or one prefix.
+    Hierarchy {
+        /// Optional namespace prefix (e.g. `arch` or `arch/net`).
+        prefix: Option<String>,
+        #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Load, mutate, or passively import YAML whiteboards (`0x081C..=0x081D`).
     Whiteboard {
         #[command(subcommand)]
@@ -2309,6 +2318,45 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
                 let payload = serde_json::json!({ "aliases": aliases });
                 print_or_json(&payload, json || global_json, &human)?;
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        NotesAction::Hierarchy {
+            prefix,
+            vault,
+            json,
+        } => {
+            let root = resolve_vault_root(vault)?;
+            let h = cli_collect_namespace_hierarchy(&root, prefix.as_deref().unwrap_or(""));
+            let crumbs_json: Vec<serde_json::Value> = h
+                .breadcrumbs
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "label": c.label,
+                        "full_slug": c.full_slug,
+                    })
+                })
+                .collect();
+            let children_json: Vec<serde_json::Value> = h
+                .children
+                .iter()
+                .map(|n| {
+                    serde_json::json!({
+                        "slug": n.slug,
+                        "rel_path": n.rel_path,
+                        "leaf": n.leaf,
+                        "depth": n.depth,
+                        "direct_child": n.direct_child,
+                    })
+                })
+                .collect();
+            let human = cli_format_namespace_hierarchy(&h);
+            let payload = serde_json::json!({
+                "prefix": h.prefix,
+                "breadcrumbs": crumbs_json,
+                "children": children_json,
+            });
+            print_or_json(&payload, json || global_json, &human)?;
             Ok(ExitCode::SUCCESS)
         }
         NotesAction::Whiteboard { action } => match action {
@@ -4854,6 +4902,38 @@ mod tests {
         assert_eq!(hits[0].alias, "cli-alias");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn cli_namespace_hierarchy_handles_triple_underscore_nested_org_and_excludes_journals() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-ns-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join("pages/arch/net"));
+        let _ = std::fs::create_dir_all(dir.join("journals"));
+        let _ = std::fs::write(dir.join("pages/arch.md"), "- ArchRoot\n");
+        let _ = std::fs::write(dir.join("pages/arch___net.md"), "- ArchNet\n");
+        let _ = std::fs::write(dir.join("pages/arch/net/quic.org"), "* ArchQuic\n");
+        let _ = std::fs::write(dir.join("pages/arch___net___tls.md"), "- ArchTls\n");
+        let _ = std::fs::write(dir.join("journals/2027_01_01.md"), "- Journal\n");
+        let h = cli_collect_namespace_hierarchy(&dir, "arch");
+        assert_eq!(h.prefix, "arch");
+        assert_eq!(h.breadcrumbs.len(), 1);
+        assert_eq!(h.children.len(), 3);
+        assert_eq!(h.children[0].slug, "arch/net");
+        assert!(h.children[0].direct_child);
+        assert_eq!(h.children[1].slug, "arch/net/quic");
+        assert!(!h.children[1].direct_child);
+        assert_eq!(h.children[2].slug, "arch/net/tls");
+        let text = cli_format_namespace_hierarchy(&h);
+        assert!(text.contains("- arch/net (pages/arch___net.md)"));
+        assert!(text.contains("  - arch/net/quic (pages/arch/net/quic.org)"));
+        assert!(!text.contains("2027_01_01"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 fn export_cli_clean_note(
@@ -6031,4 +6111,227 @@ fn find_cli_unlinked_alias_mentions(
         }
     }
     Ok(hits)
+}
+
+const CLI_MAX_NAMESPACE_DEPTH: usize = 16;
+const CLI_MAX_NAMESPACE_NODES: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliNamespaceCrumb {
+    label: String,
+    full_slug: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliNamespaceNode {
+    slug: String,
+    rel_path: String,
+    leaf: String,
+    depth: usize,
+    direct_child: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CliNamespaceHierarchy {
+    prefix: String,
+    breadcrumbs: Vec<CliNamespaceCrumb>,
+    children: Vec<CliNamespaceNode>,
+}
+
+fn cli_normalize_namespace_slug(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return None;
+    }
+    let replaced = trimmed.replace("___", "/");
+    let mut segs = Vec::new();
+    for seg in replaced.split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." || s == ".." || s.starts_with('.') {
+            return None;
+        }
+        segs.push(s.to_ascii_lowercase());
+        if segs.len() > CLI_MAX_NAMESPACE_DEPTH {
+            return None;
+        }
+    }
+    (!segs.is_empty()).then(|| segs.join("/"))
+}
+
+fn cli_namespace_slug_from_rel_path(rel_path: &str) -> Option<String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(srx_proto::is_invisible_or_control)
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+    {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || p.starts_with('.') || *p == "..")
+    {
+        return None;
+    }
+    if parts
+        .first()
+        .is_some_and(|p| p.eq_ignore_ascii_case("journals"))
+    {
+        return None;
+    }
+    let without_ext = trimmed
+        .strip_suffix(".md")
+        .or_else(|| trimmed.strip_suffix(".org"))?;
+    let body = match without_ext.split_once('/') {
+        Some((_dir, rest)) => rest,
+        None => without_ext,
+    };
+    cli_normalize_namespace_slug(body)
+}
+
+fn cli_walk_vault_pages_dir(abs_dir: &Path, rel_dir: &str, depth: usize, out: &mut Vec<String>) {
+    if depth > 4 || out.len() >= CLI_MAX_NAMESPACE_NODES {
+        return;
+    }
+    let Ok(dmeta) = std::fs::symlink_metadata(abs_dir) else {
+        return;
+    };
+    if dmeta.file_type().is_symlink() || !dmeta.file_type().is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(abs_dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= CLI_MAX_NAMESPACE_NODES {
+            break;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || name.contains('/') || name.contains('\\') {
+            continue;
+        }
+        let full = entry.path();
+        let Ok(fmeta) = std::fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if fmeta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = format!("{rel_dir}/{name}");
+        if fmeta.file_type().is_dir() {
+            cli_walk_vault_pages_dir(&full, &rel, depth.saturating_add(1), out);
+        } else if fmeta.file_type().is_file() && (name.ends_with(".md") || name.ends_with(".org")) {
+            out.push(rel);
+        }
+    }
+}
+
+fn cli_list_vault_page_rel_paths(vault_root: &Path) -> Vec<String> {
+    let settings = read_cli_vault_settings(vault_root);
+    let pages_dir = settings.pages_dir.trim_matches('/');
+    if pages_dir.is_empty()
+        || pages_dir.contains('\\')
+        || pages_dir
+            .split('/')
+            .any(|seg| seg.is_empty() || seg.starts_with('.') || seg == "..")
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    cli_walk_vault_pages_dir(&vault_root.join(pages_dir), pages_dir, 0, &mut out);
+    out.sort();
+    out
+}
+
+fn cli_collect_namespace_hierarchy(vault_root: &Path, prefix: &str) -> CliNamespaceHierarchy {
+    let raw_prefix = prefix.trim();
+    let (norm_prefix, breadcrumbs, match_prefix) = if raw_prefix.is_empty() {
+        (String::new(), Vec::new(), None)
+    } else {
+        let Some(norm) = cli_normalize_namespace_slug(raw_prefix) else {
+            return CliNamespaceHierarchy::default();
+        };
+        let mut crumbs = Vec::new();
+        let mut acc = String::new();
+        for seg in norm.split('/').take(CLI_MAX_NAMESPACE_DEPTH) {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(seg);
+            crumbs.push(CliNamespaceCrumb {
+                label: seg.to_owned(),
+                full_slug: acc.clone(),
+            });
+        }
+        let mp = format!("{norm}/");
+        (norm, crumbs, Some(mp))
+    };
+    let mut nodes: std::collections::BTreeMap<String, CliNamespaceNode> =
+        std::collections::BTreeMap::new();
+    for rel in cli_list_vault_page_rel_paths(vault_root) {
+        if nodes.len() >= CLI_MAX_NAMESPACE_NODES {
+            break;
+        }
+        let Some(slug) = cli_namespace_slug_from_rel_path(&rel) else {
+            continue;
+        };
+        let depth = match &match_prefix {
+            Some(mp) => {
+                let Some(tail) = slug.strip_prefix(mp.as_str()) else {
+                    continue;
+                };
+                if tail.is_empty() {
+                    continue;
+                }
+                tail.matches('/').count()
+            }
+            None => slug.matches('/').count(),
+        };
+        let leaf = slug.rsplit('/').next().unwrap_or(&slug).to_owned();
+        nodes
+            .entry(slug.clone())
+            .or_insert_with(|| CliNamespaceNode {
+                slug,
+                rel_path: rel,
+                leaf,
+                depth,
+                direct_child: depth == 0,
+            });
+    }
+    CliNamespaceHierarchy {
+        prefix: norm_prefix,
+        breadcrumbs,
+        children: nodes.into_values().collect(),
+    }
+}
+
+fn cli_format_namespace_hierarchy(h: &CliNamespaceHierarchy) -> String {
+    let mut buf = String::new();
+    if !h.breadcrumbs.is_empty() {
+        let trail = h
+            .breadcrumbs
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        buf.push_str(&format!("Namespace: {trail}\n"));
+    }
+    if h.children.is_empty() {
+        buf.push_str("No namespace pages found.\n");
+        return buf;
+    }
+    for node in &h.children {
+        let indent = "  ".repeat(node.depth.min(CLI_MAX_NAMESPACE_DEPTH));
+        buf.push_str(&format!("{indent}- {} ({})\n", node.slug, node.rel_path));
+    }
+    buf
 }

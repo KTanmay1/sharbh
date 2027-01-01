@@ -2197,9 +2197,64 @@ pub fn render_journal_page_full_with_aliases(
     transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
     alias_mentions: &[srx_editor::outliner::UnlinkedAliasMention],
 ) -> String {
+    render_journal_page_full_with_hierarchy(
+        rel_path,
+        markdown,
+        backlinks,
+        session_token,
+        notice,
+        is_operator,
+        templates,
+        is_favorite,
+        macros,
+        zoom_block,
+        transclusions,
+        alias_mentions,
+        None,
+    )
+}
+
+/// Renders the `0 B JS` SSR `/journal` or `/notes/:slug` view with namespace breadcrumbs and hierarchy.
+#[allow(clippy::too_many_arguments)]
+pub fn render_journal_page_full_with_hierarchy(
+    rel_path: &str,
+    markdown: &str,
+    backlinks: Option<&GraphBacklinksResp>,
+    session_token: Option<&str>,
+    notice: Option<&str>,
+    is_operator: bool,
+    templates: &[String],
+    is_favorite: bool,
+    macros: &std::collections::BTreeMap<String, String>,
+    zoom_block: Option<usize>,
+    transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
+    alias_mentions: &[srx_editor::outliner::UnlinkedAliasMention],
+    hierarchy: Option<&srx_editor::outliner::NamespaceHierarchy>,
+) -> String {
     let digest = srx_editor::compute_streamed_blake3(&srx_editor::RopeBuffer::from_str(markdown));
     let blake3_hex = bytes_to_hex(&digest);
     let mut body = format!("<h1>{}</h1>", html_escape(rel_path));
+    if let Some(h) = hierarchy
+        && h.breadcrumbs.len() > 1
+    {
+        let last = h.breadcrumbs.len().saturating_sub(1);
+        let mut parts = Vec::with_capacity(h.breadcrumbs.len());
+        for (idx, crumb) in h.breadcrumbs.iter().enumerate() {
+            if idx == last {
+                parts.push(format!("<strong>{}</strong>", html_escape(&crumb.label)));
+            } else {
+                parts.push(format!(
+                    "<a href=\"{}\">{}</a>",
+                    note_href(&crumb.full_slug),
+                    html_escape(&crumb.label)
+                ));
+            }
+        }
+        body.push_str(&format!(
+            "<nav class=\"ns-breadcrumbs\" aria-label=\"Namespace\">Namespace: {}</nav>",
+            parts.join(" / ")
+        ));
+    }
     let slug = slug_from_note_rel_path(rel_path);
     let mut nav_parts = Vec::new();
     if let Some(prev) = shift_journal_rel_path_in_place(rel_path, -1) {
@@ -2390,6 +2445,24 @@ pub fn render_journal_page_full_with_aliases(
                 ));
             }
             body.push_str("</li>");
+        }
+        body.push_str("</ul></section>");
+    }
+    if let Some(h) = hierarchy
+        && !h.children.is_empty()
+    {
+        body.push_str(&format!(
+            "<section class=\"ns-hierarchy\"><h2>Namespace Hierarchy ({})</h2><ul>",
+            h.children.len()
+        ));
+        for node in &h.children {
+            body.push_str(&format!(
+                "<li data-depth=\"{}\"><a href=\"{}\">{}</a> ({})</li>",
+                node.depth,
+                note_href(&node.slug),
+                html_escape(&node.slug),
+                html_escape(&node.rel_path)
+            ));
         }
         body.push_str("</ul></section>");
     }
@@ -3106,6 +3179,82 @@ pub fn safe_read_vault_asset(
     })?;
     let mime = validate_web_outliner_asset(&rel_path, &bytes)?;
     Ok(Some((mime, bytes)))
+}
+
+fn walk_web_vault_pages_dir(
+    abs_dir: &std::path::Path,
+    rel_dir: &str,
+    depth: usize,
+    out: &mut Vec<String>,
+) {
+    if depth > 4 || out.len() >= srx_editor::outliner::MAX_NAMESPACE_NODES {
+        return;
+    }
+    let Ok(dmeta) = std::fs::symlink_metadata(abs_dir) else {
+        return;
+    };
+    if dmeta.file_type().is_symlink() || !dmeta.file_type().is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(abs_dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= srx_editor::outliner::MAX_NAMESPACE_NODES {
+            break;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || name.contains('/') || name.contains('\\') {
+            continue;
+        }
+        let full = entry.path();
+        let Ok(fmeta) = std::fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if fmeta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = format!("{rel_dir}/{name}");
+        if fmeta.file_type().is_dir() {
+            walk_web_vault_pages_dir(&full, &rel, depth.saturating_add(1), out);
+        } else if fmeta.file_type().is_file() && (name.ends_with(".md") || name.ends_with(".org")) {
+            out.push(rel);
+        }
+    }
+}
+
+/// Lists sorted vault-relative `.md`/`.org` page paths under configured `pages_dir`.
+pub fn list_web_vault_page_rel_paths(vault_root: &std::path::Path) -> Vec<String> {
+    let settings = read_web_vault_settings(vault_root);
+    let pages_dir = settings.pages_dir.trim_matches('/');
+    if pages_dir.is_empty()
+        || pages_dir.contains('\\')
+        || pages_dir
+            .split('/')
+            .any(|seg| seg.is_empty() || seg.starts_with('.') || seg == "..")
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    walk_web_vault_pages_dir(&vault_root.join(pages_dir), pages_dir, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// Builds namespace breadcrumbs and child hierarchy for `rel_path` in `vault_root`.
+pub fn build_web_namespace_hierarchy(
+    vault_root: &std::path::Path,
+    rel_path: &str,
+) -> srx_editor::outliner::NamespaceHierarchy {
+    let Some(slug) = srx_editor::outliner::namespace_slug_from_rel_path(rel_path) else {
+        return srx_editor::outliner::NamespaceHierarchy::default();
+    };
+    let rel_paths = list_web_vault_page_rel_paths(vault_root);
+    srx_editor::outliner::collect_namespace_hierarchy(&slug, rel_paths)
 }
 
 fn load_web_vault_notes(
@@ -4504,6 +4653,105 @@ mod tests {
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(!html.contains("ghp_"));
         assert!(html.contains("name=\"target\" value=\"web-alias\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_namespace_breadcrumbs_and_hierarchy_render_zero_js_and_escape_xss() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-web-ns-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join("pages/arch/net"));
+        let _ = std::fs::create_dir_all(dir.join("journals"));
+        let _ = std::fs::write(dir.join("pages/arch.md"), "- ArchRoot\n");
+        let _ = std::fs::write(dir.join("pages/arch___net.md"), "- ArchNet\n");
+        let _ = std::fs::write(dir.join("pages/arch___net___tls.md"), "- ArchTls\n");
+        let _ = std::fs::write(dir.join("pages/arch/net/quic.org"), "* ArchQuic\n");
+        let _ = std::fs::write(dir.join("journals/2027_01_01.md"), "- Journal\n");
+
+        let root_h = build_web_namespace_hierarchy(&dir, "pages/arch.md");
+        assert_eq!(root_h.children.len(), 3);
+        let empty = std::collections::BTreeMap::new();
+        let empty_trans = std::collections::BTreeMap::new();
+        let root_html = render_journal_page_full_with_hierarchy(
+            "pages/arch.md",
+            "- ArchRoot\n",
+            None,
+            None,
+            None,
+            false,
+            &[],
+            false,
+            &empty,
+            None,
+            &empty_trans,
+            &[],
+            Some(&root_h),
+        );
+        assert_zero_js_zero_storage(&root_html);
+        assert!(root_html.contains("Namespace Hierarchy (3)"));
+        assert!(root_html.contains("href=\"/notes/arch/net\""));
+        assert!(root_html.contains("href=\"/notes/arch/net/quic\""));
+        assert!(root_html.contains("href=\"/notes/arch/net/tls\""));
+        assert!(!root_html.contains("2027_01_01"));
+
+        let leaf_h = build_web_namespace_hierarchy(&dir, "pages/arch___net___tls.md");
+        let leaf_html = render_journal_page_full_with_hierarchy(
+            "pages/arch___net___tls.md",
+            "- ArchTls\n",
+            None,
+            None,
+            None,
+            false,
+            &[],
+            false,
+            &empty,
+            None,
+            &empty_trans,
+            &[],
+            Some(&leaf_h),
+        );
+        assert_zero_js_zero_storage(&leaf_html);
+        assert!(leaf_html.contains("<nav class=\"ns-breadcrumbs\""));
+        assert!(leaf_html.contains("href=\"/notes/arch\""));
+        assert!(leaf_html.contains("href=\"/notes/arch/net\""));
+        assert!(leaf_html.contains("<strong>tls</strong>"));
+
+        let xss_h = srx_editor::outliner::NamespaceHierarchy {
+            prefix: "x".to_owned(),
+            breadcrumbs: vec![
+                srx_editor::outliner::NamespaceCrumb {
+                    label: "<script>alert(1)</script>".to_owned(),
+                    full_slug: "x".to_owned(),
+                },
+                srx_editor::outliner::NamespaceCrumb {
+                    label: "leaf".to_owned(),
+                    full_slug: "x/leaf".to_owned(),
+                },
+            ],
+            children: Vec::new(),
+        };
+        let xss_html = render_journal_page_full_with_hierarchy(
+            "pages/x___leaf.md",
+            "- Safe\n",
+            None,
+            None,
+            None,
+            false,
+            &[],
+            false,
+            &empty,
+            None,
+            &empty_trans,
+            &[],
+            Some(&xss_h),
+        );
+        assert!(!xss_html.contains("<script>alert(1)</script>"));
+        assert!(xss_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

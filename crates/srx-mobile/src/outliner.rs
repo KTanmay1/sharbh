@@ -753,6 +753,91 @@ impl MobileOutlinerStore {
         hits
     }
 
+    /// Returns the immediate parent namespace slug, or `None` for root-level slugs.
+    pub fn parent_namespace_slug(&self, slug: &str) -> Option<String> {
+        let norm = normalize_mobile_namespace_slug(slug)?;
+        norm.rsplit_once('/').map(|(parent, _)| parent.to_owned())
+    }
+
+    /// Returns cumulative namespace breadcrumbs for `slug`.
+    pub fn namespace_breadcrumbs(&self, slug: &str) -> Vec<MobileNamespaceCrumb> {
+        let Some(norm) = normalize_mobile_namespace_slug(slug) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut acc = String::new();
+        for seg in norm.split('/').take(16) {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(seg);
+            out.push(MobileNamespaceCrumb {
+                label: seg.to_owned(),
+                full_slug: acc.clone(),
+            });
+        }
+        out
+    }
+
+    /// Lists sorted non-journal descendant namespace pages matching `prefix` (empty lists all).
+    pub fn namespace_children(&self, prefix: &str) -> Vec<MobileNamespaceChild> {
+        let raw_prefix = prefix.trim();
+        let match_prefix = if raw_prefix.is_empty() {
+            None
+        } else {
+            let Some(norm) = normalize_mobile_namespace_slug(raw_prefix) else {
+                return Vec::new();
+            };
+            Some(format!("{norm}/"))
+        };
+        let mut out: BTreeMap<String, MobileNamespaceChild> = BTreeMap::new();
+        for page in self.pages.values() {
+            if out.len() >= 512 {
+                break;
+            }
+            if page.rel_path.starts_with("journals/") {
+                continue;
+            }
+            let slug = slug_from_rel_path(&page.rel_path);
+            let Some(norm) = normalize_mobile_namespace_slug(&slug) else {
+                continue;
+            };
+            let depth = match &match_prefix {
+                Some(mp) => {
+                    let Some(tail) = norm.strip_prefix(mp.as_str()) else {
+                        continue;
+                    };
+                    if tail.is_empty() {
+                        continue;
+                    }
+                    tail.matches('/').count()
+                }
+                None => norm.matches('/').count(),
+            };
+            let leaf = norm.rsplit('/').next().unwrap_or(&norm).to_owned();
+            out.entry(norm.clone())
+                .or_insert_with(|| MobileNamespaceChild {
+                    slug: norm,
+                    rel_path: page.rel_path.clone(),
+                    leaf,
+                    depth,
+                    direct_child: depth == 0,
+                });
+        }
+        out.into_values().collect()
+    }
+
+    /// Switches `active_slug` to the immediate parent namespace if present or aliased.
+    pub fn open_namespace_parent(&mut self) -> Option<String> {
+        let current = self.active_slug.as_deref()?;
+        let parent = self.parent_namespace_slug(current)?;
+        let resolved = self.resolve_alias_slug(&parent)?;
+        self.active_slug = Some(resolved.clone());
+        self.zoomed_block = None;
+        self.graph_rev = self.graph_rev.saturating_add(1);
+        Some(resolved)
+    }
+
     fn find_mobile_page_or_alias(&self, query: &str) -> Option<(String, &MobileOutlinerPage)> {
         let lower = query.trim().to_ascii_lowercase();
         if let Some(p) = self.pages.get(&lower) {
@@ -2868,6 +2953,86 @@ mod tests {
         assert_eq!(hits[0].1, 0);
         assert_eq!(hits[0].2, "mob-alias");
     }
+
+    #[test]
+    fn mobile_namespace_breadcrumbs_children_and_parent_navigation_work() {
+        let mut store = MobileOutlinerStore::new();
+        for rel in [
+            "pages/arch.md",
+            "pages/arch___net.md",
+            "pages/arch___net___tls.md",
+            "journals/2027_01_01.md",
+        ] {
+            let _ = store.handle_frame(
+                OutlinerFrameRequest {
+                    vault_root: "/vault".to_owned(),
+                    action: OutlinerFrameAction::OpenPage,
+                    target: Some(rel.to_owned()),
+                    query_expr: None,
+                    include_unlinked: false,
+                    depth: 1,
+                    limit: 16,
+                },
+                SurfaceKind::Mobile,
+            );
+        }
+        let crumbs = store.namespace_breadcrumbs("arch___net___tls");
+        assert_eq!(crumbs.len(), 3);
+        assert_eq!(crumbs[0].label, "arch");
+        assert_eq!(crumbs[1].full_slug, "arch/net");
+        assert_eq!(crumbs[2].full_slug, "arch/net/tls");
+        let children = store.namespace_children("arch");
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].slug, "arch/net");
+        assert!(children[0].direct_child);
+        assert_eq!(children[1].slug, "arch/net/tls");
+        assert!(!children[1].direct_child);
+        assert_eq!(store.open_namespace_parent().as_deref(), None);
+        store.active_slug = Some("arch/net/tls".to_owned());
+        assert_eq!(store.open_namespace_parent().as_deref(), Some("arch/net"));
+        assert_eq!(store.open_namespace_parent().as_deref(), Some("arch"));
+        assert_eq!(store.open_namespace_parent().as_deref(), None);
+    }
+}
+
+/// One cumulative breadcrumb segment for a mobile namespace slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileNamespaceCrumb {
+    pub label: String,
+    pub full_slug: String,
+}
+
+/// One descendant page node inside a mobile namespace listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileNamespaceChild {
+    pub slug: String,
+    pub rel_path: String,
+    pub leaf: String,
+    pub depth: usize,
+    pub direct_child: bool,
+}
+
+fn normalize_mobile_namespace_slug(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return None;
+    }
+    let replaced = trimmed.replace("___", "/");
+    let mut segs = Vec::new();
+    for seg in replaced.split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." || s == ".." || s.starts_with('.') {
+            return None;
+        }
+        segs.push(s.to_ascii_lowercase());
+        if segs.len() > 16 {
+            return None;
+        }
+    }
+    (!segs.is_empty()).then(|| segs.join("/"))
 }
 
 fn has_unlinked_plain_mention(line: &str, needle: &str) -> bool {

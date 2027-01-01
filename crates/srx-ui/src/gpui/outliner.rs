@@ -1007,6 +1007,109 @@ impl DesktopOutlinerState {
         )
     }
 
+    fn walk_local_vault_pages_dir(
+        abs_dir: &Path,
+        rel_dir: &str,
+        depth: usize,
+        out: &mut Vec<String>,
+    ) {
+        if depth > 4 || out.len() >= srx_editor::outliner::MAX_NAMESPACE_NODES {
+            return;
+        }
+        let Ok(dmeta) = std::fs::symlink_metadata(abs_dir) else {
+            return;
+        };
+        if dmeta.file_type().is_symlink() || !dmeta.file_type().is_dir() {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(abs_dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if out.len() >= srx_editor::outliner::MAX_NAMESPACE_NODES {
+                break;
+            }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with('.') || name.contains('/') || name.contains('\\') {
+                continue;
+            }
+            let full = entry.path();
+            let Ok(fmeta) = std::fs::symlink_metadata(&full) else {
+                continue;
+            };
+            if fmeta.file_type().is_symlink() {
+                continue;
+            }
+            let rel = format!("{rel_dir}/{name}");
+            if fmeta.file_type().is_dir() {
+                Self::walk_local_vault_pages_dir(&full, &rel, depth.saturating_add(1), out);
+            } else if fmeta.file_type().is_file()
+                && (name.ends_with(".md") || name.ends_with(".org"))
+            {
+                out.push(rel);
+            }
+        }
+    }
+
+    fn list_local_vault_page_rel_paths(vault_root: &Path) -> Vec<String> {
+        let settings = read_configured_vault_settings(Some(vault_root));
+        let pages_dir = settings.pages_dir.trim_matches('/');
+        if pages_dir.is_empty()
+            || pages_dir.contains('\\')
+            || pages_dir
+                .split('/')
+                .any(|seg| seg.is_empty() || seg.starts_with('.') || seg == "..")
+        {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        Self::walk_local_vault_pages_dir(&vault_root.join(pages_dir), pages_dir, 0, &mut out);
+        out.sort();
+        out
+    }
+
+    /// Returns cumulative namespace breadcrumbs for the active document.
+    pub fn active_namespace_breadcrumbs(&self) -> Vec<srx_editor::outliner::NamespaceCrumb> {
+        let Some(slug) = srx_editor::outliner::namespace_slug_from_rel_path(&self.active_rel_path)
+        else {
+            return Vec::new();
+        };
+        srx_editor::outliner::namespace_breadcrumbs(&slug)
+    }
+
+    /// Returns the namespace hierarchy tree for the active document within the local vault.
+    pub fn active_namespace_hierarchy(&self) -> srx_editor::outliner::NamespaceHierarchy {
+        let Some(root) = self.vault_root.as_deref() else {
+            return srx_editor::outliner::NamespaceHierarchy::default();
+        };
+        let Some(slug) = srx_editor::outliner::namespace_slug_from_rel_path(&self.active_rel_path)
+        else {
+            return srx_editor::outliner::NamespaceHierarchy::default();
+        };
+        let rel_paths = Self::list_local_vault_page_rel_paths(root);
+        srx_editor::outliner::collect_namespace_hierarchy(&slug, rel_paths)
+    }
+
+    /// Opens the immediate parent namespace page for the active document, if any.
+    pub fn open_namespace_parent(&mut self) -> Result<Option<String>, String> {
+        let Some(slug) = srx_editor::outliner::namespace_slug_from_rel_path(&self.active_rel_path)
+        else {
+            return Ok(None);
+        };
+        let Some(parent) = srx_editor::outliner::parent_namespace_slug(&slug) else {
+            return Ok(None);
+        };
+        self.open_note_ref(&srx_kit::SrxRefUri::Note {
+            page: parent,
+            block_id: None,
+        })
+        .map(Some)
+    }
+
     /// Scans the active buffer and configured `pages_dir` (`<= 128` files) for unique template names.
     pub fn refresh_available_templates(&mut self) {
         let mut names = Vec::new();
@@ -6123,6 +6226,47 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         let hits = st.find_unlinked_alias_mentions_in_vault();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].src_rel_path, "pages/mention.md");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpui_namespace_breadcrumbs_hierarchy_and_parent_navigation_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-gpui-ns-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("arch.md"), "- ArchRoot\n");
+        let _ = std::fs::write(pages.join("arch___net.md"), "- ArchNet\n");
+        let _ = std::fs::write(pages.join("arch___net___tls.md"), "- ArchTls\n");
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
+        st.load_document_from_disk("pages/arch.md", "- ArchRoot\n", true);
+        let h = st.active_namespace_hierarchy();
+        assert_eq!(h.children.len(), 2);
+        assert_eq!(h.children[0].slug, "arch/net");
+        assert_eq!(h.children[1].slug, "arch/net/tls");
+        assert_eq!(st.open_namespace_parent().ok(), Some(None));
+
+        st.load_document_from_disk("pages/arch___net___tls.md", "- ArchTls\n", true);
+        let crumbs = st.active_namespace_breadcrumbs();
+        assert_eq!(crumbs.len(), 3);
+        assert_eq!(crumbs[1].full_slug, "arch/net");
+        assert_eq!(
+            st.open_namespace_parent().ok(),
+            Some(Some("pages/arch___net.md".to_owned()))
+        );
+        assert_eq!(
+            st.open_namespace_parent().ok(),
+            Some(Some("pages/arch.md".to_owned()))
+        );
+        assert_eq!(st.open_namespace_parent().ok(), Some(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

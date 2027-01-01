@@ -3609,6 +3609,79 @@ pub fn dispatch_submitted_line(
             }
             return TuiLoopAction::Continue;
         }
+        "/ns" => {
+            let arg = rest.trim();
+            if arg.eq_ignore_ascii_case("up") {
+                let Some(root) = workspace_root else {
+                    app.push_chat_line("[ns] no workspace root");
+                    return TuiLoopAction::Continue;
+                };
+                match app.outliner.open_namespace_parent(root) {
+                    Ok(Some(rel)) => app.push_chat_line(&format!(
+                        "[ns] opened {}",
+                        crate::outliner::scrub_tui_text(&rel)
+                    )),
+                    Ok(None) => app.push_chat_line("[ns] no parent namespace"),
+                    Err(err) => app
+                        .push_chat_line(&format!("[ns] {}", crate::outliner::scrub_tui_text(&err))),
+                }
+            } else if arg.eq_ignore_ascii_case("tree") || arg.starts_with("tree ") {
+                let prefix = arg.strip_prefix("tree").map(str::trim).unwrap_or("");
+                let h = app.outliner.namespace_hierarchy(Some(prefix));
+                if h.children.is_empty() {
+                    app.push_chat_line("[ns] no namespace pages found");
+                } else {
+                    let rendered = srx_editor::outliner::format_namespace_tree(&h);
+                    let lines: Vec<String> = rendered
+                        .lines()
+                        .take(64)
+                        .map(|line| format!("[ns] {}", crate::outliner::scrub_tui_text(line)))
+                        .collect();
+                    for line in lines {
+                        app.push_chat_line(&line);
+                    }
+                }
+            } else if arg.is_empty() {
+                let crumbs = app.outliner.active_namespace_breadcrumbs();
+                let mut lines: Vec<String> = Vec::new();
+                if crumbs.len() > 1 {
+                    let trail = crumbs
+                        .iter()
+                        .map(|c| c.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    lines.push(format!("[ns] {}", crate::outliner::scrub_tui_text(&trail)));
+                }
+                let h = app.outliner.namespace_hierarchy(None);
+                if h.children.is_empty() {
+                    lines.push("[ns] no namespace children".to_owned());
+                } else {
+                    let rendered = srx_editor::outliner::format_namespace_tree(&h);
+                    for line in rendered.lines().take(64) {
+                        lines.push(format!("[ns] {}", crate::outliner::scrub_tui_text(line)));
+                    }
+                }
+                for line in lines {
+                    app.push_chat_line(&line);
+                }
+            } else {
+                let h = app.outliner.namespace_hierarchy(Some(arg));
+                if h.children.is_empty() {
+                    app.push_chat_line("[ns] no namespace children");
+                } else {
+                    let rendered = srx_editor::outliner::format_namespace_tree(&h);
+                    let lines: Vec<String> = rendered
+                        .lines()
+                        .take(64)
+                        .map(|line| format!("[ns] {}", crate::outliner::scrub_tui_text(line)))
+                        .collect();
+                    for line in lines {
+                        app.push_chat_line(&line);
+                    }
+                }
+            }
+            return TuiLoopAction::Continue;
+        }
         "/favorite" => {
             if let Some(root) = workspace_root {
                 match app.outliner.toggle_favorite_active_page(root) {

@@ -3150,6 +3150,41 @@ mod unix_web_outliner_live_e2e {
         assert!(alias_ssr.body.contains("Unlinked Alias Mentions"));
         assert!(alias_ssr.body.contains("alias_mention"));
         assert!(!alias_ssr.body.contains("ghp_555555"));
+
+        // Wave 42: namespace breadcrumbs and hierarchy tree on /notes/<ns> (honors pages_dir = "notes").
+        let ns_dir = vault.0.join(&persisted.pages_dir);
+        fs::create_dir_all(&ns_dir).unwrap_or_else(|e| panic!("mkdir ns_dir: {e}"));
+        fs::write(ns_dir.join("arch.md"), "- ArchRoot\n")
+            .unwrap_or_else(|e| panic!("write arch: {e}"));
+        fs::write(ns_dir.join("arch___net.md"), "- ArchNet\n")
+            .unwrap_or_else(|e| panic!("write arch___net: {e}"));
+        fs::write(ns_dir.join("arch___net___tls.md"), "- ArchTls\n")
+            .unwrap_or_else(|e| panic!("write arch___net___tls: {e}"));
+        let ns_root = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/notes/arch",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&ns_root, "GET /notes/arch");
+        assert!(ns_root.body.contains("Namespace Hierarchy (2)"));
+        assert!(ns_root.body.contains("/notes/arch/net"));
+        assert!(ns_root.body.contains("/notes/arch/net/tls"));
+        let ns_leaf = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/notes/arch/net/tls",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&ns_leaf, "GET /notes/arch/net/tls");
+        assert!(ns_leaf.body.contains("<nav class=\"ns-breadcrumbs\""));
+        assert!(ns_leaf.body.contains("href=\"/notes/arch\""));
+        assert!(ns_leaf.body.contains("href=\"/notes/arch/net\""));
+        assert!(ns_leaf.body.contains("<strong>tls</strong>"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

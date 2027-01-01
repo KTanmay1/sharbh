@@ -2875,6 +2875,169 @@ where
     hits
 }
 
+/// Maximum number of segments allowed in a Logseq namespace hierarchy path.
+pub const MAX_NAMESPACE_DEPTH: usize = 16;
+/// Maximum number of page nodes returned in a namespace hierarchy listing.
+pub const MAX_NAMESPACE_NODES: usize = 512;
+
+/// One clickable breadcrumb segment in a Logseq namespace path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespaceCrumb {
+    pub label: String,
+    pub full_slug: String,
+}
+
+/// One descendant page node inside a [`NamespaceHierarchy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespaceNode {
+    pub slug: String,
+    pub rel_path: String,
+    pub leaf: String,
+    pub depth: usize,
+    pub direct_child: bool,
+}
+
+/// Namespace breadcrumb trail and sorted descendant hierarchy for a page or prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamespaceHierarchy {
+    pub prefix: String,
+    pub breadcrumbs: Vec<NamespaceCrumb>,
+    pub children: Vec<NamespaceNode>,
+}
+
+/// Extracts a normalized namespace page slug from a vault-relative `.md`/`.org` page path.
+///
+/// Rejects journals, traversal, backslashes, hidden segments, control/invisible characters,
+/// and paths deeper than [`MAX_NAMESPACE_DEPTH`].
+pub fn namespace_slug_from_rel_path(rel_path: &str) -> Option<String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(srx_proto::is_invisible_or_control)
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+    {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || p.starts_with('.') || *p == "..")
+    {
+        return None;
+    }
+    if parts
+        .first()
+        .is_some_and(|p| p.eq_ignore_ascii_case("journals"))
+    {
+        return None;
+    }
+    let without_ext = trimmed
+        .strip_suffix(".md")
+        .or_else(|| trimmed.strip_suffix(".org"))?;
+    let body = match without_ext.split_once('/') {
+        Some((_dir, rest)) => rest,
+        None => without_ext,
+    };
+    let norm = normalize_page_slug(&body.replace("___", "/")).ok()?;
+    let depth = norm.split('/').count();
+    if depth == 0 || depth > MAX_NAMESPACE_DEPTH {
+        return None;
+    }
+    Some(norm)
+}
+
+/// Builds cumulative breadcrumb segments for a Logseq namespace slug.
+pub fn namespace_breadcrumbs(slug: &str) -> Vec<NamespaceCrumb> {
+    let Ok(norm) = normalize_page_slug(slug) else {
+        return Vec::new();
+    };
+    let mut crumbs = Vec::new();
+    let mut acc = String::new();
+    for seg in norm.split('/').take(MAX_NAMESPACE_DEPTH) {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        crumbs.push(NamespaceCrumb {
+            label: seg.to_owned(),
+            full_slug: acc.clone(),
+        });
+    }
+    crumbs
+}
+
+/// Returns the immediate parent namespace slug, or `None` for a root-level page.
+pub fn parent_namespace_slug(slug: &str) -> Option<String> {
+    let norm = normalize_page_slug(slug).ok()?;
+    norm.rsplit_once('/').map(|(parent, _)| parent.to_owned())
+}
+
+/// Collects breadcrumbs and sorted descendant nodes for `prefix` across vault-relative paths.
+pub fn collect_namespace_hierarchy<I, S>(prefix: &str, rel_paths: I) -> NamespaceHierarchy
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw_prefix = prefix.trim();
+    let (norm_prefix, breadcrumbs, match_prefix) = if raw_prefix.is_empty() {
+        (String::new(), Vec::new(), None)
+    } else {
+        let Ok(norm) = normalize_page_slug(raw_prefix) else {
+            return NamespaceHierarchy::default();
+        };
+        let crumbs = namespace_breadcrumbs(&norm);
+        let match_p = format!("{norm}/");
+        (norm, crumbs, Some(match_p))
+    };
+    let mut map: std::collections::BTreeMap<String, NamespaceNode> =
+        std::collections::BTreeMap::new();
+    for item in rel_paths {
+        if map.len() >= MAX_NAMESPACE_NODES {
+            break;
+        }
+        let rel = item.as_ref();
+        let Some(slug) = namespace_slug_from_rel_path(rel) else {
+            continue;
+        };
+        let depth = match &match_prefix {
+            Some(mp) => {
+                let Some(tail) = slug.strip_prefix(mp.as_str()) else {
+                    continue;
+                };
+                if tail.is_empty() {
+                    continue;
+                }
+                tail.matches('/').count()
+            }
+            None => slug.matches('/').count(),
+        };
+        let leaf = slug.rsplit('/').next().unwrap_or(&slug).to_owned();
+        map.entry(slug.clone()).or_insert_with(|| NamespaceNode {
+            slug,
+            rel_path: rel.to_owned(),
+            leaf,
+            depth,
+            direct_child: depth == 0,
+        });
+    }
+    NamespaceHierarchy {
+        prefix: norm_prefix,
+        breadcrumbs,
+        children: map.into_values().collect(),
+    }
+}
+
+/// Renders a [`NamespaceHierarchy`]'s children as an indented plain-text tree.
+pub fn format_namespace_tree(hierarchy: &NamespaceHierarchy) -> String {
+    let mut lines = Vec::with_capacity(hierarchy.children.len());
+    for node in &hierarchy.children {
+        let indent = "  ".repeat(node.depth.min(MAX_NAMESPACE_DEPTH));
+        lines.push(format!("{indent}- {} ({})", node.slug, node.rel_path));
+    }
+    lines.join("\n")
+}
+
 /// Splits a focused bullet or Org headline body at `split_body_byte` into two siblings.
 pub fn split_block_edit(
     text: &str,
@@ -6698,5 +6861,55 @@ mod tests {
         assert_eq!(hits[0].src_rel_path, "pages/notes.md");
         assert_eq!(hits[0].block_idx, 0);
         assert_eq!(hits[0].alias, "mvp");
+    }
+
+    #[test]
+    fn namespace_breadcrumbs_parent_and_hierarchy_handle_triple_underscore_nested_and_journals() {
+        assert_eq!(
+            namespace_slug_from_rel_path("pages/arch___net___tls.md").as_deref(),
+            Some("arch/net/tls")
+        );
+        assert_eq!(
+            namespace_slug_from_rel_path("pages/arch/net/quic.org").as_deref(),
+            Some("arch/net/quic")
+        );
+        assert_eq!(namespace_slug_from_rel_path("journals/2027_01_01.md"), None);
+        assert_eq!(namespace_slug_from_rel_path("pages/../secret.md"), None);
+        assert_eq!(namespace_slug_from_rel_path("pages/.hidden.md"), None);
+        assert_eq!(
+            parent_namespace_slug("arch/net/tls").as_deref(),
+            Some("arch/net")
+        );
+        assert_eq!(parent_namespace_slug("arch"), None);
+
+        let crumbs = namespace_breadcrumbs("arch/net/tls");
+        assert_eq!(crumbs.len(), 3);
+        assert_eq!(crumbs[0].label, "arch");
+        assert_eq!(crumbs[0].full_slug, "arch");
+        assert_eq!(crumbs[1].full_slug, "arch/net");
+        assert_eq!(crumbs[2].full_slug, "arch/net/tls");
+
+        let paths = [
+            "pages/arch.md",
+            "pages/arch___net.md",
+            "pages/arch___net___tls.md",
+            "pages/arch/net/quic.org",
+            "pages/other.md",
+            "journals/2027_01_01.md",
+        ];
+        let h = collect_namespace_hierarchy("arch", paths);
+        assert_eq!(h.prefix, "arch");
+        assert_eq!(h.children.len(), 3);
+        assert_eq!(h.children[0].slug, "arch/net");
+        assert!(h.children[0].direct_child);
+        assert_eq!(h.children[0].depth, 0);
+        assert_eq!(h.children[1].slug, "arch/net/quic");
+        assert!(!h.children[1].direct_child);
+        assert_eq!(h.children[1].depth, 1);
+        assert_eq!(h.children[2].slug, "arch/net/tls");
+        let tree = format_namespace_tree(&h);
+        assert!(tree.contains("- arch/net (pages/arch___net.md)"));
+        assert!(tree.contains("  - arch/net/quic (pages/arch/net/quic.org)"));
+        assert!(tree.contains("  - arch/net/tls (pages/arch___net___tls.md)"));
     }
 }

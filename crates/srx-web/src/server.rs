@@ -2242,9 +2242,13 @@ fn dispatch(
                             &rel_path,
                             &markdown,
                         );
+                        let ns_hierarchy = crate::outliner::build_web_namespace_hierarchy(
+                            workspace_dir,
+                            &rel_path,
+                        );
                         HttpResponse::html(
                             200,
-                            crate::outliner::render_journal_page_full_with_aliases(
+                            crate::outliner::render_journal_page_full_with_hierarchy(
                                 &rel_path,
                                 &markdown,
                                 backlinks.as_ref(),
@@ -2257,6 +2261,7 @@ fn dispatch(
                                 zoom_block,
                                 &transclusions,
                                 &alias_mentions,
+                                Some(&ns_hierarchy),
                             ),
                         )
                     } else {
