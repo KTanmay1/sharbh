@@ -405,6 +405,10 @@ pub enum MobileRequest {
     TerminalApplyReadV2 {
         resp: srx_proto::SessionReadV2Resp,
     },
+    SyncHostDiscovery {
+        snapshot: MobileHostDiscoverySnapshot,
+    },
+    GetHostDiscovery,
 }
 
 /// Coarse response envelope returned by `srx_mobile_send_frame`.
@@ -522,6 +526,13 @@ pub enum MobileResponse {
         alt_latched: bool,
         meta_latched: bool,
     },
+    HostDiscoveryUpdated {
+        discovery_epoch: u64,
+        account_count: usize,
+    },
+    HostDiscoveryState {
+        snapshot: MobileHostDiscoverySnapshot,
+    },
 }
 
 /// Event emitted to host UIs via `srx_mobile_poll_event`.
@@ -574,6 +585,35 @@ pub enum MobileEvent {
         request_id: String,
         kind: u8,
     },
+    HostDiscoveryEpochChanged {
+        discovery_epoch: u64,
+        account_count: u16,
+    },
+}
+
+/// Non-PII discovered account row carried inside `MobileHostDiscoverySnapshot`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobileHostDiscoveryAccountDto {
+    pub account_fp: String,
+    pub provider: String,
+    pub handle_label: String,
+    pub observed: String,
+    pub verdict: String,
+    pub usage_source: String,
+}
+
+/// Ephemeral offline host discovery summary carried over the mobile `postcard` bus.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobileHostDiscoverySnapshot {
+    pub discovery_epoch: u64,
+    pub probe_stage: String,
+    pub path_entry_count: u16,
+    pub ssh_key_count: u16,
+    pub proxy_hint_count: u16,
+    pub git_identity_present: bool,
+    pub accounts: Vec<MobileHostDiscoveryAccountDto>,
 }
 
 /// One daemon-projected terminal row sent to mobile companions (`OSC 52` stripped).
@@ -914,6 +954,12 @@ impl std::fmt::Debug for MobileRequest {
                 .field("data_bytes", &resp.data_utf8.len())
                 .field("alive", &resp.alive)
                 .finish(),
+            Self::SyncHostDiscovery { snapshot } => f
+                .debug_struct("SyncHostDiscovery")
+                .field("discovery_epoch", &snapshot.discovery_epoch)
+                .field("accounts", &snapshot.accounts.len())
+                .finish(),
+            Self::GetHostDiscovery => f.write_str("GetHostDiscovery"),
         }
     }
 }

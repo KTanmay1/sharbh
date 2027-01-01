@@ -102,7 +102,8 @@ fn is_control_event(ev: &MobileEvent) -> bool {
         | MobileEvent::BgTasksUpdated { .. }
         | MobileEvent::WorkerHealthChanged { .. }
         | MobileEvent::SrsDueUpdated { .. }
-        | MobileEvent::RoamUpdated { .. } => false,
+        | MobileEvent::RoamUpdated { .. }
+        | MobileEvent::HostDiscoveryEpochChanged { .. } => false,
     }
 }
 
@@ -196,6 +197,26 @@ fn sanitize_quota_pool_snapshot(
     snap
 }
 
+fn sanitize_host_discovery_snapshot(
+    matcher: &LinearSecretMatcher,
+    mut snap: crate::MobileHostDiscoverySnapshot,
+) -> crate::MobileHostDiscoverySnapshot {
+    snap.probe_stage = sanitize_mobile_label(matcher, &snap.probe_stage, 32);
+    snap.path_entry_count = snap.path_entry_count.min(128);
+    snap.ssh_key_count = snap.ssh_key_count.min(64);
+    snap.proxy_hint_count = snap.proxy_hint_count.min(16);
+    snap.accounts.truncate(MAX_QUOTA_SYNC_ROWS);
+    for a in &mut snap.accounts {
+        a.account_fp = sanitize_mobile_label(matcher, &a.account_fp, 64);
+        a.provider = sanitize_mobile_label(matcher, &a.provider, 64);
+        a.handle_label = sanitize_mobile_label(matcher, &a.handle_label, 64);
+        a.observed = sanitize_mobile_label(matcher, &a.observed, 32);
+        a.verdict = sanitize_mobile_label(matcher, &a.verdict, 32);
+        a.usage_source = sanitize_mobile_label(matcher, &a.usage_source, 32);
+    }
+    snap
+}
+
 struct MobileSession {
     drafts: OfflineDraftQueue,
     terminal: crate::PredictiveTerminalState,
@@ -209,6 +230,7 @@ struct MobileSession {
     appearance: crate::MobileAppearanceState,
     quota_pool: crate::MobileQuotaPoolSnapshot,
     last_notified_quota_rev: u64,
+    host_discovery: crate::MobileHostDiscoverySnapshot,
     bg_tasks: crate::MobileBgTasksSummary,
     media_meta: Option<crate::MobileMediaMeta>,
     worker_health: crate::MobileWorkerHealth,
@@ -246,6 +268,7 @@ impl MobileSession {
             appearance: crate::MobileAppearanceState::default(),
             quota_pool: crate::MobileQuotaPoolSnapshot::default(),
             last_notified_quota_rev: 0,
+            host_discovery: crate::MobileHostDiscoverySnapshot::default(),
             bg_tasks: crate::MobileBgTasksSummary::default(),
             media_meta: None,
             worker_health: crate::MobileWorkerHealth {
@@ -1275,6 +1298,56 @@ pub unsafe extern "C" fn srx_mobile_send_frame(
                     alt_latched: session.terminal.alt_latched,
                     meta_latched: session.terminal.meta_latched,
                 })
+            }
+            MobileRequest::SyncHostDiscovery { snapshot } => {
+                if session.surface == crate::SurfaceKind::TvKiosk {
+                    Err(MobileError::TvRemoteConfirmRejected)
+                } else {
+                    let prev_epoch = session.host_discovery.discovery_epoch;
+                    if snapshot.discovery_epoch < prev_epoch {
+                        Err(MobileError::Codec(
+                            "stale discovery_epoch rollback rejected".to_owned(),
+                        ))
+                    } else {
+                        let clean = sanitize_host_discovery_snapshot(&session.secrets, snapshot);
+                        let discovery_epoch = clean.discovery_epoch;
+                        let account_count = clean.accounts.len();
+                        session.host_discovery = clean;
+                        let cur = session.next_sync_cursor;
+                        session.next_sync_cursor = session.next_sync_cursor.saturating_add(1);
+                        if session.sync_log.len() >= MAX_SYNC_LOG_ENTRIES {
+                            let _ = session.sync_log.pop_front();
+                        }
+                        session.sync_log.push_back(crate::MobileSyncBatchItem {
+                            cursor: cur,
+                            kind: "host_discovery".to_owned(),
+                            summary: sanitize_mobile_label(
+                                &session.secrets,
+                                &format!("epoch={discovery_epoch} accts={account_count}"),
+                                256,
+                            ),
+                        });
+                        if discovery_epoch != prev_epoch {
+                            session.push_event(MobileEvent::HostDiscoveryEpochChanged {
+                                discovery_epoch,
+                                account_count: u16::try_from(account_count).unwrap_or(u16::MAX),
+                            });
+                        }
+                        Ok(MobileResponse::HostDiscoveryUpdated {
+                            discovery_epoch,
+                            account_count,
+                        })
+                    }
+                }
+            }
+            MobileRequest::GetHostDiscovery => {
+                if session.surface == crate::SurfaceKind::TvKiosk {
+                    Err(MobileError::TvRemoteConfirmRejected)
+                } else {
+                    Ok(MobileResponse::HostDiscoveryState {
+                        snapshot: session.host_discovery.clone(),
+                    })
+                }
             }
         };
 
@@ -3637,6 +3710,117 @@ mod tests {
                 "expected kiosk reject for op={op:#x}"
             );
         }
+
+        assert_eq!(srx_mobile_destroy(handle), SRX_MOBILE_OK);
+        Ok(())
+    }
+
+    #[test]
+    fn host_discovery_sync_enforces_monotonic_epoch_caps_scrub_and_kiosk_deny()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let handle = srx_mobile_create();
+        assert_ne!(handle, 0);
+
+        let mut accounts = Vec::new();
+        for i in 0..70 {
+            accounts.push(crate::MobileHostDiscoveryAccountDto {
+                account_fp: format!("fp-{i}"),
+                provider: "anthropic".to_owned(),
+                handle_label: format!("lbl-sk-ant-api03-1234567890abcdef1234567890-{i}"),
+                observed: "ActiveLocal".to_owned(),
+                verdict: "Allowed".to_owned(),
+                usage_source: "none".to_owned(),
+            });
+        }
+        let snap = crate::MobileHostDiscoverySnapshot {
+            discovery_epoch: 5,
+            probe_stage: "FullReady".to_owned(),
+            path_entry_count: 200,
+            ssh_key_count: 80,
+            proxy_hint_count: 32,
+            git_identity_present: true,
+            accounts,
+        };
+        let resp = send_roundtrip(handle, &MobileRequest::SyncHostDiscovery { snapshot: snap })?;
+        assert_eq!(
+            resp,
+            MobileResponse::HostDiscoveryUpdated {
+                discovery_epoch: 5,
+                account_count: 64,
+            }
+        );
+
+        let mut ev_ptr: *mut u8 = ptr::null_mut();
+        let mut ev_len: usize = 0;
+        // SAFETY: Output pointers are valid, aligned, writable, and distinct.
+        #[allow(unsafe_code)]
+        let rc = unsafe { srx_mobile_poll_event(handle, &mut ev_ptr, &mut ev_len) };
+        assert_eq!(rc, SRX_MOBILE_OK);
+        assert!(!ev_ptr.is_null());
+        // SAFETY: Buffer came from `srx_mobile_poll_event` and is freed once.
+        #[allow(unsafe_code)]
+        let ev: MobileEvent = unsafe {
+            let slice = std::slice::from_raw_parts(ev_ptr, ev_len);
+            let parsed = postcard::from_bytes(slice)?;
+            srx_mobile_free_buf(ev_ptr, ev_len);
+            parsed
+        };
+        assert_eq!(
+            ev,
+            MobileEvent::HostDiscoveryEpochChanged {
+                discovery_epoch: 5,
+                account_count: 64,
+            }
+        );
+        assert!(!is_control_event(&ev));
+
+        let MobileResponse::HostDiscoveryState { snapshot: stored } =
+            send_roundtrip(handle, &MobileRequest::GetHostDiscovery)?
+        else {
+            return Err("expected HostDiscoveryState".into());
+        };
+        assert_eq!(stored.discovery_epoch, 5);
+        assert_eq!(stored.accounts.len(), 64);
+        assert_eq!(stored.path_entry_count, 128);
+        assert_eq!(stored.ssh_key_count, 64);
+        assert_eq!(stored.proxy_hint_count, 16);
+        assert!(
+            !stored.accounts[0]
+                .handle_label
+                .contains("sk-ant-api03-1234567890")
+        );
+
+        let stale = crate::MobileHostDiscoverySnapshot {
+            discovery_epoch: 4,
+            ..crate::MobileHostDiscoverySnapshot::default()
+        };
+        assert!(
+            call_frame(
+                handle,
+                &MobileRequest::SyncHostDiscovery { snapshot: stale }
+            )
+            .is_err()
+        );
+
+        send_roundtrip(
+            handle,
+            &MobileRequest::SurfaceInfo {
+                surface: crate::SurfaceKind::TvKiosk,
+            },
+        )?;
+        assert!(call_frame(handle, &MobileRequest::GetHostDiscovery).is_err());
+        assert!(
+            call_frame(
+                handle,
+                &MobileRequest::SyncHostDiscovery {
+                    snapshot: crate::MobileHostDiscoverySnapshot {
+                        discovery_epoch: 6,
+                        ..crate::MobileHostDiscoverySnapshot::default()
+                    },
+                },
+            )
+            .is_err()
+        );
 
         assert_eq!(srx_mobile_destroy(handle), SRX_MOBILE_OK);
         Ok(())

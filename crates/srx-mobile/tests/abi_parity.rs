@@ -1069,7 +1069,10 @@ fn native_ui_wires_quota_pool_and_tv_kiosk_guard() {
             assert!(src.contains(token), "{name} missing {token}");
         }
     }
-    for (name, src) in [("Screens.swift", &screens_swift), ("SharbhApp.kt", &sharbh_kt)] {
+    for (name, src) in [
+        ("Screens.swift", &screens_swift),
+        ("SharbhApp.kt", &sharbh_kt),
+    ] {
         for token in [
             "\"unpin\"",
             "\"Unpin\"",
@@ -2252,6 +2255,13 @@ fn postcard_tail_discriminants_match_golden_wire_bytes() -> Result<(), Box<dyn s
                 },
             },
         ),
+        (
+            39,
+            MobileRequest::SyncHostDiscovery {
+                snapshot: srx_mobile::MobileHostDiscoverySnapshot::default(),
+            },
+        ),
+        (40, MobileRequest::GetHostDiscovery),
     ];
     for (tag, req) in req_cases {
         let bytes = postcard::to_allocvec(req)?;
@@ -2357,6 +2367,13 @@ fn postcard_tail_discriminants_match_golden_wire_bytes() -> Result<(), Box<dyn s
             MobileEvent::RoamInboxRequestReady {
                 request_id: String::new(),
                 kind: 0,
+            },
+        ),
+        (
+            14,
+            MobileEvent::HostDiscoveryEpochChanged {
+                discovery_epoch: 0,
+                account_count: 0,
             },
         ),
     ];
