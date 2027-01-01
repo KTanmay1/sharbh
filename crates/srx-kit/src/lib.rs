@@ -382,8 +382,8 @@ pub use terminal_cursor::{
 };
 pub use text::{
     OverflowBarItem, OverflowBarResult, byte_to_utf16_offset, char_display_width,
-    display_cell_width, expand_tabs, pack_overflow_bar, truncate_to_display_width, utf16_len,
-    utf16_to_byte_offset,
+    display_cell_width, expand_tabs, pack_overflow_bar, sanitize_presenter_text,
+    truncate_to_display_width, utf16_len, utf16_to_byte_offset,
 };
 pub use tv::{
     DpadDir, NormalizedTileGrid, SafeViewportRect, TV_OVERSCAN_PERCENT, TV_STALE_THRESHOLD_SECS,

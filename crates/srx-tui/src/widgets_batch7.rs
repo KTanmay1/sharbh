@@ -1,6 +1,6 @@
 //! Ratatui presenters for M3b Batch 7 `srx-kit` Prangri widget models.
 
-use crate::widgets::TuiWidgetTheme;
+use crate::widgets::{TuiWidgetTheme, sanitize_tui_text};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use srx_kit::{
@@ -13,44 +13,6 @@ const MAX_DRAWER_ROWS: usize = 128;
 const MAX_KANBAN_COLUMNS: usize = 16;
 const MAX_KANBAN_CARDS_PER_COL: usize = 64;
 const MAX_TERMINAL_ROWS: usize = 256;
-
-fn sanitize_tui_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
 
 /// Renders a [`ColorSwatchPickerModel`] with non-color `#RRGGBB` markers.
 #[must_use]

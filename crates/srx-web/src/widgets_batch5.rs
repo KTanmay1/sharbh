@@ -1,6 +1,6 @@
 //! Zero-JS, zero-inline-style HTML presenters for M3b Batch 5 `srx-kit` widget models.
 
-use crate::widgets::escape_html;
+use crate::widgets::escape_clean_html;
 use srx_kit::{
     ComboboxModel, KpiStatCardModel, SegmentedControlModel, TextAreaModel, ToastSeverity,
     TooltipPopoverModel,
@@ -10,44 +10,6 @@ const MAX_TEXT_AREA_ROWS: usize = 128;
 const MAX_COMBOBOX_ROWS: usize = 64;
 const MAX_SEGMENT_ITEMS: usize = 16;
 const MAX_KPI_SAMPLES: usize = 24;
-
-fn escape_clean_html(input: &str) -> String {
-    let mut cleaned = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        cleaned.push(ch);
-    }
-    escape_html(&cleaned)
-}
 
 const fn kpi_severity_class(severity: ToastSeverity) -> &'static str {
     match severity {

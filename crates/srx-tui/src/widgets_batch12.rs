@@ -1,6 +1,6 @@
 //! Ratatui presenters for M3b Batch 12 `srx-kit` Prangri widget models.
 
-use crate::widgets::TuiWidgetTheme;
+use crate::widgets::{TuiWidgetTheme, sanitize_tui_text};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use srx_kit::{
@@ -41,44 +41,6 @@ const MAX_CARDS: usize = 64;
 const MAX_ROWS: usize = 128;
 const MAX_BADGES: usize = 32;
 const MAX_STAGES: usize = 64;
-
-fn sanitize_tui_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if ch.is_control() || srx_proto::is_invisible_format(ch) {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
 
 /// Renders a [`RadialGaugeStripModel`] as non-color-safe ASCII percentage bar lines.
 #[must_use]

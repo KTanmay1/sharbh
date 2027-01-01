@@ -28,43 +28,7 @@ const MAX_TABLE_COLUMNS: usize = 32;
 const MAX_TABLE_ROWS: usize = 256;
 const MAX_ACCORDION_SECTIONS: usize = 64;
 
-fn sanitize_mobile_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
+pub(crate) use srx_kit::sanitize_presenter_text as sanitize_mobile_text;
 
 const fn severity_name(severity: ToastSeverity) -> &'static str {
     match severity {

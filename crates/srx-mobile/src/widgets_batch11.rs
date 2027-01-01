@@ -1,6 +1,6 @@
 //! Serializable companion widget snapshots for M3b Batch 11 `srx-kit` models.
 
-use crate::widgets::MobileSurfaceForm;
+use crate::widgets::{MobileSurfaceForm, sanitize_mobile_text};
 use serde::{Deserialize, Serialize};
 use srx_kit::{
     CopyableCodeChipModel, DualRangeSliderModel, JsonTreeInspectorModel, JsonValueKind,
@@ -9,44 +9,6 @@ use srx_kit::{
 
 const MAX_JSON_ROWS: usize = 128;
 const MAX_TRANSFER_ITEMS: usize = 128;
-
-fn sanitize_mobile_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
 
 const fn thumb_name(thumb: RangeThumb) -> &'static str {
     match thumb {

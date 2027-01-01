@@ -183,6 +183,46 @@ pub fn pack_overflow_bar(
     }
 }
 
+/// Strips ANSI CSI/OSC escape sequences, bare `ESC`, and unsafe UI characters for presenters.
+#[must_use]
+pub fn sanitize_presenter_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if crate::is_unsafe_ui_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +245,24 @@ mod tests {
             assert_eq!(display_cell_width(&s), 2, "string with U+{:04X}", ch as u32);
         }
         assert_eq!(char_display_width('😀'), 2);
+    }
+
+    #[test]
+    fn sanitize_presenter_text_strips_csi_osc_bare_esc_and_unsafe_chars() {
+        assert_eq!(sanitize_presenter_text("\x1b[31mRed\x1b[0m"), "Red");
+        assert_eq!(sanitize_presenter_text("\x1b]0;title\x07ok"), "ok");
+        assert_eq!(
+            sanitize_presenter_text("\x1b]8;;https://evil\x1b\\link"),
+            "link"
+        );
+        assert_eq!(sanitize_presenter_text("a\x1bb"), "ab");
+        assert_eq!(
+            sanitize_presenter_text("x\u{202E}\u{200B}\u{FE0F}\0\ny"),
+            "xy"
+        );
+        assert_eq!(
+            sanitize_presenter_text("Clean ASCII — UTF-8 ✓"),
+            "Clean ASCII — UTF-8 ✓"
+        );
     }
 }

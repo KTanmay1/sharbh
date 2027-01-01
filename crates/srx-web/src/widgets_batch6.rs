@@ -1,6 +1,6 @@
 //! Zero-JS, zero-inline-style HTML presenters for M3b Batch 6 `srx-kit` widget models.
 
-use crate::widgets::escape_html;
+use crate::widgets::escape_clean_html;
 use srx_kit::{
     EmptyStateCardModel, SearchFilterBarModel, SplitDividerModel, SplitTabOrientation,
     StepperWizardModel, TabPanelContainerModel, ToastSeverity,
@@ -9,44 +9,6 @@ use srx_kit::{
 const MAX_TAB_PAGES: usize = 16;
 const MAX_TAB_ROWS: usize = 128;
 const MAX_WIZARD_STEPS: usize = 16;
-
-fn escape_clean_html(input: &str) -> String {
-    let mut cleaned = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        cleaned.push(ch);
-    }
-    escape_html(&cleaned)
-}
 
 const fn empty_severity_class(severity: ToastSeverity) -> &'static str {
     match severity {

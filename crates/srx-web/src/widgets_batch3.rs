@@ -1,6 +1,6 @@
 //! Zero-JS, zero-inline-style HTML presenters for M3b Batch 3 `srx-kit` widget models.
 
-use crate::widgets::escape_html;
+use crate::widgets::escape_clean_html;
 use srx_kit::{
     ChipGroupModel, ContextMenuModel, LogLevel, LogStreamViewerModel, MenuItemKind,
     NumericStepperModel, ShortcutHelpSheetModel,
@@ -10,44 +10,6 @@ const MAX_CHIPS: usize = 64;
 const MAX_MENU_ITEMS: usize = 64;
 const MAX_LOG_ROWS: usize = 256;
 const MAX_SHORTCUT_ROWS: usize = 64;
-
-fn escape_clean_html(input: &str) -> String {
-    let mut cleaned = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        cleaned.push(ch);
-    }
-    escape_html(&cleaned)
-}
 
 const fn log_level_class(level: LogLevel) -> &'static str {
     match level {

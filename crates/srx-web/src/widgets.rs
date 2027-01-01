@@ -42,42 +42,8 @@ pub(crate) fn escape_html(input: &str) -> String {
     out
 }
 
-fn escape_clean_html(input: &str) -> String {
-    let mut cleaned = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        cleaned.push(ch);
-    }
-    escape_html(&cleaned)
+pub(crate) fn escape_clean_html(input: &str) -> String {
+    escape_html(&srx_kit::sanitize_presenter_text(input))
 }
 
 const fn severity_class(severity: ToastSeverity) -> &'static str {

@@ -1,6 +1,6 @@
 //! Ratatui presenters for M3b Batch 3 `srx-kit` Prangri widget models.
 
-use crate::widgets::TuiWidgetTheme;
+use crate::widgets::{TuiWidgetTheme, sanitize_tui_text};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use srx_kit::{
@@ -12,44 +12,6 @@ const MAX_CHIPS: usize = 64;
 const MAX_MENU_ITEMS: usize = 64;
 const MAX_LOG_ROWS: usize = 256;
 const MAX_SHORTCUT_ROWS: usize = 64;
-
-fn sanitize_tui_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if srx_kit::is_unsafe_ui_char(ch) {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
 
 /// Renders a [`NumericStepperModel`] as one non-color-safe ASCII line.
 #[must_use]

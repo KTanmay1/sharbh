@@ -1,6 +1,6 @@
 //! Zero-JS, zero-inline-style HTML presenters for M3b Batch 12 `srx-kit` widget models.
 
-use crate::widgets::escape_html;
+use crate::widgets::escape_clean_html;
 use srx_kit::{
     BentoGridModel, ComparisonMatrixModel, ComparisonMode, GaugeTone, IslandCtaCardModel,
     PipelineFlowDiagramModel, RadialGaugeStripModel,
@@ -29,14 +29,6 @@ const MAX_CARDS: usize = 64;
 const MAX_ROWS: usize = 128;
 const MAX_BADGES: usize = 32;
 const MAX_STAGES: usize = 64;
-
-fn escape_clean_html(input: &str) -> String {
-    let cleaned: String = input
-        .chars()
-        .filter(|c| !c.is_control() && !srx_proto::is_invisible_format(*c))
-        .collect();
-    escape_html(&cleaned)
-}
 
 /// Renders a [`RadialGaugeStripModel`] as zero-JS semantic HTML with `<meter>` bars.
 #[must_use]
