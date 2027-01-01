@@ -106,11 +106,8 @@ pub use daemon::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use envelopes::{EnvelopesPageModel, render_envelopes_page};
 #[cfg(not(target_arch = "wasm32"))]
-<<<<<<< HEAD
 pub use evolution::{EvolutionPageModel, render_evolution_page};
 #[cfg(not(target_arch = "wasm32"))]
-=======
->>>>>>> ddaf978ce (feat(web): add zero-JS host discovery SSR card and kiosk-guarded routes)
 pub use speculate::{SpeculatePageModel, render_speculate_page};
 #[cfg(not(target_arch = "wasm32"))]
 pub use twin::{TwinStatusPageModel, render_twin_status_page};
