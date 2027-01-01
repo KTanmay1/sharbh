@@ -168,7 +168,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/convergence.md](./design/convergence.md) — Sharbh Vyuha `v0.1.0` `44`-crate convergence architecture (`ADR-0040`).\n\
              * [design/reality.md](./design/reality.md) — Closed-loop reality-to-proof ADE architecture brief.\n\
              * [design/review.md](./design/review.md) — Review units with proof metadata (`RFC-A` / `B3-Review`).\n\
-             * [design/havo.md](./design/havo.md) — Non-normative Vyuha 18-capability and Lexicographic `HAVO` umbrella map (draft).\n\
+             * [design/havo.md](./design/havo.md) — Active non-normative Vyuha 18-capability and Lexicographic `HAVO` umbrella map.\n\
              * [design/attention.md](./design/attention.md) — Lexicographic `HAVO`, `Lane 0` `Checkers-First`, and future-cost badges (`RFC-H1`).\n\
              * [design/speculate.md](./design/speculate.md) — Opt-in AC-only Speculative Drafts and bounded `srx-dream` worker (`RFC-H1B`, draft).\n\
              * [design/checkers.md](./design/checkers.md) — `Lane 1` `.wasm` checker lifecycle, canonical `ReplayTapeV2`, and gated OCC (`RFC-H1C`).\n\
@@ -308,7 +308,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Vyuha `v0.1.0` convergence (`ADR-0040`):** [design/convergence.md](./design/convergence.md)\n\
              * **Closed-loop reality-to-proof ADE:** [design/reality.md](./design/reality.md)\n\
              * **Review units with proof metadata:** [design/review.md](./design/review.md)\n\
-             * **Vyuha 18-capability `HAVO` umbrella map (draft):** [design/havo.md](./design/havo.md)\n\
+             * **Vyuha 18-capability `HAVO` umbrella map:** [design/havo.md](./design/havo.md)\n\
              * **Lexicographic `HAVO` and future-cost badges (`RFC-H1`):** [design/attention.md](./design/attention.md)\n\
              * **Speculative Drafts and AC power gate (`RFC-H1B`, draft):** [design/speculate.md](./design/speculate.md)\n\
              * **`Lane 1` `.wasm` checkers and canonical `ReplayTapeV2` (`RFC-H1C`):** [design/checkers.md](./design/checkers.md)\n\
