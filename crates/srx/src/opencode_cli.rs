@@ -48,7 +48,7 @@ pub enum SessionsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Archive or delete a chat session.
+    /// Archive a chat session. This hides it from the list and keeps its text.
     Delete {
         session_id: String,
         #[arg(long)]
@@ -988,6 +988,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
             state_dir,
         } => {
             let session_id = validate_cli_session_id(&session_id)?;
+            let message = session_archived_message(&session_id, state_dir.as_deref());
             let dir = default_state_dir(state_dir);
             let resp: serde_json::Value = client::rpc_call(
                 &dir,
@@ -998,7 +999,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                 },
             )?;
             parse_session_delete_resp(&session_id, &resp)?;
-            println!("Session archived.");
+            println!("{message}");
         }
         SessionsAction::Move {
             session_id,
@@ -3127,6 +3128,17 @@ fn render_ascii_matrix(payload: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Result text of `sessions delete`. The command archives the chat and erases nothing.
+fn session_archived_message(session_id: &str, state_dir: Option<&Path>) -> String {
+    let dir = state_dir.map_or_else(String::new, |d| {
+        let quoted = d.display().to_string().replace('\'', "'\\''");
+        format!(" --state-dir '{quoted}'")
+    });
+    format!(
+        "Session archived. It is hidden from the list, but its text is kept. Restore it with: srx sessions unarchive {session_id}{dir}"
+    )
 }
 
 /// Guided uninstall with daemon ownership check (`FF-074`).
@@ -5905,5 +5917,18 @@ mod tests {
         assert_eq!(delta.len(), 1);
         assert_eq!(delta[0].1.env_key, "DEEPSEEK_API_KEY");
         Ok(())
+    }
+
+    #[test]
+    fn archived_message_says_the_text_is_kept_and_names_the_restore_command() {
+        let msg = super::session_archived_message("abc123", None);
+        assert!(msg.contains("its text is kept"), "{msg}");
+        assert!(msg.ends_with("srx sessions unarchive abc123"), "{msg}");
+        let msg =
+            super::session_archived_message("abc123", Some(std::path::Path::new("/a b/it's")));
+        assert!(
+            msg.ends_with("srx sessions unarchive abc123 --state-dir '/a b/it'\\''s'"),
+            "{msg}"
+        );
     }
 }
