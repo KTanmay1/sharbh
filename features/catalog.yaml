@@ -991,7 +991,6 @@ capabilities:
       - /workflows/
     adrs:
       - ADR-0049
-      - ADR-0050
     design_docs:
       - design/speculate.md
     specs:
@@ -1137,9 +1136,9 @@ capabilities:
   - id: zero-config-host-autodetect
     domain: models
     title: "Zero-Config Host Tool and Provider Discovery"
-    summary: "Proposes safe read-only discovery of installed local runtimes and provider endpoints with zero credential harvesting."
-    maturity: draft_rfc
-    target_release: draft
+    summary: "Discovers installed local runtimes and provider endpoints read-only with zero credential harvesting."
+    maturity: built_today
+    target_release: v0.1.0
     surfaces:
       - cli
       - tui
@@ -1151,10 +1150,18 @@ capabilities:
     specs:
       - specs/agent.md
       - features/defaults.md
+    freeze_ids:
+      - FF-277
     crates:
+      - srx-kernel
+      - srx-proto
       - srx-llm
       - srxd
       - srx
+    evidence:
+      - crates/srx-kernel/src/discovery.rs
+      - crates/srx-proto/src/discovery.rs
+      - crates/srxd/src/discovery.rs
 
   - id: six-stage-token-compression
     domain: models
@@ -1444,29 +1451,92 @@ capabilities:
   - id: lane1-wasm-checker-lifecycle
     domain: verification
     title: "Sandboxed Custom Checker Lifecycle and Replay"
-    summary: "Proposes contention-gated checks, canonical replay tapes, and lifecycle management for optional custom checker modules."
-    maturity: draft_rfc
-    target_release: draft
+    summary: "Runs sandboxed custom checker modules with contention-gated concurrency, canonical replay tapes, and zero-JS web review."
+    maturity: built_today
+    target_release: v0.2.0
     surfaces:
       - cli
       - tui
       - desktop
+      - web
+    parity_pages:
+      - /benchmarks/
+    adrs:
+      - ADR-0050
+    design_docs:
+      - design/checkers.md
+    specs:
+      - specs/verify.md
+      - features/checkers.md
+    freeze_ids:
+      - FF-278
+    crates:
+      - srx-proto
+      - srx-policy
+      - srx-store
+      - srx-verify
+      - srx-wasm
+      - srx-kernel
+      - srxd
+      - srx-web
+    evidence:
+      - crates/srx-store/src/checkers.rs
+      - crates/srx-policy/tests/checker_policy.rs
+
+  - id: delegated-policy-envelopes
+    domain: verification
+    title: "Delegated Policy Envelopes and Ratified Agent Contracts"
+    summary: "Scopes delegated autonomy inside signed policy envelopes with dev-to-prod feedback loops and zero-JS review controls."
+    maturity: built_today
+    target_release: v0.3.0
+    surfaces:
+      - cli
+      - tui
+      - desktop
+      - web
     parity_pages:
       - /benchmarks/
     adrs:
       - ADR-0052
     design_docs:
-      - design/checkers.md
       - design/envelopes.md
+    specs:
+      - specs/verify.md
+      - features/envelopes.md
+    freeze_ids:
+      - FF-279
+    crates:
+      - srx-proto
+      - srx-policy
+      - srx-store
+      - srx-telemetry
+      - srxd
+      - srx
+      - srx-web
+    evidence:
+      - crates/srx-store/src/envelopes.rs
+      - crates/srx-policy/tests/envelope_policy.rs
+
+  - id: offbox-gpu-lora-evolution
+    domain: verification
+    title: "Off-Box GPU Adaptation and Value Ranking Proposal"
+    summary: "Proposes optional off-box adapter training and probabilistic ranking under strict non-widening policy boundaries."
+    maturity: draft_rfc
+    target_release: draft
+    surfaces:
+      - cli
+      - desktop
+    parity_pages:
+      - /benchmarks/
+    design_docs:
       - design/evolution.md
     specs:
       - specs/verify.md
       - features/frontier.md
     crates:
       - srx-verify
-      - srx-wasm
-      - srx-kernel
-      - srxd
+      - srx-llm
+      - srx-cluster
 
   - id: git3-cow-worktrees
     domain: vcs
@@ -1733,6 +1803,7 @@ capabilities:
       - FF-075
       - FF-076
       - FF-077
+      - FF-280
       - FF-079
       - FF-141
       - FF-268
