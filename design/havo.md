@@ -5,7 +5,7 @@
 * **Status:** Draft (Non-Normative Multi-Horizon Umbrella Map)
 * **Date:** `2026-12-31`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **References:** [Design Index](./README.md) | [Vyuha Consolidation](./vyuha.md) | [Convergence](./convergence.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [RFC-H1C Checkers](./checkers.md) | [RFC-H2 Envelopes](./envelopes.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Review Units (RFC-A)](./review.md) | [Contracts (RFC-B)](./contracts.md) | [Reproducers (RFC-C1)](./repro.md) | [Runtime Twins (RFC-C2)](./twin.md) | [Frontier](./frontier.md) | [Reality-to-Proof](./reality.md) | [Multica Parity](./multica.md) | [Edge Ingress](./ingress.md) | [Enterprise](./enterprise.md) | [Business Model](./business.md) | [Roadmap](./roadmap.md) | [ADR-0007: Sandbox](../adr/0007-sandbox.md) | [ADR-0009: Shulni](../adr/0009-shulini.md) | [ADR-0020: Commercial](../adr/0020-commercial.md) | [ADR-0033: Mandrh](../adr/0033-mandrh.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0042: Bootstrap](../adr/0042-bootstrap.md) | [ADR-0044: Multica](../adr/0044-multica.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0046: Ingress](../adr/0046-ingress.md) | [ADR-0047: Studios](../adr/0047-studios.md) | [ADR-0048: Twins](../adr/0048-twin.md) | [ADR-0049: Speculate](../adr/0049-speculate.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
+* **References:** [Design Index](./README.md) | [Vyuha Consolidation](./vyuha.md) | [Convergence](./convergence.md) | [RFC-H1 Attention](./attention.md) | [RFC-H1B Speculate](./speculate.md) | [RFC-H1C Checkers](./checkers.md) | [RFC-H2 Envelopes](./envelopes.md) | [RFC-H3 Evolution](./evolution.md) | [Checkpoint 0C Bootstrap](./bootstrap.md) | [Review Units (RFC-A)](./review.md) | [Contracts (RFC-B)](./contracts.md) | [Reproducers (RFC-C1)](./repro.md) | [Runtime Twins (RFC-C2)](./twin.md) | [Frontier](./frontier.md) | [Reality-to-Proof](./reality.md) | [Multica Parity](./multica.md) | [Edge Ingress](./ingress.md) | [Enterprise](./enterprise.md) | [Business Model](./business.md) | [Roadmap](./roadmap.md) | [ADR-0007: Sandbox](../adr/0007-sandbox.md) | [ADR-0009: Shulni](../adr/0009-shulini.md) | [ADR-0020: Commercial](../adr/0020-commercial.md) | [ADR-0033: Mandrh](../adr/0033-mandrh.md) | [ADR-0034: Rings](../adr/0034-rings.md) | [ADR-0038: Frontier](../adr/0038-frontier.md) | [ADR-0040: Convergence](../adr/0040-convergence.md) | [ADR-0041: Schema](../adr/0041-schema.md) | [ADR-0042: Bootstrap](../adr/0042-bootstrap.md) | [ADR-0044: Multica](../adr/0044-multica.md) | [ADR-0045: Attention](../adr/0045-attention.md) | [ADR-0046: Ingress](../adr/0046-ingress.md) | [ADR-0047: Studios](../adr/0047-studios.md) | [ADR-0048: Twins](../adr/0048-twin.md) | [ADR-0049: Speculate](../adr/0049-speculate.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md)
 
 ---
 
@@ -36,14 +36,14 @@ This document is the non-normative umbrella map for all `18` **Sharbh Vyuha** se
 
 > **Non-Normative Rule:** This document defines zero `CREATE TABLE` DDL, allocates zero `CapFlags` bits, assigns zero `rpc_kind` opcodes, and proposes zero new Track A crates. Owning RFCs and ADRs hold all normative contracts.
 
-### Live `origin/main` Baseline (`90f8ab9d5`)
+### Live `origin/main` Baseline (`e9c922a52`)
 
 * **Workspace freeze:** `44` pure-Rust Track A crates across `L0`–`L4` with zero upward Cargo edges ([ADR-0034](../adr/0034-rings.md), [ADR-0040](../adr/0040-convergence.md)).
 * **Daemon budget:** `L0` `srxd` targets `< 50 MiB` idle RSS and `< 150 ms` cold start on `16 GiB` laptops.
 * **Audit store:** `srx-audit.db` remains frozen at `user_version = 1` with append-only hash chains and `< 4 KiB` RFC 8785 JCS pointers.
-* **Kernel schema ladder:** `KERNEL_SCHEMA_VERSION = 24` (`97` `STRICT` tables, [ADR-0049](../adr/0049-speculate.md)). Next migrations target `KERNEL_V25_DDL` (`99` tables, [checkers.md](./checkers.md)) and `KERNEL_V26_DDL` (`102` tables, [envelopes.md](./envelopes.md)).
+* **Kernel schema ladder:** `KERNEL_SCHEMA_VERSION = 24` (`97` `STRICT` tables, [ADR-0049](../adr/0049-speculate.md)). Next migrations target `KERNEL_V25_DDL` (`99` tables, [checkers.md](./checkers.md)), `KERNEL_V26_DDL` (`102` tables, [envelopes.md](./envelopes.md)), and `KERNEL_V27_DDL` (`105` tables, [evolution.md](./evolution.md)).
 * **Wire budget:** `CapFlags` uses `52/64` bits (`1 << 0..=1 << 51`). All new Vyuha capabilities spend `0` primary `CapFlags` bits and negotiate via UTF-8 tokens in `EXT_TAG_CAP_EXT_V2 = 0x0009`.
-* **Opcode budget:** `HAVO_RANGE` occupies `0x0DF0..=0x0DF5`. Tail `0x0DF6..=0x0DFF` stays free (`0x0DF6..=0x0DF8` drafted in [checkers.md](./checkers.md); `0x0DF9..=0x0DFF` drafted in [envelopes.md](./envelopes.md)). `DREAM` block `0x0BE0..=0x0BFF` hosts `0x0BE0..=0x0BE3` ([ADR-0049](../adr/0049-speculate.md)).
+* **Opcode budget:** `HAVO_RANGE` occupies `0x0DF0..=0x0DF5`. Tail `0x0DF6..=0x0DFF` stays free (`0x0DF6..=0x0DF8` drafted in [checkers.md](./checkers.md); `0x0DF9..=0x0DFF` drafted in [envelopes.md](./envelopes.md)). `DREAM` block `0x0BE0..=0x0BFF` hosts `0x0BE0..=0x0BE3` ([ADR-0049](../adr/0049-speculate.md)) with `0x0BE4..=0x0BE9` drafted in [evolution.md](./evolution.md).
 * **Landed Track A milestones:** `ADR-0038` (`Accepted`), `RFC-A` (`design/review.md`, `review_proof.rs`, `Lane::Control`/`Lane::Serial` routing for `0x0DDB`/`0x0DDA`), `RFC-B` (`design/contracts.md`, `KERNEL_V17_DDL`, `0x0DE5..=0x0DEA`), `RFC-C1` (`design/repro.md`, `KERNEL_V19_DDL`, `0x0DBC..=0x0DBF`), `RFC-C2` (`design/twin.md`, `ADR-0048`, `EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`), `ADR-0044` (`design/multica.md`, `KERNEL_V20_DDL`), `RFC-H1` (`design/attention.md`, `ADR-0045`, `KERNEL_V21_DDL`, taste hardening `50f2a5765`), Checkpoint `0C` (`design/bootstrap.md`, `ADR-0042`, Waves `1–2B` with Round 1 hardening `8a9fa51a1`), `ADR-0046` (`design/ingress.md`, `KERNEL_V22_DDL`, `EXT_CAP_EDGE_INGRESS_V1`, `0x0148..=0x014F`), and `ADR-0047` (`studios`).
 * **Open pre-Horizon-2 baseline seams:** `crates/srx-verify/src/replay.rs` and `crates/srx-verify/src/replay_tape.rs` still coexist (unification drafted in [checkers.md](./checkers.md)). `Mandrh` defect `DEF-MN-02` (multi-libc PRNG reseed) stays open. Checkpoint `0C-B` and `RFC-H1B` are landed.
 
@@ -124,7 +124,7 @@ flowchart LR
         PR["prangri: Peer XR Client (Interop)"]
     end
     subgraph OffBox["Off-Box and Private Consumer"]
-        H3["RFC-H3: GPU 64 GiB or Larger LoRA + World Model"]
+        H3["RFC-H3 Draft: evolution.md (GPU 64 GiB or Larger)"]
         ENT["sharbh-enterprise (One-Way Consumer)"]
         Q["External Interop Quarantine: Markets / ZK"]
     end
@@ -148,9 +148,9 @@ flowchart LR
 | 8 | ADE builds itself (self-host gated by own evals) | `sharbh` | `Checkpoint 0C` + `0C-B` | `Landed` (`0C` + `0C-B`) | [bootstrap.md](./bootstrap.md), [ADR-0042](../adr/0042-bootstrap.md) | External `N-1` verifier, `hub` merge, `"srx_bootstrap_v1"` outbox, `quorum_m >= 2`, and `< 5 s` `FREEZE` live. |
 | 9 | Kill the file and repo (content-addressed semantic graph) | `shulni` | `RFC-H4` (Track B) | `Staged` (Post-`G10`) | [shulini.md](./shulini.md), [ADR-0009](../adr/0009-shulini.md) | Out-of-process `Interop` (`CLI`/`LSP`/`.wasm`) with `.sn`/Git export views. |
 | 10 | Humans review intent, not diffs, plus proof-carrying code | `sharbh` + `shulni` | `RFC-A` -> `RFC-H4` | `Landed` (`RFC-A`) / `Staged` (`RFC-H4`) | [review.md](./review.md), [ADR-0009](../adr/0009-shulini.md) | `review_proof.rs` and `Lane::Control` live; `.sn` proofs wait for `G10`. |
-| 11 | Nightly per-repo LoRA adapters and off-box context forks | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-H3` | `Staged` (`v0.4.0+`) | [enterprise.md](./enterprise.md), [ADR-0020](../adr/0020-commercial.md) | Off-box `>= 64 GiB` GPU, `LoraJobAdapter`, blind `eval_runs`, `DeclassificationReceipt`. |
-| 12 | Code world model, partial-change scorer, and guided search | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-H3` | `Staged` (`v0.4.0+`) | [frontier.md](./frontier.md) | `ChangeValueRanker` probabilistic rank only; `SearchUsdCap <= 2x` single-shot. |
-| 13 | Evolving agent populations (prompts, tools, heuristics) | `sharbh` + `mandrh` | `RFC-H3` | `Staged` (`v0.3.0+`) | [ADR-0038](../adr/0038-frontier.md) | `PolicyNonWideningVerifier` (`cedar_smt`/`cvc5`); `Zone 0`/`Zone 1` locked. |
+| 11 | Nightly per-repo LoRA adapters and off-box context forks | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-H3` | `Draft` (`v0.4.0+`) | [evolution.md](./evolution.md), [enterprise.md](./enterprise.md) | Off-box `>= 64 GiB` GPU, `LoraJobAdapter`, blind `eval_runs`, `DeclassificationReceipt`. |
+| 12 | Code world model, partial-change scorer, and guided search | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-H3` | `Draft` (`v0.4.0+`) | [evolution.md](./evolution.md), [frontier.md](./frontier.md) | `ChangeValueRanker` probabilistic rank only; `SearchUsdCap <= 2x` single-shot. |
+| 13 | Evolving agent populations (prompts, tools, heuristics) | `sharbh` + `mandrh` | `RFC-H3` | `Draft` (`v0.4.0+`) | [evolution.md](./evolution.md), [ADR-0038](../adr/0038-frontier.md) | `PolicyNonWideningVerifier` (`cedar_smt`/`cvc5`); `Zone 0`/`Zone 1` locked. |
 | 14 | Dev/prod closed loop behind proof and policy gates | `sharbh` + `mandrh` + `sharbh-enterprise` | `RFC-C1`/`C2` + `RFC-H2` | `Landed` (`C1`/`C2`) / `Draft` (`H2`) | [repro.md](./repro.md), [twin.md](./twin.md), [envelopes.md](./envelopes.md) | `DelegatedPolicyEnvelopeV1` with `< 5 s` `Lane::Control` revoke; `P-03` ceiling. |
 | 15 | Company as a compiler (product/QA/security/growth loop) | `sharbh` + `sharbh-enterprise` | `RFC-H2` | `Draft` (`v0.3.0+`) | [envelopes.md](./envelopes.md), [business.md](./business.md) | Hypothesis, draft experiment, proof receipt, and human ratification loop only. |
 | 16 | Cross-company A2A contract negotiation and upstream fixes | `sharbh` + `sharbh-enterprise` | `RFC-B` + `RFC-H2` | `Landed` (`B`) / `Draft` (`H2`) | [contracts.md](./contracts.md), [envelopes.md](./envelopes.md) | `TrustRank 0` counteroffer and human ratification state machine (`CallA2a`). |
@@ -192,11 +192,11 @@ flowchart LR
 * Ship curated templates with dry-run previews and one emergency command: `srx envelope revoke --all`.
 * Enforce the `P-03` ceiling (`inv-envelope-1..5`): forbid standing delegation of `NonReversible`, `ForcePush`, or `DeclassificationReceipt`.
 
-### `RFC-H3` — Off-Box `>= 64 GiB` GPU Learning and Evolution (`v0.4.0+`)
+### `RFC-H3` — Off-Box `>= 64 GiB` GPU Learning and Evolution (`Draft`: [evolution.md](./evolution.md))
 
-* Confine nightly LoRA training (`LoraJobAdapter`) and shared immutable KV forks strictly to off-box `>= 64 GiB` GPU hosts. Enforce `AirgapLocal` deny, base-model SHA-256 provenance, blind `eval_runs`, canary secret tests, and `DeclassificationReceipt` before promotion.
-* Lock `ChangeValueRanker` to probabilistic ranking only (never emits `Verified`, never reads holdouts) with `SearchUsdCap <= 2x` single-shot spend.
-* Enforce `PolicyNonWideningVerifier` (`cedar_smt` / `cvc5`), `Zone 0`/`Zone 1` prefix immutability, and `trust_rank <= min(sources)` on evolved agent setups.
+* Add `lora_adapters`, `evolution_candidates`, `search_value_budgets`, and `trg_org_policy_state_evolution_monotonic` (`KERNEL_V27_DDL`, `105` tables).
+* Negotiate `EXT_CAP_EVOLUTION_V1` over `0x0BE4..=0x0BE9` with `< 5 s` `Lane::Control` freeze (`0x0BE9`) and zero weights on `SelfHostedIrohRelay`.
+* Enforce `inv-evolution-1..5`: `AirgapLocal` deny, `TrustRank >= 3`, canary test, `DeclassificationReceipt`, `SearchUsdCap <= 2x`, `cedar_smt` non-widening proof, and `Zone 0`/`Zone 1` lock.
 
 ### `RFC-H4` — Track B `Shulni` Semantic Graph and `WASI 0.3` (Post-`G10`)
 

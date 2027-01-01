@@ -1455,6 +1455,7 @@ capabilities:
     design_docs:
       - design/checkers.md
       - design/envelopes.md
+      - design/evolution.md
     specs:
       - specs/verify.md
       - features/frontier.md
