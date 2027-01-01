@@ -1244,6 +1244,19 @@ enum LlmPoolAction {
         #[arg(long)]
         json: bool,
     },
+    /// Clear an active thread or next-turn override without changing the default account.
+    Unpin {
+        #[arg(long)]
+        provider: String,
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Reset a quarantined or cooled-down account to healthy.
     Reset {
         #[arg(long)]
@@ -8045,6 +8058,9 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
                 for a in &resp.accounts {
                     println!("{}", format_pool_account_line(a, now_ns));
                 }
+                for ov in &resp.session_overrides {
+                    println!("{}", format_pool_override_line(ov));
+                }
             }
             ExitCode::SUCCESS
         }
@@ -8106,6 +8122,9 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
                 for a in &pstat.accounts {
                     println!("{}", format_pool_account_line(a, now_ns));
                 }
+                for ov in &pstat.session_overrides {
+                    println!("{}", format_pool_override_line(ov));
+                }
                 for w in &qsum.windows {
                     println!("{}", format_quota_window_line(w, now_ns));
                 }
@@ -8121,6 +8140,22 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             json,
         } => dispatch_pool_action_scoped(
             state_dir, "switch", provider, account, None, scope, session, json,
+        ),
+        LlmPoolAction::Unpin {
+            provider,
+            account,
+            session,
+            state_dir,
+            json,
+        } => dispatch_pool_action_scoped(
+            state_dir,
+            "unpin",
+            provider,
+            account,
+            None,
+            None,
+            Some(session),
+            json,
         ),
         LlmPoolAction::Reset {
             provider,
@@ -8146,6 +8181,13 @@ fn cmd_llm_pool(action: LlmPoolAction) -> ExitCode {
             json,
         } => dispatch_pool_action(state_dir, "set_ring", provider, account, Some(ring), json),
     }
+}
+
+fn format_pool_override_line(ov: &srx_proto::PoolSessionOverrideDto) -> String {
+    format!(
+        "override session={} provider={} account={} scope={}",
+        ov.session_id, ov.provider, ov.account_fp, ov.scope
+    )
 }
 
 fn dispatch_pool_action(
@@ -10005,6 +10047,55 @@ mod llm_pool_cli_tests {
         assert_eq!(account, "deadbeef0001");
         assert_eq!(scope.as_deref(), Some("pin_thread"));
         assert_eq!(session.as_deref(), Some("sess-1"));
+    }
+
+    #[test]
+    fn llm_pool_unpin_cli_parses_and_formats_override_line() {
+        let cli = Cli::try_parse_from([
+            "srx",
+            "llm",
+            "pool",
+            "unpin",
+            "--provider",
+            "openai",
+            "--account",
+            "deadbeef0001",
+            "--session",
+            "sess-1",
+        ])
+        .unwrap_or_else(|e| panic!("parse unpin args: {e}"));
+        let Some(cmd) = cli.command else {
+            panic!("expected command");
+        };
+        let Commands::Platform(PlatformCommands::Llm { action }) = *cmd else {
+            panic!("expected Platform::Llm");
+        };
+        let LlmAction::Pool {
+            action:
+                LlmPoolAction::Unpin {
+                    provider,
+                    account,
+                    session,
+                    ..
+                },
+        } = *action
+        else {
+            panic!("expected Llm::Pool::Unpin");
+        };
+        assert_eq!(provider, "openai");
+        assert_eq!(account, "deadbeef0001");
+        assert_eq!(session, "sess-1");
+
+        let line = format_pool_override_line(&srx_proto::PoolSessionOverrideDto {
+            session_id: "sess-1".to_owned(),
+            provider: "openai".to_owned(),
+            account_fp: "deadbeef0001".to_owned(),
+            scope: "pin_thread".to_owned(),
+        });
+        assert_eq!(
+            line,
+            "override session=sess-1 provider=openai account=deadbeef0001 scope=pin_thread"
+        );
     }
 
     #[test]

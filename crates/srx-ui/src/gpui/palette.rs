@@ -5644,6 +5644,13 @@ pub fn render_quota_popover(
     {
         for (idx, acct) in pool.accounts.iter().take(6).enumerate() {
             let eff_status = srx_proto::effective_pool_account_status(acct, now_ns);
+            let active_override = view.oc.active_session_id.as_deref().and_then(|sid| {
+                pool.session_overrides.iter().find(|ov| {
+                    ov.session_id == sid
+                        && ov.provider.eq_ignore_ascii_case(&acct.provider)
+                        && ov.account_fp == acct.account_fp
+                })
+            });
             let status_fg = match eff_status {
                 "quarantined" => chrome.status_fail,
                 "cooldown" | "reauth_required" | "auth_expired" => chrome.status_warn,
@@ -5683,6 +5690,20 @@ pub fn render_quota_popover(
                         .text_color(rgba8(chrome.fg_muted))
                         .child(account_fault_summary(acct, now_ns)),
                 );
+            if let Some(ov) = active_override {
+                let ov_label = if ov.scope == "next_turn" {
+                    "Queued: Next turn"
+                } else {
+                    "Pinned: This thread"
+                };
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.status_warn))
+                        .child(ov_label),
+                );
+            }
             if view.shell.is_kiosk_tv() {
                 row = row.child(
                     div()
@@ -5752,6 +5773,29 @@ pub fn render_quota_popover(
                         }))
                         .child(switch_label),
                 );
+                if active_override.is_some() {
+                    let prov = acct.provider.clone();
+                    let fp = acct.account_fp.clone();
+                    btns = btns.child(
+                        div()
+                            .id(SharedString::from(format!("btn-pool-unpin-{idx}")))
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_canvas))
+                            .border_1()
+                            .border_color(rgba8(border))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_quota_pool_unpin(&prov, &fp);
+                                cx.notify();
+                            }))
+                            .child("Unpin"),
+                    );
+                }
                 row = row.child(btns);
                 let mut ring_btns = div().flex().flex_row().gap_1();
                 for ring in ["local", "org_zdr", "personal", "mesh"] {

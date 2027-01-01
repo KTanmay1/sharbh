@@ -5462,6 +5462,34 @@ fn quota_rotation_divider_exhaustion_summary_and_override_scope() {
                 .status_message
                 .contains("No active thread; set fp1111111111 as default.")
     );
+
+    // Unpin without an active session fails cleanly with explicit status.
+    scoped_view.oc.active_session_id = None;
+    scoped_view.run_quota_pool_unpin("openai", "fp1111111111");
+    assert_eq!(scoped_view.status_message, "No active thread to unpin.");
+
+    // Unpin in TV kiosk mode is blocked fail-closed.
+    let mut kiosk_view = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    kiosk_view.oc.active_session_id = Some("sess-kiosk".to_owned());
+    kiosk_view.run_quota_pool_unpin("openai", "fp1111111111");
+    assert!(
+        kiosk_view.status_message.to_ascii_lowercase().contains("kiosk")
+            || kiosk_view.status_message.to_ascii_lowercase().contains("read-only"),
+        "got: {}",
+        kiosk_view.status_message
+    );
+
+    // Unpin with active session dispatches to daemon (no daemon in unit test => clean failure).
+    scoped_view.oc.active_session_id = Some("sess-active".to_owned());
+    scoped_view.run_quota_pool_unpin("openai", "fp1111111111");
+    assert!(
+        scoped_view.status_message.starts_with("Pool action failed")
+            || scoped_view
+                .status_message
+                .contains("Cleared thread override for fp1111111111."),
+        "got: {}",
+        scoped_view.status_message
+    );
 }
 
 #[test]

@@ -10363,8 +10363,40 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
         assert!(scoped_html.contains("name=\"scope\""));
         assert!(scoped_html.contains("value=\"pin_thread\""));
         assert!(scoped_html.contains("value=\"next_turn\""));
+        assert!(!scoped_html.contains("data-pool-override=\"true\""));
+        assert!(!scoped_html.contains("value=\"unpin\""));
         assert!(!scoped_html.contains("<script"));
         assert!(!scoped_html.contains("style=\""));
+
+        // Active pin_thread override renders badge + operator-only Unpin form; viewer sees badge only.
+        if let Some(p) = scoped_daemon.pool_status.as_mut() {
+            p.session_overrides
+                .push(srx_proto::PoolSessionOverrideDto {
+                    session_id: "sess-web-1".to_owned(),
+                    provider: "openai".to_owned(),
+                    account_fp: "a1b2c3d4e5f6".to_owned(),
+                    scope: "pin_thread".to_owned(),
+                });
+        }
+        let pinned_op = render_quota_pool_card(&scoped_daemon, "tok123", "", true);
+        assert!(pinned_op.contains("data-pool-override=\"true\""));
+        assert!(pinned_op.contains("Pinned: This thread"));
+        assert!(pinned_op.contains("value=\"unpin\">Unpin</button>"));
+        assert!(!pinned_op.contains("<script"));
+        assert!(!pinned_op.contains("style=\""));
+
+        let pinned_viewer = render_quota_pool_card(&scoped_daemon, "tok123", "", false);
+        assert!(pinned_viewer.contains("data-pool-override=\"true\""));
+        assert!(pinned_viewer.contains("Pinned: This thread"));
+        assert!(!pinned_viewer.contains("value=\"unpin\""));
+
+        // next_turn scope renders Queued: Next turn badge.
+        if let Some(p) = scoped_daemon.pool_status.as_mut() {
+            p.session_overrides[0].scope = "next_turn".to_owned();
+        }
+        let queued_op = render_quota_pool_card(&scoped_daemon, "tok123", "", true);
+        assert!(queued_op.contains("Queued: Next turn"));
+        assert!(queued_op.contains("value=\"unpin\">Unpin</button>"));
 
         // Verify page-level render also omits raw script tags and inline styles.
         let page = render_workspace_page(&WorkspaceView {
@@ -10967,6 +10999,23 @@ fn render_quota_pool_card(
             .first()
             .map(|s| s.session_id.as_str())
             .filter(|s| !s.is_empty());
+        let active_override = active_sid.and_then(|sid| {
+            pool.session_overrides.iter().find(|ov| {
+                ov.session_id == sid
+                    && ov.provider.eq_ignore_ascii_case(&acct.provider)
+                    && ov.account_fp == acct.account_fp
+            })
+        });
+        let override_badge = active_override
+            .map(|ov| {
+                let lbl = if ov.scope == "next_turn" {
+                    "Queued: Next turn"
+                } else {
+                    "Pinned: This thread"
+                };
+                format!("<span class=\"badge badge-warn\" data-pool-override=\"true\">{lbl}</span>")
+            })
+            .unwrap_or_default();
         let actions = if is_operator {
             let mut ring_options = String::new();
             for candidate in ["local", "org_zdr", "personal", "mesh"] {
@@ -11008,6 +11057,22 @@ fn render_quota_pool_card(
 </form>"
                 )
             };
+            let unpin_form = match (active_override.is_some(), active_sid) {
+                (true, Some(sid)) => {
+                    let sid_esc = html_escape(sid);
+                    format!(
+                        "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/pool/action\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<input type=\"hidden\" name=\"provider\" value=\"{prov}\">\
+<input type=\"hidden\" name=\"account_fp\" value=\"{fp}\">\
+<input type=\"hidden\" name=\"session_id\" value=\"{sid_esc}\">\
+<button class=\"btn\" type=\"submit\" name=\"action\" value=\"unpin\">Unpin</button>\
+</form>"
+                    )
+                }
+                _ => String::new(),
+            };
             format!(
                 "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/pool/action\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
@@ -11018,6 +11083,7 @@ fn render_quota_pool_card(
 <button class=\"btn\" type=\"submit\" name=\"action\" value=\"reset\">{reset_btn_lbl}</button>\
 </form>\
 {switch_form}\
+{unpin_form}\
 <form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/pool/action\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
 <input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
@@ -11040,6 +11106,7 @@ fn render_quota_pool_card(
 <span class=\"badge\">Faults: {}/3</span>\
 {reason_badge}\
 {cooldown_badge}\
+{override_badge}\
 {actions}\
 </div>",
             acct.consecutive_faults

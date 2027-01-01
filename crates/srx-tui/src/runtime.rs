@@ -6699,6 +6699,12 @@ pub fn dispatch_submitted_line(
                                         a.consecutive_faults
                                     ));
                                 }
+                                for ov in &p.session_overrides {
+                                    app.push_chat_line(&format!(
+                                        "[accounts] override session={} provider={} account={} scope={}",
+                                        ov.session_id, ov.provider, ov.account_fp, ov.scope
+                                    ));
+                                }
                             }
                             Err(e) => app.push_chat_line(&format!("[accounts] {e}")),
                         }
@@ -6723,7 +6729,7 @@ pub fn dispatch_submitted_line(
                         }
                     } else {
                         app.push_chat_line(
-                            "[accounts] Usage: /accounts | /accounts <reset|drain|undrain|switch|ring> <provider> <account_fp> [ring | default|pin_thread|next_turn] [session_id]",
+                            "[accounts] Usage: /accounts | /accounts <reset|drain|undrain|switch|unpin|ring> <provider> <account_fp> [ring | default|pin_thread|next_turn] [session_id]",
                         );
                     }
                 } else {
@@ -9494,7 +9500,7 @@ fn parse_tui_pool_action_args(
 ) -> Result<srx_proto::PoolActionReq, &'static str> {
     if parts.len() < 3 {
         return Err(
-            "Usage: /accounts <reset|drain|undrain|switch|ring> <provider> <account_fp> [ring | default|pin_thread|next_turn] [session_id]",
+            "Usage: /accounts <reset|drain|undrain|switch|unpin|ring> <provider> <account_fp> [ring | default|pin_thread|next_turn] [session_id]",
         );
     }
     let action = match parts[0] {
@@ -9506,7 +9512,15 @@ fn parse_tui_pool_action_args(
     } else {
         None
     };
-    let (scope, session_id) = if action == "switch" {
+    let (scope, session_id) = if action == "unpin" {
+        let sid = parts
+            .get(3)
+            .copied()
+            .filter(|s| !s.is_empty())
+            .or(active_session_id.filter(|s| !s.is_empty()))
+            .ok_or("unpin requires an active chat session or explicit <session_id>")?;
+        (None, Some(sid.to_owned()))
+    } else if action == "switch" {
         match parts.get(3).copied() {
             None => (None, None),
             Some(raw_scope) => {
@@ -11701,6 +11715,21 @@ mod sublime_runtime_tests {
             parse_tui_pool_action_args(&["switch", "openai", "fp1", "bogus"], Some("sess-a"))
                 .is_err()
         );
+
+        let unpin_active = parse_tui_pool_action_args(&["unpin", "openai", "fp1"], Some("sess-a"))
+            .unwrap_or_else(|e| panic!("unpin active: {e}"));
+        assert_eq!(unpin_active.action, "unpin");
+        assert_eq!(unpin_active.scope, None);
+        assert_eq!(unpin_active.session_id.as_deref(), Some("sess-a"));
+
+        let unpin_explicit =
+            parse_tui_pool_action_args(&["unpin", "openai", "fp1", "sess-explicit"], Some("sess-a"))
+                .unwrap_or_else(|e| panic!("unpin explicit: {e}"));
+        assert_eq!(unpin_explicit.action, "unpin");
+        assert_eq!(unpin_explicit.scope, None);
+        assert_eq!(unpin_explicit.session_id.as_deref(), Some("sess-explicit"));
+
+        assert!(parse_tui_pool_action_args(&["unpin", "openai", "fp1"], None).is_err());
 
         let now_ns = 1_000_000_000i64;
         let healthy = srx_proto::PoolStatusResp {

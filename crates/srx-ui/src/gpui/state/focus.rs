@@ -1559,6 +1559,23 @@ impl SharbhDesktopView {
         self.status_message = ok_msg;
     }
 
+    /// Clears an active thread or next-turn override without changing the global default account.
+    pub fn run_quota_pool_unpin(&mut self, provider: &str, account_fp: &str) {
+        if self.shell.is_kiosk_tv() {
+            self.dispatch_quota_pool_action("unpin", provider, account_fp, None, None, None);
+            return;
+        }
+        let Some(sid) = self.oc.active_session_id.clone() else {
+            self.status_message = "No active thread to unpin.".to_owned();
+            return;
+        };
+        self.dispatch_quota_pool_action("unpin", provider, account_fp, None, None, Some(&sid));
+        if self.shell.is_kiosk_tv() || self.status_message.starts_with("Pool action failed") {
+            return;
+        }
+        self.status_message = format!("Cleared thread override for {account_fp}.");
+    }
+
     /// Compares the latest active account against the prior snapshot and records a rotation notice.
     pub fn observe_quota_rotation(&mut self) {
         let live = self.shell.live_state();
