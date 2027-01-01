@@ -408,10 +408,47 @@ return { tool: res.tool, len: res.tool.length };
     Ok(())
 }
 
-fn read_portable_wasm_nofollow(path: &Path) -> Result<Vec<u8>, String> {
-    if is_unsafe_path_str(&path.to_string_lossy()) {
-        return Err("unsafe or empty wasm plugin path rejected".to_owned());
+fn validate_no_symlink_ancestors(dir: &Path, label: &str) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new("/") {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(ancestor)
+            .map_err(|e| format!("cannot stat {label} ancestor '{}': {e}", ancestor.display()))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(format!(
+                "{label} ancestor must be a real non-symlink directory: '{}'",
+                ancestor.display()
+            ));
+        }
     }
+    Ok(())
+}
+
+fn validate_input_file_path(path: &Path, label: &str) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if is_unsafe_path_str(&raw)
+        || raw.trim() != raw.as_ref()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("unsafe or empty {label} path rejected"));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        validate_no_symlink_ancestors(parent, label)?;
+    }
+    Ok(())
+}
+
+fn read_portable_wasm_nofollow(path: &Path) -> Result<Vec<u8>, String> {
+    validate_input_file_path(path, "wasm plugin")?;
     let meta =
         fs::symlink_metadata(path).map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
     if meta.file_type().is_symlink() {
@@ -433,6 +470,16 @@ fn read_portable_wasm_nofollow(path: &Path) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("cannot stat opened '{}': {e}", path.display()))?;
     if !opened_meta.file_type().is_file() {
         return Err(format!("non-regular file rejected: '{}'", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened_meta.dev() != meta.dev() || opened_meta.ino() != meta.ino() {
+            return Err(format!(
+                "wasm plugin changed during open (TOCTOU detected): '{}'",
+                path.display()
+            ));
+        }
     }
     if opened_meta.len() > MAX_WASM_PLUGIN_BYTES {
         return Err(format!(
@@ -491,9 +538,7 @@ fn hex_encode_32(digest: &[u8; 32]) -> String {
 }
 
 fn read_regular_file_nofollow(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, String> {
-    if is_unsafe_path_str(&path.to_string_lossy()) {
-        return Err(format!("unsafe or empty {label} path rejected"));
-    }
+    validate_input_file_path(path, label)?;
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("cannot stat {label} '{}': {e}", path.display()))?;
     if meta.file_type().is_symlink() {
@@ -516,7 +561,7 @@ fn read_regular_file_nofollow(path: &Path, max_bytes: u64, label: &str) -> Resul
 }
 
 fn decode_hex_32(raw: &str) -> Result<[u8; 32], String> {
-    let s = raw.trim();
+    let s = raw;
     if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("trusted signer key must be 64 hexadecimal characters".to_owned());
     }
@@ -632,14 +677,7 @@ fn validate_cwasm_cache_dir(dir: &Path) -> Result<(), String> {
     {
         return Err("unsafe or empty cwasm cache dir path rejected".to_owned());
     }
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("cannot stat cwasm cache dir '{}': {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(format!(
-            "cwasm cache dir must be a real non-symlink directory: '{}'",
-            dir.display()
-        ));
-    }
+    validate_no_symlink_ancestors(dir, "cwasm cache dir")?;
     Ok(())
 }
 
@@ -679,7 +717,8 @@ fn load_and_activate_hub_plugin(
         ));
     }
     if spec.repo_id.len() > MAX_HUB_REPO_ID_BYTES
-        || (!spec.repo_id.is_empty() && is_unsafe_path_str(&spec.repo_id))
+        || (!spec.repo_id.is_empty()
+            && (spec.repo_id.trim() != spec.repo_id || is_unsafe_path_str(&spec.repo_id)))
     {
         return Err("invalid or unsafe repo_id".to_owned());
     }
@@ -874,7 +913,8 @@ fn parse_verify_hub_plugin_args<'a>(args: &'a [&'a str]) -> Result<VerifyHubCliA
     let Some((&spec_path, rest)) = args.split_first() else {
         return Err("missing <spec.json> path for --verify-hub-plugin".to_owned());
     };
-    if spec_path.starts_with('-') || is_unsafe_path_str(spec_path) {
+    if spec_path.starts_with('-') || spec_path.trim() != spec_path || is_unsafe_path_str(spec_path)
+    {
         return Err("invalid <spec.json> path for --verify-hub-plugin".to_owned());
     }
     let mut require_sigstore = false;
@@ -954,7 +994,8 @@ fn parse_invoke_hub_plugin_args<'a>(args: &'a [&'a str]) -> Result<InvokeHubCliA
     let Some((&spec_path, rest)) = args.split_first() else {
         return Err("missing <spec.json> path for --invoke-hub-plugin".to_owned());
     };
-    if spec_path.starts_with('-') || is_unsafe_path_str(spec_path) {
+    if spec_path.starts_with('-') || spec_path.trim() != spec_path || is_unsafe_path_str(spec_path)
+    {
         return Err("invalid <spec.json> path for --invoke-hub-plugin".to_owned());
     }
     let mut export_name: Option<&'a str> = None;
@@ -2188,6 +2229,9 @@ mod tests {
             "/tmp/a\nb.wasm",
             "/tmp/a\u{202E}b.wasm",
             "/tmp/a\u{E0061}b.wasm",
+            " /tmp/a.wasm",
+            "/tmp/a.wasm ",
+            "/tmp/../escape.wasm",
         ] {
             assert!(read_portable_wasm_nofollow(Path::new(bad)).is_err());
         }
@@ -2223,6 +2267,17 @@ mod tests {
             std::os::unix::fs::symlink(&valid, &link)?;
             let err = read_portable_wasm_nofollow(&link).err().unwrap_or_default();
             assert!(err.contains("symlink"), "unexpected symlink err: {err}");
+
+            let real_nested = base.join("real").join("nested");
+            fs::create_dir_all(&real_nested)?;
+            let nested_wasm = real_nested.join("mod.wasm");
+            fs::write(&nested_wasm, &add_bytes)?;
+            let sym_dir = base.join("sym");
+            std::os::unix::fs::symlink(base.join("real"), &sym_dir)?;
+            let via_sym = sym_dir.join("nested").join("mod.wasm");
+            assert!(read_portable_wasm_nofollow(&nested_wasm).is_ok());
+            assert!(read_portable_wasm_nofollow(&via_sym).is_err());
+            assert!(super::read_regular_file_nofollow(&via_sym, 1024, "test").is_err());
         }
 
         let _ = fs::remove_dir_all(&base);
@@ -2361,8 +2416,16 @@ mod tests {
             std::os::unix::fs::symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
             assert!(validate_cwasm_cache_dir(&real).is_ok());
             assert!(validate_cwasm_cache_dir(&link).is_err());
+            let real_nested = real.join("nested");
+            fs::create_dir_all(&real_nested).unwrap_or_else(|e| panic!("mkdir nested: {e}"));
+            assert!(validate_cwasm_cache_dir(&real_nested).is_ok());
+            assert!(validate_cwasm_cache_dir(&link.join("nested")).is_err());
             let _ = fs::remove_dir_all(&base);
         }
+        assert!(super::decode_hex_32(&format!(" {} ", "ab".repeat(32))).is_err());
+        assert!(super::decode_hex_32(&"ab".repeat(32)).is_ok());
+        assert!(parse_verify_hub_plugin_args(&[" spec.json"]).is_err());
+        assert!(parse_invoke_hub_plugin_args(&[" spec.json", "--export", "run"]).is_err());
     }
 
     #[test]
