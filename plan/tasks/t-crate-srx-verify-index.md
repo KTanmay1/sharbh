@@ -23,9 +23,11 @@ spec = "specs/verify.md"
 
 ## Status Evidence
 
-The [fast lane tests](../../crates/srx-verify/tests/quick_check.rs) and [Cedar proof tests](../../crates/srx-verify/tests/cedar_smt.rs) do not establish the release budget or the live `Ship` gate.
+The [fast lane tests](../../crates/srx-verify/tests/quick_check.rs) and [Cedar proof tests](../../crates/srx-verify/tests/cedar_smt.rs) do not close all remaining gaps.
 
-Open gaps: [#1469](https://github.com/Tantrh/sharbh/issues/1469), [#1478](https://github.com/Tantrh/sharbh/issues/1478), [#1523](https://github.com/Tantrh/sharbh/issues/1523), [#1524](https://github.com/Tantrh/sharbh/issues/1524), [#1529](https://github.com/Tantrh/sharbh/issues/1529).
+The `cold-start` CI job runs `cargo xtask bench lane0` to enforce `<200 ms` warm `VerifyLane0` latency and `<40 MB` idle RSS.
+
+Open gaps: [#1469](https://github.com/Tantrh/sharbh/issues/1469), [#1478](https://github.com/Tantrh/sharbh/issues/1478), [#1523](https://github.com/Tantrh/sharbh/issues/1523).
 
 ## Scope
 

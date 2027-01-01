@@ -743,7 +743,85 @@ pub fn parse_lsof_fd_count(text: &str) -> u64 {
         .count() as u64
 }
 
-/// Probes resident memory (KiB) for `pid` on Linux or macOS/Unix.
+/// Parses Windows `tasklist /FI "PID eq <pid>" /FO CSV /NH` output and extracts Mem Usage in KiB.
+pub fn parse_windows_tasklist_rss_kib(text: &str) -> Option<u64> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('"') {
+            continue;
+        }
+        let mut fields = Vec::with_capacity(5);
+        let mut chars = trimmed.chars().peekable();
+        let mut valid_row = true;
+        while chars.peek().is_some() {
+            if chars.next() != Some('"') {
+                valid_row = false;
+                break;
+            }
+            let mut field = String::new();
+            let mut closed = false;
+            while let Some(ch) = chars.next() {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        let _ = chars.next();
+                        field.push('"');
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    field.push(ch);
+                }
+            }
+            if !closed {
+                valid_row = false;
+                break;
+            }
+            fields.push(field);
+            match chars.peek() {
+                Some(',') => {
+                    let _ = chars.next();
+                }
+                None => break,
+                Some(_) => {
+                    valid_row = false;
+                    break;
+                }
+            }
+        }
+        if !valid_row || fields.len() < 5 {
+            continue;
+        }
+        let raw = fields[4].trim();
+        let upper = raw.to_ascii_uppercase();
+        let num_part = if let Some(prefix) = upper.strip_suffix("KIB") {
+            &raw[..prefix.len()]
+        } else if let Some(prefix) = upper.strip_suffix("KB") {
+            &raw[..prefix.len()]
+        } else {
+            let prefix = upper.strip_suffix('K')?;
+            &raw[..prefix.len()]
+        };
+        let mut digits = String::new();
+        for ch in num_part.chars() {
+            if ch.is_ascii_digit() {
+                digits.push(ch);
+            } else if matches!(ch, ',' | '.' | '\'' | '\u{00A0}' | ' ') {
+                continue;
+            } else {
+                return None;
+            }
+        }
+        if digits.is_empty() {
+            return None;
+        }
+        let kib = digits.parse::<u64>().ok()?;
+        return (kib > 0).then_some(kib);
+    }
+    None
+}
+
+/// Probes resident memory (KiB) for `pid` on Linux, macOS/Unix, or Windows.
 pub fn probe_process_rss_kib(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -774,7 +852,23 @@ pub fn probe_process_rss_kib(pid: u32) -> Option<u64> {
             .parse::<u64>()
             .ok()
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("tasklist");
+        cmd.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+        let out = run_command_bounded(
+            &mut cmd,
+            Duration::from_secs(5),
+            64 * 1024,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_windows_tasklist_rss_kib(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(all(not(unix), not(target_os = "windows")))]
     {
         let _ = pid;
         None

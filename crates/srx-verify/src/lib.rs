@@ -76,8 +76,9 @@ pub use dsse::{
 };
 pub use engine::{
     MAX_VERIFY_CACHE_ENTRIES, MAX_VERIFY_HASH_FILE_BYTES, MAX_VERIFY_PATHS, SteLintBackend,
-    VerifyCache, VerifyScheduler, enforce_lane0_checkers_first, hash_confined_tree_sha384,
-    is_valid_rfc3339_utc, requires_checkers_first,
+    VERIFY_IDLE_RSS_BUDGET_MB, VERIFY_LANE0_WARM_BUDGET_MS, VerifyCache, VerifyScheduler,
+    enforce_lane0_checkers_first, hash_confined_tree_sha384, is_valid_rfc3339_utc,
+    requires_checkers_first,
 };
 pub use formal::{
     MAX_REPLAY_TOKEN_LEN, ReplayTokenRunSample, SmtOutcome, SmtPolicyProofSample, SmtSolverKind,

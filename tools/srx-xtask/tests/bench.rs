@@ -1,11 +1,14 @@
 use srx_xtask::bench::{
-    BenchEngine, BenchReport, DEFAULT_LLAMA_SERVER_ARGS, check_expected_json,
-    check_semantic_answer, effective_llama_args, evaluate_parity, evaluate_pass,
-    format_parity_json, format_report_json, is_debug_build_path, parse_args,
-    parse_bench_report_json, parse_json, parse_macos_time_peak_footprint_mib,
-    parse_macos_time_peak_rss_mib, parse_proc_status_vmhwm_mib, parse_proc_vmstat_swap_in_bytes,
-    parse_vm_stat_swap_in_bytes, run_local_16gb, synthesize_json_schema,
+    BenchEngine, BenchReport, DEFAULT_LLAMA_SERVER_ARGS, LANE0_DEFAULT_MAX_IDLE_RSS_MB,
+    LANE0_DEFAULT_MAX_WARM_MS, LANE0_DEFAULT_RUNS, LANE0_SCHEMA_V1, check_expected_json,
+    check_semantic_answer, effective_llama_args, evaluate_lane0_budget, evaluate_parity,
+    evaluate_pass, format_lane0_json, format_parity_json, format_report_json, is_debug_build_path,
+    parse_args, parse_bench_report_json, parse_json, parse_lane0_args,
+    parse_macos_time_peak_footprint_mib, parse_macos_time_peak_rss_mib,
+    parse_proc_status_vmhwm_mib, parse_proc_vmstat_swap_in_bytes, parse_vm_stat_swap_in_bytes,
+    run_local_16gb, synthesize_json_schema,
 };
+use srx_xtask::soak::parse_windows_tasklist_rss_kib;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -999,5 +1002,202 @@ fn soak_harness_checks_each_long_lived_surface() {
             .any(|f| f == "srx-collab RSS was not sampled in every cycle"),
         "{:?}",
         r.failures
+    );
+}
+
+#[test]
+fn parse_lane0_args_accepts_all_forms_and_rejects_bad_inputs() {
+    let empty: Vec<String> = Vec::new();
+    let defaults = parse_lane0_args(&empty).unwrap_or_else(|e| panic!("defaults: {e}"));
+    assert!(!defaults.release);
+    assert!(!defaults.skip_build);
+    assert!(defaults.bin_dir.is_none());
+    assert_eq!(defaults.runs, LANE0_DEFAULT_RUNS);
+    assert_eq!(defaults.max_warm_ms, LANE0_DEFAULT_MAX_WARM_MS);
+    assert_eq!(defaults.max_idle_rss_mb, LANE0_DEFAULT_MAX_IDLE_RSS_MB);
+    assert!(defaults.out_path.is_none());
+    assert!(!defaults.as_json);
+
+    let vec_of = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let spaced = parse_lane0_args(&vec_of(&[
+        "--release",
+        "--skip-build",
+        "--bin-dir",
+        "target/release",
+        "--runs",
+        "7",
+        "--max-warm-ms",
+        "180",
+        "--max-idle-rss-mb",
+        "35.5",
+        "--out",
+        "lane0.json",
+        "--json",
+    ]))
+    .unwrap_or_else(|e| panic!("spaced: {e}"));
+    assert!(spaced.release);
+    assert!(spaced.skip_build);
+    assert_eq!(spaced.bin_dir.as_deref(), Some(Path::new("target/release")));
+    assert_eq!(spaced.runs, 7);
+    assert_eq!(spaced.max_warm_ms, 180);
+    assert!((spaced.max_idle_rss_mb - 35.5).abs() < f64::EPSILON);
+    assert_eq!(spaced.out_path.as_deref(), Some(Path::new("lane0.json")));
+    assert!(spaced.as_json);
+
+    let eq_form = parse_lane0_args(&vec_of(&[
+        "--bin-dir=dist/bin",
+        "--runs=3",
+        "--max-warm-ms=150",
+        "--max-idle-rss-mb=30",
+        "--out=out.json",
+    ]))
+    .unwrap_or_else(|e| panic!("eq_form: {e}"));
+    assert_eq!(eq_form.bin_dir.as_deref(), Some(Path::new("dist/bin")));
+    assert_eq!(eq_form.runs, 3);
+    assert_eq!(eq_form.max_warm_ms, 150);
+    assert!((eq_form.max_idle_rss_mb - 30.0).abs() < f64::EPSILON);
+    assert_eq!(eq_form.out_path.as_deref(), Some(Path::new("out.json")));
+
+    for bad in [
+        &["--runs", "0"][..],
+        &["--runs", "51"][..],
+        &["--max-warm-ms", "0"][..],
+        &["--max-idle-rss-mb", "0"][..],
+        &["--max-idle-rss-mb", "NaN"][..],
+        &["--bin-dir="][..],
+        &["--out"][..],
+        &["--unknown"][..],
+    ] {
+        assert!(
+            parse_lane0_args(&vec_of(bad)).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn evaluate_lane0_budget_enforces_warm_latency_idle_rss_and_cache_hits() {
+    let ok = evaluate_lane0_budget(
+        "target/release/srx-verify".to_owned(),
+        42.5,
+        vec![12.0, 14.0, 15.0, 13.0, 16.0],
+        5,
+        Some(12_000),
+        200,
+        40.0,
+    );
+    assert!(ok.passed, "{:?}", ok.failures);
+    assert_eq!(ok.schema, LANE0_SCHEMA_V1);
+    assert_eq!(ok.warm_median_ms, 14.0);
+    assert_eq!(ok.warm_p95_ms, 16.0);
+    let json = format_lane0_json(&ok);
+    assert!(parse_json(&json).is_ok(), "invalid lane0 JSON: {json}");
+    assert!(json.contains(LANE0_SCHEMA_V1), "{json}");
+
+    let slow = evaluate_lane0_budget(
+        "bin".to_owned(),
+        50.0,
+        vec![100.0, 150.0, 180.0, 190.0, 200.0],
+        5,
+        Some(12_000),
+        200,
+        40.0,
+    );
+    assert!(!slow.passed);
+    assert!(
+        slow.failures.iter().any(|f| f.contains("p95 latency")),
+        "{:?}",
+        slow.failures
+    );
+
+    let heavy = evaluate_lane0_budget(
+        "bin".to_owned(),
+        50.0,
+        vec![10.0, 12.0],
+        2,
+        Some(40_000),
+        200,
+        40.0,
+    );
+    assert!(!heavy.passed);
+    assert!(
+        heavy.failures.iter().any(|f| f.contains("idle RSS")),
+        "{:?}",
+        heavy.failures
+    );
+
+    let unsampled =
+        evaluate_lane0_budget("bin".to_owned(), 50.0, vec![10.0, 12.0], 2, None, 200, 40.0);
+    assert!(!unsampled.passed);
+    assert!(
+        unsampled
+            .failures
+            .iter()
+            .any(|f| f.contains("could not be sampled")),
+        "{:?}",
+        unsampled.failures
+    );
+
+    let zero_rss = evaluate_lane0_budget(
+        "bin".to_owned(),
+        50.0,
+        vec![10.0, 12.0],
+        2,
+        Some(0),
+        200,
+        40.0,
+    );
+    assert!(!zero_rss.passed);
+
+    let cache_miss = evaluate_lane0_budget(
+        "bin".to_owned(),
+        50.0,
+        vec![10.0, 12.0, 11.0],
+        2,
+        Some(8_000),
+        200,
+        40.0,
+    );
+    assert!(!cache_miss.passed);
+    assert!(
+        cache_miss
+            .failures
+            .iter()
+            .any(|f| f.contains("missed SqliteVerifyCache")),
+        "{:?}",
+        cache_miss.failures
+    );
+}
+
+#[test]
+fn parse_windows_tasklist_rss_kib_handles_csv_locales_and_rejects_errors() {
+    assert_eq!(
+        parse_windows_tasklist_rss_kib(
+            "\"srx-verify.exe\",\"1234\",\"Console\",\"1\",\"12,340 K\"\r\n"
+        ),
+        Some(12_340)
+    );
+    assert_eq!(
+        parse_windows_tasklist_rss_kib(
+            "\"srx-verify.exe\",\"1234\",\"Console\",\"1\",\"12.340 KiB\"\n"
+        ),
+        Some(12_340)
+    );
+    assert_eq!(
+        parse_windows_tasklist_rss_kib(
+            "\"srx-verify.exe\",\"1234\",\"Console\",\"1\",\"12\u{00A0}340 KB\"\n"
+        ),
+        Some(12_340)
+    );
+    assert_eq!(
+        parse_windows_tasklist_rss_kib(
+            "INFO: No tasks are running which match the specified criteria.\r\n"
+        ),
+        None
+    );
+    assert_eq!(parse_windows_tasklist_rss_kib(""), None);
+    assert_eq!(
+        parse_windows_tasklist_rss_kib("\"srx-verify.exe\",\"1234\",\"Console\",\"1\",\"0 K\"\n"),
+        None
     );
 }

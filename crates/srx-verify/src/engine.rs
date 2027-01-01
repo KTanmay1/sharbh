@@ -26,6 +26,10 @@ pub const MAX_VERIFY_HASH_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_VERIFY_CACHE_ENTRIES: usize = 4_096;
 /// Maximum number of paths accepted by [`hash_confined_tree_sha384`].
 pub const MAX_VERIFY_PATHS: usize = 16_384;
+/// Maximum warm `VerifyLane::Lane0` latency budget in milliseconds (`specs/verify.md` §1.2).
+pub const VERIFY_LANE0_WARM_BUDGET_MS: u64 = 200;
+/// Maximum `srx-verify` idle resident set size budget in megabytes (`specs/verify.md` §1.1).
+pub const VERIFY_IDLE_RSS_BUDGET_MB: u64 = 40;
 
 /// Strictly validates an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?Z`).
 pub fn is_valid_rfc3339_utc(s: &str) -> bool {

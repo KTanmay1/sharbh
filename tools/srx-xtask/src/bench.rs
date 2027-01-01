@@ -460,6 +460,36 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             let opts = parse_proof_args(&args[1..])?;
             run_bench_proof(repo_root, &opts)
         }
+        "lane0" => {
+            let opts = parse_lane0_args(&args[1..])?;
+            let report = run_bench_lane0(repo_root, &opts)?;
+            if opts.as_json {
+                println!("{}", format_lane0_json(&report));
+            } else {
+                println!(
+                    "lane0 passed={} cold_ms={:.2} warm_median_ms={:.2} warm_p95_ms={:.2} warm_cache_hits={}/{} idle_rss_mb={:.2} budget_warm_ms={} budget_idle_rss_mb={:.2}",
+                    report.passed,
+                    report.cold_ms,
+                    report.warm_median_ms,
+                    report.warm_p95_ms,
+                    report.warm_cache_hits,
+                    report.warm_runs,
+                    report.idle_rss_mb,
+                    report.budget_warm_ms,
+                    report.budget_idle_rss_mb,
+                );
+                for failure in &report.failures {
+                    println!("  FAIL: {failure}");
+                }
+            }
+            if let Some(ref out_path) = opts.out_path {
+                write_lane0_receipt(out_path, &report)?;
+            }
+            if !report.passed {
+                return Err(report.failures.join("; "));
+            }
+            Ok(())
+        }
         "cuj1" => crate::cuj1::run(repo_root, &args[1..]),
         "soak" => crate::soak::run(repo_root, &args[1..]),
         "codemode" => run_bench_codemode(repo_root, &args[1..]),
@@ -488,12 +518,12 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
         "-h" | "--help" | "help" => {
             println!(
-                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel] [--require-clean-host]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench cuj1 [--release] [--skip-build] [--bin-dir <dir>] [--with-drill] [--out <path>] [--json]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
+                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel] [--require-clean-host]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench lane0 [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-warm-ms <ms>] [--max-idle-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench cuj1 [--release] [--skip-build] [--bin-dir <dir>] [--with-drill] [--out <path>] [--json]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
             );
             Ok(())
         }
         other => Err(format!(
-            "Unknown bench subcommand '{other}'. Use local-16gb, parity, hooks, proof, cuj1, soak, codemode, or cagebench."
+            "Unknown bench subcommand '{other}'. Use local-16gb, parity, hooks, proof, lane0, cuj1, soak, codemode, or cagebench."
         )),
     }
 }
@@ -4100,4 +4130,623 @@ mod clean_host_tests {
         }
         assert!(!has_bad_ctl_or_bidi("normal-bench-id"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// VerifyLane0 latency & idle RSS budget gate (`sharbh.verify-lane0-bench/v1`)
+// ---------------------------------------------------------------------------
+
+pub const LANE0_SCHEMA_V1: &str = "sharbh.verify-lane0-bench/v1";
+pub const LANE0_DEFAULT_RUNS: usize = 5;
+pub const LANE0_MAX_RUNS: usize = 50;
+pub const LANE0_DEFAULT_MAX_WARM_MS: u64 = 200;
+pub const LANE0_DEFAULT_MAX_IDLE_RSS_MB: f64 = 40.0;
+const LANE0_MAX_WARM_BUDGET_MS_CAP: u64 = 60_000;
+const LANE0_MAX_IDLE_RSS_MB_CAP: f64 = 10_000.0;
+const LANE0_IDLE_LEASE_MS: u64 = 15_000;
+const LANE0_IDLE_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const LANE0_IDLE_REAP_TIMEOUT: Duration = Duration::from_secs(2);
+const LANE0_IDLE_SAMPLES: usize = 3;
+const LANE0_IDLE_SAMPLE_INTERVAL: Duration = Duration::from_millis(25);
+const LANE0_RUN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// CLI options for `cargo xtask bench lane0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BenchLane0Opts {
+    pub release: bool,
+    pub skip_build: bool,
+    pub bin_dir: Option<PathBuf>,
+    pub runs: usize,
+    pub max_warm_ms: u64,
+    pub max_idle_rss_mb: f64,
+    pub out_path: Option<PathBuf>,
+    pub as_json: bool,
+}
+
+impl Default for BenchLane0Opts {
+    fn default() -> Self {
+        Self {
+            release: false,
+            skip_build: false,
+            bin_dir: None,
+            runs: LANE0_DEFAULT_RUNS,
+            max_warm_ms: LANE0_DEFAULT_MAX_WARM_MS,
+            max_idle_rss_mb: LANE0_DEFAULT_MAX_IDLE_RSS_MB,
+            out_path: None,
+            as_json: false,
+        }
+    }
+}
+
+/// Deterministic JSON receipt emitted by `cargo xtask bench lane0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lane0BenchReport {
+    pub schema: &'static str,
+    pub binary: String,
+    pub cold_ms: f64,
+    pub warm_runs: usize,
+    pub warm_cache_hits: usize,
+    pub warm_samples_ms: Vec<f64>,
+    pub warm_min_ms: f64,
+    pub warm_median_ms: f64,
+    pub warm_p95_ms: f64,
+    pub warm_max_ms: f64,
+    pub idle_rss_kib: u64,
+    pub idle_rss_mib: f64,
+    pub idle_rss_mb: f64,
+    pub budget_warm_ms: u64,
+    pub budget_idle_rss_mb: f64,
+    pub passed: bool,
+    pub failures: Vec<String>,
+}
+
+/// Parses CLI arguments for `cargo xtask bench lane0`.
+pub fn parse_lane0_args(args: &[String]) -> Result<BenchLane0Opts, String> {
+    let mut opts = BenchLane0Opts::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let next_val = |idx: &mut usize, flag: &str| -> Result<&str, String> {
+            *idx += 1;
+            let val = args
+                .get(*idx)
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing value for {flag}."))?;
+            if val.is_empty() {
+                return Err(format!("Empty value for {flag}."));
+            }
+            Ok(val)
+        };
+        if arg == "--release" {
+            opts.release = true;
+        } else if arg == "--skip-build" {
+            opts.skip_build = true;
+        } else if arg == "--json" {
+            opts.as_json = true;
+        } else if arg == "--bin-dir" {
+            opts.bin_dir = Some(PathBuf::from(next_val(&mut i, "--bin-dir")?));
+        } else if let Some(val) = arg.strip_prefix("--bin-dir=") {
+            if val.is_empty() {
+                return Err("Empty value for --bin-dir.".to_owned());
+            }
+            opts.bin_dir = Some(PathBuf::from(val));
+        } else if arg == "--out" {
+            opts.out_path = Some(PathBuf::from(next_val(&mut i, "--out")?));
+        } else if let Some(val) = arg.strip_prefix("--out=") {
+            if val.is_empty() {
+                return Err("Empty value for --out.".to_owned());
+            }
+            opts.out_path = Some(PathBuf::from(val));
+        } else if arg == "--runs" {
+            opts.runs = parse_lane0_runs(next_val(&mut i, "--runs")?)?;
+        } else if let Some(val) = arg.strip_prefix("--runs=") {
+            opts.runs = parse_lane0_runs(val)?;
+        } else if arg == "--max-warm-ms" {
+            opts.max_warm_ms = parse_lane0_warm_ms(next_val(&mut i, "--max-warm-ms")?)?;
+        } else if let Some(val) = arg.strip_prefix("--max-warm-ms=") {
+            opts.max_warm_ms = parse_lane0_warm_ms(val)?;
+        } else if arg == "--max-idle-rss-mb" {
+            opts.max_idle_rss_mb = parse_lane0_rss_mb(next_val(&mut i, "--max-idle-rss-mb")?)?;
+        } else if let Some(val) = arg.strip_prefix("--max-idle-rss-mb=") {
+            opts.max_idle_rss_mb = parse_lane0_rss_mb(val)?;
+        } else {
+            return Err(format!(
+                "Unknown flag '{arg}' for bench lane0. Use --release, --skip-build, --bin-dir <dir>, --runs <n>, --max-warm-ms <ms>, --max-idle-rss-mb <mb>, --out <path>, or --json."
+            ));
+        }
+        i += 1;
+    }
+    Ok(opts)
+}
+
+fn parse_lane0_runs(raw: &str) -> Result<usize, String> {
+    let val = raw
+        .parse::<usize>()
+        .map_err(|_| format!("Invalid --runs value '{raw}'."))?;
+    if val == 0 || val > LANE0_MAX_RUNS {
+        return Err(format!(
+            "--runs must be in 1..={LANE0_MAX_RUNS}, got {val}."
+        ));
+    }
+    Ok(val)
+}
+
+fn parse_lane0_warm_ms(raw: &str) -> Result<u64, String> {
+    let val = raw
+        .parse::<u64>()
+        .map_err(|_| format!("Invalid --max-warm-ms value '{raw}'."))?;
+    if val == 0 || val > LANE0_MAX_WARM_BUDGET_MS_CAP {
+        return Err(format!(
+            "--max-warm-ms must be in 1..={LANE0_MAX_WARM_BUDGET_MS_CAP}, got {val}."
+        ));
+    }
+    Ok(val)
+}
+
+fn parse_lane0_rss_mb(raw: &str) -> Result<f64, String> {
+    let val = raw
+        .parse::<f64>()
+        .map_err(|_| format!("Invalid --max-idle-rss-mb value '{raw}'."))?;
+    if !val.is_finite() || val <= 0.0 || val > LANE0_MAX_IDLE_RSS_MB_CAP {
+        return Err(format!(
+            "--max-idle-rss-mb must be finite and in (0, {LANE0_MAX_IDLE_RSS_MB_CAP}], got '{raw}'."
+        ));
+    }
+    Ok(val)
+}
+
+/// Evaluates warm `VerifyLane::Lane0` latency and `srx-verify` idle RSS against fail-closed budgets.
+pub fn evaluate_lane0_budget(
+    binary: String,
+    cold_ms: f64,
+    warm_samples_ms: Vec<f64>,
+    warm_cache_hits: usize,
+    idle_rss_kib: Option<u64>,
+    budget_warm_ms: u64,
+    budget_idle_rss_mb: f64,
+) -> Lane0BenchReport {
+    let mut failures = Vec::new();
+    let warm_runs = warm_samples_ms.len();
+    let mut finite_sorted = Vec::with_capacity(warm_runs);
+    for &sample in &warm_samples_ms {
+        if !sample.is_finite() || sample < 0.0 {
+            failures.push("warm Lane0 sample was non-finite or negative".to_owned());
+        } else {
+            finite_sorted.push(sample);
+        }
+    }
+    finite_sorted.sort_by(|a, b| a.total_cmp(b));
+
+    let (warm_min_ms, warm_median_ms, warm_p95_ms, warm_max_ms) = if finite_sorted.is_empty() {
+        failures.push("no valid warm Lane0 latency samples collected".to_owned());
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        let n = finite_sorted.len();
+        let min = finite_sorted[0];
+        let max = finite_sorted[n - 1];
+        let mid = n / 2;
+        let median = if n % 2 == 1 {
+            finite_sorted[mid]
+        } else {
+            (finite_sorted[mid - 1] + finite_sorted[mid]) / 2.0
+        };
+        let p95_idx = ((n as f64) * 0.95).ceil() as usize;
+        let p95 = finite_sorted[p95_idx.saturating_sub(1).min(n - 1)];
+        (min, median, p95, max)
+    };
+
+    if warm_runs == 0 || warm_cache_hits != warm_runs {
+        failures.push(format!(
+            "warm run missed SqliteVerifyCache ({warm_cache_hits}/{warm_runs} hits)"
+        ));
+    }
+    if !finite_sorted.is_empty()
+        && !matches!(
+            warm_p95_ms.partial_cmp(&(budget_warm_ms as f64)),
+            Some(std::cmp::Ordering::Less)
+        )
+    {
+        failures.push(format!(
+            "warm Lane0 p95 latency {warm_p95_ms:.2} ms >= budget {budget_warm_ms} ms"
+        ));
+    }
+
+    let (kib, idle_rss_mib, idle_rss_mb) = match idle_rss_kib {
+        Some(k) if k > 0 => {
+            let mib = k as f64 / 1_024.0;
+            let mb = (k as f64 * 1_024.0) / 1_000_000.0;
+            if !matches!(
+                mb.partial_cmp(&budget_idle_rss_mb),
+                Some(std::cmp::Ordering::Less)
+            ) {
+                failures.push(format!(
+                    "srx-verify idle RSS {mb:.2} MB >= budget {budget_idle_rss_mb:.2} MB"
+                ));
+            }
+            (k, mib, mb)
+        }
+        _ => {
+            failures.push("srx-verify idle RSS could not be sampled".to_owned());
+            (0, 0.0, 0.0)
+        }
+    };
+
+    let passed = failures.is_empty();
+    Lane0BenchReport {
+        schema: LANE0_SCHEMA_V1,
+        binary,
+        cold_ms: if cold_ms.is_finite() && cold_ms >= 0.0 {
+            cold_ms
+        } else {
+            0.0
+        },
+        warm_runs,
+        warm_cache_hits,
+        warm_samples_ms,
+        warm_min_ms,
+        warm_median_ms,
+        warm_p95_ms,
+        warm_max_ms,
+        idle_rss_kib: kib,
+        idle_rss_mib,
+        idle_rss_mb,
+        budget_warm_ms,
+        budget_idle_rss_mb,
+        passed,
+        failures,
+    }
+}
+
+/// Formats a [`Lane0BenchReport`] as compact deterministic JSON.
+pub fn format_lane0_json(r: &Lane0BenchReport) -> String {
+    let samples = r
+        .warm_samples_ms
+        .iter()
+        .map(|v| format!("{v:.3}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let failures = r
+        .failures
+        .iter()
+        .map(|f| json_quote(f))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"schema\":{},\"binary\":{},\"cold_ms\":{:.3},\"warm_runs\":{},\"warm_cache_hits\":{},\"warm_samples_ms\":[{samples}],\"warm_min_ms\":{:.3},\"warm_median_ms\":{:.3},\"warm_p95_ms\":{:.3},\"warm_max_ms\":{:.3},\"idle_rss_kib\":{},\"idle_rss_mib\":{:.3},\"idle_rss_mb\":{:.3},\"budget_warm_ms\":{},\"budget_idle_rss_mb\":{:.3},\"passed\":{},\"failures\":[{failures}]}}",
+        json_quote(r.schema),
+        json_quote(&r.binary),
+        r.cold_ms,
+        r.warm_runs,
+        r.warm_cache_hits,
+        r.warm_min_ms,
+        r.warm_median_ms,
+        r.warm_p95_ms,
+        r.warm_max_ms,
+        r.idle_rss_kib,
+        r.idle_rss_mib,
+        r.idle_rss_mb,
+        r.budget_warm_ms,
+        r.budget_idle_rss_mb,
+        r.passed,
+    )
+}
+
+/// Atomically writes a [`Lane0BenchReport`] JSON file, refusing symlink or non-file targets.
+pub fn write_lane0_receipt(out_path: &Path, report: &Lane0BenchReport) -> Result<(), String> {
+    match std::fs::symlink_metadata(out_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(format!(
+                "Refusing to overwrite symlink or non-regular file {}",
+                out_path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot stat {}: {e}", out_path.display())),
+    }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    }
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".bench-lane0.tmp.{}.{seq}", std::process::id()));
+    let content = format!("{}\n", format_lane0_json(report));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("Cannot create {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Cannot write {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    std::fs::rename(&tmp_path, out_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!(
+            "Cannot move {} to {}: {e}",
+            tmp_path.display(),
+            out_path.display()
+        )
+    })
+}
+
+struct Lane0TempGuard(PathBuf);
+
+impl Drop for Lane0TempGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_lane0_fixture() -> Result<(Lane0TempGuard, PathBuf, PathBuf), String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "srx-bench-lane0-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
+    let ws = root.join("ws");
+    std::fs::create_dir_all(ws.join("src"))
+        .map_err(|e| format!("Cannot create fixture src dir: {e}"))?;
+    std::fs::create_dir_all(ws.join("docs"))
+        .map_err(|e| format!("Cannot create fixture docs dir: {e}"))?;
+    let guard = Lane0TempGuard(root.clone());
+
+    std::fs::write(
+        ws.join("src/lib.rs"),
+        "pub fn add(left: i64, right: i64) -> i64 {\n    left.saturating_add(right)\n}\n",
+    )
+    .map_err(|e| format!("Cannot write fixture src/lib.rs: {e}"))?;
+    std::fs::write(
+        ws.join("src/config.rs"),
+        "pub struct Settings {\n    pub max_items: usize,\n}\n\nimpl Default for Settings {\n    fn default() -> Self {\n        Self { max_items: 64 }\n    }\n}\n",
+    )
+    .map_err(|e| format!("Cannot write fixture src/config.rs: {e}"))?;
+    std::fs::write(
+        ws.join("docs/guide.md"),
+        "# Fixture Guide\n\nThis guide describes the lane zero fixture.\nThe tool scans each file in this folder.\nIt stores the deterministic result in SQLite.\n",
+    )
+    .map_err(|e| format!("Cannot write fixture docs/guide.md: {e}"))?;
+    std::fs::write(
+        ws.join("docs/spec.md"),
+        "# Fixture Specification\n\nEach check runs in a bounded process.\nThe cache returns the saved report on a warm run.\nThe idle worker exits when its lease expires.\n",
+    )
+    .map_err(|e| format!("Cannot write fixture docs/spec.md: {e}"))?;
+
+    let cache_db = root.join("verify-cache.sqlite");
+    Ok((guard, ws, cache_db))
+}
+
+fn invoke_lane0_run(
+    bin: &Path,
+    ws: &Path,
+    cache_db: &Path,
+) -> Result<(f64, String, bool, bool), String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["run", "--workspace"])
+        .arg(ws)
+        .arg("--cache-db")
+        .arg(cache_db)
+        .arg("--json");
+    let started = Instant::now();
+    let out = run_cmd_bounded(
+        &mut cmd,
+        LANE0_RUN_TIMEOUT,
+        BENCH_PROBE_MAX_STDOUT_BYTES,
+        BENCH_PROBE_MAX_STDERR_BYTES,
+    )?;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(format!(
+            "srx-verify run exited with {}: stdout={stdout} stderr={stderr}",
+            out.status
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = parse_json(stdout.trim())
+        .map_err(|e| format!("Invalid JSON from srx-verify run: {e} ({stdout})"))?;
+    let JsonVal::Obj(map) = parsed else {
+        return Err("srx-verify run JSON output must be an object.".to_owned());
+    };
+    let verdict = match map.get("verdict") {
+        Some(JsonVal::Str(s)) => s.clone(),
+        _ => return Err("srx-verify run JSON missing string 'verdict'.".to_owned()),
+    };
+    let blocked = match map.get("blocked") {
+        Some(JsonVal::Bool(b)) => *b,
+        _ => return Err("srx-verify run JSON missing bool 'blocked'.".to_owned()),
+    };
+    let cache_hit = match map.get("cache_hit") {
+        Some(JsonVal::Bool(b)) => *b,
+        _ => return Err("srx-verify run JSON missing bool 'cache_hit'.".to_owned()),
+    };
+    Ok((elapsed_ms, verdict, blocked, cache_hit))
+}
+
+fn sample_srx_verify_idle_rss_kib(bin: &Path, cache_db: &Path) -> Result<Option<u64>, String> {
+    let mut child = Command::new(bin)
+        .args(["idle", "--lease-ms"])
+        .arg(LANE0_IDLE_LEASE_MS.to_string())
+        .arg("--cache-db")
+        .arg(cache_db)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn srx-verify idle: {e}"))?;
+
+    let pid = child.id();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture srx-verify idle stdout.".to_owned())?;
+    let stdin = child.stdin.take();
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let _reader = thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                let _ = ready_tx.send(Err("srx-verify idle exited before ready.".to_owned()));
+            }
+            Ok(_) if line.contains("srx-verify idle: ready") => {
+                let _ = ready_tx.send(Ok(()));
+            }
+            Ok(_) => {
+                let _ = ready_tx.send(Err(format!(
+                    "Unexpected srx-verify idle line: {}",
+                    line.trim()
+                )));
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("Failed reading srx-verify idle stdout: {e}")));
+            }
+        }
+    });
+
+    let ready_res = ready_rx
+        .recv_timeout(LANE0_IDLE_READY_TIMEOUT)
+        .map_err(|_| "Timed out waiting for srx-verify idle readiness.".to_owned())?;
+
+    let mut max_kib: Option<u64> = None;
+    if ready_res.is_ok() {
+        for sample_idx in 0..LANE0_IDLE_SAMPLES {
+            if let Some(kib) = crate::soak::probe_process_rss_kib(pid)
+                && kib > 0
+            {
+                max_kib = Some(max_kib.map_or(kib, |prev| prev.max(kib)));
+            }
+            if sample_idx + 1 < LANE0_IDLE_SAMPLES {
+                thread::sleep(LANE0_IDLE_SAMPLE_INTERVAL);
+            }
+        }
+    }
+
+    drop(stdin);
+    let reap_deadline = Instant::now() + LANE0_IDLE_REAP_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < reap_deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+
+    ready_res?;
+    Ok(max_kib)
+}
+
+/// Builds (unless `--skip-build`) `srx-verify` and enforces warm Lane0 latency and idle RSS budgets.
+pub fn run_bench_lane0(
+    repo_root: &Path,
+    opts: &BenchLane0Opts,
+) -> Result<Lane0BenchReport, String> {
+    if !opts.skip_build && opts.bin_dir.is_some() {
+        return Err(
+            "--bin-dir requires --skip-build so prebuilt release/dist binaries are verified directly."
+                .to_owned(),
+        );
+    }
+    let profile_dir = if opts.release { "release" } else { "debug" };
+    if !opts.skip_build {
+        let cargo = crate::dispatch::resolved_cargo_program();
+        let path_env = crate::dispatch::enriched_path_env();
+        let mut build_args = vec!["build"];
+        if opts.release {
+            build_args.push("--release");
+        }
+        build_args.extend(["-p", "srx-verify", "--bin", "srx-verify"]);
+        let status = Command::new(&cargo)
+            .env("PATH", &path_env)
+            .current_dir(repo_root)
+            .args(&build_args)
+            .status()
+            .map_err(|e| format!("Failed to invoke cargo build for srx-verify: {e}"))?;
+        if !status.success() {
+            return Err(format!("cargo build for srx-verify exited with {status}."));
+        }
+    }
+
+    let resolved_dir = match opts.bin_dir.as_deref() {
+        Some(dir) if dir.is_absolute() => dir.to_path_buf(),
+        Some(dir) => repo_root.join(dir),
+        None => match std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+            Some(td) => {
+                let target_root = PathBuf::from(td);
+                if target_root.is_absolute() {
+                    target_root.join(profile_dir)
+                } else {
+                    repo_root.join(target_root).join(profile_dir)
+                }
+            }
+            None => repo_root.join("target").join(profile_dir),
+        },
+    };
+    let srx_verify_bin = bin_in_dir(&resolved_dir, "srx-verify");
+    if !srx_verify_bin.is_file() {
+        return Err(format!(
+            "Missing runtime binary '{}'. Re-run without --skip-build.",
+            srx_verify_bin.display()
+        ));
+    }
+
+    let (_guard, ws, cache_db) = create_lane0_fixture()?;
+
+    let (cold_ms, cold_verdict, cold_blocked, _) =
+        invoke_lane0_run(&srx_verify_bin, &ws, &cache_db)?;
+    if cold_blocked || cold_verdict != "pass" {
+        return Err(format!(
+            "Cold Lane0 fixture run did not pass: verdict={cold_verdict} blocked={cold_blocked}."
+        ));
+    }
+
+    let mut warm_samples_ms = Vec::with_capacity(opts.runs);
+    let mut warm_cache_hits = 0usize;
+    for _ in 0..opts.runs {
+        let (elapsed_ms, _verdict, blocked, cache_hit) =
+            invoke_lane0_run(&srx_verify_bin, &ws, &cache_db)?;
+        if blocked {
+            return Err("Warm Lane0 fixture run unexpectedly returned blocked=true.".to_owned());
+        }
+        if cache_hit {
+            warm_cache_hits += 1;
+        }
+        warm_samples_ms.push(elapsed_ms);
+    }
+
+    let idle_rss_kib = sample_srx_verify_idle_rss_kib(&srx_verify_bin, &cache_db)?;
+
+    Ok(evaluate_lane0_budget(
+        srx_verify_bin.display().to_string(),
+        cold_ms,
+        warm_samples_ms,
+        warm_cache_hits,
+        idle_rss_kib,
+        opts.max_warm_ms,
+        opts.max_idle_rss_mb,
+    ))
 }

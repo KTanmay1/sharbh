@@ -144,6 +144,7 @@ fn print_help() {
     println!(
         "  srx-verify quick-check --workspace <dir> [--diff <path>] [--skip-file <path>] [--json]"
     );
+    println!("  srx-verify idle [--lease-ms <1..=60000>] [--cache-db <path>]");
     println!("  srx-verify --self-test");
     println!("  srx-verify --help");
     println!("  srx-verify --version");
@@ -2856,6 +2857,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        ["idle", ..] => match run_cli_idle(&args[1..]) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                ExitCode::FAILURE
+            }
+        },
         ["run", ..] => match run_cli_verify(&args[1..]) {
             Ok(code) => code,
             Err(e) => {
@@ -5473,6 +5481,69 @@ fn run_cli_miri(args: &[String]) -> Result<ExitCode, String> {
     })
 }
 
+const DEFAULT_IDLE_LEASE_MS: u64 = 5_000;
+const MAX_IDLE_LEASE_MS: u64 = 60_000;
+
+fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
+    let mut lease_ms: Option<u64> = None;
+    let mut cache_db: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--lease-ms" => {
+                let raw = next_flag(args, &mut i, "--lease-ms")?;
+                let parsed = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --lease-ms value: {raw}"))?;
+                if parsed == 0 || parsed > MAX_IDLE_LEASE_MS {
+                    return Err(format!(
+                        "--lease-ms must be in 1..={MAX_IDLE_LEASE_MS}, got {parsed}"
+                    ));
+                }
+                set_once(&mut lease_ms, parsed, "--lease-ms")?;
+            }
+            "--cache-db" => set_once(
+                &mut cache_db,
+                PathBuf::from(next_flag(args, &mut i, "--cache-db")?),
+                "--cache-db",
+            )?,
+            other => return Err(format!("unknown idle option: {other}")),
+        }
+        i += 1;
+    }
+
+    let lease_ms = lease_ms.unwrap_or(DEFAULT_IDLE_LEASE_MS);
+    let backend = SteLintBackend::new(SteGlossary::default());
+    let cache = match cache_db {
+        Some(ref path) => Some(SqliteVerifyCache::open(path).map_err(|e| e.to_string())?),
+        None => None,
+    };
+
+    println!("srx-verify idle: ready pid={}", std::process::id());
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let _ = std::thread::Builder::new()
+        .name("srx-verify-idle-stdin".to_owned())
+        .spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut buf = [0u8; 64];
+            loop {
+                match std::io::Read::read(&mut stdin, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let _ = tx.send(());
+        });
+    let _ = rx.recv_timeout(Duration::from_millis(lease_ms));
+
+    drop(cache);
+    drop(backend);
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(test)]
 mod batch_af_tests {
     use super::*;
@@ -5792,5 +5863,17 @@ mod batch_af_tests {
                 "expected rejection for {bad_name:?}"
             );
         }
+    }
+
+    #[test]
+    fn idle_cli_validates_lease_bounds_and_unknown_flags() {
+        let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(run_cli_idle(&args(&["--lease-ms", "0"])).is_err());
+        assert!(run_cli_idle(&args(&["--lease-ms", "60001"])).is_err());
+        assert!(run_cli_idle(&args(&["--lease-ms", "abc"])).is_err());
+        assert!(run_cli_idle(&args(&["--lease-ms", "5", "--lease-ms", "5"])).is_err());
+        assert!(run_cli_idle(&args(&["--unknown"])).is_err());
+        let ok = run_cli_idle(&args(&["--lease-ms", "5"]));
+        assert_eq!(ok, Ok(ExitCode::SUCCESS));
     }
 }

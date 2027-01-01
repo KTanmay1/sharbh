@@ -1154,10 +1154,13 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build release binaries for Sublime-parity cold-start check
-        run: cargo build --release -p srx-ui -p srx -p srx-drive
+        run: cargo build --release -p srx-ui -p srx -p srx-drive -p srx-verify
 
       - name: Enforce <100 ms OS process exec-to-first-frame (VER-SURF-71)
         run: cargo run --release -p srx-drive -- cold-start --bin-dir target/release --runs 5 --budget-ms 100 --json
+
+      - name: Enforce VerifyLane0 budget (<200 ms warm, <40 MB idle)
+        run: cargo xtask bench lane0 --skip-build --bin-dir target/release --runs 5 --max-warm-ms 200 --max-idle-rss-mb 40 --json
 
   provenance:
     uses: Tantrh/.github/.github/workflows/reusable-provenance.yml@ffc26e74fa6d570e52529342db88d10bce91585e # reusable-provenance
