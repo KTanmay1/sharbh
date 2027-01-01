@@ -1152,7 +1152,7 @@ fn run_pqc_release_attest_smoke(repo_root: &Path) -> Result<(), String> {
         }
     }
 
-    let raw_manifest = std::fs::read_to_string(&manifest_path)
+    let raw_manifest = crate::dispatch::read_regular_utf8_capped(&manifest_path, 4 * 1024 * 1024)
         .map_err(|e| format!("Failed reading emitted smoke manifest: {e}"))?;
     let tampered = tamper_mldsa65_sig_b64(&raw_manifest)?;
     std::fs::write(&manifest_path, tampered)

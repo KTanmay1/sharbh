@@ -279,12 +279,16 @@ pub fn run_publish_all(repo_root: &Path, args: &[String]) -> Result<(), String> 
     let signers_text = if opts.skip_manifests {
         None
     } else {
-        Some(fs::read_to_string(&opts.allowed_signers).map_err(|e| {
-            format!(
-                "Cannot read allowed signers {}: {e}",
-                opts.allowed_signers.display()
-            )
-        })?)
+        Some(
+            crate::dispatch::read_regular_utf8_capped(&opts.allowed_signers, 64 * 1024).map_err(
+                |e| {
+                    format!(
+                        "Cannot read allowed signers {}: {e}",
+                        opts.allowed_signers.display()
+                    )
+                },
+            )?,
+        )
     };
 
     let need_sums = !opts.skip_taps || !opts.skip_manifests;

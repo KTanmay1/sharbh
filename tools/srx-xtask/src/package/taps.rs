@@ -1298,7 +1298,7 @@ pub(crate) fn download_and_verify_release_sums(
         );
     }
 
-    let sums_text = fs::read_to_string(&sums_path)
+    let sums_text = crate::dispatch::read_regular_utf8_capped(&sums_path, 4 * 1024 * 1024)
         .map_err(|e| format!("Cannot read {}: {e}", sums_path.display()))?;
     parse_sha256sums(&sums_text)
 }

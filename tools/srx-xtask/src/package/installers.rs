@@ -33,12 +33,13 @@ pub fn run_render_installers(repo_root: &std::path::Path, args: &[String]) -> Re
         i += 1;
     }
     let out_dir = out_dir.ok_or_else(|| "Missing required flag --out <dir>.".to_owned())?;
-    let signers = fs::read_to_string(&allowed_signers).map_err(|e| {
-        format!(
-            "Cannot read allowed signers {}: {e}",
-            allowed_signers.display()
-        )
-    })?;
+    let signers =
+        crate::dispatch::read_regular_utf8_capped(&allowed_signers, 64 * 1024).map_err(|e| {
+            format!(
+                "Cannot read allowed signers {}: {e}",
+                allowed_signers.display()
+            )
+        })?;
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Cannot create output dir {}: {e}", out_dir.display()))?;
     let sh_path = out_dir.join("install.sh");
@@ -52,4 +53,60 @@ pub fn run_render_installers(repo_root: &std::path::Path, args: &[String]) -> Re
     }
     println!("RENDERED: {} and {}", sh_path.display(), ps1_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hardening_render_installers_rejects_symlink_and_oversized_signers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "srx-xtask-installers-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&dir)?;
+
+        let real_signers = dir.join("allowed_signers");
+        fs::write(&real_signers, "test@example.com ssh-ed25519 AAAA\n")?;
+
+        #[cfg(unix)]
+        {
+            let link_signers = dir.join("allowed_signers_link");
+            std::os::unix::fs::symlink(&real_signers, &link_signers)?;
+            let args = vec![
+                "--out".to_owned(),
+                out_dir.to_string_lossy().into_owned(),
+                "--allowed-signers".to_owned(),
+                link_signers.to_string_lossy().into_owned(),
+            ];
+            let err = run_render_installers(&dir, &args);
+            assert!(
+                err.is_err(),
+                "expected symlink allowed_signers to be rejected"
+            );
+        }
+
+        let oversized_signers = dir.join("allowed_signers_oversized");
+        let file = fs::File::create(&oversized_signers)?;
+        file.set_len(64 * 1024 + 1)?;
+        let args = vec![
+            "--out".to_owned(),
+            out_dir.to_string_lossy().into_owned(),
+            "--allowed-signers".to_owned(),
+            oversized_signers.to_string_lossy().into_owned(),
+        ];
+        let err = run_render_installers(&dir, &args);
+        assert!(
+            err.is_err(),
+            "expected oversized allowed_signers to be rejected"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

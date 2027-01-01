@@ -676,12 +676,13 @@ pub fn run_publish_manifests(repo_root: &Path, args: &[String]) -> Result<(), St
         path: stage.clone(),
     };
 
-    let signers_text = fs::read_to_string(&allowed_signers).map_err(|e| {
-        format!(
-            "Cannot read allowed signers {}: {e}",
-            allowed_signers.display()
-        )
-    })?;
+    let signers_text = crate::dispatch::read_regular_utf8_capped(&allowed_signers, 64 * 1024)
+        .map_err(|e| {
+            format!(
+                "Cannot read allowed signers {}: {e}",
+                allowed_signers.display()
+            )
+        })?;
 
     let mut all_files = BTreeMap::new();
     let mut tags_summary = Vec::new();

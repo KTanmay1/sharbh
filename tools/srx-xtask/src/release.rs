@@ -2551,7 +2551,7 @@ fn stage_bench_receipt(src: &Path, out_dir: &Path, version: &str) -> Result<Path
             src.display()
         ));
     }
-    let text = fs::read_to_string(src)
+    let text = read_regular_utf8_nofollow_capped(src, MAX_BENCH_RECEIPT_BYTES)
         .map_err(|e| format!("Cannot read bench receipt {}: {e}", src.display()))?;
     let val = crate::bench::parse_json(&text)
         .map_err(|e| format!("Invalid JSON in bench receipt {}: {e}", src.display()))?;
@@ -3006,7 +3006,7 @@ pub fn verify_release_dir(
     use std::io::Read;
 
     let sums_path = out_dir.join("SHA256SUMS");
-    let sums_text = fs::read_to_string(&sums_path)
+    let sums_text = read_regular_utf8_nofollow_capped(&sums_path, MAX_RELEASE_TEXT_BYTES)
         .map_err(|e| format!("Cannot read {}: {e}", sums_path.display()))?;
     let mut verified_count = 0usize;
 
@@ -3107,7 +3107,7 @@ pub fn verify_release_dir(
             collect_files_recursive(&manifests_dir, &mut to_check)?;
         }
         for path in to_check {
-            let content = fs::read_to_string(&path)
+            let content = read_regular_utf8_nofollow_capped(&path, MAX_RELEASE_TEXT_BYTES)
                 .map_err(|e| format!("Cannot read manifest {}: {e}", path.display()))?;
             if content.contains("<SHA256_PENDING>") {
                 return Err(format!(
@@ -3214,7 +3214,12 @@ fn cmd_notes(repo_root: &Path, args: &[String]) -> Result<(), String> {
         None => dispatch::read_version(repo_root)?,
     };
     let changelog_path = repo_root.join("CHANGELOG.md");
-    let text = fs::read_to_string(&changelog_path).unwrap_or_default();
+    let text = match fs::symlink_metadata(&changelog_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Cannot stat {}: {e}", changelog_path.display())),
+        Ok(_) => read_regular_utf8_nofollow_capped(&changelog_path, MAX_RELEASE_TEXT_BYTES)
+            .map_err(|e| format!("Cannot read {}: {e}", changelog_path.display()))?,
+    };
     let notes = extract_changelog_notes(&text, &version);
     println!("{notes}");
     Ok(())
@@ -3440,8 +3445,13 @@ fn cmd_prepare(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
     // 2. Update root Cargo.toml ([workspace.package] + local path deps).
     let root_manifest = repo_root.join("Cargo.toml");
-    if root_manifest.is_file() {
-        let old = fs::read_to_string(&root_manifest)
+    let has_root_manifest = match fs::symlink_metadata(&root_manifest) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("Cannot stat Cargo.toml: {e}")),
+        Ok(_) => true,
+    };
+    if has_root_manifest {
+        let old = read_regular_utf8_nofollow_capped(&root_manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read Cargo.toml: {e}"))?;
         let new = update_root_cargo_toml(&old, &target_str)?;
         fs::write(&root_manifest, new).map_err(|e| format!("Cannot write Cargo.toml: {e}"))?;
@@ -3449,7 +3459,7 @@ fn cmd_prepare(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
     // 3. Update standalone crate manifests (without version.workspace = true).
     for manifest in &standalone_manifests {
-        let old = fs::read_to_string(manifest)
+        let old = read_regular_utf8_nofollow_capped(manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read {}: {e}", manifest.display()))?;
         let new = update_standalone_cargo_toml(&old, &target_str)?;
         fs::write(manifest, new)
@@ -3471,8 +3481,13 @@ fn cmd_prepare(repo_root: &Path, args: &[String]) -> Result<(), String> {
         )?;
     }
     let changelog_path = repo_root.join("CHANGELOG.md");
-    if changelog_path.is_file() {
-        let old = fs::read_to_string(&changelog_path)
+    let has_changelog = match fs::symlink_metadata(&changelog_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("Cannot stat CHANGELOG.md: {e}")),
+        Ok(_) => true,
+    };
+    if has_changelog {
+        let old = read_regular_utf8_nofollow_capped(&changelog_path, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read CHANGELOG.md: {e}"))?;
         let new = cut_changelog_release(&old, &target_str, &release_date)?;
         fs::write(&changelog_path, new).map_err(|e| format!("Cannot write CHANGELOG.md: {e}"))?;
@@ -3539,10 +3554,8 @@ fn find_standalone_manifests(repo_root: &Path) -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let manifest = entry.path().join("Cargo.toml");
-            if !manifest.is_file() {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(&manifest) else {
+            let Ok(text) = read_regular_utf8_nofollow_capped(&manifest, MAX_RELEASE_TEXT_BYTES)
+            else {
                 continue;
             };
             if has_standalone_package_version(&text) {
@@ -4169,5 +4182,30 @@ mod attack_proof_tests {
         let after = fs::read_to_string(&real).unwrap_or_else(|e| panic!("read real: {e}"));
         assert_eq!(after, "original");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hardening_verify_release_dir_rejects_symlink_and_oversized_sums()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_test_dir("verify-sums-hardening");
+        let sums_path = dir.join("SHA256SUMS");
+
+        #[cfg(unix)]
+        {
+            let real_sums = dir.join("real-sums");
+            fs::write(&real_sums, "0".repeat(64) + "  artifact\n")?;
+            std::os::unix::fs::symlink(&real_sums, &sums_path)?;
+            let err = super::verify_release_dir(&dir, false, None);
+            assert!(err.is_err(), "expected symlink SHA256SUMS to be rejected");
+            fs::remove_file(&sums_path)?;
+        }
+
+        let file = fs::File::create(&sums_path)?;
+        file.set_len(MAX_RELEASE_TEXT_BYTES + 1)?;
+        let err = super::verify_release_dir(&dir, false, None);
+        assert!(err.is_err(), "expected oversized SHA256SUMS to be rejected");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
