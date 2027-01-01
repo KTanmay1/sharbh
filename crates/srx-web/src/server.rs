@@ -10833,6 +10833,17 @@ fn dispatch(
             ],
             body: icons_sprite.to_vec(),
         },
+        ("GET", "/favicon.ico") => HttpResponse {
+            status: 204,
+            reason: "No Content",
+            content_type: "image/x-icon",
+            headers: vec![
+                ("X-Content-Type-Options", "nosniff".to_owned()),
+                ("Cross-Origin-Resource-Policy", "same-origin".to_owned()),
+                ("Cache-Control", "no-store".to_owned()),
+            ],
+            body: Vec::new(),
+        },
         ("GET", "/worker") | ("GET", "/worker.js") => match worker_headers(cfg) {
             Ok(headers) => HttpResponse {
                 status: 200,

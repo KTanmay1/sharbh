@@ -463,7 +463,7 @@ Sec-WebSocket-Version: 13\r\n\r\n"
                             .contains("content security policy")
                     {
                         self.csp_errors.push(text.to_owned());
-                    } else if !text.contains("favicon.ico") && !text.contains("404 (Not Found)") {
+                    } else {
                         self.console_errors.push(format!("{source}: {text}"));
                     }
                 }
@@ -471,7 +471,7 @@ Sec-WebSocket-Version: 13\r\n\r\n"
             "Network.responseReceived" => {
                 let status = params["response"]["status"].as_u64().unwrap_or(0) as u16;
                 let url = params["response"]["url"].as_str().unwrap_or("");
-                if status >= 400 && !url.ends_with("/favicon.ico") {
+                if status >= 400 {
                     self.http_errors.push((status, url.to_owned()));
                 }
             }
@@ -723,6 +723,12 @@ fn cdp_e2e_j01_landing_csp_zero_errors_and_pair_claim_in_chromium() {
         .as_u64()
         .unwrap_or(99);
     assert_eq!(script_count, 0, "landing page must ship 0 <script> tags");
+
+    let (fav_status, fav_body) = send_http(h.addr, "GET", "/favicon.ico", &[], "");
+    assert_eq!(
+        fav_status, 204,
+        "GET /favicon.ico must return 204 No Content: {fav_body}"
+    );
 
     let css_loaded = cdp
         .eval_json("document.styleSheets.length > 0")

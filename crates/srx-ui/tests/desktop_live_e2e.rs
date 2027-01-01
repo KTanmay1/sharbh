@@ -310,32 +310,19 @@ fn e2e_j02_editor_open_edit_save_to_disk_and_live_srxd_diff() {
         |v| v.shell.live_state().connected,
     );
 
-    view.update(vcx, |v, cx| {
+    // Creating a quick worktree re-roots this same view to the isolated worktree directory.
+    let wt_id = view.update(vcx, |v, cx| {
         v.create_quick_worktree()
             .unwrap_or_else(|e| panic!("create_quick_worktree: {e}"));
-        v.open_workspace_file("src/lib.rs")
-            .unwrap_or_else(|e| panic!("open_workspace_file: {e}"));
-        v.append_editor_note("// SRX_E2E_SAVED_LINE_42")
-            .unwrap_or_else(|e| panic!("append_editor_note: {e}"));
-        let written = v
-            .save_active_document()
-            .unwrap_or_else(|e| panic!("save_active_document: {e}"));
-        assert!(written > 0, "expected non-empty save");
+        let id = v
+            .selected_worktree
+            .clone()
+            .unwrap_or_else(|| panic!("selected_worktree"));
         cx.notify();
+        id
     });
     vcx.run_until_parked();
 
-    let disk = fs::read_to_string(h.workspace_root.join("src/lib.rs"))
-        .unwrap_or_else(|e| panic!("read saved lib.rs: {e}"));
-    assert!(
-        disk.contains("SRX_E2E_SAVED_LINE_42"),
-        "real disk file did not receive saved edit: {disk:?}"
-    );
-
-    // Edit and save src/lib.rs inside the created worktree so live srxd diff sees it.
-    let wt_id = view
-        .read_with(vcx, |v, _| v.selected_worktree.clone())
-        .unwrap_or_else(|| panic!("selected_worktree"));
     let wt_path = h
         .client()
         .poll()
@@ -344,10 +331,21 @@ fn e2e_j02_editor_open_edit_save_to_disk_and_live_srxd_diff() {
         .find(|w| w.id == wt_id)
         .map(|w| PathBuf::from(w.path))
         .unwrap_or_else(|| panic!("created worktree must exist in live srxd"));
-    let mut cx_wt = TestAppContext::single();
-    let (wt_view, wt_vcx) = open_live_view(&mut cx_wt, h.state_dir.clone(), wt_path.clone());
-    wt_view.update(wt_vcx, |v, cx| {
-        v.select_worktree(wt_id.clone());
+    let wt_canon = fs::canonicalize(&wt_path).unwrap_or_else(|_| wt_path.clone());
+    let primary_canon =
+        fs::canonicalize(&h.workspace_root).unwrap_or_else(|_| h.workspace_root.clone());
+
+    let current_root = view
+        .read_with(vcx, |v, _| v.workspace.root.clone())
+        .unwrap_or_else(|| panic!("workspace.root must be set after create_quick_worktree"));
+    let current_canon = fs::canonicalize(&current_root).unwrap_or(current_root);
+    assert_eq!(
+        current_canon, wt_canon,
+        "create_quick_worktree must re-root the active view workspace to the created worktree"
+    );
+
+    // Edit and save inside the same view — must write to the worktree and leave primary clean.
+    view.update(vcx, |v, cx| {
         v.open_workspace_file("src/lib.rs")
             .unwrap_or_else(|e| panic!("open worktree src/lib.rs: {e}"));
         v.append_editor_note("// SRX_E2E_WORKTREE_DIFF_42")
@@ -358,7 +356,20 @@ fn e2e_j02_editor_open_edit_save_to_disk_and_live_srxd_diff() {
         assert!(written > 0, "expected non-empty worktree save");
         cx.notify();
     });
-    wt_vcx.run_until_parked();
+    vcx.run_until_parked();
+
+    let wt_disk = fs::read_to_string(wt_path.join("src/lib.rs"))
+        .unwrap_or_else(|e| panic!("read worktree lib.rs: {e}"));
+    assert!(
+        wt_disk.contains("SRX_E2E_WORKTREE_DIFF_42"),
+        "worktree disk file did not receive saved edit: {wt_disk:?}"
+    );
+    let primary_before = fs::read_to_string(h.workspace_root.join("src/lib.rs"))
+        .unwrap_or_else(|e| panic!("read primary lib.rs: {e}"));
+    assert!(
+        !primary_before.contains("SRX_E2E_WORKTREE_DIFF_42"),
+        "worktree edit leaked into primary repository checkout: {primary_before:?}"
+    );
 
     let summary = h
         .client()
@@ -385,6 +396,41 @@ fn e2e_j02_editor_open_edit_save_to_disk_and_live_srxd_diff() {
             .iter()
             .any(|h| h.unified_patch.contains("SRX_E2E_WORKTREE_DIFF_42")),
         "worktree_diff_file missing edited line: {diff_file:?}"
+    );
+
+    // Clear worktree selection — must restore primary workspace root in the same view.
+    view.update(vcx, |v, cx| {
+        v.clear_selected_worktree();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let restored_root = view
+        .read_with(vcx, |v, _| v.workspace.root.clone())
+        .unwrap_or_else(|| panic!("workspace.root must restore after clear_selected_worktree"));
+    let restored_canon = fs::canonicalize(&restored_root).unwrap_or(restored_root);
+    assert_eq!(
+        restored_canon, primary_canon,
+        "clear_selected_worktree must restore primary workspace root"
+    );
+
+    view.update(vcx, |v, cx| {
+        v.open_workspace_file("src/lib.rs")
+            .unwrap_or_else(|e| panic!("open primary src/lib.rs: {e}"));
+        v.append_editor_note("// SRX_E2E_SAVED_LINE_42")
+            .unwrap_or_else(|e| panic!("append primary note: {e}"));
+        let written = v
+            .save_active_document()
+            .unwrap_or_else(|e| panic!("save primary lib.rs: {e}"));
+        assert!(written > 0, "expected non-empty primary save");
+        cx.notify();
+    });
+    vcx.run_until_parked();
+
+    let disk = fs::read_to_string(h.workspace_root.join("src/lib.rs"))
+        .unwrap_or_else(|e| panic!("read saved primary lib.rs: {e}"));
+    assert!(
+        disk.contains("SRX_E2E_SAVED_LINE_42"),
+        "primary disk file did not receive saved edit: {disk:?}"
     );
 
     // Reopen in a brand-new SharbhDesktopView and verify persisted content loads.

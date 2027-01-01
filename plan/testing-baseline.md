@@ -128,8 +128,8 @@ This suite exposed four production wiring defects that mocked and static tests m
 3. **Outliner root mismatch (`crates/srx-ui/src/gpui/rpc.rs`):** `open_outliner_page_by_rel_path` ignored `self.workspace.root` when `self.outliner.vault_root` was `None`. It loaded a blank buffer with an empty BLAKE3 hash and caused silent CAS conflicts on save. Aligned disk reads with `outliner_vault_root_string()`.
 4. **Silent outliner save dispatch error (`crates/srx-ui/src/gpui/rpc.rs`):** `request_outliner_save` ignored errors from `submit_daemon_action`. It now records dispatch errors in `self.outliner.last_error`.
 
-Noted UX gap outside this fix batch: `create_quick_worktree` and `select_worktree` update `selected_worktree` without changing `self.workspace.root`.
-File edits in the main view still target the main repository root after worktree creation.
+Worktree workspace re-rooting landed upstream (`942aa9de7`, `apply_worktree_workspace_scope`).
+Suite `desktop_live_e2e` now verifies same-view worktree isolation, live `srxd` diff, and primary-root restoration (`8/8` passing).
 
 ## 7. Live TUI and CLI E2E Suites and Editor Save Wiring (2027-01-01)
 
@@ -154,5 +154,5 @@ Also note that `live_cli` skips its `srx-agent` streaming test when sibling `srx
 | `web_cdp_live_e2e` (`srx-web` + live `srxd` + Chromium) | Pass | `5/5` real browser journeys passed locally (`9.59s` runtime); gated in `live-daemon-e2e` |
 | `cargo xtask tdd cdp` (`tools/srx-xtask/src/cdp.rs`) | Active | Pure `std` Chromium runner honoring `CDP_GATE_MODE` (`off`, `warn`, `enforce`); set to `warn` |
 
-Minor finding noted during real Chromium runs: `srx-web` returns HTTP `404` for `/favicon.ico` on landing pages.
-The `web_cdp_live_e2e` client ignores `/favicon.ico` and fails closed on all other HTTP `>= 400`, CSP, and runtime errors.
+Server `srx-web` now returns HTTP `204 No Content` for `GET /favicon.ico` with `nosniff`, `same-origin`, and `no-store` headers.
+The `web_cdp_live_e2e` client fails closed on all HTTP `>= 400`, CSP, and console errors with zero exemptions (`5/5` passing).
