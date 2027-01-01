@@ -3414,12 +3414,14 @@ public struct RoamSheetView: View {
                         TextField("Canvas note", text: $canvasNote)
                         HStack(spacing: 8) {
                             Button("Add Note") {
-                                let note = canvasNote
+                                let note = canvasNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !note.isEmpty else { return }
                                 canvasNote = ""
                                 Task { await store.appendRoamCanvasNote(note) }
                             }
                             Button("+ Box") {
-                                let note = canvasNote.isEmpty ? "Mobile box" : canvasNote
+                                let trimmed = canvasNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let note = trimmed.isEmpty ? "Mobile box" : trimmed
                                 canvasNote = ""
                                 Task { await store.appendRoamCanvasNote(note, tool: 1) }
                             }
@@ -3438,7 +3440,7 @@ public struct RoamSheetView: View {
                     }
                     if !store.client.tvKiosk {
                         Button("+ Widget") {
-                            let wid = "widget-ios-\(Int(Date().timeIntervalSince1970))"
+                            let wid = "widget-ios-\(UUID().uuidString.prefix(8).lowercased())"
                             Task { await store.upsertRoamThing(thingId: wid, placeId: store.selectedRoamPlaceId, title: "Mobile widget", kind: "widget") }
                         }
                     }
@@ -3453,8 +3455,10 @@ public struct RoamSheetView: View {
                         }
                         .buttonStyle(.bordered)
                         Button("Search") {
+                            let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !q.isEmpty else { return }
                             let scope = searchCurrentPlaceOnly ? store.selectedRoamPlaceId : nil
-                            Task { await store.searchRoamMessages(query: searchQuery, placeId: scope) }
+                            Task { await store.searchRoamMessages(query: q, placeId: scope) }
                         }
                     }
                     ForEach(store.roamSearchHits) { hit in
@@ -3566,7 +3570,8 @@ public struct RoamSheetView: View {
                     }
                     TextField("Handoff summary", text: $handoffSummary)
                     Button("Save Handoff") {
-                        let s = handoffSummary
+                        let s = handoffSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !s.isEmpty else { return }
                         handoffSummary = ""
                         Task { await store.handoffRoamSession(summary: s) }
                     }

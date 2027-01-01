@@ -2379,6 +2379,19 @@ fn native_shells_use_unique_roam_ids_guard_archived_moves_and_badge_invites()
         screens_swift
             .contains("let t = inboxTitle.trimmingCharacters(in: .whitespacesAndNewlines)")
     );
+    assert!(!screens_swift.contains(r"widget-ios-\(Int(Date().timeIntervalSince1970))"));
+    assert!(
+        screens_swift
+            .contains("let s = handoffSummary.trimmingCharacters(in: .whitespacesAndNewlines)")
+    );
+    assert!(
+        screens_swift
+            .contains("let note = canvasNote.trimmingCharacters(in: .whitespacesAndNewlines)")
+    );
+    assert!(
+        screens_swift
+            .contains("let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)")
+    );
 
     assert!(sharbh_kt.contains("if (!p.archived)"));
     assert!(sharbh_kt.contains("if (inv.isRedeemable(nowNs))"));

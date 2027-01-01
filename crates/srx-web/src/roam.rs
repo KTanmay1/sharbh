@@ -358,17 +358,23 @@ pub fn render_roam_places_live(
         } else {
             let restore_val = if p.archived { "true" } else { "false" };
             let archive_lbl = if p.archived { "Restore" } else { "Archive" };
-            format!(
-                " <form method=\"post\" action=\"/places/archive\">\
-<input type=\"hidden\" name=\"place_id\" value=\"{id}\">\
-<input type=\"hidden\" name=\"restore\" value=\"{restore_val}\">\
-<button type=\"submit\">{archive_lbl}</button></form>\
-<form method=\"post\" action=\"/places/move\">\
-<input type=\"hidden\" name=\"place_id\" value=\"{id}\">\
+            let id_e = esc(&p.place_id);
+            let move_form = if p.archived {
+                String::new()
+            } else {
+                format!(
+                    "<form method=\"post\" action=\"/places/move\">\
+<input type=\"hidden\" name=\"place_id\" value=\"{id_e}\">\
 <label>Parent <select name=\"target_parent_id\">{place_options}</select></label>\
 <button type=\"submit\">Move</button>\
-<button type=\"submit\" name=\"dry_run\" value=\"1\">Preview Move</button></form>",
-                id = esc(&p.place_id)
+<button type=\"submit\" name=\"dry_run\" value=\"1\">Preview Move</button></form>"
+                )
+            };
+            format!(
+                " <form method=\"post\" action=\"/places/archive\">\
+<input type=\"hidden\" name=\"place_id\" value=\"{id_e}\">\
+<input type=\"hidden\" name=\"restore\" value=\"{restore_val}\">\
+<button type=\"submit\">{archive_lbl}</button></form>{move_form}"
             )
         };
         let id_q = pct_encode_query(&p.place_id);
@@ -1220,5 +1226,56 @@ mod roam_web_tests {
         assert!(!landing.contains("/redeem"));
         assert!(!landing.contains("<script"));
         assert!(!landing.contains("style="));
+    }
+
+    #[test]
+    fn places_live_omits_move_form_for_archived_places() {
+        let places = [
+            srx_proto::RoamPlaceDto {
+                place_id: "global".to_owned(),
+                parent_id: None,
+                kind: srx_proto::RoamPlaceKind::Global,
+                title: "Global".to_owned(),
+                private_flag: false,
+                inherit_things: true,
+                pinned: true,
+                archived: false,
+                updated_ns: 0,
+            },
+            srx_proto::RoamPlaceDto {
+                place_id: "p-active".to_owned(),
+                parent_id: Some("global".to_owned()),
+                kind: srx_proto::RoamPlaceKind::Project,
+                title: "Active".to_owned(),
+                private_flag: false,
+                inherit_things: true,
+                pinned: false,
+                archived: false,
+                updated_ns: 1,
+            },
+            srx_proto::RoamPlaceDto {
+                place_id: "p-arch".to_owned(),
+                parent_id: Some("global".to_owned()),
+                kind: srx_proto::RoamPlaceKind::Project,
+                title: "Archived".to_owned(),
+                private_flag: false,
+                inherit_things: true,
+                pinned: false,
+                archived: true,
+                updated_ns: 2,
+            },
+        ];
+        let html = render_roam_places_live(false, true, "p-active", &places, &[], &[]);
+        assert!(html.contains(
+            "action=\"/places/move\"><input type=\"hidden\" name=\"place_id\" value=\"p-active\""
+        ));
+        assert!(!html.contains(
+            "action=\"/places/move\"><input type=\"hidden\" name=\"place_id\" value=\"p-arch\""
+        ));
+        assert!(html.contains(
+            "value=\"p-arch\"><input type=\"hidden\" name=\"restore\" value=\"true\"><button type=\"submit\">Restore</button>"
+        ));
+        assert!(!html.contains("<script"));
+        assert!(!html.contains("style="));
     }
 }

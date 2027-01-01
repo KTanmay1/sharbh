@@ -1526,54 +1526,56 @@ pub fn render_live_daemon_plugins_section(
                     .child("+ Place"),
             )
             .when(view.roam.workspace.active_place_id != "global", |el| {
+                let is_active_archived = view
+                    .roam
+                    .workspace
+                    .places
+                    .iter()
+                    .any(|p| p.place_id == active_place && p.archived);
                 let active_place_move = active_place.clone();
-                el.child(
-                    div()
-                        .id("roam-place-preview-move-btn")
-                        .px_2()
-                        .py(gpui::px(1.0))
-                        .rounded(px(chip_r))
-                        .bg(rgba8(chrome.bg_recessed))
-                        .border_1()
-                        .border_color(rgba8(border))
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_primary))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(dir) = this.shell.daemon_state_dir() {
-                                let req = srx_proto::RoamPlaceMoveReq {
-                                    place_id: active_place_move.clone(),
-                                    target_parent_id: "global".to_owned(),
-                                    dry_run: true,
-                                    is_tv_kiosk: false,
-                                };
-                                spawn_plugin_rpc(
-                                    cx,
-                                    move || {
-                                        crate::daemon::DesktopDaemonClient::new(dir)
-                                            .roam_place_move(&req)
-                                    },
-                                    |this, res| match res {
-                                        Ok(preview) => {
-                                            this.roam.move_preview = Some(preview);
-                                        }
-                                        Err(e) => {
-                                            this.status_message =
-                                                format!("Move preview failed: {e}");
-                                        }
-                                    },
-                                );
-                            }
-                        }))
-                        .child("Preview Move"),
-                )
+                el.when(!is_active_archived, |el| {
+                    el.child(
+                        div()
+                            .id("roam-place-preview-move-btn")
+                            .px_2()
+                            .py(gpui::px(1.0))
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .border_1()
+                            .border_color(rgba8(border))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(dir) = this.shell.daemon_state_dir() {
+                                    let req = srx_proto::RoamPlaceMoveReq {
+                                        place_id: active_place_move.clone(),
+                                        target_parent_id: "global".to_owned(),
+                                        dry_run: true,
+                                        is_tv_kiosk: false,
+                                    };
+                                    spawn_plugin_rpc(
+                                        cx,
+                                        move || {
+                                            crate::daemon::DesktopDaemonClient::new(dir)
+                                                .roam_place_move(&req)
+                                        },
+                                        |this, res| match res {
+                                            Ok(preview) => {
+                                                this.roam.move_preview = Some(preview);
+                                            }
+                                            Err(e) => {
+                                                this.status_message =
+                                                    format!("Move preview failed: {e}");
+                                            }
+                                        },
+                                    );
+                                }
+                            }))
+                            .child("Preview Move"),
+                    )
+                })
                 .child({
-                    let is_active_archived = view
-                        .roam
-                        .workspace
-                        .places
-                        .iter()
-                        .any(|p| p.place_id == active_place && p.archived);
                     div()
                         .id("roam-place-archive-btn")
                         .px_2()
