@@ -10,7 +10,7 @@ use srx_store::{
     KERNEL_V3_DDL, KERNEL_V4_DDL, KERNEL_V5_DDL, KERNEL_V6_DDL, KERNEL_V7_DDL, KERNEL_V8_DDL,
     KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL, KERNEL_V12_DDL, KERNEL_V13_DDL, KERNEL_V14_DDL,
     KERNEL_V15_DDL, KERNEL_V16_DDL, KERNEL_V17_DDL, KERNEL_V17_USER_VERSION,
-    KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KernelStore, migration_backup_path_for,
+    KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, KernelStore, migration_backup_path_for,
 };
 use std::fs;
 use uuid::Uuid;
@@ -19,10 +19,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn fresh_v18_schema_and_idempotent_user_global_ack() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V24_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V25_USER_VERSION);
     let store = KernelStore::open_in_memory()?;
-    assert_eq!(store.user_version()?, KERNEL_V24_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V24_TABLE_COUNT);
+    assert_eq!(store.user_version()?, KERNEL_V25_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V25_TABLE_COUNT);
 
     assert_eq!(
         store.get_best_effort_acknowledgment("dev-mac", "macos")?,
@@ -163,9 +163,9 @@ fn v17_to_v18_migration_creates_backup_and_read_only_v17_returns_none() -> TestR
 
     // Normal open migrates v17 -> v18 and preserves v17 data.
     let store = KernelStore::open(&db_path)?;
-    assert_eq!(store.user_version()?, KERNEL_V24_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V24_TABLE_COUNT);
-    assert!(migration_backup_path_for(&db_path, KERNEL_V24_USER_VERSION).exists());
+    assert_eq!(store.user_version()?, KERNEL_V25_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V25_TABLE_COUNT);
+    assert!(migration_backup_path_for(&db_path, KERNEL_V25_USER_VERSION).exists());
 
     let saved = store.record_best_effort_acknowledgment(
         "dev-mac",

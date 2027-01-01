@@ -9,8 +9,8 @@ use srx_kernel::{
 };
 use srx_proto::{EgressTier, SandboxTier, ScheduledGrantDepClass, ScheduledGrantKind};
 use srx_store::{
-    AuditStore, GRANT_REVOCATION_EPOCH_META_KEY, KERNEL_SCHEMA_VERSION, KERNEL_V24_TABLE_COUNT,
-    KERNEL_V24_USER_VERSION, KernelStore, TableRewindClass, table_rewind_class,
+    AuditStore, GRANT_REVOCATION_EPOCH_META_KEY, KERNEL_SCHEMA_VERSION, KERNEL_V25_TABLE_COUNT,
+    KERNEL_V25_USER_VERSION, KernelStore, TableRewindClass, table_rewind_class,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -70,7 +70,7 @@ fn sample_signed_grant(
 
 #[test]
 fn v23_reserve_settle_idempotent_monotonic_and_revoke_all() -> TestResult {
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V24_USER_VERSION);
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V25_USER_VERSION);
     assert_eq!(
         table_rewind_class("scheduled_grant_daily_spend"),
         Some(TableRewindClass::NonRewindable)
@@ -79,8 +79,8 @@ fn v23_reserve_settle_idempotent_monotonic_and_revoke_all() -> TestResult {
     let db_path = dir.0.join("srx-kernel.db");
     let now = 1_700_000_000_000_000_000i64;
     let store = KernelStore::open_at(&db_path, now)?;
-    assert_eq!(store.user_version()?, KERNEL_V24_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V24_TABLE_COUNT);
+    assert_eq!(store.user_version()?, KERNEL_V25_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V25_TABLE_COUNT);
     let gid = [0x91; 16];
     let ws = [0x33; 16];
     let signed = sample_signed_grant(gid, ws, now)?;

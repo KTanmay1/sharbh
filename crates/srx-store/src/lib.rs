@@ -4,6 +4,7 @@
 //! Single-writer SQLite WAL storage adapters for `srx-kernel.db` and `srx-audit.db`.
 
 mod audit_db;
+mod checkers;
 pub mod collab;
 mod ddl;
 mod identity_db;
@@ -22,6 +23,7 @@ pub use audit_db::{
     MAX_AUDIT_PAYLOAD_BYTES, MAX_RECENT_AUDIT_EVENTS, MAX_VERIFY_RECEIPT_POINTER_EXT_BYTES,
     VerifyReceiptCasPointer, format_verify_receipt_pointer_ext_jcs,
 };
+pub use checkers::{CAS_OWNER_CHECKER_LIB, checker_cas_owner_id};
 pub use collab::{
     BlobManifestFileRow, CollabDb, KernelOfflineSyncReplay, MAX_COLLAB_SNAPSHOT_BYTES,
 };
@@ -44,7 +46,8 @@ pub use ddl::{
     KERNEL_V20_DDL, KERNEL_V20_TABLE_COUNT, KERNEL_V20_USER_VERSION, KERNEL_V21_DDL,
     KERNEL_V21_TABLE_COUNT, KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_TABLE_COUNT,
     KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
-    KERNEL_V24_DDL, KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, open_db_nofollow,
+    KERNEL_V24_DDL, KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KERNEL_V25_DDL,
+    KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, open_db_nofollow,
     prepare_db_and_sidecars_0600, store_custody_fence_contention_total, verify_sidecars_0600_lstat,
 };
 pub use identity_db::{
@@ -88,9 +91,10 @@ pub use spaces_db::{SPACES_V1_DDL, SPACES_V1_USER_VERSION, SpacesStore};
 pub use speculate::{CAS_OWNER_SPECULATE_DRAFT, SpeculativePrebuildRow};
 pub use srx_kernel::{
     AuditCategory, BOOTSTRAP_EXT_KEY, BOOTSTRAP_EXT_SCHEMA_VER, BOOTSTRAP_ORG_SCOPE,
-    BootstrapExtV1, BreakerConfig, OutboxRelay, SPECULATE_EXT_KEY, SPECULATE_EXT_SCHEMA_VER,
-    SPECULATE_ORG_SCOPE, SpeculateExtV1, SyncQueueEnqueueOutcome, SyncQueueEntry, SyncQueueState,
-    SyncQueueStore,
+    BootstrapExtV1, BreakerConfig, CHECKER_LIB_EXT_JCS_KEY, CHECKER_LIB_EXT_SCHEMA_VER,
+    CheckerLibExtV1, MAX_CHECKER_LIB_EXT_JCS_BYTES, OutboxRelay, SPECULATE_EXT_KEY,
+    SPECULATE_EXT_SCHEMA_VER, SPECULATE_ORG_SCOPE, SpeculateExtV1, SyncQueueEnqueueOutcome,
+    SyncQueueEntry, SyncQueueState, SyncQueueStore,
 };
 pub use srx_proto::{
     ComputeReceiptDto as ComputeReceiptRow, RouteDecisionDto as RouteDecisionEvent,

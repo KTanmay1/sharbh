@@ -85,6 +85,11 @@ namespace Srx {
         speculatePlanDigestSigned: Bool,
         speculateProjectedCloudSpendMicroUsd: Long,
         speculateCapCloudSpendMicroUsd: Long,
+        checkerOp: String,
+        checkerHasApprovalReceipt: Bool,
+        checkerSourceTrustRank: Long,
+        checkerSessionTainted: Bool,
+        checkerHasLivenessReceipt: Bool,
     };
 
     entity User;
@@ -275,6 +280,12 @@ namespace Srx {
     };
 
     action SpeculatePlanItem, SpeculateDraftOpen, SpeculateDraftDiscard, SpeculateFreeze appliesTo {
+        principal: [User, Agent, Worker, Plugin, Peer],
+        resource: [Repo, File],
+        context: SecurityContext
+    };
+
+    action CheckerMutate appliesTo {
         principal: [User, Agent, Worker, Plugin, Peer],
         resource: [Repo, File],
         context: SecurityContext

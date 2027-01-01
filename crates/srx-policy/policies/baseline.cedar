@@ -1254,6 +1254,50 @@ forbid (
     ))
 };
 
+// RFC-H1C Invariant 1: Restrict checker library mutations to human operators.
+@id("inv-checker-1-human-only-mutate")
+forbid (
+    principal,
+    action == Srx::Action::"CheckerMutate",
+    resource
+) when {
+    principal is Srx::Agent ||
+    principal is Srx::Worker ||
+    principal is Srx::Plugin ||
+    (principal is Srx::Peer && (
+        principal.surfaceKind == "TvKiosk" ||
+        principal.role == "KioskViewer" ||
+        principal.role == "Observer" ||
+        !principal.verified ||
+        principal.revoked
+    ))
+};
+
+// RFC-H1C Invariant 2: Require an ApprovalReceipt to retire any checker.
+@id("inv-checker-2-retire-requires-approval")
+forbid (
+    principal,
+    action == Srx::Action::"CheckerMutate",
+    resource
+) when {
+    context.checkerOp == "Retire" &&
+    !context.checkerHasApprovalReceipt
+};
+
+// RFC-H1C Invariant 3: Require untainted VerifiedArtifact+ source and TwoHalvesLivenessReceipt on Promote.
+@id("inv-checker-3-promote-requires-trusted-liveness")
+forbid (
+    principal,
+    action == Srx::Action::"CheckerMutate",
+    resource
+) when {
+    context.checkerOp == "Promote" && (
+        context.checkerSessionTainted ||
+        context.checkerSourceTrustRank < 3 ||
+        !context.checkerHasLivenessReceipt
+    )
+};
+
 // Baseline permit allowing safe operations unless a forbid invariant fires.
 @id("base-permit-safe-defaults")
 permit (

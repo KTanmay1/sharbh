@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod auth;
 pub mod blob;
+pub mod checkers;
 pub mod codec;
 pub mod contract;
 pub mod daemon_rpc;
@@ -49,6 +50,7 @@ pub mod viewport;
 
 pub use auth::*;
 pub use blob::*;
+pub use checkers::*;
 pub use codec::{
     EXT_TAG_CAMPAIGN_ID, EXT_TAG_PARENT_SPAN_ID, EXT_TAG_RUN_ID, EXT_TAG_TRACE_ID,
     EXT_TLV_MUST_UNDERSTAND, ExtTlvEntry, FRAME_HEADER_LEN, FRAME_HEADER_VERSION, FrameFlags,

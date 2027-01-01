@@ -293,6 +293,9 @@ pub const EXT_CAP_TWIN_V1: &str = "twin_v1";
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for speculative drafts (`RFC-H1B`).
 pub const EXT_CAP_SPECULATE_V1: &str = "speculate_v1";
 
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for `Lane 1` checker lifecycle and gated OCC (`RFC-H1C`).
+pub const EXT_CAP_CHECKER_LIB_V1: &str = "checker_lib_v1";
+
 /// Maximum number of capability tokens inside one `EXT_TAG_CAP_EXT_V2` payload.
 pub const CAP_EXT_V2_MAX_TOKENS: usize = 64;
 
@@ -838,7 +841,13 @@ pub mod rpc_kind {
     pub const CMD_TASTE_PRIOR_MUTATE: u16 = 0x0DF4;
     pub const CMD_HAVO_ESCAPE_RECORD: u16 = 0x0DF5;
     pub const HAVO_RANGE_END: u16 = 0x0DF5;
-    // 0x0DF6..=0x0DFF reserved (0x0DF6..=0x0DF7 reserved for RFC-H1C).
+    // `Lane 1` `.wasm` checker lifecycle and contention-gated symbol OCC (`RFC-H1C`, `EXT_CAP_CHECKER_LIB_V1`, `0x0DF6..=0x0DF8`).
+    pub const CHECKER_RANGE_START: u16 = 0x0DF6;
+    pub const CMD_CHECKER_LIB_LIST: u16 = 0x0DF6;
+    pub const CMD_CHECKER_LIB_MUTATE: u16 = 0x0DF7;
+    pub const CMD_SYMBOL_LEASE_STATUS: u16 = 0x0DF8;
+    pub const CHECKER_RANGE_END: u16 = 0x0DF8;
+    // 0x0DF9..=0x0DFF reserved.
     pub const DRIVE_RANGE_START: u16 = 0x0E00;
     pub const DRIVE_RANGE_END: u16 = 0x0EFF;
     // Unified plugin ecosystem (`ADR-0015`, `FF-169`, `0x0F00..=0x0FFF`).

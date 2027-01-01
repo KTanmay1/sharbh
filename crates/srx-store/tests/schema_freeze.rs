@@ -10,7 +10,7 @@ use srx_store::{
     KERNEL_V11_USER_VERSION, KERNEL_V12_USER_VERSION, KERNEL_V13_USER_VERSION,
     KERNEL_V14_USER_VERSION, KERNEL_V15_USER_VERSION, KERNEL_V16_USER_VERSION,
     KERNEL_V17_USER_VERSION, KERNEL_V19_USER_VERSION, KERNEL_V20_USER_VERSION,
-    KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KernelStore,
+    KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, KernelStore,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -55,8 +55,8 @@ fn srx_kernel_db_v6_schema_frozen_and_rejects_future_version() {
     let db_path = dir.join("srx-kernel.db");
 
     let kernel = KernelStore::open(&db_path).unwrap_or_else(|e| panic!("open kernel: {e}"));
-    assert_eq!(kernel.user_version(), Ok(KERNEL_V24_USER_VERSION));
-    assert_eq!(kernel.table_count(), Ok(KERNEL_V24_TABLE_COUNT));
+    assert_eq!(kernel.user_version(), Ok(KERNEL_V25_USER_VERSION));
+    assert_eq!(kernel.table_count(), Ok(KERNEL_V25_TABLE_COUNT));
     drop(kernel);
 
     let conn = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -64,11 +64,11 @@ fn srx_kernel_db_v6_schema_frozen_and_rejects_future_version() {
     let disk_ver: u32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap_or_else(|e| panic!("user_version: {e}"));
-    assert_eq!(disk_ver, KERNEL_V24_USER_VERSION);
+    assert_eq!(disk_ver, KERNEL_V25_USER_VERSION);
     drop(conn);
 
     let tables = list_user_tables(&db_path);
-    assert_eq!(tables.len(), KERNEL_V24_TABLE_COUNT);
+    assert_eq!(tables.len(), KERNEL_V25_TABLE_COUNT);
     for required in [
         "sessions",
         "task_leases",

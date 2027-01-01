@@ -1001,6 +1001,17 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
                 "speculateCapCloudSpendMicroUsd".to_owned(),
                 serde_json::json!(0),
             );
+            map.insert("checkerOp".to_owned(), serde_json::json!(""));
+            map.insert(
+                "checkerHasApprovalReceipt".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert("checkerSourceTrustRank".to_owned(), serde_json::json!(0));
+            map.insert("checkerSessionTainted".to_owned(), serde_json::json!(false));
+            map.insert(
+                "checkerHasLivenessReceipt".to_owned(),
+                serde_json::json!(false),
+            );
         }
         Context::from_json_value(json, None).unwrap_or_else(|e| panic!("Context parse failed: {e}"))
     };

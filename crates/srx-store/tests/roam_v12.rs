@@ -9,8 +9,8 @@ use srx_proto::{
 use srx_store::{
     KERNEL_SCHEMA_VERSION, KERNEL_V1_DDL, KERNEL_V2_DDL, KERNEL_V2_SINGLE_HEAVY_GPU_INDEX_DDL,
     KERNEL_V3_DDL, KERNEL_V4_DDL, KERNEL_V5_DDL, KERNEL_V6_DDL, KERNEL_V7_DDL, KERNEL_V8_DDL,
-    KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL, KERNEL_V11_USER_VERSION, KERNEL_V24_TABLE_COUNT,
-    KERNEL_V24_USER_VERSION, KernelStore, migration_backup_path_for,
+    KERNEL_V9_DDL, KERNEL_V10_DDL, KERNEL_V11_DDL, KERNEL_V11_USER_VERSION, KERNEL_V25_TABLE_COUNT,
+    KERNEL_V25_USER_VERSION, KernelStore, migration_backup_path_for,
 };
 
 #[test]
@@ -26,10 +26,10 @@ fn migrates_v11_to_v12_and_roundtrips_roam_tables() -> Result<(), Box<dyn std::e
     }
 
     let store = KernelStore::open_at(&db_path, 1_000)?;
-    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V24_USER_VERSION);
-    assert_eq!(store.user_version()?, KERNEL_V24_USER_VERSION);
-    assert_eq!(store.table_count()?, KERNEL_V24_TABLE_COUNT);
-    assert!(migration_backup_path_for(&db_path, KERNEL_V24_USER_VERSION).exists());
+    assert_eq!(KERNEL_SCHEMA_VERSION, KERNEL_V25_USER_VERSION);
+    assert_eq!(store.user_version()?, KERNEL_V25_USER_VERSION);
+    assert_eq!(store.table_count()?, KERNEL_V25_TABLE_COUNT);
+    assert!(migration_backup_path_for(&db_path, KERNEL_V25_USER_VERSION).exists());
 
     store.upsert_roam_place(
         &RoamPlaceDto {

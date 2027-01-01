@@ -1287,6 +1287,127 @@ impl SpeculateExtV1 {
     }
 }
 
+/// JSON namespace key for versioned `Lane 1` `.wasm` checker lifecycle audits (`RFC-H1C`).
+pub const CHECKER_LIB_EXT_JCS_KEY: &str = "srx_checker_lib_v1";
+/// Supported schema version for [`CheckerLibExtV1`].
+pub const CHECKER_LIB_EXT_SCHEMA_VER: u32 = 1;
+/// Maximum serialized byte size of the `"srx_checker_lib_v1"` entry (`2 KiB`).
+pub const MAX_CHECKER_LIB_EXT_JCS_BYTES: usize = 2048;
+
+/// Versioned `RFC-H1C` checker lifecycle audit metadata stored under `ext_jcs["srx_checker_lib_v1"]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckerLibExtV1 {
+    pub schema_ver: u32,
+    pub action: String,
+    pub checker_id: String,
+    pub wasm_blake3: String,
+    pub liveness_receipt_blake3: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_approval_blake3: Option<String>,
+    pub state: String,
+    pub walkthrough_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl CheckerLibExtV1 {
+    /// Validates schema version, action/state enums, hex digests, secret hygiene, and `2 KiB` cap.
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.schema_ver != CHECKER_LIB_EXT_SCHEMA_VER {
+            return Err(KernelError::Storage(format!(
+                "srx_checker_lib_v1 schema_ver must equal {CHECKER_LIB_EXT_SCHEMA_VER}"
+            )));
+        }
+        if !matches!(
+            self.action.as_str(),
+            "promote" | "quarantine_tombstone" | "restore" | "retire"
+        ) {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_checker_lib_v1 action '{}'",
+                self.action
+            )));
+        }
+        if !matches!(
+            self.state.as_str(),
+            "Draft" | "Active" | "Quarantined" | "Retired"
+        ) {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_checker_lib_v1 state '{}'",
+                self.state
+            )));
+        }
+        validate_bootstrap_opt_text(Some(self.checker_id.as_str()), 128, "checker_id")?;
+        if !is_lower_hex_exact(&self.wasm_blake3, 64) {
+            return Err(KernelError::Storage(
+                "srx_checker_lib_v1 wasm_blake3 must be 64 lowercase hex chars".to_owned(),
+            ));
+        }
+        if !is_lower_hex_exact(&self.liveness_receipt_blake3, 64) {
+            return Err(KernelError::Storage(
+                "srx_checker_lib_v1 liveness_receipt_blake3 must be 64 lowercase hex chars"
+                    .to_owned(),
+            ));
+        }
+        if self.action == "retire" && self.retired_approval_blake3.is_none() {
+            return Err(KernelError::Storage(
+                "srx_checker_lib_v1 retire requires retired_approval_blake3".to_owned(),
+            ));
+        }
+        if let Some(hex) = self.retired_approval_blake3.as_deref()
+            && !is_lower_hex_exact(hex, 64)
+        {
+            return Err(KernelError::Storage(
+                "srx_checker_lib_v1 retired_approval_blake3 must be 64 lowercase hex chars"
+                    .to_owned(),
+            ));
+        }
+        validate_bootstrap_opt_text(self.reason.as_deref(), 256, "reason")?;
+        let encoded =
+            crate::to_jcs(&serde_json::to_value(self).map_err(|e| {
+                KernelError::Storage(format!("serialize srx_checker_lib_v1: {e}"))
+            })?)?;
+        if encoded.len() > MAX_CHECKER_LIB_EXT_JCS_BYTES {
+            return Err(KernelError::Storage(format!(
+                "srx_checker_lib_v1 exceeds {MAX_CHECKER_LIB_EXT_JCS_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merges `"srx_checker_lib_v1"` into an existing `ext_jcs` object, rejecting collisions.
+    pub fn merge_into_ext_jcs(&self, existing_ext_jcs: &str) -> Result<String, KernelError> {
+        self.validate()?;
+        let val = serde_json::to_value(self)
+            .map_err(|e| KernelError::Storage(format!("serialize srx_checker_lib_v1: {e}")))?;
+        merge_namespaced_ext_jcs(
+            existing_ext_jcs,
+            CHECKER_LIB_EXT_JCS_KEY,
+            val,
+            MAX_CHECKER_LIB_EXT_JCS_BYTES,
+        )
+    }
+
+    /// Extracts and validates `"srx_checker_lib_v1"` if present in an `ext_jcs` JSON object.
+    pub fn extract_from_ext_jcs(ext_jcs: &str) -> Result<Option<Self>, KernelError> {
+        let Some(raw) = extract_namespaced_ext_jcs(ext_jcs, CHECKER_LIB_EXT_JCS_KEY)? else {
+            return Ok(None);
+        };
+        let ext: Self = serde_json::from_value(raw)
+            .map_err(|e| KernelError::Storage(format!("invalid srx_checker_lib_v1: {e}")))?;
+        ext.validate()?;
+        Ok(Some(ext))
+    }
+
+    /// Extracts `"srx_checker_lib_v1"` from an `audit_outbox.payload_jcs` JSON object.
+    pub fn extract_from_payload_jcs(payload_jcs: &str) -> Result<Option<String>, KernelError> {
+        let Some(ext) = Self::extract_from_ext_jcs(payload_jcs)? else {
+            return Ok(None);
+        };
+        Ok(Some(ext.merge_into_ext_jcs("{}")?))
+    }
+}
+
 /// JSON namespace key for versioned scheduled grant metadata inside `ext_jcs` (`ADR-0046`).
 pub const SCHEDULED_GRANT_EXT_JCS_KEY: &str = "srx_scheduled_grant_v1";
 /// Supported schema version for [`ScheduledGrantReceiptExtV1`].
@@ -2220,6 +2341,41 @@ mod assurance_tests {
         let mut bad_hex = ext.clone();
         bad_hex.plan_digest_blake3 = Some("FF".repeat(32));
         assert!(bad_hex.validate().is_err());
+
+        let mut bad_secret = ext;
+        bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());
+        assert!(bad_secret.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn checker_lib_ext_roundtrip_and_rejects_bad_fields() -> Result<(), KernelError> {
+        let ext = CheckerLibExtV1 {
+            schema_ver: CHECKER_LIB_EXT_SCHEMA_VER,
+            action: "quarantine_tombstone".to_owned(),
+            checker_id: "chk-no-unwrap".to_owned(),
+            wasm_blake3: "aa".repeat(32),
+            liveness_receipt_blake3: "bb".repeat(32),
+            retired_approval_blake3: None,
+            state: "Quarantined".to_owned(),
+            walkthrough_required: true,
+            reason: Some("False positives crossed threshold".to_owned()),
+        };
+        let merged = ext.merge_into_ext_jcs("{}")?;
+        assert_eq!(
+            CheckerLibExtV1::extract_from_ext_jcs(&merged)?,
+            Some(ext.clone())
+        );
+        assert!(ext.merge_into_ext_jcs(&merged).is_err());
+
+        let mut retire_missing = ext.clone();
+        retire_missing.action = "retire".to_owned();
+        retire_missing.state = "Retired".to_owned();
+        assert!(retire_missing.validate().is_err());
+
+        let mut retire_ok = retire_missing;
+        retire_ok.retired_approval_blake3 = Some("cc".repeat(32));
+        assert!(retire_ok.validate().is_ok());
 
         let mut bad_secret = ext;
         bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());

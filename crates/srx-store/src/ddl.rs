@@ -452,8 +452,11 @@ pub const KERNEL_V23_USER_VERSION: u32 = 23;
 /// `srx-kernel.db` schema version for speculative pre-build drafts (`RFC-H1B`, `design/speculate.md`).
 pub const KERNEL_V24_USER_VERSION: u32 = 24;
 
-/// Active `srx-kernel.db` schema version (`user_version = 24`).
-pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V24_USER_VERSION;
+/// `srx-kernel.db` schema version for `Lane 1` checker lifecycle and symbol OCC (`RFC-H1C`, `design/checkers.md`).
+pub const KERNEL_V25_USER_VERSION: u32 = 25;
+
+/// Active `srx-kernel.db` schema version (`user_version = 25`).
+pub const KERNEL_SCHEMA_VERSION: u32 = KERNEL_V25_USER_VERSION;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 2` (`46 + 6`).
 pub const KERNEL_V2_TABLE_COUNT: usize = 52;
@@ -523,6 +526,9 @@ pub const KERNEL_V23_TABLE_COUNT: usize = 96;
 
 /// Expected total user table count in `srx-kernel.db` at `user_version = 24` (`96 + 1`).
 pub const KERNEL_V24_TABLE_COUNT: usize = 97;
+
+/// Expected total user table count in `srx-kernel.db` at `user_version = 25` (`97 + 2`).
+pub const KERNEL_V25_TABLE_COUNT: usize = 99;
 
 /// `v1 -> v2` `ALTER TABLE` statements and additive `v0.2.0` `STRICT` tables.
 pub const KERNEL_V2_DDL: &str = r#"
@@ -1558,6 +1564,41 @@ CREATE TABLE speculative_prebuilds (
 
 CREATE INDEX idx_speculative_prebuilds_workspace_state
     ON speculative_prebuilds (workspace_id, state, created_ns);
+"#;
+
+/// Additive `v24 -> v25` DDL (`RFC-H1C`, `design/checkers.md`): `Lane 1` checker stats and symbol OCC leases.
+/// Intentionally omits `IF NOT EXISTS` so a corrupt pre-existing table fails the migration
+/// transaction and restores the backup intact.
+pub const KERNEL_V25_DDL: &str = r#"
+CREATE TABLE checker_library_stats (
+    checker_id              TEXT PRIMARY KEY,
+    wasm_blake3             BLOB NOT NULL CHECK (length(wasm_blake3) = 32),
+    liveness_receipt_blake3 BLOB NOT NULL CHECK (length(liveness_receipt_blake3) = 32),
+    retired_approval_blake3 BLOB NULL CHECK (retired_approval_blake3 IS NULL OR length(retired_approval_blake3) = 32),
+    state                   TEXT NOT NULL CHECK (state IN ('Draft','Active','Quarantined','Retired')),
+    runs_total              INTEGER NOT NULL DEFAULT 0 CHECK (runs_total >= 0),
+    catches_total           INTEGER NOT NULL DEFAULT 0 CHECK (catches_total >= 0),
+    false_positives_total   INTEGER NOT NULL DEFAULT 0 CHECK (false_positives_total >= 0),
+    p95_ms                  INTEGER NOT NULL DEFAULT 0 CHECK (p95_ms >= 0),
+    updated_ns              INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_checker_library_stats_state
+    ON checker_library_stats (state, updated_ns);
+
+CREATE TABLE symbol_edit_leases (
+    lease_id           BLOB PRIMARY KEY CHECK (length(lease_id) = 16),
+    workspace_id       BLOB NOT NULL CHECK (length(workspace_id) = 16),
+    symbol_id          TEXT NOT NULL,
+    file_path          TEXT NOT NULL,
+    owner_session_id   BLOB NOT NULL CHECK (length(owner_session_id) = 16),
+    graph_completeness TEXT NOT NULL CHECK (graph_completeness = 'Exact'),
+    retry_count        INTEGER NOT NULL DEFAULT 0 CHECK (retry_count BETWEEN 0 AND 2),
+    expires_ns         INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_symbol_edit_leases_workspace_symbol
+    ON symbol_edit_leases (workspace_id, symbol_id, expires_ns);
 "#;
 
 /// Opens connection pragmas mandated by `specs/kernel.md` Section 3.1.
