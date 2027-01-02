@@ -943,9 +943,16 @@ pub fn render_rail(
         .flex()
         .flex_col()
         .gap_1()
-        .pb_2()
-        .border_b_1()
-        .border_color(rgba8(border))
+        .when(view.outliner.active, |el| {
+            el.pb_2().when(theme_id.is_high_contrast(), |el| {
+                el.border_b_1().border_color(rgba8(border))
+            })
+        })
+        .when(!view.outliner.active, |el| {
+            el.pt_2().when(theme_id.is_high_contrast(), |el| {
+                el.border_t_1().border_color(rgba8(border))
+            })
+        })
         .child(
             div()
                 .flex()
@@ -1092,6 +1099,12 @@ pub fn render_rail(
         }
     }
 
+    let (top_logseq, bottom_logseq) = if view.outliner.active {
+        (Some(logseq_nav), None)
+    } else {
+        (None, Some(logseq_nav))
+    };
+
     let scroll_body = div()
         .id("rail-scroll-area")
         .flex()
@@ -1102,7 +1115,7 @@ pub fn render_rail(
         .p(px(item_gap))
         .overflow_y_scroll()
         .track_scroll(&view.rail_scroll)
-        .child(logseq_nav)
+        .when_some(top_logseq, |el, nav| el.child(nav))
         .child(
             div()
                 .flex()
@@ -1579,7 +1592,8 @@ pub fn render_rail(
                         .child(hits),
                 )
             },
-        );
+        )
+        .when_some(bottom_logseq, |el, nav| el.child(nav));
 
     let health_col = if live.connected {
         chrome.status_pass

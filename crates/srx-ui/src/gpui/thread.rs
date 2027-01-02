@@ -91,13 +91,13 @@ fn render_oc_transcript_section(
             .map(str::to_owned);
         let tainted = node.tainted;
         let role_label = match node.role.trim().to_ascii_lowercase().as_str() {
-        "user" => "User".to_owned(),
-        "assistant" => "Assistant".to_owned(),
-        "system" => "System".to_owned(),
-        "tool" => "Tool".to_owned(),
-        other => other.to_owned(),
-    };
-    section = section.child(
+            "user" => "User".to_owned(),
+            "assistant" => "Assistant".to_owned(),
+            "system" => "System".to_owned(),
+            "tool" => "Tool".to_owned(),
+            other => other.to_owned(),
+        };
+        section = section.child(
             div()
                 .id(SharedString::from(format!("thread-oc-node-{idx}")))
                 .debug_selector(move || format!("thread-oc-node-{idx}"))
@@ -737,6 +737,8 @@ fn render_workbench_markdown_timeline(
                                 "workbench-md-tool-cas-{row_id}"
                             )))
                             .debug_selector(move || format!("workbench-md-tool-cas-{row_id}"))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px_1p5()
                             .py_0p5()
                             .rounded(px(chip_r))
@@ -764,6 +766,8 @@ fn render_workbench_markdown_timeline(
                     .debug_selector(move || format!("workbench-md-toggle-{row_id}"))
                     .flex()
                     .flex_col()
+                    .min_w_0()
+                    .overflow_hidden()
                     .gap_1()
                     .px_3()
                     .py_2()
@@ -781,11 +785,18 @@ fn render_workbench_markdown_timeline(
                         div()
                             .flex()
                             .flex_row()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
                                     .font_family(mono_font.clone())
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
