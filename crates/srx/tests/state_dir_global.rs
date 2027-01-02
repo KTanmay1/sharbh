@@ -130,6 +130,11 @@ fn global_state_dir_flag_reaches_every_command() -> Result<(), Box<dyn std::erro
                 DUMMY_SHA256.into(),
             ],
         ),
+        ("fork", vec!["fork".into(), "sess-1".into()]),
+        ("review", vec!["review".into()]),
+        ("status", vec!["status".into(), "--json".into()]),
+        ("up", vec!["up".into(), "--dry-run".into(), "--json".into()]),
+        ("connect", vec!["connect".into(), "--json".into()]),
     ];
 
     for (label, args) in &cases {

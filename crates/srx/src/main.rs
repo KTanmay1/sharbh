@@ -107,28 +107,28 @@ struct Cli {
     )]
     print_version: Option<bool>,
     /// Override active theme slug (e.g. sharbh-dark, catppuccin-mocha, nord, ayu-dark, rose-pine, hc-dark).
-    #[arg(long, global = true)]
+    #[arg(long)]
     theme: Option<String>,
     /// Explicitly enable or disable CVD-safe signal colors.
-    #[arg(long, global = true)]
+    #[arg(long)]
     cvd_safe: Option<bool>,
     /// Force ASCII-only status icons.
-    #[arg(long, global = true)]
+    #[arg(long)]
     ascii_icons: bool,
     /// Opt into Sharbh Nerd Font PUA status glyphs.
-    #[arg(long, global = true)]
+    #[arg(long)]
     nerd_font: bool,
     /// Override active font profile (system-native, sharbh-nf, sharbh-nf-mono, sharbh-go).
-    #[arg(long, global = true)]
+    #[arg(long)]
     font_profile: Option<String>,
     /// Override adaptive fidelity profile (auto, terminal, embedded, flat, balanced, full).
-    #[arg(long, global = true)]
+    #[arg(long)]
     fidelity_profile: Option<String>,
     /// Override window backdrop mode (auto, vibrancy, opaque).
-    #[arg(long, global = true)]
+    #[arg(long)]
     backdrop_mode: Option<String>,
     /// Override UI spacing density (compact, normal, comfortable).
-    #[arg(long, global = true)]
+    #[arg(long)]
     density: Option<String>,
     /// Start interactive TUI in compact single-pane mode for 80x24 SSH sessions.
     #[arg(long)]
@@ -2943,7 +2943,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             }
             CoreCommands::Id { action } => {
-                id::cmd_id(*action, default_state_dir())?;
+                id::cmd_id(*action, cli.state_dir.unwrap_or_else(default_state_dir))?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Daemon { action } => {
@@ -2955,6 +2955,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     *action,
                     &theme_ctx,
                     cli.output_format.eq_ignore_ascii_case("json"),
+                    cli.state_dir.clone(),
                 )?;
                 Ok(ExitCode::SUCCESS)
             }
@@ -3106,7 +3107,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 topic,
             } => cmd_swarm_slash(
                 "/hyperplan",
-                state_dir,
+                state_dir.or(cli.state_dir),
                 apply,
                 dry_run,
                 json,
@@ -3128,7 +3129,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json,
                 topic,
             } => cmd_swarm_work(
-                state_dir,
+                state_dir.or(cli.state_dir),
                 epic,
                 verify_cmd,
                 budget,
@@ -3150,7 +3151,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json,
                 topic,
             } => cmd_swarm_loop(
-                state_dir,
+                state_dir.or(cli.state_dir),
                 task_key,
                 verify,
                 max_generations,
@@ -3171,7 +3172,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 topic,
             } => cmd_swarm_slash(
                 "/brainstorm",
-                state_dir,
+                state_dir.or(cli.state_dir),
                 false,
                 dry_run,
                 json,
@@ -3193,7 +3194,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 max_rounds,
                 topic,
             } => cmd_swarm_slash(
-                "/map", state_dir, false, dry_run, json, epic, budget, max_rounds, false, None,
+                "/map",
+                state_dir.or(cli.state_dir),
+                false,
+                dry_run,
+                json,
+                epic,
+                budget,
+                max_rounds,
+                false,
+                None,
                 &topic,
             ),
             PlatformCommands::Web { action } => {
@@ -3204,9 +3214,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 state_dir,
                 theme,
                 web,
-            } => {
-                cmd_app(workspace, state_dir, theme, web, cli.safe_mode).map(|()| ExitCode::SUCCESS)
-            }
+            } => cmd_app(
+                workspace,
+                state_dir.or(cli.state_dir),
+                theme,
+                web,
+                cli.safe_mode,
+            )
+            .map(|()| ExitCode::SUCCESS),
             PlatformCommands::Model { action } => Ok(cmd_model(*action, cli.state_dir.clone())),
             PlatformCommands::Hub { action } => Ok(hub::cmd_hub(*action)),
             PlatformCommands::Plugin { action } => {
@@ -3276,7 +3291,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             OpsCommands::Scout { args } => Ok(cmd_xtask_passthrough("scout", &args)),
             OpsCommands::Acp { state_dir, sandbox } => {
                 acp::run_acp_stdio(acp::AcpServerConfig {
-                    state_dir: Some(state_dir.unwrap_or_else(default_state_dir)),
+                    state_dir: Some(resolve_state_dir(state_dir, cli.state_dir)),
                     sandbox: sandbox || cli.sandbox,
                     add_dirs: cli.add_dirs,
                 })
@@ -3285,7 +3300,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             OpsCommands::Usage { state_dir, json } => {
                 let use_json = json || cli.output_format.eq_ignore_ascii_case("json");
-                antigravity_cli::cmd_usage(state_dir, use_json)?;
+                antigravity_cli::cmd_usage(state_dir.or(cli.state_dir), use_json)?;
                 Ok(ExitCode::SUCCESS)
             }
             OpsCommands::Schedule { action } => {
@@ -3344,7 +3359,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json,
             } => {
                 let use_json = json || cli.output_format.eq_ignore_ascii_case("json");
-                antigravity_cli::cmd_fork(session_id, turn, worktree, state_dir, use_json)?;
+                antigravity_cli::cmd_fork(
+                    session_id,
+                    turn,
+                    worktree,
+                    state_dir.or(cli.state_dir),
+                    use_json,
+                )?;
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Agents { action } => {
@@ -3545,7 +3566,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     args.host,
                     args.no_browser,
                     args.yes,
-                    args.state_dir,
+                    args.state_dir.or(cli.state_dir),
                     args.dry_run,
                     use_json,
                 )?;
@@ -3560,14 +3581,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     args.host,
                     args.no_browser,
                     args.lan,
-                    args.state_dir,
+                    args.state_dir.or(cli.state_dir),
                     args.workspace,
                 )?;
                 Ok(ExitCode::SUCCESS)
             }
             HostCommands::Status(args) => {
                 let use_json = args.json || cli.output_format.eq_ignore_ascii_case("json");
-                t3_cli::cmd_status(args.state_dir, use_json)?;
+                t3_cli::cmd_status(args.state_dir.or(cli.state_dir), use_json)?;
                 Ok(ExitCode::SUCCESS)
             }
             HostCommands::Connect(args) => {
@@ -3578,7 +3599,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     args.lan,
                     args.qr,
                     args.relay_hint,
-                    args.state_dir,
+                    args.state_dir.or(cli.state_dir),
                     use_json,
                 )?;
                 Ok(ExitCode::SUCCESS)
@@ -3627,7 +3648,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         repo,
                         cursor,
                         limit,
-                        state_dir,
+                        state_dir.or(cli.state_dir),
                         use_json,
                         cli.verbose,
                     )?,
@@ -6476,6 +6497,7 @@ fn cmd_config(
     action: ConfigAction,
     theme_ctx: &CliThemeContext,
     global_json: bool,
+    global_state_dir: Option<PathBuf>,
 ) -> Result<(), String> {
     match action {
         ConfigAction::Show {
@@ -6534,11 +6556,11 @@ fn cmd_config(
                         println!("  {key}: {scope}");
                     }
                 }
-                let discovery =
-                    client::fetch_host_discovery_status(&default_state_dir(), false, Some("cli"))
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
+                let sd = global_state_dir.unwrap_or_else(default_state_dir);
+                let discovery = client::fetch_host_discovery_status(&sd, false, Some("cli"))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
                 println!(
                     "\nShadow Defaults (HostDetected, stage={:?}, epoch={}):",
                     discovery.probe_stage, discovery.discovery_epoch
@@ -6564,7 +6586,7 @@ fn cmd_config(
                     );
                 }
                 if let Ok(Some(explain)) = client::fetch_config_explain(
-                    &default_state_dir(),
+                    &sd,
                     vec![
                         "git.user_name".to_owned(),
                         "path".to_owned(),

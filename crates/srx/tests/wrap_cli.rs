@@ -46,6 +46,21 @@ fn wrap_help_documents_flags_and_command_separator() {
     ] {
         assert!(help.contains(flag), "wrap --help missing {flag}:\n{help}");
     }
+    for leaked in [
+        "--theme",
+        "--cvd-safe",
+        "--ascii-icons",
+        "--nerd-font",
+        "--font-profile",
+        "--fidelity-profile",
+        "--backdrop-mode",
+        "--density",
+    ] {
+        assert!(
+            !help.contains(leaked),
+            "wrap --help leaked TUI styling flag {leaked}:\n{help}"
+        );
+    }
 }
 
 #[test]
