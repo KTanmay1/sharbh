@@ -6,12 +6,21 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Headless wasm32-clean UI models, LayoutTree, breakpoints, TV grid, plan DAG, MCP host, and srxcap."
+description = "Headless wasm32-clean UI models, LayoutTree, breakpoints, TV grid, plan DAG, chat DAG, MCP host, and srxcap."
 
 [features]
-default = ["std", "editor"]
-std = ["srx-proto/std", "serde/std", "sha2/std", "thiserror/std"]
-editor = ["dep:srx-editor"]
+default = ["std", "kit-shell", "kit-ade", "editor"]
+std = ["serde/std", "thiserror/std", "srx-proto?/std", "sha2?/std"]
+kit-shell = [
+    "dep:srx-proto",
+    "dep:srx-icons",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:srx-sys",
+    "dep:toml_edit",
+]
+kit-ade = ["kit-shell", "dep:srx-policy", "dep:blake3", "dep:postcard"]
+editor = ["kit-ade", "dep:srx-editor"]
 tv = []
 mcp-host = []
 
@@ -19,21 +28,70 @@ mcp-host = []
 workspace = true
 
 [dependencies]
-srx-proto = { workspace = true, default-features = false }
-srx-icons = { workspace = true, default-features = false }
-srx-editor = { workspace = true, default-features = false, features = ["ade"], optional = true }
+pulldown-cmark.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
+srx-proto = { workspace = true, default-features = false, optional = true }
+srx-icons = { workspace = true, default-features = false, optional = true }
+srx-editor = { workspace = true, default-features = false, features = ["ade"], optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-srx-policy.workspace = true
-srx-sys.workspace = true
-blake3.workspace = true
-postcard.workspace = true
-toml_edit.workspace = true
+srx-policy = { workspace = true, optional = true }
+srx-sys = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
+postcard = { workspace = true, optional = true }
+toml_edit = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
 srx-kit = { path = ".", features = ["tv", "mcp-host"] }
+
+[[test]]
+name = "airgap"
+required-features = ["kit-ade"]
+
+[[test]]
+name = "components_parity"
+required-features = ["kit-ade"]
+
+[[test]]
+name = "hardening"
+required-features = ["kit-ade"]
+
+[[test]]
+name = "kit"
+required-features = ["kit-ade"]
+
+[[test]]
+name = "minimal_chrome"
+required-features = ["kit-ade"]
+
+[[test]]
+name = "phase2a_layout"
+required-features = ["kit-ade"]
+
+[[test]]
+name = "tv_focus_profile"
+required-features = ["kit-ade", "tv"]
+
+[[test]]
+name = "rscode_w3"
+required-features = ["kit-ade", "editor"]
+
+[[test]]
+name = "rscode_w4"
+required-features = ["kit-ade", "editor"]
+
+[[test]]
+name = "workbench_state_machine"
+required-features = ["kit-ade", "editor"]
+
+[[test]]
+name = "zed_config_import"
+required-features = ["kit-ade", "editor"]
+
+[[test]]
+name = "zed_layout_palette"
+required-features = ["kit-ade", "editor"]

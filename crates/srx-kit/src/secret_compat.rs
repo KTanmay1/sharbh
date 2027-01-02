@@ -1,26 +1,26 @@
-//! Target-gated secret-matcher facade keeping `srx-kit` `wasm32`-clean without `cedar-policy`.
+//! Target-gated secret-matcher facade keeping `srx-kit` Layer 0 and `wasm32`-clean without `cedar-policy`.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "kit-ade"))]
 pub use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "kit-ade")))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScrubStatus {
     Clean,
     SecretFound { rule: &'static str },
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "kit-ade")))]
 pub trait SecretMatcher: Send + Sync {
     fn scan(&self, bytes: &[u8]) -> ScrubStatus;
     fn redact(&self, input: &str) -> (String, u32);
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "kit-ade")))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LinearSecretMatcher;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 const WASM_SECRET_PREFIXES: &[&[u8]] = &[
     b"AKIA",
     b"ASIA",
@@ -51,7 +51,7 @@ const WASM_SECRET_PREFIXES: &[&[u8]] = &[
     b"rk_live_",
 ];
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 const WASM_CASE_INSENSITIVE_SECRET_PREFIXES: &[&[u8]] = &[
     b"srx-rk1-",
     b"srx-pqc-sk1:",
@@ -62,7 +62,7 @@ const WASM_CASE_INSENSITIVE_SECRET_PREFIXES: &[&[u8]] = &[
     b"bearer\t",
 ];
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_has_left_boundary(bytes: &[u8], start: usize, matched: &[u8]) -> bool {
     if matched.eq_ignore_ascii_case(b"srx-rk1-")
         || matched.eq_ignore_ascii_case(b"srx-pqc-sk1:")
@@ -84,12 +84,12 @@ fn wasm_has_left_boundary(bytes: &[u8], start: usize, matched: &[u8]) -> bool {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b'+' | b'=')
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_find_pem_end(bytes: &[u8], start: usize) -> usize {
     const MARKER: &[u8] = b"-----END ";
     if let Some(rel) = bytes[start..]
@@ -104,7 +104,7 @@ fn wasm_find_pem_end(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_find_next_secret(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     let slice = &bytes[start..];
     for offset in 0..slice.len() {
@@ -123,7 +123,7 @@ fn wasm_find_next_secret(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     None
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_scan_rule(bytes: &[u8]) -> Option<&'static str> {
     let mut cursor = 0usize;
     while cursor < bytes.len() {
@@ -163,7 +163,7 @@ fn wasm_scan_rule(bytes: &[u8]) -> Option<&'static str> {
 
 const MAX_SCRUB_PREALLOC_BYTES: usize = 16_384;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_skip_inline_csi_bytes(bytes: &[u8], pos: usize) -> Option<usize> {
     let mut i = if pos + 1 < bytes.len()
         && ((bytes[pos] == 0x1b && bytes[pos + 1] == b'[')
@@ -185,7 +185,7 @@ fn wasm_skip_inline_csi_bytes(bytes: &[u8], pos: usize) -> Option<usize> {
     Some(i)
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_skip_inline_csi_run(bytes: &[u8], pos: usize) -> Option<usize> {
     let mut i = pos;
     while let Some(next) = wasm_skip_inline_csi_bytes(bytes, i) {
@@ -194,7 +194,7 @@ fn wasm_skip_inline_csi_run(bytes: &[u8], pos: usize) -> Option<usize> {
     (i > pos).then_some(i)
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_find_token_end(bytes: &[u8], start: usize) -> usize {
     let mut end = start;
     while end < bytes.len() {
@@ -214,7 +214,7 @@ fn wasm_find_token_end(bytes: &[u8], start: usize) -> usize {
     end.max(start)
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(all(not(target_arch = "wasm32"), feature = "kit-ade")), test))]
 fn wasm_redact(input: &str) -> (String, u32) {
     const REDACTION_TOKEN: &str = "[REDACTED:SRX]";
     let bytes = input.as_bytes();
@@ -254,14 +254,14 @@ fn wasm_redact(input: &str) -> (String, u32) {
     (out, count)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "kit-ade")))]
 impl LinearSecretMatcher {
     pub const fn new() -> Self {
         Self
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "kit-ade")))]
 impl SecretMatcher for LinearSecretMatcher {
     fn scan(&self, bytes: &[u8]) -> ScrubStatus {
         match wasm_scan_rule(bytes) {
@@ -275,9 +275,9 @@ impl SecretMatcher for LinearSecretMatcher {
     }
 }
 
-pub(crate) use srx_proto::is_invisible_format as is_bidi_or_invisible_control;
+pub(crate) use crate::hooks::is_invisible_format as is_bidi_or_invisible_control;
 
-const REDACTION_MARKER: &str = "[REDACTED:SRX]";
+pub(crate) const REDACTION_MARKER: &str = "[REDACTED:SRX]";
 
 fn skip_csi_sequence_inner(
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
@@ -419,6 +419,7 @@ pub(crate) fn strip_unsafe_before_redact_mode(input: &str, preserve_bare_tail: b
 
 /// Strips 7-bit/8-bit ANSI/C1 escape sequences, `\0`, bidi controls, invisible format chars,
 /// and non-whitespace control characters before secret redaction runs.
+#[cfg(any(feature = "kit-shell", test))]
 pub(crate) fn strip_unsafe_before_redact(input: &str) -> String {
     strip_unsafe_before_redact_mode(input, false)
 }
@@ -439,29 +440,51 @@ fn strip_around_redacted_markers(input: &str, preserve_bare_tail: bool) -> Strin
     out
 }
 
-fn finalize_csi_safe<M: SecretMatcher>(matcher: &M, text: &str) -> String {
-    let collapsed = crate::components::strip_unsafe_ui_chars(text);
+fn finalize_csi_safe<M: SecretMatcher>(matcher: &M, text: &str, preserve_newlines: bool) -> String {
+    let strip = |s: &str| {
+        if preserve_newlines {
+            crate::hooks::strip_unsafe_ui_chars_preserve_newlines(s)
+        } else {
+            crate::hooks::strip_unsafe_ui_chars(s)
+        }
+    };
+    let collapsed = strip(text);
     let (redacted, _) = matcher.redact(&collapsed);
-    let cleaned = crate::components::strip_unsafe_ui_chars(&redacted);
+    let cleaned = strip(&redacted);
     let (re_redacted, re_count) = matcher.redact(&cleaned);
     if re_count > 0 {
-        crate::components::strip_unsafe_ui_chars(&re_redacted)
+        strip(&re_redacted)
     } else {
         cleaned
     }
 }
 
-/// Evaluates standard/soft CSI stripping before and after raw redaction and selects the
-/// candidate with the highest `[REDACTED:SRX]` count (tie-breaking toward `std_pre`).
-pub(crate) fn scrub_ui_text_csi_safe<M: SecretMatcher>(matcher: &M, bounded: &str) -> String {
-    let std_pre = finalize_csi_safe(matcher, &strip_unsafe_before_redact_mode(bounded, false));
-    let soft_pre = finalize_csi_safe(matcher, &strip_unsafe_before_redact_mode(bounded, true));
+fn scrub_text_csi_safe_mode<M: SecretMatcher>(
+    matcher: &M,
+    bounded: &str,
+    preserve_newlines: bool,
+) -> String {
+    let std_pre = finalize_csi_safe(
+        matcher,
+        &strip_unsafe_before_redact_mode(bounded, false),
+        preserve_newlines,
+    );
+    let soft_pre = finalize_csi_safe(
+        matcher,
+        &strip_unsafe_before_redact_mode(bounded, true),
+        preserve_newlines,
+    );
     let (raw_redacted, _) = matcher.redact(bounded);
     let raw_std = finalize_csi_safe(
         matcher,
         &strip_around_redacted_markers(&raw_redacted, false),
+        preserve_newlines,
     );
-    let raw_soft = finalize_csi_safe(matcher, &strip_around_redacted_markers(&raw_redacted, true));
+    let raw_soft = finalize_csi_safe(
+        matcher,
+        &strip_around_redacted_markers(&raw_redacted, true),
+        preserve_newlines,
+    );
 
     let mut best_count = std_pre.matches(REDACTION_MARKER).count();
     let mut best = std_pre;
@@ -473,6 +496,22 @@ pub(crate) fn scrub_ui_text_csi_safe<M: SecretMatcher>(matcher: &M, bounded: &st
         }
     }
     best
+}
+
+/// Evaluates standard/soft CSI stripping before and after raw redaction and selects the
+/// candidate with the highest `[REDACTED:SRX]` count (tie-breaking toward `std_pre`).
+#[cfg(feature = "kit-ade")]
+pub(crate) fn scrub_ui_text_csi_safe<M: SecretMatcher>(matcher: &M, bounded: &str) -> String {
+    scrub_text_csi_safe_mode(matcher, bounded, false)
+}
+
+/// Multiline variant of [`scrub_ui_text_csi_safe`] that preserves `\n` for Markdown fences and
+/// multiline PEM private-key blocks.
+pub(crate) fn scrub_multiline_text_csi_safe<M: SecretMatcher>(
+    matcher: &M,
+    bounded: &str,
+) -> String {
+    scrub_text_csi_safe_mode(matcher, bounded, true)
 }
 
 #[cfg(test)]
