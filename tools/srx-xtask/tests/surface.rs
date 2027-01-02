@@ -106,14 +106,18 @@ fn rejects_net_new_and_unapproved_removed_zone2_paths() -> Result<(), Box<dyn st
     let errs = check_against_base(&dir, &removed, &base, &live, &ver, None);
     assert!(errs.iter().any(|e| e.contains("[[zone2_removals]]")));
 
-    fs::write(dir.join("adr/0099-remove.md"), "# ADR\n**Status:** Accepted\n")?;
-    let with_adr = SAMPLE_CONFIG.replace(
-        "  \"vendor/zed-font-kit/**\",\n",
-        "",
-    ) + "\n[[zone2_removals]]\npath = \"vendor/zed-font-kit/**\"\nadr_path = \"adr/0099-remove.md\"\nreason = \"retired\"\n";
+    fs::write(
+        dir.join("adr/0099-remove.md"),
+        "# ADR\n**Status:** Accepted\n",
+    )?;
+    let with_adr = SAMPLE_CONFIG.replace("  \"vendor/zed-font-kit/**\",\n", "")
+        + "\n[[zone2_removals]]\npath = \"vendor/zed-font-kit/**\"\nadr_path = \"adr/0099-remove.md\"\nreason = \"retired\"\n";
     let removed_ok = parse_ratchet_toml(&with_adr)?;
     let errs = check_against_base(&dir, &removed_ok, &base, &live, &ver, None);
-    assert!(errs.is_empty(), "expected approved removal to pass: {errs:?}");
+    assert!(
+        errs.is_empty(),
+        "expected approved removal to pass: {errs:?}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
@@ -201,7 +205,14 @@ fn fails_closed_on_missing_base_and_formats_json() -> Result<(), Box<dyn std::er
     fs::write(dir.join("VERSION"), "0.0.1\n")?;
     fs::write(dir.join("deny.toml"), SAMPLE_DENY)?;
     fs::write(dir.join(".srx/ratchet.toml"), SAMPLE_CONFIG)?;
-    let err = run(&dir, &["check".to_owned(), "--base".to_owned(), "nonexistent-ref".to_owned()]);
+    let err = run(
+        &dir,
+        &[
+            "check".to_owned(),
+            "--base".to_owned(),
+            "nonexistent-ref".to_owned(),
+        ],
+    );
     assert!(err.is_err());
 
     let _ = fs::remove_dir_all(&dir);

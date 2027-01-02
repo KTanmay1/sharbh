@@ -5119,6 +5119,7 @@ struct ResolvedCliDensity {
     invalid_user_density_value: Option<String>,
 }
 
+#[cfg(test)]
 fn resolve_density_from_layers(
     cli_density: Option<&str>,
     env_density: Option<&str>,

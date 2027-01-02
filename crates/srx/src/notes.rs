@@ -4035,1140 +4035,6 @@ fn compute_cli_toggle_task_op(
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn journal_open_reads_large_journal_above_flat_parser_cap() {
-        // A journal larger than the flat-parser cap, but within the daemon 2 MiB
-        // limit, must still open from the command line. The daemon writes the
-        // journal with the 2 MiB patch limit, so the command-line read must
-        // accept the same size.
-        let dir = std::env::temp_dir().join(format!("srx-journal-big-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("journals"))
-            .unwrap_or_else(|e| panic!("mkdir journals: {e}"));
-        let rel = journal_rel_path_for_vault(Some(&dir), None)
-            .unwrap_or_else(|e| panic!("journal rel path: {e}"));
-        let mut body = String::new();
-        while body.len() <= MAX_OUTLINER_FILE_BYTES + 4096 {
-            body.push_str("- old journal entry padding padding padding padding\n");
-        }
-        assert!(body.len() > MAX_OUTLINER_FILE_BYTES);
-        assert!(body.len() < MAX_JOURNAL_FILE_BYTES);
-        std::fs::write(dir.join(&rel), &body).unwrap_or_else(|e| panic!("write journal: {e}"));
-        let action = JournalAction::Open {
-            vault: Some(dir.clone()),
-            date: None,
-            state_dir: None,
-            json: true,
-        };
-        // The unmarked vault needs no daemon, so this reads the file directly.
-        // The old 600 KiB cap made this read fail; the journal cap now accepts it.
-        let _exit = cmd_journal(action, true)
-            .unwrap_or_else(|e| panic!("journal open failed on large journal: {e}"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn utc_date_conversion_and_journal_rel_path_format() {
-        assert_eq!(unix_secs_to_utc_ymd(0), (1970, 1, 1));
-        assert_eq!(unix_secs_to_utc_ymd(1_766_707_200), (2025, 12, 26));
-        assert_eq!(
-            journal_rel_path(Some("2026-12-26")).ok().as_deref(),
-            Some("journals/2026_12_26.md")
-        );
-        assert_eq!(
-            journal_rel_path(Some("2026_01_05")).ok().as_deref(),
-            Some("journals/2026_01_05.md")
-        );
-        assert!(journal_rel_path(Some("../bad")).is_err());
-        assert!(journal_rel_path(Some("2026-1-5")).is_err());
-    }
-
-    #[test]
-    fn unmarked_vault_hint_fires_only_for_empty_unmarked_folders() {
-        let base = std::env::temp_dir().join(format!(
-            "srx-cli-unmarked-hint-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-
-        // A plain Markdown folder with no marker names both markers when empty.
-        let plain = base.join("plain");
-        std::fs::create_dir_all(plain.join("pages")).unwrap_or_else(|e| panic!("mkdir plain: {e}"));
-        std::fs::write(plain.join("pages/alpha.md"), "- Alpha\n")
-            .unwrap_or_else(|e| panic!("write alpha: {e}"));
-        let hint = unmarked_vault_hint(&plain, true).unwrap_or_else(|| panic!("expected hint"));
-        assert!(hint.contains(".srx/vault.toml"), "{hint}");
-        assert!(hint.contains("logseq/config.edn"), "{hint}");
-        assert!(hint.contains("pages/ or journals/"), "{hint}");
-        // A non-empty result stays silent even when unmarked.
-        assert!(unmarked_vault_hint(&plain, false).is_none());
-
-        // A `.srx/vault.toml` marker silences the hint for an empty result.
-        let srx_marked = base.join("srx");
-        std::fs::create_dir_all(srx_marked.join(".srx"))
-            .unwrap_or_else(|e| panic!("mkdir srx: {e}"));
-        std::fs::write(srx_marked.join(".srx/vault.toml"), "version = 1\n")
-            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
-        assert!(unmarked_vault_hint(&srx_marked, true).is_none());
-
-        // A `logseq/config.edn` marker silences the hint for an empty result.
-        let logseq_marked = base.join("logseq");
-        std::fs::create_dir_all(logseq_marked.join("logseq"))
-            .unwrap_or_else(|e| panic!("mkdir logseq: {e}"));
-        std::fs::write(logseq_marked.join("logseq/config.edn"), "{}\n")
-            .unwrap_or_else(|e| panic!("write config.edn: {e}"));
-        assert!(unmarked_vault_hint(&logseq_marked, true).is_none());
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn oversized_vault_pages_lists_pages_above_the_cap() {
-        let base = std::env::temp_dir().join(format!(
-            "srx-cli-oversized-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-
-        // A marked vault with one oversized top-level page, one nested oversized page, and one small page.
-        let vault = base.join("vault");
-        std::fs::create_dir_all(vault.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
-        std::fs::write(vault.join(".srx/vault.toml"), "version = 1\n")
-            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
-        std::fs::create_dir_all(vault.join("pages/sub"))
-            .unwrap_or_else(|e| panic!("mkdir pages/sub: {e}"));
-
-        let big = "- line\n".repeat(MAX_OUTLINER_FILE_BYTES / 4 + 1024);
-        assert!(
-            big.len() > MAX_OUTLINER_FILE_BYTES,
-            "fixture must exceed the cap"
-        );
-        std::fs::write(vault.join("pages/big.md"), &big)
-            .unwrap_or_else(|e| panic!("write big: {e}"));
-        std::fs::write(vault.join("pages/sub/huge.md"), &big)
-            .unwrap_or_else(|e| panic!("write huge: {e}"));
-        std::fs::write(vault.join("pages/small.md"), "- tiny\n")
-            .unwrap_or_else(|e| panic!("write small: {e}"));
-
-        let found = oversized_vault_pages(&vault);
-        assert_eq!(
-            found,
-            vec!["pages/big.md".to_owned(), "pages/sub/huge.md".to_owned()],
-            "oversized pages are sorted, include nested pages, and exclude small pages: {found:?}"
-        );
-
-        // An unmarked folder names no page even with an oversized file: the index never scans it.
-        let unmarked = base.join("unmarked");
-        std::fs::create_dir_all(unmarked.join("pages"))
-            .unwrap_or_else(|e| panic!("mkdir unmarked pages: {e}"));
-        std::fs::write(unmarked.join("pages/big.md"), &big)
-            .unwrap_or_else(|e| panic!("write unmarked big: {e}"));
-        assert!(
-            oversized_vault_pages(&unmarked).is_empty(),
-            "an unmarked folder yields no oversized notice"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn cli_home_and_favorites_toggle_persist_and_run_cmd_notes() {
-        let dir = std::env::temp_dir().join(format!("srx-cli-fav-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
-        std::fs::create_dir_all(dir.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
-        std::fs::write(dir.join(".srx/vault.toml"), "version = 1\n")
-            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
-        std::fs::write(
-            dir.join(".srx/logseq.toml"),
-            "[outliner]\ndefault_home = \"arch\"\n",
-        )
-        .unwrap_or_else(|e| panic!("write logseq.toml: {e}"));
-        std::fs::write(dir.join("pages/arch.md"), "- Arch\n")
-            .unwrap_or_else(|e| panic!("write arch.md: {e}"));
-
-        let settings = read_cli_vault_settings(&dir);
-        assert_eq!(settings.default_home.as_deref(), Some("arch"));
-        assert!(toggle_cli_vault_favorite(&dir, "../bad").is_err());
-
-        let home_rc = cmd_notes(
-            NotesAction::Home {
-                vault: Some(dir.clone()),
-                state_dir: None,
-                json: true,
-            },
-            false,
-        )
-        .unwrap_or_else(|e| panic!("cmd home: {e}"));
-        assert_eq!(home_rc, ExitCode::SUCCESS);
-
-        let add_rc = cmd_notes(
-            NotesAction::Favorites {
-                action: FavoritesCliAction::Toggle {
-                    slug: "arch".to_owned(),
-                    vault: Some(dir.clone()),
-                    json: true,
-                },
-            },
-            false,
-        )
-        .unwrap_or_else(|e| panic!("cmd toggle add: {e}"));
-        assert_eq!(add_rc, ExitCode::SUCCESS);
-
-        let raw = std::fs::read_to_string(dir.join(".srx/logseq.toml"))
-            .unwrap_or_else(|e| panic!("read logseq.toml: {e}"));
-        assert!(raw.contains("default_home = \"arch\""), "{raw}");
-        assert!(raw.contains("favorites = [\"arch\"]"), "{raw}");
-
-        let list_rc = cmd_notes(
-            NotesAction::Favorites {
-                action: FavoritesCliAction::List {
-                    vault: Some(dir.clone()),
-                    json: true,
-                },
-            },
-            false,
-        )
-        .unwrap_or_else(|e| panic!("cmd list: {e}"));
-        assert_eq!(list_rc, ExitCode::SUCCESS);
-
-        let rem_rc = cmd_notes(
-            NotesAction::Favorites {
-                action: FavoritesCliAction::Toggle {
-                    slug: "arch".to_owned(),
-                    vault: Some(dir.clone()),
-                    json: true,
-                },
-            },
-            false,
-        )
-        .unwrap_or_else(|e| panic!("cmd toggle remove: {e}"));
-        assert_eq!(rem_rc, ExitCode::SUCCESS);
-        assert!(read_cli_vault_settings(&dir).favorites.is_empty());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_toggle_task_changes_only_the_planning_dates_of_the_task() {
-        let done = |src: &str, idx: usize| {
-            let op = compute_cli_toggle_task_op(src, idx, false)
-                .unwrap_or_else(|| panic!("missing op for {src:?}"));
-            let mut out = src.to_owned();
-            out.replace_range(
-                op.start_byte as usize..op.end_byte as usize,
-                &op.replacement,
-            );
-            out
-        };
-        // A date in the title, in a paragraph below, or in a code sample stays.
-        let src = "Intro.\n\n- DOING Pay <2026-01-05 Mon +1w>\n  SCHEDULED: <2026-01-31 Sat +1m>\n  \x60\x60\x60\n  SCHEDULED: <2026-01-31 Sat +1m>\n  \x60\x60\x60\n\nMeeting <2026-03-01 Sun +1w>\n\n- TODO Next\n";
-        assert_eq!(
-            done(src, 0),
-            src.replacen("DOING", "TODO", 1).replacen(
-                "SCHEDULED: <2026-01-31 Sat +1m>",
-                "SCHEDULED: <2026-02-28 Sat +1m>",
-                1
-            )
-        );
-        // The planning text can follow the title.
-        assert_eq!(
-            done("- DOING Pay DEADLINE: <2026-01-31 Sat +1m>\n", 0),
-            "- TODO Pay DEADLINE: <2026-02-28 Sat +1m>\n"
-        );
-        // Without planning text, the task goes to DONE and no date moves.
-        let src = "- DOING Pay\n\nMeeting <2026-03-01 Sun +1w>\n";
-        assert_eq!(done(src, 0), src.replacen("DOING", "DONE", 1));
-        // A label in the middle of a sentence below the task is not planning text.
-        let src = "- DOING Pay\n  See SCHEDULED: <2026-03-01 Sun +1w>\n";
-        assert_eq!(done(src, 0), src.replacen("DOING", "DONE", 1));
-    }
-
-    #[test]
-    fn cli_toggle_task_handles_canceled_waiting_org_and_later_now() {
-        let apply = |src: &str, idx: usize, later_now: bool| {
-            let op = compute_cli_toggle_task_op(src, idx, later_now)
-                .unwrap_or_else(|| panic!("missing op for {src:?} #{idx}"));
-            let mut out = src.to_owned();
-            out.replace_range(
-                op.start_byte as usize..op.end_byte as usize,
-                &op.replacement,
-            );
-            out
-        };
-        assert_eq!(apply("- CANCELED Old\n", 0, false), "- TODO Old\n");
-        assert_eq!(apply("- CANCELLED Old\n", 0, true), "- LATER Old\n");
-        assert_eq!(apply("- WAITING On Bob\n", 0, false), "- DOING On Bob\n");
-        assert_eq!(apply("** LATER Plan\n", 0, true), "** NOW Plan\n");
-        assert_eq!(apply("** Plain\n", 0, false), "** TODO Plain\n");
-    }
-
-    #[test]
-    fn toggle_task_reports_failure_when_the_daemon_refuses_the_write() {
-        // A conflict (stale hash) and a paused secret-save both write zero bytes.
-        // `outliner_patch_write_blocked` must report both as failures, so the
-        // command never exits success on a save that did not reach disk.
-        let conflict = OutlinerPatchFileResp {
-            new_blake3: [0u8; 32],
-            bytes_written: 0,
-            conflict: true,
-            diagnostic: Some("expected_blake3 mismatch; reload before saving".to_owned()),
-        };
-        let secret_paused = OutlinerPatchFileResp {
-            new_blake3: [0u8; 32],
-            bytes_written: 0,
-            conflict: false,
-            diagnostic: Some("secret_detected: auto-save paused".to_owned()),
-        };
-        let written = OutlinerPatchFileResp {
-            new_blake3: [1u8; 32],
-            bytes_written: 12,
-            conflict: false,
-            diagnostic: None,
-        };
-        assert!(outliner_patch_write_blocked(&conflict));
-        // The old command checked only `conflict`, so this case wrongly succeeded.
-        assert!(outliner_patch_write_blocked(&secret_paused));
-        assert!(!outliner_patch_write_blocked(&written));
-    }
-
-    /// Reference copy of the earlier keyword-only toggle. The new command must
-    /// match this byte for byte, outside the repeater case.
-    fn reference_old_toggle(
-        text: &str,
-        block_idx: usize,
-        later_now: bool,
-    ) -> Option<(usize, usize, String)> {
-        let mut offset = 0usize;
-        let mut cur_bullet = 0usize;
-        for seg in text.split_inclusive('\n') {
-            let no_nl = seg
-                .strip_suffix("\r\n")
-                .or_else(|| seg.strip_suffix('\n'))
-                .unwrap_or(seg);
-            let indent_len = no_nl
-                .bytes()
-                .take_while(|&b| b == b' ' || b == b'\t')
-                .count();
-            let after = &no_nl[indent_len..];
-            let marker_len = if after.starts_with("- ") {
-                Some(2usize)
-            } else {
-                let stars = after.bytes().take_while(|&b| b == b'*').count();
-                (stars > 0 && after.as_bytes().get(stars) == Some(&b' ')).then_some(stars + 1)
-            };
-            if let Some(mlen) = marker_len {
-                if cur_bullet == block_idx {
-                    let body_start = offset + indent_len + mlen;
-                    let rest = &after[mlen..];
-                    let candidates = [
-                        "CANCELLED",
-                        "CANCELED",
-                        "WAITING",
-                        "DOING",
-                        "LATER",
-                        "TODO",
-                        "DONE",
-                        "NOW",
-                    ];
-                    for kw in candidates {
-                        if let Some(tail) = rest.strip_prefix(kw)
-                            && (tail.is_empty() || tail.starts_with(' ') || tail.starts_with('\t'))
-                        {
-                            let next = match (kw, later_now) {
-                                ("LATER", _) => "NOW",
-                                ("NOW", _) | ("DOING", _) => "DONE",
-                                ("DONE", true) | ("CANCELLED" | "CANCELED", true) => "LATER",
-                                ("DONE", false) | ("CANCELLED" | "CANCELED", false) => "TODO",
-                                ("TODO", _) | ("WAITING", _) => "DOING",
-                                _ => "TODO",
-                            };
-                            return Some((body_start, body_start + kw.len(), next.to_owned()));
-                        }
-                    }
-                    let prefix = if later_now { "LATER " } else { "TODO " };
-                    return Some((body_start, body_start, prefix.to_owned()));
-                }
-                cur_bullet += 1;
-            }
-            offset += seg.len();
-        }
-        None
-    }
-
-    fn old_apply(src: &str, idx: usize, later_now: bool) -> Option<String> {
-        let (start, end, rep) = reference_old_toggle(src, idx, later_now)?;
-        let mut out = src.to_owned();
-        out.replace_range(start..end, &rep);
-        Some(out)
-    }
-
-    fn new_apply(src: &str, idx: usize, later_now: bool) -> Option<String> {
-        let op = compute_cli_toggle_task_op(src, idx, later_now)?;
-        let mut out = src.to_owned();
-        out.replace_range(
-            op.start_byte as usize..op.end_byte as usize,
-            &op.replacement,
-        );
-        Some(out)
-    }
-
-    #[test]
-    fn cli_toggle_task_keeps_old_line_choice_and_bytes() {
-        // The command must pick the same line and write the same bytes as the
-        // earlier command, for every file shape and every index, outside the
-        // repeater case. Backtick fences use \u{60}.
-        let files: &[&str] = &[
-            "",
-            "- TODO last",
-            "Intro text.\n\n- TODO first\n- TODO second\n",
-            "---\ntitle: Plan\n---\n\n- TODO first\n",
-            "# Heading\n\n- TODO first\n\nA paragraph.\n\n- TODO second\n",
-            "title:: My Page\n- TODO first\n",
-            "* TODO head\n** TODO sub\n- TODO dash\n",
-            "- TODO parent\n  - TODO child\n  - DOING second child\n",
-            "- TODO real\n  \u{60}\u{60}\u{60}\n  - TODO fake\n  \u{60}\u{60}\u{60}\n- TODO after\n",
-            "- TODO t\n  | a | b |\n  | - | - |\n- TODO u\n",
-            "+ TODO plus\n- TODO dash\n",
-            "\t- TODO tabbed\n- TODO flush\n",
-            "- TODO a\r\n- TODO b\r\n",
-            "\u{feff}- TODO bom\n- TODO second\n",
-            "- DOING no_rep\n  not scheduled\n- TODO after\n",
-            "- DOING bad\n  SCHEDULED: <2026-13-40 Sat +1m>\n",
-            "* TODO org_a\n** TODO org_b\n",
-        ];
-        for file in files {
-            for idx in 0..=8usize {
-                for later_now in [false, true] {
-                    assert_eq!(
-                        new_apply(file, idx, later_now),
-                        old_apply(file, idx, later_now),
-                        "line choice or bytes changed for {file:?} #{idx} later_now={later_now}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn cli_toggle_task_advances_repeaters_only_on_done() {
-        // Each case steps a task to DONE with a valid repeater on its own line, so
-        // the date advances and the marker resets. Each result must differ from the
-        // earlier keyword-only edit. Backtick fences use \u{60}.
-        let cases: &[(&str, usize, bool, &str)] = &[
-            (
-                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1d>\n",
-                0,
-                false,
-                "- TODO water\n  SCHEDULED: <2026-02-01 Sun +1d>\n",
-            ),
-            (
-                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1w>\n",
-                0,
-                false,
-                "- TODO water\n  SCHEDULED: <2026-02-07 Sat +1w>\n",
-            ),
-            (
-                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
-                0,
-                false,
-                "- TODO water\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
-            ),
-            (
-                "- DOING leap\n  SCHEDULED: <2024-02-29 Thu +1y>\n",
-                0,
-                false,
-                "- TODO leap\n  SCHEDULED: <2025-02-28 Fri +1y>\n",
-            ),
-            (
-                "- DOING old\n  SCHEDULED: <2024-01-01 Mon ++1w>\n",
-                0,
-                false,
-                "- TODO old\n  SCHEDULED: <2024-01-08 Mon ++1w>\n",
-            ),
-            (
-                "- DOING daily\n  SCHEDULED: <2026-01-31 Sat .+1d>\n",
-                0,
-                false,
-                "- TODO daily\n  SCHEDULED: <2026-02-01 Sun .+1d>\n",
-            ),
-            (
-                "- DOING standup\n  SCHEDULED: <2026-01-31 Sat 09:00 +1m>\n",
-                0,
-                false,
-                "- TODO standup\n  SCHEDULED: <2026-02-28 Sat 09:00 +1m>\n",
-            ),
-            (
-                "- NOW rent\n  DEADLINE: <2026-01-31 Sat +1m>\n",
-                0,
-                true,
-                "- LATER rent\n  DEADLINE: <2026-02-28 Sat +1m>\n",
-            ),
-            (
-                "- NOW Rent DEADLINE: <2026-01-31 Sat +1m>\n",
-                0,
-                false,
-                "- TODO Rent DEADLINE: <2026-02-28 Sat +1m>\n",
-            ),
-            (
-                "- DOING both\n  SCHEDULED: <2026-01-31 Sat +1m>\n  DEADLINE: <2026-01-31 Sat +1m>\n",
-                0,
-                false,
-                "- TODO both\n  SCHEDULED: <2026-02-28 Sat +1m>\n  DEADLINE: <2026-02-28 Sat +1m>\n",
-            ),
-            (
-                "- DOING water\r\n  SCHEDULED: <2026-01-31 Sat +1m>\r\n",
-                0,
-                false,
-                "- TODO water\r\n  SCHEDULED: <2026-02-28 Sat +1m>\r\n",
-            ),
-            (
-                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1m>",
-                0,
-                false,
-                "- TODO water\n  SCHEDULED: <2026-02-28 Sat +1m>",
-            ),
-            (
-                "- DOING café ☕ plan\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
-                0,
-                false,
-                "- TODO café ☕ plan\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
-            ),
-            (
-                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
-                0,
-                false,
-                "- TODO parent\n  SCHEDULED: <2026-02-28 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
-            ),
-            (
-                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
-                1,
-                false,
-                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - TODO child\n    SCHEDULED: <2026-02-22 Sun +1w>\n",
-            ),
-            (
-                "- DOING first\n  SCHEDULED: <2026-01-31 Sat +1m>\n- DOING second\n  SCHEDULED: <2026-01-31 Sat +1w>\n",
-                1,
-                false,
-                "- DOING first\n  SCHEDULED: <2026-01-31 Sat +1m>\n- TODO second\n  SCHEDULED: <2026-02-07 Sat +1w>\n",
-            ),
-            (
-                "- DOING real\n  \u{60}\u{60}\u{60}\n  - not bullet\n  \u{60}\u{60}\u{60}\n  SCHEDULED: <2026-01-31 Sat +1m>\n- next\n",
-                0,
-                false,
-                "- TODO real\n  \u{60}\u{60}\u{60}\n  - not bullet\n  \u{60}\u{60}\u{60}\n  SCHEDULED: <2026-02-28 Sat +1m>\n- next\n",
-            ),
-        ];
-        for (src, idx, later_now, expect) in cases {
-            let got = new_apply(src, *idx, *later_now);
-            assert_eq!(
-                got.as_deref(),
-                Some(*expect),
-                "repeater toggle wrong for {src:?} #{idx}"
-            );
-            assert_ne!(
-                got,
-                old_apply(src, *idx, *later_now),
-                "fix did not change bytes for {src:?} #{idx}"
-            );
-        }
-    }
-
-    #[test]
-    fn build_cli_rename_page_req_reads_titles_without_panic_on_non_ascii() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-rename-utf8-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::create_dir_all(dir.join("pages"));
-        // File name, page text, expected title.
-        let cases: &[(&str, &str, &str)] = &[
-            ("src.md", "# 2026年の計画\n- b\n", "src"),
-            ("src.md", "- déjà vu café\n", "src"),
-            ("src.md", "abcdef😀xyz\n", "src"),
-            ("src.md", "title:: Keep\n- b\n", "Keep"),
-            ("src.md", "TITLE:: Keep\n- b\n", "Keep"),
-            ("src.org", "*あいうえお\n", "src"),
-            ("src.org", "#+title: Keep\n* b\n", "Keep"),
-        ];
-        for (name, body, want_title) in cases {
-            let rel = format!("pages/{name}");
-            std::fs::write(dir.join(&rel), body).unwrap_or_else(|e| panic!("write {name}: {e}"));
-            let req = build_cli_rename_page_req(&dir, &rel, "Renamed")
-                .unwrap_or_else(|e| panic!("rename req for {body:?}: {e}"));
-            assert_eq!(req.old_title, *want_title, "old_title for {body:?}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn build_cli_rename_page_req_handles_md_org_namespaces_and_guards() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-rename-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::create_dir_all(dir.join("pages"));
-        let _ = std::fs::write(dir.join("pages/old.md"), "title:: Old Page\n- Item\n");
-        let _ = std::fs::write(dir.join("pages/old.org"), "#+TITLE: Old Org\n* Item\n");
-
-        let md_req = build_cli_rename_page_req(&dir, "pages/old.md", "Project/Spec")
-            .unwrap_or_else(|e| panic!("md rename req: {e}"));
-        assert_eq!(md_req.old_title, "Old Page");
-        assert_eq!(md_req.new_rel_path, "pages/project___spec.md");
-
-        let org_req = build_cli_rename_page_req(&dir, "pages/old.org", "New Org")
-            .unwrap_or_else(|e| panic!("org rename req: {e}"));
-        assert_eq!(org_req.old_title, "Old Org");
-        assert_eq!(org_req.new_rel_path, "pages/new org.org");
-
-        assert!(build_cli_rename_page_req(&dir, "journals/2026_12_29.md", "New").is_err());
-        assert!(
-            build_cli_rename_page_req(
-                &dir,
-                "pages/old.md",
-                "ghp_123456789012345678901234567890123456"
-            )
-            .is_err()
-        );
-        for bad_title in [
-            "ghp_\u{200B}123456789012345678901234567890123456",
-            "New\u{202E}Title",
-            "Bad]] [[Inject",
-            "A][B",
-            "Back`tick",
-            "-leading",
-        ] {
-            assert!(
-                build_cli_rename_page_req(&dir, "pages/old.md", bad_title).is_err(),
-                "expected error for title {bad_title:?}"
-            );
-        }
-        let bad_path_err = build_cli_rename_page_req(&dir, "../escape.md", "Safe")
-            .err()
-            .unwrap_or_default();
-        assert!(!bad_path_err.is_empty() && !bad_path_err.contains("escape"));
-        #[cfg(unix)]
-        {
-            let sym_src = dir.join("pages/sym.md");
-            std::os::unix::fs::symlink(dir.join("pages/old.md"), &sym_src)
-                .unwrap_or_else(|e| panic!("symlink: {e}"));
-            assert!(build_cli_rename_page_req(&dir, "pages/sym.md", "Safe").is_err());
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_plan_and_property_ops_handle_md_org_and_guards() {
-        let apply = |src: &str, op: OutlinerPatchOp| {
-            let mut out = src.to_owned();
-            out.replace_range(
-                op.start_byte as usize..op.end_byte as usize,
-                &op.replacement,
-            );
-            out
-        };
-        let md = "- TODO Ship CLI\n";
-        assert!(compute_cli_plan_op(md, false, 0, false, Some("2026-02-30"), None).is_err());
-        let op = compute_cli_plan_op(md, false, 0, false, Some("2026-12-30"), Some("+1w"))
-            .unwrap_or_else(|e| panic!("plan op: {e}"));
-        let s1 = apply(md, op);
-        assert_eq!(s1, "- TODO Ship CLI\n  SCHEDULED: <2026-12-30 Wed +1w>\n");
-        let clr = compute_cli_plan_op(&s1, false, 0, false, None, None)
-            .unwrap_or_else(|e| panic!("plan clear: {e}"));
-        assert_eq!(apply(&s1, clr), md);
-
-        assert!(
-            compute_cli_property_op(
-                md,
-                false,
-                0,
-                "secret",
-                Some("ghp_123456789012345678901234567890123456")
-            )
-            .is_err()
-        );
-        let p1 = compute_cli_property_op(md, false, 0, "owner", Some("sarvex"))
-            .unwrap_or_else(|e| panic!("prop set: {e}"));
-        let pm = apply(md, p1);
-        assert_eq!(pm, "- TODO Ship CLI\n  owner:: sarvex\n");
-        let p2 = compute_cli_property_op(&pm, false, 0, "owner", None)
-            .unwrap_or_else(|e| panic!("prop del: {e}"));
-        assert_eq!(apply(&pm, p2), md);
-
-        let org = "* TODO Org item\n";
-        let op1 = compute_cli_property_op(org, true, 0, "effort", Some("2h"))
-            .unwrap_or_else(|e| panic!("org prop set: {e}"));
-        let om = apply(org, op1);
-        assert_eq!(om, "* TODO Org item\n:PROPERTIES:\n:effort: 2h\n:END:\n");
-        let op2 = compute_cli_property_op(&om, true, 0, "effort", None)
-            .unwrap_or_else(|e| panic!("org prop del: {e}"));
-        assert!(!apply(&om, op2).contains(":effort:"));
-    }
-
-    #[test]
-    fn cli_notes_settings_get_and_set_persist_and_reject_invalid_values() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-settings-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::create_dir_all(dir.join(".srx"));
-        let _ = std::fs::write(
-            dir.join(".srx/logseq.toml"),
-            "[outliner]\nfavorites = [\"arch\"]\n",
-        );
-        assert!(update_cli_vault_settings(&dir, Some("rst"), None, None, None, None).is_err());
-        assert!(update_cli_vault_settings(&dir, Some("\norg"), None, None, None, None).is_err());
-        assert!(update_cli_vault_settings(&dir, None, Some("now\t"), None, None, None).is_err());
-        let split_secret = format!(
-            "{}{}\u{200b}{}",
-            "ghp", "_", "123456789012345678901234567890123456"
-        );
-        for bad_home in [
-            "ghp_123456789012345678901234567890123456",
-            split_secret.as_str(),
-            "Home\", evil = \"1",
-            "Home#comment",
-            "Home\u{202e}",
-        ] {
-            assert!(
-                update_cli_vault_settings(&dir, None, None, Some(Some(bad_home)), None, None)
-                    .is_err(),
-                "expected rejection for home={bad_home:?}"
-            );
-        }
-        for bad_dir in ["CON", "nul", "\npages", "pages\u{200b}"] {
-            assert!(
-                update_cli_vault_settings(&dir, None, None, None, Some(bad_dir), None).is_err()
-            );
-            assert!(
-                update_cli_vault_settings(&dir, None, None, None, None, Some(bad_dir)).is_err()
-            );
-        }
-        assert!(
-            update_cli_vault_settings(&dir, None, None, None, Some("notes"), Some("Notes"))
-                .is_err()
-        );
-        assert!(update_cli_vault_settings(&dir, None, None, None, Some("journals"), None).is_err());
-        let rc = cmd_notes(
-            NotesAction::Settings {
-                action: NotesSettingsCliAction::Set {
-                    format: Some("org".to_owned()),
-                    workflow: Some("now".to_owned()),
-                    home: Some("Home".to_owned()),
-                    clear_home: false,
-                    pages_dir: Some("notes".to_owned()),
-                    journals_dir: Some("daily".to_owned()),
-                    vault: Some(dir.clone()),
-                    json: true,
-                },
-            },
-            false,
-        )
-        .unwrap_or_else(|e| panic!("cli settings set: {e}"));
-        assert_eq!(rc, ExitCode::SUCCESS);
-        let s = read_cli_vault_settings(&dir);
-        assert!(s.is_org);
-        assert!(s.preferred_workflow_later);
-        assert_eq!(s.default_home.as_deref(), Some("Home"));
-        assert_eq!(s.pages_dir, "notes");
-        assert_eq!(s.journals_dir, "daily");
-        assert_eq!(s.favorites, vec!["arch".to_owned()]);
-        let get_rc = cmd_notes(
-            NotesAction::Settings {
-                action: NotesSettingsCliAction::Get {
-                    vault: Some(dir.clone()),
-                    json: true,
-                },
-            },
-            false,
-        )
-        .unwrap_or_else(|e| panic!("cli settings get: {e}"));
-        assert_eq!(get_rc, ExitCode::SUCCESS);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_page_prop_upserts_deletes_and_blocks_secrets_for_md_and_org() {
-        let apply = |src: &str, op: OutlinerPatchOp| {
-            let mut out = src.to_owned();
-            out.replace_range(
-                op.start_byte as usize..op.end_byte as usize,
-                &op.replacement,
-            );
-            out
-        };
-        let md = "- Body\n";
-        assert!(
-            compute_cli_page_property_op(
-                md,
-                false,
-                "tok",
-                Some("ghp_123456789012345678901234567890123456")
-            )
-            .is_err()
-        );
-        // BiDi/zero-width-split secrets, ANSI escapes, and pre-trim control chars fail closed.
-        assert!(
-            compute_cli_page_property_op(
-                md,
-                false,
-                "tok",
-                Some("ghp_\u{200b}123456789012345678901234567890123456")
-            )
-            .is_err()
-        );
-        assert!(compute_cli_page_property_op(md, false, "alias", Some("\x1b[31mred")).is_err());
-        assert!(compute_cli_page_property_op(md, false, "alias\x07", Some("ok")).is_err());
-        let op1 = compute_cli_page_property_op(md, false, "alias", Some("mvp"))
-            .unwrap_or_else(|e| panic!("md upsert: {e}"));
-        let md1 = apply(md, op1);
-        assert_eq!(md1, "alias:: mvp\n- Body\n");
-        let op2 = compute_cli_page_property_op(&md1, false, "alias", None)
-            .unwrap_or_else(|e| panic!("md delete: {e}"));
-        assert_eq!(apply(&md1, op2), md);
-
-        let org = "* Heading\n";
-        let oo1 = compute_cli_page_property_op(org, true, "tags", Some("rust, math"))
-            .unwrap_or_else(|e| panic!("org tags: {e}"));
-        let org1 = apply(org, oo1);
-        assert_eq!(org1, "#+FILETAGS: :rust:math:\n* Heading\n");
-        let oo2 = compute_cli_page_property_op(&org1, true, "icon", Some("sigma"))
-            .unwrap_or_else(|e| panic!("org icon: {e}"));
-        let org2 = apply(&org1, oo2);
-        assert_eq!(org2, "#+FILETAGS: :rust:math:\n#+ICON: sigma\n* Heading\n");
-        let oo3 = compute_cli_page_property_op(&org2, true, "icon", None)
-            .unwrap_or_else(|e| panic!("org del: {e}"));
-        assert_eq!(apply(&org2, oo3), org1);
-    }
-
-    #[test]
-    fn build_cli_delete_page_req_validates_md_org_journals_and_confirm() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-delete-req-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::create_dir_all(dir.join("pages"));
-        let _ = std::fs::create_dir_all(dir.join("journals"));
-        let _ = std::fs::write(dir.join("pages/note.md"), "title:: Note\n- Body\n");
-        let _ = std::fs::write(dir.join("journals/2026_12_29.md"), "- Day\n");
-
-        assert!(build_cli_delete_page_req(&dir, "journals/2026_12_29.md", "2026_12_29").is_err());
-        assert!(build_cli_delete_page_req(&dir, "pages/note.txt", "Note").is_err());
-        assert!(build_cli_delete_page_req(&dir, "pages/note.md", "").is_err());
-        let req = build_cli_delete_page_req(&dir, "pages/note.md", "Note")
-            .unwrap_or_else(|e| panic!("cli delete req: {e}"));
-        assert_eq!(req.rel_path, "pages/note.md");
-        assert_eq!(req.confirm_title, "Note");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_notes_macros_list_set_clear_and_block_secrets() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-macros-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::create_dir_all(dir.join(".srx"));
-        assert!(upsert_cli_vault_macro(&dir, "video", Some("$1")).is_err());
-        assert!(upsert_cli_vault_macro(&dir, "bad", Some("<script>alert(1)</script>")).is_err());
-        assert!(
-            upsert_cli_vault_macro(
-                &dir,
-                "leak",
-                Some("ghp_123456789012345678901234567890123456")
-            )
-            .is_err()
-        );
-        let saved = upsert_cli_vault_macro(&dir, "badge", Some("[$1] $2"))
-            .unwrap_or_else(|e| panic!("cli upsert macro: {e}"));
-        assert_eq!(saved.get("badge").map(String::as_str), Some("[$1] $2"));
-        assert_eq!(
-            read_cli_vault_macros(&dir).get("badge").map(String::as_str),
-            Some("[$1] $2")
-        );
-        let cleared = upsert_cli_vault_macro(&dir, "badge", None)
-            .unwrap_or_else(|e| panic!("cli clear macro: {e}"));
-        assert!(cleared.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_notes_assets_lists_valid_rasters_and_skips_svg_spoofs_and_symlinks() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-assets-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let assets = dir.join("assets");
-        let _ = std::fs::create_dir_all(&assets);
-        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
-        let _ = std::fs::write(assets.join("diagram.png"), png);
-        let _ = std::fs::write(assets.join("evil.svg"), b"<svg></svg>");
-        let _ = std::fs::write(assets.join("spoof.png"), b"<svg></svg>");
-        #[cfg(unix)]
-        {
-            let outside = dir.join("outside.png");
-            let _ = std::fs::write(&outside, png);
-            let _ = std::os::unix::fs::symlink(&outside, assets.join("link.png"));
-        }
-        let listed = list_cli_vault_assets(&dir).unwrap_or_else(|e| panic!("list assets: {e}"));
-        assert_eq!(listed, vec![("diagram.png".to_owned(), png.len() as u64)]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_insert_block_op_handles_md_org_child_sibling_and_guards() {
-        let md = "- Root\n  - Child\n- Sibling\n";
-        assert!(
-            compute_cli_insert_block_op(
-                md,
-                false,
-                0,
-                true,
-                "ghp_123456789012345678901234567890123456"
-            )
-            .is_err()
-        );
-        assert!(compute_cli_insert_block_op(md, false, 0, true, "bad\nline").is_err());
-        assert!(compute_cli_insert_block_op(md, false, 99, true, "ok").is_err());
-        let op = compute_cli_insert_block_op(md, false, 0, true, "Added")
-            .unwrap_or_else(|e| panic!("md child op: {e}"));
-        let mut md_out = md.to_owned();
-        md_out.replace_range(
-            op.start_byte as usize..op.end_byte as usize,
-            &op.replacement,
-        );
-        assert_eq!(md_out, "- Root\n  - Child\n  - Added\n- Sibling\n");
-
-        let org = "* Root\n** Child\n* Sibling\n";
-        let oo = compute_cli_insert_block_op(org, true, 0, true, "Added")
-            .unwrap_or_else(|e| panic!("org child op: {e}"));
-        let mut org_out = org.to_owned();
-        org_out.replace_range(
-            oo.start_byte as usize..oo.end_byte as usize,
-            &oo.replacement,
-        );
-        assert_eq!(org_out, "* Root\n** Child\n** Added\n* Sibling\n");
-    }
-
-    #[test]
-    fn cli_export_clean_note_strips_drawers_supports_zoom_and_blocks_secrets() {
-        let md = "title:: CLI Export\n- **Parent**\n  id:: 11111111-2222-3333-4444-555555555555\n  collapsed:: true\n  :LOGBOOK:\n  CLOCK: [2026-12-30 Wed 10:00:00]--[2026-12-30 Wed 10:15:00] => 00:15:00\n  :END:\n  - Child\n- Sibling\n";
-        assert!(
-            export_cli_clean_note(
-                "- ghp_123456789012345678901234567890123456\n",
-                false,
-                None,
-                false
-            )
-            .is_err()
-        );
-        assert!(export_cli_clean_note(md, false, Some(99), false).is_err());
-        let zoomed = export_cli_clean_note(md, false, Some(0), true)
-            .unwrap_or_else(|e| panic!("cli export: {e}"));
-        assert!(zoomed.contains("- Parent\n"));
-        assert!(zoomed.contains("  - Child\n"));
-        assert!(!zoomed.contains("id::"));
-        assert!(!zoomed.contains(":LOGBOOK:"));
-        assert!(!zoomed.contains("Sibling"));
-
-        let org = "* Code\n:PROPERTIES:\n:ID: abc\n:END:\n#+BEGIN_SRC rust\nfn f() {}\n#+END_SRC\n";
-        let org_md = export_cli_clean_note(org, true, None, false)
-            .unwrap_or_else(|e| panic!("cli org export: {e}"));
-        assert!(org_md.contains("```rust\n"));
-        assert!(org_md.contains("fn f() {}\n"));
-        assert!(!org_md.contains(":PROPERTIES:"));
-    }
-
-    #[test]
-    fn cli_transclude_resolves_block_and_page_embeds_blocks_cycles_and_redacts_secrets() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-transclude-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let pages = dir.join("pages");
-        let _ = std::fs::create_dir_all(&pages);
-        let _ = std::fs::write(
-            pages.join("tgt.md"),
-            "alias:: c-alias\n- CliShared\n  id:: c-1\n  - CliChild\n",
-        );
-        let _ = std::fs::write(pages.join("cyc.md"), "- Loop ((c-cyc))\n  id:: c-cyc\n");
-        let _ = std::fs::write(
-            pages.join("sec.md"),
-            "- ghp_123456789012345678901234567890123456\n  id:: c-sec\n",
-        );
-        let _ = std::fs::write(
-            pages.join("host.md"),
-            "- Ref ((c-1))\n- Emb {{embed ((c-1))}}\n- Page {{embed [[c-alias]]}}\n- Cyc ((c-cyc))\n- Sec ((c-sec))\n",
-        );
-        let resolved = resolve_cli_vault_transclusions(&dir, "pages/host.md", 4)
-            .unwrap_or_else(|e| panic!("cli transclude: {e}"));
-        assert_eq!(
-            resolved.get("((c-1))").map(|e| e.text.as_str()),
-            Some("CliShared")
-        );
-        assert!(
-            resolved
-                .get("embed:((c-1))")
-                .is_some_and(|e| e.text.contains("CliShared") && e.text.contains("CliChild"))
-        );
-        assert!(
-            resolved
-                .get("[[c-alias]]")
-                .is_some_and(|e| e.rel_path == "pages/tgt.md" && e.text.contains("CliShared"))
-        );
-        assert!(
-            resolved
-                .get("((c-cyc))")
-                .is_some_and(|e| e.text.contains("Cycle or depth limit"))
-        );
-        assert!(resolved.get("((c-sec))").is_some_and(|e| {
-            e.secret_redacted && e.text == "[Secret content redacted]" && !e.text.contains("ghp_")
-        }));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_query_table_sorts_filters_columns_and_escapes_pipes() {
-        let rows = vec![
-            srx_proto::GraphQueryRow {
-                slug: "beta".to_owned(),
-                rel_path: "pages/beta.md".to_owned(),
-                ord: 1,
-                body_redacted: "Beta | pipe".to_owned(),
-                task_state: Some("TODO".to_owned()),
-                priority: Some(2),
-                due_ns: None,
-                trust_rank: srx_proto::TrustRank::RepoUnverified,
-            },
-            srx_proto::GraphQueryRow {
-                slug: "alpha".to_owned(),
-                rel_path: "pages/alpha.md".to_owned(),
-                ord: 0,
-                body_redacted: "Alpha task".to_owned(),
-                task_state: Some("TODO".to_owned()),
-                priority: Some(1),
-                due_ns: Some(1_798_588_800_000_000_000),
-                trust_rank: srx_proto::TrustRank::RepoUnverified,
-            },
-        ];
-        assert!(format_cli_query_table(&rows, Some("bogus"), false, None).is_err());
-        let md = format_cli_query_table(
-            &rows,
-            Some("priority"),
-            false,
-            Some("page,priority,due,block"),
-        )
-        .unwrap_or_else(|e| panic!("cli query table: {e}"));
-        assert!(md.contains("| Page | Priority | Due | Block |\n"));
-        assert!(md.contains("2026-12-30"));
-        assert!(md.contains("Beta \\| pipe"));
-        let a_pos = md.find("| alpha |").unwrap_or(usize::MAX);
-        let b_pos = md.find("| beta |").unwrap_or(0);
-        assert!(a_pos < b_pos);
-    }
-
-    #[test]
-    fn cli_aliases_resolve_and_find_unlinked_mentions_skipping_secrets_and_code() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-aliases-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let pages = dir.join("pages");
-        let _ = std::fs::create_dir_all(&pages);
-        let _ = std::fs::write(pages.join("canon.md"), "alias:: cli-alias\n- Canon\n");
-        let _ = std::fs::write(
-            pages.join("note.md"),
-            "- Mention cli-alias here\n- Skip `cli-alias` and [[cli-alias]]\n",
-        );
-        let _ = std::fs::write(
-            pages.join("sec.md"),
-            "- cli-alias ghp_123456789012345678901234567890123456\n",
-        );
-        assert_eq!(
-            resolve_cli_vault_alias(&dir, "CLI-ALIAS"),
-            Some("pages/canon.md".to_owned())
-        );
-        let hits = find_cli_unlinked_alias_mentions(&dir, "cli-alias")
-            .unwrap_or_else(|e| panic!("cli aliases unlinked: {e}"));
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].src_rel_path, "pages/note.md");
-        assert_eq!(hits[0].alias, "cli-alias");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_namespace_hierarchy_handles_triple_underscore_nested_org_and_excludes_journals() {
-        let dir = std::env::temp_dir().join(format!(
-            "srx-cli-ns-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::create_dir_all(dir.join("pages/arch/net"));
-        let _ = std::fs::create_dir_all(dir.join("journals"));
-        let _ = std::fs::write(dir.join("pages/arch.md"), "- ArchRoot\n");
-        let _ = std::fs::write(dir.join("pages/arch___net.md"), "- ArchNet\n");
-        let _ = std::fs::write(dir.join("pages/arch/net/quic.org"), "* ArchQuic\n");
-        let _ = std::fs::write(dir.join("pages/arch___net___tls.md"), "- ArchTls\n");
-        let _ = std::fs::write(dir.join("journals/2027_01_01.md"), "- Journal\n");
-        let h = cli_collect_namespace_hierarchy(&dir, "arch");
-        assert_eq!(h.prefix, "arch");
-        assert_eq!(h.breadcrumbs.len(), 1);
-        assert_eq!(h.children.len(), 3);
-        assert_eq!(h.children[0].slug, "arch/net");
-        assert!(h.children[0].direct_child);
-        assert_eq!(h.children[1].slug, "arch/net/quic");
-        assert!(!h.children[1].direct_child);
-        assert_eq!(h.children[2].slug, "arch/net/tls");
-        let text = cli_format_namespace_hierarchy(&h);
-        assert!(text.contains("- arch/net (pages/arch___net.md)"));
-        assert!(text.contains("  - arch/net/quic (pages/arch/net/quic.org)"));
-        assert!(!text.contains("2027_01_01"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 fn export_cli_clean_note(
     text: &str,
     is_org: bool,
@@ -6567,4 +5433,1138 @@ fn cli_format_namespace_hierarchy(h: &CliNamespaceHierarchy) -> String {
         buf.push_str(&format!("{indent}- {} ({})\n", node.slug, node.rel_path));
     }
     buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_open_reads_large_journal_above_flat_parser_cap() {
+        // A journal larger than the flat-parser cap, but within the daemon 2 MiB
+        // limit, must still open from the command line. The daemon writes the
+        // journal with the 2 MiB patch limit, so the command-line read must
+        // accept the same size.
+        let dir = std::env::temp_dir().join(format!("srx-journal-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("journals"))
+            .unwrap_or_else(|e| panic!("mkdir journals: {e}"));
+        let rel = journal_rel_path_for_vault(Some(&dir), None)
+            .unwrap_or_else(|e| panic!("journal rel path: {e}"));
+        let mut body = String::new();
+        while body.len() <= MAX_OUTLINER_FILE_BYTES + 4096 {
+            body.push_str("- old journal entry padding padding padding padding\n");
+        }
+        assert!(body.len() > MAX_OUTLINER_FILE_BYTES);
+        assert!(body.len() < MAX_JOURNAL_FILE_BYTES);
+        std::fs::write(dir.join(&rel), &body).unwrap_or_else(|e| panic!("write journal: {e}"));
+        let action = JournalAction::Open {
+            vault: Some(dir.clone()),
+            date: None,
+            state_dir: None,
+            json: true,
+        };
+        // The unmarked vault needs no daemon, so this reads the file directly.
+        // The old 600 KiB cap made this read fail; the journal cap now accepts it.
+        let _exit = cmd_journal(action, true)
+            .unwrap_or_else(|e| panic!("journal open failed on large journal: {e}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn utc_date_conversion_and_journal_rel_path_format() {
+        assert_eq!(unix_secs_to_utc_ymd(0), (1970, 1, 1));
+        assert_eq!(unix_secs_to_utc_ymd(1_766_707_200), (2025, 12, 26));
+        assert_eq!(
+            journal_rel_path(Some("2026-12-26")).ok().as_deref(),
+            Some("journals/2026_12_26.md")
+        );
+        assert_eq!(
+            journal_rel_path(Some("2026_01_05")).ok().as_deref(),
+            Some("journals/2026_01_05.md")
+        );
+        assert!(journal_rel_path(Some("../bad")).is_err());
+        assert!(journal_rel_path(Some("2026-1-5")).is_err());
+    }
+
+    #[test]
+    fn unmarked_vault_hint_fires_only_for_empty_unmarked_folders() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-cli-unmarked-hint-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+
+        // A plain Markdown folder with no marker names both markers when empty.
+        let plain = base.join("plain");
+        std::fs::create_dir_all(plain.join("pages")).unwrap_or_else(|e| panic!("mkdir plain: {e}"));
+        std::fs::write(plain.join("pages/alpha.md"), "- Alpha\n")
+            .unwrap_or_else(|e| panic!("write alpha: {e}"));
+        let hint = unmarked_vault_hint(&plain, true).unwrap_or_else(|| panic!("expected hint"));
+        assert!(hint.contains(".srx/vault.toml"), "{hint}");
+        assert!(hint.contains("logseq/config.edn"), "{hint}");
+        assert!(hint.contains("pages/ or journals/"), "{hint}");
+        // A non-empty result stays silent even when unmarked.
+        assert!(unmarked_vault_hint(&plain, false).is_none());
+
+        // A `.srx/vault.toml` marker silences the hint for an empty result.
+        let srx_marked = base.join("srx");
+        std::fs::create_dir_all(srx_marked.join(".srx"))
+            .unwrap_or_else(|e| panic!("mkdir srx: {e}"));
+        std::fs::write(srx_marked.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        assert!(unmarked_vault_hint(&srx_marked, true).is_none());
+
+        // A `logseq/config.edn` marker silences the hint for an empty result.
+        let logseq_marked = base.join("logseq");
+        std::fs::create_dir_all(logseq_marked.join("logseq"))
+            .unwrap_or_else(|e| panic!("mkdir logseq: {e}"));
+        std::fs::write(logseq_marked.join("logseq/config.edn"), "{}\n")
+            .unwrap_or_else(|e| panic!("write config.edn: {e}"));
+        assert!(unmarked_vault_hint(&logseq_marked, true).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn oversized_vault_pages_lists_pages_above_the_cap() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-cli-oversized-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+
+        // A marked vault with one oversized top-level page, one nested oversized page, and one small page.
+        let vault = base.join("vault");
+        std::fs::create_dir_all(vault.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        std::fs::write(vault.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        std::fs::create_dir_all(vault.join("pages/sub"))
+            .unwrap_or_else(|e| panic!("mkdir pages/sub: {e}"));
+
+        let big = "- line\n".repeat(MAX_OUTLINER_FILE_BYTES / 4 + 1024);
+        assert!(
+            big.len() > MAX_OUTLINER_FILE_BYTES,
+            "fixture must exceed the cap"
+        );
+        std::fs::write(vault.join("pages/big.md"), &big)
+            .unwrap_or_else(|e| panic!("write big: {e}"));
+        std::fs::write(vault.join("pages/sub/huge.md"), &big)
+            .unwrap_or_else(|e| panic!("write huge: {e}"));
+        std::fs::write(vault.join("pages/small.md"), "- tiny\n")
+            .unwrap_or_else(|e| panic!("write small: {e}"));
+
+        let found = oversized_vault_pages(&vault);
+        assert_eq!(
+            found,
+            vec!["pages/big.md".to_owned(), "pages/sub/huge.md".to_owned()],
+            "oversized pages are sorted, include nested pages, and exclude small pages: {found:?}"
+        );
+
+        // An unmarked folder names no page even with an oversized file: the index never scans it.
+        let unmarked = base.join("unmarked");
+        std::fs::create_dir_all(unmarked.join("pages"))
+            .unwrap_or_else(|e| panic!("mkdir unmarked pages: {e}"));
+        std::fs::write(unmarked.join("pages/big.md"), &big)
+            .unwrap_or_else(|e| panic!("write unmarked big: {e}"));
+        assert!(
+            oversized_vault_pages(&unmarked).is_empty(),
+            "an unmarked folder yields no oversized notice"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cli_home_and_favorites_toggle_persist_and_run_cmd_notes() {
+        let dir = std::env::temp_dir().join(format!("srx-cli-fav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        std::fs::create_dir_all(dir.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
+        std::fs::write(dir.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        std::fs::write(
+            dir.join(".srx/logseq.toml"),
+            "[outliner]\ndefault_home = \"arch\"\n",
+        )
+        .unwrap_or_else(|e| panic!("write logseq.toml: {e}"));
+        std::fs::write(dir.join("pages/arch.md"), "- Arch\n")
+            .unwrap_or_else(|e| panic!("write arch.md: {e}"));
+
+        let settings = read_cli_vault_settings(&dir);
+        assert_eq!(settings.default_home.as_deref(), Some("arch"));
+        assert!(toggle_cli_vault_favorite(&dir, "../bad").is_err());
+
+        let home_rc = cmd_notes(
+            NotesAction::Home {
+                vault: Some(dir.clone()),
+                state_dir: None,
+                json: true,
+            },
+            false,
+        )
+        .unwrap_or_else(|e| panic!("cmd home: {e}"));
+        assert_eq!(home_rc, ExitCode::SUCCESS);
+
+        let add_rc = cmd_notes(
+            NotesAction::Favorites {
+                action: FavoritesCliAction::Toggle {
+                    slug: "arch".to_owned(),
+                    vault: Some(dir.clone()),
+                    json: true,
+                },
+            },
+            false,
+        )
+        .unwrap_or_else(|e| panic!("cmd toggle add: {e}"));
+        assert_eq!(add_rc, ExitCode::SUCCESS);
+
+        let raw = std::fs::read_to_string(dir.join(".srx/logseq.toml"))
+            .unwrap_or_else(|e| panic!("read logseq.toml: {e}"));
+        assert!(raw.contains("default_home = \"arch\""), "{raw}");
+        assert!(raw.contains("favorites = [\"arch\"]"), "{raw}");
+
+        let list_rc = cmd_notes(
+            NotesAction::Favorites {
+                action: FavoritesCliAction::List {
+                    vault: Some(dir.clone()),
+                    json: true,
+                },
+            },
+            false,
+        )
+        .unwrap_or_else(|e| panic!("cmd list: {e}"));
+        assert_eq!(list_rc, ExitCode::SUCCESS);
+
+        let rem_rc = cmd_notes(
+            NotesAction::Favorites {
+                action: FavoritesCliAction::Toggle {
+                    slug: "arch".to_owned(),
+                    vault: Some(dir.clone()),
+                    json: true,
+                },
+            },
+            false,
+        )
+        .unwrap_or_else(|e| panic!("cmd toggle remove: {e}"));
+        assert_eq!(rem_rc, ExitCode::SUCCESS);
+        assert!(read_cli_vault_settings(&dir).favorites.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_toggle_task_changes_only_the_planning_dates_of_the_task() {
+        let done = |src: &str, idx: usize| {
+            let op = compute_cli_toggle_task_op(src, idx, false)
+                .unwrap_or_else(|| panic!("missing op for {src:?}"));
+            let mut out = src.to_owned();
+            out.replace_range(
+                op.start_byte as usize..op.end_byte as usize,
+                &op.replacement,
+            );
+            out
+        };
+        // A date in the title, in a paragraph below, or in a code sample stays.
+        let src = "Intro.\n\n- DOING Pay <2026-01-05 Mon +1w>\n  SCHEDULED: <2026-01-31 Sat +1m>\n  \x60\x60\x60\n  SCHEDULED: <2026-01-31 Sat +1m>\n  \x60\x60\x60\n\nMeeting <2026-03-01 Sun +1w>\n\n- TODO Next\n";
+        assert_eq!(
+            done(src, 0),
+            src.replacen("DOING", "TODO", 1).replacen(
+                "SCHEDULED: <2026-01-31 Sat +1m>",
+                "SCHEDULED: <2026-02-28 Sat +1m>",
+                1
+            )
+        );
+        // The planning text can follow the title.
+        assert_eq!(
+            done("- DOING Pay DEADLINE: <2026-01-31 Sat +1m>\n", 0),
+            "- TODO Pay DEADLINE: <2026-02-28 Sat +1m>\n"
+        );
+        // Without planning text, the task goes to DONE and no date moves.
+        let src = "- DOING Pay\n\nMeeting <2026-03-01 Sun +1w>\n";
+        assert_eq!(done(src, 0), src.replacen("DOING", "DONE", 1));
+        // A label in the middle of a sentence below the task is not planning text.
+        let src = "- DOING Pay\n  See SCHEDULED: <2026-03-01 Sun +1w>\n";
+        assert_eq!(done(src, 0), src.replacen("DOING", "DONE", 1));
+    }
+
+    #[test]
+    fn cli_toggle_task_handles_canceled_waiting_org_and_later_now() {
+        let apply = |src: &str, idx: usize, later_now: bool| {
+            let op = compute_cli_toggle_task_op(src, idx, later_now)
+                .unwrap_or_else(|| panic!("missing op for {src:?} #{idx}"));
+            let mut out = src.to_owned();
+            out.replace_range(
+                op.start_byte as usize..op.end_byte as usize,
+                &op.replacement,
+            );
+            out
+        };
+        assert_eq!(apply("- CANCELED Old\n", 0, false), "- TODO Old\n");
+        assert_eq!(apply("- CANCELLED Old\n", 0, true), "- LATER Old\n");
+        assert_eq!(apply("- WAITING On Bob\n", 0, false), "- DOING On Bob\n");
+        assert_eq!(apply("** LATER Plan\n", 0, true), "** NOW Plan\n");
+        assert_eq!(apply("** Plain\n", 0, false), "** TODO Plain\n");
+    }
+
+    #[test]
+    fn toggle_task_reports_failure_when_the_daemon_refuses_the_write() {
+        // A conflict (stale hash) and a paused secret-save both write zero bytes.
+        // `outliner_patch_write_blocked` must report both as failures, so the
+        // command never exits success on a save that did not reach disk.
+        let conflict = OutlinerPatchFileResp {
+            new_blake3: [0u8; 32],
+            bytes_written: 0,
+            conflict: true,
+            diagnostic: Some("expected_blake3 mismatch; reload before saving".to_owned()),
+        };
+        let secret_paused = OutlinerPatchFileResp {
+            new_blake3: [0u8; 32],
+            bytes_written: 0,
+            conflict: false,
+            diagnostic: Some("secret_detected: auto-save paused".to_owned()),
+        };
+        let written = OutlinerPatchFileResp {
+            new_blake3: [1u8; 32],
+            bytes_written: 12,
+            conflict: false,
+            diagnostic: None,
+        };
+        assert!(outliner_patch_write_blocked(&conflict));
+        // The old command checked only `conflict`, so this case wrongly succeeded.
+        assert!(outliner_patch_write_blocked(&secret_paused));
+        assert!(!outliner_patch_write_blocked(&written));
+    }
+
+    /// Reference copy of the earlier keyword-only toggle. The new command must
+    /// match this byte for byte, outside the repeater case.
+    fn reference_old_toggle(
+        text: &str,
+        block_idx: usize,
+        later_now: bool,
+    ) -> Option<(usize, usize, String)> {
+        let mut offset = 0usize;
+        let mut cur_bullet = 0usize;
+        for seg in text.split_inclusive('\n') {
+            let no_nl = seg
+                .strip_suffix("\r\n")
+                .or_else(|| seg.strip_suffix('\n'))
+                .unwrap_or(seg);
+            let indent_len = no_nl
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count();
+            let after = &no_nl[indent_len..];
+            let marker_len = if after.starts_with("- ") {
+                Some(2usize)
+            } else {
+                let stars = after.bytes().take_while(|&b| b == b'*').count();
+                (stars > 0 && after.as_bytes().get(stars) == Some(&b' ')).then_some(stars + 1)
+            };
+            if let Some(mlen) = marker_len {
+                if cur_bullet == block_idx {
+                    let body_start = offset + indent_len + mlen;
+                    let rest = &after[mlen..];
+                    let candidates = [
+                        "CANCELLED",
+                        "CANCELED",
+                        "WAITING",
+                        "DOING",
+                        "LATER",
+                        "TODO",
+                        "DONE",
+                        "NOW",
+                    ];
+                    for kw in candidates {
+                        if let Some(tail) = rest.strip_prefix(kw)
+                            && (tail.is_empty() || tail.starts_with(' ') || tail.starts_with('\t'))
+                        {
+                            let next = match (kw, later_now) {
+                                ("LATER", _) => "NOW",
+                                ("NOW", _) | ("DOING", _) => "DONE",
+                                ("DONE", true) | ("CANCELLED" | "CANCELED", true) => "LATER",
+                                ("DONE", false) | ("CANCELLED" | "CANCELED", false) => "TODO",
+                                ("TODO", _) | ("WAITING", _) => "DOING",
+                                _ => "TODO",
+                            };
+                            return Some((body_start, body_start + kw.len(), next.to_owned()));
+                        }
+                    }
+                    let prefix = if later_now { "LATER " } else { "TODO " };
+                    return Some((body_start, body_start, prefix.to_owned()));
+                }
+                cur_bullet += 1;
+            }
+            offset += seg.len();
+        }
+        None
+    }
+
+    fn old_apply(src: &str, idx: usize, later_now: bool) -> Option<String> {
+        let (start, end, rep) = reference_old_toggle(src, idx, later_now)?;
+        let mut out = src.to_owned();
+        out.replace_range(start..end, &rep);
+        Some(out)
+    }
+
+    fn new_apply(src: &str, idx: usize, later_now: bool) -> Option<String> {
+        let op = compute_cli_toggle_task_op(src, idx, later_now)?;
+        let mut out = src.to_owned();
+        out.replace_range(
+            op.start_byte as usize..op.end_byte as usize,
+            &op.replacement,
+        );
+        Some(out)
+    }
+
+    #[test]
+    fn cli_toggle_task_keeps_old_line_choice_and_bytes() {
+        // The command must pick the same line and write the same bytes as the
+        // earlier command, for every file shape and every index, outside the
+        // repeater case. Backtick fences use \u{60}.
+        let files: &[&str] = &[
+            "",
+            "- TODO last",
+            "Intro text.\n\n- TODO first\n- TODO second\n",
+            "---\ntitle: Plan\n---\n\n- TODO first\n",
+            "# Heading\n\n- TODO first\n\nA paragraph.\n\n- TODO second\n",
+            "title:: My Page\n- TODO first\n",
+            "* TODO head\n** TODO sub\n- TODO dash\n",
+            "- TODO parent\n  - TODO child\n  - DOING second child\n",
+            "- TODO real\n  \u{60}\u{60}\u{60}\n  - TODO fake\n  \u{60}\u{60}\u{60}\n- TODO after\n",
+            "- TODO t\n  | a | b |\n  | - | - |\n- TODO u\n",
+            "+ TODO plus\n- TODO dash\n",
+            "\t- TODO tabbed\n- TODO flush\n",
+            "- TODO a\r\n- TODO b\r\n",
+            "\u{feff}- TODO bom\n- TODO second\n",
+            "- DOING no_rep\n  not scheduled\n- TODO after\n",
+            "- DOING bad\n  SCHEDULED: <2026-13-40 Sat +1m>\n",
+            "* TODO org_a\n** TODO org_b\n",
+        ];
+        for file in files {
+            for idx in 0..=8usize {
+                for later_now in [false, true] {
+                    assert_eq!(
+                        new_apply(file, idx, later_now),
+                        old_apply(file, idx, later_now),
+                        "line choice or bytes changed for {file:?} #{idx} later_now={later_now}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cli_toggle_task_advances_repeaters_only_on_done() {
+        // Each case steps a task to DONE with a valid repeater on its own line, so
+        // the date advances and the marker resets. Each result must differ from the
+        // earlier keyword-only edit. Backtick fences use \u{60}.
+        let cases: &[(&str, usize, bool, &str)] = &[
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1d>\n",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-01 Sun +1d>\n",
+            ),
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1w>\n",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-07 Sat +1w>\n",
+            ),
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING leap\n  SCHEDULED: <2024-02-29 Thu +1y>\n",
+                0,
+                false,
+                "- TODO leap\n  SCHEDULED: <2025-02-28 Fri +1y>\n",
+            ),
+            (
+                "- DOING old\n  SCHEDULED: <2024-01-01 Mon ++1w>\n",
+                0,
+                false,
+                "- TODO old\n  SCHEDULED: <2024-01-08 Mon ++1w>\n",
+            ),
+            (
+                "- DOING daily\n  SCHEDULED: <2026-01-31 Sat .+1d>\n",
+                0,
+                false,
+                "- TODO daily\n  SCHEDULED: <2026-02-01 Sun .+1d>\n",
+            ),
+            (
+                "- DOING standup\n  SCHEDULED: <2026-01-31 Sat 09:00 +1m>\n",
+                0,
+                false,
+                "- TODO standup\n  SCHEDULED: <2026-02-28 Sat 09:00 +1m>\n",
+            ),
+            (
+                "- NOW rent\n  DEADLINE: <2026-01-31 Sat +1m>\n",
+                0,
+                true,
+                "- LATER rent\n  DEADLINE: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- NOW Rent DEADLINE: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO Rent DEADLINE: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING both\n  SCHEDULED: <2026-01-31 Sat +1m>\n  DEADLINE: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO both\n  SCHEDULED: <2026-02-28 Sat +1m>\n  DEADLINE: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING water\r\n  SCHEDULED: <2026-01-31 Sat +1m>\r\n",
+                0,
+                false,
+                "- TODO water\r\n  SCHEDULED: <2026-02-28 Sat +1m>\r\n",
+            ),
+            (
+                "- DOING water\n  SCHEDULED: <2026-01-31 Sat +1m>",
+                0,
+                false,
+                "- TODO water\n  SCHEDULED: <2026-02-28 Sat +1m>",
+            ),
+            (
+                "- DOING café ☕ plan\n  SCHEDULED: <2026-01-31 Sat +1m>\n",
+                0,
+                false,
+                "- TODO café ☕ plan\n  SCHEDULED: <2026-02-28 Sat +1m>\n",
+            ),
+            (
+                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
+                0,
+                false,
+                "- TODO parent\n  SCHEDULED: <2026-02-28 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
+            ),
+            (
+                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - DOING child\n    SCHEDULED: <2026-02-15 Sun +1w>\n",
+                1,
+                false,
+                "- DOING parent\n  SCHEDULED: <2026-01-31 Sat +1m>\n  - TODO child\n    SCHEDULED: <2026-02-22 Sun +1w>\n",
+            ),
+            (
+                "- DOING first\n  SCHEDULED: <2026-01-31 Sat +1m>\n- DOING second\n  SCHEDULED: <2026-01-31 Sat +1w>\n",
+                1,
+                false,
+                "- DOING first\n  SCHEDULED: <2026-01-31 Sat +1m>\n- TODO second\n  SCHEDULED: <2026-02-07 Sat +1w>\n",
+            ),
+            (
+                "- DOING real\n  \u{60}\u{60}\u{60}\n  - not bullet\n  \u{60}\u{60}\u{60}\n  SCHEDULED: <2026-01-31 Sat +1m>\n- next\n",
+                0,
+                false,
+                "- TODO real\n  \u{60}\u{60}\u{60}\n  - not bullet\n  \u{60}\u{60}\u{60}\n  SCHEDULED: <2026-02-28 Sat +1m>\n- next\n",
+            ),
+        ];
+        for (src, idx, later_now, expect) in cases {
+            let got = new_apply(src, *idx, *later_now);
+            assert_eq!(
+                got.as_deref(),
+                Some(*expect),
+                "repeater toggle wrong for {src:?} #{idx}"
+            );
+            assert_ne!(
+                got,
+                old_apply(src, *idx, *later_now),
+                "fix did not change bytes for {src:?} #{idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_cli_rename_page_req_reads_titles_without_panic_on_non_ascii() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-rename-utf8-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join("pages"));
+        // File name, page text, expected title.
+        let cases: &[(&str, &str, &str)] = &[
+            ("src.md", "# 2026年の計画\n- b\n", "src"),
+            ("src.md", "- déjà vu café\n", "src"),
+            ("src.md", "abcdef😀xyz\n", "src"),
+            ("src.md", "title:: Keep\n- b\n", "Keep"),
+            ("src.md", "TITLE:: Keep\n- b\n", "Keep"),
+            ("src.org", "*あいうえお\n", "src"),
+            ("src.org", "#+title: Keep\n* b\n", "Keep"),
+        ];
+        for (name, body, want_title) in cases {
+            let rel = format!("pages/{name}");
+            std::fs::write(dir.join(&rel), body).unwrap_or_else(|e| panic!("write {name}: {e}"));
+            let req = build_cli_rename_page_req(&dir, &rel, "Renamed")
+                .unwrap_or_else(|e| panic!("rename req for {body:?}: {e}"));
+            assert_eq!(req.old_title, *want_title, "old_title for {body:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_cli_rename_page_req_handles_md_org_namespaces_and_guards() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-rename-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join("pages"));
+        let _ = std::fs::write(dir.join("pages/old.md"), "title:: Old Page\n- Item\n");
+        let _ = std::fs::write(dir.join("pages/old.org"), "#+TITLE: Old Org\n* Item\n");
+
+        let md_req = build_cli_rename_page_req(&dir, "pages/old.md", "Project/Spec")
+            .unwrap_or_else(|e| panic!("md rename req: {e}"));
+        assert_eq!(md_req.old_title, "Old Page");
+        assert_eq!(md_req.new_rel_path, "pages/project___spec.md");
+
+        let org_req = build_cli_rename_page_req(&dir, "pages/old.org", "New Org")
+            .unwrap_or_else(|e| panic!("org rename req: {e}"));
+        assert_eq!(org_req.old_title, "Old Org");
+        assert_eq!(org_req.new_rel_path, "pages/new org.org");
+
+        assert!(build_cli_rename_page_req(&dir, "journals/2026_12_29.md", "New").is_err());
+        assert!(
+            build_cli_rename_page_req(
+                &dir,
+                "pages/old.md",
+                "ghp_123456789012345678901234567890123456"
+            )
+            .is_err()
+        );
+        for bad_title in [
+            "ghp_\u{200B}123456789012345678901234567890123456",
+            "New\u{202E}Title",
+            "Bad]] [[Inject",
+            "A][B",
+            "Back`tick",
+            "-leading",
+        ] {
+            assert!(
+                build_cli_rename_page_req(&dir, "pages/old.md", bad_title).is_err(),
+                "expected error for title {bad_title:?}"
+            );
+        }
+        let bad_path_err = build_cli_rename_page_req(&dir, "../escape.md", "Safe")
+            .err()
+            .unwrap_or_default();
+        assert!(!bad_path_err.is_empty() && !bad_path_err.contains("escape"));
+        #[cfg(unix)]
+        {
+            let sym_src = dir.join("pages/sym.md");
+            std::os::unix::fs::symlink(dir.join("pages/old.md"), &sym_src)
+                .unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(build_cli_rename_page_req(&dir, "pages/sym.md", "Safe").is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_plan_and_property_ops_handle_md_org_and_guards() {
+        let apply = |src: &str, op: OutlinerPatchOp| {
+            let mut out = src.to_owned();
+            out.replace_range(
+                op.start_byte as usize..op.end_byte as usize,
+                &op.replacement,
+            );
+            out
+        };
+        let md = "- TODO Ship CLI\n";
+        assert!(compute_cli_plan_op(md, false, 0, false, Some("2026-02-30"), None).is_err());
+        let op = compute_cli_plan_op(md, false, 0, false, Some("2026-12-30"), Some("+1w"))
+            .unwrap_or_else(|e| panic!("plan op: {e}"));
+        let s1 = apply(md, op);
+        assert_eq!(s1, "- TODO Ship CLI\n  SCHEDULED: <2026-12-30 Wed +1w>\n");
+        let clr = compute_cli_plan_op(&s1, false, 0, false, None, None)
+            .unwrap_or_else(|e| panic!("plan clear: {e}"));
+        assert_eq!(apply(&s1, clr), md);
+
+        assert!(
+            compute_cli_property_op(
+                md,
+                false,
+                0,
+                "secret",
+                Some("ghp_123456789012345678901234567890123456")
+            )
+            .is_err()
+        );
+        let p1 = compute_cli_property_op(md, false, 0, "owner", Some("sarvex"))
+            .unwrap_or_else(|e| panic!("prop set: {e}"));
+        let pm = apply(md, p1);
+        assert_eq!(pm, "- TODO Ship CLI\n  owner:: sarvex\n");
+        let p2 = compute_cli_property_op(&pm, false, 0, "owner", None)
+            .unwrap_or_else(|e| panic!("prop del: {e}"));
+        assert_eq!(apply(&pm, p2), md);
+
+        let org = "* TODO Org item\n";
+        let op1 = compute_cli_property_op(org, true, 0, "effort", Some("2h"))
+            .unwrap_or_else(|e| panic!("org prop set: {e}"));
+        let om = apply(org, op1);
+        assert_eq!(om, "* TODO Org item\n:PROPERTIES:\n:effort: 2h\n:END:\n");
+        let op2 = compute_cli_property_op(&om, true, 0, "effort", None)
+            .unwrap_or_else(|e| panic!("org prop del: {e}"));
+        assert!(!apply(&om, op2).contains(":effort:"));
+    }
+
+    #[test]
+    fn cli_notes_settings_get_and_set_persist_and_reject_invalid_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-settings-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join(".srx"));
+        let _ = std::fs::write(
+            dir.join(".srx/logseq.toml"),
+            "[outliner]\nfavorites = [\"arch\"]\n",
+        );
+        assert!(update_cli_vault_settings(&dir, Some("rst"), None, None, None, None).is_err());
+        assert!(update_cli_vault_settings(&dir, Some("\norg"), None, None, None, None).is_err());
+        assert!(update_cli_vault_settings(&dir, None, Some("now\t"), None, None, None).is_err());
+        let split_secret = format!(
+            "{}{}\u{200b}{}",
+            "ghp", "_", "123456789012345678901234567890123456"
+        );
+        for bad_home in [
+            "ghp_123456789012345678901234567890123456",
+            split_secret.as_str(),
+            "Home\", evil = \"1",
+            "Home#comment",
+            "Home\u{202e}",
+        ] {
+            assert!(
+                update_cli_vault_settings(&dir, None, None, Some(Some(bad_home)), None, None)
+                    .is_err(),
+                "expected rejection for home={bad_home:?}"
+            );
+        }
+        for bad_dir in ["CON", "nul", "\npages", "pages\u{200b}"] {
+            assert!(
+                update_cli_vault_settings(&dir, None, None, None, Some(bad_dir), None).is_err()
+            );
+            assert!(
+                update_cli_vault_settings(&dir, None, None, None, None, Some(bad_dir)).is_err()
+            );
+        }
+        assert!(
+            update_cli_vault_settings(&dir, None, None, None, Some("notes"), Some("Notes"))
+                .is_err()
+        );
+        assert!(update_cli_vault_settings(&dir, None, None, None, Some("journals"), None).is_err());
+        let rc = cmd_notes(
+            NotesAction::Settings {
+                action: NotesSettingsCliAction::Set {
+                    format: Some("org".to_owned()),
+                    workflow: Some("now".to_owned()),
+                    home: Some("Home".to_owned()),
+                    clear_home: false,
+                    pages_dir: Some("notes".to_owned()),
+                    journals_dir: Some("daily".to_owned()),
+                    vault: Some(dir.clone()),
+                    json: true,
+                },
+            },
+            false,
+        )
+        .unwrap_or_else(|e| panic!("cli settings set: {e}"));
+        assert_eq!(rc, ExitCode::SUCCESS);
+        let s = read_cli_vault_settings(&dir);
+        assert!(s.is_org);
+        assert!(s.preferred_workflow_later);
+        assert_eq!(s.default_home.as_deref(), Some("Home"));
+        assert_eq!(s.pages_dir, "notes");
+        assert_eq!(s.journals_dir, "daily");
+        assert_eq!(s.favorites, vec!["arch".to_owned()]);
+        let get_rc = cmd_notes(
+            NotesAction::Settings {
+                action: NotesSettingsCliAction::Get {
+                    vault: Some(dir.clone()),
+                    json: true,
+                },
+            },
+            false,
+        )
+        .unwrap_or_else(|e| panic!("cli settings get: {e}"));
+        assert_eq!(get_rc, ExitCode::SUCCESS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_page_prop_upserts_deletes_and_blocks_secrets_for_md_and_org() {
+        let apply = |src: &str, op: OutlinerPatchOp| {
+            let mut out = src.to_owned();
+            out.replace_range(
+                op.start_byte as usize..op.end_byte as usize,
+                &op.replacement,
+            );
+            out
+        };
+        let md = "- Body\n";
+        assert!(
+            compute_cli_page_property_op(
+                md,
+                false,
+                "tok",
+                Some("ghp_123456789012345678901234567890123456")
+            )
+            .is_err()
+        );
+        // BiDi/zero-width-split secrets, ANSI escapes, and pre-trim control chars fail closed.
+        assert!(
+            compute_cli_page_property_op(
+                md,
+                false,
+                "tok",
+                Some("ghp_\u{200b}123456789012345678901234567890123456")
+            )
+            .is_err()
+        );
+        assert!(compute_cli_page_property_op(md, false, "alias", Some("\x1b[31mred")).is_err());
+        assert!(compute_cli_page_property_op(md, false, "alias\x07", Some("ok")).is_err());
+        let op1 = compute_cli_page_property_op(md, false, "alias", Some("mvp"))
+            .unwrap_or_else(|e| panic!("md upsert: {e}"));
+        let md1 = apply(md, op1);
+        assert_eq!(md1, "alias:: mvp\n- Body\n");
+        let op2 = compute_cli_page_property_op(&md1, false, "alias", None)
+            .unwrap_or_else(|e| panic!("md delete: {e}"));
+        assert_eq!(apply(&md1, op2), md);
+
+        let org = "* Heading\n";
+        let oo1 = compute_cli_page_property_op(org, true, "tags", Some("rust, math"))
+            .unwrap_or_else(|e| panic!("org tags: {e}"));
+        let org1 = apply(org, oo1);
+        assert_eq!(org1, "#+FILETAGS: :rust:math:\n* Heading\n");
+        let oo2 = compute_cli_page_property_op(&org1, true, "icon", Some("sigma"))
+            .unwrap_or_else(|e| panic!("org icon: {e}"));
+        let org2 = apply(&org1, oo2);
+        assert_eq!(org2, "#+FILETAGS: :rust:math:\n#+ICON: sigma\n* Heading\n");
+        let oo3 = compute_cli_page_property_op(&org2, true, "icon", None)
+            .unwrap_or_else(|e| panic!("org del: {e}"));
+        assert_eq!(apply(&org2, oo3), org1);
+    }
+
+    #[test]
+    fn build_cli_delete_page_req_validates_md_org_journals_and_confirm() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-delete-req-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join("pages"));
+        let _ = std::fs::create_dir_all(dir.join("journals"));
+        let _ = std::fs::write(dir.join("pages/note.md"), "title:: Note\n- Body\n");
+        let _ = std::fs::write(dir.join("journals/2026_12_29.md"), "- Day\n");
+
+        assert!(build_cli_delete_page_req(&dir, "journals/2026_12_29.md", "2026_12_29").is_err());
+        assert!(build_cli_delete_page_req(&dir, "pages/note.txt", "Note").is_err());
+        assert!(build_cli_delete_page_req(&dir, "pages/note.md", "").is_err());
+        let req = build_cli_delete_page_req(&dir, "pages/note.md", "Note")
+            .unwrap_or_else(|e| panic!("cli delete req: {e}"));
+        assert_eq!(req.rel_path, "pages/note.md");
+        assert_eq!(req.confirm_title, "Note");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_notes_macros_list_set_clear_and_block_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-macros-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join(".srx"));
+        assert!(upsert_cli_vault_macro(&dir, "video", Some("$1")).is_err());
+        assert!(upsert_cli_vault_macro(&dir, "bad", Some("<script>alert(1)</script>")).is_err());
+        assert!(
+            upsert_cli_vault_macro(
+                &dir,
+                "leak",
+                Some("ghp_123456789012345678901234567890123456")
+            )
+            .is_err()
+        );
+        let saved = upsert_cli_vault_macro(&dir, "badge", Some("[$1] $2"))
+            .unwrap_or_else(|e| panic!("cli upsert macro: {e}"));
+        assert_eq!(saved.get("badge").map(String::as_str), Some("[$1] $2"));
+        assert_eq!(
+            read_cli_vault_macros(&dir).get("badge").map(String::as_str),
+            Some("[$1] $2")
+        );
+        let cleared = upsert_cli_vault_macro(&dir, "badge", None)
+            .unwrap_or_else(|e| panic!("cli clear macro: {e}"));
+        assert!(cleared.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_notes_assets_lists_valid_rasters_and_skips_svg_spoofs_and_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-assets-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let assets = dir.join("assets");
+        let _ = std::fs::create_dir_all(&assets);
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let _ = std::fs::write(assets.join("diagram.png"), png);
+        let _ = std::fs::write(assets.join("evil.svg"), b"<svg></svg>");
+        let _ = std::fs::write(assets.join("spoof.png"), b"<svg></svg>");
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside.png");
+            let _ = std::fs::write(&outside, png);
+            let _ = std::os::unix::fs::symlink(&outside, assets.join("link.png"));
+        }
+        let listed = list_cli_vault_assets(&dir).unwrap_or_else(|e| panic!("list assets: {e}"));
+        assert_eq!(listed, vec![("diagram.png".to_owned(), png.len() as u64)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_insert_block_op_handles_md_org_child_sibling_and_guards() {
+        let md = "- Root\n  - Child\n- Sibling\n";
+        assert!(
+            compute_cli_insert_block_op(
+                md,
+                false,
+                0,
+                true,
+                "ghp_123456789012345678901234567890123456"
+            )
+            .is_err()
+        );
+        assert!(compute_cli_insert_block_op(md, false, 0, true, "bad\nline").is_err());
+        assert!(compute_cli_insert_block_op(md, false, 99, true, "ok").is_err());
+        let op = compute_cli_insert_block_op(md, false, 0, true, "Added")
+            .unwrap_or_else(|e| panic!("md child op: {e}"));
+        let mut md_out = md.to_owned();
+        md_out.replace_range(
+            op.start_byte as usize..op.end_byte as usize,
+            &op.replacement,
+        );
+        assert_eq!(md_out, "- Root\n  - Child\n  - Added\n- Sibling\n");
+
+        let org = "* Root\n** Child\n* Sibling\n";
+        let oo = compute_cli_insert_block_op(org, true, 0, true, "Added")
+            .unwrap_or_else(|e| panic!("org child op: {e}"));
+        let mut org_out = org.to_owned();
+        org_out.replace_range(
+            oo.start_byte as usize..oo.end_byte as usize,
+            &oo.replacement,
+        );
+        assert_eq!(org_out, "* Root\n** Child\n** Added\n* Sibling\n");
+    }
+
+    #[test]
+    fn cli_export_clean_note_strips_drawers_supports_zoom_and_blocks_secrets() {
+        let md = "title:: CLI Export\n- **Parent**\n  id:: 11111111-2222-3333-4444-555555555555\n  collapsed:: true\n  :LOGBOOK:\n  CLOCK: [2026-12-30 Wed 10:00:00]--[2026-12-30 Wed 10:15:00] => 00:15:00\n  :END:\n  - Child\n- Sibling\n";
+        assert!(
+            export_cli_clean_note(
+                "- ghp_123456789012345678901234567890123456\n",
+                false,
+                None,
+                false
+            )
+            .is_err()
+        );
+        assert!(export_cli_clean_note(md, false, Some(99), false).is_err());
+        let zoomed = export_cli_clean_note(md, false, Some(0), true)
+            .unwrap_or_else(|e| panic!("cli export: {e}"));
+        assert!(zoomed.contains("- Parent\n"));
+        assert!(zoomed.contains("  - Child\n"));
+        assert!(!zoomed.contains("id::"));
+        assert!(!zoomed.contains(":LOGBOOK:"));
+        assert!(!zoomed.contains("Sibling"));
+
+        let org = "* Code\n:PROPERTIES:\n:ID: abc\n:END:\n#+BEGIN_SRC rust\nfn f() {}\n#+END_SRC\n";
+        let org_md = export_cli_clean_note(org, true, None, false)
+            .unwrap_or_else(|e| panic!("cli org export: {e}"));
+        assert!(org_md.contains("```rust\n"));
+        assert!(org_md.contains("fn f() {}\n"));
+        assert!(!org_md.contains(":PROPERTIES:"));
+    }
+
+    #[test]
+    fn cli_transclude_resolves_block_and_page_embeds_blocks_cycles_and_redacts_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-transclude-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(
+            pages.join("tgt.md"),
+            "alias:: c-alias\n- CliShared\n  id:: c-1\n  - CliChild\n",
+        );
+        let _ = std::fs::write(pages.join("cyc.md"), "- Loop ((c-cyc))\n  id:: c-cyc\n");
+        let _ = std::fs::write(
+            pages.join("sec.md"),
+            "- ghp_123456789012345678901234567890123456\n  id:: c-sec\n",
+        );
+        let _ = std::fs::write(
+            pages.join("host.md"),
+            "- Ref ((c-1))\n- Emb {{embed ((c-1))}}\n- Page {{embed [[c-alias]]}}\n- Cyc ((c-cyc))\n- Sec ((c-sec))\n",
+        );
+        let resolved = resolve_cli_vault_transclusions(&dir, "pages/host.md", 4)
+            .unwrap_or_else(|e| panic!("cli transclude: {e}"));
+        assert_eq!(
+            resolved.get("((c-1))").map(|e| e.text.as_str()),
+            Some("CliShared")
+        );
+        assert!(
+            resolved
+                .get("embed:((c-1))")
+                .is_some_and(|e| e.text.contains("CliShared") && e.text.contains("CliChild"))
+        );
+        assert!(
+            resolved
+                .get("[[c-alias]]")
+                .is_some_and(|e| e.rel_path == "pages/tgt.md" && e.text.contains("CliShared"))
+        );
+        assert!(
+            resolved
+                .get("((c-cyc))")
+                .is_some_and(|e| e.text.contains("Cycle or depth limit"))
+        );
+        assert!(resolved.get("((c-sec))").is_some_and(|e| {
+            e.secret_redacted && e.text == "[Secret content redacted]" && !e.text.contains("ghp_")
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_query_table_sorts_filters_columns_and_escapes_pipes() {
+        let rows = vec![
+            srx_proto::GraphQueryRow {
+                slug: "beta".to_owned(),
+                rel_path: "pages/beta.md".to_owned(),
+                ord: 1,
+                body_redacted: "Beta | pipe".to_owned(),
+                task_state: Some("TODO".to_owned()),
+                priority: Some(2),
+                due_ns: None,
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            },
+            srx_proto::GraphQueryRow {
+                slug: "alpha".to_owned(),
+                rel_path: "pages/alpha.md".to_owned(),
+                ord: 0,
+                body_redacted: "Alpha task".to_owned(),
+                task_state: Some("TODO".to_owned()),
+                priority: Some(1),
+                due_ns: Some(1_798_588_800_000_000_000),
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            },
+        ];
+        assert!(format_cli_query_table(&rows, Some("bogus"), false, None).is_err());
+        let md = format_cli_query_table(
+            &rows,
+            Some("priority"),
+            false,
+            Some("page,priority,due,block"),
+        )
+        .unwrap_or_else(|e| panic!("cli query table: {e}"));
+        assert!(md.contains("| Page | Priority | Due | Block |\n"));
+        assert!(md.contains("2026-12-30"));
+        assert!(md.contains("Beta \\| pipe"));
+        let a_pos = md.find("| alpha |").unwrap_or(usize::MAX);
+        let b_pos = md.find("| beta |").unwrap_or(0);
+        assert!(a_pos < b_pos);
+    }
+
+    #[test]
+    fn cli_aliases_resolve_and_find_unlinked_mentions_skipping_secrets_and_code() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-aliases-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("canon.md"), "alias:: cli-alias\n- Canon\n");
+        let _ = std::fs::write(
+            pages.join("note.md"),
+            "- Mention cli-alias here\n- Skip `cli-alias` and [[cli-alias]]\n",
+        );
+        let _ = std::fs::write(
+            pages.join("sec.md"),
+            "- cli-alias ghp_123456789012345678901234567890123456\n",
+        );
+        assert_eq!(
+            resolve_cli_vault_alias(&dir, "CLI-ALIAS"),
+            Some("pages/canon.md".to_owned())
+        );
+        let hits = find_cli_unlinked_alias_mentions(&dir, "cli-alias")
+            .unwrap_or_else(|e| panic!("cli aliases unlinked: {e}"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].src_rel_path, "pages/note.md");
+        assert_eq!(hits[0].alias, "cli-alias");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_namespace_hierarchy_handles_triple_underscore_nested_org_and_excludes_journals() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-ns-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(dir.join("pages/arch/net"));
+        let _ = std::fs::create_dir_all(dir.join("journals"));
+        let _ = std::fs::write(dir.join("pages/arch.md"), "- ArchRoot\n");
+        let _ = std::fs::write(dir.join("pages/arch___net.md"), "- ArchNet\n");
+        let _ = std::fs::write(dir.join("pages/arch/net/quic.org"), "* ArchQuic\n");
+        let _ = std::fs::write(dir.join("pages/arch___net___tls.md"), "- ArchTls\n");
+        let _ = std::fs::write(dir.join("journals/2027_01_01.md"), "- Journal\n");
+        let h = cli_collect_namespace_hierarchy(&dir, "arch");
+        assert_eq!(h.prefix, "arch");
+        assert_eq!(h.breadcrumbs.len(), 1);
+        assert_eq!(h.children.len(), 3);
+        assert_eq!(h.children[0].slug, "arch/net");
+        assert!(h.children[0].direct_child);
+        assert_eq!(h.children[1].slug, "arch/net/quic");
+        assert!(!h.children[1].direct_child);
+        assert_eq!(h.children[2].slug, "arch/net/tls");
+        let text = cli_format_namespace_hierarchy(&h);
+        assert!(text.contains("- arch/net (pages/arch___net.md)"));
+        assert!(text.contains("  - arch/net/quic (pages/arch/net/quic.org)"));
+        assert!(!text.contains("2027_01_01"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

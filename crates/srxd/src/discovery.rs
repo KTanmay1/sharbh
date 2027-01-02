@@ -1275,10 +1275,8 @@ mod tests {
             );
             assert!(matches!(ures, Err(DaemonError::Policy(_))));
         }
-        let uworker = rt.handle_host_usage_rollup(
-            SocketPlane::Worker,
-            &HostUsageRollupReq::default(),
-        );
+        let uworker =
+            rt.handle_host_usage_rollup(SocketPlane::Worker, &HostUsageRollupReq::default());
         assert!(matches!(uworker, Err(DaemonError::UnauthorizedPlane(_))));
         let udisabled = rt
             .handle_host_usage_rollup(SocketPlane::Client, &HostUsageRollupReq::default())

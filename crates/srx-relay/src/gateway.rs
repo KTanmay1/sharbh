@@ -8534,11 +8534,7 @@ mod opencode_tests {
             Some(srx_proto::CMD_CONFIG_EXPLAIN)
         );
 
-        let usage_req = route_rest(&make_req(
-            "GET",
-            "/api/v1/host-discovery/usage",
-            Vec::new(),
-        ));
+        let usage_req = route_rest(&make_req("GET", "/api/v1/host-discovery/usage", Vec::new()));
         assert_eq!(
             usage_req.as_ref().map(|(c, _)| *c),
             Some(srx_proto::CMD_HOST_USAGE_ROLLUP)
@@ -8562,7 +8558,10 @@ mod opencode_tests {
         );
         let usage_rescan_body: Option<srx_proto::HostUsageRollupReq> =
             usage_rescan.and_then(|(_, b)| serde_json::from_slice(&b).ok());
-        assert_eq!(usage_rescan_body.as_ref().map(|r| r.force_rescan), Some(true));
+        assert_eq!(
+            usage_rescan_body.as_ref().map(|r| r.force_rescan),
+            Some(true)
+        );
 
         for blocked in [
             "/api/v1/host-discovery",

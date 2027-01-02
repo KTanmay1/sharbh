@@ -1970,10 +1970,9 @@ pub fn run_auth(action: AuthAction) -> Result<(), String> {
                     "\nQuick start: start Ollama/llama-server locally, or run `srx auth activate <fp> --ring personal`."
                 );
             }
-            if let Some(rollup) =
-                client::fetch_host_usage_rollup(&dir, list_rescan, Some("cli"))
-                    .ok()
-                    .flatten()
+            if let Some(rollup) = client::fetch_host_usage_rollup(&dir, list_rescan, Some("cli"))
+                .ok()
+                .flatten()
             {
                 println!();
                 for line in format_host_usage_rollup_lines(&rollup) {
@@ -1985,7 +1984,9 @@ pub fn run_auth(action: AuthAction) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn format_host_usage_rollup_lines(rollup: &srx_proto::HostUsageRollupResp) -> Vec<String> {
+pub(crate) fn format_host_usage_rollup_lines(
+    rollup: &srx_proto::HostUsageRollupResp,
+) -> Vec<String> {
     if !rollup.enabled {
         return vec![
             "Offline session usage rollups disabled (opt in via [host_discovery].allow_session_usage_scan = true).".to_owned(),
@@ -6064,7 +6065,8 @@ mod tests {
 
     #[test]
     fn host_discovery_usage_rollup_formatting() {
-        let disabled = super::format_host_usage_rollup_lines(&srx_proto::HostUsageRollupResp::disabled());
+        let disabled =
+            super::format_host_usage_rollup_lines(&srx_proto::HostUsageRollupResp::disabled());
         assert_eq!(disabled.len(), 1);
         assert!(disabled[0].contains("allow_session_usage_scan = true"));
 

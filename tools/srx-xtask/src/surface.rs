@@ -250,7 +250,10 @@ impl<'a> JsonParser<'a> {
             let key = self.parse_string()?;
             self.skip_ws();
             if self.next_byte() != Some(b':') {
-                return Err(format!("Expected ':' in JSON object at offset {}.", self.pos));
+                return Err(format!(
+                    "Expected ':' in JSON object at offset {}.",
+                    self.pos
+                ));
             }
             let val = self.parse_value(depth)?;
             map.insert(key, val);
@@ -322,8 +325,7 @@ impl<'a> JsonParser<'a> {
                                 return Err("Invalid low surrogate in JSON string.".to_owned());
                             }
                             let scalar = 0x10000
-                                + (((u32::from(code) - 0xD800) << 10)
-                                    | (u32::from(low) - 0xDC00));
+                                + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
                             let ch = char::from_u32(scalar)
                                 .ok_or_else(|| "Invalid surrogate scalar.".to_owned())?;
                             out.push(ch);
@@ -367,7 +369,8 @@ impl<'a> JsonParser<'a> {
             .get(self.pos..self.pos + 4)
             .ok_or_else(|| "Truncated \\u escape in JSON.".to_owned())?;
         let text = std::str::from_utf8(slice).map_err(|_| "Non-ASCII \\u escape.".to_owned())?;
-        let val = u16::from_str_radix(text, 16).map_err(|_| "Invalid hex \\u escape.".to_owned())?;
+        let val =
+            u16::from_str_radix(text, 16).map_err(|_| "Invalid hex \\u escape.".to_owned())?;
         self.pos += 4;
         Ok(val)
     }
@@ -574,7 +577,9 @@ pub fn parse_ratchet_toml(text: &str) -> Result<RatchetConfig, String> {
                     section_id = format!("zone2_removals[{idx}]");
                 }
                 other => {
-                    return Err(format!("line {line_no}: unknown array table '[[{other}]]'."));
+                    return Err(format!(
+                        "line {line_no}: unknown array table '[[{other}]]'."
+                    ));
                 }
             }
             continue;
@@ -652,12 +657,17 @@ fn apply_toml_kv(
         TomlSection::Manifests => match key {
             "locked" => cfg.locked_manifests = parse_toml_string_array(val, line_no)?,
             "unlocked" => cfg.unlocked_manifests = parse_toml_string_array(val, line_no)?,
-            other => return Err(format!("line {line_no}: unknown [manifests] key '{other}'.")),
+            other => {
+                return Err(format!(
+                    "line {line_no}: unknown [manifests] key '{other}'."
+                ));
+            }
         },
         TomlSection::StaticRuntimeDefault => match key {
             "transitive_crates" => {
-                cfg.runtime_default.transitive_crates = usize::try_from(parse_toml_u64(val, line_no)?)
-                    .map_err(|_| format!("line {line_no}: transitive_crates overflow."))?;
+                cfg.runtime_default.transitive_crates =
+                    usize::try_from(parse_toml_u64(val, line_no)?)
+                        .map_err(|_| format!("line {line_no}: transitive_crates overflow."))?;
             }
             "native_build_crates" => {
                 cfg.runtime_default.native_build_crates =
@@ -676,8 +686,9 @@ fn apply_toml_kv(
                     .map_err(|_| format!("line {line_no}: transitive_crates overflow."))?;
             }
             "native_build_crates" => {
-                cfg.optional.native_build_crates = usize::try_from(parse_toml_u64(val, line_no)?)
-                    .map_err(|_| format!("line {line_no}: native_build_crates overflow."))?;
+                cfg.optional.native_build_crates =
+                    usize::try_from(parse_toml_u64(val, line_no)?)
+                        .map_err(|_| format!("line {line_no}: native_build_crates overflow."))?;
             }
             other => {
                 return Err(format!(
@@ -686,9 +697,15 @@ fn apply_toml_kv(
             }
         },
         TomlSection::DynamicArtifact => match key {
-            "shipped_binary_kib" => cfg.dynamic_artifact.shipped_binary_kib = parse_toml_u64(val, line_no)?,
-            "cold_compile_secs" => cfg.dynamic_artifact.cold_compile_secs = parse_toml_u64(val, line_no)?,
-            "srxd_idle_rss_mib" => cfg.dynamic_artifact.srxd_idle_rss_mib = parse_toml_u64(val, line_no)?,
+            "shipped_binary_kib" => {
+                cfg.dynamic_artifact.shipped_binary_kib = parse_toml_u64(val, line_no)?
+            }
+            "cold_compile_secs" => {
+                cfg.dynamic_artifact.cold_compile_secs = parse_toml_u64(val, line_no)?
+            }
+            "srxd_idle_rss_mib" => {
+                cfg.dynamic_artifact.srxd_idle_rss_mib = parse_toml_u64(val, line_no)?
+            }
             other => {
                 return Err(format!(
                     "line {line_no}: unknown [dynamic_artifact] key '{other}'."
@@ -726,7 +743,9 @@ fn apply_toml_kv(
                 .ok_or_else(|| "Missing allow_increases slot.".to_owned())?;
             match key {
                 "crate" => item.crate_name = parse_toml_string(val, line_no)?,
-                "exit_class" => item.exit_class = ExitClass::parse(&parse_toml_string(val, line_no)?)?,
+                "exit_class" => {
+                    item.exit_class = ExitClass::parse(&parse_toml_string(val, line_no)?)?
+                }
                 "trait_wrapper" => item.trait_wrapper = parse_toml_string(val, line_no)?,
                 "adr_path" => item.adr_path = parse_toml_string(val, line_no)?,
                 "sunset_version" => item.sunset_version = parse_toml_string(val, line_no)?,
@@ -782,12 +801,16 @@ fn validate_parsed_config(cfg: &RatchetConfig) -> Result<(), String> {
         .chain(cfg.zone2_code_paths.iter())
     {
         if !is_safe_rel_path(path) {
-            return Err(format!("Unsafe or absolute path in .srx/ratchet.toml: '{path}'."));
+            return Err(format!(
+                "Unsafe or absolute path in .srx/ratchet.toml: '{path}'."
+            ));
         }
     }
     for ds in &cfg.deny_sunsets {
         if ds.id.trim().is_empty() || ds.sunset_version.trim().is_empty() {
-            return Err("[[deny_sunsets]] requires non-empty 'id' and 'sunset_version'.".to_owned());
+            return Err(
+                "[[deny_sunsets]] requires non-empty 'id' and 'sunset_version'.".to_owned(),
+            );
         }
         parse_semver(&ds.sunset_version)?;
         if let Some(date) = &ds.review_after {
@@ -829,9 +852,12 @@ fn is_safe_rel_path(raw: &str) -> bool {
     if raw.is_empty() || raw.starts_with('/') || raw.contains('\\') {
         return false;
     }
-    !Path::new(raw)
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    !Path::new(raw).components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
 }
 
 fn validate_iso_date(raw: &str) -> Result<(), String> {
@@ -1129,9 +1155,15 @@ pub fn validate_static_config(repo_root: &Path, errors: &mut Vec<String>) {
             return;
         }
     };
-    for rel in cfg.locked_manifests.iter().chain(cfg.unlocked_manifests.iter()) {
+    for rel in cfg
+        .locked_manifests
+        .iter()
+        .chain(cfg.unlocked_manifests.iter())
+    {
         if !repo_root.join(rel).is_file() {
-            errors.push(format!("{RATCHET_REL_PATH}: manifest '{rel}' does not exist."));
+            errors.push(format!(
+                "{RATCHET_REL_PATH}: manifest '{rel}' does not exist."
+            ));
         }
     }
     let current_ver = match read_version(repo_root).and_then(|v| parse_semver(&v)) {
@@ -1188,7 +1220,12 @@ fn collect_metadata_packages(
     if let Some(feat) = features {
         cmd.args(["--features", feat]);
     }
-    let out = run_cmd_bounded(&mut cmd, METADATA_TIMEOUT, MAX_METADATA_BYTES, MAX_STDERR_BYTES)?;
+    let out = run_cmd_bounded(
+        &mut cmd,
+        METADATA_TIMEOUT,
+        MAX_METADATA_BYTES,
+        MAX_STDERR_BYTES,
+    )?;
     if !locked
         && !lock_existed
         && let Some(lp) = lock_path
@@ -1196,7 +1233,9 @@ fn collect_metadata_packages(
         let _ = std::fs::remove_file(lp);
     }
     if out.stdout_truncated {
-        return Err(format!("cargo metadata output truncated for '{manifest_rel}'."));
+        return Err(format!(
+            "cargo metadata output truncated for '{manifest_rel}'."
+        ));
     }
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1266,9 +1305,7 @@ pub fn collect_from_metadata_json(
                         _ => true,
                     }),
                 };
-                if is_non_dev
-                    && let Some(pkg_id) = dep.get("pkg").and_then(JsonValue::as_str)
-                {
+                if is_non_dev && let Some(pkg_id) = dep.get("pkg").and_then(JsonValue::as_str) {
                     stack.push(pkg_id);
                 }
             }
@@ -1282,9 +1319,7 @@ pub fn collect_from_metadata_json(
         let Some(pkg) = pkg_map.get(id) else {
             continue;
         };
-        let is_local_path = pkg
-            .get("source")
-            .is_none_or(JsonValue::is_null);
+        let is_local_path = pkg.get("source").is_none_or(JsonValue::is_null);
         if is_local_path {
             continue;
         }
@@ -1297,7 +1332,9 @@ pub fn collect_from_metadata_json(
                 targets.iter().any(|t| {
                     t.get("kind")
                         .and_then(JsonValue::as_array)
-                        .is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("custom-build")))
+                        .is_some_and(|kinds| {
+                            kinds.iter().any(|k| k.as_str() == Some("custom-build"))
+                        })
                 })
             });
         if has_links || has_build {
@@ -1363,8 +1400,8 @@ fn load_base_config(repo_root: &Path, base_ref: &str) -> Result<RatchetConfig, S
             "Failed to read '{spec}'. Pass --bootstrap only on the initial PR creating {RATCHET_REL_PATH}."
         ));
     }
-    let text = std::str::from_utf8(&out.stdout)
-        .map_err(|_| format!("'{spec}' is not valid UTF-8."))?;
+    let text =
+        std::str::from_utf8(&out.stdout).map_err(|_| format!("'{spec}' is not valid UTF-8."))?;
     parse_ratchet_toml(text)
 }
 
@@ -1499,7 +1536,10 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 for err in &errors {
                     eprintln!("ERROR: {err}");
                 }
-                return Err(format!("Ratchet check failed with {} error(s).", errors.len()));
+                return Err(format!(
+                    "Ratchet check failed with {} error(s).",
+                    errors.len()
+                ));
             }
             if !json_out {
                 println!(
