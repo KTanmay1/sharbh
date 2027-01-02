@@ -1665,6 +1665,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Preserves all-provider webhook timestamps with nofollow pinned spawn and CLI bundle merkle (de4b52510), rejects whitespace-only badges, disclosures, COM0/LPT0, and dash-prefixed worker args across srx-kit and srx-collab (95d4f0447, 0749af1b4), and lands stale edit_file, CRLF, paragraph wrap, CDP pipe drain, and JSONL restart fixes (39cb18007..ba639a0ed).",
         local_cmd: "cargo test -p srx-kit --lib",
     },
+    Act1ProofAnchor {
+        title: "Wave 40 Cyber Serve (184 Games), Wave 41 Cyber Rally (188 Games), & v4 Vector Brand Marks",
+        commit_ref: "ed4036a8e",
+        anchor_rel: "design/demo.md",
+        boundary: "Ships Wave 40 Cyber Serve Kata 46 (a6c9130d6, 184-game quartet parity) and Wave 41 Cyber Rally Kata 47 (ed4036a8e, 188 games), rolls nx.css v3.5 Rex tonal contrast across all five domains, syncs v4 vector-traced brand marks and lockups (0c6259a6d, 029afbb7c), and links Proposed Track B desktop launcher addenda from ADR-0009 (02ac1c05b).",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "srx-flow recast Verify Gate, /recast Clean-Room Door, & 6-Surface Autodetect Parity",
+        commit_ref: "250d6abf5",
+        anchor_rel: "design/recast.md",
+        boundary: "Adds srx-flow recast verify and the /recast clean-room door (ea5ee6d5c), hardens the NOASSERTION gate against invisible-char smuggling and hardlinks (ca1e18e87), marks recast Stage 1 and Stage 2 implemented (250d6abf5), and reconciles autodetect v1 across 6-surface relay, web, and mobile (680b63f37).",
+        local_cmd: "cargo test -p srx-flow --lib",
+    },
+    Act1ProofAnchor {
+        title: "Confined sn-shader Stdio Interop, Boot Sentinel, VER-SURF-106, & Strict Uniform Validation",
+        commit_ref: "6f5c2e343",
+        anchor_rel: "crates/srx-kernel/src/lib.rs",
+        boundary: "Adds confined sn-shader stdio interop, boot sentinel, and VER-SURF-106 (558464466) with live sn-shader E2E submodules (0b8e717b9), hardens envelope bounds, zero-digest checks, and confined CLI args (6fe452896), and enforces safe -pgid kill, ancestor checks, and strict uniform validation (6f5c2e343).",
+        local_cmd: "cargo test -p srx-kernel --lib",
+    },
+    Act1ProofAnchor {
+        title: "Scoped srx-proxy HTTPS Provider Chat, 4-Surface UDS Swarm E2E, & Desktop Draft Recovery",
+        commit_ref: "32cbf37a9",
+        anchor_rel: "crates/srx-sandbox/src/lib.rs",
+        boundary: "Routes HTTPS provider chat through scoped srx-proxy with Host port, proxy parent watch, BYOK exfil prefix, and Linux keychain hardening (794957e91, 6bb99e269, 227e50451), verifies live UDS swarm RPCs and push streaming across four surfaces (32cbf37a9), recovers unsaved desktop editor drafts after restart (a1d801b78), and ships srxd/TUI/CLI/MCP fixes (1d7cb10fd..4d5243570).",
+        local_cmd: "cargo test -p srx-sandbox --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1711,7 +1739,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 236);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 240);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2008,6 +2036,11 @@ mod tests {
             "ADR-0056",
             "-32001..-32004",
             "OnceLock",
+            "Cyber Rally",
+            "srx-flow recast verify",
+            "VER-SURF-106",
+            "scoped srx-proxy",
+            "four surfaces",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }

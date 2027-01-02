@@ -1601,6 +1601,7 @@ pub(crate) fn guide_eyebrow(slug: &str) -> Option<&'static str> {
         "graphics" => Some("Guide &middot; Graphics Policy"),
         "graphics-review" => Some("Guide &middot; Graphics Review Report"),
         "rewrite" => Some("Guide &middot; Clean-Room Rewrite Boundary"),
+        "recast" => Some("Guide &middot; Clean-Room Recast Gate"),
         "apps" => Some("Guide &middot; Headless App Engine"),
         "verdict" => Some("Guide &middot; App Engine Review Report"),
         "storage" => Some("Guide &middot; Disk-Bounded Workflow"),
