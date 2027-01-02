@@ -901,6 +901,130 @@ fn handle_sse_connection(
 const MAX_CHAT_SSE_EVENTS: usize = 64;
 const MAX_CHAT_SSE_NODES: usize = 32;
 const MAX_CHAT_SSE_NODE_BYTES: usize = 4_096;
+const MAX_CHAT_SSE_AFTER_TURN: u32 = 1_000_000;
+const MIN_CHAT_SSE_POLL_MS: u64 = 50;
+const MAX_CHAT_SSE_POLL_MS: u64 = 1_000;
+const DEFAULT_CHAT_SSE_POLL_MS: u64 = 250;
+const MIN_CHAT_SSE_TIMEOUT_MS: u64 = 100;
+const MAX_CHAT_SSE_TIMEOUT_MS: u64 = 15_000;
+const DEFAULT_CHAT_SSE_TIMEOUT_MS: u64 = 5_000;
+const MAX_WORKSPACE_PROMPT_BYTES: usize = 256 * 1024;
+const MAX_WORKSPACE_MODE_CHARS: usize = 32;
+const MAX_WORKSPACE_SKILL_CHARS: usize = 64;
+
+struct ChatSseOptions {
+    session_id: Option<String>,
+    max_events: usize,
+    follow: bool,
+    after_turn: Option<u32>,
+    poll_ms: u64,
+    timeout_ms: u64,
+}
+
+fn parse_chat_sse_options(query: &BTreeMap<String, String>) -> Result<ChatSseOptions, WebError> {
+    let session_id = match query.get("session_id") {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_chat_session_id_query(raw)?),
+        Some(raw) if has_unsafe_web_form_char(raw) => {
+            return Err(WebError::BadRequest(
+                "Invalid session_id query parameter.".to_owned(),
+            ));
+        }
+        _ => None,
+    };
+    let max_events = match query.get("max_events") {
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(n) if (1..=MAX_CHAT_SSE_EVENTS).contains(&n) => n,
+            _ => {
+                return Err(WebError::BadRequest(format!(
+                    "Invalid max_events: must be 1..={MAX_CHAT_SSE_EVENTS}."
+                )));
+            }
+        },
+        None => 16,
+    };
+    let follow = match query.get("follow").map(String::as_str) {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(_) => {
+            return Err(WebError::BadRequest(
+                "Invalid follow: must be 0 or 1.".to_owned(),
+            ));
+        }
+    };
+    let after_turn = match query.get("after_turn") {
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(n) if n <= MAX_CHAT_SSE_AFTER_TURN => Some(n),
+            _ => {
+                return Err(WebError::BadRequest(format!(
+                    "Invalid after_turn: must be 0..={MAX_CHAT_SSE_AFTER_TURN}."
+                )));
+            }
+        },
+        None => None,
+    };
+    let poll_ms = match query.get("poll_ms") {
+        Some(raw) => raw
+            .parse::<u64>()
+            .map(|n| n.clamp(MIN_CHAT_SSE_POLL_MS, MAX_CHAT_SSE_POLL_MS))
+            .map_err(|_| {
+                WebError::BadRequest("Invalid poll_ms: must be a positive integer.".to_owned())
+            })?,
+        None => DEFAULT_CHAT_SSE_POLL_MS,
+    };
+    let timeout_ms = match query.get("timeout_ms") {
+        Some(raw) => raw
+            .parse::<u64>()
+            .map(|n| n.clamp(MIN_CHAT_SSE_TIMEOUT_MS, MAX_CHAT_SSE_TIMEOUT_MS))
+            .map_err(|_| {
+                WebError::BadRequest("Invalid timeout_ms: must be a positive integer.".to_owned())
+            })?,
+        None => DEFAULT_CHAT_SSE_TIMEOUT_MS,
+    };
+    Ok(ChatSseOptions {
+        session_id,
+        max_events,
+        follow,
+        after_turn,
+        poll_ms,
+        timeout_ms,
+    })
+}
+
+fn format_chat_sse_node(node: &srx_proto::ChatNodeRecord) -> serde_json::Value {
+    let clean = sanitize_terminal_output(&node.content);
+    let mut end = clean.len().min(MAX_CHAT_SSE_NODE_BYTES);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    json!({
+        "node_id": node.node_id,
+        "turn_index": node.turn_index,
+        "role": node.role,
+        "content": &clean[..end],
+        "tainted": node.tainted,
+    })
+}
+
+fn fetch_chat_sse_detail(
+    state_dir: &Path,
+    preferred_sid: Option<&str>,
+) -> Option<srx_proto::ChatSessionDetailResp> {
+    let target_id = preferred_sid
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            list_daemon_chat_sessions_with_archived(state_dir, false)
+                .ok()
+                .and_then(|rows| rows.first().map(|r| r.session_id.clone()))
+        })?;
+    get_daemon_chat_session(
+        state_dir,
+        &ChatSessionIdReq {
+            session_id: target_id,
+        },
+    )
+    .ok()
+}
 
 fn validate_chat_session_id_query(raw: &str) -> Result<String, WebError> {
     let sid = raw.trim();
@@ -961,30 +1085,12 @@ fn handle_chat_sse_connection(
         );
         return;
     };
-    let session_id = match req.query.get("session_id") {
-        Some(raw) => match validate_chat_session_id_query(raw) {
-            Ok(id) => Some(id),
-            Err(err) => {
-                let _ = write_response(stream, &HttpResponse::err_json(&err));
-                return;
-            }
-        },
-        None => None,
-    };
-    let max_events = match req.query.get("max_events") {
-        Some(raw) => match raw.parse::<usize>() {
-            Ok(n) if (1..=MAX_CHAT_SSE_EVENTS).contains(&n) => n,
-            _ => {
-                let _ = write_response(
-                    stream,
-                    &HttpResponse::err_json(&WebError::BadRequest(format!(
-                        "Invalid max_events: must be 1..={MAX_CHAT_SSE_EVENTS}."
-                    ))),
-                );
-                return;
-            }
-        },
-        None => 16,
+    let opts = match parse_chat_sse_options(&req.query) {
+        Ok(opts) => opts,
+        Err(err) => {
+            let _ = write_response(stream, &HttpResponse::err_json(&err));
+            return;
+        }
     };
     record_audit(
         auth,
@@ -1000,67 +1106,118 @@ fn handle_chat_sse_connection(
         return;
     }
 
-    let detail = cfg.state_dir.as_deref().and_then(|sd| {
-        let target_id = session_id.clone().or_else(|| {
-            list_daemon_chat_sessions_with_archived(sd, false)
-                .ok()
-                .and_then(|rows| rows.first().map(|r| r.session_id.clone()))
-        })?;
-        get_daemon_chat_session(
-            sd,
-            &ChatSessionIdReq {
-                session_id: target_id,
-            },
-        )
-        .ok()
-    });
-    let connected = detail.is_some();
-    let resolved_sid = detail
+    let detail = cfg
+        .state_dir
+        .as_deref()
+        .and_then(|sd| fetch_chat_sse_detail(sd, opts.session_id.as_deref()));
+    let mut connected = detail.is_some();
+    let mut resolved_sid = detail
         .as_ref()
         .map(|d| d.session.session_id.clone())
-        .or(session_id)
+        .or_else(|| opts.session_id.clone())
         .unwrap_or_default();
-    let nodes: Vec<serde_json::Value> = detail
+    let snapshot_nodes: Vec<serde_json::Value> = detail
         .as_ref()
         .map(|d| {
             let skip = d.nodes.len().saturating_sub(MAX_CHAT_SSE_NODES);
-            d.nodes
-                .iter()
-                .skip(skip)
-                .map(|n| {
-                    let clean = sanitize_terminal_output(&n.content);
-                    let mut end = clean.len().min(MAX_CHAT_SSE_NODE_BYTES);
-                    while !clean.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    json!({
-                        "node_id": n.node_id,
-                        "role": n.role,
-                        "content": &clean[..end],
-                        "tainted": n.tainted,
-                    })
-                })
-                .collect()
+            d.nodes.iter().skip(skip).map(format_chat_sse_node).collect()
         })
         .unwrap_or_default();
+    let mut last_turn = opts
+        .after_turn
+        .or_else(|| detail.as_ref().and_then(|d| d.nodes.iter().map(|n| n.turn_index).max()));
 
     let snapshot = json!({
         "session_id": resolved_sid,
         "connected": connected,
-        "node_count": nodes.len(),
-        "nodes": nodes,
+        "node_count": snapshot_nodes.len(),
+        "nodes": snapshot_nodes,
     });
     if write_sse_frame(stream, "snapshot", &snapshot.to_string()).is_err() {
         return;
     }
-    if max_events > 1 {
-        let done = json!({
-            "session_id": resolved_sid,
-            "connected": connected,
-            "bounded": true,
-        });
-        let _ = write_sse_frame(stream, "done", &done.to_string());
+
+    if !opts.follow {
+        if opts.max_events > 1 {
+            let done = json!({
+                "session_id": resolved_sid,
+                "connected": connected,
+                "bounded": true,
+            });
+            let _ = write_sse_frame(stream, "done", &done.to_string());
+        }
+        return;
     }
+
+    let mut emitted_nodes = 0usize;
+    if let Some(state_dir) = cfg.state_dir.as_deref() {
+        let started = Instant::now();
+        let timeout = Duration::from_millis(opts.timeout_ms);
+        let poll_interval = Duration::from_millis(opts.poll_ms);
+        let mut last_auth_check = Instant::now();
+        let mut current_detail = detail;
+        loop {
+            if let Some(ref d) = current_detail {
+                connected = true;
+                if resolved_sid.is_empty() {
+                    resolved_sid = d.session.session_id.clone();
+                }
+                for node in &d.nodes {
+                    if emitted_nodes >= opts.max_events {
+                        break;
+                    }
+                    let is_new = match last_turn {
+                        Some(prev) => node.turn_index > prev,
+                        None => true,
+                    };
+                    if !is_new {
+                        continue;
+                    }
+                    let payload = format_chat_sse_node(node);
+                    if write_sse_frame(stream, "node", &payload.to_string()).is_err() {
+                        return;
+                    }
+                    last_turn = Some(node.turn_index);
+                    emitted_nodes = emitted_nodes.saturating_add(1);
+                }
+            }
+            if emitted_nodes >= opts.max_events {
+                break;
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(poll_interval.min(remaining));
+            if last_auth_check.elapsed() >= Duration::from_secs(2) {
+                last_auth_check = Instant::now();
+                let still_valid = auth
+                    .lock()
+                    .ok()
+                    .and_then(|mut a| a.get_session(token, system_now_ns()))
+                    .is_some();
+                if !still_valid {
+                    break;
+                }
+            }
+            let preferred = if resolved_sid.is_empty() {
+                opts.session_id.as_deref()
+            } else {
+                Some(resolved_sid.as_str())
+            };
+            current_detail = fetch_chat_sse_detail(state_dir, preferred);
+        }
+    }
+
+    let done = json!({
+        "session_id": resolved_sid,
+        "connected": connected,
+        "bounded": true,
+        "followed": true,
+        "events_emitted": emitted_nodes,
+        "last_turn": last_turn,
+    });
+    let _ = write_sse_frame(stream, "done", &done.to_string());
 }
 
 fn read_request(mut stream: TcpStream) -> Result<HttpRequest, WebError> {
@@ -2028,54 +2185,9 @@ fn dispatch(
                 },
                 _ => None,
             };
-            let chat_sessions = cfg
-                .state_dir
-                .as_deref()
-                .and_then(|sd| list_daemon_chat_sessions_with_archived(sd, false).ok())
-                .unwrap_or_default();
-            let active_session_id = requested_sid
-                .or_else(|| chat_sessions.first().map(|r| r.session_id.clone()))
-                .unwrap_or_default();
-            let nodes = if !active_session_id.is_empty() {
-                cfg.state_dir
-                    .as_deref()
-                    .and_then(|sd| {
-                        get_daemon_chat_session(
-                            sd,
-                            &ChatSessionIdReq {
-                                session_id: active_session_id.clone(),
-                            },
-                        )
-                        .ok()
-                    })
-                    .map(|d| d.nodes)
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let ws_label = cfg
-                .workspace_dir
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Sharbh Workspace".to_owned());
-            let html = crate::ui::render_workspace_workbench_page(&crate::ui::WorkbenchPageModel {
-                egress: cfg.egress,
-                session: &session,
-                workspace_label: &ws_label,
-                chat_sessions: &chat_sessions,
-                active_session_id: &active_session_id,
-                nodes: &nodes,
-                notice: None,
-            });
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            render_workspace_ssr_response(cfg, &session, requested_sid.as_deref(), None)
         }
+        ("POST", "/workspace") => handle_workspace_post(req, cfg, auth, now_ns),
         ("GET", "/editor" | "/ide") => {
             let rel_path = req.query.get("path").map(String::as_str);
             HttpResponse {
@@ -28838,6 +28950,359 @@ fn render_browser_page_response(
     }
 }
 
+fn percent_encode_workspace_query(input: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch.is_control() || srx_policy::is_invisible_format(ch) {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+            out.push(ch);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in ch.encode_utf8(&mut buf).as_bytes() {
+                let _ = write!(&mut out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn has_unsafe_workspace_prompt_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || srx_policy::is_invisible_format(c)
+    })
+}
+
+fn normalize_workspace_mode(raw: &str) -> Result<&'static str, WebError> {
+    if raw.chars().count() > MAX_WORKSPACE_MODE_CHARS || has_unsafe_web_form_char(raw) {
+        return Err(WebError::BadRequest("Invalid mode field.".to_owned()));
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "build" => Ok("Build"),
+        "plan" => Ok("Plan"),
+        "fast" | "general" => Ok("General"),
+        "explore" => Ok("Explore"),
+        _ => Err(WebError::BadRequest(
+            "Invalid mode: expected Build, Plan, or Fast.".to_owned(),
+        )),
+    }
+}
+
+struct ParsedWorkspacePrompt {
+    prompt: String,
+    agent_mode: &'static str,
+    btw: bool,
+    skill: Option<String>,
+}
+
+fn parse_workspace_prompt(
+    raw: &str,
+    base_mode: &'static str,
+) -> Result<ParsedWorkspacePrompt, WebError> {
+    if raw.len() > MAX_WORKSPACE_PROMPT_BYTES {
+        return Err(WebError::BadRequest(format!(
+            "Prompt exceeds {MAX_WORKSPACE_PROMPT_BYTES} bytes."
+        )));
+    }
+    if has_unsafe_workspace_prompt_char(raw) {
+        return Err(WebError::BadRequest(
+            "Prompt contains disallowed control or invisible characters.".to_owned(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(WebError::BadRequest("Prompt cannot be empty.".to_owned()));
+    }
+    if let Some(after_slash) = trimmed.strip_prefix('/') {
+        let (cmd, rest) = match after_slash.find(char::is_whitespace) {
+            Some(idx) => (&after_slash[..idx], after_slash[idx..].trim()),
+            None => (after_slash, ""),
+        };
+        if cmd.eq_ignore_ascii_case("plan") {
+            if rest.is_empty() {
+                return Err(WebError::BadRequest(
+                    "Slash command /plan requires a prompt.".to_owned(),
+                ));
+            }
+            return Ok(ParsedWorkspacePrompt {
+                prompt: rest.to_owned(),
+                agent_mode: "Plan",
+                btw: false,
+                skill: None,
+            });
+        }
+        if cmd.eq_ignore_ascii_case("fast") {
+            if rest.is_empty() {
+                return Err(WebError::BadRequest(
+                    "Slash command /fast requires a prompt.".to_owned(),
+                ));
+            }
+            return Ok(ParsedWorkspacePrompt {
+                prompt: rest.to_owned(),
+                agent_mode: "General",
+                btw: false,
+                skill: None,
+            });
+        }
+        if cmd.eq_ignore_ascii_case("btw") {
+            if rest.is_empty() {
+                return Err(WebError::BadRequest(
+                    "Slash command /btw requires a question.".to_owned(),
+                ));
+            }
+            return Ok(ParsedWorkspacePrompt {
+                prompt: rest.to_owned(),
+                agent_mode: base_mode,
+                btw: true,
+                skill: None,
+            });
+        }
+        if !cmd.is_empty()
+            && cmd.chars().count() <= MAX_WORKSPACE_SKILL_CHARS
+            && cmd
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Ok(ParsedWorkspacePrompt {
+                prompt: trimmed.to_owned(),
+                agent_mode: base_mode,
+                btw: false,
+                skill: Some(cmd.to_owned()),
+            });
+        }
+    }
+    Ok(ParsedWorkspacePrompt {
+        prompt: trimmed.to_owned(),
+        agent_mode: base_mode,
+        btw: false,
+        skill: None,
+    })
+}
+
+fn render_workspace_ssr_response(
+    cfg: &WebSecurityConfig,
+    session: &crate::security::WebSessionSummary,
+    requested_sid: Option<&str>,
+    notice: Option<(&str, &str)>,
+) -> HttpResponse {
+    let chat_sessions = cfg
+        .state_dir
+        .as_deref()
+        .and_then(|sd| list_daemon_chat_sessions_with_archived(sd, false).ok())
+        .unwrap_or_default();
+    let active_session_id = requested_sid
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| chat_sessions.first().map(|r| r.session_id.clone()))
+        .unwrap_or_default();
+    let nodes = if !active_session_id.is_empty() {
+        cfg.state_dir
+            .as_deref()
+            .and_then(|sd| {
+                get_daemon_chat_session(
+                    sd,
+                    &ChatSessionIdReq {
+                        session_id: active_session_id.clone(),
+                    },
+                )
+                .ok()
+            })
+            .map(|d| d.nodes)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let ws_label = cfg
+        .workspace_dir
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Sharbh Workspace".to_owned());
+    let html = crate::ui::render_workspace_workbench_page(&crate::ui::WorkbenchPageModel {
+        egress: cfg.egress,
+        session,
+        workspace_label: &ws_label,
+        chat_sessions: &chat_sessions,
+        active_session_id: &active_session_id,
+        nodes: &nodes,
+        notice,
+    });
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/html; charset=utf-8",
+        headers: document_headers(),
+        body: html.into_bytes(),
+    }
+}
+
+fn handle_workspace_post(
+    req: &HttpRequest,
+    cfg: &WebSecurityConfig,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> HttpResponse {
+    if let Err(err) = check_same_origin_post(&req.headers) {
+        return HttpResponse::err_html(cfg.egress, &err);
+    }
+    let (_token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
+        Ok(res) => res,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    if session.role != "Operator" {
+        return HttpResponse::err_html(
+            cfg.egress,
+            &WebError::Forbidden("Only Operator sessions can send workspace prompts.".to_owned()),
+        );
+    }
+    let form = parse_form(&req.body);
+    let requested_sid = match form.get("session_id").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() => match validate_chat_session_id_query(raw) {
+            Ok(id) => Some(id),
+            Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+        },
+        Some(raw) if has_unsafe_web_form_char(raw) => {
+            return HttpResponse::err_html(
+                cfg.egress,
+                &WebError::BadRequest("Invalid session_id field.".to_owned()),
+            );
+        }
+        _ => None,
+    };
+    let mode_raw = form
+        .get("mode")
+        .or_else(|| form.get("agent_mode"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let base_mode = match normalize_workspace_mode(mode_raw) {
+        Ok(mode) => mode,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+    let raw_prompt = form.get("prompt").map(String::as_str).unwrap_or("");
+    let parsed = match parse_workspace_prompt(raw_prompt, base_mode) {
+        Ok(p) => p,
+        Err(err) => return HttpResponse::err_html(cfg.egress, &err),
+    };
+
+    let Some(state_dir) = cfg.state_dir.as_deref() else {
+        let msg = if parsed.btw {
+            "/btw requires an attached srxd daemon (--state-dir not configured).".to_owned()
+        } else if let Some(skill) = parsed.skill.as_deref() {
+            format!("Daemon offline (--state-dir not configured); /{skill} command not sent.")
+        } else {
+            format!(
+                "Daemon offline (--state-dir not configured); {} prompt not sent.",
+                parsed.agent_mode
+            )
+        };
+        record_audit(
+            auth,
+            now_ns,
+            "workspace_prompt",
+            &session.role,
+            "/workspace",
+            "OFFLINE",
+        );
+        return render_workspace_ssr_response(
+            cfg,
+            &session,
+            requested_sid.as_deref(),
+            Some(("alert-warn", &msg)),
+        );
+    };
+
+    let target_sid = match requested_sid {
+        Some(sid) => sid,
+        None => {
+            let create_req = ChatSessionCreateReq {
+                agent_mode: Some(parsed.agent_mode.to_owned()),
+                ..ChatSessionCreateReq::default()
+            };
+            match create_daemon_chat_session(state_dir, &create_req) {
+                Ok(created) => created.session_id,
+                Err(err) => {
+                    let msg = sanitize_web_error_message(&err.to_string());
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "workspace_prompt",
+                        &session.role,
+                        "/workspace",
+                        "ERR",
+                    );
+                    return render_workspace_ssr_response(
+                        cfg,
+                        &session,
+                        None,
+                        Some(("alert-bad", &msg)),
+                    );
+                }
+            }
+        }
+    };
+
+    let delivery = if form.get("delivery").map(String::as_str) == Some("queue") {
+        InboxDeliveryMode::Queue
+    } else {
+        InboxDeliveryMode::Steer
+    };
+    let prompt_req = ChatPromptReq {
+        session_id: target_sid.clone(),
+        prompt: parsed.prompt,
+        delivery,
+        agent_mode: parsed.agent_mode.to_owned(),
+        model_id: None,
+        attachments: Vec::new(),
+        btw: parsed.btw,
+    };
+    match send_daemon_chat_prompt(state_dir, &prompt_req) {
+        Ok(resp) => {
+            record_audit(
+                auth,
+                now_ns,
+                "workspace_prompt",
+                &session.role,
+                "/workspace",
+                "OK",
+            );
+            if parsed.btw || resp.btw {
+                let answer = format!(
+                    "/btw answer: {}",
+                    sanitize_terminal_output(&resp.assistant_text)
+                );
+                render_workspace_ssr_response(
+                    cfg,
+                    &session,
+                    Some(&resp.session_id),
+                    Some(("alert-ok", &answer)),
+                )
+            } else {
+                let encoded_sid = percent_encode_workspace_query(&resp.session_id);
+                HttpResponse::see_other(format!("/workspace?session_id={encoded_sid}"))
+            }
+        }
+        Err(err) => {
+            let msg = sanitize_web_error_message(&err.to_string());
+            record_audit(
+                auth,
+                now_ns,
+                "workspace_prompt",
+                &session.role,
+                "/workspace",
+                "ERR",
+            );
+            render_workspace_ssr_response(
+                cfg,
+                &session,
+                Some(&target_sid),
+                Some(("alert-bad", &msg)),
+            )
+        }
+    }
+}
+
 fn resolve_review_session(
     req: &HttpRequest,
     auth: &Mutex<WebAuthState>,
@@ -34834,6 +35299,7 @@ mod notes_decode_tests {
 #[cfg(test)]
 mod antigravity_workbench_tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn http_get(addr: SocketAddr, path: &str, bearer: Option<&str>) -> (u16, String, String) {
         let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
@@ -34925,7 +35391,167 @@ mod antigravity_workbench_tests {
         ] {
             assert!(ws_body.contains(link), "missing link {link}");
         }
-        assert!(ws_body.contains("action=\"/workspace/daemon/chat/prompt\""));
+        assert!(ws_body.contains("action=\"/workspace\""));
+        assert!(ws_body.contains("name=\"agent_mode\""));
+        assert!(ws_body.contains("name=\"delivery\""));
+        assert!(ws_body.contains("<option value=\"Build\" selected>Build</option>"));
+        assert!(ws_body.contains("<option value=\"Plan\">Plan (/plan)</option>"));
+        assert!(ws_body.contains("<option value=\"General\">General (/fast)</option>"));
+        assert!(ws_body.contains("<option value=\"Explore\">Explore</option>"));
+        assert!(ws_body.contains("href=\"/api/v1/chat/stream?follow=1\""));
+        let _ = handle.join();
+    }
+
+    fn http_post_form(
+        addr: SocketAddr,
+        path: &str,
+        body: &str,
+        bearer: Option<&str>,
+        extra_headers: &[(&str, &str)],
+    ) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
+        let auth_hdr = match bearer {
+            Some(tok) => format!("Authorization: Bearer {tok}\r\n"),
+            None => String::new(),
+        };
+        let mut extras = String::new();
+        for (k, v) in extra_headers {
+            extras.push_str(&format!("{k}: {v}\r\n"));
+        }
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n{auth_hdr}{extras}Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream
+            .write_all(req.as_bytes())
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .unwrap_or_else(|e| panic!("read: {e}"));
+        let (head, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, head.to_owned(), resp_body.to_owned())
+    }
+
+    #[test]
+    fn workspace_post_enforces_auth_same_origin_validation_and_offline_ssr() {
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            egress: EgressTier::AirgapLocal,
+            ..WebSecurityConfig::default()
+        };
+        let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+        let addr = server.local_addr();
+        let srv = Arc::clone(&server);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..13 {
+                let _ = srv.serve_once();
+            }
+        });
+
+        let (unauth, unauth_hdrs, unauth_body) =
+            http_post_form(addr, "/workspace", "prompt=hello", None, &[]);
+        assert_eq!(unauth, 401);
+        assert!(!unauth_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+        assert!(!unauth_body.to_ascii_lowercase().contains("<script"));
+
+        let tok = pair_local(addr);
+
+        let (xorigin, _, _) = http_post_form(
+            addr,
+            "/workspace",
+            "prompt=hello",
+            Some(&tok),
+            &[("Origin", "https://evil.example")],
+        );
+        assert_eq!(xorigin, 403);
+
+        let (xfetch, _, _) = http_post_form(
+            addr,
+            "/workspace",
+            "prompt=hello",
+            Some(&tok),
+            &[("Sec-Fetch-Site", "cross-site")],
+        );
+        assert_eq!(xfetch, 403);
+
+        let (empty, _, _) = http_post_form(addr, "/workspace", "prompt=+++", Some(&tok), &[]);
+        assert_eq!(empty, 400);
+
+        let (bidi, _, _) = http_post_form(
+            addr,
+            "/workspace",
+            "prompt=hi%E2%80%AEworld",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(bidi, 400);
+
+        let (ctrl, _, _) = http_post_form(addr, "/workspace", "prompt=hi%00world", Some(&tok), &[]);
+        assert_eq!(ctrl, 400);
+
+        let (bad_mode, _, _) = http_post_form(
+            addr,
+            "/workspace",
+            "mode=turbo&prompt=hello",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(bad_mode, 400);
+
+        let (bad_sid, _, _) = http_post_form(
+            addr,
+            "/workspace",
+            "session_id=bad%20id&prompt=hello",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(bad_sid, 400);
+
+        let (bare_plan, _, _) = http_post_form(addr, "/workspace", "prompt=%2Fplan", Some(&tok), &[]);
+        assert_eq!(bare_plan, 400);
+
+        let (off_status, off_hdrs, off_body) = http_post_form(
+            addr,
+            "/workspace",
+            "mode=Plan&prompt=design+cache",
+            Some(&tok),
+            &[("Origin", "http://127.0.0.1")],
+        );
+        assert_eq!(off_status, 200);
+        assert!(!off_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+        assert!(off_hdrs.to_ascii_lowercase().contains("script-src 'none'"));
+        assert!(!off_body.to_ascii_lowercase().contains("<script"));
+        assert!(off_body.contains("Daemon offline"));
+        assert!(off_body.contains("Plan prompt not sent."));
+
+        let (btw_status, btw_hdrs, btw_body) = http_post_form(
+            addr,
+            "/workspace",
+            "prompt=%2Fbtw+what+port%3F",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(btw_status, 200);
+        assert!(!btw_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+        assert!(btw_body.contains("/btw requires an attached srxd daemon"));
+
+        let (skill_status, _, skill_body) = http_post_form(
+            addr,
+            "/workspace",
+            "prompt=%2Faudit+crates",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(skill_status, 200);
+        assert!(skill_body.contains("/audit command not sent."));
+
         let _ = handle.join();
     }
 
@@ -34940,7 +35566,7 @@ mod antigravity_workbench_tests {
         let addr = server.local_addr();
         let srv = Arc::clone(&server);
         let handle = std::thread::spawn(move || {
-            for _ in 0..5 {
+            for _ in 0..10 {
                 let _ = srv.serve_once();
             }
         });
@@ -34957,6 +35583,22 @@ mod antigravity_workbench_tests {
             http_get(addr, "/api/v1/chat/stream?max_events=999", Some(&tok));
         assert_eq!(bad_bounds_status, 400);
 
+        let (bad_follow, _, _) =
+            http_get(addr, "/api/v1/chat/stream?follow=2", Some(&tok));
+        assert_eq!(bad_follow, 400);
+
+        let (bad_turn, _, _) =
+            http_get(addr, "/api/v1/chat/stream?after_turn=1000001", Some(&tok));
+        assert_eq!(bad_turn, 400);
+
+        let (bad_poll, _, _) =
+            http_get(addr, "/api/v1/chat/stream?poll_ms=fast", Some(&tok));
+        assert_eq!(bad_poll, 400);
+
+        let (bad_timeout, _, _) =
+            http_get(addr, "/api/v1/chat/stream?timeout_ms=soon", Some(&tok));
+        assert_eq!(bad_timeout, 400);
+
         let (ok_status, ok_hdrs, ok_body) =
             http_get(addr, "/api/v1/chat/stream?max_events=1", Some(&tok));
         assert_eq!(ok_status, 200);
@@ -34966,7 +35608,23 @@ mod antigravity_workbench_tests {
                 .contains("content-type: text/event-stream; charset=utf-8")
         );
         assert!(ok_body.contains("event: snapshot\n"));
+        assert!(!ok_body.contains("event: done\n"));
         assert!(!ok_body.to_ascii_lowercase().contains("<script"));
+
+        let (follow_status, follow_hdrs, follow_body) = http_get(
+            addr,
+            "/api/v1/chat/stream?follow=1&after_turn=0&timeout_ms=150",
+            Some(&tok),
+        );
+        assert_eq!(follow_status, 200);
+        assert!(
+            follow_hdrs
+                .to_ascii_lowercase()
+                .contains("content-type: text/event-stream; charset=utf-8")
+        );
+        assert!(follow_body.contains("event: snapshot\n"));
+        assert!(follow_body.contains("event: done\n"));
+        assert!(follow_body.contains("\"followed\":true"));
         let _ = handle.join();
     }
 
@@ -35023,5 +35681,284 @@ mod antigravity_workbench_tests {
             403
         );
         let _ = handle.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_post_and_follow_sse_work_with_mock_srxd() {
+        use srx_proto::{
+            CapFlags, ClientHello, FrameFlags, KIND_SERVER_HELLO, ProtoVersion, RpcEnvelope,
+            ServerHello, SocketPlane, StreamSeqTracker, read_wire_frame, write_wire_frame,
+        };
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-web-w5c-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let sock = dir.join("client.sock");
+        let listener = UnixListener::bind(&sock).unwrap_or_else(|e| panic!("bind: {e}"));
+        let _ = listener.set_nonblocking(true);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_c = Arc::clone(&stop);
+        let get_calls = Arc::new(AtomicUsize::new(0));
+        let get_calls_c = Arc::clone(&get_calls);
+        let captured_prompts = Arc::new(Mutex::new(Vec::<srx_proto::ChatPromptReq>::new()));
+        let captured_prompts_c = Arc::clone(&captured_prompts);
+
+        let daemon_handle = std::thread::spawn(move || {
+            let make_session = |sid: &str, mode: &str| srx_proto::ChatSessionRecord {
+                session_id: sid.to_owned(),
+                parent_session_id: None,
+                repo_id: "sharbh".to_owned(),
+                title: "Wave 5C".to_owned(),
+                agent_mode: mode.to_owned(),
+                autonomy_mode: "supervised".to_owned(),
+                sandbox_tier: "strict".to_owned(),
+                egress_tier: "airgap_local".to_owned(),
+                tainted: false,
+                archived: false,
+                created_ns: 1,
+                updated_ns: 2,
+                worktree_id: None,
+                terminal_session_id: None,
+                browser_profile_id: None,
+            };
+            let make_node = |sid: &str, turn: u32, role: &str, content: &str| {
+                srx_proto::ChatNodeRecord {
+                    node_id: format!("n-{turn}"),
+                    session_id: sid.to_owned(),
+                    turn_index: turn,
+                    role: role.to_owned(),
+                    content: content.to_owned(),
+                    model_id: Some("local-test".to_owned()),
+                    reasoning: None,
+                    trust_rank: 1,
+                    tainted: false,
+                    payload_cas_hex: "00".to_owned(),
+                    created_ns: i64::from(turn),
+                }
+            };
+
+            while !stop_c.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut rx = StreamSeqTracker::new();
+                let Ok((_h, hello_env)) = read_wire_frame(&mut stream, true, &mut rx) else {
+                    continue;
+                };
+                let offered = postcard::from_bytes::<ClientHello>(&hello_env.body_bytes)
+                    .map(|h| h.client_caps)
+                    .unwrap_or(0);
+                let sh = ServerHello {
+                    negotiated: ProtoVersion::CURRENT,
+                    daemon_nonce: [7u8; 32],
+                    requires_reconnect_mac: false,
+                    session_caps: offered & CapFlags::PTY_CURSOR_V1.bits(),
+                };
+                let sh_env = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind: KIND_SERVER_HELLO,
+                    body_bytes: postcard::to_allocvec(&sh).unwrap_or_default(),
+                    ext_bytes: Vec::new(),
+                };
+                if write_wire_frame(
+                    &mut stream,
+                    SocketPlane::Client,
+                    FrameFlags::empty(),
+                    0,
+                    &sh_env,
+                    true,
+                )
+                .is_err()
+                {
+                    continue;
+                }
+                if read_wire_frame(&mut stream, true, &mut rx).is_err() {
+                    continue;
+                }
+                let mut send_seq = 1u64;
+                while let Ok((_h, env)) = read_wire_frame(&mut stream, false, &mut rx) {
+                    let body = match env.kind {
+                        srx_proto::CMD_CHAT_SESSION_CREATE => {
+                            let req: srx_proto::ChatSessionCreateReq =
+                                serde_json::from_slice(&env.body_bytes).unwrap_or_default();
+                            let mode = req.agent_mode.unwrap_or_else(|| "Build".to_owned());
+                            serde_json::to_vec(&make_session("auto-sid-1", &mode))
+                                .unwrap_or_default()
+                        }
+                        srx_proto::CMD_CHAT_SESSION_LIST => {
+                            serde_json::to_vec(&vec![make_session("auto-sid-1", "Build")])
+                                .unwrap_or_default()
+                        }
+                        srx_proto::CMD_CHAT_SESSION_GET => {
+                            let call = get_calls_c.fetch_add(1, Ordering::AcqRel) + 1;
+                            let mut nodes = vec![make_node("auto-sid-1", 0, "user", "init")];
+                            if call >= 2 {
+                                nodes.push(make_node("auto-sid-1", 1, "assistant", "step one"));
+                            }
+                            if call >= 3 {
+                                nodes.push(make_node("auto-sid-1", 2, "assistant", "step two"));
+                            }
+                            serde_json::to_vec(&srx_proto::ChatSessionDetailResp {
+                                session: make_session("auto-sid-1", "Build"),
+                                nodes,
+                                inbox: Vec::new(),
+                            })
+                            .unwrap_or_default()
+                        }
+                        srx_proto::CMD_CHAT_PROMPT => {
+                            let req: srx_proto::ChatPromptReq =
+                                serde_json::from_slice(&env.body_bytes)
+                                    .unwrap_or_else(|e| panic!("bad prompt json: {e}"));
+                            let btw = req.btw;
+                            let sid = req.session_id.clone();
+                            if let Ok(mut list) = captured_prompts_c.lock() {
+                                list.push(req);
+                            }
+                            let text = if btw {
+                                "Side answer <script>alert(1)</script>".to_owned()
+                            } else {
+                                "Accepted".to_owned()
+                            };
+                            serde_json::to_vec(&srx_proto::ChatPromptResp {
+                                session_id: sid,
+                                inbox_id: None,
+                                delivery: "steer".to_owned(),
+                                btw,
+                                assistant_text: text,
+                                turn_index: if btw { None } else { Some(1) },
+                                model_id: "local-test".to_owned(),
+                                tainted: false,
+                            })
+                            .unwrap_or_default()
+                        }
+                        _ => b"{}".to_vec(),
+                    };
+                    let resp = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes: body,
+                        ext_bytes: Vec::new(),
+                    };
+                    if write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::empty(),
+                        send_seq,
+                        &resp,
+                        false,
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    send_seq = send_seq.saturating_add(1);
+                }
+            }
+        });
+
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            egress: EgressTier::AirgapLocal,
+            state_dir: Some(dir.clone()),
+            ..WebSecurityConfig::default()
+        };
+        let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+        let addr = server.local_addr();
+        let srv = Arc::clone(&server);
+        let http_handle = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let _ = srv.serve_once();
+            }
+        });
+
+        let tok = pair_local(addr);
+
+        // 1. Empty session_id auto-creates session and /plan maps to Plan mode with 303 redirect.
+        let (redir_status, redir_hdrs, _) = http_post_form(
+            addr,
+            "/workspace",
+            "mode=Build&prompt=%2Fplan+wire+sse",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(redir_status, 303);
+        assert!(redir_hdrs.contains("Location: /workspace?session_id=auto-sid-1\r\n"));
+        assert!(!redir_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+
+        // 2. /fast maps to General mode with 303 redirect.
+        let (fast_status, fast_hdrs, _) = http_post_form(
+            addr,
+            "/workspace",
+            "session_id=auto-sid-1&prompt=%2Ffast+quick+check",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(fast_status, 303);
+        assert!(fast_hdrs.contains("Location: /workspace?session_id=auto-sid-1\r\n"));
+
+        // 3. /btw returns 200 OK updated SSR HTML with escaped answer and zero JS / cookies.
+        let (btw_status, btw_hdrs, btw_body) = http_post_form(
+            addr,
+            "/workspace",
+            "session_id=auto-sid-1&prompt=%2Fbtw+why+this",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(btw_status, 200);
+        assert!(!btw_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+        assert!(btw_hdrs.to_ascii_lowercase().contains("script-src 'none'"));
+        assert!(!btw_body.to_ascii_lowercase().contains("<script"));
+        assert!(btw_body.contains("/btw answer: Side answer &lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(btw_body.contains("href=\"/api/v1/chat/stream?session_id=auto-sid-1&amp;follow=1\""));
+
+        // 4. follow=1 polls mock srxd and emits event: node for turn_index > 0, then event: done.
+        let (sse_status, sse_hdrs, sse_body) = http_get(
+            addr,
+            "/api/v1/chat/stream?session_id=auto-sid-1&follow=1&after_turn=0&poll_ms=50&timeout_ms=250",
+            Some(&tok),
+        );
+        assert_eq!(sse_status, 200);
+        assert!(
+            sse_hdrs
+                .to_ascii_lowercase()
+                .contains("content-type: text/event-stream; charset=utf-8")
+        );
+        assert!(sse_body.contains("event: snapshot\n"));
+        assert!(sse_body.contains("event: node\n"));
+        assert!(sse_body.contains("\"turn_index\":1"));
+        assert!(sse_body.contains("\"content\":\"step one\""));
+        assert!(!sse_body.contains("event: node\ndata: {\"content\":\"init\""));
+        assert!(sse_body.contains("event: done\n"));
+        assert!(sse_body.contains("\"followed\":true"));
+
+        let prompts = captured_prompts
+            .lock()
+            .unwrap_or_else(|e| panic!("lock: {e}"));
+        assert_eq!(prompts.len(), 3);
+        assert_eq!(prompts[0].session_id, "auto-sid-1");
+        assert_eq!(prompts[0].agent_mode, "Plan");
+        assert_eq!(prompts[0].prompt, "wire sse");
+        assert!(!prompts[0].btw);
+        assert_eq!(prompts[1].agent_mode, "General");
+        assert_eq!(prompts[1].prompt, "quick check");
+        assert!(!prompts[1].btw);
+        assert!(prompts[2].btw);
+        assert_eq!(prompts[2].prompt, "why this");
+
+        stop.store(true, Ordering::Release);
+        let _ = http_handle.join();
+        let _ = daemon_handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

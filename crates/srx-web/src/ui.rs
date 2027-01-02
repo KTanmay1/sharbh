@@ -2882,21 +2882,49 @@ pub struct WorkbenchPageModel<'a> {
     pub notice: Option<(&'a str, &'a str)>,
 }
 
+fn encode_workbench_query_param(input: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if srx_proto::is_invisible_or_control(ch) {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+            out.push(ch);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in ch.encode_utf8(&mut buf).as_bytes() {
+                let _ = write!(&mut out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
 /// Renders the minimalist two-pane zero-JS SSR workbench (`GET /workspace`).
 pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String {
     let notice_html = match model.notice {
         Some((cls, msg)) => format!(
             "<div class=\"alert {}\"><strong>{}</strong></div>\n",
             html_escape(cls),
-            html_escape(msg)
+            html_escape(&sanitize_terminal_output(msg))
         ),
         None => String::new(),
     };
     let tok_esc = html_escape(&model.session.session_token);
     let active_esc = html_escape(model.active_session_id);
+    let sse_href = if model.active_session_id.is_empty() {
+        "/api/v1/chat/stream?follow=1".to_owned()
+    } else {
+        format!(
+            "/api/v1/chat/stream?session_id={}&follow=1",
+            encode_workbench_query_param(model.active_session_id)
+        )
+    };
+    let sse_href_esc = html_escape(&sse_href);
     let mut session_items = String::new();
     for rec in model.chat_sessions.iter().take(MAX_WORKBENCH_SESSIONS) {
-        let sid_esc = html_escape(&rec.session_id);
+        let sid_esc = html_escape(&encode_workbench_query_param(&rec.session_id));
         let label = if rec.title.trim().is_empty() {
             rec.session_id.as_str()
         } else {
@@ -2961,6 +2989,12 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
         );
     }
 
+    let hidden_sid_html = if model.active_session_id.is_empty() {
+        String::new()
+    } else {
+        format!("<input type=\"hidden\" name=\"session_id\" value=\"{active_esc}\">")
+    };
+
     let body = format!(
         "<section class=\"ws-topbar\">\
 <div class=\"ws-topbar-left\">\
@@ -2991,16 +3025,14 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
 </aside>\
 <section class=\"ws-main-col\" aria-label=\"Chat workbench\">\
 <div class=\"card\">\
-<h2>Transcript</h2>\
+<div class=\"pills\"><h2>Transcript</h2><a class=\"badge\" href=\"{sse_href_esc}\">Live SSE Feed</a></div>\
 {transcript_html}\
 </div>\
 <div class=\"card card-hi\">\
 <h2>Composer</h2>\
 <p>Supports <code>/plan</code>, <code>/fast</code>, <code>/btw</code>, and workspace <code>/&lt;skill&gt;</code> commands.</p>\
-<form method=\"post\" action=\"/workspace/daemon/chat/prompt\">\
-<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
-<label class=\"field-lbl\" for=\"wb-session-id\">Session ID</label>\
-<input id=\"wb-session-id\" type=\"text\" name=\"session_id\" value=\"{active_esc}\" placeholder=\"session-id\" required>\
+<form method=\"post\" action=\"/workspace\">\
+{hidden_sid_html}\
 <div class=\"row\">\
 <div>\
 <label class=\"field-lbl\" for=\"wb-agent-mode\">Mode</label>\
@@ -3018,7 +3050,7 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
 <textarea id=\"wb-prompt\" name=\"prompt\" placeholder=\"/plan, /fast, /btw, /&lt;skill&gt;, or message...\" required></textarea>\
 <div class=\"btn-row\">\
 <button class=\"btn btn-primary\" type=\"submit\">Send Prompt</button>\
-<button class=\"btn\" type=\"submit\" formaction=\"/workspace/daemon/chat/btw\">Ask /btw</button>\
+<a class=\"btn\" href=\"{sse_href_esc}\">Follow Stream</a>\
 </div>\
 </form>\
 </div>\
