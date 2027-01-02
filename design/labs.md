@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2026-12-28
 * **Version:** `0.0.1`
-* **Status:** Implemented (All Stages Complete; 971 Verified SharbhLabs Snapshots Across All 16 Tracks; 356 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
+* **Status:** Implemented (All Stages Complete; 971 Verified SharbhLabs Snapshots Across All 16 Tracks; 373 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Sovereignty Defense](./sovereignty.md) | [P-01 Clean-Room](../principles/cleanroom.md) | [ADR-0019](../adr/0019-licensing.md) | [ADR-0023](../adr/0023-benchmarks.md) | [ADR-0033](../adr/0033-mandrh.md) | [Dossier Catalog](../dossiers/README.md) | [Workspace Rules](../AGENTS.md)
 
@@ -425,6 +425,10 @@ Execution runs in two stages: Stage `1` locks down `SharbhLabs`, builds `SharbhL
   * Resumed Wave 1 `Interop` bundle archival (`--offset 298 --limit 157 --min-free-gib 20`) and archived `bifrost` (`1,334,683,215` bytes).
   * The run halted cleanly before `biome` when free disk reached `15 GiB` (`"ok":true,"count":1,"halted_low_disk":true,"halted_at":"biome","failed":[]`).
   * Local storage holds `356` `.bundle` files and `356` `.bundle.sha256` sidecars (`48G` total, `15G` free afterward); `156` Wave 1 `Interop` entries remain from offset `299` (`biome`).
+* **Fourth resumed Wave 1 `Interop` bundle archival (Partial; halted by disk guard):**
+  * Resumed Wave 1 `Interop` bundle archival (`--offset 299 --limit 156 --min-free-gib 20`) and archived `17` snapshots: `biome` through `composio` (`0` failed).
+  * The run halted cleanly before `copilot-sdk` when free disk reached `14 GiB` (`"ok":true,"count":17,"halted_low_disk":true,"halted_at":"copilot-sdk","failed":[]`).
+  * Local storage holds `373` `.bundle` files and `373` `.bundle.sha256` sidecars (`50G` total, `16G` free afterward); `139` Wave 1 `Interop` entries remain from offset `316` (`copilot-sdk`).
 
 ---
 
