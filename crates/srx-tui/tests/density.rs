@@ -74,13 +74,13 @@ fn minimal_chat_boot_is_centered_non_monochrome_and_opts_into_full() {
     assert!(!screen.contains("Diff Review"));
     assert!(!screen.contains("MCP App"));
     assert!(
-        !screen.contains("[/] cmd  [Ctrl+P] palette  [Tab] pane  [?] help"),
+        !screen.contains("[/] cmd  [Ctrl+P] palette  [Tab] mode  [?] help"),
         "hint bar must hide at rest under Canvas default:\n{screen}"
     );
     app.toggle_status_bar_peek();
     let peek_screen = buffer_text(&render_to_term(&app, 120, 40));
     assert!(
-        peek_screen.contains("[/] cmd  [Ctrl+P] palette  [Tab] pane  [?] help"),
+        peek_screen.contains("[/] cmd  [Ctrl+P] palette  [Tab] mode  [?] help"),
         "hint bar must appear during Alt+S status-bar peek:\n{peek_screen}"
     );
     app.toggle_status_bar_peek();
@@ -447,7 +447,9 @@ fn tab_context_local_shift_tab_safe_mode_palette_help_and_theme_picker_swatches(
     );
     assert_eq!(app.composer.mode, ComposerCycleMode::PlanOnly);
 
-    // Tab switches active pane when no popup is open.
+    // Minimal layout: Tab toggles the Build/Plan agent mode and keeps the active pane.
+    assert_eq!(app.layout_mode, LayoutMode::Minimal);
+    assert_eq!(app.active_mode.as_str(), "Build");
     assert_eq!(app.active_pane, TuiPane::ChatPty);
     handle_key_event(
         &mut app,
@@ -456,7 +458,21 @@ fn tab_context_local_shift_tab_safe_mode_palette_help_and_theme_picker_swatches(
         None,
         None,
     );
+    assert_eq!(app.active_mode.as_str(), "Plan");
+    assert_eq!(app.active_pane, TuiPane::ChatPty);
+
+    // Full layout: Tab still switches the active pane when no popup is open.
+    app.layout_mode = LayoutMode::Full;
+    handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &ctx,
+        None,
+        None,
+    );
     assert_eq!(app.active_pane, TuiPane::DagPlan);
+    app.active_pane = TuiPane::ChatPty;
+    app.layout_mode = LayoutMode::Minimal;
 
     // `?` on empty composer triggers help.
     handle_key_event(

@@ -39,13 +39,13 @@ fn canvas_default_hides_bottom_hint_and_outer_borders_on_color_terminal() {
     assert!(policy.mask.hide_outer_borders);
 
     let canvas = render_text(&app, 80, 24);
-    assert!(!canvas.contains("[/] cmd  [Ctrl+P] palette  [Tab] pane  [?] help"));
+    assert!(!canvas.contains("[/] cmd  [Ctrl+P] palette  [Tab] mode  [?] help"));
     assert!(!canvas.contains('┌') && !canvas.contains('╭'));
 
     // Switching to Pinned restores both outer box borders and bottom hint row.
     app.set_chrome_posture(ChromePosture::Pinned);
     let pinned = render_text(&app, 80, 24);
-    assert!(pinned.contains("[/] cmd  [Ctrl+P] palette  [Tab] pane  [?] help"));
+    assert!(pinned.contains("[/] cmd  [Ctrl+P] palette  [Tab] mode  [?] help"));
     assert!(pinned.contains('┌') || pinned.contains('╭'));
 }
 
@@ -81,7 +81,7 @@ fn alt_s_peeks_status_bar_and_esc_dismisses_it() {
     );
     assert!(app.status_bar_peek_open);
     let peeked = render_text(&app, 80, 24);
-    assert!(peeked.contains("[/] cmd  [Ctrl+P] palette  [Tab] pane  [?] help"));
+    assert!(peeked.contains("[/] cmd  [Ctrl+P] palette  [Tab] mode  [?] help"));
 
     handle_key_event(
         &mut app,
@@ -92,7 +92,7 @@ fn alt_s_peeks_status_bar_and_esc_dismisses_it() {
     );
     assert!(!app.status_bar_peek_open);
     let closed = render_text(&app, 80, 24);
-    assert!(!closed.contains("[/] cmd  [Ctrl+P] palette  [Tab] pane  [?] help"));
+    assert!(!closed.contains("[/] cmd  [Ctrl+P] palette  [Tab] mode  [?] help"));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn canvas_turn0_hint_renders_at_rest_and_retires_cleanly() {
         canvas.contains(CANVAS_TURN0_HINT_TEXT),
         "expected turn-0 hint on resting canvas:\n{canvas}"
     );
-    assert!(!canvas.contains("[/] cmd  [Ctrl+P] palette  [Tab] pane  [?] help"));
+    assert!(!canvas.contains("[/] cmd  [Ctrl+P] palette  [Tab] mode  [?] help"));
     assert!(!canvas.contains('┌') && !canvas.contains('╭'));
 
     // 2. Pinned posture hides turn-0 hint; switching back to Canvas restores it before dismissal.
