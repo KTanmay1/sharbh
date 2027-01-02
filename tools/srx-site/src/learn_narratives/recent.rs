@@ -582,16 +582,16 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "sweep",
         Flagship,
         "Hazard Grid Neighbor Guard",
-        "Transport and Air-Gap",
+        "Verification and Fuzzing",
         "Counts adjacent hazards with checked bounds and triggers Cedar Probe on guaranteed safe cells.",
-        "P-08",
-        "principles/offline.md",
-        "specs/proto.md",
-        "adr/0035-protocols.md",
-        "crates/srx-proto/src/lib.rs",
-        "transport",
-        "10.17487/RFC9000",
-        "QUIC RFC 9000",
+        "P-06",
+        "principles/empiricism.md",
+        "specs/verify.md",
+        "adr/0023-benchmarks.md",
+        "crates/srx-verify/src/lib.rs",
+        "fuzzing",
+        "10.1145/351240.351266",
+        "QuickCheck (2000)",
         [
             ("Neighbor scan", "Checked signed offset bounds"),
             ("Flood reveal", "Iterative zero-count expansion"),
@@ -599,6 +599,6 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         ],
         "/learn/studio/",
         "Open Proof Studio",
-        "srx status"
+        "srx verify"
     ),
 ];
