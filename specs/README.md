@@ -10,7 +10,7 @@
 * **Excluded, not in `Cargo.lock`:** `loro`.
 
 <!-- srx:sync:start:specs_index_summary -->
-* **Version:** `0.0.1` | **Normative Specs:** 10 | **Planned Crates:** `44` (`21 + 8 + 5 + 10 = 44`) | **Workspace Members:** 44
+* **Version:** `0.0.1` | **Normative Specs:** 10 | **Planned Crates:** `44` (`21 + 8 + 5 + 10 = 44`) | **Workspace Members:** 46
 <!-- srx:sync:end:specs_index_summary -->
 
 This folder holds ten normative specifications (nine Track A pure-Rust crate specs and one excluded Track B compiler spec). Each document defines crate boundaries, interfaces, wire or storage contracts, security invariants, and verification gates.
