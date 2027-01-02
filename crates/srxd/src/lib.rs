@@ -1979,6 +1979,11 @@ impl DaemonRuntime {
         };
         cuj1::reap_worktree_leases(&runtime);
         twin::reap_stale_runtime_twins(&runtime);
+        // An approval waits in the memory of the srxd that asked. srxd holds the state lock
+        // here, so a row that is still pending belongs to a turn that is gone.
+        let _ = runtime
+            .orch
+            .expire_stale_pending_approvals(SystemClock.now_ns());
         let init_spec_frozen = runtime
             .kernel_db
             .lock()

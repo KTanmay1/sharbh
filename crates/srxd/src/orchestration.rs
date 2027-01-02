@@ -2151,6 +2151,34 @@ impl OrchestrationStore {
         Ok(rec)
     }
 
+    /// Note recorded when the daemon closes an approval at startup because the
+    /// turn that asked for it did not survive the restart.
+    pub const CLOSED_ON_RESTART_NOTE: &'static str =
+        "closed: srxd restarted and the turn that asked is gone";
+
+    /// Closes every approval that is still pending at daemon startup.
+    ///
+    /// A pending row can only belong to a turn of a previous `srxd` process.
+    /// Every row in the `approvals` table is bound to an in-memory bridge (a
+    /// chat turn or a deep-link confirm) that does not survive a restart, so a
+    /// row still pending at startup can never be delivered. This closes the row
+    /// as `denied` with a clear note; it never allows. An approval is a security
+    /// boundary, so startup recovery only refuses, it does not grant.
+    ///
+    /// Call it one time at `srxd` start, after the daemon holds the state lock
+    /// and before it accepts clients. Returns the count of rows it closed.
+    pub fn expire_stale_pending_approvals(&self, now_ns: i64) -> Result<usize, DaemonError> {
+        let conn = self.conn.lock().map_err(|_| lock_err())?;
+        let changed = conn
+            .execute(
+                "UPDATE approvals SET status = 'denied', actor = 'srxd', note = ?1, decided_ns = ?2
+                 WHERE status = 'pending'",
+                params![Self::CLOSED_ON_RESTART_NOTE, now_ns],
+            )
+            .map_err(store_err)?;
+        Ok(changed)
+    }
+
     pub fn approval_list(&self) -> Result<Vec<PendingApprovalRecord>, DaemonError> {
         let conn = self.conn.lock().map_err(|_| lock_err())?;
         let mut stmt = conn
@@ -2235,6 +2263,24 @@ impl OrchestrationStore {
             .optional()
             .map_err(store_err)?;
         let Some(row) = pending_row else {
+            // Give a clear reason when the row exists but srxd already closed it
+            // at startup because the turn that asked for it is gone.
+            let closed_on_restart = conn
+                .query_row(
+                    "SELECT note FROM approvals WHERE id = ?1 AND status != 'pending'",
+                    params![req.approval_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(store_err)?
+                .flatten()
+                .is_some_and(|note| note == Self::CLOSED_ON_RESTART_NOTE);
+            if closed_on_restart {
+                return Err(DaemonError::BadRequest(format!(
+                    "approval {} is closed: srxd restarted and the turn that asked is gone",
+                    req.approval_id
+                )));
+            }
             return Err(DaemonError::BadRequest(format!(
                 "pending approval not found: {}",
                 req.approval_id
@@ -4909,6 +4955,131 @@ mod tests {
             })
             .unwrap_or_else(|e| panic!("decide: {e}"));
         assert_eq!(decided.status, "allowed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expire_stale_pending_approvals_closes_pending_as_denied_and_never_allows() {
+        let dir = std::env::temp_dir().join(format!("srxd-ap-expire-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let store = OrchestrationStore::open(&dir, dir.clone())
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+
+        // A chat turn of a previous srxd process left this approval pending.
+        let rec = store
+            .approval_create_bound(
+                Some("sess-7"),
+                Some("turn-3"),
+                "Write outside workspace",
+                "fs:write",
+                None,
+                Some("ExternalMutation"),
+            )
+            .unwrap_or_else(|e| panic!("create bound: {e}"));
+        assert_eq!(rec.status, "pending");
+
+        // Startup recovery closes it. The count is the single stale row.
+        let closed = store
+            .expire_stale_pending_approvals(SystemClock.now_ns())
+            .unwrap_or_else(|e| panic!("expire: {e}"));
+        assert_eq!(closed, 1);
+
+        // The row is denied, not allowed, and carries the clear restart note.
+        let listed = store
+            .approval_list()
+            .unwrap_or_else(|e| panic!("list: {e}"));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].status, "denied");
+
+        // A decision that arrives after the close can never grant the row.
+        // This holds for an allow sent with the correct payload digest too.
+        let decide_result = store.approval_decide(&ApprovalDecideReq {
+            approval_id: rec.id.clone(),
+            allow: true,
+            actor: "operator".to_owned(),
+            note: None,
+            payload_blake3: rec.payload_blake3,
+        });
+        let err = match decide_result {
+            Ok(rec) => panic!("decide on a closed approval must fail, got: {rec:?}"),
+            Err(e) => e,
+        };
+        match err {
+            DaemonError::BadRequest(msg) => {
+                // The message tells the user why the request is closed.
+                assert!(
+                    msg.contains("srxd restarted"),
+                    "message must explain the restart, got: {msg}"
+                );
+            }
+            other => panic!("expected BadRequest, got: {other:?}"),
+        }
+
+        // The row stays denied; no path flipped it to allowed.
+        let after = store
+            .approval_list()
+            .unwrap_or_else(|e| panic!("list after: {e}"));
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].status, "denied");
+
+        // A second startup recovery closes nothing: no rows are pending.
+        let closed_again = store
+            .expire_stale_pending_approvals(SystemClock.now_ns())
+            .unwrap_or_else(|e| panic!("expire again: {e}"));
+        assert_eq!(closed_again, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_the_store_does_not_close_a_pending_approval() {
+        // Point A: only the one startup call may close approvals. The store's
+        // custody lock already blocks a second concurrent open, so a restart is
+        // a sequential reopen. A reopen must leave a live turn's approval
+        // pending; `open` must never close it on its own.
+        let dir = std::env::temp_dir().join(format!("srxd-ap-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let store1 = OrchestrationStore::open(&dir, dir.clone())
+            .unwrap_or_else(|e| panic!("open store1: {e}"));
+        let rec = store1
+            .approval_create_bound(
+                Some("sess-live"),
+                Some("turn-live"),
+                "Confirm deploy",
+                "deploy:prod",
+                None,
+                Some("ExternalMutation"),
+            )
+            .unwrap_or_else(|e| panic!("create bound: {e}"));
+        assert_eq!(rec.status, "pending");
+
+        // Release the custody lock the first open holds, then reopen the same
+        // database, as a real srxd restart does. `open` itself must not close
+        // the pending row: only the one explicit startup call may close it.
+        drop(store1);
+        let store2 = OrchestrationStore::open(&dir, dir.clone())
+            .unwrap_or_else(|e| panic!("open store2: {e}"));
+        let listed = store2
+            .approval_list()
+            .unwrap_or_else(|e| panic!("list via store2: {e}"));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].status, "pending");
+
+        // The live turn can still decide its own approval after the reopen.
+        let decided = store2
+            .approval_decide(&ApprovalDecideReq {
+                approval_id: rec.id.clone(),
+                allow: true,
+                actor: "operator".to_owned(),
+                note: None,
+                payload_blake3: rec.payload_blake3,
+            })
+            .unwrap_or_else(|e| panic!("decide: {e}"));
+        assert_eq!(decided.status, "allowed");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
