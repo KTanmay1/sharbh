@@ -117,6 +117,15 @@ pub fn current_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
+/// Widens a raw `st_mode` value to `u32`.
+///
+/// The field is `u16` on macOS and `u32` on Linux. The generic bound keeps each call site valid
+/// on both platforms. A direct `u32::from` call is a same-type conversion on Linux.
+#[cfg(unix)]
+fn stat_mode_bits(raw_mode: impl Into<u32>) -> u32 {
+    raw_mode.into()
+}
+
 #[cfg(unix)]
 fn check_dir_fd_stat(
     fd: &rustix::fd::OwnedFd,
@@ -137,7 +146,7 @@ fn check_dir_fd_stat(
             st.st_uid
         )));
     }
-    let mode = u32::from(st.st_mode) & 0o7777;
+    let mode = stat_mode_bits(st.st_mode) & 0o7777;
     if (mode & forbidden_mode_bits) != 0 {
         return Err(SysError::Io(format!(
             "{label} mode {mode:04o} violates private mask {forbidden_mode_bits:04o}"
@@ -218,7 +227,8 @@ pub fn read_confined_private_file_unix(
             "leaf `{leaf}` must be a regular non-symlink file"
         )));
     }
-    if u64::from(st.st_nlink) != 1 {
+    // `st_nlink` is `u16`, `u32`, or `u64` by platform. The literal takes the field type.
+    if st.st_nlink != 1 {
         return Err(SysError::PathTraversal(format!(
             "leaf `{leaf}` must not have hard links (nlink={})",
             st.st_nlink
@@ -230,7 +240,7 @@ pub fn read_confined_private_file_unix(
             st.st_uid
         )));
     }
-    let mode = u32::from(st.st_mode) & 0o7777;
+    let mode = stat_mode_bits(st.st_mode) & 0o7777;
     if (mode & 0o7077) != 0 {
         return Err(SysError::Io(format!(
             "leaf `{leaf}` mode {mode:04o} violates private mask 7077"
@@ -411,7 +421,7 @@ mod imp {
         let parent_fd = walk_parents(root, parents, false, rel_path).ok()?;
         let st = rustix::fs::statat(&parent_fd, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
         (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
-            .then(|| u32::from(st.st_mode) & 0o777)
+            .then(|| stat_mode_bits(st.st_mode) & 0o777)
     }
 
     /// Writes `bytes` atomically beneath `root` and applies the permission bits in `mode`
