@@ -5157,7 +5157,8 @@ mod opencode_phase1_tests {
         assert!(!sess_json.contains("terminal_session_id"));
         assert!(!sess_json.contains("browser_profile_id"));
 
-        let legacy_create = r#"{"repo_id":null,"title":"t","agent_mode":"Build","parent_session_id":null}"#;
+        let legacy_create =
+            r#"{"repo_id":null,"title":"t","agent_mode":"Build","parent_session_id":null}"#;
         let dec_create: ChatSessionCreateReq =
             serde_json::from_str(legacy_create).unwrap_or_default();
         assert_eq!(dec_create.worktree_id, None);

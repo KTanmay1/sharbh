@@ -1037,7 +1037,10 @@ max_spend_micro_usd = 500000
         "cloud-provision leaked client_token: {prov_stdout}"
     );
     let pv: serde_json::Value = serde_json::from_str(&prov_stdout)?;
-    let lease_id = pv["lease_id"].as_str().ok_or("missing lease_id")?.to_owned();
+    let lease_id = pv["lease_id"]
+        .as_str()
+        .ok_or("missing lease_id")?
+        .to_owned();
     assert_eq!(pv["state"].as_str(), Some("active"));
     assert_eq!(pv["instance_id"].as_str(), Some("vm-42"));
     assert_eq!(pv["persisted"].as_bool(), Some(true));
@@ -1057,7 +1060,10 @@ max_spend_micro_usd = 500000
     );
     let lv1: serde_json::Value = serde_json::from_str(&list1_stdout)?;
     assert_eq!(lv1["count"].as_u64(), Some(1));
-    assert_eq!(lv1["leases"][0]["lease_id"].as_str(), Some(lease_id.as_str()));
+    assert_eq!(
+        lv1["leases"][0]["lease_id"].as_str(),
+        Some(lease_id.as_str())
+    );
     assert_eq!(lv1["leases"][0]["state"].as_str(), Some("active"));
     assert_eq!(lv1["leases"][0]["instance_id"].as_str(), Some("vm-42"));
 
@@ -1114,7 +1120,13 @@ fn cli_dispatch_check_and_archive_roundtrip_enforce_ff122_and_mesh_caps()
 
     // FF-122: fail-closed dispatch defaults and Cargo offload validation.
     for bad_dispatch in [
-        vec!["dispatch-check", "--host-id", "build-eu", "--transport", "iroh"],
+        vec![
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+        ],
         vec![
             "dispatch-check",
             "--host-id",

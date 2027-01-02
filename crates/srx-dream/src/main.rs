@@ -393,65 +393,54 @@ fn parse_idle_args(args: &[&str]) -> Result<IdleCliArgs, String> {
                 let val = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value for --idle-secs".to_owned())?;
-                gate.idle_secs = val
-                    .parse::<u64>()
-                    .map_err(|e| format!("invalid --idle-secs '{}': {e}", sanitize_cli_token(val)))?;
+                gate.idle_secs = val.parse::<u64>().map_err(|e| {
+                    format!("invalid --idle-secs '{}': {e}", sanitize_cli_token(val))
+                })?;
                 idx += 2;
             }
             "--min-idle-secs" => {
                 let val = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value for --min-idle-secs".to_owned())?;
-                gate.min_idle_secs = val
-                    .parse::<u64>()
-                    .map_err(|e| {
-                        format!(
-                            "invalid --min-idle-secs '{}': {e}",
-                            sanitize_cli_token(val)
-                        )
-                    })?;
+                gate.min_idle_secs = val.parse::<u64>().map_err(|e| {
+                    format!("invalid --min-idle-secs '{}': {e}", sanitize_cli_token(val))
+                })?;
                 idx += 2;
             }
             "--available-ram-mib" => {
                 let val = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value for --available-ram-mib".to_owned())?;
-                gate.available_ram_mib = val
-                    .parse::<u64>()
-                    .map_err(|e| {
-                        format!(
-                            "invalid --available-ram-mib '{}': {e}",
-                            sanitize_cli_token(val)
-                        )
-                    })?;
+                gate.available_ram_mib = val.parse::<u64>().map_err(|e| {
+                    format!(
+                        "invalid --available-ram-mib '{}': {e}",
+                        sanitize_cli_token(val)
+                    )
+                })?;
                 idx += 2;
             }
             "--required-headroom-mib" => {
                 let val = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value for --required-headroom-mib".to_owned())?;
-                gate.required_headroom_mib = val
-                    .parse::<u64>()
-                    .map_err(|e| {
-                        format!(
-                            "invalid --required-headroom-mib '{}': {e}",
-                            sanitize_cli_token(val)
-                        )
-                    })?;
+                gate.required_headroom_mib = val.parse::<u64>().map_err(|e| {
+                    format!(
+                        "invalid --required-headroom-mib '{}': {e}",
+                        sanitize_cli_token(val)
+                    )
+                })?;
                 idx += 2;
             }
             "--active-sessions" => {
                 let val = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value for --active-sessions".to_owned())?;
-                gate.active_foreground_sessions = val
-                    .parse::<u32>()
-                    .map_err(|e| {
-                        format!(
-                            "invalid --active-sessions '{}': {e}",
-                            sanitize_cli_token(val)
-                        )
-                    })?;
+                gate.active_foreground_sessions = val.parse::<u32>().map_err(|e| {
+                    format!(
+                        "invalid --active-sessions '{}': {e}",
+                        sanitize_cli_token(val)
+                    )
+                })?;
                 idx += 2;
             }
             "--json" => {

@@ -1515,9 +1515,7 @@ mod unix_mcp_live_tests {
             return Ok(());
         };
         if find_sibling_bin("srx-mcp").is_none() {
-            eprintln!(
-                "skipping live schedule/subagent test: sibling srx-mcp binary not yet built"
-            );
+            eprintln!("skipping live schedule/subagent test: sibling srx-mcp binary not yet built");
             return Ok(());
         }
 
@@ -1644,12 +1642,20 @@ mod unix_mcp_live_tests {
         );
         let r_ops = run_app_control_ndjson(&approved_args, &[&toggle_req, &run_req])?;
         assert_eq!(r_ops.len(), 2);
-        assert!(!is_denied_response(&r_ops[0]), "toggle failed: {}", r_ops[0]);
+        assert!(
+            !is_denied_response(&r_ops[0]),
+            "toggle failed: {}",
+            r_ops[0]
+        );
         assert_eq!(
             r_ops[0]["result"]["structuredContent"]["enabled"].as_bool(),
             Some(false)
         );
-        assert!(!is_denied_response(&r_ops[1]), "run_now failed: {}", r_ops[1]);
+        assert!(
+            !is_denied_response(&r_ops[1]),
+            "run_now failed: {}",
+            r_ops[1]
+        );
         assert!(r_ops[1]["result"]["structuredContent"]["last_run_ns"].is_i64());
 
         let del_req = format!(
@@ -1701,7 +1707,11 @@ mod unix_mcp_live_tests {
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.subagent.message","arguments":{{"conversation_id":"{cid}","message":"follow up token=sk-proj-1234567890abcdefghijklmnop"}}}}}}"#
         );
         let r_msg = run_app_control_ndjson(&approved_args, &[&msg_req])?;
-        assert!(!is_denied_response(&r_msg[0]), "message failed: {}", r_msg[0]);
+        assert!(
+            !is_denied_response(&r_msg[0]),
+            "message failed: {}",
+            r_msg[0]
+        );
         assert_eq!(
             r_msg[0]["result"]["structuredContent"]["inbox_len"].as_u64(),
             Some(2)
@@ -1735,7 +1745,8 @@ mod unix_mcp_live_tests {
     }
 
     #[test]
-    fn srx_mcp_app_control_live_review_ship_and_pairing() -> Result<(), Box<dyn std::error::Error>> {
+    fn srx_mcp_app_control_live_review_ship_and_pairing() -> Result<(), Box<dyn std::error::Error>>
+    {
         let Some(srxd_bin) = find_sibling_bin("srxd") else {
             eprintln!("skipping live review/pair test: sibling srxd binary not yet built");
             return Ok(());
@@ -1860,8 +1871,16 @@ mod unix_mcp_live_tests {
             ],
         )?;
         assert_eq!(r_plan.len(), 5);
-        assert!(!is_denied_response(&r_plan[0]), "approval.list failed: {}", r_plan[0]);
-        assert!(!is_denied_response(&r_plan[1]), "pair.list failed: {}", r_plan[1]);
+        assert!(
+            !is_denied_response(&r_plan[0]),
+            "approval.list failed: {}",
+            r_plan[0]
+        );
+        assert!(
+            !is_denied_response(&r_plan[1]),
+            "pair.list failed: {}",
+            r_plan[1]
+        );
         assert!(is_denied_response(&r_plan[2]));
         assert!(is_denied_response(&r_plan[3]));
         assert!(is_denied_response(&r_plan[4]));
@@ -1873,7 +1892,11 @@ mod unix_mcp_live_tests {
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.worktree.create","arguments":{"slug":"rp-live","base_ref":"HEAD"}}}"#,
             ],
         )?;
-        assert!(!is_denied_response(&r_wt[0]), "worktree.create failed: {}", r_wt[0]);
+        assert!(
+            !is_denied_response(&r_wt[0]),
+            "worktree.create failed: {}",
+            r_wt[0]
+        );
         let wt_id = r_wt[0]["result"]["structuredContent"]["worktree_id"]
             .as_str()
             .ok_or("missing worktree_id")?
@@ -1886,8 +1909,16 @@ mod unix_mcp_live_tests {
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"srx.worktree.pr_draft","arguments":{{"worktree_id":"{wt_id}","title":"Live PR Draft"}}}}}}"#
         );
         let r_rev = run_app_control_ndjson(&plan_args, &[&diff_req, &pr_req])?;
-        assert!(!is_denied_response(&r_rev[0]), "diff_summary failed: {}", r_rev[0]);
-        assert!(!is_denied_response(&r_rev[1]), "pr_draft failed: {}", r_rev[1]);
+        assert!(
+            !is_denied_response(&r_rev[0]),
+            "diff_summary failed: {}",
+            r_rev[0]
+        );
+        assert!(
+            !is_denied_response(&r_rev[1]),
+            "pr_draft failed: {}",
+            r_rev[1]
+        );
         assert_eq!(
             r_rev[1]["result"]["structuredContent"]["title"].as_str(),
             Some("Live PR Draft")
@@ -1917,7 +1948,11 @@ mod unix_mcp_live_tests {
                 r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.pair.list","arguments":{}}}"#,
             ],
         )?;
-        assert!(!is_denied_response(&r_pair[0]), "pair.create failed: {}", r_pair[0]);
+        assert!(
+            !is_denied_response(&r_pair[0]),
+            "pair.create failed: {}",
+            r_pair[0]
+        );
         assert!(!r_pair[0].to_string().contains("ticket_code"));
         assert!(!r_pair[1].to_string().contains("ticket_code"));
         assert_eq!(
@@ -2083,8 +2118,16 @@ mod unix_mcp_live_tests {
             ],
         )?;
         assert_eq!(r_plan.len(), 4);
-        assert!(!is_denied_response(&r_plan[0]), "customization.list failed: {}", r_plan[0]);
-        assert!(!is_denied_response(&r_plan[1]), "diag.bundle failed: {}", r_plan[1]);
+        assert!(
+            !is_denied_response(&r_plan[0]),
+            "customization.list failed: {}",
+            r_plan[0]
+        );
+        assert!(
+            !is_denied_response(&r_plan[1]),
+            "diag.bundle failed: {}",
+            r_plan[1]
+        );
         assert_eq!(
             r_plan[1]["result"]["structuredContent"]["cedar_schema_valid"].as_bool(),
             Some(true)
@@ -2094,7 +2137,11 @@ mod unix_mcp_live_tests {
                 .get("audit_head_hashes")
                 .is_none()
         );
-        assert!(!is_denied_response(&r_plan[2]), "diff_comment.list failed: {}", r_plan[2]);
+        assert!(
+            !is_denied_response(&r_plan[2]),
+            "diff_comment.list failed: {}",
+            r_plan[2]
+        );
         assert!(is_denied_response(&r_plan[3]));
 
         // 2. Build mode creates a worktree, queries diff_file, and round-trips a scrubbed comment.
@@ -2104,7 +2151,11 @@ mod unix_mcp_live_tests {
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.worktree.create","arguments":{"slug":"dc-wt","base_ref":"HEAD"}}}"#,
             ],
         )?;
-        assert!(!is_denied_response(&r_wt[0]), "worktree.create failed: {}", r_wt[0]);
+        assert!(
+            !is_denied_response(&r_wt[0]),
+            "worktree.create failed: {}",
+            r_wt[0]
+        );
         let wt_id = r_wt[0]["result"]["structuredContent"]["worktree_id"]
             .as_str()
             .ok_or("missing worktree_id")?
@@ -2114,7 +2165,11 @@ mod unix_mcp_live_tests {
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.worktree.diff_file","arguments":{{"worktree_id":"{wt_id}","rel_path":"README.md"}}}}}}"#
         );
         let r_diff = run_app_control_ndjson(&plan_args, &[&diff_req])?;
-        assert!(!is_denied_response(&r_diff[0]), "diff_file failed: {}", r_diff[0]);
+        assert!(
+            !is_denied_response(&r_diff[0]),
+            "diff_file failed: {}",
+            r_diff[0]
+        );
         assert_eq!(
             r_diff[0]["result"]["structuredContent"]["rel_path"].as_str(),
             Some("README.md")
@@ -2127,7 +2182,11 @@ mod unix_mcp_live_tests {
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"srx.diff_comment.list","arguments":{{"worktree_id":"{wt_id}"}}}}}}"#
         );
         let r_add = run_app_control_ndjson(&build_args, &[&add_req, &list_req])?;
-        assert!(!is_denied_response(&r_add[0]), "diff_comment.add failed: {}", r_add[0]);
+        assert!(
+            !is_denied_response(&r_add[0]),
+            "diff_comment.add failed: {}",
+            r_add[0]
+        );
         assert!(!r_add[0].to_string().contains("sk-proj-"));
         assert!(!r_add[1].to_string().contains("sk-proj-"));
         let ann_id = r_add[0]["result"]["structuredContent"]["annotation_id"]
@@ -2146,7 +2205,9 @@ mod unix_mcp_live_tests {
         let res_req = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.diff_comment.resolve","arguments":{{"annotation_id":"{ann_id}","resolved":true}}}}}}"#
         );
-        assert!(is_denied_response(&run_app_control_ndjson(&plan_args, &[&res_req])?[0]));
+        assert!(is_denied_response(
+            &run_app_control_ndjson(&plan_args, &[&res_req])?[0]
+        ));
         let r_res = run_app_control_ndjson(&build_args, &[&res_req])?;
         assert_eq!(
             r_res[0]["result"]["structuredContent"]["updated"].as_bool(),
@@ -2676,9 +2737,7 @@ fn srx_machine_ssh_check_and_oauth_check_enforce_ff111_ff118_rules()
 fn srx_machine_devcontainer_and_cloud_leases_enforce_ff162_ff112_rules()
 -> Result<(), Box<dyn std::error::Error>> {
     if find_sibling_bin("srx-remote").is_none() {
-        eprintln!(
-            "skipping devcontainer/cloud E2E test: sibling srx-remote binary not yet built"
-        );
+        eprintln!("skipping devcontainer/cloud E2E test: sibling srx-remote binary not yet built");
         return Ok(());
     }
 
@@ -2868,7 +2927,10 @@ max_spend_micro_usd = 250000
         "srx machine cloud-provision leaked client_token: {prov_text}"
     );
     let pv: Value = serde_json::from_str(&prov_text)?;
-    let lease_id = pv["lease_id"].as_str().ok_or("missing lease_id")?.to_owned();
+    let lease_id = pv["lease_id"]
+        .as_str()
+        .ok_or("missing lease_id")?
+        .to_owned();
     assert_eq!(pv["state"].as_str(), Some("active"));
     assert_eq!(pv["persisted"].as_bool(), Some(true));
 
@@ -2885,7 +2947,10 @@ max_spend_micro_usd = 250000
     );
     let lv1: Value = serde_json::from_str(&list1_text)?;
     assert_eq!(lv1["count"].as_u64(), Some(1));
-    assert_eq!(lv1["leases"][0]["lease_id"].as_str(), Some(lease_id.as_str()));
+    assert_eq!(
+        lv1["leases"][0]["lease_id"].as_str(),
+        Some(lease_id.as_str())
+    );
 
     let reap_due = run_srx(&[
         "machine",
@@ -2914,9 +2979,7 @@ max_spend_micro_usd = 250000
 fn srx_machine_dispatch_check_and_archive_enforce_ff122_mesh_rules()
 -> Result<(), Box<dyn std::error::Error>> {
     if find_sibling_bin("srx-remote").is_none() {
-        eprintln!(
-            "skipping dispatch/archive E2E test: sibling srx-remote binary not yet built"
-        );
+        eprintln!("skipping dispatch/archive E2E test: sibling srx-remote binary not yet built");
         return Ok(());
     }
 
@@ -2953,7 +3016,14 @@ fn srx_machine_dispatch_check_and_archive_enforce_ff122_mesh_rules()
     assert_eq!(dj["cargo_offload_validated"].as_bool(), Some(true));
 
     for bad in [
-        vec!["machine", "dispatch-check", "--host-id", "build-eu", "--transport", "iroh"],
+        vec![
+            "machine",
+            "dispatch-check",
+            "--host-id",
+            "build-eu",
+            "--transport",
+            "iroh",
+        ],
         vec![
             "machine",
             "dispatch-check",

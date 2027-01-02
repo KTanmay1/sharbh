@@ -3552,9 +3552,7 @@ mod adr0034_tests {
         let _ = std::fs::remove_dir_all(&root);
         let skills_dir = root.join(".agents/skills");
         assert!(std::fs::create_dir_all(skills_dir.join("valid-skill")).is_ok());
-        assert!(
-            std::fs::write(skills_dir.join("valid-skill/SKILL.md"), "# Valid\n").is_ok()
-        );
+        assert!(std::fs::write(skills_dir.join("valid-skill/SKILL.md"), "# Valid\n").is_ok());
         assert!(std::fs::create_dir_all(skills_dir.join("BadUpper")).is_ok());
         assert!(std::fs::write(skills_dir.join("BadUpper/SKILL.md"), "# Bad\n").is_ok());
         assert!(std::fs::create_dir_all(skills_dir.join("missing-md")).is_ok());
@@ -3616,7 +3614,10 @@ mod adr0034_tests {
         view.submit_chat_composer_live();
         assert_eq!(view.oc.chat_composer.active_mode, srx_kit::ChatMode::Plan);
         assert_eq!(view.oc.agent_mode, "Plan");
-        assert_eq!(view.last_submitted_prompt.as_deref(), Some("inspect router"));
+        assert_eq!(
+            view.last_submitted_prompt.as_deref(),
+            Some("inspect router")
+        );
         assert_eq!(view.oc.thread_cards.len(), initial_cards);
         assert!(!view.chat_composer_model.is_streaming());
 

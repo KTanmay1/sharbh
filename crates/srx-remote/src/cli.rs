@@ -127,8 +127,8 @@ pub(crate) fn cmd_devcontainer_check(args: &[String]) -> Result<ExitCode, String
         "devcontainer.json",
     )
     .map_err(|e| e.to_string())?;
-    let raw = String::from_utf8(bytes)
-        .map_err(|_| "devcontainer.json must be valid UTF-8".to_owned())?;
+    let raw =
+        String::from_utf8(bytes).map_err(|_| "devcontainer.json must be valid UTF-8".to_owned())?;
     let spec = parse_devcontainer_jsonc(&raw).map_err(|e| e.to_string())?;
     let plan = plan_devcontainer_session(&spec, grant.as_ref()).map_err(|e| e.to_string())?;
     let hooks_allowed = grant.is_some();
@@ -677,8 +677,12 @@ pub(crate) fn cmd_archive_pack(args: &[String]) -> Result<ExitCode, String> {
         DeterministicTarArchive::from_directory(&src_dir, caps).map_err(|e| e.to_string())?;
     let confined =
         srx_sys::ensure_clean_dir(parent, "archive output dir").map_err(|e| e.to_string())?;
-    srx_sys::write_atomic_batch_under(&srx_sys::NativeFs, &confined, &[(file_name, archive.bytes())])
-        .map_err(|e| e.to_string())?;
+    srx_sys::write_atomic_batch_under(
+        &srx_sys::NativeFs,
+        &confined,
+        &[(file_name, archive.bytes())],
+    )
+    .map_err(|e| e.to_string())?;
     let sha_hex = hex_encode(&archive.sha256_digest());
 
     if as_json {

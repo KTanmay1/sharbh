@@ -1399,7 +1399,8 @@ fn schedule_lifecycle_and_subagent_delegation_enforce_policy_and_scrub() -> Resu
         &json!({"type_name": "research", "role": "b", "prompt": "two"}),
         &build,
     )?;
-    let killed_all = server.call_tool("srx.subagent.kill", &json!({"kill_all": true}), &approved)?;
+    let killed_all =
+        server.call_tool("srx.subagent.kill", &json!({"kill_all": true}), &approved)?;
     assert_eq!(killed_all["killed_count"].as_u64(), Some(2));
     assert_eq!(
         server
@@ -1420,7 +1421,11 @@ fn review_ship_and_redacted_pairing_tools_enforce_policy_and_redact_tickets() ->
     let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
     let approved = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, true);
 
-    assert!(server.call_tool("srx.approval.list", &json!({}), &plan).is_ok());
+    assert!(
+        server
+            .call_tool("srx.approval.list", &json!({}), &plan)
+            .is_ok()
+    );
     assert!(server.call_tool("srx.pair.list", &json!({}), &plan).is_ok());
 
     let wt = server.call_tool(
@@ -1431,7 +1436,11 @@ fn review_ship_and_redacted_pairing_tools_enforce_policy_and_redact_tickets() ->
     let wt_id = wt["worktree_id"].as_str().unwrap_or_default().to_owned();
     assert!(
         server
-            .call_tool("srx.worktree.diff_summary", &json!({"worktree_id": wt_id}), &plan)
+            .call_tool(
+                "srx.worktree.diff_summary",
+                &json!({"worktree_id": wt_id}),
+                &plan
+            )
             .is_ok()
     );
     let pr = server.call_tool(
@@ -1473,7 +1482,11 @@ fn review_ship_and_redacted_pairing_tools_enforce_policy_and_redact_tickets() ->
 
     let sess = server.call_tool("srx.session.create", &json!({"name": "tmp"}), &build)?;
     let sess_id = sess["session_id"].as_str().unwrap_or_default().to_owned();
-    let killed = server.call_tool("srx.session.kill", &json!({"session_id": sess_id}), &approved)?;
+    let killed = server.call_tool(
+        "srx.session.kill",
+        &json!({"session_id": sess_id}),
+        &approved,
+    )?;
     assert_eq!(killed["killed"].as_bool(), Some(true));
 
     // Pairing validation + strict ticket_code redaction.
@@ -1506,17 +1519,25 @@ fn review_ship_and_redacted_pairing_tools_enforce_policy_and_redact_tickets() ->
 }
 
 #[test]
-fn diff_comments_customizations_and_diag_tools_enforce_policy_and_validation() -> Result<(), McpError>
-{
+fn diff_comments_customizations_and_diag_tools_enforce_policy_and_validation()
+-> Result<(), McpError> {
     let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
     let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
     let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
 
     // Read-only tools succeed in Plan mode.
-    assert!(server.call_tool("srx.customization.list", &json!({}), &plan).is_ok());
+    assert!(
+        server
+            .call_tool("srx.customization.list", &json!({}), &plan)
+            .is_ok()
+    );
     let diag = server.call_tool("srx.diag.bundle", &json!({}), &plan)?;
     assert_eq!(diag["cedar_schema_valid"].as_bool(), Some(true));
-    assert!(server.call_tool("srx.diff_comment.list", &json!({}), &plan).is_ok());
+    assert!(
+        server
+            .call_tool("srx.diff_comment.list", &json!({}), &plan)
+            .is_ok()
+    );
 
     let wt = server.call_tool(
         "srx.worktree.create",
@@ -1603,7 +1624,10 @@ fn diff_comments_customizations_and_diag_tools_enforce_policy_and_validation() -
         &build,
     )?;
     assert!(!added.to_string().contains("sk-proj-"));
-    let ann_id = added["annotation_id"].as_str().unwrap_or_default().to_owned();
+    let ann_id = added["annotation_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     assert_eq!(added["resolved"].as_bool(), Some(false));
 
     let listed = server.call_tool(

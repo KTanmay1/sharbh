@@ -1148,14 +1148,14 @@ fn run(action: BotsAction) -> ExitCode {
                     secret_trimmed.pop();
                 }
                 let secret_trimmed = Zeroizing::new(secret_trimmed);
-                let recipient_node_id =
-                    match parse_nonzero_hex_32(&recipient_hex, "recipient_hex") {
-                        Ok(v) => v,
-                        Err(e) => {
-                            eprintln!("ERROR: {e}");
-                            return ExitCode::FAILURE;
-                        }
-                    };
+                let recipient_node_id = match parse_nonzero_hex_32(&recipient_hex, "recipient_hex")
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("ERROR: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
                 let trusted_relay_pubkey = match trusted_relay_pubkey_hex.as_deref() {
                     Some(pk_hex) => match parse_trusted_relay_pubkey_hex(pk_hex) {
                         Ok(v) => Some(v),
@@ -1330,7 +1330,9 @@ fn parse_trusted_relay_pubkey_hex(raw: &str) -> Result<[u8; 32], String> {
     let vk = ed25519_dalek::VerifyingKey::from_bytes(&bytes)
         .map_err(|_| "trusted_relay_pubkey_hex is not a valid Ed25519 public key".to_owned())?;
     if vk.is_weak() {
-        return Err("trusted_relay_pubkey_hex must not be a weak small-order Ed25519 key".to_owned());
+        return Err(
+            "trusted_relay_pubkey_hex must not be a weak small-order Ed25519 key".to_owned(),
+        );
     }
     Ok(bytes)
 }

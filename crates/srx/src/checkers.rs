@@ -302,14 +302,15 @@ pub fn cmd_checker(action: CheckerAction, global_json: bool) -> Result<(), Strin
                     limit: Some(limit),
                 };
                 let dir = state_dir.unwrap_or_else(crate::default_state_dir);
-                let resp: SymbolLeaseStatusRespV1 = crate::client::rpc_call_structured_with_ext_caps(
-                    &dir,
-                    SocketPlane::Client,
-                    rpc_kind::CMD_SYMBOL_LEASE_STATUS,
-                    &req,
-                    &[EXT_CAP_CHECKER_LIB_V1],
-                )
-                .map_err(|e| e.to_string())?;
+                let resp: SymbolLeaseStatusRespV1 =
+                    crate::client::rpc_call_structured_with_ext_caps(
+                        &dir,
+                        SocketPlane::Client,
+                        rpc_kind::CMD_SYMBOL_LEASE_STATUS,
+                        &req,
+                        &[EXT_CAP_CHECKER_LIB_V1],
+                    )
+                    .map_err(|e| e.to_string())?;
                 let val = serde_json::to_value(&resp).map_err(|e| e.to_string())?;
                 let human = format_leases_human(
                     resp.occ_enabled,

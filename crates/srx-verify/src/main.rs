@@ -5534,7 +5534,9 @@ fn validate_idle_cache_db_path(raw: &str) -> Result<PathBuf, String> {
             .chars()
             .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
     {
-        return Err("--cache-db must be non-empty and free of control or invisible characters".to_owned());
+        return Err(
+            "--cache-db must be non-empty and free of control or invisible characters".to_owned(),
+        );
     }
     let path = PathBuf::from(raw);
     if path
@@ -5561,10 +5563,7 @@ fn parse_idle_args(args: &[String]) -> Result<(u64, Option<PathBuf>), String> {
             "--lease-ms" => {
                 let raw = next_flag(args, &mut i, "--lease-ms")?;
                 let parsed = raw.parse::<u64>().map_err(|_| {
-                    format!(
-                        "invalid --lease-ms value: {}",
-                        sanitize_idle_text(raw, 128)
-                    )
+                    format!("invalid --lease-ms value: {}", sanitize_idle_text(raw, 128))
                 })?;
                 if parsed == 0 || parsed > MAX_IDLE_LEASE_MS {
                     return Err(format!(
@@ -5596,8 +5595,7 @@ fn run_cli_idle(args: &[String]) -> Result<ExitCode, String> {
     let backend = SteLintBackend::new(SteGlossary::default());
     let cache = match cache_db {
         Some(ref path) => Some(
-            SqliteVerifyCache::open(path)
-                .map_err(|e| sanitize_idle_text(&e.to_string(), 256))?,
+            SqliteVerifyCache::open(path).map_err(|e| sanitize_idle_text(&e.to_string(), 256))?,
         ),
         None => None,
     };
@@ -5964,9 +5962,13 @@ mod batch_af_tests {
 
         // Sanitize ANSI and BiDi sequences in unknown flag and invalid lease errors.
         let bad_flag = parse_idle_args(&args(&["--evil\x1b[31m\u{202e}flag"]));
-        assert!(matches!(bad_flag, Err(ref msg) if !msg.contains('\x1b') && !msg.contains('\u{202e}')));
+        assert!(
+            matches!(bad_flag, Err(ref msg) if !msg.contains('\x1b') && !msg.contains('\u{202e}'))
+        );
         let bad_lease = parse_idle_args(&args(&["--lease-ms", "bad\x1b[31m\u{202e}"]));
-        assert!(matches!(bad_lease, Err(ref msg) if !msg.contains('\x1b') && !msg.contains('\u{202e}')));
+        assert!(
+            matches!(bad_lease, Err(ref msg) if !msg.contains('\x1b') && !msg.contains('\u{202e}'))
+        );
 
         // Reject traversal, control/invisible chars, and symlink --cache-db paths.
         assert!(parse_idle_args(&args(&["--cache-db", ""])).is_err());

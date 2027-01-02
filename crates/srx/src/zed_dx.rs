@@ -398,7 +398,9 @@ fn validate_delta_preview_url(raw: &str) -> Result<DeltaPreviewReport, String> {
     } else {
         return Err("preview URL blocked: scheme must be http:// or https://".to_owned());
     };
-    let path = after_scheme.find('/').map_or("", |idx| &after_scheme[idx..]);
+    let path = after_scheme
+        .find('/')
+        .map_or("", |idx| &after_scheme[idx..]);
     if path.split('/').any(|seg| seg == "..")
         || path.split('/').any(|seg| seg.replace("%2e", ".") == "..")
         || ["%2f", "%5c"].iter().any(|tok| lower.contains(tok))
@@ -930,10 +932,7 @@ pub fn run_zed(cmd: ZedCommand) -> i32 {
                     }
                 }
             } else {
-                println!(
-                    "Keymap bindings: {} in {}",
-                    report.count, report.base_dir
-                );
+                println!("Keymap bindings: {} in {}", report.count, report.base_dir);
                 for b in &report.bindings {
                     let ctx = b.context.as_deref().unwrap_or("*");
                     let act = b.action.as_deref().unwrap_or("null");
@@ -1991,7 +1990,8 @@ mod tests {
         {
             let link_ws = dir.join("link-ws");
             fs::create_dir_all(&link_ws).map_err(|e| e.to_string())?;
-            std::os::unix::fs::symlink(&zed_dir, link_ws.join(".zed")).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&zed_dir, link_ws.join(".zed"))
+                .map_err(|e| e.to_string())?;
             assert!(inspect_zed_keymap(&link_ws, None).is_err());
         }
 
@@ -2013,7 +2013,10 @@ mod tests {
             "http://user@feat-a1b2c3.localhost:3000",
             "http://feat-a1b2c3.localhost:3000/../etc",
         ] {
-            assert!(validate_delta_preview_url(bad).is_err(), "expected err: {bad}");
+            assert!(
+                validate_delta_preview_url(bad).is_err(),
+                "expected err: {bad}"
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);

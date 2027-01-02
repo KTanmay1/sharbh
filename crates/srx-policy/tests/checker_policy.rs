@@ -85,9 +85,7 @@ fn inv_checker_1_denies_non_human_and_readonly_peers() -> TestResult {
                     "expected inv-checker-1 deny for {ptype}/{surface:?}/{role}"
                 );
             }
-            (other, _) => panic!(
-                "expected Forbid for {ptype}/{surface:?}/{role}, got {other:?}"
-            ),
+            (other, _) => panic!("expected Forbid for {ptype}/{surface:?}/{role}, got {other:?}"),
         }
     }
 

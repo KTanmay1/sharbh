@@ -339,10 +339,7 @@ mod native {
             assert_eq!(parse_cli_args(&s(&["-h"]))?, ParsedCmd::Help);
             assert_eq!(parse_cli_args(&s(&["help"]))?, ParsedCmd::Help);
             assert_eq!(parse_cli_args(&s(&["serve", "--help"]))?, ParsedCmd::Help);
-            assert_eq!(
-                parse_cli_args(&s(&["pair-ticket", "-h"]))?,
-                ParsedCmd::Help
-            );
+            assert_eq!(parse_cli_args(&s(&["pair-ticket", "-h"]))?, ParsedCmd::Help);
             assert_eq!(parse_cli_args(&s(&["--version"]))?, ParsedCmd::Version);
             assert_eq!(parse_cli_args(&s(&["-V"]))?, ParsedCmd::Version);
             Ok(())

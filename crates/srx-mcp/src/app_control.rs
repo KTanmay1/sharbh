@@ -1765,8 +1765,10 @@ impl AppControlBackend for InMemoryAppControlBackend {
             task_usd_cap_micros: 0,
             campaign_usd_cap_micros: 0,
             active_sessions: u32::try_from(st.sessions.len()).unwrap_or(u32::MAX),
-            active_schedules: u32::try_from(st.schedule_records.iter().filter(|r| r.enabled).count())
-                .unwrap_or(u32::MAX),
+            active_schedules: u32::try_from(
+                st.schedule_records.iter().filter(|r| r.enabled).count(),
+            )
+            .unwrap_or(u32::MAX),
             circuit_breaker_state: "closed".to_owned(),
         })
     }
@@ -2853,8 +2855,7 @@ impl AppControlBackend for DaemonAppControlBackend {
     }
 
     fn list_subagents(&self) -> Result<Vec<AppControlSubagentInfo>, McpError> {
-        let rows: Vec<srx_proto::SubagentDto> =
-            self.rpc_call(srx_proto::CMD_SUBAGENT_LIST, &())?;
+        let rows: Vec<srx_proto::SubagentDto> = self.rpc_call(srx_proto::CMD_SUBAGENT_LIST, &())?;
         Ok(rows
             .into_iter()
             .map(|s| AppControlSubagentInfo {
@@ -3034,8 +3035,10 @@ impl AppControlBackend for DaemonAppControlBackend {
     }
 
     fn list_paired_devices(&self) -> Result<Vec<AppControlPairedDevice>, McpError> {
-        let page: srx_proto::PairListPageResp =
-            self.rpc_call(srx_proto::CMD_PAIR_LIST, &srx_proto::PairListPageReq::default())?;
+        let page: srx_proto::PairListPageResp = self.rpc_call(
+            srx_proto::CMD_PAIR_LIST,
+            &srx_proto::PairListPageReq::default(),
+        )?;
         Ok(page
             .items
             .into_iter()
@@ -4032,7 +4035,11 @@ where
             "srx.worktree.remove" => {
                 let parsed: WorktreeRemoveArgs = parse_args(args)?;
                 validate_identifier("worktree_id", &parsed.worktree_id)?;
-                to_value(&self.backend.remove_worktree(&parsed.worktree_id, parsed.force)?)
+                to_value(
+                    &self
+                        .backend
+                        .remove_worktree(&parsed.worktree_id, parsed.force)?,
+                )
             }
             "srx.session.kill" => {
                 let parsed: SessionKillArgs = parse_args(args)?;
@@ -4100,7 +4107,11 @@ where
                     validate_identifier("worktree_id", w)?;
                 }
                 validate_rel_path("file_path", &parsed.file_path)?;
-                validate_text("content_hash", &parsed.content_hash, MAX_APP_CONTROL_LABEL_BYTES)?;
+                validate_text(
+                    "content_hash",
+                    &parsed.content_hash,
+                    MAX_APP_CONTROL_LABEL_BYTES,
+                )?;
                 if parsed.line_start == 0 || parsed.line_end < parsed.line_start {
                     return Err(McpError::FrameInvalid {
                         reason: "line_start must be >= 1 and line_end >= line_start".to_owned(),
@@ -4125,7 +4136,11 @@ where
             "srx.diff_comment.resolve" => {
                 let parsed: DiffCommentResolveArgs = parse_args(args)?;
                 validate_identifier("annotation_id", &parsed.annotation_id)?;
-                to_value(&self.backend.resolve_diff_comment(&parsed.annotation_id, parsed.resolved)?)
+                to_value(
+                    &self
+                        .backend
+                        .resolve_diff_comment(&parsed.annotation_id, parsed.resolved)?,
+                )
             }
             "srx.customization.list" => {
                 let _: EmptyArgs = parse_args(args)?;

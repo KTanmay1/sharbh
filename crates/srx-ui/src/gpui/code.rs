@@ -2,9 +2,8 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    TERM_FONT_PX, hsla8, morph_card_radius_px, morph_chip_radius_px,
-    morph_chrome_bg_palette, resolve_mono_font, rgba8, surface_pane_border_ref,
-    zone1_accent_border_ref,
+    TERM_FONT_PX, hsla8, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette,
+    resolve_mono_font, rgba8, surface_pane_border_ref, zone1_accent_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
@@ -100,7 +99,8 @@ pub(crate) fn overlay_selection_highlights(
     if sel_ranges.is_empty() {
         return base;
     }
-    let mut pts = Vec::with_capacity(base.len().saturating_mul(2) + sel_ranges.len().saturating_mul(2));
+    let mut pts =
+        Vec::with_capacity(base.len().saturating_mul(2) + sel_ranges.len().saturating_mul(2));
     for (r, _) in &base {
         if r.end > r.start {
             pts.push(r.start);
@@ -161,7 +161,10 @@ pub(crate) fn render_visible_whitespace_and_remap(
     {
         return (text.to_owned(), highlights);
     }
-    let first_non_ws = text.char_indices().find(|(_, c)| *c != ' ' && *c != '\t').map(|(i, _)| i);
+    let first_non_ws = text
+        .char_indices()
+        .find(|(_, c)| *c != ' ' && *c != '\t')
+        .map(|(i, _)| i);
     let last_non_ws_end = text
         .char_indices()
         .rev()
@@ -179,9 +182,9 @@ pub(crate) fn render_visible_whitespace_and_remap(
             srx_kit::ZedShowWhitespaces::All => true,
             srx_kit::ZedShowWhitespaces::Boundary => is_leading || is_trailing,
             srx_kit::ZedShowWhitespaces::Trailing => is_trailing,
-            srx_kit::ZedShowWhitespaces::Selection => sel_ranges
-                .iter()
-                .any(|sr| idx >= sr.start && idx < sr.end),
+            srx_kit::ZedShowWhitespaces::Selection => {
+                sel_ranges.iter().any(|sr| idx >= sr.start && idx < sr.end)
+            }
             srx_kit::ZedShowWhitespaces::None => false,
         };
         if show && ch == ' ' {
@@ -1304,10 +1307,17 @@ pub fn render_code_pane(
                             &text,
                             &doc.cursors.selections,
                         );
-                        let highlights =
-                            overlay_selection_highlights(highlights, &sel_ranges, hsla8(chrome.bg_selection));
-                        let (display_text, highlights) =
-                            render_visible_whitespace_and_remap(&text, show_ws, &sel_ranges, highlights);
+                        let highlights = overlay_selection_highlights(
+                            highlights,
+                            &sel_ranges,
+                            hsla8(chrome.bg_selection),
+                        );
+                        let (display_text, highlights) = render_visible_whitespace_and_remap(
+                            &text,
+                            show_ws,
+                            &sel_ranges,
+                            highlights,
+                        );
                         let indent_guides = if show_indent_guides {
                             leading_indent_guide_cols(&text, tab_size)
                         } else {
@@ -1414,16 +1424,19 @@ pub fn render_code_pane(
                                             el.on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation();
                                             })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(d) = this.workspace.active_doc.as_mut()
-                                                {
-                                                    d.cursor_line = line_idx;
-                                                    d.sync_cursor_state_from_line_col();
-                                                    let _ = d.toggle_fold_at_cursor();
-                                                }
-                                                cx.notify();
-                                            }))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(d) =
+                                                        this.workspace.active_doc.as_mut()
+                                                    {
+                                                        d.cursor_line = line_idx;
+                                                        d.sync_cursor_state_from_line_col();
+                                                        let _ = d.toggle_fold_at_cursor();
+                                                    }
+                                                    cx.notify();
+                                                }),
+                                            )
                                         })
                                         .child(fold_glyph),
                                 )
