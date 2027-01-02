@@ -2068,10 +2068,11 @@ pub trait PlanEngine: Send + Sync {
 
 ### 6.9 Offline Host Discovery and Shadow Defaults ([autodetect.md](../design/autodetect.md))
 
-* **Policy clamps:** `HostDiscoveryConfig` defines three tighten-only `OrgMdm` booleans under `[host_discovery]`. Repository configs fail closed with `ConfigWeakenDenied` when they relax any clamp.
+* **Policy clamps:** `HostDiscoveryConfig` defines three default-`true` booleans and opt-in `allow_session_usage_scan` (default `false`) under `[host_discovery]`. Repository configs fail closed with `ConfigWeakenDenied` when they relax any clamp.
 * **Probe trait:** `HostProbeEnv` abstracts filesystem metadata, environment names, and safe path checks. `NativeHostProbeEnv` uses `srx-sys::fs` (`O_NOFOLLOW | O_NONBLOCK`) with zero token reads.
 * **Shadow defaults:** `srx-kernel::discovery` parses bounded Git and SSH INI files (depth `<= 2`, zero `gix-config` dependency). It strips RFC 3986 proxy `userinfo@` and runs `SecretMatcher::redact`.
 * **Inventory:** `ShadowAccountInventory` stores non-PII `account_fp` entries in memory only. It separates `ObservedState` from query-time `PolicyVerdict`. It adds zero SQLite migrations (`srx-kernel.db` stays at `user_version = 26`).
+* **Offline usage rollups (`v1.1`):** `srx-kernel::usage_rollup` runs strictly when `allow_session_usage_scan` is `true`. It scans `~/.claude/projects` and `~/.codex/sessions` with `O_NOFOLLOW | O_NONBLOCK`, incremental byte offsets, `16 MiB` scan cap, `256 KiB` line cap, and zero prompt or token reads.
 
 ---
 

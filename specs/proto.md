@@ -2235,10 +2235,10 @@ CI executes every gate below before any commit lands on `main`.
 
 ---
 
-### 5.10 Host Auto-Discovery Wire Contracts (`0x0381..=0x0382`, [autodetect.md](../design/autodetect.md))
+### 5.10 Host Auto-Discovery Wire Contracts (`0x0381..=0x0383`, [autodetect.md](../design/autodetect.md))
 
-* **Capability gate:** `EXT_CAP_HOST_DISCOVERY_V1` equals `"host_discovery_v1"` inside `EXT_TAG_CAP_EXT_V2` (`0x0009`). `CapFlags` bits `52..=63` stay free per `ADR-0040`.
-* **Lane and codec:** `srxd` routes `0x0381` and `0x0382` to `Lane::Quota` with `serde_json` (`#[serde(deny_unknown_fields)]`). Legacy clients without `EXT_CAP_HOST_DISCOVERY_V1` skip these RPCs.
+* **Capability gate:** `EXT_CAP_HOST_DISCOVERY_V1` equals `"host_discovery_v1"` and `EXT_CAP_HOST_USAGE_ROLLUP_V1` equals `"host_usage_rollup_v1"` inside `EXT_TAG_CAP_EXT_V2` (`0x0009`). `CapFlags` bits `52..=63` stay free per `ADR-0040`.
+* **Lane and codec:** `srxd` routes `0x0381`, `0x0382`, and `0x0383` to `Lane::Quota` with `serde_json` (`#[serde(deny_unknown_fields)]`). Legacy clients without these tokens skip the RPCs.
 * **Precedence enum:** `EffectiveConfigSource` (`0..=5`) orders `BuiltIn < HostDetected < UserGlobal < TrustedRepoHead < Cli < OrgMdm`. It stays separate from frozen `ConfigLayer` (`0..=4`).
 * **Event topic:** `srxd` publishes `HOST_DISCOVERY_EVENT_TOPIC` (`"host_discovery.updated"`) with `{ discovery_epoch, probe_stage }` when Phase 1A or Phase 1B ends.
 
@@ -2246,6 +2246,7 @@ CI executes every gate below before any commit lands on `main`.
 | :--- | :--- | :--- | :--- |
 | `0x0381` | `CMD_HOST_DISCOVERY_STATUS` | `surface/cli -> srxd` | Returns `HostDiscoveryStatusResp` (`<= 64` accounts, `<= 128` path entries, `<= 16` proxy hints). |
 | `0x0382` | `CMD_CONFIG_EXPLAIN` | `surface/cli -> srxd` | Returns `ConfigExplainResp` with redacted values and `EffectiveConfigSource` tags (`<= 64` keys). |
+| `0x0383` | `CMD_HOST_USAGE_ROLLUP` | `surface/cli -> srxd` | Returns opt-in `HostUsageRollupResp` (`UsageAccuracy::Estimated`, `<= 8` providers, `<= 64` models). |
 
 ---
 

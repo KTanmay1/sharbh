@@ -229,20 +229,21 @@ Reuse `srx-sys::libexec` (`is_safe_path_executable`, `is_safe_path_dir`) and `sr
 Clean-room review of Orca (`./orca/src/main/rate-limits/providers/` and `./orca/src/main/usage/`) maps into three strict tiers under [ADR-0030](../adr/0030-quota.md):
 
 * **Adopted in `v1`:** Offline `stat`-only presence across all 13 external CLI and IDE footprints, canonical API env vars (including `DEEPSEEK_API_KEY`, `MINIMAX_API_KEY`, `KIMI_API_KEY`, and `MOONSHOT_API_KEY`), cloud ADC/STS metadata, same-UID loopback LLMs, and live quota from official `2xx`/`429` headers plus the local token ledger (`usage_source`).
-* **Deferred (`v1.1` opt-in):** Read-only incremental byte-offset scan of local session JSONL files (`~/.claude/projects`, `~/.codex/sessions`) for `Estimated` offline usage rollups, with zero token reads and zero network traffic.
+* **Implemented (`v1.1` opt-in):** Read-only incremental byte-offset scan of local session JSONL files (`~/.claude/projects`, `~/.codex/sessions`) for `Estimated` offline usage rollups (`EXT_CAP_HOST_USAGE_ROLLUP_V1`, `0x0383`), gated behind `[host_discovery].allow_session_usage_scan = false`, with zero token reads and zero network traffic.
 * **Rejected (`ADR-0030` hard wall):** Private consumer rate-limit endpoint polling, `state.vscdb` or Keychain OAuth extraction, browser cookie scraping, and startup CLI probes (`agy -p /usage`, `gh auth status`).
 
-### 5. `OrgMdm` 3-Knob Clamp and Surface Integration
+### 5. `OrgMdm` 4-Knob Clamp and Surface Integration
 
 ```toml
 [host_discovery]
 enabled = true
 allow_account_probes = true
 allow_local_llm_probe = true
+allow_session_usage_scan = false
 ```
 
-* Flatten keys in `crates/srx-kernel/src/config.rs` as `"host_discovery.enabled"`, `"host_discovery.allow_account_probes"`, and `"host_discovery.allow_local_llm_probe"`.
-  Repository `.srx/config.toml` may only tighten (`true -> false`); any attempt to relax fails closed with `ConfigWeakenDenied`.
+* Flatten keys in `crates/srx-kernel/src/config.rs` as `"host_discovery.enabled"`, `"host_discovery.allow_account_probes"`, `"host_discovery.allow_local_llm_probe"`, and `"host_discovery.allow_session_usage_scan"`.
+  Repository `.srx/config.toml` may only tighten; any attempt to relax fails closed with `ConfigWeakenDenied`.
 * **Precedence split vs. [design/settings.md](./settings.md):** Explicit user-override env vars (`NO_COLOR`, `EDITOR`, `VISUAL`, `TERM`, `XDG_*`, `SSH_CONNECTION`) stay above `UserGlobal`. Ambient shadow defaults (`HostDetected`) sit strictly below `UserGlobal` and above `BuiltIn`.
 * **Two-section view:** `srx config show`, `srx auth list`, `srx-tui` (`/auth`, `/config`), `srx-ui` (`OpenCodeSettingsPage::Providers`), `srx-web` (`/workspace`), and native Apple and Android companions render:
   1. **Shadow Defaults (`HostDetected`)** — `PATH`, Git and SSH identity, and redacted proxy hints.
