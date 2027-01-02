@@ -7692,6 +7692,113 @@ impl KernelStore {
         Ok(out)
     }
 
+    /// Lists one keyset-paginated page of chat sessions, newest first.
+    ///
+    /// Rows are ordered by `updated_ns` descending, then `session_id` descending. A
+    /// cursor of `(updated_ns, session_id)` resumes strictly after that row, so a
+    /// client reads every session across several calls without gaps or repeats.
+    pub fn list_chat_sessions_page(
+        &self,
+        limit: usize,
+        include_archived: bool,
+        after: Option<(i64, [u8; 16])>,
+    ) -> Result<Vec<SessionRow>, KernelError> {
+        let lim = i64::try_from(limit.clamp(1, 512)).unwrap_or(512);
+        let (after_ns, after_id) = match after {
+            Some((ns, id)) => (ns, id.to_vec()),
+            None => (i64::MAX, vec![0xFFu8; 16]),
+        };
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, parent_session_id, repo_id, title, autonomy_mode, agent_mode,
+                        sandbox_tier, egress_tier, tainted, archived_ns, created_ns, updated_ns,
+                        worktree_id, terminal_session_id, browser_profile_id
+                 FROM sessions
+                 WHERE (?1 = 1 OR archived_ns IS NULL)
+                   AND (updated_ns < ?2 OR (updated_ns = ?2 AND session_id < ?3))
+                 ORDER BY updated_ns DESC, session_id DESC
+                 LIMIT ?4",
+            )
+            .map_err(|e| KernelError::Storage(format!("prepare list_chat_sessions_page: {e}")))?;
+        let rows = stmt
+            .query_map(
+                params![i64::from(include_archived), after_ns, after_id, lim],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, Option<Vec<u8>>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)? != 0,
+                        r.get::<_, Option<i64>>(9)?,
+                        r.get::<_, i64>(10)?,
+                        r.get::<_, i64>(11)?,
+                        r.get::<_, Option<String>>(12)?,
+                        r.get::<_, Option<String>>(13)?,
+                        r.get::<_, Option<String>>(14)?,
+                    ))
+                },
+            )
+            .map_err(|e| KernelError::Storage(format!("query list_chat_sessions_page: {e}")))?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (
+                sid,
+                pid,
+                repo_id,
+                title,
+                autonomy_mode,
+                agent_mode,
+                sandbox_tier,
+                egress_tier,
+                tainted,
+                archived_ns,
+                created_ns,
+                updated_ns,
+                worktree_id,
+                terminal_session_id,
+                browser_profile_id,
+            ) = item
+                .map_err(|e| KernelError::Storage(format!("row list_chat_sessions_page: {e}")))?;
+            out.push(SessionRow {
+                session_id: bytes_to_arr16(&sid)?,
+                parent_session_id: pid.as_deref().map(bytes_to_arr16).transpose()?,
+                repo_id,
+                title,
+                autonomy_mode,
+                agent_mode,
+                sandbox_tier,
+                egress_tier,
+                tainted,
+                archived_ns,
+                created_ns,
+                updated_ns,
+                worktree_id,
+                terminal_session_id,
+                browser_profile_id,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Counts chat sessions, optionally including archived rows.
+    pub fn count_chat_sessions(&self, include_archived: bool) -> Result<u64, KernelError> {
+        let conn = self.lock()?;
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE (?1 = 1 OR archived_ns IS NULL)",
+                params![i64::from(include_archived)],
+                |r| r.get(0),
+            )
+            .map_err(|e| KernelError::Storage(format!("count_chat_sessions: {e}")))?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// Reads one chat session row by ID.
     pub fn get_chat_session(
         &self,

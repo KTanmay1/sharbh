@@ -13,11 +13,12 @@ use srx_proto::{
     CMD_MACHINE_MANAGE, CMD_PAIR_CREATE, CMD_PIN_SYNC, CMD_USAGE_SUMMARY, CMD_VOICE_SESSION,
     ChatCompactReq, ChatCompactResp, ChatInboxCancelReq, ChatPromptReq, ChatPromptResp,
     ChatRevertReq, ChatRevertResp, ChatSessionCreateReq, ChatSessionDetailResp,
-    ChatSessionExportResp, ChatSessionIdReq, ChatSessionListReq, ChatSessionMoveReq,
-    ChatSessionRecord, ChatSessionUpdateReq, DiffCommentAddReq, DiffCommentListReq,
-    DiffCommentRecord, DiffCommentResolveReq, DiffCommentResolveResp, InboxDeliveryMode,
-    MachineManageReq, MachineRecord, PairCreateReq, PairedDeviceRecord, PinSyncAction, PinSyncReq,
-    PinSyncResp, RevertPhaseDto, SocketPlane, UsageSummaryResp, VoiceSessionReq, VoiceSessionResp,
+    ChatSessionExportResp, ChatSessionIdReq, ChatSessionListPageReq, ChatSessionListPageResp,
+    ChatSessionListReq, ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq,
+    DEFAULT_CHAT_SESSION_LIST_PAGE_LIMIT, DiffCommentAddReq, DiffCommentListReq, DiffCommentRecord,
+    DiffCommentResolveReq, DiffCommentResolveResp, InboxDeliveryMode, MachineManageReq,
+    MachineRecord, PairCreateReq, PairedDeviceRecord, PinSyncAction, PinSyncReq, PinSyncResp,
+    RevertPhaseDto, SocketPlane, UsageSummaryResp, VoiceSessionReq, VoiceSessionResp,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -919,6 +920,97 @@ fn run_chat_restore(
     Ok(())
 }
 
+/// Loads every chat session by reading keyset pages (`CMD_CHAT_SESSION_LIST`).
+///
+/// A new daemon returns the chats one page at a time, so this reads them all,
+/// whatever the count. An old daemon rejects the page body. Then this falls back
+/// to the single legacy request and prints a stderr notice, because that daemon
+/// can return only the newest chats that fit one reply.
+fn fetch_all_sessions(
+    dir: &Path,
+    include_archived: bool,
+) -> Result<Vec<ChatSessionRecord>, String> {
+    let mut req = ChatSessionListPageReq {
+        include_archived,
+        limit: DEFAULT_CHAT_SESSION_LIST_PAGE_LIMIT,
+        after_updated_ns: None,
+        after_session_id: None,
+    };
+    let mut all: Vec<ChatSessionRecord> = Vec::new();
+    let mut first = true;
+    loop {
+        let page: ChatSessionListPageResp = match client::rpc_call_structured(
+            dir,
+            SocketPlane::Client,
+            CMD_CHAT_SESSION_LIST,
+            &req,
+        ) {
+            Ok(page) => page,
+            Err(e) => {
+                // Fall back to the single legacy request only when an old daemon
+                // rejects the page body. Any other error, or a later page, is an error.
+                if first
+                    && e.code.as_deref() == Some("bad_request")
+                    && e.message.contains("unknown field")
+                {
+                    return fetch_sessions_legacy(dir, include_archived);
+                }
+                return Err(e.to_string());
+            }
+        };
+        first = false;
+        all.extend(page.sessions);
+        if !page.has_more {
+            break;
+        }
+        match (page.next_updated_ns, page.next_session_id) {
+            (Some(ns), Some(id)) => {
+                req.after_updated_ns = Some(ns);
+                req.after_session_id = Some(id);
+            }
+            _ => break,
+        }
+    }
+    Ok(all)
+}
+
+/// Reads chat sessions from an old daemon that cannot page (`CMD_CHAT_SESSION_LIST`).
+///
+/// The old daemon returns a bare list that it limits to one reply, so it can drop
+/// the oldest chats. The client cannot read the dropped chats here, so it prints a
+/// true remediation line on stderr.
+fn fetch_sessions_legacy(
+    dir: &Path,
+    include_archived: bool,
+) -> Result<Vec<ChatSessionRecord>, String> {
+    let result: Result<Vec<ChatSessionRecord>, String> = if include_archived {
+        client::rpc_call(
+            dir,
+            SocketPlane::Client,
+            CMD_CHAT_SESSION_LIST,
+            &ChatSessionListReq {
+                include_archived: true,
+            },
+        )
+    } else {
+        client::rpc_call_empty(dir, SocketPlane::Client, CMD_CHAT_SESSION_LIST)
+    };
+    match result {
+        Ok(rows) => {
+            eprintln!(
+                "note: this daemon is an older version that cannot page chats. It returned {} chat(s), the newest that fit one reply. If you have more chats, update srx and restart the daemon to list them all.",
+                rows.len()
+            );
+            Ok(rows)
+        }
+        // An old daemon that cannot page may also fail to return many chats in one
+        // reply. Give the user the same true remediation instead of a raw io error.
+        Err(e) => Err(format!(
+            "this daemon is an older version that cannot page chats, and it could not return your chats in one reply. Update srx and restart the daemon to list them all. (daemon error: {e})"
+        )),
+    }
+}
+
 fn session_action_bucket(state_dir: &Path, rec: &ChatSessionRecord) -> &'static str {
     if rec.tainted {
         return "blocked";
@@ -948,18 +1040,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
         } => {
             let query_norm = validate_cli_search_query(query.as_deref(), "query")?;
             let dir = default_state_dir(state_dir);
-            let mut rows: Vec<ChatSessionRecord> = if archived {
-                client::rpc_call(
-                    &dir,
-                    SocketPlane::Client,
-                    CMD_CHAT_SESSION_LIST,
-                    &ChatSessionListReq {
-                        include_archived: true,
-                    },
-                )?
-            } else {
-                client::rpc_call_empty(&dir, SocketPlane::Client, CMD_CHAT_SESSION_LIST)?
-            };
+            let mut rows: Vec<ChatSessionRecord> = fetch_all_sessions(&dir, archived)?;
             if let Some(q) = query_norm {
                 rows.retain(|r| {
                     r.session_id.to_ascii_lowercase().contains(&q)

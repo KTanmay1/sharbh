@@ -2543,6 +2543,61 @@ pub struct ChatSessionListReq {
     pub include_archived: bool,
 }
 
+/// Maximum chat sessions one `CMD_CHAT_SESSION_LIST` reply returns, newest first.
+///
+/// The daemon reads at most this many rows, ordered by `updated_ns` descending.
+pub const CHAT_SESSION_LIST_CAP: usize = 200;
+
+/// Serialized JSON byte ceiling for `CMD_CHAT_SESSION_LIST` replies, below `INLINE_PAYLOAD_CAP` (64 KiB).
+///
+/// The daemon drops the oldest rows until the reply fits, so the inline reply
+/// never exceeds the client cap. This value leaves headroom for frame overhead.
+pub const CHAT_SESSION_LIST_INLINE_BYTES: usize = 56 * 1024;
+
+/// Default session ceiling for one `ChatSessionListPageReq` page.
+pub const DEFAULT_CHAT_SESSION_LIST_PAGE_LIMIT: u32 = 128;
+/// Hard upper bound for a single `ChatSessionListPageReq` page request.
+pub const MAX_CHAT_SESSION_LIST_PAGE_LIMIT: u32 = 256;
+/// Serialized JSON ceiling for one session-list page, with headroom below `INLINE_PAYLOAD_CAP`.
+pub const MAX_CHAT_SESSION_LIST_PAGE_BYTES: usize = 48 * 1024;
+
+/// Paged request for `CMD_CHAT_SESSION_LIST` (`0x0081`).
+///
+/// A client sends this to read every chat session in order, newest first, across
+/// several pages. The mandatory `limit` field marks the body as a paged request,
+/// so an old client and an old daemon still interoperate with the legacy
+/// [`ChatSessionListReq`] shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSessionListPageReq {
+    #[serde(default)]
+    pub include_archived: bool,
+    /// Mandatory session ceiling per page. Its presence marks this as a paged request.
+    pub limit: u32,
+    /// Keyset cursor: resume after this `updated_ns`. Set together with `after_session_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_updated_ns: Option<i64>,
+    /// Keyset cursor: resume after this session id. Set together with `after_updated_ns`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_session_id: Option<String>,
+}
+
+/// Paged response for `CMD_CHAT_SESSION_LIST` (`0x0081`).
+///
+/// `sessions` holds one page, ordered newest first. When `has_more` is true, the
+/// client resumes with `next_updated_ns` and `next_session_id` as the cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSessionListPageResp {
+    pub sessions: Vec<ChatSessionRecord>,
+    pub has_more: bool,
+    pub total_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_updated_ns: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_session_id: Option<String>,
+}
+
 /// Request payload for `CMD_CHAT_SESSION_UPDATE` (`0x0098`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -7449,6 +7504,65 @@ mod workbench_chat_stream_tests {
         req.attachments
             .push(ChatPromptReq::prompt_cas_attachment(digest.clone(), 60_000));
         assert_eq!(req.cas_prompt_digest(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn chat_session_list_page_req_is_distinct_from_the_legacy_body() {
+        // A new client sends a page body with a mandatory `limit`.
+        let page_body = br#"{"include_archived":false,"limit":128}"#;
+        let page: ChatSessionListPageReq =
+            serde_json::from_slice(page_body).unwrap_or_else(|e| panic!("json: {e}"));
+        assert_eq!(page.limit, 128);
+        assert!(page.after_updated_ns.is_none());
+        assert!(page.after_session_id.is_none());
+
+        // An old daemon decodes the body as the legacy request, which denies the
+        // extra `limit` field. That rejection is what the new client falls back on.
+        let as_legacy = serde_json::from_slice::<ChatSessionListReq>(page_body);
+        let Err(err) = as_legacy else {
+            panic!("the legacy request must reject the page body");
+        };
+        assert!(
+            err.to_string().contains("limit"),
+            "legacy decode error must name the unknown field: {err}"
+        );
+
+        // A legacy body has no `limit`, so a new daemon cannot read it as a page
+        // and falls through to the legacy path.
+        let legacy_body = br#"{"include_archived":true}"#;
+        assert!(serde_json::from_slice::<ChatSessionListPageReq>(legacy_body).is_err());
+        assert!(serde_json::from_slice::<ChatSessionListPageReq>(b"").is_err());
+        let legacy: ChatSessionListReq =
+            serde_json::from_slice(legacy_body).unwrap_or_else(|e| panic!("json: {e}"));
+        assert!(legacy.include_archived);
+    }
+
+    #[test]
+    fn chat_session_list_page_req_and_resp_roundtrip_json() {
+        let req = ChatSessionListPageReq {
+            include_archived: true,
+            limit: MAX_CHAT_SESSION_LIST_PAGE_LIMIT,
+            after_updated_ns: Some(42),
+            after_session_id: Some("s-42".to_owned()),
+        };
+        let back: ChatSessionListPageReq = serde_json::from_slice(
+            &serde_json::to_vec(&req).unwrap_or_else(|e| panic!("json: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("json: {e}"));
+        assert_eq!(req, back);
+
+        let resp = ChatSessionListPageResp {
+            sessions: Vec::new(),
+            has_more: true,
+            total_count: 211,
+            next_updated_ns: Some(7),
+            next_session_id: Some("s-7".to_owned()),
+        };
+        let back: ChatSessionListPageResp = serde_json::from_slice(
+            &serde_json::to_vec(&resp).unwrap_or_else(|e| panic!("json: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("json: {e}"));
+        assert_eq!(resp, back);
     }
 }
 

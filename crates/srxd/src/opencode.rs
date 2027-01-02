@@ -289,6 +289,36 @@ fn sanitize_session_title(raw: &str, max_chars: usize) -> String {
     cleaned.trim().chars().take(max_chars).collect()
 }
 
+/// Trims a chat session list so its serialized reply stays below a byte budget.
+///
+/// The list is ordered newest first. A full list can exceed the inline reply
+/// cap, so the daemon drops the oldest rows until the reply fits the budget. It
+/// always keeps at least one row. The return value is `true` when it dropped a
+/// row, so a paged caller can set `has_more`.
+fn truncate_chat_sessions_to_bytes(
+    records: &mut Vec<ChatSessionRecord>,
+    budget: usize,
+) -> Result<bool, DaemonError> {
+    const ENVELOPE_OVERHEAD_BYTES: usize = 256;
+    let budget = budget.saturating_sub(ENVELOPE_OVERHEAD_BYTES).max(2);
+    let mut used = 2usize; // '[' and ']'
+    let mut keep = 0usize;
+    for rec in records.iter() {
+        let item_len = serde_json::to_vec(rec)
+            .map_err(|e| DaemonError::Store(e.to_string()))?
+            .len();
+        let sep = usize::from(keep > 0);
+        if keep > 0 && used.saturating_add(sep).saturating_add(item_len) > budget {
+            break;
+        }
+        used = used.saturating_add(sep).saturating_add(item_len);
+        keep += 1;
+    }
+    let trimmed = keep < records.len();
+    records.truncate(keep);
+    Ok(trimmed)
+}
+
 fn to_session_record(row: SessionRow) -> ChatSessionRecord {
     ChatSessionRecord {
         session_id: uuid::Uuid::from_bytes(row.session_id).to_string(),
@@ -829,9 +859,73 @@ impl DaemonRuntime {
             .lock()
             .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
         let rows = db
-            .list_chat_sessions_with_archived(200, include_archived)
+            .list_chat_sessions_with_archived(srx_proto::CHAT_SESSION_LIST_CAP, include_archived)
             .map_err(|e| DaemonError::Store(e.to_string()))?;
-        Ok(rows.into_iter().map(to_session_record).collect())
+        let mut records: Vec<ChatSessionRecord> = rows.into_iter().map(to_session_record).collect();
+        truncate_chat_sessions_to_bytes(&mut records, srx_proto::CHAT_SESSION_LIST_INLINE_BYTES)?;
+        Ok(records)
+    }
+
+    /// Lists one keyset page of chat sessions (`CMD_CHAT_SESSION_LIST` paged form).
+    ///
+    /// A new client sends `ChatSessionListPageReq` with a `limit`. The daemon
+    /// returns one page newest first, plus a cursor and `has_more`, so the client
+    /// can read every chat in several calls. This removes the inline cap limit.
+    pub fn handle_chat_session_list_page(
+        &self,
+        req: &srx_proto::ChatSessionListPageReq,
+    ) -> Result<srx_proto::ChatSessionListPageResp, DaemonError> {
+        let limit = usize::try_from(
+            req.limit
+                .clamp(1, srx_proto::MAX_CHAT_SESSION_LIST_PAGE_LIMIT),
+        )
+        .unwrap_or(1);
+        let cursor = match (req.after_updated_ns, req.after_session_id.as_deref()) {
+            (None, None) => None,
+            (Some(ts), Some(id)) => Some((ts, parse_uuid16(id, "after_session_id")?)),
+            _ => {
+                return Err(DaemonError::BadRequest(
+                    "after_updated_ns and after_session_id must both be set or both omitted"
+                        .to_owned(),
+                ));
+            }
+        };
+        let (rows, total) = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            let total = db
+                .count_chat_sessions(req.include_archived)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+            let rows = db
+                .list_chat_sessions_page(limit.saturating_add(1), req.include_archived, cursor)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+            (rows, total)
+        };
+        let mut records: Vec<ChatSessionRecord> = rows.into_iter().map(to_session_record).collect();
+        let more_rows = records.len() > limit;
+        records.truncate(limit);
+        let byte_trimmed = truncate_chat_sessions_to_bytes(
+            &mut records,
+            srx_proto::MAX_CHAT_SESSION_LIST_PAGE_BYTES,
+        )?;
+        let has_more = more_rows || byte_trimmed;
+        let (next_updated_ns, next_session_id) = if has_more {
+            match records.last() {
+                Some(last) => (Some(last.updated_ns), Some(last.session_id.clone())),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        Ok(srx_proto::ChatSessionListPageResp {
+            sessions: records,
+            has_more,
+            total_count: total,
+            next_updated_ns,
+            next_session_id,
+        })
     }
 
     /// Updates chat session metadata (`title`, `archived`, and/or `agent_mode`) (`CMD_CHAT_SESSION_UPDATE`).
@@ -6474,6 +6568,128 @@ mod tests {
                 rt.handle_voice_session(&bad_req),
                 Err(DaemonError::BadRequest(_))
             ));
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn chat_session_list_reply_stays_under_inline_cap() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-list-cap-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("workspace-with-a-longish-path-segment");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+
+        // Create more sessions than fit in one inline reply.
+        for i in 0..210 {
+            rt.handle_chat_session_create(&ChatSessionCreateReq {
+                repo_id: None,
+                title: Some(format!("Session number {i} about a topic")),
+                agent_mode: Some("Build".to_owned()),
+                parent_session_id: None,
+                worktree_id: None,
+            })?;
+        }
+
+        let listed = rt.handle_chat_session_list(false)?;
+        let serialized = serde_json::to_vec(&listed)?;
+        assert!(
+            serialized.len() <= srx_proto::CHAT_SESSION_LIST_INLINE_BYTES,
+            "list reply {} bytes exceeds the inline ceiling {}",
+            serialized.len(),
+            srx_proto::CHAT_SESSION_LIST_INLINE_BYTES
+        );
+        assert!(serialized.len() < srx_proto::INLINE_PAYLOAD_CAP);
+        assert!(
+            !listed.is_empty(),
+            "the newest sessions must still be listed"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn chat_session_list_page_reads_every_session_across_pages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-list-page-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("workspace-with-a-longish-path-segment");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+
+        const TOTAL: usize = 210;
+        for i in 0..TOTAL {
+            rt.handle_chat_session_create(&ChatSessionCreateReq {
+                repo_id: None,
+                title: Some(format!("Session number {i} about a topic")),
+                agent_mode: Some("Build".to_owned()),
+                parent_session_id: None,
+                worktree_id: None,
+            })?;
+        }
+
+        // The legacy single-reply list drops the oldest chats to fit the cap.
+        let legacy = rt.handle_chat_session_list(false)?;
+        assert!(
+            legacy.len() < TOTAL,
+            "legacy list {} must drop old chats at {} sessions",
+            legacy.len(),
+            TOTAL
+        );
+
+        // Paging reads every chat across several calls.
+        let mut seen: Vec<ChatSessionRecord> = Vec::new();
+        let mut cursor: Option<(i64, String)> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            assert!(pages <= TOTAL + 2, "paging must terminate");
+            let (after_updated_ns, after_session_id) = match &cursor {
+                Some((ns, id)) => (Some(*ns), Some(id.clone())),
+                None => (None, None),
+            };
+            let page = rt.handle_chat_session_list_page(&srx_proto::ChatSessionListPageReq {
+                include_archived: false,
+                limit: srx_proto::DEFAULT_CHAT_SESSION_LIST_PAGE_LIMIT,
+                after_updated_ns,
+                after_session_id,
+            })?;
+            assert_eq!(page.total_count, TOTAL as u64);
+            let bytes = serde_json::to_vec(&page.sessions)?.len();
+            assert!(
+                bytes <= srx_proto::MAX_CHAT_SESSION_LIST_PAGE_BYTES,
+                "page {bytes} bytes exceeds the page budget"
+            );
+            seen.extend(page.sessions.iter().cloned());
+            if !page.has_more {
+                break;
+            }
+            let ns = page
+                .next_updated_ns
+                .ok_or("has_more without next_updated_ns")?;
+            let id = page
+                .next_session_id
+                .clone()
+                .ok_or("has_more without next_session_id")?;
+            cursor = Some((ns, id));
+        }
+
+        assert_eq!(seen.len(), TOTAL, "paging must return every chat");
+        let mut ids: Vec<&str> = seen.iter().map(|s| s.session_id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), TOTAL, "paging must not repeat or skip a chat");
+
+        // Rows stay ordered newest first, tie-broken by session id, across pages.
+        for pair in seen.windows(2) {
+            let a = &pair[0];
+            let b = &pair[1];
+            let ordered = a.updated_ns > b.updated_ns
+                || (a.updated_ns == b.updated_ns && a.session_id > b.session_id);
+            assert!(ordered, "page order broke newest-first keyset order");
         }
 
         let _ = fs::remove_dir_all(&tmp);
