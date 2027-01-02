@@ -248,6 +248,20 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
+/// Maximum byte size of a JSON-RPC 2.0 string request ID.
+pub const MAX_JSONRPC_ID_STR_BYTES: usize = 256;
+
+fn is_valid_jsonrpc_id(id: &Value) -> bool {
+    match id {
+        Value::String(s) => {
+            s.len() <= MAX_JSONRPC_ID_STR_BYTES
+                && !s.chars().any(|c| c.is_control() || is_invisible_format(c))
+        }
+        Value::Number(n) => n.is_i64() || n.is_u64(),
+        _ => false,
+    }
+}
+
 /// Response envelope for JSON-RPC 2.0.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JsonRpcResponse {
@@ -307,7 +321,7 @@ impl JsonRpcResponse {
             #[serde(skip_serializing_if = "Option::is_none")]
             error: Option<&'a JsonRpcError>,
         }
-        match request_id {
+        match request_id.filter(|id| is_valid_jsonrpc_id(id)) {
             Some(id) => serde_json::to_vec(&Reply {
                 jsonrpc: &self.jsonrpc,
                 id,
@@ -319,12 +333,10 @@ impl JsonRpcResponse {
     }
 }
 
-/// Returns the ID of a JSON-RPC 2.0 request, if it is a string or a number.
+/// Returns the ID of a JSON-RPC 2.0 request, if it is a bounded safe string or integer.
 #[must_use]
 pub fn jsonrpc_request_id(request: &Value) -> Option<&Value> {
-    request
-        .get("id")
-        .filter(|id| id.is_string() || id.is_number())
+    request.get("id").filter(|id| is_valid_jsonrpc_id(id))
 }
 
 /// Launch specification for a pinned stdio MCP server.
@@ -1376,5 +1388,45 @@ mod reverse_rpc_tests {
             evaluate_server_reverse_rpc(McpServerReverseMethod::ElicitationCreate, elicit_ok)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn jsonrpc_request_id_and_encode_reply_reject_unsafe_ids() -> serde_json::Result<()> {
+        for good in [
+            serde_json::json!("req-1"),
+            serde_json::json!("a".repeat(MAX_JSONRPC_ID_STR_BYTES)),
+            serde_json::json!(0),
+            serde_json::json!(42),
+            serde_json::json!(-7),
+        ] {
+            let req = serde_json::json!({ "jsonrpc": "2.0", "id": good });
+            assert_eq!(jsonrpc_request_id(&req), Some(&good), "good id: {good}");
+        }
+
+        let resp = JsonRpcResponse::ok(99, serde_json::json!({ "ok": true }));
+        let oversize = serde_json::json!("a".repeat(MAX_JSONRPC_ID_STR_BYTES + 1));
+        for bad in [
+            oversize,
+            serde_json::json!("bad\r\nid"),
+            serde_json::json!("bad\0id"),
+            serde_json::json!("bad\u{001b}[31mid"),
+            serde_json::json!("bad\u{202E}id"),
+            serde_json::json!("bad\u{E0001}id"),
+            serde_json::json!(1.5),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!([1]),
+            serde_json::json!({ "a": 1 }),
+        ] {
+            let req = serde_json::json!({ "jsonrpc": "2.0", "id": bad });
+            assert!(jsonrpc_request_id(&req).is_none(), "bad id: {bad}");
+            let encoded: Value = serde_json::from_slice(&resp.encode_reply(Some(&bad))?)?;
+            assert_eq!(encoded["id"], serde_json::json!(99), "fallback for: {bad}");
+        }
+
+        let valid_id = serde_json::json!("req-ok");
+        let encoded: Value = serde_json::from_slice(&resp.encode_reply(Some(&valid_id))?)?;
+        assert_eq!(encoded["id"], valid_id);
+        Ok(())
     }
 }
