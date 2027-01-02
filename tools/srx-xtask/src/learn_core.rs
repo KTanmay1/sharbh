@@ -501,7 +501,7 @@ fn copy_regular_dir(src: &Path, dst: &Path) -> Result<(), String> {
             copy_regular_dir(&src_path, &dst_path)?;
         } else if ft.is_file() {
             let bytes = read_regular_bytes_capped(&src_path, MAX_KATA_FILE_BYTES)?;
-            crate::dispatch::write_atomic_nofollow(&dst_path, &bytes)
+            fs::write(&dst_path, &bytes)
                 .map_err(|e| format!("Failed writing '{}': {e}", dst_path.display()))?;
         } else {
             return Err(format!(
@@ -948,7 +948,7 @@ pub fn run_learn_cli(repo_root: &Path, args: &[String]) -> Result<i32, String> {
             let outcome = verify_dir(repo_root, kata, &target)?;
             let marker = target.join(".passed");
             if outcome.passed {
-                let _ = crate::dispatch::write_atomic_nofollow(&marker, b"ok\n");
+                let _ = fs::write(&marker, "ok\n");
             } else {
                 let _ = fs::remove_file(&marker);
             }
