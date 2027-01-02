@@ -45,7 +45,7 @@ This document is the non-normative umbrella map for all `18` **Sharbh Vyuha** se
 * **Wire budget:** `CapFlags` uses `52/64` bits (`1 << 0..=1 << 51`). All new Vyuha capabilities spend `0` primary `CapFlags` bits and negotiate via UTF-8 tokens in `EXT_TAG_CAP_EXT_V2 = 0x0009`.
 * **Opcode budget:** `HAVO_RANGE` occupies `0x0DF0..=0x0DF5`. `CHECKER_RANGE` occupies `0x0DF6..=0x0DF8` ([ADR-0050](../adr/0050-checkers.md)). `ENVELOPE_RANGE` occupies `0x0DF9..=0x0DFF` ([ADR-0052](../adr/0052-envelopes.md)). `DREAM` block `0x0BE0..=0x0BFF` hosts `0x0BE0..=0x0BE3` ([ADR-0049](../adr/0049-speculate.md)) and `0x0BE4..=0x0BE9` ([ADR-0053](../adr/0053-evolution.md)).
 * **Landed Track A milestones:** `ADR-0038` (`Accepted`), `RFC-A` (`design/review.md`, `review_proof.rs`, `Lane::Control`/`Lane::Serial` routing for `0x0DDB`/`0x0DDA`), `RFC-B` (`design/contracts.md`, `KERNEL_V17_DDL`, `0x0DE5..=0x0DEA`), `RFC-C1` (`design/repro.md`, `KERNEL_V19_DDL`, `0x0DBC..=0x0DBF`), `RFC-C2` (`design/twin.md`, `ADR-0048`, `EXT_CAP_TWIN_V1`, `0x0D99..=0x0D9C`), `ADR-0044` (`design/multica.md`, `KERNEL_V20_DDL`), `RFC-H1` (`design/attention.md`, `ADR-0045`, `KERNEL_V21_DDL`, taste hardening `50f2a5765`), Checkpoint `0C` + `0C-B` (`design/bootstrap.md`, `ADR-0042`), `ADR-0046` (`design/ingress.md`, `KERNEL_V22_DDL`, `0x0148..=0x014F`), `ADR-0047` (`studios`), `RFC-H1B` (`design/speculate.md`, `ADR-0049`, `KERNEL_V24_DDL`, `0x0BE0..=0x0BE3`), `RFC-H1C` (`design/checkers.md`, `ADR-0050`, `KERNEL_V25_DDL`, `0x0DF6..=0x0DF8`), `RFC-H2` (`design/envelopes.md`, `ADR-0052`, `KERNEL_V26_DDL`, `0x0DF9..=0x0DFF`), and `RFC-H3` (`design/evolution.md`, `ADR-0053`, `KERNEL_V27_DDL`, `0x0BE4..=0x0BE9`).
-* **Open pre-Horizon-2 baseline seams:** `crates/srx-verify/src/replay_tape.rs` is now the single canonical `ReplayTapeV2` ([ADR-0050](../adr/0050-checkers.md)). `Mandrh` defect `DEF-MN-02` (multi-libc PRNG reseed) stays open. Checkpoint `0C-B`, `RFC-H1B`, and `RFC-H1C` are landed.
+* **Open pre-Horizon-2 baseline seams:** `crates/srx-verify/src/replay_tape.rs` is now the single canonical `ReplayTapeV2` ([ADR-0050](../adr/0050-checkers.md)). `Mandrh` host epoch-bound `DEF-MN-02` barriers and clone divergence landed (`ec71e4f`); live Linux KVM multi-libc guest snapshot tests remain deferred in `Mandrh`. Checkpoint `0C-B`, `RFC-H1B`, and `RFC-H1C` are landed.
 
 ---
 
@@ -155,7 +155,7 @@ flowchart LR
 | 15 | Company as a compiler (product/QA/security/growth loop) | `sharbh` + `sharbh-enterprise` | `RFC-H2` | `Landed` (`H2`) | [envelopes.md](./envelopes.md), [business.md](./business.md), [ADR-0052](../adr/0052-envelopes.md) | Hypothesis, draft experiment, proof receipt, and human ratification loop only. |
 | 16 | Cross-company A2A contract negotiation and upstream fixes | `sharbh` + `sharbh-enterprise` | `RFC-B` + `RFC-H2` | `Landed` (`B` + `H2`) | [contracts.md](./contracts.md), [envelopes.md](./envelopes.md), [ADR-0052](../adr/0052-envelopes.md) | `TrustRank 0` counteroffer and human ratification state machine (`CallA2a`). |
 | 17 | Trustless compute markets, ZK proofs, and on-chain escrow | `mandrh` + external `Interop` | Quarantine | `Quarantined` | [mandrh.md](./mandrh.md), [ADR-0033](../adr/0033-mandrh.md) | Core keeps `mn-attest` TEE/UKI only; markets/ZK run behind `srx-proxy`. |
-| 18 | Ambient spatial XR and voice development | `prangri` + `srx-voice` | Quarantine | `Quarantined` (`Draft` RFC in `Prangri`) | [gui.md](./gui.md), [ADR-0034](../adr/0034-rings.md), [Prangri XR Peer RFC](https://github.com/Tantrh/prangri/blob/main/design/xr.md) | External peer (`"xr_peer_v1"`); honors `P-06` §4 and biometric step-up rules. |
+| 18 | Ambient spatial XR and voice development | `prangri` + `srx-voice` | Quarantine | `Quarantined` (`Draft` RFC in `Prangri`; peer post-`Gfx-M2`) | [gui.md](./gui.md), [ADR-0034](../adr/0034-rings.md), [Prangri XR Peer RFC](https://github.com/Tantrh/prangri/blob/main/design/xr.md) | External peer (`"xr_peer_v1"`); honors `P-06` §4 and biometric step-up rules. |
 
 *Note on `Tantrh/sharbh-enterprise`:* Private one-way consumer owns managed fleet LoRA, HA `StateSyncAdapter` Postgres, org-wide `OrgMdm` envelope distribution, and commercial custody. Public repositories carry zero entitlement code or billing logic.
 
@@ -293,7 +293,7 @@ This umbrella map delegates deep commercial and threat tables to [sharbh.md](./s
 ### 1. SWOT Analysis
 
 * **Strengths:** Frozen `44`-crate Rust core, landed `RFC-H1` and Checkpoint `0C` foundations, strict `P-01`–`P-15` precedence, and zero reverse Cargo edges.
-* **Weaknesses:** Pre-Horizon-2 open seams (`replay.rs`/`replay_tape.rs`, `DEF-MN-02`, `srx-dream` AC probe) and limited solo maintainer bandwidth.
+* **Weaknesses:** Remaining open gates (`Mandrh` live Linux KVM multi-libc `DEF-MN-02` guest snapshot tests, `Shulni` `Gate G10` sign-off, and limited solo maintainer bandwidth).
 * **Opportunities:** Early Day-1 capture of scrubbed trajectories, raw `HAVO` facts, and reusable checkers compounds over time.
 * **Threats:** Premature Horizon 3 spend on noisy data, scope creep into `L0`, or unsafe autonomous delegation that bypasses `P-03`.
 
