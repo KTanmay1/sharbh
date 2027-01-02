@@ -4722,6 +4722,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "granth"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "regex",
+ "ropey",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-html",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-md",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-sequel",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
+ "tree-sitter-zig",
+ "unicode-normalization",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "guillotiere"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6937,6 +6968,17 @@ dependencies = [
  "libc",
  "log",
  "tokio",
+]
+
+[[package]]
+name = "netrh"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9770,6 +9812,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "shankh"
+version = "0.0.1"
+dependencies = [
+ "alacritty_terminal",
+ "serde",
+ "thiserror 2.0.21",
+ "vte",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10331,33 +10383,12 @@ name = "srx-editor"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "granth",
  "proptest",
- "regex",
- "ropey",
  "rusqlite",
  "serde",
  "serde_json",
  "srx-proto",
- "thiserror 2.0.21",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-html",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-md",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-sequel",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
- "tree-sitter-zig",
- "unicode-normalization",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -10647,12 +10678,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shankh",
  "srx-policy",
  "srx-proto",
  "srx-pty-sys",
  "subtle",
  "thiserror 2.0.21",
- "vte",
  "zeroize",
 ]
 
@@ -10958,6 +10989,7 @@ dependencies = [
  "html5ever",
  "image",
  "miniz_oxide 0.8.9",
+ "netrh",
  "resvg",
  "serde",
  "serde_json",

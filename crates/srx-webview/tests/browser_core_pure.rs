@@ -1,23 +1,23 @@
 //! Pure Layer 0 verification suite for `srx-webview` (`--no-default-features`, zero `srx-*` deps).
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use netrh::plugin_frame::{PluginUiFrameSpec, validate_plugin_ui_frame_mount};
+use netrh::preview::{LinkPreviewRequest, sanitize_link_preview_card};
 use srx_webview::browser_core::BrowserCoreEngine;
 use srx_webview::hooks::{
-    AirgapDenyGuard, BrowserEgressTier, BrowserHooks, DenyAllGate, EgressGuard, EngineClock,
-    EngineDiagEvent, EngineEffectIntent, EngineTelemetrySink, FALLBACK_SECRET_PREFIXES,
-    LinearFallbackRedactor, NoopTelemetrySink, PolicyDecision, PolicyGate, SecretRedactor,
-    SsrfPolicy, StaticClock, check_ip_allowed_pure,
+    AirgapDenyGuard, BrowserEgressTier, BrowserEgressTier as EgressTier, BrowserHooks,
+    BrowserTrustRank as TrustRank, DenyAllGate, EgressGuard, EngineClock, EngineDiagEvent,
+    EngineEffectIntent, EngineTelemetrySink, FALLBACK_SECRET_PREFIXES, LinearFallbackRedactor,
+    NoopTelemetrySink, PolicyDecision, PolicyGate, SecretRedactor, SsrfPolicy, StaticClock,
+    check_ip_allowed_pure,
 };
 use srx_webview::mcp_ui::{
     MCP_UI_IFRAME_SANDBOX, McpUiBridgeIntent, McpUiBridgeSession, McpUiFrameRequest,
     validate_mcp_ui_frame,
 };
 use srx_webview::pdf::render_pdf_visual_preview;
-use srx_webview::plugin_frame::{PluginUiFrameSpec, validate_plugin_ui_frame_mount};
-use srx_webview::preview::{LinkPreviewRequest, sanitize_link_preview_card};
 use srx_webview::types::{BrowserProfileId, WebviewError};
 use srx_webview::vault::{DEFAULT_VAULT_BLOCKED_DOMAINS, is_vault_domain_blocked};
-use srx_webview::{EgressTier, TrustRank};
 use std::sync::Arc;
 
 struct AllowAllGate;

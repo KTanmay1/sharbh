@@ -47,6 +47,7 @@ mux = [
     "dep:subtle",
     "dep:zeroize",
     "dep:getrandom",
+    "dep:alacritty_terminal",
 ]
 # Opt-in libghostty-vt backend adapter seam (`FF-066`). Default remains `alacritty_terminal`.
 ghostty-vt = []
@@ -55,7 +56,7 @@ ghostty-vt = []
 workspace = true
 
 [dependencies]
-vte = "0.15"
+shankh = { path = "../../apps/shankh" }
 serde = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
 
@@ -71,4 +72,4 @@ zeroize = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-alacritty_terminal = "0.26"
+alacritty_terminal = { version = "0.26", optional = true }

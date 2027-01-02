@@ -6,33 +6,21 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Headless pure-Rust rope editor core, typed ADR-0004 offsets, modal engine, diff, TokenStore, and search for Sharbh."
+description = "Headless pure-Rust rope editor facade re-exporting granth with optional srx-proto ADE bridges and worker."
 
 [features]
 default = ["ade", "native-ts"]
 ade = ["dep:srx-proto"]
-native-ts = ["dep:tree-sitter"]
+native-ts = ["granth/native-ts"]
 # Native grammars for the 16-language registry (highlight, fold, outline).
-grammars = [
-  "native-ts",
-  "dep:tree-sitter-bash",
-  "dep:tree-sitter-c",
-  "dep:tree-sitter-cpp",
-  "dep:tree-sitter-css",
-  "dep:tree-sitter-go",
-  "dep:tree-sitter-html",
-  "dep:tree-sitter-javascript",
-  "dep:tree-sitter-json",
-  "dep:tree-sitter-md",
-  "dep:tree-sitter-python",
-  "dep:tree-sitter-rust",
-  "dep:tree-sitter-sequel",
-  "dep:tree-sitter-toml-ng",
-  "dep:tree-sitter-typescript",
-  "dep:tree-sitter-yaml",
-  "dep:tree-sitter-zig",
+grammars = ["native-ts", "granth/grammars"]
+worker = [
+  "dep:rusqlite",
+  "dep:serde",
+  "dep:serde_json",
+  "dep:blake3",
+  "srx-proto/std",
 ]
-worker = ["dep:rusqlite", "srx-proto/std"]
 
 [[bin]]
 name = "srx-editor-worker"
@@ -47,37 +35,15 @@ required-features = ["worker"]
 workspace = true
 
 [dependencies]
+granth = { path = "../../apps/granth", default-features = false }
 srx-proto = { workspace = true, default-features = false, optional = true }
-ropey.workspace = true
-unicode-normalization.workspace = true
-unicode-segmentation.workspace = true
-regex.workspace = true
-blake3.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
 rusqlite = { workspace = true, optional = true }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tree-sitter = { workspace = true, optional = true }
-tree-sitter-bash = { workspace = true, optional = true }
-tree-sitter-c = { workspace = true, optional = true }
-tree-sitter-cpp = { workspace = true, optional = true }
-tree-sitter-css = { workspace = true, optional = true }
-tree-sitter-go = { workspace = true, optional = true }
-tree-sitter-html = { workspace = true, optional = true }
-tree-sitter-javascript = { workspace = true, optional = true }
-tree-sitter-json = { workspace = true, optional = true }
-tree-sitter-md = { workspace = true, optional = true }
-tree-sitter-python = { workspace = true, optional = true }
-tree-sitter-rust = { workspace = true, optional = true }
-tree-sitter-sequel = { workspace = true, optional = true }
-tree-sitter-toml-ng = { workspace = true, optional = true }
-tree-sitter-typescript = { workspace = true, optional = true }
-tree-sitter-yaml = { workspace = true, optional = true }
-tree-sitter-zig = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
 
 [dev-dependencies]
+blake3.workspace = true
 proptest.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true

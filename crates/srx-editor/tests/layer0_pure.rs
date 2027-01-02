@@ -71,21 +71,31 @@ fn layer0_hooks_fail_closed_and_redact_direct_and_bidi_split_secrets() {
 #[cfg(feature = "ade")]
 #[test]
 fn ade_feature_bridges_round_trip_with_srx_proto() {
+    use srx_editor::ade_bridge;
     let b = ByteOffset(12);
-    assert_eq!(ByteOffset::from(srx_proto::ByteOffset::from(b)), b);
+    assert_eq!(
+        ade_bridge::byte_offset_from_proto(ade_bridge::byte_offset_to_proto(b)),
+        b
+    );
     let c = CharOffset(9);
-    assert_eq!(CharOffset::from(srx_proto::CharOffset::from(c)), c);
+    assert_eq!(
+        ade_bridge::char_offset_from_proto(ade_bridge::char_offset_to_proto(c)),
+        c
+    );
     let s = ByteSpan {
         start: ByteOffset(1),
         end: ByteOffset(4),
         rev: BufferRev(3),
     };
-    assert_eq!(ByteSpan::from(srx_proto::ByteSpan::from(s)), s);
+    assert_eq!(
+        ade_bridge::byte_span_from_proto(ade_bridge::byte_span_to_proto(s)),
+        s
+    );
     let o = Oid::from_slice(RepoHashAlgo::Sha1, &[0x11; 20]).unwrap_or(Oid {
         algo: RepoHashAlgo::Sha256,
         bytes: [0; 32],
     });
-    assert_eq!(Oid::from(srx_proto::Oid::from(o)), o);
+    assert_eq!(ade_bridge::oid_from_proto(ade_bridge::oid_to_proto(o)), o);
     for rank in [
         TrustRank::UntrustedExternal,
         TrustRank::RepoUnverified,
@@ -93,6 +103,9 @@ fn ade_feature_bridges_round_trip_with_srx_proto() {
         TrustRank::VerifiedArtifact,
         TrustRank::OperatorSigned,
     ] {
-        assert_eq!(TrustRank::from(srx_proto::TrustRank::from(rank)), rank);
+        assert_eq!(
+            ade_bridge::trust_rank_from_proto(ade_bridge::trust_rank_to_proto(rank)),
+            rank
+        );
     }
 }

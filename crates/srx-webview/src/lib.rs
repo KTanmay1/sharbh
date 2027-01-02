@@ -3,7 +3,7 @@
 
 //! Isolated out-of-process browser core, visual PDF preview, vault blocklist, and `@eN` worker.
 
-pub mod browser_core;
+pub use netrh::{MAX_JSON_NESTING_DEPTH, browser_core, mcp_ui, precheck_json_depth, vault};
 #[cfg(feature = "worker")]
 pub mod cdp;
 pub mod css;
@@ -19,7 +19,6 @@ pub mod image_preview;
 #[cfg(feature = "worker")]
 pub mod ipc;
 pub mod layout;
-pub mod mcp_ui;
 #[cfg(feature = "html")]
 pub mod paint;
 pub mod pdf;
@@ -33,55 +32,14 @@ pub mod quick;
 pub mod svg_preview;
 pub mod text;
 pub mod types;
-pub mod vault;
 
-pub(crate) const MAX_JSON_NESTING_DEPTH: usize = 64;
-
+#[cfg(any(feature = "worker", feature = "html", test))]
 pub(crate) use hooks::is_invisible_format;
 
 #[cfg(not(feature = "worker"))]
 pub use hooks::{BrowserEgressTier as EgressTier, BrowserTrustRank as TrustRank};
 #[cfg(feature = "worker")]
 pub use srx_proto::{EgressTier, TrustRank};
-
-pub(crate) fn precheck_json_depth(bytes: &[u8], max_depth: usize) -> Result<(), WebviewError> {
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut depth = 0usize;
-    for &b in bytes {
-        if b == 0 {
-            return Err(WebviewError::Ipc(
-                "JSON payload contains embedded NUL byte".to_owned(),
-            ));
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' | b'[' => {
-                depth = depth.saturating_add(1);
-                if depth > max_depth {
-                    return Err(WebviewError::Ipc(format!(
-                        "JSON nesting depth exceeds {max_depth}"
-                    )));
-                }
-            }
-            b'}' | b']' => {
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
 
 pub use browser_core::{BrowserCoreEngine, MAX_CORE_PROFILES, MAX_CORE_SNAPSHOT_REFS};
 #[cfg(feature = "worker")]

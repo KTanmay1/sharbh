@@ -35,6 +35,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -306,6 +309,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
+
       - name: Check workspace against root deny.toml
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
@@ -498,6 +504,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -591,6 +600,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -656,7 +668,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Initialize shulni and prangri submodules
-        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init shulni prangri
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init shulni prangri apps/granth apps/shankh apps/netrh
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -724,6 +736,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
@@ -770,6 +785,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -909,6 +927,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
@@ -979,6 +1000,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
 
       - name: Install stable Rust toolchain with iOS targets
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1121,6 +1145,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
@@ -1155,6 +1182,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Initialize core app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable

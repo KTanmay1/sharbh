@@ -1,27 +1,25 @@
 #![forbid(unsafe_code)]
 #![deny(rust_2018_idioms)]
 
-//! Persistent workspace-group terminal multiplexer, bounded OSC parser, and pure Layer 0 `vt_core`.
+//! Persistent workspace-group terminal multiplexer, bounded OSC parser, and re-exported Layer 0 `shankh`.
 
-pub(crate) use hooks::is_invisible_format;
+#[cfg(any(feature = "mux", test))]
+pub(crate) use shankh::hooks::is_invisible_format;
+pub use shankh::{hooks, images, paste, viewport, vt_core};
 
 #[cfg(feature = "mux")]
 mod actor;
 #[cfg(feature = "mux")]
 mod explorer;
-pub mod hooks;
-mod images;
+#[cfg(feature = "mux")]
 mod osc;
-pub mod paste;
 #[cfg(feature = "mux")]
 mod server;
 #[cfg(feature = "mux")]
 mod shell_init;
 mod types;
-pub mod viewport;
 #[cfg(all(feature = "mux", not(target_arch = "wasm32")))]
 mod vt;
-pub mod vt_core;
 
 #[cfg(feature = "mux")]
 pub use actor::{
@@ -35,10 +33,8 @@ pub use explorer::{
     OutputChannelKind, OutputChannelRegistry, OutputChannelRing, OutputLogLevel, OutputLogLine,
     ProcessEntry, ProcessExplorerModel, ProcessRole, ProcessSortKey,
 };
-pub use images::{InlineImageStore, MAX_SINGLE_IMAGE_BYTES, MAX_STORED_IMAGES, StoredImage};
 #[cfg(feature = "mux")]
 pub use osc::BoundedOscParser;
-pub use osc::{EscapeGuard, Osc8Verdict, validate_osc8_link};
 #[cfg(all(feature = "mux", unix))]
 pub use server::UnixPtyServer;
 #[cfg(feature = "mux")]
@@ -47,6 +43,10 @@ pub use server::{
     MAX_IDEMPOTENCY_KEYS, PtyGroupState, ResizeSessionRequest, dedup_capacity_refusals_total,
     encode_manifests, negotiate_protocol_version, verify_reconnect_handshake,
 };
+pub use shankh::images::{
+    InlineImageStore, MAX_SINGLE_IMAGE_BYTES, MAX_STORED_IMAGES, StoredImage,
+};
+pub use shankh::osc::{EscapeGuard, Osc8Verdict, validate_osc8_link};
 #[cfg(feature = "mux")]
 pub use shell_init::{ShellKind, generate_shell_init};
 pub use types::*;

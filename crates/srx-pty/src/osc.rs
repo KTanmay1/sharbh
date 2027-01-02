@@ -1,285 +1,25 @@
-//! Bounded `4,096`-byte OSC parser, `OSC 8` anti-spoof guard, and escape-sequence hardening.
+//! Bounded `4,096`-byte OSC parser for the `mux` Layer 1 daemon.
 
-#[cfg(feature = "mux")]
-use crate::{AgentState, ByteOffset, Osc133Mark, OscEvent, SeqId};
-use crate::{DA_DSR_REPLY_CAP_BYTES, MAX_OSC_PAYLOAD_BYTES};
-#[cfg(feature = "mux")]
+use crate::{AgentState, ByteOffset, MAX_OSC_PAYLOAD_BYTES, Osc133Mark, OscEvent, SeqId};
 use hmac::{Hmac, Mac};
-#[cfg(feature = "mux")]
 use sha2::Sha256;
-#[cfg(feature = "mux")]
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
-#[cfg(feature = "mux")]
 use subtle::ConstantTimeEq;
 
-/// Checks an `OSC 8` hyperlink against scheme, Bidi, and visible-host spoofing rules.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Osc8Verdict {
-    Allow,
-    NeedsConfirmHostMismatch {
-        display_host: String,
-        target_host: String,
-    },
-    Blocked(&'static str),
-}
-
-/// Maximum byte length accepted for an `OSC 8` hyperlink URI.
-const MAX_OSC8_URI_BYTES: usize = 4_096;
 /// Maximum byte length accepted for an `OSC 7577` resume identifier.
-#[cfg(feature = "mux")]
 const MAX_OSC7577_RESUME_ID_BYTES: usize = 256;
-
-/// Validates an `OSC 8` hyperlink target URI and visible label.
-pub fn validate_osc8_link(uri: &str, visible_label: &str) -> Osc8Verdict {
-    if visible_label.len() > MAX_OSC_PAYLOAD_BYTES {
-        return Osc8Verdict::Blocked("uri_too_long");
-    }
-    if visible_label.chars().any(char::is_control) {
-        return Osc8Verdict::Blocked("unsafe_uri");
-    }
-    let trimmed = uri.trim();
-    if trimmed.len() > MAX_OSC8_URI_BYTES {
-        return Osc8Verdict::Blocked("uri_too_long");
-    }
-    if trimmed.is_empty()
-        || trimmed.contains('\\')
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Osc8Verdict::Blocked("unsafe_uri");
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("javascript:")
-        || lower.starts_with("data:")
-        || lower.starts_with("smb://")
-        || lower.starts_with("file://\\\\")
-        || lower.starts_with("file:////")
-    {
-        return Osc8Verdict::Blocked("forbidden_scheme");
-    }
-    let is_http = lower.starts_with("https://") || lower.starts_with("http://");
-    let is_file = lower.starts_with("file://");
-    let is_sharbh = lower.starts_with("sharbh://v1/");
-    if !is_http && !is_file && !is_sharbh {
-        return Osc8Verdict::Blocked("unsupported_scheme");
-    }
-    if let Some((_, rest)) = lower.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-        if authority.contains('@') {
-            return Osc8Verdict::Blocked("unsafe_uri");
-        }
-        if is_file {
-            if !authority.is_empty() && authority != "localhost" {
-                return Osc8Verdict::Blocked("remote_file_host");
-            }
-            let path_part = rest
-                .split_once('/')
-                .map(|(_, p)| p)
-                .unwrap_or("")
-                .split(['?', '#'])
-                .next()
-                .unwrap_or("");
-            if path_part.split('/').any(|seg| seg == "..")
-                || path_part.contains("%2e")
-                || path_part.contains("%2f")
-                || path_part.contains("%5c")
-                || path_part.contains("%00")
-                || path_part.contains("%0d")
-                || path_part.contains("%0a")
-            {
-                return Osc8Verdict::Blocked("unsafe_uri");
-            }
-        }
-    }
-    if is_http && extract_url_host(&lower).is_none() {
-        return Osc8Verdict::Blocked("unsafe_uri");
-    }
-    if contains_bidi_control(uri) || contains_bidi_control(visible_label) {
-        return Osc8Verdict::Blocked("bidi_control_character");
-    }
-    if let (Some(target_host), Some(display_host)) = (
-        extract_url_host(&lower),
-        extract_display_host(&visible_label.to_ascii_lowercase()),
-    ) && target_host != display_host
-    {
-        return Osc8Verdict::NeedsConfirmHostMismatch {
-            display_host,
-            target_host,
-        };
-    }
-    Osc8Verdict::Allow
-}
 
 fn contains_bidi_control(text: &str) -> bool {
     text.chars().any(crate::is_invisible_format)
 }
 
-#[cfg(feature = "mux")]
 fn sanitize_osc_text(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
         .collect()
 }
 
-fn extract_url_host(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.contains('@') {
-        return None;
-    }
-    let is_valid_port = |p: &str| {
-        (1..=5).contains(&p.len())
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && p.parse::<u16>().is_ok_and(|port| port > 0)
-    };
-    let host = if let Some(after_open) = authority.strip_prefix('[') {
-        let (bracketed, trailing) = after_open.split_once(']')?;
-        if !trailing.is_empty() && !trailing.strip_prefix(':').is_some_and(is_valid_port) {
-            return None;
-        }
-        bracketed
-    } else if let Some((h, port_str)) = authority.split_once(':') {
-        if !is_valid_port(port_str) {
-            return None;
-        }
-        h
-    } else {
-        authority
-    };
-    let host = host.trim_end_matches('.');
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_owned())
-    }
-}
-
-fn extract_display_host(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = if host_port.starts_with('[') {
-        let (bracketed, _) = host_port.split_once(']')?;
-        bracketed.trim_start_matches('[')
-    } else {
-        host_port.split(':').next()?
-    };
-    let host = host.trim_end_matches('.');
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_owned())
-    }
-}
-
-/// Filters hostile terminal escape sequences and caps `DA`/`DSR` replies at `4 KiB`.
-#[derive(Debug)]
-pub struct EscapeGuard {
-    pub allow_osc52_write: bool,
-    da_dsr_reply_bytes: usize,
-    last_fg_pgid: u32,
-}
-
-impl Default for EscapeGuard {
-    fn default() -> Self {
-        Self::new(false)
-    }
-}
-
-impl EscapeGuard {
-    /// Creates an escape guard (`allow_osc52_write` defaults to `false` on agent panes).
-    pub fn new(allow_osc52_write: bool) -> Self {
-        Self {
-            allow_osc52_write,
-            da_dsr_reply_bytes: 0,
-            last_fg_pgid: 0,
-        }
-    }
-
-    /// Returns `true` when a Kitty graphics payload transmission mode is allowed (`t=d` only).
-    pub fn allow_kitty_transmission(mode: char) -> bool {
-        mode == 'd'
-    }
-
-    /// Blocks `OSC 52;?` reads permanently and gates writes by `allow_osc52_write` (`64 KiB` cap).
-    pub fn allow_osc52(&self, payload: &str) -> bool {
-        if !self.allow_osc52_write || payload.len() > 65_536 {
-            return false;
-        }
-        if payload.contains('\x1b') || payload.contains('\x07') || payload.contains('\0') {
-            return false;
-        }
-        let Some((target, data)) = payload.split_once(';') else {
-            return false;
-        };
-        if !target
-            .trim()
-            .bytes()
-            .all(|b| matches!(b, b'c' | b'p' | b'q' | b's' | b'0'..=b'7'))
-        {
-            return false;
-        }
-        if data.split(';').any(|seg| seg.trim().starts_with('?')) {
-            return false;
-        }
-        data.trim()
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-    }
-
-    /// Rejects information-leak queries (`CSI 14/16/18/19/20/21t`, `XTVERSION`, `DECRQSS`, `XTGETTCAP`, `OSC 4/10..19/52`).
-    pub fn is_blocked_query(seq: &str) -> bool {
-        if has_blocked_csi_t_query(seq)
-            || seq.contains("\x1b[>q")
-            || seq.contains("\x1b[>0q")
-            || seq.contains("\u{009B}>q")
-            || seq.contains("\u{009B}>0q")
-            || seq.contains("P$q")
-            || seq.contains("P+q")
-            || seq.contains("\u{0090}$q")
-            || seq.contains("\u{0090}+q")
-        {
-            return true;
-        }
-        let osc_body = seq
-            .strip_prefix("\x1b]")
-            .or_else(|| seq.strip_prefix('\u{009D}'))
-            .or_else(|| seq.strip_prefix(']'))
-            .unwrap_or(seq);
-        if let Some((code, rest)) = osc_body.split_once(';') {
-            let trimmed_code = code.trim();
-            if matches!(
-                trimmed_code,
-                "4" | "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" | "18" | "19" | "52"
-            ) && rest.split(';').any(|param| param.trim().starts_with('?'))
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Flushes the `DA`/`DSR` reply budget on `fg_pgid` transition.
-    pub fn observe_fg_pgid(&mut self, pgid: u32) {
-        if pgid != self.last_fg_pgid {
-            self.last_fg_pgid = pgid;
-            self.da_dsr_reply_bytes = 0;
-        }
-    }
-
-    /// Consumes reply budget bytes and returns `false` when the `4 KiB` cap is reached.
-    pub fn try_queue_da_dsr_reply(&mut self, bytes: usize) -> bool {
-        if self.da_dsr_reply_bytes.saturating_add(bytes) > DA_DSR_REPLY_CAP_BYTES {
-            return false;
-        }
-        self.da_dsr_reply_bytes += bytes;
-        true
-    }
-}
-
 /// Pure-Rust OSC parser enforcing `MAX_OSC_PAYLOAD_BYTES` (`4,096 B`) before UTF-8 decode.
-#[cfg(feature = "mux")]
 pub struct BoundedOscParser {
     session_cookie: [u8; 16],
     hmac_key: [u8; 32],
@@ -289,7 +29,6 @@ pub struct BoundedOscParser {
     pub dropped_unauth_7501: u64,
 }
 
-#[cfg(feature = "mux")]
 impl BoundedOscParser {
     /// Creates a bounded parser bound to one session cookie and `OSC 7577` HMAC key.
     pub fn new(session_cookie: [u8; 16], hmac_key: [u8; 32]) -> Self {
@@ -460,40 +199,6 @@ impl BoundedOscParser {
     }
 }
 
-/// Finds the first `CSI` introducer, either 7-bit `ESC [` or C1 `U+009B`.
-fn find_csi_introducer(seq: &str) -> Option<usize> {
-    match (seq.find("\x1b["), seq.find('\u{009B}')) {
-        (Some(esc), Some(c1)) => Some(esc.min(c1)),
-        (esc, c1) => esc.or(c1),
-    }
-}
-
-/// Scans every `CSI` in order and reports a blocked `14/16/18/19/20/21 t` window query.
-fn has_blocked_csi_t_query(seq: &str) -> bool {
-    let mut rest = seq;
-    while let Some(idx) = find_csi_introducer(rest) {
-        let prefix_len = if rest[idx..].starts_with("\x1b[") {
-            2
-        } else {
-            '\u{009B}'.len_utf8()
-        };
-        let after = &rest[idx + prefix_len..];
-        let param_len = after
-            .bytes()
-            .take_while(|b| b.is_ascii_digit() || *b == b';')
-            .count();
-        if param_len > 0 && after.as_bytes().get(param_len) == Some(&b't') {
-            let first = after[..param_len].split(';').next().unwrap_or("");
-            if matches!(first, "14" | "16" | "18" | "19" | "20" | "21") {
-                return true;
-            }
-        }
-        rest = &after[param_len..];
-    }
-    false
-}
-
-#[cfg(feature = "mux")]
 fn parse_osc133(body: &str, seq_id: SeqId, command_offset: ByteOffset) -> Option<OscEvent> {
     let mark = match body.as_bytes().first()? {
         b'A' => Osc133Mark::PromptStart,
@@ -515,7 +220,6 @@ fn parse_osc133(body: &str, seq_id: SeqId, command_offset: ByteOffset) -> Option
     })
 }
 
-#[cfg(feature = "mux")]
 fn parse_osc7(body: &str, seq_id: SeqId) -> Option<OscEvent> {
     if body.is_empty()
         || body.len() > 1024
@@ -558,7 +262,6 @@ fn parse_osc7(body: &str, seq_id: SeqId) -> Option<OscEvent> {
     })
 }
 
-#[cfg(feature = "mux")]
 fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_owned();
@@ -570,7 +273,6 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     s[..end].to_owned()
 }
 
-#[cfg(feature = "mux")]
 fn decode_hex_16(hex: &str) -> Option<[u8; 16]> {
     if hex.len() != 32 {
         return None;
@@ -583,7 +285,6 @@ fn decode_hex_16(hex: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-#[cfg(feature = "mux")]
 fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 {
         return None;
@@ -596,7 +297,6 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-#[cfg(feature = "mux")]
 const fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -611,31 +311,8 @@ mod osc_hardening_tests {
     use super::*;
 
     #[test]
-    fn osc8_and_osc7_block_encoded_slashes_crlf_and_malformed_brackets() {
-        assert_eq!(
-            validate_osc8_link("file:///work/..%2fetc/passwd", "open"),
-            Osc8Verdict::Blocked("unsafe_uri")
-        );
-        assert_eq!(
-            validate_osc8_link("file:///work/a%0d%0ab", "open"),
-            Osc8Verdict::Blocked("unsafe_uri")
-        );
-        assert_eq!(
-            validate_osc8_link("https://[::1]evil/path", "open"),
-            Osc8Verdict::Blocked("unsafe_uri")
-        );
-        assert_eq!(
-            validate_osc8_link("https://example.com:0/path", "open"),
-            Osc8Verdict::Blocked("unsafe_uri")
-        );
-        assert_eq!(
-            validate_osc8_link("https://[::1]:8443/path", "open"),
-            Osc8Verdict::Allow
-        );
-        #[cfg(feature = "mux")]
-        {
-            assert!(parse_osc7("file:///tmp/dir%0d%0a", SeqId(1)).is_none());
-            assert!(parse_osc7("file:///tmp/clean", SeqId(1)).is_some());
-        }
+    fn osc7_blocks_encoded_slashes_and_crlf() {
+        assert!(parse_osc7("file:///tmp/dir%0d%0a", SeqId(1)).is_none());
+        assert!(parse_osc7("file:///tmp/clean", SeqId(1)).is_some());
     }
 }

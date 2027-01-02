@@ -40,11 +40,14 @@ pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor", "srx-pty", "srx-web
 
 /// Layer 0 fallback redactor hook files checked for `K-INV-12` marker parity.
 pub const LAYER0_HOOK_FILES: &[&str] = &[
-    "crates/srx-editor/src/hooks.rs",
-    "crates/srx-pty/src/hooks.rs",
-    "crates/srx-webview/src/hooks.rs",
+    "apps/granth/src/hooks.rs",
+    "apps/shankh/src/hooks.rs",
+    "apps/netrh/src/hooks.rs",
     "crates/srx-kit/src/hooks.rs",
 ];
+
+/// Path-linked Layer 0 app submodules required for workspace builds (`ADR-0056`).
+pub const REQUIRED_APP_SUBMODULES: &[&str] = &["apps/granth", "apps/shankh", "apps/netrh"];
 
 /// Tokens forbidden in non-comment code lines under `crates/srx-webview/src/`.
 pub const FORBIDDEN_WEBVIEW_TOKENS: &[&str] = &[
@@ -76,12 +79,18 @@ pub const APP_SUBMODULE_DIRS: &[(&str, &str)] = &[
     ("apps/sabha", "srx-collab"),
 ];
 
-/// Verifies initialized `apps/<name>` submodules carry Apache-2.0 `LICENSE` and zero Track B deps.
+/// Verifies initialized `apps/<name>` submodules carry Apache-2.0 `LICENSE` and zero Track B deps,
+/// and requires path-linked Core 4 app submodules to be initialized.
 pub fn check_app_submodules_layout(repo_root: &Path) -> Result<(), String> {
     let mut violations = Vec::new();
     for &(rel_dir, _primary_crate) in APP_SUBMODULE_DIRS {
         let sub_dir = repo_root.join(rel_dir);
         if !sub_dir.join(".git").exists() {
+            if REQUIRED_APP_SUBMODULES.contains(&rel_dir) {
+                violations.push(format!(
+                    "{rel_dir} is not initialized; run: git submodule update --init apps/granth apps/shankh apps/netrh"
+                ));
+            }
             continue;
         }
         let license_path = sub_dir.join("LICENSE");
@@ -214,12 +223,17 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(),
     Ok(())
 }
 
-/// Scans `crates/srx-webview/src/` code lines (skipping `//` comments) for forbidden vault
-/// custody and unstructured `eprintln!` calls, and confirms `TrustedChromeVault` lives in `srxd`.
+/// Scans `crates/srx-webview/src/` and `apps/netrh/src/` code lines (skipping `//` comments)
+/// for forbidden vault custody and unstructured `eprintln!` calls, and confirms
+/// `TrustedChromeVault` lives in `srxd`.
 pub fn check_layer1_webview_walls(repo_root: &Path) -> Result<(), String> {
-    let webview_src = repo_root.join("crates/srx-webview/src");
     let mut files = Vec::new();
-    collect_rs_files(&webview_src, &mut files)?;
+    for rel_dir in ["crates/srx-webview/src", "apps/netrh/src"] {
+        let dir = repo_root.join(rel_dir);
+        if dir.is_dir() {
+            collect_rs_files(&dir, &mut files)?;
+        }
+    }
     files.sort();
     let mut violations = Vec::new();
     for path in files {

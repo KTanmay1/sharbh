@@ -1,6 +1,8 @@
 //! Normative `srx-pty` types, constants, and `CMD_*` opcodes aligned with `specs/pty.md`.
 
+#[cfg(feature = "mux")]
 use serde::{Deserialize, Serialize};
+pub use shankh::types::*;
 #[cfg(feature = "mux")]
 pub use srx_proto::{
     ByteOffset, ChildExitStatus, ContentDigest, IdempotencyKey, PackedCell, PackedViewportFrameV1,
@@ -9,39 +11,6 @@ pub use srx_proto::{
 };
 #[cfg(feature = "mux")]
 use thiserror::Error;
-
-/// Hard byte cap for one OSC payload before UTF-8 decode.
-pub const MAX_OSC_PAYLOAD_BYTES: usize = 4_096;
-
-/// Hard byte cap for one `HandoverFrame` VT grid blob (`4 MiB`).
-pub const MAX_HANDOVER_BLOB_BYTES: usize = 4 * 1024 * 1024;
-
-/// Instant cancel deadline in milliseconds (`SIGINT` -> `SIGTERM` -> `SIGKILL`).
-pub const CANCEL_BUDGET_MS: u64 = 200;
-
-/// Default LRU inline image cache cap per workspace group (`64 MiB`).
-pub const DEFAULT_IMAGE_STORAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
-
-/// `FlowControl` high watermark in unread bytes (`100 KB`).
-pub const HIGH_WATER_BYTES: usize = 102_400;
-
-/// `FlowControl` low watermark in unread bytes (`5 KB`).
-pub const LOW_WATER_BYTES: usize = 5_120;
-
-/// Per-PTY write queue cap (`16 MiB`).
-pub const WRITE_QUEUE_CAP_BYTES: usize = 16 * 1024 * 1024;
-
-/// Per-session `DA`/`DSR` reply buffer cap (`4 KiB`).
-pub const DA_DSR_REPLY_CAP_BYTES: usize = 4_096;
-
-/// Maximum terminal grid columns accepted by `srx-pty`.
-pub const MAX_GRID_COLS: u16 = 512;
-
-/// Maximum terminal grid rows accepted by `srx-pty`.
-pub const MAX_GRID_ROWS: u16 = 256;
-
-/// Maximum byte slice accepted per `VtActorHandle::advance` or `fenced_write` call (`64 KiB`).
-pub const MAX_VT_ADVANCE_BYTES: usize = 64 * 1024;
 
 /// Normative `srx-pty` RPC command kinds (`RpcEnvelope::kind`).
 #[cfg(feature = "mux")]
@@ -68,27 +37,6 @@ pub const CMD_OPEN_VIEWPORT_SHM: u16 = 0x000A;
 pub const CMD_REBIND_VIEWPORT_SHM: u16 = 0x000B;
 #[cfg(feature = "mux")]
 pub const CMD_ADOPT_HANDOVER: u16 = 0x000C;
-
-/// Terminal grid dimensions in cells and optional pixels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GridSize {
-    pub cols: u16,
-    pub rows: u16,
-    pub cell_width_px: u16,
-    pub cell_height_px: u16,
-}
-
-impl Default for GridSize {
-    fn default() -> Self {
-        Self {
-            cols: 80,
-            rows: 24,
-            cell_width_px: 8,
-            cell_height_px: 16,
-        }
-    }
-}
 
 /// Owned screen snapshot safe to send across threads and `AccessKit` buffers.
 #[cfg(feature = "mux")]
@@ -286,33 +234,6 @@ pub struct StdinWaitPrompt {
     pub suggested_choices: Vec<String>,
 }
 
-/// Inline terminal image protocol negotiated by `VtBackend`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InlineImageProtocol {
-    KittyGraphics,
-    Iterm2Osc1337,
-}
-
-/// Per-workspace-group LRU image cache policy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImageStorageConfig {
-    pub image_storage_limit_bytes: u64,
-    pub allow_osc1337_fallback: bool,
-    pub evict_lru: bool,
-}
-
-impl Default for ImageStorageConfig {
-    fn default() -> Self {
-        Self {
-            image_storage_limit_bytes: DEFAULT_IMAGE_STORAGE_LIMIT_BYTES,
-            allow_osc1337_fallback: true,
-            evict_lru: true,
-        }
-    }
-}
-
 /// Summary row displayed by `srx ps`.
 #[cfg(feature = "mux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -323,26 +244,6 @@ pub struct SessionSummary {
     pub state: AgentState,
     pub last_seq_id: SeqId,
     pub hibernated: bool,
-}
-
-/// Flow-control watermark state for bounded PTY reads.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct FlowControlState {
-    pub unread_bytes: usize,
-    pub paused: bool,
-}
-
-impl FlowControlState {
-    /// Updates unread byte count and toggles pause at `100 KB` / `5 KB` watermarks.
-    pub fn record_unread(&mut self, bytes: usize) -> bool {
-        self.unread_bytes = bytes;
-        if self.unread_bytes >= HIGH_WATER_BYTES {
-            self.paused = true;
-        } else if self.unread_bytes <= LOW_WATER_BYTES {
-            self.paused = false;
-        }
-        self.paused
-    }
 }
 
 /// Structured error codes returned across `srx-pty` IPC.
