@@ -1822,10 +1822,15 @@ impl TuiApp {
 
     /// Returns the sanitized one-line summary for the active optical `SyncFrontier` sheet.
     pub fn optical_frontier_summary(&self) -> Option<String> {
+        let is_airgap = self.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal;
         self.optical_frontier
             .as_ref()
             .filter(|sheet| sheet.validate().is_ok())
-            .map(srx_kit::OpticalFrontierSurfaceView::summary_line)
+            .map(|sheet| {
+                let mut effective = sheet.clone();
+                effective.airgap_enforced |= is_airgap;
+                effective.summary_line()
+            })
     }
 
     /// Updates the displayed Shared Artifacts view while enforcing `AirgapLocal` precedence.

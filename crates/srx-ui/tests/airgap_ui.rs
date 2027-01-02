@@ -719,3 +719,30 @@ fn desktop_dtn_overflow_and_unknown_transport_fail_closed_via_srx_kit() {
     assert_eq!(shell.dtn_spool_summary(), None);
     assert!(shell.proximity_disclosures().is_empty());
 }
+
+#[test]
+fn desktop_optical_frontier_read_paths_reflect_live_airgap_override() {
+    let mut shell = DesktopShell::new(
+        Box::new(HeadlessDesktopBackend::default()),
+        false,
+        ThemeId::SharbhDark,
+    );
+    shell.set_airgap_posture(EgressTier::LanVpnMesh, HostRadioAdvisory::Clear);
+    let sheet = srx_kit::OpticalFrontierSurfaceView {
+        workspace_id: "sharbh-main".to_owned(),
+        repo_head_short: "e2bd4ded".to_owned(),
+        frame_count: 2,
+        signature_verified: false,
+        airgap_enforced: false,
+    };
+    assert!(shell.apply_optical_frontier(sheet).is_ok());
+
+    let before = shell.optical_frontier_summary().unwrap_or_default();
+    assert!(!before.contains(" AIRGAP"));
+    assert!(!shell.posture_badges().iter().any(|b| b.contains(" AIRGAP")));
+
+    shell.airgap_view.egress_tier = EgressTier::AirgapLocal;
+    let after = shell.optical_frontier_summary().unwrap_or_default();
+    assert!(after.contains(" AIRGAP"));
+    assert!(shell.posture_badges().iter().any(|b| b.contains(" AIRGAP")));
+}

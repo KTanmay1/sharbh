@@ -751,3 +751,28 @@ fn tui_disclosures_and_header_fail_closed_on_direct_dtn_and_disclosure_mutation(
         assert!(text.contains("srxbundle"));
     }
 }
+
+#[test]
+fn tui_optical_frontier_read_paths_reflect_live_airgap_override()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut app = TuiApp::new();
+    app.set_airgap_posture(EgressTier::LanVpnMesh, HostRadioAdvisory::Clear);
+    let sheet = srx_kit::OpticalFrontierSurfaceView {
+        workspace_id: "sharbh-main".to_owned(),
+        repo_head_short: "e2bd4ded".to_owned(),
+        frame_count: 2,
+        signature_verified: false,
+        airgap_enforced: false,
+    };
+    assert!(app.apply_optical_frontier(sheet).is_ok());
+
+    let before = app.optical_frontier_summary().unwrap_or_default();
+    assert!(!before.contains(" AIRGAP"));
+    assert!(!render_header_text(&app)?.contains(" AIRGAP"));
+
+    app.airgap_view.egress_tier = EgressTier::AirgapLocal;
+    let after = app.optical_frontier_summary().unwrap_or_default();
+    assert!(after.contains(" AIRGAP"));
+    assert!(render_header_text(&app)?.contains(" AIRGAP"));
+    Ok(())
+}
