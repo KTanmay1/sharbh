@@ -2167,7 +2167,7 @@ pub fn parse_gguf_header(path: &Path) -> Result<GgufHeaderSummary, LlmError> {
     let block_count = if arch == "nanbeige" {
         let loops = find_arch_u32("num_loops").unwrap_or(1).max(1);
         raw_block_count.map(|b| b.saturating_mul(loops))
-    } else if matches!(arch.as_str(), "hy_v3" | "mimo2") {
+    } else if matches!(arch.as_str(), "hy_v3" | "mimo2" | "step35") {
         let nextn = find_arch_u32("nextn_predict_layers").unwrap_or(0);
         raw_block_count.map(|b| if nextn < b { b - nextn } else { b })
     } else {
@@ -2573,12 +2573,16 @@ pub fn effective_kv_layer_tokens_for_range(
                         | "cohere2moe"
                         | "ergo"
                         | "muse-glimmer"
+                        | "laguna"
                 )
                 .then_some(4)
             })
             .or_else(|| (summary.architecture == "gpt-oss").then_some(2))
             .or_else(|| (summary.architecture == "plamo3").then_some(8));
-        let dense_first = matches!(summary.architecture.as_str(), "smallthinker" | "cohere2moe");
+        let dense_first = matches!(
+            summary.architecture.as_str(),
+            "smallthinker" | "cohere2moe" | "laguna"
+        );
         let mut total = 0u128;
         for layer_idx in start_layer..end_layer {
             let is_sliding = pattern.is_none_or(|p| {
@@ -4154,6 +4158,56 @@ mod tests {
         assert_eq!(
             super::effective_kv_layer_tokens_for_range(&mimo_summary, 0, 3, 16_384),
             2 * swa_cap_1024 + 16_384
+        );
+
+        let step_path = tmp_path("step35-nextn-swa");
+        write_synthetic_gguf(
+            &step_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("step35")),
+                ("step35.block_count", KvVal::U32(5)),
+                ("step35.nextn_predict_layers", KvVal::U32(2)),
+                ("step35.embedding_length", KvVal::U32(1_024)),
+                ("step35.attention.head_count", KvVal::U32(8)),
+                ("step35.attention.head_count_kv", KvVal::U32(2)),
+                ("step35.attention.sliding_window", KvVal::U32(1_024)),
+                (
+                    "step35.attention.sliding_window_pattern",
+                    KvVal::BoolArr(&[true, false, true, true, false]),
+                ),
+            ],
+        );
+        let step_summary =
+            parse_gguf_header(&step_path).unwrap_or_else(|e| panic!("parse step35: {e}"));
+        let _ = std::fs::remove_file(&step_path);
+        assert_eq!(step_summary.block_count, Some(3));
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&step_summary, 0, 3, 16_384),
+            2 * swa_cap_1024 + 16_384
+        );
+
+        let laguna_path = tmp_path("laguna-default-swa");
+        write_synthetic_gguf(
+            &laguna_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("laguna")),
+                ("laguna.block_count", KvVal::U32(4)),
+                ("laguna.embedding_length", KvVal::U32(1_024)),
+                ("laguna.attention.head_count", KvVal::U32(8)),
+                ("laguna.attention.head_count_kv", KvVal::U32(2)),
+                ("laguna.attention.sliding_window", KvVal::U32(1_024)),
+            ],
+        );
+        let laguna_summary =
+            parse_gguf_header(&laguna_path).unwrap_or_else(|e| panic!("parse laguna: {e}"));
+        let _ = std::fs::remove_file(&laguna_path);
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&laguna_summary, 0, 4, 16_384),
+            3 * swa_cap_1024 + 16_384
         );
     }
 
