@@ -3,9 +3,16 @@
 use crate::{AutonomyMode, ConfigLayer, EgressTier, KernelError, SandboxTier};
 use serde::{Deserialize, Serialize};
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
-use srx_proto::{LlmEngineMode, LlmKvQuant, StandardProfile};
+pub use srx_proto::{
+    ConfigSyncScope, LlmEngineMode, LlmKvQuant, MAX_CONFIG_SYNC_KEY_BYTES, StandardProfile,
+    classify_config_sync_scope,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
+
+/// Maximum flattened leaf keys returned by [`classify_config_toml_scopes`].
+pub const MAX_CONFIG_SYNC_KEYS: usize = 512;
+const MAX_CONFIG_TOML_DEPTH: usize = 8;
 
 const MAX_SWARM_ALIASES: usize = 128;
 const MAX_MODEL_PRESETS: usize = 64;
@@ -1419,6 +1426,59 @@ pub fn repo_config_toml_to_jcs(raw_toml: &str) -> Result<String, KernelError> {
         }
     }
     crate::to_jcs(&serde_json::Value::Object(map))
+}
+
+fn flatten_toml_scopes(
+    table: &toml::map::Map<String, toml::Value>,
+    prefix: &str,
+    depth: usize,
+    out: &mut BTreeMap<String, ConfigSyncScope>,
+) -> Result<(), KernelError> {
+    if depth > MAX_CONFIG_TOML_DEPTH {
+        return Err(KernelError::ConfigWeakenDenied(format!(
+            "config nesting depth exceeds {MAX_CONFIG_TOML_DEPTH}"
+        )));
+    }
+    for (k, v) in table {
+        let key = if prefix.is_empty() {
+            k.to_ascii_lowercase()
+        } else {
+            format!("{prefix}.{}", k.to_ascii_lowercase())
+        };
+        if let Some(sub) = v.as_table() {
+            flatten_toml_scopes(sub, &key, depth + 1, out)?;
+        } else {
+            if out.len() >= MAX_CONFIG_SYNC_KEYS {
+                return Err(KernelError::ConfigWeakenDenied(format!(
+                    "config key count exceeds {MAX_CONFIG_SYNC_KEYS}"
+                )));
+            }
+            out.insert(key.clone(), classify_config_sync_scope(&key));
+        }
+    }
+    Ok(())
+}
+
+/// Parses a bounded TOML config string and classifies every leaf key into [`ConfigSyncScope`].
+pub fn classify_config_toml_scopes(
+    raw: &str,
+) -> Result<BTreeMap<String, ConfigSyncScope>, KernelError> {
+    if raw.len() > MAX_CONFIG_TOML_BYTES {
+        return Err(KernelError::ConfigWeakenDenied(format!(
+            "config TOML size {} exceeds {MAX_CONFIG_TOML_BYTES}",
+            raw.len()
+        )));
+    }
+    let root: toml::Value = toml::from_str(raw)
+        .map_err(|e| KernelError::ConfigWeakenDenied(format!("malformed TOML: {e}")))?;
+    let Some(table) = root.as_table() else {
+        return Err(KernelError::ConfigWeakenDenied(
+            "config root must be a TOML table".into(),
+        ));
+    };
+    let mut out = BTreeMap::new();
+    flatten_toml_scopes(table, "", 0, &mut out)?;
+    Ok(out)
 }
 
 /// Updates `[llm] engine` in a TOML document using `toml_edit`, preserving formatting.
@@ -5545,6 +5605,78 @@ favorites = ["Dashboard"]
         let combined_mdm = r#"{"egress":"AirgapLocal","host_discovery.enabled":false}"#;
         let axes = DefaultConfigResolver.resolve(Some(combined_mdm), None, None, None, false)?;
         assert_eq!(axes.egress, EgressTier::AirgapLocal);
+        Ok(())
+    }
+
+    #[test]
+    fn classify_config_toml_scopes_flattens_and_bounds() -> Result<(), KernelError> {
+        let raw = r#"
+[surface]
+theme = "dark"
+[ui]
+density = "compact"
+secret = "nope"
+[agent]
+compact_buffer = 16000
+[pty]
+clipboard_read = false
+[sandbox]
+tier = "tier2"
+[llm.local]
+server_path = "/opt/llama-server"
+[secrets]
+token = "redacted"
+[custom]
+experimental = true
+"#;
+        let scopes = classify_config_toml_scopes(raw)?;
+        assert_eq!(
+            scopes.get("surface.theme"),
+            Some(&ConfigSyncScope::AppearanceWallboard)
+        );
+        assert_eq!(
+            scopes.get("ui.density"),
+            Some(&ConfigSyncScope::AppearanceWallboard)
+        );
+        assert_eq!(
+            scopes.get("ui.secret"),
+            Some(&ConfigSyncScope::SensitiveVault)
+        );
+        assert_eq!(
+            scopes.get("agent.compact_buffer"),
+            Some(&ConfigSyncScope::Workspace)
+        );
+        assert_eq!(
+            scopes.get("pty.clipboard_read"),
+            Some(&ConfigSyncScope::Workspace)
+        );
+        assert_eq!(
+            scopes.get("sandbox.tier"),
+            Some(&ConfigSyncScope::LocalOnly)
+        );
+        assert_eq!(
+            scopes.get("llm.local.server_path"),
+            Some(&ConfigSyncScope::LocalOnly)
+        );
+        assert_eq!(
+            scopes.get("secrets.token"),
+            Some(&ConfigSyncScope::SensitiveVault)
+        );
+        assert_eq!(
+            scopes.get("custom.experimental"),
+            Some(&ConfigSyncScope::LocalOnly)
+        );
+
+        // Enforce nesting depth cap.
+        let deep = "[a.b.c.d.e.f.g.h.i.j]\nk = 1\n";
+        assert!(classify_config_toml_scopes(deep).is_err());
+
+        // Enforce leaf key count cap.
+        let mut many = String::from("[custom]\n");
+        for i in 0..=MAX_CONFIG_SYNC_KEYS {
+            many.push_str(&format!("k{i} = {i}\n"));
+        }
+        assert!(classify_config_toml_scopes(&many).is_err());
         Ok(())
     }
 }

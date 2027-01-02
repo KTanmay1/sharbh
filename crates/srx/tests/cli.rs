@@ -2132,3 +2132,68 @@ fn config_show_provenance_policy_explain_live_and_kebab_aliases()
     let _ = std::fs::remove_dir_all(&dir);
     res
 }
+
+#[test]
+fn config_inspect_sync_scopes_classifies_keys_and_fails_closed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-config-sync-scopes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let cfg_path = dir.join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        r#"
+[surface]
+theme = "dark"
+[agent]
+compact_buffer = 8192
+[sandbox]
+tier = "tier2"
+[secrets]
+token = "redacted"
+[unknown]
+custom_flag = true
+"#,
+    )?;
+
+    let res = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let def_out = srx_cmd()
+            .args(["config", "inspect", "--defaults", "--sync-scopes", "--json"])
+            .output()?;
+        assert!(def_out.status.success());
+        let def_json: serde_json::Value = serde_json::from_slice(&def_out.stdout)?;
+        assert_eq!(
+            def_json["sync_scopes"]["surface.theme"],
+            "appearance_wallboard"
+        );
+        assert_eq!(def_json["sync_scopes"]["agent.compact_buffer"], "workspace");
+        assert_eq!(def_json["sync_scopes"]["sandbox.tier"], "local_only");
+        assert_eq!(
+            def_json["sync_scopes"]["secrets.keyring_backend"],
+            "sensitive_vault"
+        );
+
+        let file_out = srx_cmd()
+            .args(["config", "inspect", "--config"])
+            .arg(&cfg_path)
+            .args(["--sync-scopes", "--json"])
+            .output()?;
+        assert!(file_out.status.success());
+        let file_json: serde_json::Value = serde_json::from_slice(&file_out.stdout)?;
+        assert_eq!(file_json["sync_scopes"]["secrets.token"], "sensitive_vault");
+        assert_eq!(
+            file_json["sync_scopes"]["unknown.custom_flag"],
+            "local_only"
+        );
+
+        let plain_out = srx_cmd()
+            .args(["config", "show", "--defaults", "--json"])
+            .output()?;
+        assert!(plain_out.status.success());
+        let plain_json: serde_json::Value = serde_json::from_slice(&plain_out.stdout)?;
+        assert!(plain_json.get("sync_scopes").is_none());
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}

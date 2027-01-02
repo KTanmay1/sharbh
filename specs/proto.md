@@ -1376,6 +1376,14 @@ pub enum ConfigLayer {
     OrgMdm = 4,
 }
 
+/// Cross-device sync scope classification (`design/settings.md`, separate from `ConfigLayer`).
+pub enum ConfigSyncScope {
+    LocalOnly,
+    AppearanceWallboard,
+    Workspace,
+    SensitiveVault,
+}
+
 /// Canonical built-in agent execution mode (Plan and Explore stay read-only in Cedar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde_repr::Serialize_repr, serde_repr::Deserialize_repr)]
 #[repr(u8)]

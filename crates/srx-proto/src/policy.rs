@@ -211,6 +211,163 @@ pub enum ConfigLayer {
     OrgMdm = 4,
 }
 
+/// Maximum byte length allowed for a dotted config key classified by [`classify_config_sync_scope`].
+pub const MAX_CONFIG_SYNC_KEY_BYTES: usize = 128;
+
+/// Cross-device sync scope classification for `.srx/config.toml` keys (`design/settings.md`, Switchblade `overrides.tsv`).
+///
+/// Separate from frozen [`ConfigLayer`]. Unknown, malformed, or sensitive keys never auto-sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSyncScope {
+    LocalOnly,
+    AppearanceWallboard,
+    Workspace,
+    SensitiveVault,
+}
+
+impl ConfigSyncScope {
+    /// Returns the canonical snake_case identifier for this sync scope.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalOnly => "local_only",
+            Self::AppearanceWallboard => "appearance_wallboard",
+            Self::Workspace => "workspace",
+            Self::SensitiveVault => "sensitive_vault",
+        }
+    }
+
+    /// Returns `true` only for non-secret scopes eligible for automatic cross-device sync.
+    pub const fn allows_auto_sync(self) -> bool {
+        matches!(self, Self::AppearanceWallboard | Self::Workspace)
+    }
+
+    /// Returns `true` only for appearance/wallboard keys allowed on `TvKiosk` surfaces.
+    pub const fn allows_tv_kiosk(self) -> bool {
+        matches!(self, Self::AppearanceWallboard)
+    }
+
+    /// Maps auto-synced scopes onto their target [`crate::VaultId`].
+    pub const fn target_vault(self) -> Option<crate::VaultId> {
+        match self {
+            Self::AppearanceWallboard => Some(crate::VaultId::AppearanceWallboard),
+            Self::Workspace => Some(crate::VaultId::Workspace),
+            Self::LocalOnly | Self::SensitiveVault => None,
+        }
+    }
+}
+
+fn is_sensitive_segment(seg: &str) -> bool {
+    matches!(
+        seg,
+        "secret"
+            | "secrets"
+            | "token"
+            | "password"
+            | "api_key"
+            | "private_key"
+            | "seed"
+            | "signing_key"
+    )
+}
+
+/// Classifies one dotted config key into a fail-closed [`ConfigSyncScope`].
+///
+/// Malformed, oversized, invisible-character, or unknown keys fail closed to [`ConfigSyncScope::LocalOnly`].
+/// Secret-bearing segments always escalate to [`ConfigSyncScope::SensitiveVault`] even inside `ui.*` or `surface.*`.
+pub fn classify_config_sync_scope(raw_key: &str) -> ConfigSyncScope {
+    if raw_key.is_empty()
+        || raw_key.len() > MAX_CONFIG_SYNC_KEY_BYTES
+        || raw_key.chars().any(crate::is_invisible_or_control)
+    {
+        return ConfigSyncScope::LocalOnly;
+    }
+    if raw_key.starts_with('.') || raw_key.ends_with('.') || raw_key.contains("..") {
+        return ConfigSyncScope::LocalOnly;
+    }
+    if !raw_key
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return ConfigSyncScope::LocalOnly;
+    }
+    let key = raw_key.to_ascii_lowercase();
+
+    // 1. Sensitive vault escalation runs first so nested secrets never slip into auto-sync.
+    const SENSITIVE_EXACT: &[&str] = &[
+        "autonomy", "sandbox", "egress", "security", "secrets", "memory", "history", "auth",
+        "org_mdm",
+    ];
+    const SENSITIVE_PREFIXES: &[&str] = &[
+        "security.",
+        "security_policy.",
+        "policy.",
+        "secrets.",
+        "secret.",
+        "credentials.",
+        "credential.",
+        "history.",
+        "memory.",
+        "vault.",
+        "auth.",
+        "org_mdm.",
+    ];
+    if SENSITIVE_EXACT.contains(&key.as_str())
+        || SENSITIVE_PREFIXES.iter().any(|p| key.starts_with(p))
+        || key.split('.').any(is_sensitive_segment)
+    {
+        return ConfigSyncScope::SensitiveVault;
+    }
+
+    // 2. Host-specific local-only keys never sync across devices.
+    const LOCAL_EXACT: &[&str] = &[
+        "worktree", "remote", "daemon", "socket", "path", "paths", "proxy",
+    ];
+    const LOCAL_PREFIXES: &[&str] = &[
+        "sandbox.",
+        "worktree.",
+        "llm.local.",
+        "remote.",
+        "daemon.",
+        "host.",
+        "paths.",
+        "path.",
+        "socket.",
+        "sockets.",
+        "updater.",
+        "update.",
+        "proxy.",
+    ];
+    if LOCAL_EXACT.contains(&key.as_str()) || LOCAL_PREFIXES.iter().any(|p| key.starts_with(p)) {
+        return ConfigSyncScope::LocalOnly;
+    }
+
+    // 3. Appearance and wallboard preferences sync across all paired surfaces including TvKiosk.
+    const APPEARANCE_EXACT: &[&str] = &["theme", "cvd_safe", "density", "chrome_posture"];
+    const APPEARANCE_PREFIXES: &[&str] = &["surface.", "ui.", "theme.", "wallboard."];
+    if APPEARANCE_EXACT.contains(&key.as_str())
+        || APPEARANCE_PREFIXES.iter().any(|p| key.starts_with(p))
+    {
+        return ConfigSyncScope::AppearanceWallboard;
+    }
+
+    // 4. Explicit allowlist of non-secret workspace preferences (non-TvKiosk only).
+    const WORKSPACE_EXACT: &[&str] = &[
+        "agent.compact_buffer",
+        "agent.followup_mode",
+        "pty.clipboard_read",
+        "editor.tab_size",
+        "editor.line_numbers",
+        "editor.word_wrap",
+    ];
+    if WORKSPACE_EXACT.contains(&key.as_str()) {
+        return ConfigSyncScope::Workspace;
+    }
+
+    // 5. Fail closed for any unknown key.
+    ConfigSyncScope::LocalOnly
+}
+
 /// Canonical built-in agent execution mode (`Plan` and `Explore` stay read-only in `Cedar`).
 #[derive(
     Debug,
@@ -548,5 +705,96 @@ mod proximity_tests {
             ..base
         };
         assert!(!over.validate_timing(1_000));
+    }
+
+    #[test]
+    fn config_sync_scope_classifies_all_tiers_and_fails_closed() {
+        assert_eq!(
+            classify_config_sync_scope("surface.theme"),
+            ConfigSyncScope::AppearanceWallboard
+        );
+        assert_eq!(
+            classify_config_sync_scope("ui.density"),
+            ConfigSyncScope::AppearanceWallboard
+        );
+        assert!(ConfigSyncScope::AppearanceWallboard.allows_auto_sync());
+        assert!(ConfigSyncScope::AppearanceWallboard.allows_tv_kiosk());
+        assert_eq!(
+            ConfigSyncScope::AppearanceWallboard.target_vault(),
+            Some(crate::VaultId::AppearanceWallboard)
+        );
+
+        assert_eq!(
+            classify_config_sync_scope("agent.compact_buffer"),
+            ConfigSyncScope::Workspace
+        );
+        assert_eq!(
+            classify_config_sync_scope("pty.clipboard_read"),
+            ConfigSyncScope::Workspace
+        );
+        assert!(ConfigSyncScope::Workspace.allows_auto_sync());
+        assert!(!ConfigSyncScope::Workspace.allows_tv_kiosk());
+        assert_eq!(
+            ConfigSyncScope::Workspace.target_vault(),
+            Some(crate::VaultId::Workspace)
+        );
+
+        assert_eq!(
+            classify_config_sync_scope("sandbox.tier"),
+            ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            classify_config_sync_scope("llm.local.server_path"),
+            ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            classify_config_sync_scope("worktree.root"),
+            ConfigSyncScope::LocalOnly
+        );
+        assert!(!ConfigSyncScope::LocalOnly.allows_auto_sync());
+        assert_eq!(ConfigSyncScope::LocalOnly.target_vault(), None);
+
+        assert_eq!(
+            classify_config_sync_scope("security.autonomy"),
+            ConfigSyncScope::SensitiveVault
+        );
+        assert_eq!(
+            classify_config_sync_scope("secrets.keyring_backend"),
+            ConfigSyncScope::SensitiveVault
+        );
+        assert_eq!(
+            classify_config_sync_scope("ui.secret"),
+            ConfigSyncScope::SensitiveVault
+        );
+        assert_eq!(
+            classify_config_sync_scope("surface.api_key"),
+            ConfigSyncScope::SensitiveVault
+        );
+        assert!(!ConfigSyncScope::SensitiveVault.allows_auto_sync());
+        assert_eq!(ConfigSyncScope::SensitiveVault.target_vault(), None);
+
+        // Malformed, oversized, invisible/BiDi, and unknown keys fail closed to LocalOnly.
+        assert_eq!(classify_config_sync_scope(""), ConfigSyncScope::LocalOnly);
+        assert_eq!(
+            classify_config_sync_scope(".surface.theme"),
+            ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            classify_config_sync_scope("surface..theme"),
+            ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            classify_config_sync_scope("surface.theme\u{202E}"),
+            ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            classify_config_sync_scope("unknown.future_setting"),
+            ConfigSyncScope::LocalOnly
+        );
+        let long_key = alloc::format!("surface.{}", "a".repeat(MAX_CONFIG_SYNC_KEY_BYTES));
+        assert_eq!(
+            classify_config_sync_scope(&long_key),
+            ConfigSyncScope::LocalOnly
+        );
     }
 }

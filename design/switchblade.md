@@ -269,7 +269,7 @@ All Switchblade Wave 1, Wave 2, and live desktop push subscriber changes landed 
 
 ## Future Improvements
 
-* **Folded `v0.1.0` work:** Complete the `srx-proto` `plugin_id` fix and `WasmHostDispatcher` updates in [plugins.md](./plugins.md), `sync_scope` in [settings.md](./settings.md), and `proptest` state tests in `srx-kit` in [testing.md](./testing.md).
+* **Folded `v0.1.0` work (Implemented):** `validate_canonical_plugin_id` (`srx-proto`), `WasmHostDispatcher` lock release (`srx-wasm`, [plugins.md](./plugins.md)), `ConfigSyncScope` (`srx-proto`, `srx-kernel`, `srx config inspect`, [settings.md](./settings.md)), and `proptest` state sweeps (`srx-kit`, [testing.md](./testing.md)).
 * **Split `v0.2.0+` updater RFC (Implemented):** [design/updater.md](./updater.md) and [ADR-0043](../adr/0043-updater.md) ship Waves A–D, staged fleet rollouts, and hybrid PQC release signatures.
 * **Split Track B launcher addendum (`Proposed`, gated on `G0`, `G2`, `G14`):** `Active Pointer` stubs track [Tantrh/prangri ADR-0019](https://github.com/Tantrh/prangri/blob/main/adr/0019-desktop-launcher.md) and [Tantrh/shulni ADR-0015](https://github.com/Tantrh/shulni/blob/main/adr/0015-desktop-launcher-seam.md).
 * **Switchblade dossier (Implemented):** [dossiers/switchblade/README.md](../dossiers/switchblade/README.md) documents all six required analytical frameworks.

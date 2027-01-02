@@ -1570,6 +1570,7 @@ enum EnvActionCli {
 #[derive(Debug, Subcommand)]
 enum ConfigAction {
     /// Print effective configuration layers.
+    #[command(visible_alias = "inspect")]
     Show {
         #[arg(long)]
         defaults: bool,
@@ -1581,6 +1582,9 @@ enum ConfigAction {
         /// Optional OrgMdm JSON policy file for tighten-only provenance evaluation.
         #[arg(long)]
         org_mdm: Option<PathBuf>,
+        /// Include cross-device `ConfigSyncScope` classifications (`overrides.tsv` taxonomy).
+        #[arg(long)]
+        sync_scopes: bool,
         #[arg(long)]
         json: bool,
     },
@@ -5422,11 +5426,8 @@ fn cmd_doctor(
                 user_surface_toml.as_deref(),
                 None,
             );
-            let (effective_profile, effective_backdrop) = apply_org_mdm_to_doctor_fidelity(
-                morph_intent.profile,
-                backdrop_mode,
-                &surface_res,
-            );
+            let (effective_profile, effective_backdrop) =
+                apply_org_mdm_to_doctor_fidelity(morph_intent.profile, backdrop_mode, &surface_res);
             let surface_cfg = surface_res.config;
             let mut diag_ring = srx_kit::SrxCapRing::default();
             diag_ring.update_morph_clamp_diagnostic(srx_kit::MorphClampDiagnostic {
@@ -6063,6 +6064,45 @@ struct ConfigShowReport {
     provenance: ConfigProvenanceMap,
     sources: Vec<String>,
     rejected_repo_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    sync_scopes: std::collections::BTreeMap<String, &'static str>,
+}
+
+fn collect_config_sync_scopes(
+    defaults: bool,
+    user_config: Option<&Path>,
+) -> Result<std::collections::BTreeMap<String, &'static str>, String> {
+    const MAX_CFG_BYTES: u64 = 256 * 1024;
+    const BASELINE_KEYS: &[&str] = &[
+        "surface.theme",
+        "ui.density",
+        "agent.compact_buffer",
+        "agent.followup_mode",
+        "pty.clipboard_read",
+        "sandbox.tier",
+        "worktree.root",
+        "llm.local.server_path",
+        "remote.relay_url",
+        "security.autonomy",
+        "secrets.keyring_backend",
+    ];
+    let mut scopes = std::collections::BTreeMap::new();
+    for key in BASELINE_KEYS {
+        scopes.insert(
+            (*key).to_owned(),
+            srx_kernel::classify_config_sync_scope(key).as_str(),
+        );
+    }
+    if !defaults
+        && let Some(path) = user_config
+        && let Some(raw) = read_capped_utf8(path, MAX_CFG_BYTES)
+    {
+        let parsed = srx_kernel::classify_config_toml_scopes(&raw).map_err(|e| e.to_string())?;
+        for (k, scope) in parsed {
+            scopes.insert(k, scope.as_str());
+        }
+    }
+    Ok(scopes)
 }
 
 fn security_axes_to_jcs(axes: &srx_kernel::SecurityAxes) -> Result<String, String> {
@@ -6220,6 +6260,7 @@ fn resolve_config_with_provenance(
         },
         sources,
         rejected_repo_keys,
+        sync_scopes: std::collections::BTreeMap::new(),
     })
 }
 
@@ -6234,16 +6275,21 @@ fn cmd_config(
             repo,
             config,
             org_mdm,
+            sync_scopes,
             json,
         } => {
             let json = json || global_json;
             let resolved_cfg_path = config.or_else(user_config_path);
-            let report = resolve_config_with_provenance(
+            let mut report = resolve_config_with_provenance(
                 defaults,
                 repo.as_deref(),
                 resolved_cfg_path.as_deref(),
                 org_mdm.as_deref(),
             )?;
+            if sync_scopes {
+                report.sync_scopes =
+                    collect_config_sync_scopes(defaults, resolved_cfg_path.as_deref())?;
+            }
             if json {
                 println!(
                     "{}",
@@ -6273,6 +6319,12 @@ fn cmd_config(
                 rejected.extend(theme_ctx.rejected_repo_style_keys.iter().cloned());
                 if !rejected.is_empty() {
                     println!("rejected_repo_keys: {}", rejected.join(", "));
+                }
+                if !report.sync_scopes.is_empty() {
+                    println!("\nSync Scopes:");
+                    for (key, scope) in &report.sync_scopes {
+                        println!("  {key}: {scope}");
+                    }
                 }
                 let discovery =
                     client::fetch_host_discovery_status(&default_state_dir(), false, Some("cli"))
