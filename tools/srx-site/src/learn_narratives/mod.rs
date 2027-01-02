@@ -358,6 +358,72 @@ pub fn validate_flagship_narratives(repo_root: &Path) -> Result<(), SiteError> {
     Ok(())
 }
 
+const TRACK_ORDER: &[&str] = &[
+    "Containment and Policy",
+    "Agent Runtime and Budgets",
+    "Worktree and Provenance",
+    "Verification and Fuzzing",
+    "Transport and Air-Gap",
+    "Editor and Terminal",
+    "Orchestration and Review",
+    "CRDT and Collaboration",
+];
+
+/// Renders the zero-JS 3D Containment Labs hub grouped by engineering track.
+pub fn render_flagship_track_hub(
+    href: &dyn Fn(&str) -> String,
+    eyebrow: &str,
+    intro: &str,
+    zap_icon: &str,
+    arrow_icon: &str,
+) -> String {
+    let flagships: Vec<&'static GameNarrativeRecord> = all_narratives()
+        .filter(|r| r.kind == GameKind::Flagship)
+        .collect();
+    let mut tracks: Vec<&'static str> = TRACK_ORDER.to_vec();
+    let mut extras = BTreeSet::new();
+    for rec in &flagships {
+        if !TRACK_ORDER.contains(&rec.subsystem) {
+            extras.insert(rec.subsystem);
+        }
+    }
+    tracks.extend(extras);
+
+    let mut sections = String::new();
+    for track in tracks {
+        let mut buttons = String::new();
+        for rec in flagships.iter().filter(|r| r.subsystem == track) {
+            if !buttons.is_empty() {
+                buttons.push(' ');
+            }
+            let path = format!("/learn/play/{}/", rec.slug);
+            buttons.push_str(&format!(
+                "<a class=\"btn btn-primary\" href=\"{}\">{} {arrow_icon}</a>",
+                html_escape(&href(&path)),
+                html_escape(rec.domain_title),
+            ));
+        }
+        if !buttons.is_empty() {
+            sections.push_str(&format!(
+                "<h3>{}</h3>\n<p class=\"btn-row\">{buttons}</p>\n",
+                html_escape(track),
+            ));
+        }
+    }
+
+    format!(
+        "<section class=\"card\" aria-label=\"3D Containment Labs\">\n\
+<div class=\"eyebrow\">{zap_icon} {}</div>\n\
+<h2>3D Containment Labs by Engineering Track ({} Concept Trainers)</h2>\n\
+<p class=\"muted\">{}</p>\n\
+{sections}\
+</section>\n",
+        html_escape(eyebrow),
+        flagships.len(),
+        html_escape(intro),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +457,28 @@ mod tests {
         assert!(html.contains("/docs/specs/sandbox/"));
         assert!(html.contains("/docs/adr/0007-sandbox/"));
         assert!(html.contains("/docs/principles/confinement/"));
+        assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn render_flagship_track_hub_groups_all_flagships_by_subsystem() {
+        let html = render_flagship_track_hub(
+            &|p| p.to_owned(),
+            "TIER-2 WEBGL2 PBR",
+            "Track-grouped concept trainers.",
+            "",
+            "",
+        );
+        assert!(html.contains("<h3>Containment and Policy</h3>"));
+        assert!(html.contains("<h3>Transport and Air-Gap</h3>"));
+        assert!(html.contains(&format!("({EXPECTED_FLAGSHIP_COUNT} Concept Trainers)")));
+        for rec in all_narratives().filter(|r| r.kind == GameKind::Flagship) {
+            assert!(
+                html.contains(&format!("/learn/play/{}/", rec.slug)),
+                "missing flagship slug '{}'",
+                rec.slug
+            );
+        }
         assert!(!html.contains("<script"));
     }
 
