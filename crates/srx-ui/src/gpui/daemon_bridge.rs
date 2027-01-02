@@ -550,6 +550,11 @@ impl SharbhDesktopView {
                         }
                         let _ = self.oc.apply_host_discovery(discovery.clone());
                     }
+                    if !self.shell.is_kiosk_tv()
+                        && let Some(ref rollup) = snapshot.host_usage_rollup
+                    {
+                        let _ = self.oc.apply_host_usage_rollup(rollup.clone());
+                    }
                     self.apply_daemon_snapshot(*snapshot);
                 }
                 Ok(DesktopLiveResult::HostDiscovery(Some(resp))) => {
@@ -562,6 +567,12 @@ impl SharbhDesktopView {
                     }
                 }
                 Ok(DesktopLiveResult::HostDiscovery(None)) => {}
+                Ok(DesktopLiveResult::HostUsageRollup(Some(resp))) => {
+                    if !self.shell.is_kiosk_tv() && self.oc.apply_host_usage_rollup(resp) {
+                        self.mark_region_dirty(PartRegion::MainStage);
+                    }
+                }
+                Ok(DesktopLiveResult::HostUsageRollup(None)) => {}
                 Ok(DesktopLiveResult::SessionOutputV2(resp)) => {
                     if let Some(sid) = env.meta.session_id
                         && self.apply_session_read_v2_result(sid, resp)

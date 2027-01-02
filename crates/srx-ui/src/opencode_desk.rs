@@ -404,6 +404,7 @@ pub struct OpenCodeDeskState {
     pub auth_accounts: Vec<srx_proto::AuthAccountSummaryDto>,
     pub auth_add_draft: String,
     pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
+    pub host_usage_rollup: Option<srx_proto::HostUsageRollupResp>,
     pub command_palette_open: bool,
     pub command_palette_query: String,
     pub settings_open: bool,
@@ -481,6 +482,7 @@ impl Default for OpenCodeDeskState {
             auth_accounts: Vec::new(),
             auth_add_draft: String::new(),
             host_discovery: None,
+            host_usage_rollup: None,
             command_palette_open: false,
             command_palette_query: String::new(),
             settings_open: false,
@@ -876,6 +878,18 @@ impl OpenCodeDeskState {
         true
     }
 
+    /// Applies an opt-in offline usage rollup snapshot monotonically by `rollup_epoch` or `enabled` change.
+    pub fn apply_host_usage_rollup(&mut self, resp: srx_proto::HostUsageRollupResp) -> bool {
+        let should_apply = self.host_usage_rollup.as_ref().is_none_or(|cur| {
+            cur.enabled != resp.enabled || resp.rollup_epoch >= cur.rollup_epoch
+        });
+        if !should_apply {
+            return false;
+        }
+        self.host_usage_rollup = Some(resp);
+        true
+    }
+
     /// Returns a turn-one recovery banner when zero active accounts are ready to use.
     #[must_use]
     pub fn host_discovery_recovery_banner(&self) -> Option<String> {
@@ -960,6 +974,35 @@ impl OpenCodeDeskState {
                     }
                     if let Some(banner) = self.host_discovery_recovery_banner() {
                         rows.push(banner);
+                    }
+                }
+                if let Some(ref rollup) = self.host_usage_rollup {
+                    if !rollup.enabled {
+                        rows.push(
+                            "Offline Usage Rollups: disabled (opt in via [host_discovery].allow_session_usage_scan = true)"
+                                .to_owned(),
+                        );
+                    } else {
+                        rows.push(format!(
+                            "Offline Usage Rollups (Estimated): epoch={} | files={}",
+                            rollup.rollup_epoch, rollup.files_tracked
+                        ));
+                        for p in &rollup.providers {
+                            let prov = srx_proto::sanitize_discovery_text(&p.provider, 64);
+                            let src = srx_proto::sanitize_discovery_text(&p.source_kind, 64);
+                            rows.push(format!(
+                                "{prov} ({src}) | reqs={} | total={}/{} | today={}/{} | 7d={}/{} | 30d={}/{}",
+                                p.request_count,
+                                p.input_tokens,
+                                p.output_tokens,
+                                p.today_input_tokens,
+                                p.today_output_tokens,
+                                p.last_7d_input_tokens,
+                                p.last_7d_output_tokens,
+                                p.last_30d_input_tokens,
+                                p.last_30d_output_tokens,
+                            ));
+                        }
                     }
                 }
                 rows.push(format!(
@@ -2046,6 +2089,55 @@ mod tests {
             desk.host_discovery_recovery_banner()
                 .is_some_and(|b| b.contains("srx wrap"))
         );
+
+        assert!(desk.apply_host_usage_rollup(srx_proto::HostUsageRollupResp::disabled()));
+        assert!(
+            desk.settings_detail_rows(OpenCodeSettingsPage::Providers)
+                .iter()
+                .any(|r| r.contains("allow_session_usage_scan = true"))
+        );
+        let enabled_rollup = srx_proto::HostUsageRollupResp {
+            enabled: true,
+            rollup_epoch: 4,
+            scan_ms: 1,
+            files_tracked: 1,
+            bytes_read_total: 128,
+            symlink_skips: 0,
+            truncated_files: 0,
+            providers: vec![srx_proto::OfflineProviderRollupDto {
+                provider: "openai".to_owned(),
+                source_kind: "codex_jsonl".to_owned(),
+                accuracy: srx_proto::UsageAccuracy::Estimated,
+                files_scanned: 1,
+                lines_parsed: 2,
+                lines_skipped: 0,
+                input_tokens: 90,
+                output_tokens: 30,
+                cache_read_tokens: 15,
+                cache_write_tokens: 0,
+                reasoning_tokens: 10,
+                request_count: 1,
+                today_input_tokens: 90,
+                today_output_tokens: 30,
+                last_7d_input_tokens: 90,
+                last_7d_output_tokens: 30,
+                last_30d_input_tokens: 90,
+                last_30d_output_tokens: 30,
+                last_event_epoch_ms: None,
+            }],
+            models: Vec::new(),
+        };
+        assert!(desk.apply_host_usage_rollup(enabled_rollup.clone()));
+        let mut stale = enabled_rollup;
+        stale.rollup_epoch = 3;
+        assert!(!desk.apply_host_usage_rollup(stale));
+        let prov_rows = desk.settings_detail_rows(OpenCodeSettingsPage::Providers);
+        assert!(prov_rows
+            .iter()
+            .any(|r| r.contains("Offline Usage Rollups (Estimated): epoch=4 | files=1")));
+        assert!(prov_rows
+            .iter()
+            .any(|r| r.contains("openai (codex_jsonl)") && r.contains("today=90/30")));
 
         let mentions = OpenCodeDeskState::parse_at_mentions("Check @src/lib.rs, and @README.md.");
         assert_eq!(mentions, vec!["src/lib.rs", "README.md"]);

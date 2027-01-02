@@ -433,7 +433,10 @@ impl UiDaemonBridge {
                     &sock,
                     SocketPlane::Client,
                     srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
-                    &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
+                    &[
+                        srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+                        srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+                    ],
                 )
                 .map_err(|e| SurfaceError::Platform(format!("connect srxd failed: {e}")))?;
                 (false, fresh)
@@ -450,7 +453,10 @@ impl UiDaemonBridge {
                     &sock,
                     SocketPlane::Client,
                     srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
-                    &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
+                    &[
+                        srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+                        srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+                    ],
                 )
                 .map_err(|e| SurfaceError::Platform(format!("connect srxd failed: {e}")))?;
                 match op(&mut fresh) {
@@ -1377,6 +1383,8 @@ pub struct DesktopLiveState {
     pub usage_summary: Option<srx_proto::UsageSummaryResp>,
     #[serde(default)]
     pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
+    #[serde(default)]
+    pub host_usage_rollup: Option<srx_proto::HostUsageRollupResp>,
 }
 
 impl Default for DesktopLiveState {
@@ -1410,6 +1418,7 @@ impl Default for DesktopLiveState {
             pool_status: None,
             usage_summary: None,
             host_discovery: None,
+            host_usage_rollup: None,
         }
     }
 }
@@ -1563,6 +1572,7 @@ pub enum DesktopLiveAction {
     IdFederationBind(srx_proto::IdFederationBindReq),
     IdFederationRevoke(srx_proto::IdFederationRevokeReq),
     HostDiscoveryStatus { force_refresh: bool },
+    HostUsageRollup { force_rescan: bool },
     ConfigExplain(Vec<String>),
 }
 
@@ -1600,6 +1610,7 @@ impl DesktopLiveAction {
             | Self::BlobExplain(_)
             | Self::ConfigExplain(_) => false,
             Self::HostDiscoveryStatus { force_refresh } => *force_refresh,
+            Self::HostUsageRollup { force_rescan } => *force_rescan,
             Self::ProposePlan(req) => !req.dry_run,
             Self::DispatchWork(req) => !req.dry_run,
             Self::StartLoop(req) => !req.dry_run,
@@ -2084,6 +2095,7 @@ pub enum DesktopLiveResult {
     IdFederationBound(srx_proto::IdFederationBindResp),
     IdFederationRevoked(srx_proto::IdFederationRevokeResp),
     HostDiscovery(Option<srx_proto::HostDiscoveryStatusResp>),
+    HostUsageRollup(Option<srx_proto::HostUsageRollupResp>),
     ConfigExplain(Option<srx_proto::ConfigExplainResp>),
     Ack,
 }
@@ -2780,7 +2792,10 @@ impl DesktopDaemonClient {
             &sock,
             SocketPlane::Client,
             srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
-            &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
+            &[
+                srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+                srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+            ],
         )
         .map_err(|e| {
             SurfaceError::Platform(format!("cannot connect to srxd at {}: {e}", sock.display()))
@@ -3155,6 +3170,20 @@ fn refresh_on_client_cached(
         } else {
             None
         };
+    let host_usage_rollup: Option<srx_proto::HostUsageRollupResp> =
+        if client.has_ext_cap(srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1) {
+            call_json(
+                client,
+                srx_proto::CMD_HOST_USAGE_ROLLUP,
+                &srx_proto::HostUsageRollupReq {
+                    force_rescan: false,
+                    surface_kind: Some("desktop_gui".to_owned()),
+                },
+            )
+            .ok()
+        } else {
+            None
+        };
     Ok(DesktopLiveState {
         connected: true,
         daemon_proto,
@@ -3184,6 +3213,7 @@ fn refresh_on_client_cached(
         pool_status,
         usage_summary,
         host_discovery,
+        host_usage_rollup,
     })
 }
 
@@ -3823,6 +3853,20 @@ fn execute_on_client(
                 },
             )?;
             Ok(DesktopLiveResult::HostDiscovery(Some(resp)))
+        }
+        DesktopLiveAction::HostUsageRollup { force_rescan } => {
+            if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1) {
+                return Ok(DesktopLiveResult::HostUsageRollup(None));
+            }
+            let resp: srx_proto::HostUsageRollupResp = call_json(
+                client,
+                srx_proto::CMD_HOST_USAGE_ROLLUP,
+                &srx_proto::HostUsageRollupReq {
+                    force_rescan: *force_rescan,
+                    surface_kind: Some("desktop_gui".to_owned()),
+                },
+            )?;
+            Ok(DesktopLiveResult::HostUsageRollup(Some(resp)))
         }
         DesktopLiveAction::ConfigExplain(keys) => {
             if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
@@ -5595,6 +5639,35 @@ impl DesktopDaemonClient {
         &self,
         _keys: Vec<String>,
     ) -> Result<Option<srx_proto::ConfigExplainResp>, SurfaceError> {
+        Ok(None)
+    }
+
+    /// Dispatches `CMD_HOST_USAGE_ROLLUP` (`0x0383`) when supported by `srxd`.
+    #[cfg(unix)]
+    pub fn host_usage_rollup(
+        &self,
+        force_rescan: bool,
+    ) -> Result<Option<srx_proto::HostUsageRollupResp>, SurfaceError> {
+        let mut client = self.connect()?;
+        if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1) {
+            return Ok(None);
+        }
+        let resp: srx_proto::HostUsageRollupResp = call_json(
+            &mut client,
+            srx_proto::CMD_HOST_USAGE_ROLLUP,
+            &srx_proto::HostUsageRollupReq {
+                force_rescan,
+                surface_kind: Some("desktop_gui".to_owned()),
+            },
+        )?;
+        Ok(Some(resp))
+    }
+
+    #[cfg(not(unix))]
+    pub fn host_usage_rollup(
+        &self,
+        _force_rescan: bool,
+    ) -> Result<Option<srx_proto::HostUsageRollupResp>, SurfaceError> {
         Ok(None)
     }
 

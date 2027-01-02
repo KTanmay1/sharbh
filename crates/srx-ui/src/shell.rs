@@ -1559,6 +1559,7 @@ impl DesktopShell {
                     action,
                     DesktopLiveAction::BlobExplain(_)
                         | DesktopLiveAction::HostDiscoveryStatus { .. }
+                        | DesktopLiveAction::HostUsageRollup { .. }
                         | DesktopLiveAction::ConfigExplain(_)
                 ))
         {
@@ -1613,6 +1614,18 @@ impl DesktopShell {
                     .is_none_or(|cur| snap.discovery_epoch >= cur.discovery_epoch);
                 if should_apply {
                     self.live_state.host_discovery = Some(snap.clone());
+                }
+            }
+            DesktopLiveResult::HostUsageRollup(Some(ref rollup)) => {
+                let should_apply = self
+                    .live_state
+                    .host_usage_rollup
+                    .as_ref()
+                    .is_none_or(|cur| {
+                        cur.enabled != rollup.enabled || rollup.rollup_epoch >= cur.rollup_epoch
+                    });
+                if should_apply {
+                    self.live_state.host_usage_rollup = Some(rollup.clone());
                 }
             }
             _ => {}
@@ -2902,6 +2915,10 @@ mod mesh_tests {
             force_refresh: false,
         });
         assert!(matches!(discovery_err, Err(SurfaceError::TvKioskReadOnly)));
+        let usage_err = kiosk.dispatch_live_action(DesktopLiveAction::HostUsageRollup {
+            force_rescan: false,
+        });
+        assert!(matches!(usage_err, Err(SurfaceError::TvKioskReadOnly)));
         let config_explain_err =
             kiosk.dispatch_live_action(DesktopLiveAction::ConfigExplain(vec!["path".to_owned()]));
         assert!(matches!(
