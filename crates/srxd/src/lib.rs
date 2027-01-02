@@ -50,11 +50,17 @@ pub mod speculate;
 mod spend;
 pub mod sup;
 pub mod twin;
+pub mod vault;
 pub mod viewport;
 pub mod workflow_parity;
 
 pub use pty_mgr::pty_utf8_carry_flushes_total;
 pub use srx_proto::{CMD_SESSION_READ_V2, SessionReadV2Req, SessionReadV2Resp};
+pub use vault::{
+    AutofillLease, FrameContext, HumanGestureToken, MAX_CONSUMED_GESTURES, MAX_GESTURE_TTL_MS,
+    MAX_VAULT_CREDENTIAL_BYTES, MAX_VAULT_ENTRIES, MAX_VAULT_ORIGIN_BYTES,
+    MAX_VAULT_PROFILE_ID_BYTES, TrustedChromeVault, VaultError, VaultOrigin, VaultProfileId,
+};
 
 pub use proximity::{
     PROXIMITY_DEFAULT_TTL_SECS, PROXIMITY_DISCLOSURE, PROXIMITY_HARD_PAYLOAD_BYTES,
