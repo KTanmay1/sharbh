@@ -586,3 +586,173 @@ fn offline_proof_bundle_never_attests_ship_before_checkpoint_0f() -> Result<(), 
     assert_eq!(statement["predicate"]["disposition"], expected);
     Ok(())
 }
+
+#[test]
+fn offline_proof_bundle_blocks_fingerprint_and_prefixed_revocations_and_padded_crl() {
+    let report = make_report(BTreeMap::new());
+    let artifact = [0x55u8; 32];
+    let (sk, entry) = make_signer(21, "k1", "alice");
+    let fp = srx_policy::hub::sha256_hex_lower(&entry.public_key_bytes);
+    let fp_upper = fp.to_ascii_uppercase();
+
+    for revoked_entry in [format!("sha256:{fp_upper}"), format!("sigstore:{fp}")] {
+        let mut root = make_trust_root(1, 1, vec![entry.clone()]);
+        root.revoked_key_ids.insert(revoked_entry.clone());
+        assert!(
+            matches!(
+                export_offline_proof_bundle(
+                    &report,
+                    "sharbh-bin",
+                    artifact,
+                    "nonce-fp-exp-1",
+                    root,
+                    &[("k1", &sk)],
+                ),
+                Err(SupplyChainError::RevokedSigner(ref id)) if id == "k1"
+            ),
+            "expected export RevokedSigner for {revoked_entry:?}"
+        );
+    }
+
+    let valid_bundle = export_offline_proof_bundle(
+        &report,
+        "sharbh-bin",
+        artifact,
+        "nonce-fp-ver-1",
+        make_trust_root(1, 1, vec![entry.clone()]),
+        &[("k1", &sk)],
+    )
+    .unwrap_or_else(|e| panic!("export valid bundle: {e}"));
+
+    for revoked_entry in [fp.clone(), format!("sha256:{fp_upper}")] {
+        let mut mutated = valid_bundle.clone();
+        mutated
+            .trust_root
+            .revoked_key_ids
+            .insert(revoked_entry.clone());
+        let mut replay = NonceReplayStore::new(16);
+        assert!(
+            matches!(
+                verify_offline_proof_bundle(&mutated, artifact, 1, 500, true, false, &mut replay),
+                Err(SupplyChainError::RevokedSigner(ref id)) if id == "k1"
+            ),
+            "expected verify RevokedSigner for {revoked_entry:?}"
+        );
+    }
+
+    let mut padded_root = make_trust_root(1, 1, vec![entry]);
+    padded_root.revoked_key_ids.insert(" k1".to_owned());
+    assert!(matches!(
+        export_offline_proof_bundle(
+            &report,
+            "sharbh-bin",
+            artifact,
+            "nonce-pad-exp-1",
+            padded_root,
+            &[("k1", &sk)],
+        ),
+        Err(SupplyChainError::SignatureInvalid(_))
+    ));
+
+    let mut padded_bundle = valid_bundle;
+    padded_bundle
+        .trust_root
+        .revoked_key_ids
+        .insert(" k1".to_owned());
+    let mut replay = NonceReplayStore::new(16);
+    assert!(matches!(
+        verify_offline_proof_bundle(&padded_bundle, artifact, 1, 500, true, false, &mut replay),
+        Err(SupplyChainError::SignatureInvalid(_))
+    ));
+}
+
+#[test]
+fn release_and_bootstrap_bundles_block_fingerprint_revocations() {
+    let (sk, entry) = make_signer(22, "rel-1", "release-bot");
+    let fp = srx_policy::hub::sha256_hex_lower(&entry.public_key_bytes);
+    let fp_upper = fp.to_ascii_uppercase();
+    let sbom_hex = "aa".repeat(32);
+    let bin_hex = "bb".repeat(32);
+    let artifacts = vec![srx_verify::ReleaseArtifactDigest {
+        name: "srx".to_owned(),
+        sha256_hex: bin_hex.clone(),
+    }];
+    let pred = srx_verify::ReleaseAttestationPredicate {
+        version: "0.1.0".to_owned(),
+        sbom_sha256_hex: sbom_hex.clone(),
+        about_spdx_verified: true,
+        sigstore_bundle_digest: None,
+        artifacts: artifacts.clone(),
+        eval_utc: "2026-12-21T00:00:00Z".to_owned(),
+        replay_nonce: "nonce-rel-fp-1".to_owned(),
+    };
+
+    let mut revoked_root = make_trust_root(1, 1, vec![entry.clone()]);
+    revoked_root
+        .revoked_key_ids
+        .insert(format!("sigstore:{fp}"));
+    assert!(matches!(
+        srx_verify::export_release_attestation_bundle_json(&pred, &revoked_root, &[("rel-1", &sk)]),
+        Err(SupplyChainError::RevokedSigner(ref id)) if id == "rel-1"
+    ));
+
+    let valid_json = srx_verify::export_release_attestation_bundle_json(
+        &pred,
+        &make_trust_root(1, 1, vec![entry.clone()]),
+        &[("rel-1", &sk)],
+    )
+    .unwrap_or_else(|e| panic!("export release attestation: {e}"));
+    let mut bundle: OfflineProofBundle =
+        serde_json::from_str(&valid_json).unwrap_or_else(|e| panic!("parse bundle: {e}"));
+    bundle
+        .trust_root
+        .revoked_key_ids
+        .insert(format!("sha256:{fp_upper}"));
+    let revoked_json =
+        serde_json::to_vec(&bundle).unwrap_or_else(|e| panic!("serialize bundle: {e}"));
+    let mut replay = NonceReplayStore::new(16);
+    assert!(matches!(
+        srx_verify::verify_release_attestation_bundle_json(
+            &revoked_json,
+            &sbom_hex,
+            &artifacts,
+            &mut replay,
+            500,
+        ),
+        Err(SupplyChainError::RevokedSigner(ref id)) if id == "rel-1"
+    ));
+
+    let boot_pred = srx_verify::BootstrapManifestPredicate {
+        generation: 1,
+        source_commit_oid: "11".repeat(20),
+        source_tree_oid: "22".repeat(20),
+        target_triple: "aarch64-apple-darwin".to_owned(),
+        rustc_version: "rustc 1.92.0".to_owned(),
+        built_utc: "2026-12-21T00:00:00Z".to_owned(),
+        trust_root_version: 1,
+        binaries: vec![
+            srx_verify::BootstrapBinaryDigest {
+                name: "srx-flow".to_owned(),
+                sha256_hex: bin_hex.clone(),
+                size_bytes: 1024,
+            },
+            srx_verify::BootstrapBinaryDigest {
+                name: "srx-verify".to_owned(),
+                sha256_hex: bin_hex.clone(),
+                size_bytes: 1024,
+            },
+            srx_verify::BootstrapBinaryDigest {
+                name: "srx-xtask".to_owned(),
+                sha256_hex: bin_hex,
+                size_bytes: 1024,
+            },
+        ],
+        eval_nonce: "nonce-boot-fp-1".to_owned(),
+    };
+    let mut boot_root = make_trust_root(1, 1, vec![entry]);
+    boot_root.revoked_key_ids.insert(format!("sigstore:{fp}"));
+    assert!(matches!(
+        srx_verify::export_bootstrap_manifest_json(&boot_pred, &boot_root, &[("rel-1", &sk)]),
+        Err(SupplyChainError::RevokedSigner(ref id)) if id == "rel-1"
+    ));
+}

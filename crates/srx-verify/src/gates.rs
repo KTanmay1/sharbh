@@ -349,6 +349,62 @@ impl RulePromotionTracker {
     }
 }
 
+/// Returns `true` when `key_id` is non-empty, trimmed, and free of whitespace/control/invisible chars.
+pub(crate) fn is_valid_trust_root_key_id(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.trim() == s
+        && !s
+            .chars()
+            .any(|c| c.is_whitespace() || srx_proto::is_invisible_or_control(c))
+}
+
+/// Rejects empty, padded, whitespace, or control/invisible entries in `revoked_key_ids`.
+pub(crate) fn validate_revoked_key_ids(
+    revoked_key_ids: &BTreeSet<String>,
+) -> Result<(), SupplyChainError> {
+    if revoked_key_ids
+        .iter()
+        .any(|rev| !is_valid_trust_root_key_id(rev))
+    {
+        return Err(SupplyChainError::SignatureInvalid(
+            "trust root revoked_key_ids contains empty, padded, whitespace, or unsafe entry"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns `true` when `key_id` or its public-key SHA-256 fingerprint matches `revoked_key_ids`.
+///
+/// Strips optional `sha256:` or `sigstore:` prefixes from both the key ID and revocation entries,
+/// and compares 64-hex public-key SHA-256 fingerprints case-insensitively.
+pub(crate) fn is_trust_root_key_revoked(
+    key_id: &str,
+    pk_bytes: Option<&[u8]>,
+    revoked_key_ids: &BTreeSet<String>,
+) -> bool {
+    if revoked_key_ids.is_empty() {
+        return false;
+    }
+    let pk_fp = pk_bytes.map(srx_policy::hub::sha256_hex_lower);
+    let key_stripped = key_id
+        .strip_prefix("sigstore:")
+        .or_else(|| key_id.strip_prefix("sha256:"))
+        .unwrap_or(key_id);
+    revoked_key_ids.iter().any(|rev| {
+        let rev_stripped = rev
+            .strip_prefix("sigstore:")
+            .or_else(|| rev.strip_prefix("sha256:"))
+            .unwrap_or(rev.as_str());
+        rev == key_id
+            || rev_stripped == key_id
+            || rev_stripped == key_stripped
+            || pk_fp
+                .as_deref()
+                .is_some_and(|fp| rev_stripped.len() == 64 && rev_stripped.eq_ignore_ascii_case(fp))
+    })
+}
+
 /// Validates anti-rollback version, validity window, revocations, and SoD quorum on a [`TrustRoot`].
 pub fn verify_trust_root(
     root: &TrustRoot,
@@ -391,14 +447,10 @@ pub fn verify_trust_root(
             root.not_before_ns, root.expires_ns
         )));
     }
-    let mut known: BTreeMap<&str, &str> = BTreeMap::new();
+    validate_revoked_key_ids(&root.revoked_key_ids)?;
+    let mut known: BTreeMap<&str, (&str, &[u8])> = BTreeMap::new();
     for signer in &root.signers {
-        if signer.key_id.trim().is_empty()
-            || signer.key_id.trim() != signer.key_id
-            || signer
-                .key_id
-                .chars()
-                .any(srx_proto::is_invisible_or_control)
+        if !is_valid_trust_root_key_id(&signer.key_id)
             || signer.principal_nfc.trim().is_empty()
             || signer.principal_nfc.trim() != signer.principal_nfc
             || signer
@@ -414,7 +466,13 @@ pub fn verify_trust_root(
             ));
         }
         if known
-            .insert(signer.key_id.as_str(), signer.principal_nfc.as_str())
+            .insert(
+                signer.key_id.as_str(),
+                (
+                    signer.principal_nfc.as_str(),
+                    signer.public_key_bytes.as_slice(),
+                ),
+            )
             .is_some()
         {
             return Err(SupplyChainError::SignatureInvalid(format!(
@@ -426,14 +484,17 @@ pub fn verify_trust_root(
     let mut valid_signers: BTreeSet<&str> = BTreeSet::new();
     let mut valid_principals: BTreeSet<String> = BTreeSet::new();
     for key_id in active_signer_key_ids {
-        if root.revoked_key_ids.contains(key_id) {
+        if is_trust_root_key_revoked(key_id, None, &root.revoked_key_ids) {
             return Err(SupplyChainError::RevokedSigner(key_id.clone()));
         }
-        let Some(&principal) = known.get(key_id.as_str()) else {
+        let Some(&(principal, pk_bytes)) = known.get(key_id.as_str()) else {
             return Err(SupplyChainError::SignatureInvalid(format!(
                 "unknown signer key {key_id}"
             )));
         };
+        if is_trust_root_key_revoked(key_id, Some(pk_bytes), &root.revoked_key_ids) {
+            return Err(SupplyChainError::RevokedSigner(key_id.clone()));
+        }
         valid_signers.insert(key_id.as_str());
         valid_principals.insert(principal.to_ascii_lowercase());
     }
@@ -523,6 +584,70 @@ mod tests {
         };
         assert!(matches!(
             verify_trust_root(&zero_pk_root, 1, 50, &["k1".to_owned()]),
+            Err(SupplyChainError::SignatureInvalid(_))
+        ));
+    }
+
+    #[test]
+    fn trust_root_blocks_fingerprint_prefixed_and_malformed_revocations() {
+        let pk = vec![7u8; 32];
+        let fp = srx_policy::hub::sha256_hex_lower(&pk);
+        let fp_upper = fp.to_ascii_uppercase();
+        let base_root = |revoked: BTreeSet<String>| TrustRoot {
+            version: 1,
+            not_before_ns: 0,
+            expires_ns: 100,
+            quorum_m: 1,
+            signers: vec![TrustRootSigner {
+                key_id: "k1".to_owned(),
+                principal_nfc: "alice".to_owned(),
+                public_key_bytes: pk.clone(),
+            }],
+            revoked_key_ids: revoked,
+        };
+
+        for revoked_entry in [
+            fp.clone(),
+            format!("sha256:{fp_upper}"),
+            format!("sigstore:{fp}"),
+            "sha256:k1".to_owned(),
+            "sigstore:k1".to_owned(),
+        ] {
+            let root = base_root(BTreeSet::from([revoked_entry.clone()]));
+            assert!(
+                matches!(
+                    verify_trust_root(&root, 1, 50, &["k1".to_owned()]),
+                    Err(SupplyChainError::RevokedSigner(ref id)) if id == "k1"
+                ),
+                "expected RevokedSigner for {revoked_entry:?}"
+            );
+        }
+
+        for bad_revoked in [" k1", "k1\t", "", "k1\u{200B}"] {
+            let root = base_root(BTreeSet::from([bad_revoked.to_owned()]));
+            assert!(
+                matches!(
+                    verify_trust_root(&root, 1, 50, &["k1".to_owned()]),
+                    Err(SupplyChainError::SignatureInvalid(_))
+                ),
+                "expected SignatureInvalid for {bad_revoked:?}"
+            );
+        }
+
+        let ws_key_root = TrustRoot {
+            version: 1,
+            not_before_ns: 0,
+            expires_ns: 100,
+            quorum_m: 1,
+            signers: vec![TrustRootSigner {
+                key_id: "k 1".to_owned(),
+                principal_nfc: "alice".to_owned(),
+                public_key_bytes: pk,
+            }],
+            revoked_key_ids: BTreeSet::new(),
+        };
+        assert!(matches!(
+            verify_trust_root(&ws_key_root, 1, 50, &["k 1".to_owned()]),
             Err(SupplyChainError::SignatureInvalid(_))
         ));
     }

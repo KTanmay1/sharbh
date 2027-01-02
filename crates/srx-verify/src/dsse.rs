@@ -1,7 +1,10 @@
 //! Offline `in-toto` v1 + byte-exact `DSSE` v1.0 proof bundles (`V-INV-14`, `V-INV-15`, `V-INV-21`, `V-TEST-22`).
 
 use crate::engine::is_valid_rfc3339_utc;
-use crate::gates::verify_trust_root;
+use crate::gates::{
+    is_trust_root_key_revoked, is_valid_trust_root_key_id, validate_revoked_key_ids,
+    verify_trust_root,
+};
 use crate::pqc::SqliteNonceReplayStore;
 use crate::types::{AttestationRecord, SupplyChainError, TrustRoot, VerifyReport};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -400,14 +403,10 @@ fn validate_no_raw_prompts_or_secrets(
 fn index_trust_root_signers(
     trust_root: &TrustRoot,
 ) -> Result<BTreeMap<&str, (&str, &[u8])>, SupplyChainError> {
+    validate_revoked_key_ids(&trust_root.revoked_key_ids)?;
     let mut map: BTreeMap<&str, (&str, &[u8])> = BTreeMap::new();
     for signer in &trust_root.signers {
-        if signer.key_id.trim().is_empty()
-            || signer.key_id.trim() != signer.key_id
-            || signer
-                .key_id
-                .chars()
-                .any(srx_proto::is_invisible_or_control)
+        if !is_valid_trust_root_key_id(&signer.key_id)
             || signer.principal_nfc.trim().is_empty()
             || signer.principal_nfc.trim() != signer.principal_nfc
             || signer
@@ -415,6 +414,7 @@ fn index_trust_root_signers(
                 .chars()
                 .any(srx_proto::is_invisible_or_control)
             || signer.public_key_bytes.is_empty()
+            || signer.public_key_bytes.iter().all(|&b| b == 0)
         {
             return Err(SupplyChainError::SignatureInvalid(
                 "trust root signer entry has empty, untrimmed, or unsafe key_id, principal_nfc, or public_key_bytes"
@@ -480,7 +480,11 @@ pub fn export_offline_proof_bundle(
                 "duplicate signing key_id {key_id}"
             )));
         }
-        if trust_root.revoked_key_ids.contains(key_id) {
+        if is_trust_root_key_revoked(
+            key_id,
+            Some(sk.verifying_key().as_bytes()),
+            &trust_root.revoked_key_ids,
+        ) {
             return Err(SupplyChainError::RevokedSigner(key_id.to_owned()));
         }
         let Some(&(_principal, expected_pk)) = known.get(key_id) else {
@@ -618,7 +622,7 @@ pub fn verify_offline_proof_bundle(
                 entry.keyid
             )));
         }
-        if bundle.trust_root.revoked_key_ids.contains(&entry.keyid) {
+        if is_trust_root_key_revoked(&entry.keyid, None, &bundle.trust_root.revoked_key_ids) {
             return Err(SupplyChainError::RevokedSigner(entry.keyid.clone()));
         }
         let Some(&(principal, pk_bytes)) = known.get(entry.keyid.as_str()) else {
@@ -627,6 +631,13 @@ pub fn verify_offline_proof_bundle(
                 entry.keyid
             )));
         };
+        if is_trust_root_key_revoked(
+            &entry.keyid,
+            Some(pk_bytes),
+            &bundle.trust_root.revoked_key_ids,
+        ) {
+            return Err(SupplyChainError::RevokedSigner(entry.keyid.clone()));
+        }
         let pk_arr: [u8; 32] = pk_bytes.try_into().map_err(|_| {
             SupplyChainError::SignatureInvalid(format!(
                 "ed25519 public key for {} must be 32 bytes",
@@ -926,7 +937,11 @@ pub fn export_release_attestation_bundle_json(
                 "duplicate signing key_id {key_id}"
             )));
         }
-        if trust_root.revoked_key_ids.contains(key_id) {
+        if is_trust_root_key_revoked(
+            key_id,
+            Some(sk.verifying_key().as_bytes()),
+            &trust_root.revoked_key_ids,
+        ) {
             return Err(SupplyChainError::RevokedSigner(key_id.to_owned()));
         }
         let Some(&(_principal, expected_pk)) = known.get(key_id) else {
@@ -1019,7 +1034,7 @@ pub fn verify_release_attestation_bundle_json(
                 entry.keyid
             )));
         }
-        if bundle.trust_root.revoked_key_ids.contains(&entry.keyid) {
+        if is_trust_root_key_revoked(&entry.keyid, None, &bundle.trust_root.revoked_key_ids) {
             return Err(SupplyChainError::RevokedSigner(entry.keyid.clone()));
         }
         let Some(&(_principal, pk_bytes)) = known.get(entry.keyid.as_str()) else {
@@ -1028,6 +1043,13 @@ pub fn verify_release_attestation_bundle_json(
                 entry.keyid
             )));
         };
+        if is_trust_root_key_revoked(
+            &entry.keyid,
+            Some(pk_bytes),
+            &bundle.trust_root.revoked_key_ids,
+        ) {
+            return Err(SupplyChainError::RevokedSigner(entry.keyid.clone()));
+        }
         let pk_arr: [u8; 32] = pk_bytes.try_into().map_err(|_| {
             SupplyChainError::SignatureInvalid("ed25519 public key must be 32 bytes".to_owned())
         })?;
@@ -1377,7 +1399,11 @@ fn sign_bootstrap_envelope(
                 "duplicate signing key_id {key_id}"
             )));
         }
-        if trust_root.revoked_key_ids.contains(key_id) {
+        if is_trust_root_key_revoked(
+            key_id,
+            Some(sk.verifying_key().as_bytes()),
+            &trust_root.revoked_key_ids,
+        ) {
             return Err(SupplyChainError::RevokedSigner(key_id.to_owned()));
         }
         let Some(&(_principal, expected_pk)) = known.get(key_id) else {
