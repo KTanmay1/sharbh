@@ -17,6 +17,47 @@ use std::fmt::Write as _;
 
 const MAX_BOARD_CARDS_PER_COL: usize = 64;
 const MAX_EVAL_OVERLAY_CASES: usize = 128;
+const MAX_ROADMAP_LAYERS: usize = 32;
+const MAX_ROADMAP_NODES_PER_LAYER: usize = 64;
+const MAX_ROADMAP_EDGES: usize = 64;
+const MAX_ROADMAP_DEP_BUTTONS: usize = 64;
+const MAX_PROTOCOL_PANEL_LINES: usize = 64;
+const MAX_OVERLAY_INLINE_CHARS: usize = 512;
+const MAX_OVERLAY_BODY_CHARS: usize = 4_096;
+
+pub(crate) fn overlay_empty_card(id: u64, title: &str, body: &str) -> EmptyStateCardModel {
+    EmptyStateCardModel::new(id, ToastSeverity::Info, title, body)
+}
+
+pub(crate) fn sanitize_overlay_inline(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = sanitize_presenter_text(raw);
+    if clean.chars().count() > max_chars {
+        let prefix: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn sanitize_overlay_multiline(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let joined = raw
+        .lines()
+        .map(sanitize_presenter_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if joined.chars().count() > max_chars {
+        let prefix: String = joined.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        joined
+    }
+}
 
 pub(crate) fn sanitize_board_card_fields(
     id: &str,
@@ -1378,6 +1419,12 @@ impl SharbhDesktopView {
         let ctrl_r = morph_control_radius_px(intent);
         let chip_r = morph_chip_radius_px(intent);
         let kiosk = self.shell.is_kiosk_tv();
+        let widget_style = ControlStyle::from_chrome(
+            chrome,
+            card_r,
+            self.shell.theme_ref().is_high_contrast(),
+            kiosk,
+        );
         let node_count = self.shell.plan_board.nodes.len();
         let edge_count = self.shell.plan_board.edges.len();
         let cycle_count = self.plan_layout.as_ref().map_or(0, |l| l.cycle_edges);
@@ -1531,22 +1578,17 @@ impl SharbhDesktopView {
             div().flex().flex_col().gap_2()
         };
         if layers.is_empty() {
-            graph_container = graph_container.child(
-                div()
-                    .p_3()
-                    .rounded(px(card_r))
-                    .bg(rgba8_to_gpui(chrome.bg_recessed))
-                    .border_1()
-                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
-                        self.shell.theme_ref(),
-                        chrome,
-                    )))
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(chrome.fg_muted))
-                    .child("No roadmap loaded. Click Refresh Roadmap to query srxd."),
-            );
+            graph_container = graph_container.child(render_empty_state_card_div(
+                "roadmap-empty",
+                &overlay_empty_card(
+                    10,
+                    "No roadmap loaded",
+                    "Click Refresh Roadmap to query srxd.",
+                ),
+                &widget_style,
+            ));
         } else {
-            for (layer_idx, nodes) in layers {
+            for (layer_idx, nodes) in layers.into_iter().take(MAX_ROADMAP_LAYERS) {
                 let mut lane = div()
                     .flex()
                     .flex_col()
@@ -1565,7 +1607,7 @@ impl SharbhDesktopView {
                             .text_color(rgba8_to_gpui(chrome.fg_muted))
                             .child(format!("Layer {layer_idx}")),
                     );
-                for node in nodes {
+                for node in nodes.into_iter().take(MAX_ROADMAP_NODES_PER_LAYER) {
                     let badge_color = match node.status.as_str() {
                         "done" => rgba8_to_gpui(chrome.status_pass),
                         "blocked" | "failed" => rgba8_to_gpui(chrome.status_fail),
@@ -1576,6 +1618,11 @@ impl SharbhDesktopView {
                         _ => rgba8_to_gpui(chrome.fg_secondary),
                     };
                     let node_key = node.id.clone();
+                    let clean_id = sanitize_overlay_inline(&node.id, 128);
+                    let clean_status =
+                        sanitize_overlay_inline(&node.status, 64).to_ascii_uppercase();
+                    let clean_label =
+                        sanitize_overlay_inline(&node.label, MAX_OVERLAY_INLINE_CHARS);
                     let is_selected = self.selected_plan_key.as_deref() == Some(node_key.as_str());
                     let border_col = if is_selected {
                         rgba8_to_gpui(chrome.accent_primary)
@@ -1588,7 +1635,7 @@ impl SharbhDesktopView {
                     let click_key = node_key.clone();
                     lane = lane.child(
                         div()
-                            .id(SharedString::from(format!("roadmap-node-{node_key}")))
+                            .id(SharedString::from(format!("roadmap-node-{clean_id}")))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -1612,20 +1659,17 @@ impl SharbhDesktopView {
                                         div()
                                             .text_xs()
                                             .text_color(rgba8_to_gpui(chrome.accent_primary))
-                                            .child(node.id.clone()),
+                                            .child(clean_id),
                                     )
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(badge_color)
-                                            .child(node.status.to_ascii_uppercase()),
+                                        div().text_xs().text_color(badge_color).child(clean_status),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                    .child(node.label.clone()),
+                                    .child(clean_label),
                             ),
                     );
                 }
@@ -1652,23 +1696,24 @@ impl SharbhDesktopView {
                     .child("Dependencies"),
             );
         if self.shell.plan_board.edges.is_empty() {
-            edge_box = edge_box.child(
-                div()
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(chrome.fg_muted))
-                    .child("No dependency edges."),
-            );
+            edge_box = edge_box.child(render_empty_state_card_div(
+                "roadmap-edges-empty",
+                &overlay_empty_card(11, "Dependencies", "No dependency edges."),
+                &widget_style,
+            ));
         } else {
-            for edge in &self.shell.plan_board.edges {
+            for edge in self.shell.plan_board.edges.iter().take(MAX_ROADMAP_EDGES) {
                 let color = if edge.cycle_conflict {
                     rgba8_to_gpui(chrome.status_fail)
                 } else {
                     rgba8_to_gpui(chrome.fg_primary)
                 };
+                let from = sanitize_overlay_inline(&edge.from, 128);
+                let to = sanitize_overlay_inline(&edge.to, 128);
                 let label = if edge.cycle_conflict {
-                    format!("{} --> {} [CYCLE]", edge.from, edge.to)
+                    format!("{from} --> {to} [CYCLE]")
                 } else {
-                    format!("{} --> {}", edge.from, edge.to)
+                    format!("{from} --> {to}")
                 };
                 edge_box = edge_box.child(div().text_xs().text_color(color).child(label));
             }
@@ -1693,12 +1738,15 @@ impl SharbhDesktopView {
                     .child("Live Plan & Swarm Events"),
             );
         if self.shell.swarm_events.is_empty() {
-            events_box = events_box.child(
-                div()
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(chrome.fg_muted))
-                    .child("No live events yet. Plan edits and swarm waves appear here."),
-            );
+            events_box = events_box.child(render_empty_state_card_div(
+                "roadmap-events-empty",
+                &overlay_empty_card(
+                    12,
+                    "Live Plan & Swarm Events",
+                    "No live events yet. Plan edits and swarm waves appear here.",
+                ),
+                &widget_style,
+            ));
         } else {
             for ev in self.shell.swarm_events.iter().rev().take(6) {
                 let color = if ev.kind.starts_with("plan_") {
@@ -1708,15 +1756,21 @@ impl SharbhDesktopView {
                 };
                 events_box = events_box.child(div().text_xs().text_color(color).child(format!(
                     "#{} [{}] {} ({}) {}",
-                    ev.seq, ev.kind, ev.task_key, ev.status, ev.summary
+                    ev.seq,
+                    sanitize_overlay_inline(&ev.kind, 64),
+                    sanitize_overlay_inline(&ev.task_key, 128),
+                    sanitize_overlay_inline(&ev.status, 64),
+                    sanitize_overlay_inline(&ev.summary, MAX_OVERLAY_INLINE_CHARS)
                 )));
             }
         }
 
-        let mermaid_text = self
-            .plan_mermaid
-            .as_deref()
-            .unwrap_or("flowchart TD\n    %% Empty roadmap");
+        let mermaid_text = sanitize_overlay_multiline(
+            self.plan_mermaid
+                .as_deref()
+                .unwrap_or("flowchart TD\n    %% Empty roadmap"),
+            MAX_OVERLAY_BODY_CHARS,
+        );
         let mermaid_box = div()
             .flex()
             .flex_col()
@@ -1739,7 +1793,7 @@ impl SharbhDesktopView {
                 div()
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_secondary))
-                    .child(mermaid_text.to_owned()),
+                    .child(mermaid_text),
             );
 
         let mut inspector = div()
@@ -1755,6 +1809,7 @@ impl SharbhDesktopView {
                 chrome,
             )));
         if !kiosk && let Some(sel_key) = self.selected_plan_key.clone() {
+            let clean_sel_key = sanitize_overlay_inline(&sel_key, 128);
             let sel_item = self.plan_items.iter().find(|i| i.key == sel_key);
             let mut status_row = div().flex().flex_row().flex_wrap().gap_1();
             for st in ["todo", "in_progress", "in_review", "done", "blocked"] {
@@ -1762,7 +1817,9 @@ impl SharbhDesktopView {
                 let st_owned = st.to_owned();
                 status_row = status_row.child(
                     div()
-                        .id(SharedString::from(format!("roadmap-st-{sel_key}-{st}")))
+                        .id(SharedString::from(format!(
+                            "roadmap-st-{clean_sel_key}-{st}"
+                        )))
                         .px_2()
                         .py_1()
                         .rounded(px(ctrl_r))
@@ -1785,23 +1842,23 @@ impl SharbhDesktopView {
                 );
             }
             let mut dep_row = div().flex().flex_row().flex_wrap().gap_1();
-            for other in &self.plan_items {
+            for other in self.plan_items.iter().take(MAX_ROADMAP_DEP_BUTTONS) {
                 if other.key == sel_key {
                     continue;
                 }
                 let has_dep = sel_item.is_some_and(|s| s.depends_on.contains(&other.key));
                 let k = sel_key.clone();
                 let blocker = other.key.clone();
+                let clean_other = sanitize_overlay_inline(&other.key, 128);
                 let label = if has_dep {
-                    format!("-dep {}", other.key)
+                    format!("-dep {clean_other}")
                 } else {
-                    format!("+dep {}", other.key)
+                    format!("+dep {clean_other}")
                 };
                 dep_row = dep_row.child(
                     div()
                         .id(SharedString::from(format!(
-                            "roadmap-dep-{sel_key}-{}",
-                            other.key
+                            "roadmap-dep-{clean_sel_key}-{clean_other}"
                         )))
                         .px_2()
                         .py_1()
@@ -1839,7 +1896,9 @@ impl SharbhDesktopView {
                 let p_owned = prio.to_owned();
                 prio_row = prio_row.child(
                     div()
-                        .id(SharedString::from(format!("roadmap-prio-{sel_key}-{prio}")))
+                        .id(SharedString::from(format!(
+                            "roadmap-prio-{clean_sel_key}-{prio}"
+                        )))
                         .px_2()
                         .py_1()
                         .rounded(px(ctrl_r))
@@ -1866,7 +1925,9 @@ impl SharbhDesktopView {
             let del_key = sel_key.clone();
             prio_row = prio_row.child(
                 div()
-                    .id(SharedString::from(format!("roadmap-delete-{sel_key}")))
+                    .id(SharedString::from(format!(
+                        "roadmap-delete-{clean_sel_key}"
+                    )))
                     .px_2()
                     .py_1()
                     .rounded(px(ctrl_r))
@@ -1889,7 +1950,7 @@ impl SharbhDesktopView {
                     div()
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.accent_primary))
-                        .child(format!("Selected Task: {sel_key}")),
+                        .child(format!("Selected Task: {clean_sel_key}")),
                 )
                 .child(status_row)
                 .child(prio_row)
@@ -1915,6 +1976,7 @@ impl SharbhDesktopView {
                     .child("Markdown Body Preview"),
             );
         if let Some(detail) = &self.selected_plan_detail {
+            let body = sanitize_overlay_multiline(&detail.body_markdown, MAX_OVERLAY_BODY_CHARS);
             preview_box = preview_box
                 .child(
                     div()
@@ -1922,29 +1984,32 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.accent_primary))
                         .child(format!(
                             "{} [{}] ({}) {}",
-                            detail.item.key,
-                            detail.item.status,
-                            detail.item.priority,
-                            detail.item.title
+                            sanitize_overlay_inline(&detail.item.key, 128),
+                            sanitize_overlay_inline(&detail.item.status, 64),
+                            sanitize_overlay_inline(&detail.item.priority, 32),
+                            sanitize_overlay_inline(&detail.item.title, MAX_OVERLAY_INLINE_CHARS)
                         )),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
-                        .child(if detail.body_markdown.is_empty() {
+                        .child(if body.is_empty() {
                             "No Markdown body content.".to_owned()
                         } else {
-                            detail.body_markdown.clone()
+                            body
                         }),
                 );
         } else {
-            preview_box = preview_box.child(
-                div()
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(chrome.fg_muted))
-                    .child("Select a task to preview Markdown body."),
-            );
+            preview_box = preview_box.child(render_empty_state_card_div(
+                "roadmap-preview-empty",
+                &overlay_empty_card(
+                    13,
+                    "Markdown Body Preview",
+                    "Select a task to preview Markdown body.",
+                ),
+                &widget_style,
+            ));
         }
 
         let mut root = div().flex().flex_col().flex_1().gap_3().child(toolbar);
@@ -1965,6 +2030,12 @@ impl SharbhDesktopView {
         let card_r = morph_card_radius_px(intent);
         let ctrl_r = morph_control_radius_px(intent);
         let kiosk = self.shell.is_kiosk_tv();
+        let widget_style = ControlStyle::from_chrome(
+            chrome,
+            card_r,
+            self.shell.theme_ref().is_high_contrast(),
+            kiosk,
+        );
         let has_proposal = self.shell.proposal_review.is_some();
 
         let mut controls = div()
@@ -2234,7 +2305,10 @@ impl SharbhDesktopView {
                 for (idx, entry) in review.batch.entries.iter().take(32).enumerate() {
                     let checked = review.is_selected(idx);
                     let marker = if checked { "[x]" } else { "[ ]" };
-                    let label = PlanProposalReviewModel::entry_label(entry);
+                    let label = sanitize_overlay_inline(
+                        &PlanProposalReviewModel::entry_label(entry),
+                        MAX_OVERLAY_INLINE_CHARS,
+                    );
                     card = card.child(
                         div()
                             .id(SharedString::from(format!("plan-prop-row-{idx}")))
@@ -2273,21 +2347,15 @@ impl SharbhDesktopView {
                 }
                 card
             }
-            None => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded(px(card_r))
-                .bg(rgba8_to_gpui(chrome.bg_recessed))
-                .border_1()
-                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
-                    self.shell.theme_ref(),
-                    chrome,
-                )))
-                .text_xs()
-                .text_color(rgba8_to_gpui(chrome.fg_muted))
-                .child("No active proposal. Click Propose Dry-Run to stage a plan batch."),
+            None => render_empty_state_card_div(
+                "proposal-empty",
+                &overlay_empty_card(
+                    20,
+                    "No active proposal",
+                    "Click Propose Dry-Run to stage a plan batch.",
+                ),
+                &widget_style,
+            ),
         };
 
         let mut swarm_panel = div()
@@ -2306,14 +2374,15 @@ impl SharbhDesktopView {
             && self.last_loop_start.is_none()
             && self.shell.swarm_events.is_empty()
         {
-            swarm_panel = swarm_panel.child(
-                div()
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(chrome.fg_muted))
-                    .child(
-                        "No /work or /loop dispatch yet. Use Work Dry-Run, Loop Dry-Run, or Poll Swarm Events.",
-                    ),
-            );
+            swarm_panel = swarm_panel.child(render_empty_state_card_div(
+                "swarm-empty",
+                &overlay_empty_card(
+                    21,
+                    "Swarm Dispatch",
+                    "No /work or /loop dispatch yet. Use Work Dry-Run, Loop Dry-Run, or Poll Swarm Events.",
+                ),
+                &widget_style,
+            ));
         } else {
             if let Some(work) = &self.last_work_dispatch {
                 swarm_panel = swarm_panel.child(
@@ -2336,7 +2405,7 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
                             "Last /loop: task={} accepted={} gen={}/{} dry_run={}",
-                            loop_resp.task_key,
+                            sanitize_overlay_inline(&loop_resp.task_key, 128),
                             loop_resp.accepted,
                             loop_resp.generation,
                             loop_resp.max_generations,
@@ -2361,7 +2430,11 @@ impl SharbhDesktopView {
                             .text_color(rgba8_to_gpui(chrome.fg_muted))
                             .child(format!(
                                 "#{} [{}] {} ({}) {}",
-                                ev.seq, ev.kind, ev.task_key, ev.status, ev.summary
+                                ev.seq,
+                                sanitize_overlay_inline(&ev.kind, 64),
+                                sanitize_overlay_inline(&ev.task_key, 128),
+                                sanitize_overlay_inline(&ev.status, 64),
+                                sanitize_overlay_inline(&ev.summary, MAX_OVERLAY_INLINE_CHARS)
                             )),
                     );
                 }
@@ -2388,7 +2461,7 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
                             "Workspace /map: {} | scanned={} | showing {} of {}",
-                            map.completeness,
+                            sanitize_overlay_inline(&map.completeness, 128),
                             map.total_scanned,
                             map.nodes.len().min(12),
                             map.nodes.len()
@@ -2399,17 +2472,25 @@ impl SharbhDesktopView {
                         div()
                             .text_xs()
                             .text_color(rgba8_to_gpui(chrome.fg_muted))
-                            .child(format!("{} {}:{}", node.kind, node.file_path, node.line)),
+                            .child(format!(
+                                "{} {}:{}",
+                                sanitize_overlay_inline(&node.kind, 64),
+                                sanitize_overlay_inline(&node.file_path, MAX_OVERLAY_INLINE_CHARS),
+                                node.line
+                            )),
                     );
                 }
             }
             None => {
-                map_panel = map_panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgba8_to_gpui(chrome.fg_muted))
-                        .child("No /map snapshot loaded yet. Click Query /map to inspect files."),
-                );
+                map_panel = map_panel.child(render_empty_state_card_div(
+                    "map-empty",
+                    &overlay_empty_card(
+                        22,
+                        "Workspace /map",
+                        "No /map snapshot loaded yet. Click Query /map to inspect files.",
+                    ),
+                    &widget_style,
+                ));
             }
         }
 
@@ -2431,6 +2512,12 @@ impl SharbhDesktopView {
         let card_r = morph_card_radius_px(intent);
         let ctrl_r = morph_control_radius_px(intent);
         let kiosk = self.shell.is_kiosk_tv();
+        let widget_style = ControlStyle::from_chrome(
+            chrome,
+            card_r,
+            self.shell.theme_ref().is_high_contrast(),
+            kiosk,
+        );
         let has_draft = self.active_report_draft.is_some();
 
         let mut controls = div().flex().flex_row().items_center().gap_2();
@@ -2517,18 +2604,27 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgba8_to_gpui(chrome.fg_primary))
-                            .child(format!("Title: {}", draft.title)),
+                            .child(format!(
+                                "Title: {}",
+                                sanitize_overlay_inline(&draft.title, MAX_OVERLAY_INLINE_CHARS)
+                            )),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgba8_to_gpui(chrome.fg_muted))
-                            .child(draft.rendered_body.clone()),
+                            .child(sanitize_overlay_multiline(
+                                &draft.rendered_body,
+                                MAX_OVERLAY_BODY_CHARS,
+                            )),
                     )
                     .child(
                         div()
@@ -2537,18 +2633,15 @@ impl SharbhDesktopView {
                             .child(format!("body_sha256: {hex}")),
                     )
             }
-            _ => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded(px(card_r))
-                .bg(rgba8_to_gpui(chrome.bg_recessed))
-                .border_1()
-                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                .text_xs()
-                .text_color(rgba8_to_gpui(chrome.fg_muted))
-                .child("No active report draft. Click Draft Diagnostic Report to preview scrubbed metadata."),
+            _ => render_empty_state_card_div(
+                "report-draft-empty",
+                &overlay_empty_card(
+                    30,
+                    "No active report draft",
+                    "Click Draft Diagnostic Report to preview scrubbed metadata.",
+                ),
+                &widget_style,
+            ),
         };
 
         let worker_controls = div()
@@ -2671,12 +2764,15 @@ impl SharbhDesktopView {
             || self.last_mcp_call.is_some()
             || has_protocols;
         if !any_worker {
-            workers_panel = workers_panel.child(
-                div()
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(chrome.fg_muted))
-                    .child("No worker diagnostics loaded yet. Click Refresh Workers."),
-            );
+            workers_panel = workers_panel.child(render_empty_state_card_div(
+                "report-workers-empty",
+                &overlay_empty_card(
+                    31,
+                    "Worker Diagnostics",
+                    "No worker diagnostics loaded yet. Click Refresh Workers.",
+                ),
+                &widget_style,
+            ));
         } else {
             if let Some(idx) = &self.last_index_status {
                 workers_panel = workers_panel.child(
@@ -2685,7 +2781,11 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
                             "srx-index: found={} db={} chunks={} vecs={} ({})",
-                            idx.worker_found, idx.db_present, idx.chunks, idx.vecs, idx.status_line
+                            idx.worker_found,
+                            idx.db_present,
+                            idx.chunks,
+                            idx.vecs,
+                            sanitize_overlay_inline(&idx.status_line, MAX_OVERLAY_INLINE_CHARS)
                         )),
                 );
             }
@@ -2707,7 +2807,9 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
                             "verify self-test: ok={} ({} ms) {}",
-                            st.ok, st.elapsed_ms, st.summary
+                            st.ok,
+                            st.elapsed_ms,
+                            sanitize_overlay_inline(&st.summary, MAX_OVERLAY_INLINE_CHARS)
                         )),
                 );
             }
@@ -2732,7 +2834,9 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
                             "relay probe: ok={} tier={:?} {}",
-                            probe.ok, probe.egress_tier, probe.summary
+                            probe.ok,
+                            probe.egress_tier,
+                            sanitize_overlay_inline(&probe.summary, MAX_OVERLAY_INLINE_CHARS)
                         )),
                 );
             }
@@ -2743,7 +2847,7 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
                             "srx-mcp ({}): healthy={}/{} tools={}",
-                            mcp.protocol_version,
+                            sanitize_overlay_inline(&mcp.protocol_version, 64),
                             mcp.healthy_count,
                             mcp.server_count,
                             mcp.total_tools
@@ -2753,12 +2857,22 @@ impl SharbhDesktopView {
                     let err_part = srv
                         .last_error
                         .as_deref()
-                        .map(|e| format!(" err={e}"))
+                        .map(|e| {
+                            format!(
+                                " err={}",
+                                sanitize_overlay_inline(e, MAX_OVERLAY_INLINE_CHARS)
+                            )
+                        })
                         .unwrap_or_default();
                     let stderr_part = srv
                         .stderr_tail
                         .as_deref()
-                        .map(|s| format!(" stderr={s}"))
+                        .map(|s| {
+                            format!(
+                                " stderr={}",
+                                sanitize_overlay_inline(s, MAX_OVERLAY_INLINE_CHARS)
+                            )
+                        })
                         .unwrap_or_default();
                     workers_panel = workers_panel.child(
                         div()
@@ -2766,8 +2880,8 @@ impl SharbhDesktopView {
                             .text_color(rgba8_to_gpui(chrome.fg_muted))
                             .child(format!(
                                 "  - {} [{}] pinned={} tools={}{}{}",
-                                srv.server_id,
-                                srv.lifecycle,
+                                sanitize_overlay_inline(&srv.server_id, 128),
+                                sanitize_overlay_inline(&srv.lifecycle, 64),
                                 srv.pinned,
                                 srv.tool_count,
                                 err_part,
@@ -2791,7 +2905,12 @@ impl SharbhDesktopView {
                                 .text_color(rgba8_to_gpui(chrome.fg_muted))
                                 .child(format!(
                                     "    tool {}/{}: {}",
-                                    tool.server_id, tool.name, tool.description
+                                    sanitize_overlay_inline(&tool.server_id, 128),
+                                    sanitize_overlay_inline(&tool.name, 128),
+                                    sanitize_overlay_inline(
+                                        &tool.description,
+                                        MAX_OVERLAY_INLINE_CHARS
+                                    )
                                 )),
                         );
                     if !readonly_kiosk {
@@ -2832,12 +2951,15 @@ impl SharbhDesktopView {
                 }
             }
             if has_protocols {
-                for line in crate::ide::format_protocol_panel_lines(&self.protocol_surface) {
+                for line in crate::ide::format_protocol_panel_lines(&self.protocol_surface)
+                    .into_iter()
+                    .take(MAX_PROTOCOL_PANEL_LINES)
+                {
                     workers_panel = workers_panel.child(
                         div()
                             .text_xs()
                             .text_color(rgba8_to_gpui(chrome.fg_primary))
-                            .child(line),
+                            .child(sanitize_overlay_inline(&line, MAX_OVERLAY_INLINE_CHARS)),
                     );
                 }
             }
@@ -2868,9 +2990,9 @@ impl SharbhDesktopView {
                                 .text_color(rgba8_to_gpui(chrome.fg_muted))
                                 .child(format!(
                                     "  - {} {}/{} ({:?})",
-                                    grant.session_id,
-                                    grant.server_id,
-                                    grant.tool_name,
+                                    sanitize_overlay_inline(&grant.session_id, 128),
+                                    sanitize_overlay_inline(&grant.server_id, 128),
+                                    sanitize_overlay_inline(&grant.tool_name, 128),
                                     grant.max_risk
                                 )),
                         );
@@ -2962,12 +3084,12 @@ impl SharbhDesktopView {
                         .child(format!(
                             "last mcp call: ok={} {}/{} verdict={} redacted={} ({} ms) {}",
                             call.ok,
-                            call.server_id,
-                            call.tool_name,
-                            call.policy_verdict,
+                            sanitize_overlay_inline(&call.server_id, 128),
+                            sanitize_overlay_inline(&call.tool_name, 128),
+                            sanitize_overlay_inline(&call.policy_verdict, 64),
                             call.redacted_secrets,
                             call.elapsed_ms,
-                            call.result_json
+                            sanitize_overlay_inline(&call.result_json, MAX_OVERLAY_INLINE_CHARS)
                         )),
                 );
             }
@@ -3111,5 +3233,27 @@ mod tests {
         let (_, _, pass_verdict) = build_eval_overlay_models(&pass_gate);
         assert_eq!(pass_verdict.severity(), ToastSeverity::Pass);
         let _ = render_alert_banner_div("eval-verdict-pass", &pass_verdict, &style);
+    }
+
+    #[test]
+    fn roadmap_proposals_and_report_helpers_sanitize_and_bound_hostile_text() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        assert_eq!(sanitize_overlay_inline(dirty, 0), "");
+        assert_eq!(sanitize_overlay_inline(dirty, 5), "Redt…");
+        let long = "a".repeat(MAX_OVERLAY_INLINE_CHARS + 50);
+        let bounded = sanitize_overlay_inline(&long, MAX_OVERLAY_INLINE_CHARS);
+        assert_eq!(bounded.chars().count(), MAX_OVERLAY_INLINE_CHARS);
+        assert!(bounded.ends_with('…'));
+
+        let multi = format!("{dirty}line2\x1b[32m!\x1b[0m\u{202E}");
+        let clean_multi = sanitize_overlay_multiline(&multi, MAX_OVERLAY_BODY_CHARS);
+        assert_eq!(clean_multi, "Redtxt\nline2!");
+        assert!(!clean_multi.contains('\x1b'));
+        assert!(!clean_multi.contains('\u{202E}'));
+
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+        let card = overlay_empty_card(10, dirty, dirty);
+        let _ = render_empty_state_card_div("roadmap-empty-test", &card, &style);
     }
 }
