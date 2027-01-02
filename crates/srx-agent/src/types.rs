@@ -237,7 +237,7 @@ pub struct LoopbackProxyTransport {
     protocol: WireProtocol,
     upstream_host: Option<String>,
     upstream_port: Option<u16>,
-    receipt_seed: Option<[u8; 32]>,
+    receipt_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
     request_path: Option<String>,
     idle_timeout: std::time::Duration,
     first_byte_timeout: std::time::Duration,
@@ -322,7 +322,13 @@ fn loopback_host_header(
 ) -> String {
     if let Some(host) = upstream_host {
         return match upstream_port {
-            Some(p) if p != 443 => format!("{host}:{p}"),
+            Some(p) if p != 443 => {
+                if host.contains(':') && !host.starts_with('[') {
+                    format!("[{host}]:{p}")
+                } else {
+                    format!("{host}:{p}")
+                }
+            }
             _ => host.to_owned(),
         };
     }
@@ -1479,7 +1485,9 @@ impl LoopbackProxyTransport {
         if !path.starts_with('/')
             || path.len() > 512
             || !path.bytes().all(|b| b.is_ascii_graphic())
-            || path.contains(['?', '#', '\\', '%'])
+            || path.contains("//")
+            || path.contains(['?', '#', '\\', '%', ';'])
+            || path.chars().any(is_bidi_or_tag)
             || path.split('/').any(|seg| seg == "." || seg == "..")
         {
             return Err(LlmError::TransportFailed {
@@ -1523,8 +1531,17 @@ impl LoopbackProxyTransport {
     pub fn with_upstream_host(mut self, host: &str) -> Result<Self, LlmError> {
         if host.is_empty()
             || host.len() > 253
-            || host.contains(['/', ':', '@', ' ', '\\'])
-            || host.chars().any(|c| c.is_control() || is_bidi_or_tag(c))
+            || !host.is_ascii()
+            || host.trim() != host
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.contains("..")
+            || host.chars().any(|c| {
+                c.is_whitespace()
+                    || c.is_control()
+                    || is_bidi_or_tag(c)
+                    || matches!(c, '/' | ':' | '@' | '\\' | ';' | '?' | '#')
+            })
         {
             return Err(LlmError::TransportFailed {
                 detail: "invalid upstream host".to_owned(),
@@ -1547,7 +1564,7 @@ impl LoopbackProxyTransport {
 
     /// Attaches a receipt signing seed for `srx-proxy` declassification checks.
     pub fn with_receipt_seed(mut self, seed: [u8; 32]) -> Self {
-        self.receipt_seed = Some(seed);
+        self.receipt_seed = Some(zeroize::Zeroizing::new(seed));
         self
     }
 
