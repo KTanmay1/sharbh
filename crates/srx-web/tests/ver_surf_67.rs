@@ -30,6 +30,9 @@ fn send_http(
     body: &str,
 ) -> RawResp {
     let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect failed: {e}"));
+    // Read/write deadline so a stuck daemon surfaces as a test failure, not a hang.
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
@@ -68,6 +71,35 @@ fn send_http(
         headers,
         body: body_part.to_owned(),
     }
+}
+
+/// Builds the `ServerHello` `ext_bytes` that advertise `EXT_CAP_HOST_DISCOVERY_V1`,
+/// so the web host-discovery probe negotiates the capability and does not hang.
+#[cfg(unix)]
+fn mock_host_discovery_cap() -> Vec<u8> {
+    let value =
+        srx_proto::encode_cap_ext_v2(&[srx_proto::EXT_CAP_HOST_DISCOVERY_V1]).unwrap_or_default();
+    srx_proto::encode_ext_tlv(&[srx_proto::ExtTlvEntry {
+        tag: srx_proto::EXT_TAG_CAP_EXT_V2,
+        flags: 0,
+        value,
+    }])
+    .unwrap_or_default()
+}
+
+/// Serializes a minimal valid `HostDiscoveryStatusResp` so the probe completes.
+#[cfg(unix)]
+fn mock_host_discovery_resp() -> Vec<u8> {
+    let resp = srx_proto::HostDiscoveryStatusResp {
+        discovery_epoch: 0,
+        probe_stage: srx_proto::ProbeStage::default(),
+        debounced: false,
+        retry_after_ms: 0,
+        defaults: srx_proto::HostDetectedDefaultsDto::default(),
+        accounts: Vec::new(),
+        diagnostics: srx_proto::HostDiscoveryDiagnostics::default(),
+    };
+    serde_json::to_vec(&resp).unwrap_or_default()
 }
 
 fn spawn_one_shot(server: std::sync::Arc<WebServer>) -> thread::JoinHandle<()> {
@@ -1546,178 +1578,203 @@ fn ver_surf_67_daemon_bridge_rbac_and_live_unix_ipc() {
         let sock_path = state_dir.join("client.sock");
         let listener = UnixListener::bind(&sock_path).unwrap_or_else(|e| panic!("bind uds: {e}"));
 
-        let mock_thread = std::thread::spawn(move || {
-            let wt = WorktreeRecord {
-                id: "wt-1".to_owned(),
-                slug: "demo-wt".to_owned(),
-                branch: "feat/demo".to_owned(),
-                path: "/tmp/demo-wt".to_owned(),
-                base_ref: "main".to_owned(),
-                card_state: WorktreeCardState::InProgress,
-                created_ns: 1,
-                updated_ns: 1,
-            };
-            let mut run = RunRecord {
-                id: "run-1".to_owned(),
-                name: "Nightly Swarm".to_owned(),
-                worktree_id: Some("wt-1".to_owned()),
-                max_depth: 2,
-                status: "active".to_owned(),
-                created_ns: 1,
-            };
-            let mut approval = PendingApprovalRecord {
-                id: "ap-1".to_owned(),
-                session_id: None,
-                title: "Approve push".to_owned(),
-                scope: "git:push".to_owned(),
-                status: "pending".to_owned(),
-                created_ns: 1,
-                decided_ns: None,
-                thread_id: None,
-                action_digest: None,
-                action_risk: None,
-                payload_blake3: None,
-                assurance_ext: None,
-            };
-            let mut sessions: Vec<LiveSessionInfo> = Vec::new();
-            let mut pty_buf = String::new();
-
-            for _ in 0..10 {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    break;
-                };
-                let mut rx = StreamSeqTracker::new();
-                let Ok((_hdr, _hello)) = read_wire_frame(&mut stream, true, &mut rx) else {
-                    continue;
-                };
-                let mut hello_bytes = Vec::with_capacity(36);
-                hello_bytes.extend_from_slice(&[
-                    srx_proto::PROTO_MAJOR as u8,
-                    srx_proto::PROTO_MINOR as u8,
-                ]);
-                hello_bytes.extend_from_slice(&[7u8; 32]);
-                hello_bytes.extend_from_slice(&[0, 0]);
-                let sh = RpcEnvelope {
-                    proto_version: ProtoVersion::CURRENT,
-                    kind: KIND_SERVER_HELLO,
-                    body_bytes: hello_bytes,
-                    ext_bytes: Vec::new(),
-                };
-                let _ = write_wire_frame(
-                    &mut stream,
-                    SocketPlane::Client,
-                    FrameFlags::empty(),
-                    0,
-                    &sh,
-                    true,
-                );
-                let Ok((_rhdr, _ready)) = read_wire_frame(&mut stream, true, &mut rx) else {
-                    continue;
-                };
-                let mut tx_seq = 1u64;
-                while let Ok((_chdr, env)) = read_wire_frame(&mut stream, false, &mut rx) {
-                    let resp_bytes = match env.kind {
-                        CMD_PING => b"{\"ok\":true}".to_vec(),
-                        CMD_WORKTREE_LIST => {
-                            serde_json::to_vec(&vec![wt.clone()]).unwrap_or_default()
-                        }
-                        CMD_RUN_LIST => serde_json::to_vec(&vec![run.clone()]).unwrap_or_default(),
-                        CMD_APPROVAL_LIST => {
-                            serde_json::to_vec(&vec![approval.clone()]).unwrap_or_default()
-                        }
-                        CMD_APPROVAL_DECIDE => {
-                            let val: Value = serde_json::from_slice(&env.body_bytes)
-                                .unwrap_or_else(|_| Value::Null);
-                            let allow = val["allow"].as_bool().unwrap_or(false);
-                            approval.status = if allow { "approved" } else { "denied" }.to_owned();
-                            approval.decided_ns = Some(2);
-                            serde_json::to_vec(&approval).unwrap_or_default()
-                        }
-                        CMD_RUN_UPDATE => {
-                            let val: Value = serde_json::from_slice(&env.body_bytes)
-                                .unwrap_or_else(|_| Value::Null);
-                            if let Some(st) = val["status"].as_str() {
-                                run.status = st.to_owned();
-                            }
-                            serde_json::to_vec(&run).unwrap_or_default()
-                        }
-                        CMD_WORKTREE_DIFF => {
-                            let val: Value = serde_json::from_slice(&env.body_bytes)
-                                .unwrap_or_else(|_| Value::Null);
-                            let id = val["id"].as_str().unwrap_or("wt-1").to_owned();
-                            let resp = WorktreeDiffResp {
-                                worktree_id: id,
-                                diff_utf8: "@@ -1 +1 @@\n-old\n+new\n".to_owned(),
-                                truncated: false,
-                            };
-                            serde_json::to_vec(&resp).unwrap_or_default()
-                        }
-                        CMD_SESSION_LIST => serde_json::to_vec(&sessions).unwrap_or_default(),
-                        CMD_SESSION_SPAWN => {
-                            let info = LiveSessionInfo {
-                                session_id: "sess-1".to_owned(),
-                                worktree_id: Some("wt-1".to_owned()),
-                                cwd: "/tmp".to_owned(),
-                                program: "/bin/sh".to_owned(),
-                                pid: 4242,
-                                cols: 120,
-                                rows: 32,
-                                last_seq: 0,
-                                alive: true,
-                                exit_code: None,
-                                created_ns: 1,
-                            };
-                            sessions.push(info.clone());
-                            serde_json::to_vec(&info).unwrap_or_default()
-                        }
-                        CMD_SESSION_WRITE => {
-                            let val: Value = serde_json::from_slice(&env.body_bytes)
-                                .unwrap_or_else(|_| Value::Null);
-                            let data = val["data_utf8"].as_str().unwrap_or("");
-                            pty_buf.push_str("\x1b[32mSHARBH_WEB_PTY_OK\x1b[0m\t");
-                            pty_buf.push_str("secret=sk-1234567890abcdefghijklmnop\n");
-                            pty_buf.push_str(data);
-                            b"{\"written\":true}".to_vec()
-                        }
-                        CMD_SESSION_READ => {
-                            let resp = SessionReadResp {
-                                session_id: "sess-1".to_owned(),
-                                next_seq: 2,
-                                data_utf8: pty_buf.clone(),
-                                alive: sessions.first().map(|s| s.alive).unwrap_or(false),
-                                exit_code: sessions.first().and_then(|s| s.exit_code),
-                            };
-                            serde_json::to_vec(&resp).unwrap_or_default()
-                        }
-                        CMD_SESSION_KILL => {
-                            if let Some(s) = sessions.first_mut() {
-                                s.alive = false;
-                                s.exit_code = Some(0);
-                            }
-                            b"{\"killed\":true}".to_vec()
-                        }
-                        _ => b"{}".to_vec(),
+        let wt = WorktreeRecord {
+            id: "wt-1".to_owned(),
+            slug: "demo-wt".to_owned(),
+            branch: "feat/demo".to_owned(),
+            path: "/tmp/demo-wt".to_owned(),
+            base_ref: "main".to_owned(),
+            card_state: WorktreeCardState::InProgress,
+            created_ns: 1,
+            updated_ns: 1,
+        };
+        let run = RunRecord {
+            id: "run-1".to_owned(),
+            name: "Nightly Swarm".to_owned(),
+            worktree_id: Some("wt-1".to_owned()),
+            max_depth: 2,
+            status: "active".to_owned(),
+            created_ns: 1,
+        };
+        let approval = PendingApprovalRecord {
+            id: "ap-1".to_owned(),
+            session_id: None,
+            title: "Approve push".to_owned(),
+            scope: "git:push".to_owned(),
+            status: "pending".to_owned(),
+            created_ns: 1,
+            decided_ns: None,
+            thread_id: None,
+            action_digest: None,
+            action_risk: None,
+            payload_blake3: None,
+            assurance_ext: None,
+        };
+        let shared = std::sync::Arc::new(std::sync::Mutex::new((
+            run,
+            approval,
+            Vec::<LiveSessionInfo>::new(),
+            String::new(),
+        )));
+        // Serve each connection on its own thread so the host-discovery probe
+        // (a second connection opened while the snapshot request is still open)
+        // is accepted and answered instead of deadlocking a single accept loop.
+        let _mock_thread = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let wt = wt.clone();
+                let shared = std::sync::Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut rx = StreamSeqTracker::new();
+                    let Ok((_hdr, _hello)) = read_wire_frame(&mut stream, true, &mut rx) else {
+                        return;
                     };
-                    let resp = RpcEnvelope {
+                    let mut hello_bytes = Vec::with_capacity(36);
+                    hello_bytes.extend_from_slice(&[
+                        srx_proto::PROTO_MAJOR as u8,
+                        srx_proto::PROTO_MINOR as u8,
+                    ]);
+                    hello_bytes.extend_from_slice(&[7u8; 32]);
+                    hello_bytes.extend_from_slice(&[0, 0]);
+                    let sh = RpcEnvelope {
                         proto_version: ProtoVersion::CURRENT,
-                        kind: env.kind,
-                        body_bytes: resp_bytes,
-                        ext_bytes: Vec::new(),
+                        kind: KIND_SERVER_HELLO,
+                        body_bytes: hello_bytes,
+                        ext_bytes: mock_host_discovery_cap(),
                     };
                     if write_wire_frame(
                         &mut stream,
                         SocketPlane::Client,
                         FrameFlags::empty(),
-                        tx_seq,
-                        &resp,
-                        false,
+                        0,
+                        &sh,
+                        true,
                     )
                     .is_err()
                     {
-                        break;
+                        return;
                     }
-                    tx_seq = tx_seq.saturating_add(1);
-                }
+                    let Ok((_rhdr, _ready)) = read_wire_frame(&mut stream, true, &mut rx) else {
+                        return;
+                    };
+                    let mut tx_seq = 1u64;
+                    while let Ok((_chdr, env)) = read_wire_frame(&mut stream, false, &mut rx) {
+                        let resp_bytes = if env.kind == srx_proto::CMD_HOST_DISCOVERY_STATUS {
+                            mock_host_discovery_resp()
+                        } else {
+                            let mut guard = shared
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let (run, approval, sessions, pty_buf) = &mut *guard;
+                            match env.kind {
+                                CMD_PING => b"{\"ok\":true}".to_vec(),
+                                CMD_WORKTREE_LIST => {
+                                    serde_json::to_vec(&vec![wt.clone()]).unwrap_or_default()
+                                }
+                                CMD_RUN_LIST => {
+                                    serde_json::to_vec(&vec![run.clone()]).unwrap_or_default()
+                                }
+                                CMD_APPROVAL_LIST => {
+                                    serde_json::to_vec(&vec![approval.clone()]).unwrap_or_default()
+                                }
+                                CMD_APPROVAL_DECIDE => {
+                                    let val: Value = serde_json::from_slice(&env.body_bytes)
+                                        .unwrap_or_else(|_| Value::Null);
+                                    let allow = val["allow"].as_bool().unwrap_or(false);
+                                    approval.status =
+                                        if allow { "approved" } else { "denied" }.to_owned();
+                                    approval.decided_ns = Some(2);
+                                    serde_json::to_vec(&approval).unwrap_or_default()
+                                }
+                                CMD_RUN_UPDATE => {
+                                    let val: Value = serde_json::from_slice(&env.body_bytes)
+                                        .unwrap_or_else(|_| Value::Null);
+                                    if let Some(st) = val["status"].as_str() {
+                                        run.status = st.to_owned();
+                                    }
+                                    serde_json::to_vec(&run).unwrap_or_default()
+                                }
+                                CMD_WORKTREE_DIFF => {
+                                    let val: Value = serde_json::from_slice(&env.body_bytes)
+                                        .unwrap_or_else(|_| Value::Null);
+                                    let id = val["id"].as_str().unwrap_or("wt-1").to_owned();
+                                    let resp = WorktreeDiffResp {
+                                        worktree_id: id,
+                                        diff_utf8: "@@ -1 +1 @@\n-old\n+new\n".to_owned(),
+                                        truncated: false,
+                                    };
+                                    serde_json::to_vec(&resp).unwrap_or_default()
+                                }
+                                CMD_SESSION_LIST => {
+                                    serde_json::to_vec(&*sessions).unwrap_or_default()
+                                }
+                                CMD_SESSION_SPAWN => {
+                                    let info = LiveSessionInfo {
+                                        session_id: "sess-1".to_owned(),
+                                        worktree_id: Some("wt-1".to_owned()),
+                                        cwd: "/tmp".to_owned(),
+                                        program: "/bin/sh".to_owned(),
+                                        pid: 4242,
+                                        cols: 120,
+                                        rows: 32,
+                                        last_seq: 0,
+                                        alive: true,
+                                        exit_code: None,
+                                        created_ns: 1,
+                                    };
+                                    sessions.push(info.clone());
+                                    serde_json::to_vec(&info).unwrap_or_default()
+                                }
+                                CMD_SESSION_WRITE => {
+                                    let val: Value = serde_json::from_slice(&env.body_bytes)
+                                        .unwrap_or_else(|_| Value::Null);
+                                    let data = val["data_utf8"].as_str().unwrap_or("");
+                                    pty_buf.push_str("\x1b[32mSHARBH_WEB_PTY_OK\x1b[0m\t");
+                                    pty_buf.push_str("secret=sk-1234567890abcdefghijklmnop\n");
+                                    pty_buf.push_str(data);
+                                    b"{\"written\":true}".to_vec()
+                                }
+                                CMD_SESSION_READ => {
+                                    let resp = SessionReadResp {
+                                        session_id: "sess-1".to_owned(),
+                                        next_seq: 2,
+                                        data_utf8: pty_buf.clone(),
+                                        alive: sessions.first().map(|s| s.alive).unwrap_or(false),
+                                        exit_code: sessions.first().and_then(|s| s.exit_code),
+                                    };
+                                    serde_json::to_vec(&resp).unwrap_or_default()
+                                }
+                                CMD_SESSION_KILL => {
+                                    if let Some(s) = sessions.first_mut() {
+                                        s.alive = false;
+                                        s.exit_code = Some(0);
+                                    }
+                                    b"{\"killed\":true}".to_vec()
+                                }
+                                _ => b"{}".to_vec(),
+                            }
+                        };
+                        let resp = RpcEnvelope {
+                            proto_version: ProtoVersion::CURRENT,
+                            kind: env.kind,
+                            body_bytes: resp_bytes,
+                            ext_bytes: Vec::new(),
+                        };
+                        if write_wire_frame(
+                            &mut stream,
+                            SocketPlane::Client,
+                            FrameFlags::empty(),
+                            tx_seq,
+                            &resp,
+                            false,
+                        )
+                        .is_err()
+                        {
+                            break;
+                        }
+                        tx_seq = tx_seq.saturating_add(1);
+                    }
+                });
             }
         });
 
@@ -2001,7 +2058,6 @@ fn ver_surf_67_daemon_bridge_rbac_and_live_unix_ipc() {
         assert!(audit.body.contains("pty_read"));
         assert!(audit.body.contains("pty_kill"));
 
-        let _ = mock_thread.join();
         let _ = fs::remove_dir_all(&state_dir);
     }
 }
@@ -2133,7 +2189,7 @@ fn ver_surf_67_hardening_daemon_ipc_symlinks_validation_and_diff_redaction() {
 
     // 4. Live mock client.sock redacts secrets in snapshot and hides host path.
     let listener = UnixListener::bind(&sock_link).unwrap_or_else(|e| panic!("bind mock sock: {e}"));
-    let mock = std::thread::spawn(move || {
+    let _mock = std::thread::spawn(move || {
         let run = RunRecord {
             id: "run-s".to_owned(),
             name: "Key sk-1234567890abcdefghijklmnop".to_owned(),
@@ -2156,9 +2212,15 @@ fn ver_surf_67_hardening_daemon_ipc_symlinks_validation_and_diff_redaction() {
             payload_blake3: None,
             assurance_ext: None,
         };
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut rx = StreamSeqTracker::new();
-            if read_wire_frame(&mut stream, true, &mut rx).is_ok() {
+        for stream in listener.incoming().flatten() {
+            let run = run.clone();
+            let approval = approval.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut rx = StreamSeqTracker::new();
+                if read_wire_frame(&mut stream, true, &mut rx).is_err() {
+                    return;
+                }
                 let mut hello_bytes = Vec::with_capacity(36);
                 hello_bytes.extend_from_slice(&[
                     srx_proto::PROTO_MAJOR as u8,
@@ -2170,20 +2232,29 @@ fn ver_surf_67_hardening_daemon_ipc_symlinks_validation_and_diff_redaction() {
                     proto_version: ProtoVersion::CURRENT,
                     kind: KIND_SERVER_HELLO,
                     body_bytes: hello_bytes,
-                    ext_bytes: Vec::new(),
+                    ext_bytes: mock_host_discovery_cap(),
                 };
-                let _ = write_wire_frame(
+                if write_wire_frame(
                     &mut stream,
                     SocketPlane::Client,
                     FrameFlags::empty(),
                     0,
                     &sh,
                     true,
-                );
-                if read_wire_frame(&mut stream, true, &mut rx).is_ok() {
-                    let mut tx_seq = 1u64;
-                    while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx) {
-                        let body_bytes = match env.kind {
+                )
+                .is_err()
+                {
+                    return;
+                }
+                if read_wire_frame(&mut stream, true, &mut rx).is_err() {
+                    return;
+                }
+                let mut tx_seq = 1u64;
+                while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx) {
+                    let body_bytes = if env.kind == srx_proto::CMD_HOST_DISCOVERY_STATUS {
+                        mock_host_discovery_resp()
+                    } else {
+                        match env.kind {
                             CMD_PING => b"{\"ok\":true}".to_vec(),
                             CMD_WORKTREE_LIST => b"[]".to_vec(),
                             CMD_RUN_LIST => {
@@ -2193,37 +2264,46 @@ fn ver_surf_67_hardening_daemon_ipc_symlinks_validation_and_diff_redaction() {
                                 serde_json::to_vec(&vec![approval.clone()]).unwrap_or_default()
                             }
                             _ => b"{}".to_vec(),
-                        };
-                        let resp = RpcEnvelope {
-                            proto_version: ProtoVersion::CURRENT,
-                            kind: env.kind,
-                            body_bytes,
-                            ext_bytes: Vec::new(),
-                        };
-                        if write_wire_frame(
-                            &mut stream,
-                            SocketPlane::Client,
-                            FrameFlags::empty(),
-                            tx_seq,
-                            &resp,
-                            false,
-                        )
-                        .is_err()
-                        {
-                            break;
                         }
-                        tx_seq = tx_seq.saturating_add(1);
+                    };
+                    let resp = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes,
+                        ext_bytes: Vec::new(),
+                    };
+                    if write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::empty(),
+                        tx_seq,
+                        &resp,
+                        false,
+                    )
+                    .is_err()
+                    {
+                        break;
                     }
+                    tx_seq = tx_seq.saturating_add(1);
                 }
-            }
+            });
         }
     });
-    let snap = query_daemon_snapshot(Some(&real_state));
+    // Probe on a worker with a deadline so a future daemon hang fails the test.
+    let real_state_probe = real_state.clone();
+    let (snap_tx, snap_rx) = std::sync::mpsc::channel();
+    let probe = std::thread::spawn(move || {
+        let _ = snap_tx.send(query_daemon_snapshot(Some(&real_state_probe)));
+    });
+    let snap = match snap_rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        Ok(snap) => snap,
+        Err(_) => panic!("query_daemon_snapshot did not finish within 30s"),
+    };
+    let _ = probe.join();
     assert!(snap.connected);
     assert_eq!(snap.status_message, "Connected to srxd (client.sock)");
     assert!(!snap.runs[0].name.contains("sk-1234567890abcdefghijklmnop"));
     assert!(!snap.approvals[0].title.contains("ghp_SecretApproval999"));
-    let _ = mock.join();
 
     // 5. POST /workspace/daemon/approval with invalid allow=maybe fails closed without hitting srxd.
     let server = std::sync::Arc::new(
@@ -2292,12 +2372,14 @@ fn ver_surf_67_hardening_pty_spawn_read_write_and_worktree_diff_guards() {
 
     let sock_path = state_dir.join("client.sock");
     let listener = UnixListener::bind(&sock_path).unwrap_or_else(|e| panic!("bind mock: {e}"));
-    let mock = std::thread::spawn(move || {
+    let _mock = std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut served_diff = false;
-            let mut rx = StreamSeqTracker::new();
-            if read_wire_frame(&mut stream, true, &mut rx).is_ok() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut rx = StreamSeqTracker::new();
+                if read_wire_frame(&mut stream, true, &mut rx).is_err() {
+                    return;
+                }
                 let mut hello_bytes = Vec::with_capacity(36);
                 hello_bytes.extend_from_slice(&[
                     srx_proto::PROTO_MAJOR as u8,
@@ -2309,55 +2391,58 @@ fn ver_surf_67_hardening_pty_spawn_read_write_and_worktree_diff_guards() {
                     proto_version: ProtoVersion::CURRENT,
                     kind: KIND_SERVER_HELLO,
                     body_bytes: hello_bytes,
-                    ext_bytes: Vec::new(),
+                    ext_bytes: mock_host_discovery_cap(),
                 };
-                let _ = write_wire_frame(
+                if write_wire_frame(
                     &mut stream,
                     SocketPlane::Client,
                     FrameFlags::empty(),
                     0,
                     &sh,
                     true,
-                );
-                if read_wire_frame(&mut stream, true, &mut rx).is_ok() {
-                    let mut tx_seq = 1u64;
-                    while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx) {
-                        let body_bytes = if env.kind == CMD_WORKTREE_DIFF {
-                            served_diff = true;
-                            serde_json::to_vec(&WorktreeDiffResp {
-                                worktree_id: "wt-1\x1b[31m".to_owned(),
-                                diff_utf8: "+\x1b_apc-hidden\x1b\\\u{202E}ok token=sk-1234567890abcdefghijklmnop\n".to_owned(),
-                                truncated: false,
-                            })
-                            .unwrap_or_default()
-                        } else {
-                            b"[]".to_vec()
-                        };
-                        let resp = RpcEnvelope {
-                            proto_version: ProtoVersion::CURRENT,
-                            kind: env.kind,
-                            body_bytes,
-                            ext_bytes: Vec::new(),
-                        };
-                        if write_wire_frame(
-                            &mut stream,
-                            SocketPlane::Client,
-                            FrameFlags::empty(),
-                            tx_seq,
-                            &resp,
-                            false,
-                        )
-                        .is_err()
-                        {
-                            break;
-                        }
-                        tx_seq = tx_seq.saturating_add(1);
-                    }
+                )
+                .is_err()
+                {
+                    return;
                 }
-            }
-            if served_diff {
-                break;
-            }
+                if read_wire_frame(&mut stream, true, &mut rx).is_err() {
+                    return;
+                }
+                let mut tx_seq = 1u64;
+                while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx) {
+                    let body_bytes = if env.kind == srx_proto::CMD_HOST_DISCOVERY_STATUS {
+                        mock_host_discovery_resp()
+                    } else if env.kind == CMD_WORKTREE_DIFF {
+                        serde_json::to_vec(&WorktreeDiffResp {
+                            worktree_id: "wt-1\x1b[31m".to_owned(),
+                            diff_utf8: "+\x1b_apc-hidden\x1b\\\u{202E}ok token=sk-1234567890abcdefghijklmnop\n".to_owned(),
+                            truncated: false,
+                        })
+                        .unwrap_or_default()
+                    } else {
+                        b"[]".to_vec()
+                    };
+                    let resp = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes,
+                        ext_bytes: Vec::new(),
+                    };
+                    if write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::empty(),
+                        tx_seq,
+                        &resp,
+                        false,
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    tx_seq = tx_seq.saturating_add(1);
+                }
+            });
         }
     });
 
@@ -2498,7 +2583,6 @@ fn ver_surf_67_hardening_pty_spawn_read_write_and_worktree_diff_guards() {
     assert!(!wd.body.contains("\\u202e"));
     assert!(!wd.body.contains("sk-1234567890abcdefghijklmnop"));
 
-    let _ = mock.join();
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -2531,126 +2615,133 @@ fn plan_mutate_routes_enforce_operator_role_zero_js_and_audit() {
     let sock_path = state_dir.join("client.sock");
     let listener = std::os::unix::net::UnixListener::bind(&sock_path)
         .unwrap_or_else(|e| panic!("bind mock sock: {e}"));
-    let mock = std::thread::spawn(move || {
-        for _ in 0..3 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let mut rx_seq = StreamSeqTracker::new();
-            let Ok((_h, hello)) = read_wire_frame(&mut stream, true, &mut rx_seq) else {
-                continue;
-            };
-            if hello.kind != KIND_CLIENT_HELLO {
-                continue;
-            }
-            let mut sh_bytes = Vec::with_capacity(36);
-            sh_bytes
-                .extend_from_slice(&[srx_proto::PROTO_MAJOR as u8, srx_proto::PROTO_MINOR as u8]);
-            sh_bytes.extend_from_slice(&[5u8; 32]);
-            sh_bytes.extend_from_slice(&[0u8, 0u8]);
-            let sh = RpcEnvelope {
-                proto_version: ProtoVersion::CURRENT,
-                kind: KIND_SERVER_HELLO,
-                body_bytes: sh_bytes,
-                ext_bytes: Vec::new(),
-            };
-            if write_wire_frame(
-                &mut stream,
-                SocketPlane::Client,
-                FrameFlags::empty(),
-                0,
-                &sh,
-                true,
-            )
-            .is_err()
-            {
-                continue;
-            }
-            if read_wire_frame(&mut stream, true, &mut rx_seq).is_err() {
-                continue;
-            }
-            let mut tx_seq = 1u64;
-            while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx_seq) {
-                let body = match env.kind {
-                    rpc_kind::PLAN_LIST => serde_json::to_vec(&PlanListResponse {
-                        items: vec![PlanListItem {
-                            key: "t-alpha".to_owned(),
-                            kind: "task".to_owned(),
-                            title: "Alpha".to_owned(),
-                            status: "todo".to_owned(),
-                            priority: "p1".to_owned(),
-                            epic: None,
-                            depends_on: Vec::new(),
-                            labels: Vec::new(),
-                            content_blake3_hex: "1".repeat(64),
-                        }],
-                        diagnostics: Vec::new(),
-                    })
-                    .unwrap_or_default(),
-                    rpc_kind::PLAN_MUTATE => {
-                        let op: PlanMutationOp = serde_json::from_slice(&env.body_bytes).unwrap_or(
-                            PlanMutationOp::SetStatus {
-                                key: "t-alpha".to_owned(),
-                                status: "done".to_owned(),
-                                expected_blake3_hex: None,
-                            },
-                        );
-                        let (key, status, deleted) = match op {
-                            PlanMutationOp::CreateTask { key, .. } => {
-                                (key, "todo".to_owned(), false)
-                            }
-                            PlanMutationOp::SetStatus { key, status, .. } => (key, status, false),
-                            PlanMutationOp::AddDep { key, .. }
-                            | PlanMutationOp::RemoveDep { key, .. } => {
-                                (key, "todo".to_owned(), false)
-                            }
-                            PlanMutationOp::UpdateTask { key, .. } => {
-                                (key, "todo".to_owned(), false)
-                            }
-                            PlanMutationOp::DeleteTask { key, .. } => {
-                                (key, "deleted".to_owned(), true)
-                            }
-                        };
-                        serde_json::to_vec(&PlanMutationResponse {
-                            item: PlanListItem {
-                                key,
-                                kind: "task".to_owned(),
-                                title: "Alpha".to_owned(),
-                                status,
-                                priority: "p1".to_owned(),
-                                epic: None,
-                                depends_on: Vec::new(),
-                                labels: Vec::new(),
-                                content_blake3_hex: "2".repeat(64),
-                            },
-                            diagnostics: Vec::new(),
-                            readme_synced: true,
-                            deleted,
-                        })
-                        .unwrap_or_default()
-                    }
-                    _ => b"[]".to_vec(),
+    let _mock = std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut rx_seq = StreamSeqTracker::new();
+                let Ok((_h, hello)) = read_wire_frame(&mut stream, true, &mut rx_seq) else {
+                    return;
                 };
-                let resp = RpcEnvelope {
+                if hello.kind != KIND_CLIENT_HELLO {
+                    return;
+                }
+                let mut sh_bytes = Vec::with_capacity(36);
+                sh_bytes.extend_from_slice(&[
+                    srx_proto::PROTO_MAJOR as u8,
+                    srx_proto::PROTO_MINOR as u8,
+                ]);
+                sh_bytes.extend_from_slice(&[5u8; 32]);
+                sh_bytes.extend_from_slice(&[0u8, 0u8]);
+                let sh = RpcEnvelope {
                     proto_version: ProtoVersion::CURRENT,
-                    kind: env.kind,
-                    body_bytes: body,
-                    ext_bytes: Vec::new(),
+                    kind: KIND_SERVER_HELLO,
+                    body_bytes: sh_bytes,
+                    ext_bytes: mock_host_discovery_cap(),
                 };
                 if write_wire_frame(
                     &mut stream,
                     SocketPlane::Client,
-                    FrameFlags::RESPONSE,
-                    tx_seq,
-                    &resp,
-                    false,
+                    FrameFlags::empty(),
+                    0,
+                    &sh,
+                    true,
                 )
                 .is_err()
                 {
-                    break;
+                    return;
                 }
-                tx_seq = tx_seq.saturating_add(1);
-            }
+                if read_wire_frame(&mut stream, true, &mut rx_seq).is_err() {
+                    return;
+                }
+                let mut tx_seq = 1u64;
+                while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx_seq) {
+                    let body = if env.kind == srx_proto::CMD_HOST_DISCOVERY_STATUS {
+                        mock_host_discovery_resp()
+                    } else {
+                        match env.kind {
+                            rpc_kind::PLAN_LIST => serde_json::to_vec(&PlanListResponse {
+                                items: vec![PlanListItem {
+                                    key: "t-alpha".to_owned(),
+                                    kind: "task".to_owned(),
+                                    title: "Alpha".to_owned(),
+                                    status: "todo".to_owned(),
+                                    priority: "p1".to_owned(),
+                                    epic: None,
+                                    depends_on: Vec::new(),
+                                    labels: Vec::new(),
+                                    content_blake3_hex: "1".repeat(64),
+                                }],
+                                diagnostics: Vec::new(),
+                            })
+                            .unwrap_or_default(),
+                            rpc_kind::PLAN_MUTATE => {
+                                let op: PlanMutationOp = serde_json::from_slice(&env.body_bytes)
+                                    .unwrap_or(PlanMutationOp::SetStatus {
+                                        key: "t-alpha".to_owned(),
+                                        status: "done".to_owned(),
+                                        expected_blake3_hex: None,
+                                    });
+                                let (key, status, deleted) = match op {
+                                    PlanMutationOp::CreateTask { key, .. } => {
+                                        (key, "todo".to_owned(), false)
+                                    }
+                                    PlanMutationOp::SetStatus { key, status, .. } => {
+                                        (key, status, false)
+                                    }
+                                    PlanMutationOp::AddDep { key, .. }
+                                    | PlanMutationOp::RemoveDep { key, .. } => {
+                                        (key, "todo".to_owned(), false)
+                                    }
+                                    PlanMutationOp::UpdateTask { key, .. } => {
+                                        (key, "todo".to_owned(), false)
+                                    }
+                                    PlanMutationOp::DeleteTask { key, .. } => {
+                                        (key, "deleted".to_owned(), true)
+                                    }
+                                };
+                                serde_json::to_vec(&PlanMutationResponse {
+                                    item: PlanListItem {
+                                        key,
+                                        kind: "task".to_owned(),
+                                        title: "Alpha".to_owned(),
+                                        status,
+                                        priority: "p1".to_owned(),
+                                        epic: None,
+                                        depends_on: Vec::new(),
+                                        labels: Vec::new(),
+                                        content_blake3_hex: "2".repeat(64),
+                                    },
+                                    diagnostics: Vec::new(),
+                                    readme_synced: true,
+                                    deleted,
+                                })
+                                .unwrap_or_default()
+                            }
+                            _ => b"[]".to_vec(),
+                        }
+                    };
+                    let resp = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes: body,
+                        ext_bytes: Vec::new(),
+                    };
+                    if write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::RESPONSE,
+                        tx_seq,
+                        &resp,
+                        false,
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    tx_seq = tx_seq.saturating_add(1);
+                }
+            });
         }
     });
 
@@ -2789,7 +2880,6 @@ fn plan_mutate_routes_enforce_operator_role_zero_js_and_audit() {
     assert_eq!(audit.status, 200);
     assert!(audit.body.contains("daemon_plan"));
 
-    let _ = mock.join();
     let _ = fs::remove_dir_all(&dir);
 }
 
