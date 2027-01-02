@@ -24,6 +24,59 @@ const MAX_ROADMAP_DEP_BUTTONS: usize = 64;
 const MAX_PROTOCOL_PANEL_LINES: usize = 64;
 const MAX_OVERLAY_INLINE_CHARS: usize = 512;
 const MAX_OVERLAY_BODY_CHARS: usize = 4_096;
+const MAX_PREVIEW_MARKDOWN_BLOCKS: usize = 200;
+const MAX_PREVIEW_TEXT_LINES: usize = 60;
+const MAX_PREVIEW_MERMAID_BLOCKS: usize = 32;
+const MAX_PREVIEW_VERSION_CHARS: usize = 64;
+
+pub(crate) fn format_media_worker_summary(
+    format: &str,
+    width: u32,
+    height: u32,
+    png_bytes: u32,
+    blake3_hex: &str,
+    cache_hit: bool,
+    zoom_pct: u32,
+) -> String {
+    let clean_fmt = sanitize_overlay_inline(format, MAX_PREVIEW_VERSION_CHARS);
+    let clean_fmt = if clean_fmt.is_empty() {
+        "media".to_owned()
+    } else {
+        clean_fmt
+    };
+    let short_hash: String = sanitize_presenter_text(blake3_hex)
+        .chars()
+        .take(12)
+        .collect();
+    let short_hash = if short_hash.is_empty() {
+        "unknown".to_owned()
+    } else {
+        short_hash
+    };
+    format!(
+        "Worker: {clean_fmt} {width}x{height} | {png_bytes} B | blake3:{short_hash} | cache:{} | zoom:{zoom_pct}%",
+        if cache_hit { "hit" } else { "miss" },
+    )
+}
+
+pub(crate) fn build_preview_fallback_banner(reason: &str, bytes_len: usize) -> AlertBannerModel {
+    let clean_reason = sanitize_overlay_inline(reason, MAX_OVERLAY_INLINE_CHARS);
+    let clean_reason = if clean_reason.is_empty() {
+        "Unsupported preview format".to_owned()
+    } else {
+        clean_reason
+    };
+    AlertBannerModel::new(
+        11,
+        ToastSeverity::Warn,
+        format!("Raw Fallback: {clean_reason}"),
+        format!("Payload size: {bytes_len} B"),
+    )
+}
+
+pub(crate) fn sanitize_tabular_cell(display: &str) -> String {
+    crate::workspace::tabular_cell_text(&sanitize_presenter_text(display))
+}
 
 pub(crate) fn overlay_empty_card(id: u64, title: &str, body: &str) -> EmptyStateCardModel {
     EmptyStateCardModel::new(id, ToastSeverity::Info, title, body)
@@ -151,22 +204,24 @@ impl SharbhDesktopView {
         let card_r = morph_card_radius_px(intent);
         let ctrl_r = morph_control_radius_px(intent);
         let chip_r = morph_chip_radius_px(intent);
+        let kiosk = self.shell.is_kiosk_tv();
+        let hc = self.shell.theme_ref().is_high_contrast();
+        let widget_style = ControlStyle::from_chrome(chrome, card_r, hc, kiosk);
         let Some(payload) = &self.workspace.active_preview else {
+            let empty_card = overlay_empty_card(
+                10,
+                "No active preview",
+                "Select a Markdown, table, image, PDF, or code file.",
+            );
             return div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .p_3()
-                .rounded(px(card_r))
-                .bg(rgba8_to_gpui(chrome.bg_recessed))
-                .border_1()
-                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
-                    self.shell.theme_ref(),
-                    chrome,
-                )))
-                .text_xs()
-                .text_color(rgba8_to_gpui(chrome.fg_muted))
-                .child("No active preview. Select a Markdown, table, image, PDF, or code file.");
+                .child(render_empty_state_card_div(
+                    "preview-empty",
+                    &empty_card,
+                    &widget_style,
+                ));
         };
 
         let can_open_editor = matches!(
@@ -176,6 +231,7 @@ impl SharbhDesktopView {
             && payload.size_bytes <= crate::workspace::MAX_EDITOR_FILE_BYTES);
         let open_rel = payload.rel_path.clone();
         let reveal_rel = payload.rel_path.clone();
+        let clean_rel_path = sanitize_overlay_inline(&payload.rel_path, MAX_OVERLAY_INLINE_CHARS);
         let header = div()
             .flex()
             .flex_row()
@@ -187,8 +243,7 @@ impl SharbhDesktopView {
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .child(format!(
-                        "{} | {} | {} B",
-                        payload.rel_path,
+                        "{clean_rel_path} | {} | {} B",
                         payload.kind.label(),
                         payload.size_bytes
                     )),
@@ -236,15 +291,27 @@ impl SharbhDesktopView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     match this.build_reveal_external_command(&reveal_rel) {
                                         Ok((bin, args)) => {
+                                            let clean_reveal = sanitize_overlay_inline(
+                                                &reveal_rel,
+                                                MAX_OVERLAY_INLINE_CHARS,
+                                            );
+                                            let clean_bin = sanitize_overlay_inline(
+                                                &bin,
+                                                MAX_OVERLAY_INLINE_CHARS,
+                                            );
                                             #[cfg(all(feature = "gpui-native", not(test)))]
                                             {
                                                 let spawned = srx_sys::desktop::ExternalLauncher::spawn_detached(&bin, &args);
                                                 this.status_message = match spawned {
                                                     Ok(_) => {
-                                                        format!("Revealed {reveal_rel} via {bin}.")
+                                                        format!("Revealed {clean_reveal} via {clean_bin}.")
                                                     }
                                                     Err(err) => {
-                                                        format!("OS reveal failed: {err}")
+                                                        let clean_err = sanitize_overlay_inline(
+                                                            &err.to_string(),
+                                                            MAX_OVERLAY_INLINE_CHARS,
+                                                        );
+                                                        format!("OS reveal failed: {clean_err}")
                                                     }
                                                 };
                                             }
@@ -252,13 +319,17 @@ impl SharbhDesktopView {
                                             {
                                                 let _ = args;
                                                 this.status_message = format!(
-                                                    "Prepared OS reveal: {bin} {reveal_rel}"
+                                                    "Prepared OS reveal: {clean_bin} {clean_reveal}"
                                                 );
                                             }
                                         }
                                         Err(err) => {
+                                            let clean_err = sanitize_overlay_inline(
+                                                &err.to_string(),
+                                                MAX_OVERLAY_INLINE_CHARS,
+                                            );
                                             this.status_message =
-                                                format!("OS reveal blocked: {err}");
+                                                format!("OS reveal blocked: {clean_err}");
                                         }
                                     }
                                     cx.notify();
@@ -303,7 +374,7 @@ impl SharbhDesktopView {
                     let mut inline_math_idx = 0usize;
                     let mut math_block_idx = 0usize;
                     let mut mermaid_idx = 0usize;
-                    for block in blocks.iter().take(200) {
+                    for block in blocks.iter().take(MAX_PREVIEW_MARKDOWN_BLOCKS) {
                         match block {
                             srx_editor::MarkdownBlock::Heading { level, text } => {
                                 let el = crate::gpui::math::render_inline_math_text(
@@ -364,6 +435,10 @@ impl SharbhDesktopView {
                                     ));
                             }
                             srx_editor::MarkdownBlock::CodeFence { lang, body } => {
+                                let clean_lang =
+                                    sanitize_overlay_inline(lang, MAX_OVERLAY_INLINE_CHARS);
+                                let clean_body =
+                                    sanitize_overlay_multiline(body, MAX_OVERLAY_BODY_CHARS);
                                 text_panel = text_panel.child(
                                     div()
                                         .flex()
@@ -374,24 +449,26 @@ impl SharbhDesktopView {
                                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                                         .border_1()
                                         .border_color(divider)
-                                        .when(!lang.is_empty(), |d| {
+                                        .when(!clean_lang.is_empty(), |d| {
                                             d.child(
                                                 div()
                                                     .text_xs()
                                                     .text_color(rgba8_to_gpui(chrome.fg_muted))
-                                                    .child(lang.clone()),
+                                                    .child(clean_lang),
                                             )
                                         })
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(rgba8_to_gpui(chrome.fg_secondary))
-                                                .child(body.clone()),
+                                                .child(clean_body),
                                         ),
                                 );
                             }
                             srx_editor::MarkdownBlock::MermaidFence(body) => {
                                 mermaid_idx = mermaid_idx.saturating_add(1);
+                                let clean_body =
+                                    sanitize_overlay_multiline(body, MAX_OVERLAY_BODY_CHARS);
                                 text_panel = text_panel.child(
                                     div()
                                         .flex()
@@ -412,32 +489,39 @@ impl SharbhDesktopView {
                                             div()
                                                 .text_xs()
                                                 .text_color(rgba8_to_gpui(chrome.fg_secondary))
-                                                .child(body.clone()),
+                                                .child(clean_body),
                                         ),
                                 );
                             }
                             srx_editor::MarkdownBlock::RawFallback { reason, .. } => {
+                                let clean_reason =
+                                    sanitize_overlay_inline(reason, MAX_OVERLAY_INLINE_CHARS);
                                 text_panel = text_panel.child(
                                     div()
                                         .text_xs()
                                         .text_color(rgba8_to_gpui(chrome.fg_muted))
-                                        .child(reason.clone()),
+                                        .child(clean_reason),
                                 );
                             }
                         }
                     }
                     wrap = wrap.child(text_panel);
                 } else {
-                    for line in safe_text.lines().take(60) {
+                    for line in safe_text.lines().take(MAX_PREVIEW_TEXT_LINES) {
                         text_panel = text_panel.child(
                             div()
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .child(line.to_owned()),
+                                .child(sanitize_overlay_inline(line, MAX_OVERLAY_INLINE_CHARS)),
                         );
                     }
                     wrap = wrap.child(text_panel);
-                    for (idx, block) in mermaid_blocks.iter().enumerate() {
+                    for (idx, block) in mermaid_blocks
+                        .iter()
+                        .take(MAX_PREVIEW_MERMAID_BLOCKS)
+                        .enumerate()
+                    {
+                        let clean_block = sanitize_overlay_multiline(block, MAX_OVERLAY_BODY_CHARS);
                         wrap = wrap.child(
                             div()
                                 .flex()
@@ -458,7 +542,7 @@ impl SharbhDesktopView {
                                     div()
                                         .text_xs()
                                         .text_color(rgba8_to_gpui(chrome.fg_secondary))
-                                        .child(block.clone()),
+                                        .child(clean_block),
                                 ),
                         );
                     }
@@ -474,21 +558,20 @@ impl SharbhDesktopView {
                 let zoom_pct = (self.media_preview_zoom * 100.0).round() as u32;
                 let cached_key = Self::media_preview_cache_key("", &payload.rel_path, 0);
                 let cache_hit = self.raster_cache.peek(&cached_key).is_some();
+                let clean_format = sanitize_overlay_inline(format, MAX_PREVIEW_VERSION_CHARS);
                 let worker_summary = self
                     .last_media_preview
                     .as_ref()
                     .filter(|p| p.rel_path == payload.rel_path)
                     .map(|p| {
-                        let short_hash: String = p.blake3_hex.chars().take(12).collect();
-                        format!(
-                            "Worker: {} {}x{} | {} B | blake3:{} | cache:{} | zoom:{}%",
-                            p.format,
+                        format_media_worker_summary(
+                            &p.format,
                             p.width,
                             p.height,
                             p.png_bytes,
-                            short_hash,
-                            if cache_hit { "hit" } else { "miss" },
-                            zoom_pct
+                            &p.blake3_hex,
+                            cache_hit,
+                            zoom_pct,
                         )
                     });
                 let mut panel = div()
@@ -507,7 +590,7 @@ impl SharbhDesktopView {
                         div()
                             .text_sm()
                             .text_color(rgba8_to_gpui(chrome.fg_primary))
-                            .child(format!("Image Preview ({format})")),
+                            .child(format!("Image Preview ({clean_format})")),
                     )
                     .child(
                         div()
@@ -662,21 +745,20 @@ impl SharbhDesktopView {
                 let zoom_pct = (self.media_preview_zoom * 100.0).round() as u32;
                 let cached_key = Self::media_preview_cache_key("", &payload.rel_path, page_idx);
                 let cache_hit = self.raster_cache.peek(&cached_key).is_some();
+                let clean_version = sanitize_overlay_inline(version, MAX_PREVIEW_VERSION_CHARS);
                 let worker_summary = self
                     .last_media_preview
                     .as_ref()
                     .filter(|p| p.rel_path == payload.rel_path)
                     .map(|p| {
-                        let short_hash: String = p.blake3_hex.chars().take(12).collect();
-                        format!(
-                            "Worker: {} {}x{} | {} B | blake3:{} | cache:{} | zoom:{}%",
-                            p.format,
+                        format_media_worker_summary(
+                            &p.format,
                             p.width,
                             p.height,
                             p.png_bytes,
-                            short_hash,
-                            if cache_hit { "hit" } else { "miss" },
-                            zoom_pct
+                            &p.blake3_hex,
+                            cache_hit,
+                            zoom_pct,
                         )
                     });
                 let mut panel = div()
@@ -692,7 +774,7 @@ impl SharbhDesktopView {
                         div()
                             .text_sm()
                             .text_color(rgba8_to_gpui(chrome.fg_primary))
-                            .child(format!("PDF Metadata (%PDF-{version})")),
+                            .child(format!("PDF Metadata (%PDF-{clean_version})")),
                     )
                     .child(
                         div()
@@ -889,6 +971,7 @@ impl SharbhDesktopView {
             PreviewRenderOutput::RawFallback { reason, bytes_len } => {
                 let lower_rel = payload.rel_path.to_ascii_lowercase();
                 let is_svg = lower_rel.ends_with(".svg");
+                let fallback_banner = build_preview_fallback_banner(reason, *bytes_len);
                 let mut panel = div()
                     .flex()
                     .flex_col()
@@ -901,18 +984,11 @@ impl SharbhDesktopView {
                         self.shell.theme_ref(),
                         chrome,
                     )))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgba8_to_gpui(chrome.status_warn))
-                            .child(format!("Raw Fallback: {reason}")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgba8_to_gpui(chrome.fg_muted))
-                            .child(format!("Payload size: {bytes_len} B")),
-                    );
+                    .child(render_alert_banner_div(
+                        "preview-raw-fallback",
+                        &fallback_banner,
+                        &widget_style,
+                    ));
                 if is_svg {
                     let render_rel = payload.rel_path.clone();
                     let zoom_pct = (self.media_preview_zoom * 100.0).round() as u32;
@@ -923,16 +999,14 @@ impl SharbhDesktopView {
                         .as_ref()
                         .filter(|p| p.rel_path == payload.rel_path)
                         .map(|p| {
-                            let short_hash: String = p.blake3_hex.chars().take(12).collect();
-                            format!(
-                                "Worker: {} {}x{} | {} B | blake3:{} | cache:{} | zoom:{}%",
-                                p.format,
+                            format_media_worker_summary(
+                                &p.format,
                                 p.width,
                                 p.height,
                                 p.png_bytes,
-                                short_hash,
-                                if cache_hit { "hit" } else { "miss" },
-                                zoom_pct
+                                &p.blake3_hex,
+                                cache_hit,
+                                zoom_pct,
                             )
                         });
                     panel = panel.child(
@@ -1126,15 +1200,20 @@ impl SharbhDesktopView {
                     );
                 }
                 if read_only {
-                    panel = panel.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgba8_to_gpui(chrome.status_warn))
-                            .child(format!(
-                                "Read-only preview: file exceeds the {} KiB editor limit.",
-                                crate::workspace::MAX_EDITOR_FILE_BYTES / 1024
-                            )),
+                    let ro_banner = AlertBannerModel::new(
+                        12,
+                        ToastSeverity::Warn,
+                        "Read-only preview",
+                        format!(
+                            "File exceeds the {} KiB editor limit.",
+                            crate::workspace::MAX_EDITOR_FILE_BYTES / 1024
+                        ),
                     );
+                    panel = panel.child(render_alert_banner_div(
+                        "preview-tabular-readonly",
+                        &ro_banner,
+                        &widget_style,
+                    ));
                 }
                 if !window.headers.is_empty() {
                     let mut header_row = div().flex().flex_row().gap_2();
@@ -1148,7 +1227,7 @@ impl SharbhDesktopView {
                                 .flex_1()
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .child(crate::workspace::tabular_cell_text(&cell.display)),
+                                .child(sanitize_tabular_cell(&cell.display)),
                         );
                     }
                     panel = panel.child(header_row);
@@ -1170,7 +1249,7 @@ impl SharbhDesktopView {
                                 .flex_1()
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(color))
-                                .child(crate::workspace::tabular_cell_text(&cell.display)),
+                                .child(sanitize_tabular_cell(&cell.display)),
                         );
                     }
                     panel = panel.child(data_row);
@@ -3266,5 +3345,57 @@ mod tests {
         let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
         let card = overlay_empty_card(10, dirty, dirty);
         let _ = render_empty_state_card_div("roadmap-empty-test", &card, &style);
+    }
+
+    #[test]
+    fn preview_panel_helpers_sanitize_hostile_inputs_and_render_widgets() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let summary =
+            format_media_worker_summary(dirty, 320, 240, 4096, "abcdef1234567890", true, 125);
+        assert!(summary.contains(
+            "Worker: Redtxt 320x240 | 4096 B | blake3:abcdef123456 | cache:hit | zoom:125%"
+        ));
+        assert!(!summary.contains('\x1b'));
+        assert!(!summary.contains('\u{202E}'));
+
+        let empty_summary =
+            format_media_worker_summary("\x1b[0m", 10, 20, 30, "\u{202E}\n", false, 100);
+        assert!(
+            empty_summary
+                .contains("Worker: media 10x20 | 30 B | blake3:unknown | cache:miss | zoom:100%")
+        );
+
+        let fallback = build_preview_fallback_banner(dirty, 42);
+        assert_eq!(fallback.severity(), ToastSeverity::Warn);
+        assert!(!fallback.title().contains('\x1b'));
+        assert!(!fallback.title().contains('\u{202E}'));
+        assert!(fallback.title().contains("Raw Fallback: Redtxt"));
+        assert_eq!(fallback.message(), "Payload size: 42 B");
+
+        let empty_fallback = build_preview_fallback_banner("\x1b[0m\u{202E}", 7);
+        assert_eq!(
+            empty_fallback.title(),
+            "Raw Fallback: Unsupported preview format"
+        );
+
+        let cell_input = format!(
+            "\x1b[31m{}\u{202E}",
+            "a".repeat(crate::workspace::MAX_TABULAR_VIEW_CELL_CHARS + 5)
+        );
+        let clean_cell = sanitize_tabular_cell(&cell_input);
+        assert!(!clean_cell.contains('\x1b'));
+        assert!(!clean_cell.contains('\u{202E}'));
+        assert!(clean_cell.starts_with(&"a".repeat(crate::workspace::MAX_TABULAR_VIEW_CELL_CHARS)));
+        assert!(clean_cell.ends_with("..."));
+
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+        let _ = render_alert_banner_div("preview-raw-fallback-test", &fallback, &style);
+        let empty_preview = overlay_empty_card(
+            10,
+            "No active preview",
+            "Select a Markdown, table, image, PDF, or code file.",
+        );
+        let _ = render_empty_state_card_div("preview-empty-test", &empty_preview, &style);
     }
 }

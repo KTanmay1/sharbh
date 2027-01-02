@@ -11,11 +11,68 @@ use gpui::{
 };
 use srx_editor::{ByteOffset, CharOffset};
 use srx_editor::{CursorSelection, ImePreedit, RopeBuffer, TextBuffer, TextEdit};
-use srx_kit::SurfaceError;
+use srx_kit::{SurfaceError, sanitize_presenter_text};
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
 use srx_proto::{CHAT_INLINE_PROMPT_MAX_BYTES, EgressTier};
 use std::cell::Cell;
 use std::rc::Rc;
+
+const MAX_COMPOSER_RENDER_CHARS: usize = 8_192;
+const MAX_COMPOSER_LABEL_CHARS: usize = 128;
+
+pub(crate) fn sanitize_composer_multiline(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let trailing_newline = raw.ends_with('\n');
+    let mut joined = raw
+        .lines()
+        .map(sanitize_presenter_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if trailing_newline {
+        joined.push('\n');
+    }
+    if joined.chars().count() > max_chars {
+        let prefix: String = joined.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        joined
+    }
+}
+
+pub(crate) fn build_composer_render_fields(
+    model: &ComposerModel,
+    backend_group: BackendPickerGroup,
+    selected_backend_label: &str,
+) -> (String, String, &'static str) {
+    let combined = match model.preedit() {
+        Some(pre) if !pre.text.is_empty() => format!("{}{}", model.text(), pre.text),
+        _ => model.text(),
+    };
+    let display_text = sanitize_composer_multiline(&combined, MAX_COMPOSER_RENDER_CHARS);
+    let cta_label = if model.is_streaming() { "Stop" } else { "Send" };
+    let clean_backend = sanitize_presenter_text(selected_backend_label);
+    let clean_backend = if clean_backend.is_empty() {
+        backend_group.label().to_owned()
+    } else if clean_backend.chars().count() > MAX_COMPOSER_LABEL_CHARS {
+        let prefix: String = clean_backend
+            .chars()
+            .take(MAX_COMPOSER_LABEL_CHARS.saturating_sub(1))
+            .collect();
+        format!("{prefix}…")
+    } else {
+        clean_backend
+    };
+    let backend_label = format!("{} / {}", backend_group.label(), clean_backend);
+    let chip_count = model.chips().len();
+    let footer_label = if chip_count > 0 {
+        format!("{backend_label} ({chip_count} paste chip)")
+    } else {
+        backend_label
+    };
+    (display_text, footer_label, cta_label)
+}
 
 /// Attachment chip storing a sanitized paste larger than [`crate::security::LARGE_PASTE_CHIP_BYTES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -422,20 +479,10 @@ impl ComposerView {
 impl Render for ComposerView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
         let bounds_cell = Rc::clone(&self.ime_bounds);
-        let display_text = match self.model.preedit() {
-            Some(pre) if !pre.text.is_empty() => format!("{}{}", self.model.text(), pre.text),
-            _ => self.model.text(),
-        };
-        let cta_label = if self.model.is_streaming() {
-            "Stop"
-        } else {
-            "Send"
-        };
-        let chip_count = self.model.chips().len();
-        let backend_label = format!(
-            "{} / {}",
-            self.backend_group.label(),
-            self.selected_backend_label
+        let (display_text, footer_label, cta_label) = build_composer_render_fields(
+            &self.model,
+            self.backend_group,
+            self.selected_backend_label.as_ref(),
         );
 
         div()
@@ -465,11 +512,7 @@ impl Render for ComposerView {
                     .items_center()
                     .justify_between()
                     .text_xs()
-                    .child(SharedString::from(if chip_count > 0 {
-                        format!("{backend_label} ({chip_count} paste chip)")
-                    } else {
-                        backend_label
-                    }))
+                    .child(SharedString::from(footer_label))
                     .child(cta_label),
             )
     }
@@ -512,7 +555,13 @@ impl crate::gpui_app::SharbhDesktopView {
                 "Not added to Chat: the page content looks like a secret.".to_owned();
             return;
         }
-        let label = format!("untrusted web {}", sel.element_handle);
+        let clean_handle = sanitize_presenter_text(&sel.element_handle);
+        let clean_handle = if clean_handle.is_empty() {
+            "element".to_owned()
+        } else {
+            clean_handle
+        };
+        let label = format!("untrusted web {clean_handle}");
         match self
             .chat_composer_model
             .push_web_context_chip(&label, framed.clone())
@@ -520,8 +569,7 @@ impl crate::gpui_app::SharbhDesktopView {
             Ok(()) => {
                 self.oc.push_chat(framed);
                 self.status_message = format!(
-                    "Added {} to Chat as untrusted content. It goes with your next message.",
-                    sel.element_handle
+                    "Added {clean_handle} to Chat as untrusted content. It goes with your next message.",
                 );
             }
             Err(e) => self.status_message = format!("Not added to Chat: {e}"),
@@ -628,7 +676,13 @@ impl crate::gpui_app::SharbhDesktopView {
                 if let Some((profile_id, label)) = next {
                     self.selected_backend_id = Some(profile_id);
                     self.pending_secret_override = false;
-                    self.status_message = format!("Switched backend to {label}.");
+                    let clean_label = sanitize_presenter_text(&label);
+                    let clean_label = if clean_label.is_empty() {
+                        "selected backend".to_owned()
+                    } else {
+                        clean_label
+                    };
+                    self.status_message = format!("Switched backend to {clean_label}.");
                 } else {
                     self.open_settings();
                 }
@@ -726,5 +780,49 @@ mod tests {
         assert_eq!(BackendPickerGroup::Local.label(), "Local");
         assert_eq!(BackendPickerGroup::CloudApi.label(), "Cloud API");
         assert_eq!(BackendPickerGroup::ExternalAcp.label(), "External ACP");
+    }
+
+    #[test]
+    fn composer_render_fields_sanitize_hostile_preedit_and_backend_label() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b";
+        let mut model = ComposerModel::new();
+        assert!(!model.insert_text("hello\n").unwrap_or(true));
+        model.set_preedit(Some(ImePreedit {
+            anchor: CharOffset(6),
+            text: dirty.to_owned(),
+            cursor_range: None,
+        }));
+        let large = "p".repeat(CHAT_INLINE_PROMPT_MAX_BYTES + 16);
+        assert!(model.insert_text(&large).unwrap_or(false));
+
+        let (display, footer, cta) =
+            build_composer_render_fields(&model, BackendPickerGroup::CloudApi, dirty);
+        assert_eq!(display, "hello\nRedtxt");
+        assert!(!display.contains('\x1b'));
+        assert!(!display.contains('\u{202E}'));
+        assert_eq!(footer, "Cloud API / Redtxt (1 paste chip)");
+        assert_eq!(cta, "Send");
+
+        let (_, empty_fallback_footer, _) =
+            build_composer_render_fields(&model, BackendPickerGroup::Local, "\x1b[0m\u{202E}");
+        assert_eq!(empty_fallback_footer, "Local / Local (1 paste chip)");
+
+        let long_label = "b".repeat(MAX_COMPOSER_LABEL_CHARS + 20);
+        let (_, bounded_footer, _) =
+            build_composer_render_fields(&model, BackendPickerGroup::ExternalAcp, &long_label);
+        let prefix = "External ACP / ";
+        let suffix = " (1 paste chip)";
+        let inner = bounded_footer
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+            .unwrap_or("");
+        assert_eq!(inner.chars().count(), MAX_COMPOSER_LABEL_CHARS);
+        assert!(inner.ends_with('…'));
+
+        assert_eq!(sanitize_composer_multiline("a\nb\n", 10), "a\nb\n");
+        let long_text = "x".repeat(MAX_COMPOSER_RENDER_CHARS + 10);
+        let bounded_text = sanitize_composer_multiline(&long_text, MAX_COMPOSER_RENDER_CHARS);
+        assert_eq!(bounded_text.chars().count(), MAX_COMPOSER_RENDER_CHARS);
+        assert!(bounded_text.ends_with('…'));
     }
 }
