@@ -47,6 +47,65 @@ pub const LAYER0_HOOK_FILES: &[&str] = &[
 /// Canonical `K-INV-12` secret prefixes required in Layer 0 fallback redactors.
 pub const REQUIRED_K_INV_12_MARKERS: &[&str] = &["SRX-RK1-", "Bearer ", "sk-", "ghp_", "AKIA"];
 
+/// Dedicated `Tantrh/<name>` app submodules mapped to their primary Sharbh crate (`ADR-0056`).
+pub const APP_SUBMODULE_DIRS: &[(&str, &str)] = &[
+    ("apps/shankh", "srx-pty"),
+    ("apps/granth", "srx-editor"),
+    ("apps/sutrh", "srx-kit"),
+    ("apps/netrh", "srx-webview"),
+    ("apps/bhedh", "srx-editor"),
+    ("apps/kramh", "srx-editor"),
+    ("apps/shakh", "srx-vcs"),
+    ("apps/shodh", "srx-debug"),
+    ("apps/suchi", "srx-index"),
+    ("apps/chitr", "srx-webview"),
+    ("apps/vyuhh", "srx-kernel"),
+    ("apps/sarni", "srx-mcp"),
+    ("apps/swarh", "srx-voice"),
+    ("apps/sabha", "srx-collab"),
+];
+
+/// Verifies initialized `apps/<name>` submodules carry Apache-2.0 `LICENSE` and zero Track B deps.
+pub fn check_app_submodules_layout(repo_root: &Path) -> Result<(), String> {
+    let mut violations = Vec::new();
+    for &(rel_dir, _primary_crate) in APP_SUBMODULE_DIRS {
+        let sub_dir = repo_root.join(rel_dir);
+        if !sub_dir.join(".git").exists() {
+            continue;
+        }
+        let license_path = sub_dir.join("LICENSE");
+        match fs::read_to_string(&license_path) {
+            Ok(text) if text.contains("Apache License") && text.contains("Version 2.0") => {}
+            Ok(_) => violations.push(format!("{rel_dir}/LICENSE is not Apache-2.0")),
+            Err(e) => violations.push(format!("{rel_dir}/LICENSE unreadable: {e}")),
+        }
+        let cargo_path = sub_dir.join("Cargo.toml");
+        if let Ok(cargo_text) = fs::read_to_string(&cargo_path) {
+            let (deps, _) = crate::arch::parse_all_deps_and_paths(&cargo_text);
+            for dep in deps {
+                if dep.starts_with("pn-")
+                    || dep.starts_with("sn-")
+                    || dep.starts_with("mn-")
+                    || dep == "srx-sn"
+                    || dep == "srx-sbc"
+                {
+                    violations.push(format!(
+                        "{rel_dir}/Cargo.toml pulls forbidden Track B dep '{dep}'"
+                    ));
+                }
+            }
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "app submodule wall violation(s):\n  - {}",
+            violations.join("\n  - ")
+        ))
+    }
+}
+
 fn extract_crate_name(tree_line: &str) -> Option<&str> {
     let trimmed = tree_line.trim_start_matches([' ', '│', '├', '└', '─', '\t']);
     let name = trimmed.split_whitespace().next()?;
@@ -136,6 +195,7 @@ pub fn run_check(repo_root: &Path) -> Result<(), String> {
         check_layer0_tree_text(pkg, &stdout)?;
     }
     check_k_inv_12_parity(repo_root)?;
+    check_app_submodules_layout(repo_root)?;
     println!(
         "OK: unified wall check passed (Layer0Pure=[{}], K-INV-12 parity, K-INV-15 gui wall).",
         LAYER0_GRADUATED_CRATES.join(", ")

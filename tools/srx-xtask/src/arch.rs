@@ -87,6 +87,7 @@ pub const FORBIDDEN_SIBLING_PREFIXES: &[&str] = &["pn-", "sn-", "mn-"];
 pub const FORBIDDEN_SIBLING_NAMES: &[&str] = &["srx-sn", "srx-sbc"];
 
 /// Sibling-repository relative path prefixes prohibited across all Cargo dependency sections (`ADR-0040`).
+/// Path-linked `apps/<name>/` application submodules are permitted under `ADR-0056`.
 pub const FORBIDDEN_SIBLING_PATH_PREFIXES: &[&str] = &["mandrh/", "prangri/", "shulni/"];
 
 /// Crate-scoped forbidden normal dependencies (`(owner_crate, forbidden_dep)`).
@@ -935,6 +936,25 @@ helper_c = { path = "../shulni/crates/srx-sn" }
                     "path:../shulni/crates/srx-sn".to_owned()
                 ),
             ]
+        );
+
+        let mut app_m = BTreeMap::new();
+        app_m.insert(
+            "srx-a".to_owned(),
+            r#"
+[package]
+name = "srx-a"
+
+[dependencies]
+granth_core = { path = "../../apps/granth/crates/granth-core" }
+"#
+            .to_owned(),
+        );
+        let rep_app = evaluate(&app_m, layers, &[]);
+        assert!(
+            rep_app.is_ok(false),
+            "apps/<name>/ path-linked submodule crates must be allowed: {:?}",
+            rep_app.forbidden_deps
         );
     }
 

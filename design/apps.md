@@ -70,7 +70,7 @@ Sharbh embeds `14` application domains inside a `44`-member ADE workspace (`38` 
 
 This design defines a three-layer architecture. Layer 0 holds the pure `Core 4` engines (`Terminal`, `Editor`, `Chat`, and `Browser`) under `--no-default-features` (`#![forbid(unsafe_code)]`, `wasm32`-clean, zero `srx-*` dependencies). Layer 1 holds isolated OS peers and drivers (`srxd`, `srx-pty`, `srx-webview`, `srx-vcs`, `srx-debug`, `srx-index`). Layer 2 holds thin surfaces, multicall standalone focus modes (`srx`, `srx-ui`, `srx-tui`), and deferred post-`M3` `*-ffi` leaves.
 
-During `v0.1.0`, the `Core 4` engines stay in place inside existing `srx-*` crates with zero net-new workspace crates. Stabilized engines graduate to standalone `Tantrh` repositories (`https://github.com/Tantrh`) through `crates.io` after `M2`, `M3`, `OQ-S3`, and external-demand verification.
+During `v0.1.0`, all `14` applications receive dedicated public `Apache-2.0` repositories under `https://github.com/Tantrh/<name>` and mount as Git submodules at `apps/<name>/`. Sharbh consumes each extracted Layer 0 crate via live relative `path` links into `apps/<name>/...` (single source of truth; `20`-submodule HTTPS allowlist across `6` Vyuha plus `14` app repos). Public `crates.io` publication and dual-lane `*-ffi` leaves wait until `M2`, `M3`, `OQ-S3`, and external-demand verification.
 
 ---
 
@@ -88,7 +88,8 @@ Five verified codebase failures block modular application reuse today:
 
 ## Goals
 
-* **Zero new runtime crates in `v0.1.0`:** Keep root `Cargo.toml` at `44` members (`38` GA core crates) through `v0.1.0` GA (`M2`).
+* **Dedicated `apps/<name>/` submodule layout:** Place all `14` applications in public `Apache-2.0` `Tantrh/<name>` GitHub repositories submoduled at `apps/<name>/` under the `20`-submodule HTTPS allowlist in `tools/srx-xtask/src/validate.rs`. Keep `deny.toml` `allow-git = []` intact.
+* **Live path-linked consumption:** Consume extracted Layer 0 crates directly via relative `path = "../../apps/<name>/..."` dependencies inside Sharbh manifests (`mandrh/`, `prangri/`, and `shulni/` stay strictly forbidden in `arch.rs`). Dev and CI run `git submodule update --init apps/*`.
 * **Pure Layer 0 `Core 4` seams:** Compile `srx-editor`, `srx-pty`, `srx-webview`, and `srx-kit` (`--no-default-features --lib`) on `wasm32-unknown-unknown`. Enforce `#![forbid(unsafe_code)]`, zero `srx-*` dependencies, and injected `EngineClock` and `EngineTelemetrySink`.
 * **Fail-closed capability injection:** Keep input hygiene (`OSC 8` and `52`, BiDi strip, SSRF CIDR rules, `K-INV-12` redaction) unconditional inside Layer 0. Single-source `K-INV-12` rules via `srx-xtask` parity checks.
 * **Single unified VT and single canonical chat reducer:** Retire `srx-ui::terminal`'s duplicate `alacritty_terminal` wrapper. Converge `srx-kit::chat_dag` onto [workbench.md](./workbench.md)'s `pulldown-cmark` sealed-and-tail IR with per-node `TrustRank`, `seq: u64`, `SnapshotReplace`, and a `64 KiB` tail cap.
@@ -100,7 +101,8 @@ Five verified codebase failures block modular application reuse today:
 
 ## Non-Goals
 
-* Zero 45th runtime workspace crate and zero standalone `Tantrh` engine repositories before `M2` and `M3`.
+* Zero non-`Tantrh` GitHub URLs and zero `allow-git` relaxation in `deny.toml`.
+* Zero Track A dependency on Track B (`mandrh/`, `prangri/`, `shulni/`) before `M4` and `G14` pass.
 * Zero in-process OS WebViews (`WKWebView`, `WebView2`, `WebKitGTK`), `mupdf`, or CDP backends inside `srx-ui` or Layer 0 `browser_core`.
 * Zero competing SQLite storage inside `chat_dag`; `srxd` and `srx-store` remain the sole writer of `srx-kernel.db` and `HolisticCheckpoint`.
 * Zero fail-open confinement and zero raw unversioned `postcard` structs as a public C ABI.
@@ -364,25 +366,25 @@ All `14` application domains in Sharbh carry one explicit disposition using Arch
 
 ## Proposed Standalone Application Naming Catalog
 
-* **Status:** Proposed — Pending author selection and Class 9 / 42 trademark clearance (`OQ-S3` and `OQ-S3(b)`).
+* **Status:** Locked — All `14` applications use dedicated public `Apache-2.0` `Tantrh/<name>` repositories submoduled at `apps/<name>/` (`ADR-0056`, pending Class 9 / 42 trademark clearance under `OQ-S3` and `OQ-S3(b)`).
 * **Naming Strategy:** Pair each domain with one single-word secular Sanskrit craft root matching the `Sharbh` / `Shulni` / `Prangri` / `Tantrh` family. Secular tool nouns avoid deity-name trademark conflicts. Distinct `lib<name>_*` ABI prefixes avoid the Juniper `libsrx_*` hold.
 
-| Domain | Tier | Proposed Name | Secular Root and Meaning | `Tantrh` Repo / C-ABI Prefix | Plain English Alternate |
+| Domain | Tier | Proposed Name | Secular Root and Meaning | Submodule Path / `Tantrh` Repo / C-ABI Prefix | Plain English Alternate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Terminal** (`VT` + Mux) | Core 4 | **Shankh** | Conch shell (channel, acoustic signal) | `Tantrh/shankh` / `libshankh_` | `term` / `libvt` |
-| **Editor** | Core 4 | **Granth** | Bound manuscript, structured text | `Tantrh/granth` / `libgranth_` | `text` / `librope` |
-| **Chat / Agent Thread** | Core 4 | **Sutrh** | Thread, stitched sequence | `Tantrh/sutrh` / `libsutrh_` | `thread` / `libdag` |
-| **Browser / WebView** | Core 4 | **Netrh** | Lens, eye (viewport inspection) | `Tantrh/netrh` / `libnetrh_` | `browse` / `libview` |
-| **Diff / Review** | Secondary | **Bhedh** | Delta, distinction | `Tantrh/bhedh` / `libbhedh_` | `diff` / `libpatch` |
-| **Outliner / Notes** | Secondary | **Kramh** | Ordered hierarchy, outline | `Tantrh/kramh` / `libkramh_` | `outline` / `libnotes` |
-| **VCS / Worktree** | Secondary | **Shakh** | Branch, worktree limb | `Tantrh/shakh` / `libshakh_` | `branch` / `libvcs` |
-| **Debugger / Profiler** | Secondary | **Shodh** | Inspection, inquiry, trace | `Tantrh/shodh` / `libshodh_` | `trace` / `libdap` |
-| **Search / CodeGraph** | Secondary | **Suchi** | Index, needle, pointer list | `Tantrh/suchi` / `libsuchi_` | `index` / `libgraph` |
-| **Doc / Diagram Preview** | Host | **Chitr** | Diagram, rendered plate | Internal (`kit-ade` / `editor`) | `preview` |
-| **Task Board / DAG** | Host | **Vyuhh** | Ordered array, formation | Internal (`srx-kernel` / `kit-ade`) | `board` |
-| **DB / Tabular Explorer** | Host | **Sarni** | Table, ledger grid | Internal (`srx-mcp` / `kit-ade`) | `grid` |
-| **Voice / Dictation** | Host | **Swarh** | Voice tone, acoustic wave | Internal (`srx-voice`) | `voice` |
-| **Collab Room** | Host | **Sabha** | Assembly, shared room | Internal (`srx-collab`) | `room` |
+| **Terminal** (`VT` + Mux) | Core 4 | **Shankh** | Conch shell (channel, acoustic signal) | `apps/shankh` / `Tantrh/shankh` / `libshankh_` | `term` / `libvt` |
+| **Editor** | Core 4 | **Granth** | Bound manuscript, structured text | `apps/granth` / `Tantrh/granth` / `libgranth_` | `text` / `librope` |
+| **Chat / Agent Thread** | Core 4 | **Sutrh** | Thread, stitched sequence | `apps/sutrh` / `Tantrh/sutrh` / `libsutrh_` | `thread` / `libdag` |
+| **Browser / WebView** | Core 4 | **Netrh** | Lens, eye (viewport inspection) | `apps/netrh` / `Tantrh/netrh` / `libnetrh_` | `browse` / `libview` |
+| **Diff / Review** | Secondary | **Bhedh** | Delta, distinction | `apps/bhedh` / `Tantrh/bhedh` / `libbhedh_` | `diff` / `libpatch` |
+| **Outliner / Notes** | Secondary | **Kramh** | Ordered hierarchy, outline | `apps/kramh` / `Tantrh/kramh` / `libkramh_` | `outline` / `libnotes` |
+| **VCS / Worktree** | Secondary | **Shakh** | Branch, worktree limb | `apps/shakh` / `Tantrh/shakh` / `libshakh_` | `branch` / `libvcs` |
+| **Debugger / Profiler** | Secondary | **Shodh** | Inspection, inquiry, trace | `apps/shodh` / `Tantrh/shodh` / `libshodh_` | `trace` / `libdap` |
+| **Search / CodeGraph** | Secondary | **Suchi** | Index, needle, pointer list | `apps/suchi` / `Tantrh/suchi` / `libsuchi_` | `index` / `libgraph` |
+| **Doc / Diagram Preview** | Host | **Chitr** | Diagram, rendered plate | `apps/chitr` / `Tantrh/chitr` / `libchitr_` | `preview` |
+| **Task Board / DAG** | Host | **Vyuhh** | Ordered array, formation | `apps/vyuhh` / `Tantrh/vyuhh` / `libvyuhh_` | `board` |
+| **DB / Tabular Explorer** | Host | **Sarni** | Table, ledger grid | `apps/sarni` / `Tantrh/sarni` / `libsarni_` | `grid` |
+| **Voice / Dictation** | Host | **Swarh** | Voice tone, acoustic wave | `apps/swarh` / `Tantrh/swarh` / `libswarh_` | `voice` |
+| **Collab Room** | Host | **Sabha** | Assembly, shared room | `apps/sabha` / `Tantrh/sabha` / `libsabha_` | `room` |
 
 ---
 
@@ -400,11 +402,11 @@ All `14` application domains in Sharbh carry one explicit disposition using Arch
 * **Cons:** Blocks Swift, C, and non-Rust embedders permanently even after `v1.0.0` stabilization.
 * **Reason for Rejection:** Sharbh preserves an explicit post-`M3` external embedding path via `*-ffi` leaves and `WASI 0.3` WIT.
 
-### Alternative C: Day-1 Separate `Tantrh/<app>` Repositories
+### Alternative C: Dedicated `Tantrh/<app>` Submodules at `apps/<name>/` (Adopted Amendment)
 
-* **Pros:** Provides immediate standalone repository identity and separate issue trackers.
-* **Cons:** Forces lockstep pre-`v1.0.0` `srx-proto` releases. Breaks `deny.toml` `allow-git = []` and `ALLOWED_SUBMODULES`. Repeats cross-repo drift documented in [rewrite.md](./rewrite.md).
-* **Reason for Rejection:** In-place feature walls achieve zero-coupling hygiene first. Graduation runs mechanically through `crates.io` after `M2`, `M3`, and Gate 8.
+* **Pros:** Gives each of the `14` applications a dedicated public `Apache-2.0` repository, clear ownership, and single-source live path-linked Layer 0 crates inside `sharbh`.
+* **Cons:** Requires initializing `apps/*` submodules in dev and CI and expanding the `ADR-0019` allowlist from `6` to `20` HTTPS `Tantrh` repositories.
+* **Reason for Decision:** Adopted under the `ADR-0056` amendment. `ALLOWED_APP_SUBMODULES`, `ZERO_ENTITLEMENT_SUBMODULES`, `SKIP_DIRS`, and `wall.rs` keep supply-chain and zero-entitlement boundaries enforced while `deny.toml` keeps `allow-git = []`.
 
 ### Alternative D: Monorepo-Only Forever With Zero Graduation Path
 

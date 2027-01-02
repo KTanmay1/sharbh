@@ -2790,6 +2790,7 @@ fn check_cleanroom_assets(repo_root: &Path, errors: &mut Vec<String>) {
         "gateway",
         "hub",
         "catalog",
+        "apps",
         "node_modules",
     ];
     const BANNED_EXTS: &[&str] = &[
@@ -4075,6 +4076,32 @@ pub const ALLOWED_SUBMODULES: &[(&str, &str)] = &[
     ("catalog", "https://github.com/Tantrh/catalog.git"),
 ];
 
+/// Dedicated application repositories submoduled under `apps/<name>` (`ADR-0056`).
+pub const ALLOWED_APP_SUBMODULES: &[(&str, &str, &str)] = &[
+    (
+        "shankh",
+        "apps/shankh",
+        "https://github.com/Tantrh/shankh.git",
+    ),
+    (
+        "granth",
+        "apps/granth",
+        "https://github.com/Tantrh/granth.git",
+    ),
+    ("sutrh", "apps/sutrh", "https://github.com/Tantrh/sutrh.git"),
+    ("netrh", "apps/netrh", "https://github.com/Tantrh/netrh.git"),
+    ("bhedh", "apps/bhedh", "https://github.com/Tantrh/bhedh.git"),
+    ("kramh", "apps/kramh", "https://github.com/Tantrh/kramh.git"),
+    ("shakh", "apps/shakh", "https://github.com/Tantrh/shakh.git"),
+    ("shodh", "apps/shodh", "https://github.com/Tantrh/shodh.git"),
+    ("suchi", "apps/suchi", "https://github.com/Tantrh/suchi.git"),
+    ("chitr", "apps/chitr", "https://github.com/Tantrh/chitr.git"),
+    ("vyuhh", "apps/vyuhh", "https://github.com/Tantrh/vyuhh.git"),
+    ("sarni", "apps/sarni", "https://github.com/Tantrh/sarni.git"),
+    ("swarh", "apps/swarh", "https://github.com/Tantrh/swarh.git"),
+    ("sabha", "apps/sabha", "https://github.com/Tantrh/sabha.git"),
+];
+
 fn strip_git_config_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_quotes = false;
@@ -4268,7 +4295,10 @@ pub fn check_gitmodules_allowlist(repo_root: &Path, errors: &mut Vec<String>) {
         }
         let allowed = ALLOWED_SUBMODULES
             .iter()
-            .any(|(an, au)| an == name && an == spath && au == url);
+            .any(|(an, au)| an == name && an == spath && au == url)
+            || ALLOWED_APP_SUBMODULES.iter().any(|(slug, apath, aurl)| {
+                (name == apath || name == slug) && spath == apath && url == aurl
+            });
         if !allowed {
             errors.push(format!(
                 "Disallowed submodule '{name}' (path='{spath}', url='{url}') in .gitmodules."
@@ -4301,6 +4331,33 @@ mod gitmodules_tests {
 
         fs::write(
             dir.join(".gitmodules"),
+            "[submodule \"apps/shankh\"]\n  path = apps/shankh\n  url = https://github.com/Tantrh/shankh.git\n",
+        )?;
+        let mut errs = Vec::new();
+        check_gitmodules_allowlist(&dir, &mut errs);
+        assert!(
+            errs.is_empty(),
+            "unexpected errors for app submodule: {errs:?}"
+        );
+
+        fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"apps/shankh\"]\n  path = shankh\n  url = https://github.com/Tantrh/shankh.git\n",
+        )?;
+        let mut errs = Vec::new();
+        check_gitmodules_allowlist(&dir, &mut errs);
+        assert_eq!(errs.len(), 1);
+
+        fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"apps/shankh\"]\n  path = apps/shankh\n  url = https://github.com/evil/shankh.git\n",
+        )?;
+        let mut errs = Vec::new();
+        check_gitmodules_allowlist(&dir, &mut errs);
+        assert_eq!(errs.len(), 1);
+
+        fs::write(
+            dir.join(".gitmodules"),
             "[submodule \"zed\"]\n  path = zed\n  url = https://github.com/zed-industries/zed.git\n",
         )?;
         let mut errs = Vec::new();
@@ -4321,8 +4378,28 @@ const PROHIBITED_ENTITLEMENT_TOKENS: &[&str] = &[
     "RegisterUsage",
 ];
 
-const ZERO_ENTITLEMENT_SUBMODULES: &[&str] =
-    &["shulni", "prangri", "mandrh", "gateway", "hub", "catalog"];
+const ZERO_ENTITLEMENT_SUBMODULES: &[&str] = &[
+    "shulni",
+    "prangri",
+    "mandrh",
+    "gateway",
+    "hub",
+    "catalog",
+    "apps/shankh",
+    "apps/granth",
+    "apps/sutrh",
+    "apps/netrh",
+    "apps/bhedh",
+    "apps/kramh",
+    "apps/shakh",
+    "apps/shodh",
+    "apps/suchi",
+    "apps/chitr",
+    "apps/vyuhh",
+    "apps/sarni",
+    "apps/swarh",
+    "apps/sabha",
+];
 const SELF_VALIDATOR_RELPATHS: &[&str] = &[
     "tools/srx-xtask/src/validate.rs",
     "shulni/crates/sn-xtask/src/gates.rs",
