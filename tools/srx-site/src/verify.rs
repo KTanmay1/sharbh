@@ -656,7 +656,8 @@ pub fn verify_site_all(
                 || rel_out == "learn/play/chef/index.html"
                 || rel_out == "learn/play/serve/index.html"
                 || rel_out == "learn/play/rally/index.html"
-                || rel_out == "learn/play/pipe/index.html")
+                || rel_out == "learn/play/pipe/index.html"
+                || rel_out == "learn/play/sweep/index.html")
         {
             if lower.contains("<noscript") {
                 return Err(SiteError::SecurityViolation(format!(
@@ -1480,7 +1481,9 @@ fn verify_flagship_script_tag(
             )));
         }
     }
-    let want_gid = if rel_out.contains("/pipe/") {
+    let want_gid = if rel_out.contains("/sweep/") {
+        "data-game-id=\"49\""
+    } else if rel_out.contains("/pipe/") {
         "data-game-id=\"48\""
     } else if rel_out.contains("/rally/") {
         "data-game-id=\"47\""
@@ -3790,6 +3793,21 @@ mod tests {
             verify_flagship_script_tag(
                 "learn/play/pipe/index.html",
                 &pipe_html,
+                Some(boot_rel),
+                Some(boot_sri),
+                Some(wasm_rel),
+                Some(wasm_sri),
+            )
+            .is_ok()
+        );
+
+        let sweep_html = format!(
+            r#"<!doctype html><html><head><script type="application/ld+json">{{"@context":"https://schema.org","@type":"WebPage"}}</script></head><body><script type="module" src="/{boot_rel}?v=012345abcdef" integrity="{boot_sri}" crossorigin="anonymous" data-game-id="49" data-wasm="/{wasm_rel}?v=fedcba987654" data-wasm-sri="{wasm_sri}"></script></body></html>"#
+        );
+        assert!(
+            verify_flagship_script_tag(
+                "learn/play/sweep/index.html",
+                &sweep_html,
                 Some(boot_rel),
                 Some(boot_sri),
                 Some(wasm_rel),

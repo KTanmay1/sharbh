@@ -7,8 +7,8 @@ use crate::core::sim::{
     HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
     Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PipeMutator,
     PoolMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
-    SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator,
-    ViperMutator, VortexMutator, WorldPack,
+    SliceMutator, SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator,
+    VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -208,6 +208,10 @@ impl WorldPack for SharbhWorld {
         "CYBER PIPE"
     }
 
+    fn sweep_title(self) -> &'static str {
+        "CYBER SWEEP"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -398,6 +402,10 @@ impl WorldPack for SharbhWorld {
 
     fn pipe_mutator(self) -> PipeMutator {
         PipeMutator::CedarFreeze
+    }
+
+    fn sweep_mutator(self) -> SweepMutator {
+        SweepMutator::CedarProbe
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -661,6 +669,10 @@ impl WorldPack for SharbhWorld {
 
     fn pipe_caption_start(self) -> &'static str {
         "WASD move cursor, E places pipe, B triggers Cedar Freeze."
+    }
+
+    fn sweep_caption_start(self) -> &'static str {
+        "A/D X, Down Y, Space reveal, E flag, B triggers Cedar Probe."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

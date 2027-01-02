@@ -578,4 +578,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx status"
     ),
+    rec!(
+        "sweep",
+        Flagship,
+        "Hazard Grid Neighbor Guard",
+        "Transport and Air-Gap",
+        "Counts adjacent hazards with checked bounds and triggers Cedar Probe on guaranteed safe cells.",
+        "P-08",
+        "principles/offline.md",
+        "specs/proto.md",
+        "adr/0035-protocols.md",
+        "crates/srx-proto/src/lib.rs",
+        "transport",
+        "10.17487/RFC9000",
+        "QUIC RFC 9000",
+        [
+            ("Neighbor scan", "Checked signed offset bounds"),
+            ("Flood reveal", "Iterative zero-count expansion"),
+            ("Cedar Probe", "Reveals one safe hidden cell")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx status"
+    ),
 ];

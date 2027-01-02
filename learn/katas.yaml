@@ -96,3 +96,5 @@ kata: 47-smoke-fuel-guard|developer|beginner|rustc_test|main.rs|spends_smoke_fue
 hint: 47-smoke-fuel-guard|Check cost == 0 || fuel < cost before subtracting cost from fuel.
 kata: 48-pipe-exit-port|developer|beginner|rustc_test|main.rs|routes_pipe_exit_port_fail_closed|Route Pipe Exit Port Fail-Closed|Map pipe kind (0..=6) and entry dir (0=N,1=E,2=S,3=W) to the exit dir, returning None for mismatches.
 hint: 48-pipe-exit-port|Match (kind, entry_dir) exhaustively and return (d + 2) % 4 for Cross (kind 6) when d < 4.
+kata: 49-mine-neighbor-count|developer|beginner|rustc_test|main.rs|counts_adjacent_mines_with_edge_and_bounds_guards|Count Adjacent Hazard Mines|Count non-zero mine markers in the 8 cells around (col, row) and return 0 when out of bounds or short.
+hint: 49-mine-neighbor-count|Use checked_mul and checked_add_signed to guard every neighbor offset before indexing grid.
