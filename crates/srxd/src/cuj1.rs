@@ -719,6 +719,42 @@ fn chat_was_compacted(events: &[serde_json::Value]) -> bool {
     })
 }
 
+/// Reports whether read-only mode refused a tool call during the turn.
+/// The read-only policy deny carries the reason `inv-9-plan-explore-readonly`.
+/// The event is already on the run stream, so this adds no wire field.
+fn events_have_readonly_denial(events: &[serde_json::Value]) -> bool {
+    events.iter().any(|ev| {
+        ev.get("ToolDenied")
+            .and_then(|d| d.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|r| r.contains("inv-9-plan-explore-readonly"))
+    })
+}
+
+/// Names the read-only mode and the Build-mode switch for an empty refused turn.
+fn readonly_refusal_message(agent_mode: &str) -> String {
+    let mode = if agent_mode.trim().eq_ignore_ascii_case("explore") {
+        "Explore"
+    } else {
+        "Plan"
+    };
+    format!(
+        "{mode} mode is read-only. The agent tried something that this mode does not allow, \
+         and it gave no answer. To allow it, run the turn again in Build mode."
+    )
+}
+
+/// Builds the user message for a turn that finished with empty text. A read-only
+/// turn with a refused tool call names the mode and the Build-mode switch, so the
+/// user learns the cause. Any other empty turn keeps the generic line.
+fn empty_turn_summary(agent_mode: &str, events: &[serde_json::Value]) -> String {
+    if is_read_only_agent_mode(agent_mode) && events_have_readonly_denial(events) {
+        readonly_refusal_message(agent_mode)
+    } else {
+        "The agent turn finished with empty text.".to_owned()
+    }
+}
+
 /// Reads the detail string of a `GoalHaltReason::TransportError` from its `Debug`
 /// form `TransportError { detail: "<X>" }`. The detail begins with a fixed
 /// `LlmError` phrase; any server text comes after it. Returns `None` for a halt
@@ -2911,7 +2947,7 @@ impl DaemonRuntime {
         }
         let mut assistant = parsed.final_text;
         if assistant.trim().is_empty() && model_note.is_none() {
-            assistant = "The agent turn finished with empty text.".to_owned();
+            assistant = empty_turn_summary(agent_mode, &parsed.events);
         }
         let streamed_live = shown > 0;
         let ttft_ms = first_token_ms.unwrap_or(0);
@@ -5218,6 +5254,35 @@ mod tests {
         assert!(super::is_read_only_agent_mode("EXPLORE"));
         assert!(!super::is_read_only_agent_mode("build"));
         assert!(!super::is_read_only_agent_mode("General"));
+    }
+
+    #[test]
+    fn empty_turn_summary_names_readonly_mode_and_the_build_switch() {
+        let deny = |reason: &str| {
+            serde_json::json!({
+                "ToolDenied": { "turn": 0, "id": "c1", "name": "write_file", "reason": reason }
+            })
+        };
+        // A Plan-mode write refusal names Plan mode and the Build-mode switch.
+        let plan = super::empty_turn_summary("Plan", &[deny("inv-9-plan-explore-readonly")]);
+        assert!(plan.contains("Plan mode is read-only"), "{plan}");
+        assert!(plan.contains("Build mode"), "{plan}");
+        // Explore mode names Explore mode.
+        let explore = super::empty_turn_summary("Explore", &[deny("inv-9-plan-explore-readonly")]);
+        assert!(explore.contains("Explore mode is read-only"), "{explore}");
+        // A read-only turn with no write refusal keeps the generic line.
+        let generic = "The agent turn finished with empty text.";
+        assert_eq!(super::empty_turn_summary("Plan", &[]), generic);
+        // Build mode keeps the generic line even with the refusal event present.
+        assert_eq!(
+            super::empty_turn_summary("Build", &[deny("inv-9-plan-explore-readonly")]),
+            generic
+        );
+        // A different deny reason in read-only mode keeps the generic line.
+        assert_eq!(
+            super::empty_turn_summary("Plan", &[deny("manual_autonomy_requires_approval")]),
+            generic
+        );
     }
 
     #[test]
