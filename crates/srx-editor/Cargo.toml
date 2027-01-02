@@ -32,6 +32,12 @@ grammars = [
   "dep:tree-sitter-yaml",
   "dep:tree-sitter-zig",
 ]
+worker = ["dep:rusqlite", "srx-proto/std"]
+
+[[bin]]
+name = "srx-editor-worker"
+path = "src/bin/srx-editor-worker.rs"
+required-features = ["worker"]
 
 [lints]
 workspace = true
@@ -46,6 +52,7 @@ blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+rusqlite = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tree-sitter = { workspace = true, optional = true }
@@ -68,3 +75,5 @@ tree-sitter-zig = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true

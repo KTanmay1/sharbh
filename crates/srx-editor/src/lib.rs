@@ -17,6 +17,8 @@ pub mod fs_source;
 pub mod height;
 pub mod history;
 pub mod hooks;
+#[cfg(feature = "worker")]
+pub mod host_store;
 pub mod ide;
 pub mod json_edit;
 pub mod macros;
