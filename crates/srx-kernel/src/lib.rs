@@ -27,6 +27,7 @@ mod swarm;
 mod sync_queue;
 mod t3_import;
 mod tasks;
+mod usage_rollup;
 
 pub(crate) use srx_proto::{is_bidi_override, is_invisible_format};
 
@@ -98,3 +99,4 @@ pub use swarm::*;
 pub use sync_queue::*;
 pub use t3_import::*;
 pub use tasks::*;
+pub use usage_rollup::*;

@@ -2096,6 +2096,9 @@ pub struct HostDiscoveryConfig {
     pub enabled: bool,
     pub allow_account_probes: bool,
     pub allow_local_llm_probe: bool,
+    /// Strictly opt-in local JSONL session usage rollup scan (`v1.1`, default `false`).
+    #[serde(default)]
+    pub allow_session_usage_scan: bool,
 }
 
 impl Default for HostDiscoveryConfig {
@@ -2105,6 +2108,7 @@ impl Default for HostDiscoveryConfig {
             enabled: true,
             allow_account_probes: true,
             allow_local_llm_probe: true,
+            allow_session_usage_scan: false,
         }
     }
 }
@@ -2179,6 +2183,10 @@ fn apply_host_discovery_layer(
                 let incoming = parse_bool(key, value)?;
                 apply_host_discovery_bool(&mut cfg.allow_local_llm_probe, incoming, key, mode)?;
             }
+            "host_discovery.allow_session_usage_scan" => {
+                let incoming = parse_bool(key, value)?;
+                apply_host_discovery_bool(&mut cfg.allow_session_usage_scan, incoming, key, mode)?;
+            }
             "host_discovery" => {
                 let Some(nested) = value.as_object() else {
                     return Err(KernelError::ConfigWeakenDenied(
@@ -2211,6 +2219,16 @@ fn apply_host_discovery_layer(
                                 &mut cfg.allow_local_llm_probe,
                                 incoming,
                                 "host_discovery.allow_local_llm_probe",
+                                mode,
+                            )?;
+                        }
+                        "allow_session_usage_scan" => {
+                            let incoming =
+                                parse_bool("host_discovery.allow_session_usage_scan", nv)?;
+                            apply_host_discovery_bool(
+                                &mut cfg.allow_session_usage_scan,
+                                incoming,
+                                "host_discovery.allow_session_usage_scan",
                                 mode,
                             )?;
                         }
@@ -5605,6 +5623,47 @@ favorites = ["Dashboard"]
         let combined_mdm = r#"{"egress":"AirgapLocal","host_discovery.enabled":false}"#;
         let axes = DefaultConfigResolver.resolve(Some(combined_mdm), None, None, None, false)?;
         assert_eq!(axes.egress, EgressTier::AirgapLocal);
+
+        // `allow_session_usage_scan` defaults to false (opt-in), rejects repo relaxation,
+        // allows repo tightening, and honors OrgMdm tighten-only clamps.
+        assert!(!HostDiscoveryConfig::default().allow_session_usage_scan);
+        let user_usage_on = r#"{"host_discovery.allow_session_usage_scan":true}"#;
+        let opted_in = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(user_usage_on),
+            None,
+            false,
+            None,
+            None,
+        )?;
+        assert!(opted_in.allow_session_usage_scan);
+        assert!(
+            DefaultConfigResolver::resolve_host_discovery_config(
+                None,
+                Some(user_usage_on),
+                true,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        let repo_tighten_off = r#"{"host_discovery.allow_session_usage_scan":false}"#;
+        let repo_off = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(user_usage_on),
+            Some(repo_tighten_off),
+            true,
+            None,
+            None,
+        )?;
+        assert!(!repo_off.allow_session_usage_scan);
+        let mdm_off = r#"{"host_discovery":{"allow_session_usage_scan":false}}"#;
+        let mdm_clamped = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(user_usage_on),
+            None,
+            false,
+            None,
+            Some(mdm_off),
+        )?;
+        assert!(!mdm_clamped.allow_session_usage_scan);
         Ok(())
     }
 
