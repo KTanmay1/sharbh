@@ -13,6 +13,7 @@ pub mod kdf;
 pub mod oauth;
 #[cfg(feature = "proxy")]
 pub mod oauth_refresh;
+pub mod observability;
 #[cfg(feature = "oci-fetch")]
 pub mod oci;
 #[cfg(feature = "pqc-tls")]
@@ -60,6 +61,10 @@ pub use oauth::{
     BoundAccessToken, MAX_OAUTH_TOKENS, MAX_RFC9728_METADATA_BYTES, OAuthTokenVault,
     PKCE_METHOD_S256, PkceChallenge, ProtectedResourceMetadata, build_oauth_authorize_url,
     encode_base64url_no_pad, parse_and_validate_rfc9728_metadata, verify_pkce_s256,
+};
+pub use observability::{
+    MAX_STDERR_RING_BYTES, MIN_STDERR_RING_BYTES, SandboxProcessReapRecord, SandboxReapReason,
+    StderrDrainHandle, StderrRingBuffer, spawn_stderr_ring_drain,
 };
 #[cfg(feature = "oci-fetch")]
 pub use oci::{

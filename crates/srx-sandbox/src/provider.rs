@@ -582,6 +582,39 @@ impl LocalSandboxProvider {
         }
         Ok(())
     }
+
+    /// Terminates a spawned process tree, joins its optional `stderr` drain thread,
+    /// and returns a uniform [`crate::SandboxProcessReapRecord`] (`ADR-0035`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn reap_tree_recorded(
+        &self,
+        handle: &SandboxHandle,
+        peer_id: &str,
+        pid: u32,
+        started_ns: i64,
+        reason: crate::SandboxReapReason,
+        stderr_drain: Option<crate::StderrDrainHandle>,
+        grace: Duration,
+    ) -> Result<crate::SandboxProcessReapRecord, SandboxError> {
+        self.terminate_tree_with_grace(handle, grace)?;
+        let reaped_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+            .unwrap_or(started_ns);
+        let (stderr_tail, stderr_truncated_bytes, stderr_redacted_count) =
+            stderr_drain.map_or_else(Default::default, crate::StderrDrainHandle::finish);
+        Ok(crate::SandboxProcessReapRecord {
+            peer_id: peer_id.to_owned(),
+            instance_id: handle.instance_id.clone(),
+            pid,
+            started_ns,
+            reaped_ns: reaped_ns.max(started_ns),
+            reason,
+            stderr_tail,
+            stderr_truncated_bytes,
+            stderr_redacted_count,
+        })
+    }
 }
 
 /// Convenience helper for `srx doctor` and `srxd`.
@@ -677,6 +710,64 @@ mod piped_tests {
         assert!(locate_srx_wasm_bin_from(Some(&bin_srx), None, None).is_none());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_tree_recorded_captures_scrubbed_stderr_and_timestamps() -> Result<(), String> {
+        let tmp = std::env::temp_dir().join(format!("srx-reap-rec-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let fake_gh = format!("{}{}", "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let provider = LocalSandboxProvider::new(false);
+        let spec = SandboxSpec {
+            session_id: SessionId([0x22; 16]),
+            requested_tier: SandboxTier::Tier3WorktreeOnly,
+            egress_tier: EgressTier::AirgapLocal,
+            worktree_root: tmp.to_string_lossy().into_owned(),
+            read_only_mounts: Vec::new(),
+            command: vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                format!("echo leak={fake_gh} >&2"),
+            ],
+            clean_env: std::collections::BTreeMap::new(),
+            wall_timeout: Duration::from_secs(5),
+            memory_limit_bytes: 64 * 1024 * 1024,
+            cpu_quota_percent: 100,
+            max_pids: 16,
+            local_ca_bundle_path: None,
+            proxy_listen_addr: None,
+            writable_dirs: Vec::new(),
+            allow_unix_socket_dir: None,
+            inherit_handles: Vec::new(),
+            allow_debugger: false,
+        };
+        let started_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
+        let mut child = provider.spawn_piped(&spec).map_err(|e| e.to_string())?;
+        let drain = crate::spawn_stderr_ring_drain(child.stderr, crate::MAX_STDERR_RING_BYTES);
+        let mut stdout_buf = Vec::new();
+        let _ = child.stdout.read_to_end(&mut stdout_buf);
+        let rec = provider
+            .reap_tree_recorded(
+                &child.handle,
+                "test:peer",
+                child.pid,
+                started_ns,
+                crate::SandboxReapReason::NormalExit,
+                Some(drain),
+                Duration::from_millis(200),
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(rec.peer_id, "test:peer");
+        assert!(rec.pid > 0);
+        assert!(rec.reaped_ns >= rec.started_ns);
+        assert!(!rec.stderr_tail.contains(&fake_gh));
+        assert!(rec.stderr_redacted_count >= 1);
+        Ok(())
     }
 
     #[cfg(unix)]

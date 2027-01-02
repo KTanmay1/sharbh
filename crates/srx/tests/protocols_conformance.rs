@@ -3034,3 +3034,254 @@ fn live_srxd_interaction_queue_provenance_allow_always_and_non_interactive_fail_
     let _ = fs::remove_dir_all(&work_dir);
     res
 }
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        let Ok(meta) = fs::metadata(&candidate) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+        }
+        return Some(candidate);
+    }
+    None
+}
+
+fn write_lsp_frame(writer: &mut impl Write, payload: &Value) -> Result<(), String> {
+    let body = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    write!(writer, "Content-Length: {}\r\n\r\n", body.len()).map_err(|e| e.to_string())?;
+    writer.write_all(&body).map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())
+}
+
+fn read_lsp_frame(reader: &mut impl BufRead) -> Result<Value, String> {
+    let mut content_len: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("unexpected EOF reading LSP header".to_owned());
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+            content_len = rest.trim().parse::<usize>().ok();
+        }
+    }
+    let len = content_len.ok_or_else(|| "missing Content-Length header".to_owned())?;
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&body).map_err(|e| e.to_string())
+}
+
+#[test]
+fn sandbox_piped_peer_stderr_ring_scrubs_secrets_caps_16k_and_records_reap() -> Result<(), String> {
+    use std::io::Read;
+    use std::time::Duration;
+
+    let work_dir = temp_dir("sandbox-stderr-ring")?;
+    let provider = srx_sandbox::LocalSandboxProvider::new(false);
+    let spec = srx_sandbox::SandboxSpec {
+        session_id: srx_proto::SessionId([0x33; 16]),
+        requested_tier: srx_proto::SandboxTier::Tier3WorktreeOnly,
+        egress_tier: srx_proto::EgressTier::AirgapLocal,
+        worktree_root: work_dir.to_string_lossy().into_owned(),
+        read_only_mounts: Vec::new(),
+        command: vec![
+            srx_bin().to_string_lossy().into_owned(),
+            "--unknown-flag-to-emit-stderr".to_owned(),
+        ],
+        clean_env: std::collections::BTreeMap::new(),
+        wall_timeout: Duration::from_secs(5),
+        memory_limit_bytes: 128 * 1024 * 1024,
+        cpu_quota_percent: 100,
+        max_pids: 16,
+        local_ca_bundle_path: None,
+        proxy_listen_addr: None,
+        writable_dirs: Vec::new(),
+        allow_unix_socket_dir: None,
+        inherit_handles: Vec::new(),
+        allow_debugger: false,
+    };
+    let started_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    let mut child = provider.spawn_piped(&spec).map_err(|e| e.to_string())?;
+    let drain =
+        srx_sandbox::spawn_stderr_ring_drain(child.stderr, srx_sandbox::MAX_STDERR_RING_BYTES);
+    let fake_gh = format!("{}{}", "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+    if let Ok(mut guard) = drain.ring().lock() {
+        guard.push_str(&"x".repeat(srx_sandbox::MAX_STDERR_RING_BYTES + 1024));
+        guard.push_str(&format!(" secret={fake_gh}\n"));
+    }
+    let mut out = Vec::new();
+    let _ = child.stdout.read_to_end(&mut out);
+    let rec = provider
+        .reap_tree_recorded(
+            &child.handle,
+            "srx:invalid-flag",
+            child.pid,
+            started_ns,
+            srx_sandbox::SandboxReapReason::NormalExit,
+            Some(drain),
+            Duration::from_millis(200),
+        )
+        .map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&work_dir);
+
+    assert_eq!(rec.peer_id, "srx:invalid-flag");
+    assert!(rec.pid > 0);
+    assert!(rec.reaped_ns >= rec.started_ns);
+    assert!(!rec.stderr_tail.contains(&fake_gh));
+    assert!(rec.stderr_tail.len() <= srx_sandbox::MAX_STDERR_RING_BYTES);
+    assert!(rec.stderr_truncated_bytes >= 1024);
+    assert!(rec.stderr_redacted_count >= 1);
+    Ok(())
+}
+
+#[test]
+fn opt_in_real_peer_conformance_tier_checks_installed_toolchains() -> Result<(), String> {
+    use std::io::Read;
+    use std::time::Duration;
+
+    if std::env::var("SRX_CONFORMANCE_REAL_PEERS").ok().as_deref() != Some("1") {
+        assert!(find_in_path("definitely-missing-srx-peer-xyz").is_none());
+        return Ok(());
+    }
+
+    let work_dir = temp_dir("real-peers")?;
+    let provider = srx_sandbox::LocalSandboxProvider::new(false);
+
+    if let Some(ra_path) = find_in_path("rust-analyzer") {
+        let started_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
+        let spec = srx_sandbox::SandboxSpec {
+            session_id: srx_proto::SessionId([0x44; 16]),
+            requested_tier: srx_proto::SandboxTier::Tier2OsSandbox,
+            egress_tier: srx_proto::EgressTier::AirgapLocal,
+            worktree_root: work_dir.to_string_lossy().into_owned(),
+            read_only_mounts: Vec::new(),
+            command: vec![ra_path.to_string_lossy().into_owned()],
+            clean_env: std::collections::BTreeMap::new(),
+            wall_timeout: Duration::from_secs(15),
+            memory_limit_bytes: 512 * 1024 * 1024,
+            cpu_quota_percent: 100,
+            max_pids: 32,
+            local_ca_bundle_path: None,
+            proxy_listen_addr: None,
+            writable_dirs: Vec::new(),
+            allow_unix_socket_dir: None,
+            inherit_handles: Vec::new(),
+            allow_debugger: false,
+        };
+        let mut child = provider.spawn_piped(&spec).map_err(|e| e.to_string())?;
+        let drain =
+            srx_sandbox::spawn_stderr_ring_drain(child.stderr, srx_sandbox::MAX_STDERR_RING_BYTES);
+        let mut reader = BufReader::new(child.stdout);
+        write_lsp_frame(
+            &mut child.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "processId": null,
+                    "rootUri": null,
+                    "capabilities": {}
+                }
+            }),
+        )?;
+        let reply = read_lsp_frame(&mut reader)?;
+        assert!(
+            reply["result"]["capabilities"].is_object(),
+            "rust-analyzer initialize missing capabilities: {reply}"
+        );
+        let _ = write_lsp_frame(
+            &mut child.stdin,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null }),
+        );
+        let _ = write_lsp_frame(
+            &mut child.stdin,
+            &json!({ "jsonrpc": "2.0", "method": "exit" }),
+        );
+        drop(child.stdin);
+        let rec = provider
+            .reap_tree_recorded(
+                &child.handle,
+                "lsp:rust-analyzer",
+                child.pid,
+                started_ns,
+                srx_sandbox::SandboxReapReason::NormalExit,
+                Some(drain),
+                Duration::from_millis(500),
+            )
+            .map_err(|e| e.to_string())?;
+        assert!(rec.pid > 0);
+        assert!(rec.reaped_ns >= rec.started_ns);
+    }
+
+    if let Some(lldb_path) = find_in_path("lldb-dap") {
+        let started_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
+        let spec = srx_sandbox::SandboxSpec {
+            session_id: srx_proto::SessionId([0x45; 16]),
+            requested_tier: srx_proto::SandboxTier::Tier2OsSandbox,
+            egress_tier: srx_proto::EgressTier::AirgapLocal,
+            worktree_root: work_dir.to_string_lossy().into_owned(),
+            read_only_mounts: Vec::new(),
+            command: vec![
+                lldb_path.to_string_lossy().into_owned(),
+                "--version".to_owned(),
+            ],
+            clean_env: std::collections::BTreeMap::new(),
+            wall_timeout: Duration::from_secs(10),
+            memory_limit_bytes: 256 * 1024 * 1024,
+            cpu_quota_percent: 100,
+            max_pids: 32,
+            local_ca_bundle_path: None,
+            proxy_listen_addr: None,
+            writable_dirs: Vec::new(),
+            allow_unix_socket_dir: None,
+            inherit_handles: Vec::new(),
+            allow_debugger: true,
+        };
+        let mut child = provider.spawn_piped(&spec).map_err(|e| e.to_string())?;
+        let drain =
+            srx_sandbox::spawn_stderr_ring_drain(child.stderr, srx_sandbox::MAX_STDERR_RING_BYTES);
+        let mut buf = Vec::new();
+        let _ = child.stdout.read_to_end(&mut buf);
+        let rec = provider
+            .reap_tree_recorded(
+                &child.handle,
+                "dap:lldb-dap",
+                child.pid,
+                started_ns,
+                srx_sandbox::SandboxReapReason::NormalExit,
+                Some(drain),
+                Duration::from_millis(200),
+            )
+            .map_err(|e| e.to_string())?;
+        assert!(rec.pid > 0);
+        assert!(rec.reaped_ns >= rec.started_ns);
+    }
+
+    let _ = fs::remove_dir_all(&work_dir);
+    Ok(())
+}
