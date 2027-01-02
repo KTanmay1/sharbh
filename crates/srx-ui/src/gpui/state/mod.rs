@@ -455,7 +455,10 @@ impl DesktopBrowserToolState {
     }
 
     /// Converts and stores a decoded live viewport frame, or clears it when absent or invalid.
-    pub fn set_active_viewport_frame(&mut self, decoded: Option<&crate::media::DecodedRasterImage>) {
+    pub fn set_active_viewport_frame(
+        &mut self,
+        decoded: Option<&crate::media::DecodedRasterImage>,
+    ) {
         if let Some(d) = decoded
             && let Some(render_img) = crate::gpui::overlays::decoded_raster_to_render_image(d)
         {

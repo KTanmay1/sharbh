@@ -1150,7 +1150,8 @@ mod gpui_views {
                                             .text_color(rgba8_to_gpui(chrome.fg_primary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let _ = this.browser_click_async(target_click.clone());
+                                                let _ =
+                                                    this.browser_click_async(target_click.clone());
                                                 cx.notify();
                                             }))
                                             .child("Click"),
@@ -1215,11 +1216,7 @@ mod gpui_views {
             ) {
                 (Some(vp), Some((w, h))) => format!(
                     "Viewport '{}' | {}x{} px | seq {} | {} B",
-                    vp.session_id,
-                    w,
-                    h,
-                    vp.frame_seq,
-                    self.browser_tool.active_viewport_png_bytes
+                    vp.session_id, w, h, vp.frame_seq, self.browser_tool.active_viewport_png_bytes
                 ),
                 (None, Some((w, h))) => format!(
                     "Live frame | {}x{} px | {} B",
