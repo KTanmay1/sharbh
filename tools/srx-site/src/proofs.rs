@@ -1693,6 +1693,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Routes HTTPS provider chat through scoped srx-proxy with Host port, proxy parent watch, BYOK exfil prefix, and Linux keychain hardening (794957e91, 6bb99e269, 227e50451), verifies live UDS swarm RPCs and push streaming across four surfaces (32cbf37a9), recovers unsaved desktop editor drafts after restart (a1d801b78), and ships srxd/TUI/CLI/MCP fixes (1d7cb10fd..4d5243570).",
         local_cmd: "cargo test -p srx-sandbox --lib",
     },
+    Act1ProofAnchor {
+        title: "14 Tantrh apps/<name> Submodule Allowlist & ADR-0056 Amendment",
+        commit_ref: "a50b710f1",
+        anchor_rel: "adr/0056-apps.md",
+        boundary: "Allowlists 14 Tantrh apps/<name> submodules in srx-xtask and srx-docgen and amends ADR-0056, ADR-0019, and design/apps.md (a50b710f1), keeping clean-room boundaries and single-word directory hygiene enforced.",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "nx.css v3.5 Legacy Border Strip & Recast Curated Docs Hub Eyebrow",
+        commit_ref: "30321ef5e",
+        anchor_rel: "tools/srx-site/src/theme.rs",
+        boundary: "Strips legacy CSS borders overridden by nx.css v3.5 across srx-site (30321ef5e) and registers the dedicated recast guide eyebrow across 106 active design docs (ddaed12b9).",
+        local_cmd: "cargo test --manifest-path tools/srx-site/Cargo.toml --lib",
+    },
+    Act1ProofAnchor {
+        title: "Live AirgapLocal Optical Frontier Guards Across TUI, Desktop UI, & Mobile",
+        commit_ref: "8dd593ff8",
+        anchor_rel: "crates/srx-mobile/src/lib.rs",
+        boundary: "Enforces live AirgapLocal posture on optical frontier read paths across srx-tui and srx-ui (4fd6c65a7) and srx-mobile (8dd593ff8), eliminating stale cached frontier badges.",
+        local_cmd: "cargo test -p srx-mobile --lib",
+    },
+    Act1ProofAnchor {
+        title: "HTTPS proxy_bin Confinement, Seed Zeroization, & Mandrh K34-K35 Submodule Tracking",
+        commit_ref: "4cb7a4c62",
+        anchor_rel: "crates/srx-agent/src/lib.rs",
+        boundary: "Hardens HTTPS host and proxy_bin confinement, transport path validation, and seed zeroization in srx-agent (15a5790ae), and advances the mandrh submodule for K34 SMP EL2 live vCPU migration (33af66f58) and K35 Stage-2 CoW fork_world with SHA-256 rollback (4cb7a4c62).",
+        local_cmd: "cargo test -p srx-agent --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1739,7 +1767,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 240);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 244);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2041,6 +2069,10 @@ mod tests {
             "VER-SURF-106",
             "scoped srx-proxy",
             "four surfaces",
+            "14 Tantrh apps/&lt;name&gt;",
+            "AirgapLocal",
+            "proxy_bin",
+            "K35 Stage-2 CoW fork_world",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
