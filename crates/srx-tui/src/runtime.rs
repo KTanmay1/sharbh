@@ -5942,6 +5942,9 @@ pub fn dispatch_submitted_line(
                         let debounced = snap.debounced;
                         let retry_after_ms = snap.retry_after_ms;
                         let _ = app.apply_host_discovery_snapshot(snap);
+                        if let Ok(Some(rollup)) = b.host_usage_rollup(true) {
+                            let _ = app.apply_host_usage_rollup(rollup);
+                        }
                         if debounced {
                             app.push_chat_line(&format!(
                                 "[auth] rescan debounced (retry_after_ms={retry_after_ms})"
@@ -6060,6 +6063,9 @@ pub fn dispatch_submitted_line(
                         && let Ok(Some(snap)) = b.host_discovery_status(false)
                     {
                         let _ = app.apply_host_discovery_snapshot(snap);
+                        if let Ok(Some(rollup)) = b.host_usage_rollup(false) {
+                            let _ = app.apply_host_usage_rollup(rollup);
+                        }
                         for line in app.format_host_discovery_summary_lines() {
                             app.push_chat_line(&format!("[auth] {line}"));
                         }

@@ -505,7 +505,10 @@ impl DaemonBridge {
             &sock,
             SocketPlane::Client,
             srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
-            &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
+            &[
+                srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+                srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+            ],
         )
         .map_err(|e| format!("cannot connect to srxd at {}: {e}", sock.display()))
     }
@@ -1585,6 +1588,39 @@ impl DaemonBridge {
         &self,
         _keys: Vec<String>,
     ) -> Result<Option<srx_proto::ConfigExplainResp>, String> {
+        Ok(None)
+    }
+
+    /// Fetches or refreshes opt-in offline session usage rollups (`CMD_HOST_USAGE_ROLLUP`, `0x0383`).
+    /// Returns `Ok(None)` when connected to an older daemon that lacks `EXT_CAP_HOST_USAGE_ROLLUP_V1`.
+    #[cfg(unix)]
+    pub fn host_usage_rollup(
+        &self,
+        force_rescan: bool,
+    ) -> Result<Option<srx_proto::HostUsageRollupResp>, String> {
+        self.with_client(|client| {
+            if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1) {
+                return Ok(None);
+            }
+            let payload = serde_json::to_vec(&srx_proto::HostUsageRollupReq {
+                force_rescan,
+                surface_kind: Some("tui".to_owned()),
+            })
+            .map_err(|e| e.to_string())?;
+            let raw = client
+                .call_raw(srx_proto::CMD_HOST_USAGE_ROLLUP, payload)
+                .map_err(|e| e.to_string())?;
+            let resp: srx_proto::HostUsageRollupResp =
+                serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            Ok(Some(resp))
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn host_usage_rollup(
+        &self,
+        _force_rescan: bool,
+    ) -> Result<Option<srx_proto::HostUsageRollupResp>, String> {
         Ok(None)
     }
 

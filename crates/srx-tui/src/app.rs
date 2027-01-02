@@ -1210,6 +1210,7 @@ pub struct TuiApp {
     pub quota_summary: Option<srx_proto::QuotaSummaryResp>,
     pub pool_status: Option<srx_proto::PoolStatusResp>,
     pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
+    pub host_usage_rollup: Option<srx_proto::HostUsageRollupResp>,
     pub(crate) last_active_quota_account: Option<(String, String)>,
     pub airgap_view: srx_kit::AirgapSurfaceView,
     pub proximity_view: srx_kit::ProximitySurfaceView,
@@ -1547,6 +1548,7 @@ impl TuiApp {
             discovered_skills: Vec::new(),
             workspace_files: Vec::new(),
             host_discovery: None,
+            host_usage_rollup: None,
             secrets: LinearSecretMatcher::new(),
         }
     }
@@ -1880,6 +1882,18 @@ impl TuiApp {
         true
     }
 
+    /// Applies an opt-in offline usage rollup snapshot monotonically by `rollup_epoch` or `enabled` change.
+    pub fn apply_host_usage_rollup(&mut self, resp: srx_proto::HostUsageRollupResp) -> bool {
+        let should_apply = self.host_usage_rollup.as_ref().is_none_or(|cur| {
+            cur.enabled != resp.enabled || resp.rollup_epoch >= cur.rollup_epoch
+        });
+        if !should_apply {
+            return false;
+        }
+        self.host_usage_rollup = Some(resp);
+        true
+    }
+
     /// Formats the two-section host discovery summary (shadow defaults + live accounts) with scrubbing.
     #[must_use]
     pub fn format_host_discovery_summary_lines(&self) -> Vec<String> {
@@ -1954,6 +1968,41 @@ impl TuiApp {
                 "  Recovery: Run `srx auth activate <fp> --ring <local|org_zdr|personal>` or set an allowlisted API key env var."
                     .to_owned(),
             );
+        }
+        if let Some(ref rollup) = self.host_usage_rollup {
+            if !rollup.enabled {
+                lines.push(
+                    "Offline Usage Rollups: disabled (opt in via [host_discovery].allow_session_usage_scan = true)"
+                        .to_owned(),
+                );
+            } else {
+                lines.push(format!(
+                    "Offline Usage Rollups (Estimated): epoch={} files={}",
+                    rollup.rollup_epoch, rollup.files_tracked
+                ));
+                if rollup.providers.is_empty() {
+                    lines.push(
+                        "  (no local Claude Code or Codex CLI JSONL usage found)".to_owned(),
+                    );
+                } else {
+                    for p in &rollup.providers {
+                        lines.push(format!(
+                            "  {} ({}) | reqs={} | total_in={} total_out={} | today={}/{} 7d={}/{} 30d={}/{}",
+                            self.scrub_text(&p.provider),
+                            self.scrub_text(&p.source_kind),
+                            p.request_count,
+                            p.input_tokens,
+                            p.output_tokens,
+                            p.today_input_tokens,
+                            p.today_output_tokens,
+                            p.last_7d_input_tokens,
+                            p.last_7d_output_tokens,
+                            p.last_30d_input_tokens,
+                            p.last_30d_output_tokens,
+                        ));
+                    }
+                }
+            }
         }
         lines
     }
@@ -4283,5 +4332,54 @@ foreground = "#f0f0f8"
         let lines = app.format_host_discovery_summary_lines();
         assert!(lines.iter().any(|l| l.contains("fp-claude | anthropic")));
         assert!(!lines.iter().any(|l| l.contains("Recovery:")));
+
+        assert!(app.apply_host_usage_rollup(srx_proto::HostUsageRollupResp::disabled()));
+        let disabled_lines = app.format_host_discovery_summary_lines();
+        assert!(disabled_lines
+            .iter()
+            .any(|l| l.contains("allow_session_usage_scan = true")));
+
+        let enabled_rollup = srx_proto::HostUsageRollupResp {
+            enabled: true,
+            rollup_epoch: 5,
+            scan_ms: 2,
+            files_tracked: 1,
+            bytes_read_total: 256,
+            symlink_skips: 0,
+            truncated_files: 0,
+            providers: vec![srx_proto::OfflineProviderRollupDto {
+                provider: "anthropic".to_owned(),
+                source_kind: "claude_jsonl".to_owned(),
+                accuracy: srx_proto::UsageAccuracy::Estimated,
+                files_scanned: 1,
+                lines_parsed: 3,
+                lines_skipped: 0,
+                input_tokens: 120,
+                output_tokens: 30,
+                cache_read_tokens: 10,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                request_count: 2,
+                today_input_tokens: 60,
+                today_output_tokens: 15,
+                last_7d_input_tokens: 100,
+                last_7d_output_tokens: 25,
+                last_30d_input_tokens: 120,
+                last_30d_output_tokens: 30,
+                last_event_epoch_ms: None,
+            }],
+            models: Vec::new(),
+        };
+        assert!(app.apply_host_usage_rollup(enabled_rollup.clone()));
+        let mut stale = enabled_rollup;
+        stale.rollup_epoch = 4;
+        assert!(!app.apply_host_usage_rollup(stale));
+        let rollup_lines = app.format_host_discovery_summary_lines();
+        assert!(rollup_lines
+            .iter()
+            .any(|l| l.contains("Offline Usage Rollups (Estimated): epoch=5 files=1")));
+        assert!(rollup_lines
+            .iter()
+            .any(|l| l.contains("anthropic (claude_jsonl)") && l.contains("today=60/15")));
     }
 }
