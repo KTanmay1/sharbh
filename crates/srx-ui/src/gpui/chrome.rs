@@ -1016,15 +1016,23 @@ pub fn render_status_bar(
     let locale_tag = view.shell.ide().i18n.active_locale().as_str().to_owned();
     let zen_active = view.shell.ide().zen_mode.active;
     let kiosk = view.shell.is_kiosk_tv();
-    let usage_chip = view.tasks_tool.usage.as_ref().map(|u| {
-        srx_kit::format_ambient_usage_badge(
-            u.prompt_tokens,
-            u.completion_tokens,
-            u.total_usd_micros,
-            u.task_usd_cap_micros,
-            &u.circuit_breaker_state,
-        )
-    });
+    let usage_chip = if view.settings_desk.model.show_byo_quota_telemetry {
+        view.tasks_tool
+            .usage
+            .as_ref()
+            .or(live.usage_summary.as_ref())
+            .map(|u| {
+                srx_kit::format_ambient_usage_badge(
+                    u.prompt_tokens,
+                    u.completion_tokens,
+                    u.total_usd_micros,
+                    u.task_usd_cap_micros,
+                    &u.circuit_breaker_state,
+                )
+            })
+    } else {
+        None
+    };
     let (quota_chip, alert_slot_label) = resolve_status_quota_and_alert(view);
     let shell_meta = view
         .selected_session
@@ -2015,6 +2023,17 @@ mod multiplayer_pill_tests {
 
         // Disabling telemetry suppresses quota chip and alert while keeping AirgapLocal.
         live.egress_tier = Some(srx_proto::EgressTier::AirgapLocal);
+        live.usage_summary = Some(srx_proto::UsageSummaryResp {
+            active_model: "gpt-5".to_owned(),
+            prompt_tokens: 1_200,
+            completion_tokens: 300,
+            total_usd_micros: 125_000,
+            task_usd_cap_micros: 500_000,
+            campaign_usd_cap_micros: 2_000_000,
+            active_sessions: 1,
+            active_schedules: 0,
+            circuit_breaker_state: "closed".to_owned(),
+        });
         view.shell.set_live_state_for_test(live);
         view.settings_desk.model.show_byo_quota_telemetry = false;
         let (chip, alert) = resolve_status_quota_and_alert(&view);

@@ -23,9 +23,9 @@ spec = "specs/agent.md"
 
 ## Status Evidence
 
-The [quota and pool tests](../../crates/srx-llm/tests/quota_pool.rs) cover local accounting. The [router](../../crates/srx-llm/src/router.rs) requires a mandatory `SpendReservationSink` before every call. [ResourceLease](../../crates/srx-llm/src/guard.rs) and `VramLeaseGuard::admit_and_lease` enforce exclusive `ResourceLeaseBroker` slots, verified in [weight_lease_broker.rs](../../crates/srx-llm/tests/weight_lease_broker.rs). Closed gaps: [#1473](https://github.com/Tantrh/sharbh/issues/1473), [#1479](https://github.com/Tantrh/sharbh/issues/1479), [#1483](https://github.com/Tantrh/sharbh/issues/1483), [#1561](https://github.com/Tantrh/sharbh/issues/1561).
+The [quota and pool tests](../../crates/srx-llm/tests/quota_pool.rs) cover local accounting. The [router](../../crates/srx-llm/src/router.rs) requires a mandatory `SpendReservationSink` before every call. [ResourceLease](../../crates/srx-llm/src/guard.rs) and `VramLeaseGuard::admit_and_lease` enforce exclusive `ResourceLeaseBroker` slots, verified in [weight_lease_broker.rs](../../crates/srx-llm/tests/weight_lease_broker.rs). The desktop quota panel renders live `CMD_QUOTA_SUMMARY` and `CMD_USAGE_SUMMARY` telemetry gated by `show_byo_quota_telemetry`. Closed gaps: [#1473](https://github.com/Tantrh/sharbh/issues/1473), [#1479](https://github.com/Tantrh/sharbh/issues/1479), [#1483](https://github.com/Tantrh/sharbh/issues/1483), [#1555](https://github.com/Tantrh/sharbh/issues/1555), [#1561](https://github.com/Tantrh/sharbh/issues/1561).
 
-Open gaps: [#1482](https://github.com/Tantrh/sharbh/issues/1482), [#1555](https://github.com/Tantrh/sharbh/issues/1555).
+Open gaps: [#1482](https://github.com/Tantrh/sharbh/issues/1482).
 
 ## Scope
 

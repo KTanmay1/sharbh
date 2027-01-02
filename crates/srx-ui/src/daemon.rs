@@ -1374,6 +1374,8 @@ pub struct DesktopLiveState {
     #[serde(default)]
     pub pool_status: Option<srx_proto::PoolStatusResp>,
     #[serde(default)]
+    pub usage_summary: Option<srx_proto::UsageSummaryResp>,
+    #[serde(default)]
     pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
 }
 
@@ -1406,6 +1408,7 @@ impl Default for DesktopLiveState {
             plugin_slots: Vec::new(),
             quota_summary: None,
             pool_status: None,
+            usage_summary: None,
             host_discovery: None,
         }
     }
@@ -3135,6 +3138,8 @@ fn refresh_on_client_cached(
         }
         None
     };
+    let usage_summary: Option<srx_proto::UsageSummaryResp> =
+        call_empty(client, CMD_USAGE_SUMMARY).ok();
     let host_discovery: Option<srx_proto::HostDiscoveryStatusResp> =
         if client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
             call_json(
@@ -3177,6 +3182,7 @@ fn refresh_on_client_cached(
         plugin_slots,
         quota_summary,
         pool_status,
+        usage_summary,
         host_discovery,
     })
 }
@@ -6661,6 +6667,19 @@ mod ipc_worker_tests {
                                         "token_epoch": 1,
                                         "quota_revision": cur_rev,
                                         "detail": "ok"
+                                    })
+                                    .to_string()
+                                    .into_bytes(),
+                                    CMD_USAGE_SUMMARY => serde_json::json!({
+                                        "active_model": "gpt-5",
+                                        "prompt_tokens": 1200,
+                                        "completion_tokens": 300,
+                                        "total_usd_micros": 125_000,
+                                        "task_usd_cap_micros": 500_000,
+                                        "campaign_usd_cap_micros": 2_000_000,
+                                        "active_sessions": 1,
+                                        "active_schedules": 0,
+                                        "circuit_breaker_state": "closed"
                                     })
                                     .to_string()
                                     .into_bytes(),

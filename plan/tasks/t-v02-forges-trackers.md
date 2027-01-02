@@ -25,7 +25,9 @@ spec = "specs/agent.md"
 
 The [desktop session code](../../crates/srx-ui/src/gpui/session.rs) does not establish live forge actions or bidirectional tracker support.
 
-Open gaps: [#1510](https://github.com/Tantrh/sharbh/issues/1510), [#1511](https://github.com/Tantrh/sharbh/issues/1511), [#1555](https://github.com/Tantrh/sharbh/issues/1555).
+Live BYO quota and cost telemetry runs across `srxd`, `srx-tui`, `srx-web`, and `srx-ui` (`e2e_byo_quota_and_cost_telemetry_panel_shows_live_numbers_for_configured_account`).
+
+Open gaps: [#1510](https://github.com/Tantrh/sharbh/issues/1510), [#1511](https://github.com/Tantrh/sharbh/issues/1511).
 
 ## Scope
 

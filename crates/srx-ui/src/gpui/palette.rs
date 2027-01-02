@@ -5462,6 +5462,12 @@ pub fn render_quota_popover(
     )
     .with_focus_modality(view.shell.focus_modality);
     let live = view.shell.live_state();
+    let show_telemetry = view.settings_desk.model.show_byo_quota_telemetry;
+    let usage = view
+        .tasks_tool
+        .usage
+        .as_ref()
+        .or(live.usage_summary.as_ref());
     let rev = live
         .quota_summary
         .as_ref()
@@ -5528,7 +5534,14 @@ pub fn render_quota_popover(
     }
 
     let mut windows_col = div().flex().flex_col().gap_1();
-    if let Some(q) = live.quota_summary.as_ref()
+    if !show_telemetry {
+        windows_col = windows_col.child(
+            div()
+                .text_xs()
+                .text_color(rgba8(chrome.fg_muted))
+                .child("BYO quota telemetry hidden in Settings."),
+        );
+    } else if let Some(q) = live.quota_summary.as_ref()
         && !q.windows.is_empty()
     {
         let filtered: Vec<_> = q
@@ -5968,6 +5981,75 @@ pub fn render_quota_popover(
         )
         .child(win_row)
         .child(windows_col)
+        .child({
+            let mut card = div()
+                .id("quota-cost-telemetry")
+                .debug_selector(|| "quota-cost-telemetry".to_owned())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(chip_r))
+                .bg(rgba8(chrome.bg_elevated))
+                .border_1()
+                .border_color(rgba8(border));
+            if !show_telemetry {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child("BYO quota & cost telemetry hidden in Settings."),
+                );
+            } else if let Some(u) = usage {
+                let (header, detail, alert) = format_quota_cost_telemetry(u);
+                card = card
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgba8(chrome.fg_primary))
+                            .child("Local Cost & Usage")
+                            .child(
+                                div()
+                                    .text_color(rgba8(if alert {
+                                        chrome.status_warn
+                                    } else {
+                                        chrome.fg_muted
+                                    }))
+                                    .child(header),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8(if alert {
+                                chrome.status_warn
+                            } else {
+                                chrome.fg_secondary
+                            }))
+                            .child(detail),
+                    );
+            } else {
+                card = card
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgba8(chrome.fg_primary))
+                            .child("Local Cost & Usage"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child("Awaiting daemon usage summary."),
+                    );
+            }
+            card
+        })
         .when_some(exhausted_banner, |el, msg| {
             el.child(
                 div()
@@ -6133,4 +6215,61 @@ pub fn render_identity_popover(
         )
         .child(rows)
         .child(actions_section)
+}
+
+pub(crate) fn format_quota_cost_telemetry(
+    u: &srx_proto::UsageSummaryResp,
+) -> (String, String, bool) {
+    let (badge_label, alert) = srx_kit::format_ambient_usage_badge(
+        u.prompt_tokens,
+        u.completion_tokens,
+        u.total_usd_micros,
+        u.task_usd_cap_micros,
+        &u.circuit_breaker_state,
+    );
+    let model = if u.active_model.trim().is_empty() {
+        "default"
+    } else {
+        u.active_model.trim()
+    };
+    let header = format!("{model} · breaker: {}", u.circuit_breaker_state);
+    let detail = format!(
+        "{badge_label} · {} in / {} out tok",
+        u.prompt_tokens, u.completion_tokens
+    );
+    (header, detail, alert)
+}
+
+#[cfg(test)]
+mod quota_telemetry_tests {
+    use super::format_quota_cost_telemetry;
+
+    #[test]
+    fn formats_local_cost_and_usage_normal_and_warning_states() {
+        let normal = srx_proto::UsageSummaryResp {
+            active_model: "gpt-5".to_owned(),
+            prompt_tokens: 1_200,
+            completion_tokens: 300,
+            total_usd_micros: 125_000,
+            task_usd_cap_micros: 500_000,
+            campaign_usd_cap_micros: 2_000_000,
+            active_sessions: 1,
+            active_schedules: 0,
+            circuit_breaker_state: "closed".to_owned(),
+        };
+        let (hdr, detail, alert) = format_quota_cost_telemetry(&normal);
+        assert_eq!(hdr, "gpt-5 · breaker: closed");
+        assert!(detail.contains("1200 in / 300 out tok"), "{detail}");
+        assert!(!alert);
+
+        let high = srx_proto::UsageSummaryResp {
+            active_model: "   ".to_owned(),
+            total_usd_micros: 450_000,
+            circuit_breaker_state: "open".to_owned(),
+            ..normal
+        };
+        let (hdr_hi, _, alert_hi) = format_quota_cost_telemetry(&high);
+        assert_eq!(hdr_hi, "default · breaker: open");
+        assert!(alert_hi);
+    }
 }

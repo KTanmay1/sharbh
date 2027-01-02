@@ -1430,3 +1430,211 @@ fn e2e_interactive_repl_runs_selection_in_confined_pty_and_shows_output(cx: &mut
         cx.notify();
     });
 }
+
+#[gpui::test]
+fn e2e_byo_quota_and_cost_telemetry_panel_shows_live_numbers_for_configured_account(
+    cx: &mut TestAppContext,
+) {
+    let h = LiveDesktopHarness::start("quota");
+    let client_sock = h.state_dir.join("client.sock");
+    let admin_sock = h.state_dir.join("admin.sock");
+    assert!(
+        client_sock.exists() && admin_sock.exists(),
+        "expected client.sock and admin.sock on live srxd"
+    );
+
+    let mut admin = srx_proto::LocalRpcClient::connect(&admin_sock, srx_proto::SocketPlane::Admin)
+        .unwrap_or_else(|e| panic!("connect admin.sock: {e}"));
+    let add_body = serde_json::to_vec(&srx_proto::AuthProviderReq {
+        action: "add".to_owned(),
+        provider_id: Some("openai".to_owned()),
+        account_label: Some("work-seat".to_owned()),
+        keyring_ref: Some("keychain:srx-ui-e2e-work".to_owned()),
+    })
+    .unwrap_or_else(|e| panic!("encode auth add: {e}"));
+    let _ = admin
+        .call_raw(srx_proto::CMD_AUTH_PROVIDER, add_body)
+        .unwrap_or_else(|e| panic!("CMD_AUTH_PROVIDER add: {e}"));
+
+    let hydrate_bytes = admin
+        .call_raw(srx_proto::rpc_kind::CMD_LLM_POOL_HYDRATE, Vec::new())
+        .unwrap_or_else(|e| panic!("CMD_LLM_POOL_HYDRATE: {e}"));
+    let hydrated: srx_proto::LlmPoolHydrateResp =
+        serde_json::from_slice(&hydrate_bytes).unwrap_or_else(|e| panic!("decode hydrate: {e}"));
+    let work_id = srx_proto::canonical_account_id("openai", "work-seat");
+    let work_fp = srx_proto::account_fingerprint(work_id);
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .unwrap_or(1_000_000_000);
+    let sync_body = serde_json::to_vec(&serde_json::json!({
+        "account_id": work_id,
+        "account_fp": work_fp,
+        "provider": "openai",
+        "handle_label": "work-seat",
+        "auth_kind": "oauth",
+        "status": "healthy",
+        "reason_code": null,
+        "consecutive_faults": 0u8,
+        "retry_wall_ms": 0u64,
+        "cooldown_until_ns": null,
+        "weight": 100u32,
+        "trust_ring": "org_zdr",
+        "draining": false,
+        "quota_window": {
+            "window_kind": "rolling_5h",
+            "billing_class": "quota_pack",
+            "trust_ring": "org_zdr",
+            "source": "official_header",
+            "draining": false,
+            "limit_requests": 100u64,
+            "remaining_requests": 80u64,
+            "limit_tokens": null,
+            "remaining_tokens": null,
+            "reset_at_ns": now_ns + 3_600_000_000_000i64,
+            "pool_epoch": hydrated.pool_epoch,
+            "header_parse_fallbacks": 0u32
+        }
+    }))
+    .unwrap_or_else(|e| panic!("encode pool sync: {e}"));
+    let _ = admin
+        .call_raw(srx_proto::rpc_kind::CMD_LLM_POOL_SYNC, sync_body)
+        .unwrap_or_else(|e| panic!("CMD_LLM_POOL_SYNC: {e}"));
+    drop(admin);
+
+    let mut client =
+        srx_proto::LocalRpcClient::connect(&client_sock, srx_proto::SocketPlane::Client)
+            .unwrap_or_else(|e| panic!("connect client.sock: {e}"));
+    let switch_body = serde_json::to_vec(&srx_proto::PoolActionReq {
+        action: "switch".to_owned(),
+        provider: "openai".to_owned(),
+        account_fp: work_fp.clone(),
+        trust_ring: None,
+        expected_token_epoch: None,
+        surface_kind: None,
+        scope: None,
+        session_id: None,
+    })
+    .unwrap_or_else(|e| panic!("encode switch: {e}"));
+    let _ = client
+        .call_raw(srx_proto::rpc_kind::CMD_POOL_ACTION, switch_body)
+        .unwrap_or_else(|e| panic!("CMD_POOL_ACTION switch: {e}"));
+
+    // Untrusted project override cannot re-enable BYO telemetry after global disable.
+    let global_off = serde_json::to_vec(&serde_json::json!({
+        "project_scoped": false,
+        "trusted_workspace": true,
+        "show_byo_quota_telemetry": false
+    }))
+    .unwrap_or_else(|e| panic!("encode global_off: {e}"));
+    let _ = client
+        .call_raw(srx_proto::CMD_SETTINGS_UPDATE, global_off)
+        .unwrap_or_else(|e| panic!("CMD_SETTINGS_UPDATE global_off: {e}"));
+    let untrusted_on = serde_json::to_vec(&serde_json::json!({
+        "project_scoped": true,
+        "trusted_workspace": false,
+        "show_byo_quota_telemetry": true
+    }))
+    .unwrap_or_else(|e| panic!("encode untrusted_on: {e}"));
+    let clamped_bytes = client
+        .call_raw(srx_proto::CMD_SETTINGS_UPDATE, untrusted_on)
+        .unwrap_or_else(|e| panic!("CMD_SETTINGS_UPDATE untrusted_on: {e}"));
+    let clamped_json: serde_json::Value =
+        serde_json::from_slice(&clamped_bytes).unwrap_or_else(|e| panic!("decode clamped: {e}"));
+    assert_eq!(
+        clamped_json["show_byo_quota_telemetry"],
+        serde_json::Value::Bool(false),
+        "untrusted workspace override must not enable BYO quota telemetry"
+    );
+
+    let trusted_on = serde_json::to_vec(&serde_json::json!({
+        "project_scoped": false,
+        "trusted_workspace": true,
+        "show_byo_quota_telemetry": true
+    }))
+    .unwrap_or_else(|e| panic!("encode trusted_on: {e}"));
+    let _ = client
+        .call_raw(srx_proto::CMD_SETTINGS_UPDATE, trusted_on)
+        .unwrap_or_else(|e| panic!("CMD_SETTINGS_UPDATE trusted_on: {e}"));
+    drop(client);
+
+    // Mount without `start_daemon_worker(cx)` so GPUI TestScheduler stays deterministic.
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut view = SharbhDesktopView::with_workspace(
+            Some(h.state_dir.clone()),
+            Some(h.workspace_root.clone()),
+            false,
+            ThemeId::SharbhDark,
+            false,
+        );
+        let _ = view.set_chrome_posture(srx_kit::ChromePosture::Pinned);
+        view.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        view
+    });
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+    vcx.run_until_parked();
+
+    view.update(vcx, |v, cx| {
+        v.shell
+            .sync_daemon()
+            .unwrap_or_else(|e| panic!("sync_daemon against live srxd failed: {e}"));
+        v.settings_desk.model.show_byo_quota_telemetry = true;
+        v.open_quota_popover();
+        let live = v.shell.live_state();
+        let q = live
+            .quota_summary
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected live quota_summary"));
+        assert!(
+            q.windows.iter().any(|w| {
+                w.provider == "openai"
+                    && w.handle_label == "work-seat"
+                    && w.limit_requests == Some(100)
+                    && w.remaining_requests == Some(80)
+                    && w.source == "official_header"
+            }),
+            "expected live openai/work-seat window in quota_summary: {:?}",
+            q.windows
+        );
+        let u = live
+            .usage_summary
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected live usage_summary"));
+        assert!(u.task_usd_cap_micros > 0);
+        assert!(!u.circuit_breaker_state.is_empty());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(
+        vcx.debug_bounds("status-quota-pill").is_some(),
+        "status-quota-pill must render when live quota telemetry is enabled"
+    );
+    assert!(
+        vcx.debug_bounds("quota-popover-overlay").is_some(),
+        "quota-popover-overlay must render"
+    );
+    assert!(
+        vcx.debug_bounds("progress-meter:quota-window-0").is_some(),
+        "progress-meter:quota-window-0 must render live BYO account window"
+    );
+    assert!(
+        vcx.debug_bounds("quota-cost-telemetry").is_some(),
+        "quota-cost-telemetry must render live cost & usage card"
+    );
+
+    // Disabling telemetry hides status-quota-pill even with live usage_summary populated.
+    view.update(vcx, |v, cx| {
+        v.settings_desk.model.show_byo_quota_telemetry = false;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(
+        vcx.debug_bounds("status-quota-pill").is_none(),
+        "status-quota-pill must hide when BYO quota telemetry is disabled"
+    );
+}
