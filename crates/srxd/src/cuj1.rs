@@ -3050,8 +3050,18 @@ impl DaemonRuntime {
                         resolved_model: resolved_model.clone(),
                     });
                 }
-                if let Err(reason) = deny_protected_diff(&diff) {
-                    let note = format!("\nProtected-path write denied. Apply skipped. {reason}");
+                let protected_in_diff = protected_paths_in_diff(&diff);
+                if !protected_in_diff.is_empty() {
+                    // A run_command write reached the diff, so the whole patch is
+                    // skipped. Name it together with any edit-tool refusal of this
+                    // turn, so one note lists every protected file, each once.
+                    let mut protected = protected_in_diff;
+                    for rel in protected_paths_refused_in_events(&parsed.events) {
+                        if !protected.iter().any(|seen| seen == &rel) {
+                            protected.push(rel);
+                        }
+                    }
+                    let note = protected_paths_note(&protected, true);
                     assistant.push_str(&note);
                     if streamed_live {
                         emit_cuj1_text_delta(self, session_id, turn_id, &note);
@@ -3092,6 +3102,15 @@ impl DaemonRuntime {
                             assistant.push_str(&note);
                             if streamed_live {
                                 emit_cuj1_text_delta(self, session_id, turn_id, &note);
+                            }
+                            // This return skips the note at the end of the turn.
+                            let refused = protected_paths_refused_in_events(&parsed.events);
+                            if !refused.is_empty() {
+                                let pnote = protected_paths_note(&refused, false);
+                                assistant.push_str(&pnote);
+                                if streamed_live {
+                                    emit_cuj1_text_delta(self, session_id, turn_id, &pnote);
+                                }
                             }
                             write_flag(&dir.join("bucket"), "failed")?;
                             return Ok(Cuj1TurnOutput {
@@ -3137,6 +3156,16 @@ impl DaemonRuntime {
                 // The turn produced no change, so its worktree holds nothing to
                 // keep and can be removed at the end of the turn.
                 turn_worktree_disposable = true;
+            }
+        }
+        // A write that an edit tool refused leaves no diff. Name it here, because the
+        // model can say that it wrote the file.
+        let refused = protected_paths_refused_in_events(&parsed.events);
+        if !refused.is_empty() {
+            let note = protected_paths_note(&refused, false);
+            assistant.push_str(&note);
+            if streamed_live {
+                emit_cuj1_text_delta(self, session_id, turn_id, &note);
             }
         }
         if primary_turn && turn_worktree_disposable {
@@ -4193,13 +4222,108 @@ fn quick_check_worker_reason(stdout: &[u8], stderr: &[u8]) -> String {
     }
 }
 
+/// Lists every protected path the diff would write, in first-seen order and
+/// deduplicated. `diff_paths` already drops control characters, invisible
+/// format characters, and traversal, so a name here is safe to show in a note,
+/// the same rule as other file names in turn notes.
+fn protected_paths_in_diff(diff: &[u8]) -> Vec<String> {
+    diff_paths(diff)
+        .into_iter()
+        .filter(|rel| is_protected_path(rel))
+        .collect()
+}
+
 fn deny_protected_diff(diff: &[u8]) -> Result<(), String> {
-    for rel in diff_paths(diff) {
-        if is_protected_path(&rel) {
-            return Err(format!("protected path: {rel}"));
+    match protected_paths_in_diff(diff).into_iter().next() {
+        Some(rel) => Err(format!("protected path: {rel}")),
+        None => Ok(()),
+    }
+}
+
+/// Lists the workspace paths the agent's edit tools refused because Sharbh
+/// protects them, read from the turn `events`. It looks only at a `write_file`,
+/// `edit_file`, or `apply_patch` event, so a `run_command` that writes the same
+/// sentence to its failed output cannot forge a refusal. On such a tool, a
+/// refused write returns `ok=false` with the fixed marker `srx-agent` writes
+/// (a `ToolCompleted` event, or a `ToolDenied` reason for a policy denial); an
+/// `apply_patch` with many hunks wraps the marker, so the file name is read from
+/// the marker wherever it appears, not only at the start. A successful read
+/// keeps `ok=true`, so a `read_file` of a log that repeats the sentence never
+/// adds a name. It drops a name with a control or invisible character, or one
+/// that escapes the worktree, the same rule as `diff_paths`, and names each
+/// file once.
+fn protected_paths_refused_in_events(events: &[serde_json::Value]) -> Vec<String> {
+    const MARKER: &str = "protected path write denied: ";
+    fn is_edit_tool(name: Option<&str>) -> bool {
+        matches!(name, Some("write_file" | "edit_file" | "apply_patch"))
+    }
+    let mut out: Vec<String> = Vec::new();
+    for ev in events {
+        let text = if let Some(done) = ev.get("ToolCompleted") {
+            if done.get("ok").and_then(serde_json::Value::as_bool) != Some(false)
+                || !is_edit_tool(done.get("name").and_then(serde_json::Value::as_str))
+            {
+                continue;
+            }
+            done.get("summary").and_then(serde_json::Value::as_str)
+        } else if let Some(deny) = ev.get("ToolDenied") {
+            if !is_edit_tool(deny.get("name").and_then(serde_json::Value::as_str)) {
+                continue;
+            }
+            deny.get("reason").and_then(serde_json::Value::as_str)
+        } else {
+            continue;
+        };
+        let Some(text) = text else {
+            continue;
+        };
+        let Some(idx) = text.find(MARKER) else {
+            continue;
+        };
+        let rel = text[idx + MARKER.len()..].trim();
+        if rel.is_empty()
+            || rel == "/dev/null"
+            || rel.contains("..")
+            || rel.starts_with('/')
+            || rel
+                .chars()
+                .any(|c| c.is_control() || srx_proto::is_invisible_format(c))
+        {
+            continue;
+        }
+        if !out.iter().any(|seen| seen == rel) {
+            out.push(rel.to_owned());
         }
     }
-    Ok(())
+    out
+}
+
+/// Builds the turn note for refused protected-path writes. It names each file
+/// once and says Sharbh protects it, so the user learns which file was refused
+/// even when the model says something else or nothing. `patch_skipped` adds that
+/// the patch apply was skipped, for a write refused at the end that drops the
+/// whole patch. An edit-tool refusal leaves the other edits of the turn applied,
+/// so it omits that. Each name is quoted with the same rule as other turn notes.
+fn protected_paths_note(paths: &[String], patch_skipped: bool) -> String {
+    let skipped = if patch_skipped {
+        " Patch apply skipped."
+    } else {
+        ""
+    };
+    match paths {
+        [] => String::new(),
+        [one] => format!(
+            "\nSharbh protects {}, so the turn did not write it.{skipped}",
+            shell_single_quote(one)
+        ),
+        many => {
+            let named: Vec<String> = many.iter().map(|p| shell_single_quote(p)).collect();
+            format!(
+                "\nSharbh protects these files, so the turn did not write them: {}.{skipped}",
+                named.join(", ")
+            )
+        }
+    }
 }
 
 /// Binds a distinct loopback port for `worktree_id`.
@@ -4596,6 +4720,126 @@ mod tests {
             "blocked"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protected_paths_in_diff_lists_all_protected_targets_deduped() {
+        // A diff touching two protected files and one ordinary file lists only
+        // the two protected ones, each once, in first-seen order. The gate
+        // deny_protected_diff still errs on the first, so the block is unchanged.
+        let diff = b"+++ b/Cargo.toml
+--- a/Cargo.toml
++++ b/src/lib.rs
++++ b/.github/workflows/ci.yml
+";
+        assert_eq!(
+            super::protected_paths_in_diff(diff),
+            vec![
+                "Cargo.toml".to_owned(),
+                ".github/workflows/ci.yml".to_owned()
+            ]
+        );
+        assert!(super::deny_protected_diff(diff).is_err());
+        assert!(
+            super::protected_paths_in_diff(
+                b"+++ b/src/lib.rs
+"
+            )
+            .is_empty()
+        );
+        assert!(
+            super::deny_protected_diff(
+                b"+++ b/src/lib.rs
+"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn protected_paths_note_names_each_file_and_says_sharbh_protects_it() {
+        // One file refused at the end: the note names it, says Sharbh protects
+        // it, and that the patch apply was skipped. The user learns the file.
+        let one = super::protected_paths_note(&["Cargo.toml".to_owned()], true);
+        assert!(one.contains("Sharbh protects"), "one: {one}");
+        assert!(one.contains("'Cargo.toml'"), "one: {one}");
+        assert!(one.contains("Patch apply skipped"), "one: {one}");
+        // Many files: each name appears exactly once.
+        let many = super::protected_paths_note(
+            &[
+                "Cargo.toml".to_owned(),
+                ".github/workflows/ci.yml".to_owned(),
+            ],
+            true,
+        );
+        assert!(many.contains("'Cargo.toml'"), "many: {many}");
+        assert!(many.contains("'.github/workflows/ci.yml'"), "many: {many}");
+        assert_eq!(
+            many.matches("Cargo.toml").count(),
+            1,
+            "each file once: {many}"
+        );
+        // Refused by an edit tool while other edits apply: the same naming, but
+        // the note does not say the patch was skipped.
+        let kept = super::protected_paths_note(&["Cargo.toml".to_owned()], false);
+        assert!(
+            kept.contains("Sharbh protects 'Cargo.toml'"),
+            "kept: {kept}"
+        );
+        assert!(!kept.contains("apply skipped"), "kept: {kept}");
+        // A name with a space is quoted safely, the same rule as other notes.
+        let spaced = super::protected_paths_note(&["plan/a b.md".to_owned()], true);
+        assert!(spaced.contains("'plan/a b.md'"), "spaced: {spaced}");
+        // No protected path yields no note, in either wording.
+        assert!(super::protected_paths_note(&[], true).is_empty());
+        assert!(super::protected_paths_note(&[], false).is_empty());
+    }
+
+    #[test]
+    fn protected_paths_refused_in_events_reads_only_the_denial_marker() {
+        // A write_file and an edit_file refusal (ok=false) name the refused
+        // file through the fixed marker, once. An apply_patch with many hunks
+        // wraps the marker, so the name still reads from inside the summary. A
+        // policy denial (ToolDenied) names it too. A write failure without the
+        // marker, a successful read (ok=true) that repeats the sentence, and a
+        // failed run_command whose output repeats the sentence all add no name,
+        // so neither a log a model reads nor a command a model runs can forge a
+        // refusal.
+        let events = vec![
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"a","name":"write_file",
+                "ok":false,"summary":"protected path write denied: Cargo.toml"}}),
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"b","name":"edit_file",
+                "ok":false,"summary":"protected path write denied: .github/workflows/ci.yml"}}),
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"c","name":"apply_patch","ok":false,
+                "summary":"multi-hunk patch halted after 0: protected path write denied: plan/x.md"}}),
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"c2","name":"write_file",
+                "ok":false,"summary":"protected path write denied: Cargo.toml"}}),
+            serde_json::json!({"ToolDenied":{"turn":1,"id":"d","name":"write_file",
+                "reason":"protected path write denied: .git/config"}}),
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"e","name":"write_file",
+                "ok":false,"summary":"some other write error"}}),
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"f","name":"read_file",
+                "ok":true,"summary":"protected path write denied: secret.txt"}}),
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"g","name":"run_command",
+                "ok":false,"summary":"exit 1: protected path write denied: forged.txt"}}),
+        ];
+        assert_eq!(
+            super::protected_paths_refused_in_events(&events),
+            vec![
+                "Cargo.toml".to_owned(),
+                ".github/workflows/ci.yml".to_owned(),
+                "plan/x.md".to_owned(),
+                ".git/config".to_owned(),
+            ]
+        );
+        // A marker path with a control character is dropped, the same rule as
+        // diff_paths, so it never reaches a shell-quoted note.
+        let bad = vec![
+            serde_json::json!({"ToolCompleted":{"turn":1,"id":"x","ok":false,
+            "name":"write_file","summary":"protected path write denied: a\nb"}}),
+        ];
+        assert!(super::protected_paths_refused_in_events(&bad).is_empty());
+        assert!(super::protected_paths_refused_in_events(&[]).is_empty());
     }
 
     // --- undo data-loss guard helpers and tests ---------------------------------
