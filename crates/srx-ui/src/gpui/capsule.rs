@@ -11,7 +11,50 @@ use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
+use srx_kit::sanitize_presenter_text;
 use srx_proto::GateStatus;
+
+const MAX_CAPSULE_APPROVALS: usize = 64;
+const MAX_CAPSULE_GATES: usize = 64;
+
+fn sanitize_with_fallback(raw: &str, fallback: &str) -> String {
+    let clean = sanitize_presenter_text(raw);
+    if clean.is_empty() {
+        fallback.to_owned()
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn sanitize_capsule_approval_fields(
+    id: &str,
+    title: &str,
+    scope: &str,
+    status: &str,
+    binding: &str,
+) -> (String, String, String, String, String) {
+    (
+        sanitize_with_fallback(id, "approval"),
+        sanitize_with_fallback(title, "Untitled approval"),
+        sanitize_with_fallback(scope, "unknown"),
+        sanitize_with_fallback(status, "pending"),
+        sanitize_presenter_text(binding),
+    )
+}
+
+pub(crate) fn sanitize_capsule_gate_fields(id: &str, question: &str) -> (String, String) {
+    (
+        sanitize_with_fallback(id, "gate"),
+        sanitize_with_fallback(question, "Decision gate"),
+    )
+}
+
+pub(crate) fn sanitize_thread_join_fields(thread_id: &str, relay_url: &str) -> (String, String) {
+    (
+        sanitize_with_fallback(thread_id, "(empty)"),
+        sanitize_with_fallback(relay_url, "(empty)"),
+    )
+}
 
 /// Normative ASD-STE100 micro-hint displayed when `Esc` is pressed on an open approval capsule.
 pub use srx_kit::APPROVAL_ESC_MICRO_HINT;
@@ -52,10 +95,18 @@ pub fn render_approval_capsule(
     }
 
     let mut pending_idx = 0usize;
-    for ap in &live.approvals {
+    for ap in live.approvals.iter().take(MAX_CAPSULE_APPROVALS) {
         let id_ok = ap.id.clone();
         let id_session = ap.id.clone();
         let id_deny = ap.id.clone();
+        let (clean_id, clean_title, clean_scope, clean_status, clean_binding) =
+            sanitize_capsule_approval_fields(
+                &ap.id,
+                &ap.title,
+                &ap.scope,
+                &ap.status,
+                &crate::daemon::format_approval_binding(ap),
+            );
         let is_selected = if ap.status == "pending" {
             let sel = pending_idx == view.approval_selected;
             pending_idx += 1;
@@ -88,19 +139,19 @@ pub fn render_approval_capsule(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(cap.fg()))
                         .child(icon("shield", 13.0, cap.fg()))
-                        .child(format!("[APPROVAL] {}", ap.title)),
+                        .child(format!("[APPROVAL] {clean_title}")),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgba8(cap.fg()))
-                        .child(format!("{} · {}", ap.scope, ap.status)),
+                        .child(format!("{clean_scope} · {clean_status}")),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgba8(cap.fg()))
-                        .child(crate::daemon::format_approval_binding(ap)),
+                        .child(clean_binding),
                 )
                 .child({
                     let digest = ap.canonical_payload_blake3();
@@ -119,7 +170,7 @@ pub fn render_approval_capsule(
                             .gap_2()
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("cap-ap-ok-{}", ap.id)))
+                                    .id(SharedString::from(format!("cap-ap-ok-{clean_id}")))
                                     .px_3()
                                     .py_1()
                                     .rounded(px(inner_r))
@@ -137,7 +188,7 @@ pub fn render_approval_capsule(
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("cap-ap-session-{}", ap.id)))
+                                    .id(SharedString::from(format!("cap-ap-session-{clean_id}")))
                                     .px_3()
                                     .py_1()
                                     .rounded(px(inner_r))
@@ -161,7 +212,7 @@ pub fn render_approval_capsule(
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("cap-ap-deny-{}", ap.id)))
+                                    .id(SharedString::from(format!("cap-ap-deny-{clean_id}")))
                                     .px_3()
                                     .py_1()
                                     .rounded(px(inner_r))
@@ -184,8 +235,9 @@ pub fn render_approval_capsule(
         );
     }
 
-    for gate in &live.gates {
+    for gate in live.gates.iter().take(MAX_CAPSULE_GATES) {
         let gid = gate.id.clone();
+        let (clean_gid, clean_question) = sanitize_capsule_gate_fields(&gate.id, &gate.question);
         let is_selected = if gate.status == GateStatus::Open {
             let sel = pending_idx == view.approval_selected;
             pending_idx += 1;
@@ -213,12 +265,12 @@ pub fn render_approval_capsule(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(cap.fg()))
-                        .child(format!("[GATE] {}", gate.question)),
+                        .child(format!("[GATE] {clean_question}")),
                 )
                 .when(!kiosk && gate.status == GateStatus::Open, |el| {
                     el.child(
                         div()
-                            .id(SharedString::from(format!("cap-gate-ok-{}", gate.id)))
+                            .id(SharedString::from(format!("cap-gate-ok-{clean_gid}")))
                             .px_3()
                             .py_1()
                             .rounded(px(inner_r))
@@ -339,6 +391,7 @@ pub fn render_thread_join_capsule(
         .as_ref()
         .map(|p| (p.thread_id.as_str(), p.relay_url.as_str()))
         .unwrap_or(("", ""));
+    let (clean_thread_id, clean_relay_url) = sanitize_thread_join_fields(thread_id, relay_url);
 
     div()
         .id("safety-thread-join-scrim")
@@ -388,13 +441,13 @@ pub fn render_thread_join_capsule(
                     div()
                         .text_xs()
                         .text_color(rgba8(cap.fg()))
-                        .child(format!("Thread: {thread_id}")),
+                        .child(format!("Thread: {clean_thread_id}")),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgba8(cap.fg()))
-                        .child(format!("Relay: {relay_url}")),
+                        .child(format!("Relay: {clean_relay_url}")),
                 )
                 .child(
                     div()
@@ -483,4 +536,40 @@ pub fn render_thread_join_capsule(
                         .child(APPROVAL_ESC_MICRO_HINT),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capsule_sanitizes_hostile_approval_gate_and_thread_join_fields() {
+        let dirty = "\x1b[31mSafe\x1b[0m\x1b]0;title\x07\u{202E}X\x1b\n";
+        let (id, title, scope, status, binding) =
+            sanitize_capsule_approval_fields(dirty, dirty, dirty, dirty, dirty);
+        for field in [&id, &title, &scope, &status, &binding] {
+            assert!(!field.contains('\x1b'));
+            assert!(!field.contains('\u{202E}'));
+            assert!(!field.contains('\n'));
+            assert!(field.contains("Safe"));
+        }
+
+        let (empty_id, empty_title, empty_scope, empty_status, empty_binding) =
+            sanitize_capsule_approval_fields("\x1b[0m", "", "\u{202E}", "\n", "");
+        assert_eq!(empty_id, "approval");
+        assert_eq!(empty_title, "Untitled approval");
+        assert_eq!(empty_scope, "unknown");
+        assert_eq!(empty_status, "pending");
+        assert!(empty_binding.is_empty());
+
+        let (gid, q) = sanitize_capsule_gate_fields(dirty, "");
+        assert!(!gid.contains('\x1b'));
+        assert_eq!(q, "Decision gate");
+        assert_eq!(sanitize_capsule_gate_fields("", dirty).0, "gate");
+
+        let (tid, url) = sanitize_thread_join_fields(dirty, "\x1b]0;t\x07");
+        assert!(!tid.contains('\x1b'));
+        assert_eq!(url, "(empty)");
+        assert_eq!(sanitize_thread_join_fields("", "wss://r").0, "(empty)");
+    }
 }

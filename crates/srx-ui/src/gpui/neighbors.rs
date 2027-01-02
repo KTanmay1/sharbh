@@ -1,11 +1,33 @@
 //! 1–2 hop File Graph neighbor explorer strip (`design/outliner.md` Wave 2B).
 
 use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
+use crate::gpui::widgets::{ControlStyle, render_empty_state_card_div};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
+use srx_kit::{EmptyStateCardModel, ToastSeverity, sanitize_presenter_text};
+
+const MAX_NEIGHBOR_NODES: usize = 24;
+
+pub(crate) fn build_neighbors_dormant_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        1,
+        ToastSeverity::Info,
+        "Neighbors",
+        "Dormant — open a marked vault page to inspect 1-2 hops.",
+    )
+}
+
+pub(crate) fn sanitize_neighbor_text(raw: &str, fallback: &str) -> String {
+    let clean = sanitize_presenter_text(raw);
+    if clean.is_empty() {
+        fallback.to_owned()
+    } else {
+        clean
+    }
+}
 
 /// Renders the compact 1–2 hop neighbor explorer tree below the active Outliner document.
 pub fn render_neighbors_strip(
@@ -31,14 +53,20 @@ pub fn render_neighbors_strip(
         .border_color(rgba8(border));
 
     let Some(model) = &view.outliner.neighbors else {
-        return box_el.child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child("Neighbors: dormant (open a marked vault page to inspect 1-2 hops)."),
+        let widget_style = ControlStyle::from_chrome(
+            chrome,
+            card_r,
+            theme_id.is_high_contrast(),
+            view.shell.is_kiosk_tv(),
         );
+        return box_el.child(render_empty_state_card_div(
+            "neighbors-dormant",
+            &build_neighbors_dormant_card(),
+            &widget_style,
+        ));
     };
 
+    let center_slug = sanitize_neighbor_text(&model.center_slug, "page");
     box_el =
         box_el.child(
             div()
@@ -52,8 +80,7 @@ pub fn render_neighbors_strip(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(chrome.fg_primary))
                         .child(format!(
-                            "Neighbors: {} ({} hop max, {} nodes)",
-                            model.center_slug,
+                            "Neighbors: {center_slug} ({} hop max, {} nodes)",
                             model.max_depth,
                             model.nodes.len()
                         )),
@@ -68,8 +95,10 @@ pub fn render_neighbors_strip(
         );
 
     let mut row = div().flex().flex_row().flex_wrap().gap_1();
-    for (idx, node) in model.nodes.iter().take(24).enumerate() {
+    for (idx, node) in model.nodes.iter().take(MAX_NEIGHBOR_NODES).enumerate() {
         let slug = node.slug.clone();
+        let clean_slug = sanitize_neighbor_text(&node.slug, "page");
+        let clean_title = sanitize_neighbor_text(&node.title, "untitled");
         row = row.child(
             div()
                 .id(SharedString::from(format!("neighbor-node-{idx}")))
@@ -92,11 +121,35 @@ pub fn render_neighbors_strip(
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_outliner_slug(&slug, None);
-                    this.status_message = format!("Opened neighbor page: {slug}");
+                    this.status_message = format!("Opened neighbor page: {clean_slug}");
                     cx.notify();
                 }))
-                .child(format!("h{} {}", node.hop, node.title)),
+                .child(format!("h{} {clean_title}", node.hop)),
         );
     }
     box_el.child(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+
+    #[test]
+    fn neighbors_sanitizes_hostile_fields_and_builds_dormant_card() {
+        let dirty = "\x1b[31mNote\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let clean = sanitize_neighbor_text(dirty, "fallback");
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\n'));
+        assert!(clean.contains("Note"));
+        assert_eq!(sanitize_neighbor_text("\x1b[0m\u{202E}", "page"), "page");
+
+        let card = build_neighbors_dormant_card();
+        assert_eq!(card.title(), "Neighbors");
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+        let _ = render_empty_state_card_div("neighbors-dormant", &card, &style);
+    }
 }
