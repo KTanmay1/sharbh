@@ -66,9 +66,9 @@ pub use crate::gpui::state::{
 };
 #[cfg(feature = "gpui-native")]
 pub use crate::gpui::window::{
-    NativeBenchOptions, run_native_bench, run_native_window, run_native_window_with_fonts,
-    run_native_window_with_morph, run_native_window_with_morph_level,
-    run_native_window_with_app_mode, run_native_window_with_surface_config,
+    NativeBenchOptions, run_native_bench, run_native_window, run_native_window_with_app_mode,
+    run_native_window_with_fonts, run_native_window_with_morph, run_native_window_with_morph_level,
+    run_native_window_with_surface_config,
 };
 pub use crate::gpui::window::{
     WindowReopenSnapshot, native_backend_label, resolve_native_window_background,
@@ -334,7 +334,8 @@ pub struct SharbhDesktopView {
     /// Whether this window currently holds the owner lock. A non-owner retries it at each tick.
     pub(crate) hotexit_is_owner: bool,
     /// Optional safe seqlock-copied `DirectSurfaceSlot` bridge for custom GPUI element painting.
-    pub direct_surface: Option<std::rc::Rc<std::cell::RefCell<crate::app_mode::DirectSurfaceBridge>>>,
+    pub direct_surface:
+        Option<std::rc::Rc<std::cell::RefCell<crate::app_mode::DirectSurfaceBridge>>>,
 }
 
 /// Canonical profile string for the per-workspace desktop hot-exit journal.
