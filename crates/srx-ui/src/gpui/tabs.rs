@@ -478,7 +478,19 @@ pub fn render_integrated_top_bar(
             )
             .child(divider())
         })
-        .child(
+        .child({
+            let show_text_labels =
+                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
+            let thread_fg = if is_thread {
+                chrome.fg_primary
+            } else {
+                chrome.fg_muted
+            };
+            let ide_fg = if is_ide {
+                chrome.fg_primary
+            } else {
+                chrome.fg_muted
+            };
             div()
                 .flex()
                 .flex_row()
@@ -491,68 +503,87 @@ pub fn render_integrated_top_bar(
                     div()
                         .id("btn-mode-thread")
                         .debug_selector(|| "btn-mode-thread".to_owned())
-                        .px_2()
-                        .py_0p5()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .min_w(px(28.0))
+                        .h(px(24.0))
+                        .when(show_text_labels, |el| el.px_2())
                         .rounded(px(5.0))
                         .when(is_thread, |el| el.bg(rgba8(chrome.bg_elevated)))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_xs()
                         .when(is_thread, |el| el.font_weight(FontWeight::MEDIUM))
-                        .text_color(rgba8(if is_thread {
-                            chrome.fg_primary
-                        } else {
-                            chrome.fg_muted
-                        }))
+                        .text_color(rgba8(thread_fg))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_workspace_mode(WorkspaceMode::ThreadFirst);
                             cx.notify();
                         }))
-                        .child("Focus"),
+                        .when(!show_text_labels, |el| {
+                            el.child(icon("message-square", 13.0, thread_fg))
+                        })
+                        .when(show_text_labels, |el| el.child("Focus")),
                 )
                 .child(
                     div()
                         .id("btn-mode-ide")
                         .debug_selector(|| "btn-mode-ide".to_owned())
-                        .px_2()
-                        .py_0p5()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .min_w(px(28.0))
+                        .h(px(24.0))
+                        .when(show_text_labels, |el| el.px_2())
                         .rounded(px(5.0))
                         .when(is_ide, |el| el.bg(rgba8(chrome.bg_elevated)))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_xs()
                         .when(is_ide, |el| el.font_weight(FontWeight::MEDIUM))
-                        .text_color(rgba8(if is_ide {
-                            chrome.fg_primary
-                        } else {
-                            chrome.fg_muted
-                        }))
+                        .text_color(rgba8(ide_fg))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_workspace_mode(WorkspaceMode::IdeFull);
                             cx.notify();
                         }))
-                        .child("IDE"),
-                ),
-        )
+                        .when(!show_text_labels, |el| {
+                            el.child(icon("columns", 13.0, ide_fg))
+                        })
+                        .when(show_text_labels, |el| el.child("IDE")),
+                )
+        })
         .child(divider())
-        .child(
+        .child({
+            let show_text_labels =
+                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
+            let files_fg = if !view.sidebar_collapsed {
+                chrome.accent_primary
+            } else {
+                chrome.fg_muted
+            };
             div().debug_selector(|| "btn-rail-toggle".to_owned()).child(
                 div()
                     .id("top-bar-toggle-files")
                     .debug_selector(|| "top-bar-toggle-files".to_owned())
-                    .px_1p5()
-                    .py_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .min_w(px(28.0))
+                    .h(px(26.0))
+                    .when(show_text_labels, |el| el.px_1p5())
                     .rounded(px(6.0))
                     .when(!view.sidebar_collapsed, |el| {
                         el.bg(rgba8(chrome.bg_selection))
                     })
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .text_xs()
-                    .text_color(rgba8(if !view.sidebar_collapsed {
-                        chrome.accent_primary
-                    } else {
-                        chrome.fg_muted
-                    }))
+                    .text_color(rgba8(files_fg))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_collapsed = !this.sidebar_collapsed;
@@ -561,68 +592,103 @@ pub fn render_integrated_top_bar(
                         this.persist_workbench_layout();
                         cx.notify();
                     }))
-                    .child("Files"),
-            ),
-        )
-        .child(
+                    .when(!show_text_labels, |el| {
+                        el.child(icon("sidebar-left", 13.0, files_fg))
+                    })
+                    .when(show_text_labels, |el| el.child("Files")),
+            )
+        })
+        .child({
+            let show_text_labels =
+                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
+            let diff_fg = if view.inspector_open {
+                chrome.accent_primary
+            } else {
+                chrome.fg_muted
+            };
             div()
                 .debug_selector(|| "btn-inspector-toggle".to_owned())
                 .child(
                     div()
                         .id("top-bar-toggle-diff")
                         .debug_selector(|| "top-bar-toggle-diff".to_owned())
-                        .px_1p5()
-                        .py_1()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .min_w(px(28.0))
+                        .h(px(26.0))
+                        .when(show_text_labels, |el| el.px_1p5())
                         .rounded(px(6.0))
                         .when(view.inspector_open, |el| el.bg(rgba8(chrome.bg_selection)))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_xs()
-                        .text_color(rgba8(if view.inspector_open {
-                            chrome.accent_primary
-                        } else {
-                            chrome.fg_muted
-                        }))
+                        .text_color(rgba8(diff_fg))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_inspector(Some(srx_kit::ToolId::Review));
                             cx.notify();
                         }))
-                        .child("Diff"),
-                ),
-        )
+                        .when(!show_text_labels, |el| {
+                            el.child(icon("diff", 13.0, diff_fg))
+                        })
+                        .when(show_text_labels, |el| el.child("Diff")),
+                )
+        })
         .when(!kiosk, |el| {
+            let show_text_labels =
+                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
+            let term_fg = if view.terminal_drawer_open {
+                chrome.accent_primary
+            } else {
+                chrome.fg_muted
+            };
             el.child(
                 div()
                     .id("top-bar-toggle-terminal")
                     .debug_selector(|| "top-bar-toggle-terminal".to_owned())
-                    .px_1p5()
-                    .py_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .min_w(px(28.0))
+                    .h(px(26.0))
+                    .when(show_text_labels, |el| el.px_1p5())
                     .rounded(px(6.0))
                     .when(view.terminal_drawer_open, |el| {
                         el.bg(rgba8(chrome.bg_selection))
                     })
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .text_xs()
-                    .text_color(rgba8(if view.terminal_drawer_open {
-                        chrome.accent_primary
-                    } else {
-                        chrome.fg_muted
-                    }))
+                    .text_color(rgba8(term_fg))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_terminal_drawer();
                         cx.notify();
                     }))
-                    .child("Term"),
+                    .when(!show_text_labels, |el| {
+                        el.child(icon("terminal", 13.0, term_fg))
+                    })
+                    .when(show_text_labels, |el| el.child("Term")),
             )
         })
         .child(divider())
-        .child(
+        .child({
+            let show_text_labels =
+                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
             div()
                 .id("btn-titlebar-palette")
                 .debug_selector(|| "btn-titlebar-palette".to_owned())
-                .px_1p5()
-                .py_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .min_w(px(28.0))
+                .h(px(26.0))
+                .when(show_text_labels, |el| el.px_1p5())
                 .rounded(px(6.0))
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .text_xs()
@@ -632,8 +698,11 @@ pub fn render_integrated_top_bar(
                     this.open_palette();
                     cx.notify();
                 }))
-                .child("⌘K"),
-        )
+                .when(!show_text_labels, |el| {
+                    el.child(icon("search", 13.0, chrome.fg_muted))
+                })
+                .when(show_text_labels, |el| el.child("⌘K"))
+        })
         .when(!kiosk, |el| {
             el.child(
                 div()

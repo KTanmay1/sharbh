@@ -1921,6 +1921,10 @@ impl SharbhDesktopView {
             return false;
         }
 
+        if lower_key == "escape" && !self.approval_capsule_open && self.dismiss_status_toast() {
+            return true;
+        }
+
         if self.active_input == InputTarget::None {
             return false;
         }
@@ -1951,6 +1955,7 @@ impl SharbhDesktopView {
                 if !self.approval_capsule_open {
                     self.status_bar_peek_open = false;
                     self.canvas_hint_dismissed = true;
+                    let _ = self.dismiss_status_toast();
                 }
                 match self.active_input {
                     InputTarget::OrcaTaskTitle => self.orca_close_task_composer(),

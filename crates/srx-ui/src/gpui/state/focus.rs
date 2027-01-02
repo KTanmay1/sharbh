@@ -1273,7 +1273,6 @@ impl SharbhDesktopView {
         self.approval_beacon_popover_open = false;
         if self.quota_panel.popover_open {
             self.quota_panel.popover_open = false;
-            self.persist_quota_panel();
         }
         self.palette_open = true;
         self.palette_query.clear();
@@ -1313,7 +1312,6 @@ impl SharbhDesktopView {
         self.approval_beacon_popover_open = false;
         if self.quota_panel.popover_open {
             self.quota_panel.popover_open = false;
-            self.persist_quota_panel();
         }
         self.settings_open = true;
         self.ime_state.clear();
@@ -1348,7 +1346,6 @@ impl SharbhDesktopView {
         self.approval_beacon_popover_open = false;
         if self.quota_panel.popover_open {
             self.quota_panel.popover_open = false;
-            self.persist_quota_panel();
         }
         self.morph_popover_open = true;
         self.ime_state.clear();
@@ -1387,7 +1384,6 @@ impl SharbhDesktopView {
         self.quota_panel.popover_open = true;
         self.ime_state.clear();
         self.active_input = InputTarget::None;
-        self.persist_quota_panel();
     }
 
     /// Toggles the interactive Subscription Quota and Account Pool popover overlay.
@@ -1420,7 +1416,6 @@ impl SharbhDesktopView {
         self.morph_popover_open = false;
         if self.quota_panel.popover_open {
             self.quota_panel.popover_open = false;
-            self.persist_quota_panel();
         }
         self.identity_popover_open = true;
         self.ime_state.clear();
@@ -1512,12 +1507,11 @@ impl SharbhDesktopView {
         Ok(resp)
     }
 
-    /// Selects the active rolling quota window and persists sidecar `quota-panel.v1.json`.
+    /// Selects the active rolling quota window in session state.
     pub fn select_quota_window(&mut self, window: &str) {
         let mut next = self.quota_panel.clone();
         next.selected_window = window.to_owned();
         self.quota_panel = next.sanitized();
-        self.persist_quota_panel();
     }
 
     /// Selects the explicit scope applied by manual account switches.
@@ -1784,7 +1778,6 @@ impl SharbhDesktopView {
             self.identity_popover_open = false;
             if self.quota_panel.popover_open {
                 self.quota_panel.popover_open = false;
-                self.persist_quota_panel();
             }
             self.ime_state.clear();
             let _ = self.restore_focus_frame();
@@ -2080,7 +2073,6 @@ impl SharbhDesktopView {
         self.approval_beacon_popover_open = false;
         if self.quota_panel.popover_open {
             self.quota_panel.popover_open = false;
-            self.persist_quota_panel();
         }
         if !self.shell.overlays.contains(OverlayKind::ApprovalCard) {
             self.shell.overlays.push(OverlayKind::ApprovalCard);

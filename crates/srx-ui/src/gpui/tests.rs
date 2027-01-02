@@ -19202,3 +19202,43 @@ fn rscode_phase2_multi_pane_split_editor_groups_tabs_and_kiosk_guards()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn transient_status_toast_respects_ttl_escape_and_safety_capsule_priority() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+
+    // Boot Frame 0 never pops a transient toast for the initial status line.
+    assert_eq!(view.active_status_toast(0, true), None);
+
+    // Updating status_message arms the 3 s TTL window.
+    view.status_message = "Keymap set to Vim.".to_owned();
+    view.sync_status_toast(100);
+    assert_eq!(
+        view.active_status_toast(100, true),
+        Some("Keymap set to Vim.")
+    );
+    assert_eq!(
+        view.active_status_toast(100 + SharbhDesktopView::STATUS_TOAST_TTL_MS - 1, true),
+        Some("Keymap set to Vim.")
+    );
+    assert_eq!(
+        view.active_status_toast(100 + SharbhDesktopView::STATUS_TOAST_TTL_MS, true),
+        None
+    );
+
+    // Status bar visible or SafetyCapsule open suppresses toast.
+    assert_eq!(view.active_status_toast(200, false), None);
+    view.approval_capsule_open = true;
+    assert_eq!(view.active_status_toast(200, true), None);
+    view.approval_capsule_open = false;
+    assert_eq!(
+        view.active_status_toast(200, true),
+        Some("Keymap set to Vim.")
+    );
+
+    // Explicit dismiss clears the toast until status_message changes again.
+    assert!(view.dismiss_status_toast());
+    assert_eq!(view.active_status_toast(200, true), None);
+    view.sync_status_toast(250);
+    assert_eq!(view.active_status_toast(250, true), None);
+}

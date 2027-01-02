@@ -461,6 +461,57 @@ impl SharbhDesktopView {
         self.last_native_titlebar_visible
     }
 
+    /// Auto-dismiss TTL for the out-of-flow transient status toast (`3 s`).
+    pub const STATUS_TOAST_TTL_MS: u64 = 3_000;
+
+    /// Synchronizes transient toast timestamps when `status_message` changes.
+    pub fn sync_status_toast(&mut self, now_ms: u64) {
+        if self.status_message != self.status_toast_last_seen {
+            self.status_toast_last_seen = self.status_message.clone();
+            if self.status_message.trim().is_empty() {
+                self.status_toast_shown_at_ms = None;
+                self.status_toast_dismissed = false;
+            } else {
+                self.status_toast_shown_at_ms = Some(now_ms);
+                self.status_toast_dismissed = false;
+            }
+        }
+    }
+
+    /// Dismisses the active transient status toast if one is visible.
+    pub fn dismiss_status_toast(&mut self) -> bool {
+        if self.status_toast_shown_at_ms.is_some() && !self.status_toast_dismissed {
+            self.status_toast_dismissed = true;
+            self.status_toast_shown_at_ms = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the active transient status toast message when status bar is hidden.
+    #[must_use]
+    pub fn active_status_toast(&self, now_ms: u64, status_bar_hidden: bool) -> Option<&str> {
+        if !status_bar_hidden
+            || self.shell.is_kiosk_tv()
+            || self.status_toast_dismissed
+            || self.approval_capsule_open
+            || self.palette_open
+        {
+            return None;
+        }
+        let shown_at = self.status_toast_shown_at_ms?;
+        if now_ms.saturating_sub(shown_at) >= Self::STATUS_TOAST_TTL_MS {
+            return None;
+        }
+        let trimmed = self.status_message.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
     /// Focuses a tile on the read-only TV kiosk wallboard grid (`INV-SURF-10`).
     pub fn focus_tv_tile(&mut self, tile_id: u64) -> bool {
         if self.shell.tv_grid.tiles.iter().any(|t| t.id == tile_id) {

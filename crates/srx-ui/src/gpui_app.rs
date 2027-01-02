@@ -17,9 +17,8 @@ use crate::state::{
     MAX_RAIL_WIDTH_PX, WorkbenchLayoutV1,
 };
 use crate::state::{
-    QUOTA_PANEL_FILENAME, QuotaPanelStateV1, SESSION_HEADERS_FILENAME, WORKBENCH_LAYOUT_FILENAME,
-    WORKBENCH_LAYOUT_V2_FILENAME, WorkbenchLayoutV2, load_or_default_quota_panel_file,
-    load_or_migrate_workbench_layout_v2,
+    QuotaPanelStateV1, SESSION_HEADERS_FILENAME, WORKBENCH_LAYOUT_FILENAME,
+    WORKBENCH_LAYOUT_V2_FILENAME, WorkbenchLayoutV2, load_or_migrate_workbench_layout_v2,
 };
 use crate::terminal::TerminalScreen;
 use crate::workspace::{HotExitSaveOutcome, WorkspaceWorkbenchState};
@@ -308,6 +307,9 @@ pub struct SharbhDesktopView {
     pub caption_zone_hovered: bool,
     pub window_controls_hovered: bool,
     pub(crate) last_native_titlebar_visible: Option<bool>,
+    pub(crate) status_toast_last_seen: String,
+    pub(crate) status_toast_shown_at_ms: Option<u64>,
+    pub(crate) status_toast_dismissed: bool,
     pub win_chrome_fallback: srx_sys::hardware::WindowsChromeFallback,
     pub dynamic_type_scale: f32,
     pub(crate) terminal_prior_input: InputTarget,
@@ -741,7 +743,7 @@ impl SharbhDesktopView {
             };
         let mut layout_v2 = WorkbenchLayoutV2::default_for_repo(repo_root_hash);
         let mut layout_migration_outcome = "default";
-        let mut quota_panel = QuotaPanelStateV1::default();
+        let quota_panel = QuotaPanelStateV1::default();
         if let Some(dir) = shell.daemon_state_dir() {
             let v2_path = dir.join(WORKBENCH_LAYOUT_V2_FILENAME);
             let v2_existed = v2_path.exists();
@@ -760,9 +762,6 @@ impl SharbhDesktopView {
                     "default"
                 };
                 layout_v2 = outcome.layout;
-            }
-            if let Ok(qp) = load_or_default_quota_panel_file(&dir.join(QUOTA_PANEL_FILENAME)) {
-                quota_panel = qp;
             }
         }
         let target_mode = if layout_v2.workspace_mode == "ide_full" {
@@ -1125,6 +1124,9 @@ impl SharbhDesktopView {
             editor_clipboard_history: Vec::new(),
             session_input_buf: String::new(),
             focus_handle: None,
+            status_toast_last_seen: status_message.clone(),
+            status_toast_shown_at_ms: None,
+            status_toast_dismissed: false,
             status_message,
             worktree_counter: 1,
             run_counter: 1,
@@ -1514,6 +1516,8 @@ impl Render for SharbhDesktopView {
         }
 
         self.sync_tab_strip_guards();
+        let render_now_ms = self.monotonic_origin.elapsed().as_millis() as u64;
+        self.sync_status_toast(render_now_ms);
         let chrome_policy = self.resolved_chrome_policy();
         let win_chrome = crate::gpui::chrome::WindowChromeState::from_window(window);
         let resting_canvas_strip = chrome_policy.mask.hide_top_bar
@@ -1584,6 +1588,15 @@ impl Render for SharbhDesktopView {
                         .right(px(12.0))
                         .child(crate::gpui::chrome::render_canvas_turn0_hint_chip(self, cx)),
                 );
+            }
+            if chrome_policy.mask.hide_status_bar
+                && !self.status_bar_peek_open
+                && !raw_lock_active
+                && let Some(toast_msg) = self.active_status_toast(render_now_ms, true)
+            {
+                root = root.child(div().absolute().bottom(px(12.0)).left(px(12.0)).child(
+                    crate::gpui::chrome::render_transient_status_toast(self, toast_msg, cx),
+                ));
             }
             if chrome_policy.mask.hide_status_bar
                 && !self.status_bar_peek_open

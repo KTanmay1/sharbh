@@ -14,8 +14,8 @@ use crate::state::{
     DEFAULT_INSPECTOR_WIDTH_PX, DEFAULT_RAIL_WIDTH_PX, DEFAULT_SPLIT_RATIO,
     DEFAULT_TERMINAL_HEIGHT_PX, MAX_INSPECTOR_WIDTH_PX, MAX_RAIL_WIDTH_PX, MAX_SPLIT_RATIO,
     MAX_TERMINAL_HEIGHT_PX, MIN_INSPECTOR_WIDTH_PX, MIN_RAIL_WIDTH_PX, MIN_SPLIT_RATIO,
-    MIN_TERMINAL_HEIGHT_PX, QUOTA_PANEL_FILENAME, WORKBENCH_LAYOUT_V2_FILENAME, WorkbenchLayoutV1,
-    WorkbenchLayoutV2, save_quota_panel_file, save_workbench_layout_v2,
+    MIN_TERMINAL_HEIGHT_PX, WORKBENCH_LAYOUT_V2_FILENAME, WorkbenchLayoutV1, WorkbenchLayoutV2,
+    save_workbench_layout_v2,
 };
 use gpui::{Pixels, Rgba};
 use sha2::{Digest, Sha256};
@@ -801,17 +801,6 @@ impl SharbhDesktopView {
             &dir.join(WORKBENCH_LAYOUT_V2_FILENAME),
             &self.workbench_layout_v2_snapshot(),
         );
-    }
-
-    /// Persists sidecar `quota-panel.v1.json` atomically without touching `WorkbenchLayoutV1`.
-    pub fn persist_quota_panel(&self) {
-        if self.shell.is_kiosk_tv() {
-            return;
-        }
-        let Some(dir) = self.shell.daemon_state_dir() else {
-            return;
-        };
-        let _ = save_quota_panel_file(&dir.join(QUOTA_PANEL_FILENAME), &self.quota_panel);
     }
 
     const fn resize_handle_owner_id(handle: crate::gpui::splits::ResizeHandle) -> u64 {

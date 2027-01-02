@@ -7547,3 +7547,69 @@ fn e2e_markdown_preview_renders_inline_and_block_latex_safely(cx: &mut TestAppCo
     assert!(srx_editor::parse_latex_math(r"\write18{id}").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn canvas_polish_icon_first_revealed_bar_and_transient_status_toast() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut view =
+            SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+        view.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        view
+    });
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    // Boot Frame 0 never shows a transient status toast.
+    assert!(vcx.debug_bounds("transient-status-toast").is_none());
+    let center_before = must_some(vcx.debug_bounds("center-stage"), "center-stage resting");
+
+    // Updating status_message mounts out-of-flow toast with 0 px layout shift.
+    view.update(vcx, |v, cx| {
+        v.status_message = "Keymap set to Vim.".to_owned();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("transient-status-toast").is_some());
+    let center_toasted = must_some(vcx.debug_bounds("center-stage"), "center-stage toasted");
+    assert_eq!(center_before.origin.y, center_toasted.origin.y);
+    assert_eq!(center_before.size.height, center_toasted.size.height);
+
+    // Escape dismisses transient status toast.
+    let handled = view.update(vcx, |v, cx| {
+        let ok = v.handle_key_input_full("escape", None, false, false, false, false);
+        cx.notify();
+        ok
+    });
+    assert!(handled);
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("transient-status-toast").is_none());
+
+    // Revealing the integrated top bar renders icon-first buttons >= 24x24 px.
+    view.update(vcx, |v, cx| {
+        v.tab_strip.revealed = true;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    for sel in [
+        "btn-mode-thread",
+        "btn-mode-ide",
+        "top-bar-toggle-files",
+        "top-bar-toggle-diff",
+        "top-bar-toggle-terminal",
+        "btn-titlebar-palette",
+    ] {
+        let bounds = must_some(vcx.debug_bounds(sel), sel);
+        assert!(
+            f32::from(bounds.size.width) >= 24.0 && f32::from(bounds.size.height) >= 24.0,
+            "{sel} hit target too small: {:?}",
+            bounds.size
+        );
+    }
+}
