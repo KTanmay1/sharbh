@@ -1967,6 +1967,198 @@ mod unix_mcp_live_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn srx_mcp_app_control_live_diff_comments_customizations_and_diag()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(srxd_bin) = find_sibling_bin("srxd") else {
+            eprintln!("skipping live diff/cust/diag test: sibling srxd binary not yet built");
+            return Ok(());
+        };
+        if find_sibling_bin("srx-mcp").is_none() {
+            eprintln!("skipping live diff/cust/diag test: sibling srx-mcp binary not yet built");
+            return Ok(());
+        }
+
+        let state_dir = temp_dir("dc-s")?;
+        let repo_dir = temp_dir("dc-r")?;
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+
+        // Real Git repo with an initial commit and sample customization rule.
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "user.email", "test@example.com"],
+        ] {
+            let out = Command::new("git")
+                .current_dir(&repo_dir)
+                .args(&args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+        std::fs::write(repo_dir.join("README.md"), "# parity\n")?;
+        std::fs::create_dir_all(repo_dir.join(".agents/rules"))?;
+        std::fs::write(repo_dir.join(".agents/rules/sample.md"), "# rule\n")?;
+        for args in [
+            vec!["add", "."],
+            vec!["commit", "--no-gpg-sign", "-m", "init"],
+        ] {
+            let out = Command::new("git")
+                .current_dir(&repo_dir)
+                .args(&args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+
+        let srxd = Command::new(&srxd_bin)
+            .args(["--state-dir", &state_str, "--workspace", &repo_str])
+            .spawn()?;
+
+        struct DaemonGuard {
+            child: Option<std::process::Child>,
+            state_dir: std::path::PathBuf,
+            repo_dir: std::path::PathBuf,
+            state_str: String,
+        }
+        impl Drop for DaemonGuard {
+            fn drop(&mut self) {
+                let _ = run_srx(&["daemon", "stop", "--state-dir", &self.state_str]);
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.state_dir);
+                let _ = std::fs::remove_dir_all(&self.repo_dir);
+            }
+        }
+        let _guard = DaemonGuard {
+            child: Some(srxd),
+            state_dir: state_dir.clone(),
+            repo_dir: repo_dir.clone(),
+            state_str: state_str.clone(),
+        };
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !sock.exists() {
+            return Err("srxd did not bind client.sock within 5s".into());
+        }
+
+        let plan_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "plan",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let build_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+
+        // 1. Plan mode allows customization.list, diag.bundle, and diff_comment.list; denies add.
+        let r_plan = run_app_control_ndjson(
+            &plan_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.customization.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.diag.bundle","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srx.diff_comment.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"srx.diff_comment.add","arguments":{"file_path":"README.md","content_hash":"abc123","line_start":1,"line_end":1,"author":"reviewer","body":"denied"}}}"#,
+            ],
+        )?;
+        assert_eq!(r_plan.len(), 4);
+        assert!(!is_denied_response(&r_plan[0]), "customization.list failed: {}", r_plan[0]);
+        assert!(!is_denied_response(&r_plan[1]), "diag.bundle failed: {}", r_plan[1]);
+        assert_eq!(
+            r_plan[1]["result"]["structuredContent"]["cedar_schema_valid"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            r_plan[1]["result"]["structuredContent"]
+                .get("audit_head_hashes")
+                .is_none()
+        );
+        assert!(!is_denied_response(&r_plan[2]), "diff_comment.list failed: {}", r_plan[2]);
+        assert!(is_denied_response(&r_plan[3]));
+
+        // 2. Build mode creates a worktree, queries diff_file, and round-trips a scrubbed comment.
+        let r_wt = run_app_control_ndjson(
+            &build_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.worktree.create","arguments":{"slug":"dc-wt","base_ref":"HEAD"}}}"#,
+            ],
+        )?;
+        assert!(!is_denied_response(&r_wt[0]), "worktree.create failed: {}", r_wt[0]);
+        let wt_id = r_wt[0]["result"]["structuredContent"]["worktree_id"]
+            .as_str()
+            .ok_or("missing worktree_id")?
+            .to_owned();
+
+        let diff_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.worktree.diff_file","arguments":{{"worktree_id":"{wt_id}","rel_path":"README.md"}}}}}}"#
+        );
+        let r_diff = run_app_control_ndjson(&plan_args, &[&diff_req])?;
+        assert!(!is_denied_response(&r_diff[0]), "diff_file failed: {}", r_diff[0]);
+        assert_eq!(
+            r_diff[0]["result"]["structuredContent"]["rel_path"].as_str(),
+            Some("README.md")
+        );
+
+        let add_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.diff_comment.add","arguments":{{"worktree_id":"{wt_id}","file_path":"README.md","content_hash":"deadbeef","line_start":1,"line_end":1,"author":"reviewer","body":"check token=sk-proj-1234567890abcdefghijklmnop"}}}}}}"#
+        );
+        let list_req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"srx.diff_comment.list","arguments":{{"worktree_id":"{wt_id}"}}}}}}"#
+        );
+        let r_add = run_app_control_ndjson(&build_args, &[&add_req, &list_req])?;
+        assert!(!is_denied_response(&r_add[0]), "diff_comment.add failed: {}", r_add[0]);
+        assert!(!r_add[0].to_string().contains("sk-proj-"));
+        assert!(!r_add[1].to_string().contains("sk-proj-"));
+        let ann_id = r_add[0]["result"]["structuredContent"]["annotation_id"]
+            .as_str()
+            .ok_or("missing annotation_id")?
+            .to_owned();
+        let comments = r_add[1]["result"]["structuredContent"]
+            .as_array()
+            .ok_or("diff_comment.list missing array")?;
+        assert!(
+            comments
+                .iter()
+                .any(|c| c["annotation_id"].as_str() == Some(ann_id.as_str()))
+        );
+
+        let res_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.diff_comment.resolve","arguments":{{"annotation_id":"{ann_id}","resolved":true}}}}}}"#
+        );
+        assert!(is_denied_response(&run_app_control_ndjson(&plan_args, &[&res_req])?[0]));
+        let r_res = run_app_control_ndjson(&build_args, &[&res_req])?;
+        assert_eq!(
+            r_res[0]["result"]["structuredContent"]["updated"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            r_res[0]["result"]["structuredContent"]["resolved"].as_bool(),
+            Some(true)
+        );
+
+        Ok(())
+    }
 }
 
 #[test]
