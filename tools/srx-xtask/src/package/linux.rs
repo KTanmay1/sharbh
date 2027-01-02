@@ -180,9 +180,9 @@ pub fn package_triple(
             .map_err(|e| format!("Cannot create {}: {e}", apps_dir.display()))?;
         let mark = repo_root.join("brand/assets/mark.svg");
         copy_file(&mark, &icon_dir.join("sharbh.svg"))?;
-        fs::write(
-            apps_dir.join("sharbh.desktop"),
-            "[Desktop Entry]\nName=Sharbh\nComment=Modular pure-Rust Agentic Development Environment\nExec=srx-ui\nIcon=sharbh\nType=Application\nCategories=Development;IDE;\n",
+        crate::dispatch::write_atomic_nofollow(
+            &apps_dir.join("sharbh.desktop"),
+            b"[Desktop Entry]\nName=Sharbh\nComment=Modular pure-Rust Agentic Development Environment\nExec=srx-ui\nIcon=sharbh\nType=Application\nCategories=Development;IDE;\n",
         )
         .map_err(|e| format!("Cannot write sharbh.desktop: {e}"))?;
         let _ =

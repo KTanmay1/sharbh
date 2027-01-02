@@ -1095,13 +1095,13 @@ fn run_pqc_release_attest_smoke(repo_root: &Path) -> Result<(), String> {
 
     let artifact_name = "sharbh-v0.0.1-smoke.bin";
     let artifact_path = tmp_dir.join(artifact_name);
-    std::fs::write(&artifact_path, b"sharbh-pqc-release-smoke-v1")
+    crate::dispatch::write_atomic_nofollow(&artifact_path, b"sharbh-pqc-release-smoke-v1")
         .map_err(|e| format!("Failed writing smoke artifact: {e}"))?;
     let artifact_sha =
         sha256_file(&artifact_path).map_err(|e| format!("Failed hashing smoke artifact: {e}"))?;
-    std::fs::write(
-        tmp_dir.join("SHA256SUMS"),
-        format!("{artifact_sha}  {artifact_name}\n"),
+    crate::dispatch::write_atomic_nofollow(
+        &tmp_dir.join("SHA256SUMS"),
+        format!("{artifact_sha}  {artifact_name}\n").as_bytes(),
     )
     .map_err(|e| format!("Failed writing smoke SHA256SUMS: {e}"))?;
 
@@ -1155,7 +1155,7 @@ fn run_pqc_release_attest_smoke(repo_root: &Path) -> Result<(), String> {
     let raw_manifest = crate::dispatch::read_regular_utf8_capped(&manifest_path, 4 * 1024 * 1024)
         .map_err(|e| format!("Failed reading emitted smoke manifest: {e}"))?;
     let tampered = tamper_mldsa65_sig_b64(&raw_manifest)?;
-    std::fs::write(&manifest_path, tampered)
+    crate::dispatch::write_atomic_nofollow(&manifest_path, tampered.as_bytes())
         .map_err(|e| format!("Failed writing tampered smoke manifest: {e}"))?;
     let replay_db_tamper = tmp_dir.join("replay-tamper.db");
     if crate::attest::verify_pqc_release_manifest_in_dir(

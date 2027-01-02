@@ -607,7 +607,8 @@ fn copy_dir_regular_files(src: &Path, dst: &Path, depth: usize) -> Result<(), St
         } else if meta.is_file() {
             let bytes = crate::dispatch::read_regular_bytes_capped(&path, 16 * 1024 * 1024)
                 .map_err(|e| format!("read {}: {e}", path.display()))?;
-            fs::write(&target, bytes).map_err(|e| format!("write {}: {e}", target.display()))?;
+            crate::dispatch::write_atomic_nofollow(&target, &bytes)
+                .map_err(|e| format!("write {}: {e}", target.display()))?;
         }
     }
     Ok(())
@@ -634,9 +635,9 @@ fn run_assert_delta_for_file(
     };
     let before_path = tmp_dir.join("before.rs");
     let after_path = tmp_dir.join("after.rs");
-    fs::write(&before_path, before_content.as_bytes())
+    crate::dispatch::write_atomic_nofollow(&before_path, before_content.as_bytes())
         .map_err(|e| format!("write before fixture: {e}"))?;
-    fs::write(&after_path, after_content.as_bytes())
+    crate::dispatch::write_atomic_nofollow(&after_path, after_content.as_bytes())
         .map_err(|e| format!("write after fixture: {e}"))?;
 
     let mut cmd = Command::new(verify_bin);
@@ -715,7 +716,8 @@ pub fn prepare_merge_base_replay_dir(
             fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
         let bytes = read_regular_utf8_capped(&src, MAX_SOURCE_BYTES)?;
-        fs::write(&dst, bytes.as_bytes()).map_err(|e| format!("write {}: {e}", dst.display()))?;
+        crate::dispatch::write_atomic_nofollow(&dst, bytes.as_bytes())
+            .map_err(|e| format!("write {}: {e}", dst.display()))?;
     }
 
     let crate_rel = resolve_crate_dir_rel(repo_root, crate_name);

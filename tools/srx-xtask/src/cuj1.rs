@@ -676,7 +676,7 @@ fn evaluate_ademark_cli(
         input.pty_roundtrip_ms,
         input.recorded_ns,
     );
-    fs::write(&sample_path, sample_json)
+    crate::dispatch::write_atomic_nofollow(&sample_path, sample_json.as_bytes())
         .map_err(|e| format!("Failed to write {}: {e}", sample_path.display()))?;
 
     let mut cmd = Command::new(verify_bin);

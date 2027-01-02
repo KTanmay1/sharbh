@@ -1,7 +1,7 @@
 use crate::package::run_cmd_bounded;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +14,7 @@ const TOOL_CAPTURE_TIMEOUT: Duration = Duration::from_secs(900);
 const TOOL_CAPTURE_MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const TOOL_CAPTURE_MAX_STDERR_BYTES: usize = 1024 * 1024;
 static INSTALL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static NEXT_DISPATCH_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(
     target_os = "macos",
@@ -135,6 +136,69 @@ pub(crate) fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<V
 pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
     let buf = read_regular_bytes_capped(path, max_bytes)?;
     String::from_utf8(buf).map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
+}
+
+pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Cannot inspect output directory {}: {e}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to write inside symlink or non-directory {}.",
+            parent.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file {}.",
+            path.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Invalid output file name {}.", path.display()))?;
+    let seq = NEXT_DISPATCH_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Cannot create temp file {}: {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot write {}: {e}", tmp.display()));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file {}.",
+            path.display()
+        ));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Cannot rename {} to {}: {e}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 pub const TOOL_CRATES: &[(&str, &str)] = &[
@@ -724,6 +788,35 @@ mod tests {
             read_regular_bytes_capped(&oversized, 128).is_err(),
             "expected oversized read to be rejected"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn hardening_write_atomic_nofollow_rejects_symlink_and_preserves_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = unique_tmp_dir("write-atomic-nofollow");
+        fs::create_dir_all(&dir)?;
+
+        let out = dir.join("out.bin");
+        write_atomic_nofollow(&out, b"payload-v1")?;
+        let got = read_regular_bytes_capped(&out, 128)?;
+        assert_eq!(got, b"payload-v1");
+
+        #[cfg(unix)]
+        {
+            let sentinel = dir.join("sentinel.txt");
+            write_atomic_nofollow(&sentinel, b"original")?;
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&sentinel, &link)?;
+            assert!(
+                write_atomic_nofollow(&link, b"tampered").is_err(),
+                "expected symlink overwrite to be rejected"
+            );
+            let after = read_regular_bytes_capped(&sentinel, 128)?;
+            assert_eq!(after, b"original");
+        }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -1901,7 +1901,7 @@ fn run_parity_bridge(repo_root: &Path) -> Result<(), String> {
         }
         driver_src
             .push_str("int main(void) { return sn_sharbh_core_parity_suite() == 0u ? 0 : 1; }\n");
-        fs::write(&driver_c, driver_src)
+        write_atomic_nofollow(&driver_c, driver_src.as_bytes())
             .map_err(|e| format!("Failed writing '{}': {e}", driver_c.display()))?;
 
         let core_c = core_out.join("sharbh_core.c");

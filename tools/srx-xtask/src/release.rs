@@ -146,7 +146,10 @@ fn read_regular_utf8_nofollow_capped(path: &Path, max_bytes: u64) -> Result<Stri
 }
 
 fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     let parent_meta = fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
     if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
         return Err(format!(
@@ -2523,16 +2526,8 @@ pub fn merge_attack_proofs_in_dir(
         );
         return Ok(Some(dst));
     }
-    let tmp = out_dir.join(format!(
-        ".attack-proof-v{version}.json.tmp.{}",
-        std::process::id()
-    ));
-    fs::write(&tmp, rendered.as_bytes())
-        .map_err(|e| format!("Cannot write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, &dst).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Cannot rename {} to {}: {e}", tmp.display(), dst.display())
-    })?;
+    write_atomic_nofollow(&dst, rendered.as_bytes())
+        .map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
     Ok(Some(dst))
 }
 
@@ -3440,8 +3435,11 @@ fn cmd_prepare(repo_root: &Path, args: &[String]) -> Result<(), String> {
     }
 
     // 1. Update VERSION.
-    fs::write(repo_root.join("VERSION"), format!("{target_str}\n"))
-        .map_err(|e| format!("Cannot write VERSION: {e}"))?;
+    write_atomic_nofollow(
+        &repo_root.join("VERSION"),
+        format!("{target_str}\n").as_bytes(),
+    )
+    .map_err(|e| format!("Cannot write VERSION: {e}"))?;
 
     // 2. Update root Cargo.toml ([workspace.package] + local path deps).
     let root_manifest = repo_root.join("Cargo.toml");
@@ -3454,7 +3452,8 @@ fn cmd_prepare(repo_root: &Path, args: &[String]) -> Result<(), String> {
         let old = read_regular_utf8_nofollow_capped(&root_manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read Cargo.toml: {e}"))?;
         let new = update_root_cargo_toml(&old, &target_str)?;
-        fs::write(&root_manifest, new).map_err(|e| format!("Cannot write Cargo.toml: {e}"))?;
+        write_atomic_nofollow(&root_manifest, new.as_bytes())
+            .map_err(|e| format!("Cannot write Cargo.toml: {e}"))?;
     }
 
     // 3. Update standalone crate manifests (without version.workspace = true).
@@ -3462,7 +3461,7 @@ fn cmd_prepare(repo_root: &Path, args: &[String]) -> Result<(), String> {
         let old = read_regular_utf8_nofollow_capped(manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read {}: {e}", manifest.display()))?;
         let new = update_standalone_cargo_toml(&old, &target_str)?;
-        fs::write(manifest, new)
+        write_atomic_nofollow(manifest, new.as_bytes())
             .map_err(|e| format!("Cannot write {}: {e}", manifest.display()))?;
     }
 
@@ -3490,7 +3489,8 @@ fn cmd_prepare(repo_root: &Path, args: &[String]) -> Result<(), String> {
         let old = read_regular_utf8_nofollow_capped(&changelog_path, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read CHANGELOG.md: {e}"))?;
         let new = cut_changelog_release(&old, &target_str, &release_date)?;
-        fs::write(&changelog_path, new).map_err(|e| format!("Cannot write CHANGELOG.md: {e}"))?;
+        write_atomic_nofollow(&changelog_path, new.as_bytes())
+            .map_err(|e| format!("Cannot write CHANGELOG.md: {e}"))?;
     }
 
     // 5. Refresh Cargo.lock files for root workspace and standalone crates.
