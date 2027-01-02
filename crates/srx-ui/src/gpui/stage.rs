@@ -2,14 +2,44 @@
 
 use crate::gpui::splits::{ResizeHandle, render_horizontal_sash, render_vertical_sash};
 use crate::gpui::state::{MainStageOverlay, ReviewSubTab, SettingsSection, rgba8_to_gpui};
+use crate::gpui::widgets::{ControlStyle, render_empty_state_card_div};
 use crate::gpui_app::SharbhDesktopView;
 use crate::state::{MAX_SPLIT_RATIO, MIN_SPLIT_RATIO};
 use gpui::{AnyElement, Context, SharedString, canvas, div, prelude::*, px, relative};
 use srx_icons::community::ThemeRef;
 use srx_icons::theme::{ChromeTokens, Rgba8, ThemeId};
 use srx_kit::{
-    ActionItemModel, ActionListModel, ActionListOrientation, DialogSheetModel, WorkspaceMode,
+    ActionItemModel, ActionListModel, ActionListOrientation, DialogSheetModel, EmptyStateCardModel,
+    ToastSeverity, WorkspaceMode, sanitize_presenter_text,
 };
+
+const MAX_STAGE_TAB_ITEMS: usize = 64;
+const MAX_STAGE_TAB_LABEL_CHARS: usize = 64;
+
+pub(crate) fn sanitize_stage_label(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = sanitize_presenter_text(raw);
+    if clean.is_empty() {
+        return "Session".to_owned();
+    }
+    if clean.chars().count() > max_chars {
+        let prefix: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn build_tab_overflow_empty_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        1,
+        ToastSeverity::Info,
+        "No sessions open",
+        "Create a session to switch tabs.",
+    )
+}
 
 /// Builds a horizontal `srx-kit` [`ActionListModel`] backing the auto-hide tab overlay.
 #[must_use]
@@ -19,8 +49,12 @@ pub(crate) fn build_autohide_tab_list(
 ) -> ActionListModel {
     let items: Vec<ActionItemModel> = tabs
         .iter()
+        .take(MAX_STAGE_TAB_ITEMS)
         .enumerate()
-        .map(|(idx, (_sid, label))| ActionItemModel::new((idx + 1) as u64, label.as_str(), ""))
+        .map(|(idx, (_sid, label))| {
+            let clean_label = sanitize_stage_label(label, MAX_STAGE_TAB_LABEL_CHARS);
+            ActionItemModel::new((idx + 1) as u64, clean_label, "")
+        })
         .collect();
     let mut model = ActionListModel::new(
         1,
@@ -28,7 +62,7 @@ pub(crate) fn build_autohide_tab_list(
         items,
         ActionListOrientation::Horizontal,
     );
-    if active_idx < tabs.len() {
+    if active_idx < model.items().len() {
         let _ = model.activate_index(active_idx);
     }
     model
@@ -42,12 +76,16 @@ pub(crate) fn build_tab_overflow_list(
 ) -> ActionListModel {
     let items: Vec<ActionItemModel> = tabs
         .iter()
+        .take(MAX_STAGE_TAB_ITEMS)
         .enumerate()
-        .map(|(idx, (_sid, label))| ActionItemModel::new((idx + 1) as u64, label.as_str(), ""))
+        .map(|(idx, (_sid, label))| {
+            let clean_label = sanitize_stage_label(label, MAX_STAGE_TAB_LABEL_CHARS);
+            ActionItemModel::new((idx + 1) as u64, clean_label, "")
+        })
         .collect();
     let mut model =
         ActionListModel::new(2, "Overflow Tabs", items, ActionListOrientation::Vertical);
-    if active_idx < tabs.len() {
+    if active_idx < model.items().len() {
         let _ = model.activate_index(active_idx);
     }
     model
@@ -556,7 +594,7 @@ fn render_horizontal_autohide_tabs(
         .flex_wrap()
         .items_center()
         .gap_1p5();
-    for (idx, item) in model.items().iter().enumerate() {
+    for (idx, item) in model.items().iter().take(MAX_STAGE_TAB_ITEMS).enumerate() {
         let is_active = model.focused_index() == Some(idx);
         let click_sid = h_tabs
             .get(idx)
@@ -587,7 +625,10 @@ fn render_horizontal_autohide_tabs(
                     let _ = this.tab_strip.dismiss_reveal();
                     cx.notify();
                 }))
-                .child(SharedString::from(item.label.clone())),
+                .child(SharedString::from(sanitize_stage_label(
+                    &item.label,
+                    MAX_STAGE_TAB_LABEL_CHARS,
+                ))),
         );
     }
     strip = strip.child(
@@ -627,6 +668,9 @@ fn render_approval_beacon_popover(
         live.open_gate_count,
         jump_sid.is_some(),
     );
+    let intent = view.shell.active_effect_intent();
+    let card_r = crate::gpui::tokens::morph_card_radius_px(intent);
+    let ctrl_r = crate::gpui::tokens::morph_control_radius_px(intent);
     let mut actions = div()
         .flex()
         .flex_row()
@@ -636,12 +680,14 @@ fn render_approval_beacon_popover(
         .pt_0p5();
     let mut action_idx = 0usize;
     if let Some(sid) = jump_sid {
-        let label = sheet
-            .actions()
-            .items()
-            .get(action_idx)
-            .map(|i| i.label.clone())
-            .unwrap_or_else(|| "Jump to Session".to_owned());
+        let label = sanitize_presenter_text(
+            sheet
+                .actions()
+                .items()
+                .get(action_idx)
+                .map(|i| i.label.as_str())
+                .unwrap_or("Jump to Session"),
+        );
         action_idx += 1;
         actions = actions.child(
             div()
@@ -649,7 +695,7 @@ fn render_approval_beacon_popover(
                 .debug_selector(|| "wb-approval-jump-session".to_owned())
                 .px_2p5()
                 .py_1()
-                .rounded(px(6.0))
+                .rounded(px(ctrl_r))
                 .bg(crate::gpui::tokens::rgba8(chrome.bg_recessed))
                 .hover(|s| s.bg(crate::gpui::tokens::rgba8(chrome.bg_hover)))
                 .text_xs()
@@ -663,18 +709,22 @@ fn render_approval_beacon_popover(
                 .child(SharedString::from(label)),
         );
     }
-    let open_label = sheet
-        .actions()
-        .items()
-        .get(action_idx)
-        .map(|i| i.label.clone())
-        .unwrap_or_else(|| "SafetyCapsule (Alt+A)".to_owned());
-    let close_label = sheet
-        .actions()
-        .items()
-        .get(action_idx + 1)
-        .map(|i| i.label.clone())
-        .unwrap_or_else(|| "Close".to_owned());
+    let open_label = sanitize_presenter_text(
+        sheet
+            .actions()
+            .items()
+            .get(action_idx)
+            .map(|i| i.label.as_str())
+            .unwrap_or("SafetyCapsule (Alt+A)"),
+    );
+    let close_label = sanitize_presenter_text(
+        sheet
+            .actions()
+            .items()
+            .get(action_idx + 1)
+            .map(|i| i.label.as_str())
+            .unwrap_or("Close"),
+    );
     actions = actions
         .child(
             div()
@@ -682,7 +732,7 @@ fn render_approval_beacon_popover(
                 .debug_selector(|| "wb-approval-open-capsule".to_owned())
                 .px_2p5()
                 .py_1()
-                .rounded(px(6.0))
+                .rounded(px(ctrl_r))
                 .bg(crate::gpui::tokens::rgba8(chrome.status_warn))
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -701,7 +751,7 @@ fn render_approval_beacon_popover(
                 .debug_selector(|| "wb-approval-popover-close".to_owned())
                 .px_2()
                 .py_1()
-                .rounded(px(6.0))
+                .rounded(px(ctrl_r))
                 .hover(|s| s.bg(crate::gpui::tokens::rgba8(chrome.bg_hover)))
                 .text_xs()
                 .text_color(crate::gpui::tokens::rgba8(chrome.fg_secondary))
@@ -721,7 +771,7 @@ fn render_approval_beacon_popover(
         .min_w(px(260.0))
         .max_w(px(360.0))
         .p_3()
-        .rounded(px(10.0))
+        .rounded(px(card_r))
         .bg(crate::gpui::tokens::rgba8(chrome.bg_overlay))
         .border_1()
         .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
@@ -748,14 +798,14 @@ fn render_approval_beacon_popover(
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(crate::gpui::tokens::rgba8(chrome.fg_primary))
-                        .child(SharedString::from(sheet.title().to_owned())),
+                        .child(SharedString::from(sanitize_presenter_text(sheet.title()))),
                 ),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(crate::gpui::tokens::rgba8(chrome.fg_muted))
-                .child(SharedString::from(sheet.body().to_owned())),
+                .child(SharedString::from(sanitize_presenter_text(sheet.body()))),
         )
         .child(actions)
         .into_any_element()
@@ -769,6 +819,9 @@ fn render_tab_overflow_menu(
 ) -> AnyElement {
     let (overflow_tabs, overflow_active_idx) = crate::gpui::tabs::build_top_bar_tabs(&view.oc);
     let model = build_tab_overflow_list(&overflow_tabs, overflow_active_idx);
+    let intent = view.shell.active_effect_intent();
+    let card_r = crate::gpui::tokens::morph_card_radius_px(intent);
+    let ctrl_r = crate::gpui::tokens::morph_control_radius_px(intent);
     let mut menu = div()
         .id("workbench-tab-overflow-menu")
         .debug_selector(|| "workbench-tab-overflow-menu".to_owned())
@@ -778,7 +831,7 @@ fn render_tab_overflow_menu(
         .min_w(px(180.0))
         .max_w(px(280.0))
         .p_1()
-        .rounded(px(8.0))
+        .rounded(px(card_r))
         .bg(crate::gpui::tokens::rgba8(chrome.bg_overlay))
         .border_1()
         .border_color(crate::gpui::tokens::surface_overlay_hairline_ref(
@@ -789,39 +842,56 @@ fn render_tab_overflow_menu(
         .flex()
         .flex_col()
         .gap_0p5();
-    for (idx, item) in model.items().iter().enumerate() {
-        let is_active = model.focused_index() == Some(idx);
-        let click_sid = overflow_tabs
-            .get(idx)
-            .map(|(sid, _)| sid.clone())
-            .unwrap_or_default();
-        menu = menu.child(
-            div()
-                .id(SharedString::from(format!("wb-overflow-tab-{idx}")))
-                .debug_selector(move || format!("wb-overflow-tab-{idx}"))
-                .px_2()
-                .py_1()
-                .rounded(px(6.0))
-                .when(is_active, |el| {
-                    el.bg(crate::gpui::tokens::rgba8(chrome.bg_selection))
-                })
-                .hover(|s| s.bg(crate::gpui::tokens::rgba8(chrome.bg_hover)))
-                .text_xs()
-                .text_color(crate::gpui::tokens::rgba8(if is_active {
-                    chrome.accent_primary
-                } else {
-                    chrome.fg_primary
-                }))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !click_sid.is_empty() {
-                        this.oc_switch_session(click_sid.clone());
-                    }
-                    this.tab_overflow_open = false;
-                    cx.notify();
-                }))
-                .child(SharedString::from(item.label.clone())),
+    if model.items().is_empty() {
+        let widget_style = ControlStyle::from_chrome(
+            chrome,
+            card_r,
+            view.shell.theme_ref().is_high_contrast(),
+            view.shell.is_kiosk_tv(),
         );
+        menu = menu.child(render_empty_state_card_div(
+            "wb-overflow-empty",
+            &build_tab_overflow_empty_card(),
+            &widget_style,
+        ));
+    } else {
+        for (idx, item) in model.items().iter().take(MAX_STAGE_TAB_ITEMS).enumerate() {
+            let is_active = model.focused_index() == Some(idx);
+            let click_sid = overflow_tabs
+                .get(idx)
+                .map(|(sid, _)| sid.clone())
+                .unwrap_or_default();
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("wb-overflow-tab-{idx}")))
+                    .debug_selector(move || format!("wb-overflow-tab-{idx}"))
+                    .px_2()
+                    .py_1()
+                    .rounded(px(ctrl_r))
+                    .when(is_active, |el| {
+                        el.bg(crate::gpui::tokens::rgba8(chrome.bg_selection))
+                    })
+                    .hover(|s| s.bg(crate::gpui::tokens::rgba8(chrome.bg_hover)))
+                    .text_xs()
+                    .text_color(crate::gpui::tokens::rgba8(if is_active {
+                        chrome.accent_primary
+                    } else {
+                        chrome.fg_primary
+                    }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !click_sid.is_empty() {
+                            this.oc_switch_session(click_sid.clone());
+                        }
+                        this.tab_overflow_open = false;
+                        cx.notify();
+                    }))
+                    .child(SharedString::from(sanitize_stage_label(
+                        &item.label,
+                        MAX_STAGE_TAB_LABEL_CHARS,
+                    ))),
+            );
+        }
     }
     menu.into_any_element()
 }
@@ -861,5 +931,42 @@ mod tests {
             sheet_no_jump.actions().items()[0].label,
             "SafetyCapsule (Alt+A)"
         );
+    }
+
+    #[test]
+    fn stage_tab_lists_bound_items_sanitize_bidi_and_render_empty_overflow_card() {
+        let dirty_empty = "\x1b[0m\u{202E}\n";
+        let dirty_long = format!(
+            "\x1b[31m{}\u{202E}",
+            "t".repeat(MAX_STAGE_TAB_LABEL_CHARS + 12)
+        );
+        let mut tabs: Vec<(String, String)> = Vec::new();
+        tabs.push(("s0".to_owned(), dirty_empty.to_owned()));
+        tabs.push(("s1".to_owned(), dirty_long));
+        for idx in 2..(MAX_STAGE_TAB_ITEMS + 20) {
+            tabs.push((format!("s{idx}"), format!("Tab {idx}")));
+        }
+
+        let h_list = build_autohide_tab_list(&tabs, MAX_STAGE_TAB_ITEMS + 5);
+        assert_eq!(h_list.items().len(), MAX_STAGE_TAB_ITEMS);
+        assert_eq!(h_list.focused_index(), Some(0));
+        assert_eq!(h_list.items()[0].label, "Session");
+        assert!(!h_list.items()[1].label.contains('\x1b'));
+        assert!(!h_list.items()[1].label.contains('\u{202E}'));
+        assert_eq!(
+            h_list.items()[1].label.chars().count(),
+            MAX_STAGE_TAB_LABEL_CHARS
+        );
+        assert!(h_list.items()[1].label.ends_with('…'));
+
+        let overflow = build_tab_overflow_list(&tabs, 0);
+        assert_eq!(overflow.items().len(), MAX_STAGE_TAB_ITEMS);
+        assert_eq!(overflow.items()[0].label, "Session");
+
+        let palette =
+            srx_icons::community::palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+        let card = build_tab_overflow_empty_card();
+        let _ = render_empty_state_card_div("wb-overflow-empty-test", &card, &style);
     }
 }

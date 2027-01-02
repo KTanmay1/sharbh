@@ -15,8 +15,16 @@ use gpui::{
 };
 use srx_editor::ModalEngine;
 use srx_icons::IconStyle;
-use srx_kit::{ResolvedWindowControls, WindowChromePlatform, WindowDecorationMode, WorkspaceMode};
+use srx_kit::{
+    ResolvedWindowControls, ToastItem, ToastSeverity, WindowChromePlatform, WindowDecorationMode,
+    WorkspaceMode, sanitize_presenter_text,
+};
 use std::path::Path;
+
+const MAX_STATUS_MESSAGE_CHARS: usize = 160;
+const MAX_STATUS_BADGE_CHARS: usize = 64;
+const MAX_MULTIPLAYER_PEER_CHARS: usize = 32;
+const MAX_TRANSIENT_TOAST_CHARS: usize = 96;
 
 /// Live platform window-chrome snapshot captured during `Render::render` (`design/canvas.md` Stage 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,14 +249,14 @@ pub fn render_titlebar(
         .and_then(|p| p.file_name())
         .and_then(|n| n.to_str())
         .unwrap_or("sharbh");
-    let ws_label = truncate_titlebar_label(ws_name, 14);
+    let ws_label = sanitize_chrome_inline(ws_name, 14, "sharbh");
     let branch = view
         .selected_worktree
         .as_deref()
         .and_then(|id| live.worktrees.iter().find(|w| w.id == id))
         .map(|w| w.branch.as_str())
         .unwrap_or("main");
-    let branch_label = truncate_titlebar_label(branch, 14);
+    let branch_label = sanitize_chrome_inline(branch, 14, "main");
     let win_controls = view.resolved_window_controls(
         win_chrome.platform,
         win_chrome.decorations,
@@ -904,13 +912,31 @@ pub fn render_titlebar(
 }
 
 fn truncate_titlebar_label(raw: &str, max_chars: usize) -> String {
-    if raw.chars().count() <= max_chars {
-        return raw.to_owned();
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = sanitize_presenter_text(raw);
+    if clean.chars().count() <= max_chars {
+        return clean;
     }
     let keep = max_chars.saturating_sub(1);
-    let mut out: String = raw.chars().take(keep).collect();
+    let mut out: String = clean.chars().take(keep).collect();
     out.push('…');
     out
+}
+
+pub(crate) fn sanitize_chrome_inline(raw: &str, max_chars: usize, fallback: &str) -> String {
+    let clean = truncate_titlebar_label(raw, max_chars);
+    if clean.is_empty() {
+        fallback.to_owned()
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn build_transient_status_toast(message: &str) -> ToastItem {
+    let text = truncate_titlebar_label(message, MAX_TRANSIENT_TOAST_CHARS);
+    ToastItem::new(1, text, ToastSeverity::Info, 0, 3_000)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1153,12 +1179,13 @@ pub fn render_status_bar(
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("sh");
+            let clean_short = sanitize_chrome_inline(short, 24, "sh");
             let dims = view
                 .terminal_emulators
                 .get(&s.session_id)
                 .map(|t| format!("{}x{}", t.cols(), t.rows()))
                 .unwrap_or_else(|| "120x28".to_owned());
-            format!("{short} · {dims}")
+            format!("{clean_short} · {dims}")
         })
         .unwrap_or_else(|| "no shell".to_owned());
 
@@ -1248,7 +1275,10 @@ pub fn render_status_bar(
                 .whitespace_nowrap()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgba8(chrome.fg_secondary))
-                .child(view.status_message.clone()),
+                .child(truncate_titlebar_label(
+                    &view.status_message,
+                    MAX_STATUS_MESSAGE_CHARS,
+                )),
         )
         .child({
             let mut right_entries: Vec<OverflowBarEntry> = Vec::new();
@@ -1312,6 +1342,7 @@ pub fn render_status_bar(
                 } else {
                     posture_label.to_owned()
                 };
+                let posture_text = truncate_titlebar_label(&posture_text, MAX_STATUS_BADGE_CHARS);
                 let is_standalone = view.shell.standalone_app_mode().is_some();
                 right_entries.push(OverflowBarEntry {
                     id: "posture-badge",
@@ -1368,7 +1399,7 @@ pub fn render_status_bar(
                                 chrome.accent_primary
                             },
                         ))
-                        .child(label)
+                        .child(truncate_titlebar_label(&label, MAX_STATUS_BADGE_CHARS))
                         .into_any_element(),
                 });
             }
@@ -1406,7 +1437,7 @@ pub fn render_status_bar(
                                 chrome.accent_primary
                             },
                         ))
-                        .child(label)
+                        .child(truncate_titlebar_label(&label, MAX_STATUS_BADGE_CHARS))
                         .into_any_element(),
                 });
             }
@@ -1443,7 +1474,7 @@ pub fn render_status_bar(
                                 chrome.accent_primary
                             },
                         ))
-                        .child(label)
+                        .child(truncate_titlebar_label(&label, MAX_STATUS_BADGE_CHARS))
                         .into_any_element(),
                 });
             }
@@ -1473,7 +1504,7 @@ pub fn render_status_bar(
                             cx.notify();
                         }))
                         .child(icon("shield", 11.0, chrome.status_warn))
-                        .child(label)
+                        .child(truncate_titlebar_label(&label, MAX_STATUS_BADGE_CHARS))
                         .into_any_element(),
                 });
             }
@@ -1503,7 +1534,7 @@ pub fn render_status_bar(
                             this.toggle_quota_popover();
                             cx.notify();
                         }))
-                        .child(label)
+                        .child(truncate_titlebar_label(&label, MAX_STATUS_BADGE_CHARS))
                         .into_any_element(),
                 });
             }
@@ -1523,7 +1554,7 @@ pub fn render_status_bar(
                             cx.notify();
                         }))
                     })
-                    .child(active_profile)
+                    .child(sanitize_chrome_inline(&active_profile, 32, "default"))
                     .into_any_element(),
             });
             if view.workspace.active_doc.is_none() {
@@ -1603,7 +1634,9 @@ pub fn render_status_bar(
                 id: "locale",
                 min_width_px: 40,
                 priority: 7,
-                element: div().child(locale_tag).into_any_element(),
+                element: div()
+                    .child(truncate_titlebar_label(&locale_tag, MAX_STATUS_BADGE_CHARS))
+                    .into_any_element(),
             });
             right_entries.push(OverflowBarEntry {
                 id: "morph-chip",
@@ -1674,7 +1707,10 @@ pub fn render_status_bar(
                 min_width_px: 84,
                 priority: 8,
                 element: div()
-                    .child(view.shell.theme_ref().slug())
+                    .child(truncate_titlebar_label(
+                        view.shell.theme_ref().slug(),
+                        MAX_STATUS_BADGE_CHARS,
+                    ))
                     .into_any_element(),
             });
             right_entries.push(OverflowBarEntry {
@@ -1750,8 +1786,9 @@ pub(crate) fn multiplayer_pill_label(
         return None;
     }
     if let Some(target) = following_peer {
+        let clean_target = sanitize_chrome_inline(target, MAX_MULTIPLAYER_PEER_CHARS, "peer");
         return Some(format!(
-            "Multiplayer · {peer_count} peers · following {target}"
+            "Multiplayer · {peer_count} peers · following {clean_target}"
         ));
     }
     if peer_count == 1 {
@@ -2149,7 +2186,8 @@ pub fn render_transient_status_toast(
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
     let border = surface_divider_ref(theme_id, chrome);
-    let text = truncate_titlebar_label(message, 96);
+    let chip_r = morph_chip_radius_px(view.shell.active_effect_intent());
+    let toast = build_transient_status_toast(message);
     div()
         .id("transient-status-toast")
         .debug_selector(|| "transient-status-toast".to_owned())
@@ -2160,7 +2198,7 @@ pub fn render_transient_status_toast(
         .max_w(px(420.0))
         .px_2p5()
         .py(px(5.0))
-        .rounded(px(6.0))
+        .rounded(px(chip_r))
         .bg(rgba8(chrome.bg_elevated))
         .border_1()
         .border_color(rgba8(border))
@@ -2172,15 +2210,20 @@ pub fn render_transient_status_toast(
             cx.notify();
         }))
         .child(icon("info", 12.0, chrome.fg_muted))
-        .child(text)
+        .child(toast.message)
         .child(icon("x", 11.0, chrome.fg_muted))
 }
 
 #[cfg(test)]
 mod multiplayer_pill_tests {
-    use super::{multiplayer_pill_label, resolve_status_quota_and_alert};
+    use super::{
+        MAX_MULTIPLAYER_PEER_CHARS, MAX_TRANSIENT_TOAST_CHARS, build_transient_status_toast,
+        multiplayer_pill_label, resolve_status_quota_and_alert, sanitize_chrome_inline,
+        truncate_titlebar_label,
+    };
     use crate::gpui_app::SharbhDesktopView;
     use srx_icons::theme::ThemeId;
+    use srx_kit::ToastSeverity;
 
     #[test]
     fn status_bar_quota_chip_respects_toggle_exhaustion_and_active_account() {
@@ -2304,5 +2347,44 @@ mod multiplayer_pill_tests {
             multiplayer_pill_label(3, true, Some("alice")),
             Some("Multiplayer · 3 peers · following alice".to_owned())
         );
+    }
+
+    #[test]
+    fn chrome_helpers_sanitize_hostile_labels_peers_and_toasts() {
+        let dirty = "\x1b[31mBob\x1b[0m\x1b]0;title\x07\u{202E}\n";
+        assert_eq!(truncate_titlebar_label(dirty, 0), "");
+        assert_eq!(truncate_titlebar_label(dirty, 14), "Bob");
+        assert_eq!(
+            sanitize_chrome_inline("\x1b[0m\u{202E}", 14, "main"),
+            "main"
+        );
+
+        let long_raw = format!("\x1b[31m{}\u{202E}", "a".repeat(20));
+        let truncated = truncate_titlebar_label(&long_raw, 10);
+        assert_eq!(truncated.chars().count(), 10);
+        assert!(truncated.ends_with('…'));
+        assert!(!truncated.contains('\x1b'));
+        assert!(!truncated.contains('\u{202E}'));
+
+        assert_eq!(
+            multiplayer_pill_label(2, false, Some(dirty)),
+            Some("Multiplayer · 2 peers · following Bob".to_owned())
+        );
+        assert_eq!(
+            multiplayer_pill_label(2, false, Some("\x1b[0m\u{202E}")),
+            Some("Multiplayer · 2 peers · following peer".to_owned())
+        );
+        let long_peer = "p".repeat(MAX_MULTIPLAYER_PEER_CHARS + 8);
+        let pill = multiplayer_pill_label(2, false, Some(&long_peer)).unwrap_or_default();
+        assert!(pill.ends_with('…'));
+
+        let long_toast = format!("{dirty}{}", "m".repeat(MAX_TRANSIENT_TOAST_CHARS + 20));
+        let toast = build_transient_status_toast(&long_toast);
+        assert_eq!(toast.severity, ToastSeverity::Info);
+        assert_eq!(toast.ttl_ms, 3_000);
+        assert!(!toast.message.contains('\x1b'));
+        assert!(!toast.message.contains('\u{202E}'));
+        assert_eq!(toast.message.chars().count(), MAX_TRANSIENT_TOAST_CHARS);
+        assert!(toast.message.ends_with('…'));
     }
 }
