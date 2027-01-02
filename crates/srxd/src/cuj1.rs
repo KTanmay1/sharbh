@@ -79,13 +79,34 @@ fn validate_session_workspace_dir(raw: &str) -> Option<PathBuf> {
 struct SecondaryWorktreeGuard {
     repo_root: PathBuf,
     worktree_path: PathBuf,
+    disposable: bool,
+}
+
+impl SecondaryWorktreeGuard {
+    fn keep_until_verified(repo_root: PathBuf, worktree_path: PathBuf) -> Self {
+        Self {
+            repo_root,
+            worktree_path,
+            disposable: false,
+        }
+    }
+
+    fn mark_disposable(&mut self) {
+        self.disposable = true;
+    }
+
+    fn remove_now(repo_root: &Path, worktree_path: &Path) {
+        let wt_str = worktree_path.to_string_lossy().into_owned();
+        let _ = git_output(repo_root, &["worktree", "remove", "--force", &wt_str]);
+        let _ = srx_sys::remove_dir_all_nofollow(worktree_path, "secondary worktree");
+    }
 }
 
 impl Drop for SecondaryWorktreeGuard {
     fn drop(&mut self) {
-        let wt_str = self.worktree_path.to_string_lossy().into_owned();
-        let _ = git_output(&self.repo_root, &["worktree", "remove", "--force", &wt_str]);
-        let _ = srx_sys::remove_dir_all_nofollow(&self.worktree_path, "secondary worktree");
+        if self.disposable {
+            Self::remove_now(&self.repo_root, &self.worktree_path);
+        }
     }
 }
 
@@ -1262,9 +1283,16 @@ fn resolve_cloud_model_for_provider(provider: &str, model_id: &str) -> (String, 
         _ => &[],
     };
     for prefix in prefixes {
-        if trimmed.len() > prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
-            let stripped = &trimmed[prefix.len()..];
-            return (stripped.to_owned(), Some(stripped.to_owned()));
+        if trimmed.len() > prefix.len()
+            && trimmed
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            && let Some(rest) = trimmed.get(prefix.len()..)
+        {
+            let stripped = rest.trim();
+            if !stripped.is_empty() {
+                return (stripped.to_owned(), Some(stripped.to_owned()));
+            }
         }
     }
     (model_id.to_owned(), None)
@@ -2068,7 +2096,7 @@ fn turn_applied_diff(
     // not "no change".
     let diff_cached = |base: &str| git_output_bytes(run_root, &["diff", "--cached", base, "--"]);
     let historical = || {
-        let _ = git_output(run_root, &["add", "-A"]);
+        git_output(run_root, &["add", "-A"])?;
         diff_cached(base)
     };
     let Some(baseline) = baseline else {
@@ -2614,7 +2642,7 @@ impl DaemonRuntime {
             fs::canonicalize(&workspace).ok() == fs::canonicalize(&self.config.workspace_root).ok();
         let mut run_root = workspace.clone();
         let mut isolated = false;
-        let mut _secondary_guard: Option<SecondaryWorktreeGuard> = None;
+        let mut secondary_guard: Option<SecondaryWorktreeGuard> = None;
         // Track the primary chat-turn worktree so the turn can remove it at the
         // end, but only when the turn applied cleanly or produced no change.
         let mut primary_turn = false;
@@ -2838,10 +2866,7 @@ impl DaemonRuntime {
                             lazy_lease.lock().ok().and_then(|slot| *slot),
                         );
                     } else {
-                        let _ = SecondaryWorktreeGuard {
-                            repo_root: plan.workspace.clone(),
-                            worktree_path: plan.path.clone(),
-                        };
+                        SecondaryWorktreeGuard::remove_now(&plan.workspace, &plan.path);
                     }
                 }
                 write_flag(&dir.join("bucket"), "failed")?;
@@ -2862,10 +2887,10 @@ impl DaemonRuntime {
             if plan.same_primary {
                 primary_turn = true;
             } else {
-                _secondary_guard = Some(SecondaryWorktreeGuard {
-                    repo_root: plan.workspace.clone(),
-                    worktree_path: plan.path.clone(),
-                });
+                secondary_guard = Some(SecondaryWorktreeGuard::keep_until_verified(
+                    plan.workspace.clone(),
+                    plan.path.clone(),
+                ));
             }
         }
         let turn_seed_baseline = if isolated {
@@ -3033,8 +3058,12 @@ impl DaemonRuntime {
             };
             if diff.iter().any(|b| !b.is_ascii_whitespace()) {
                 if is_read_only_agent_mode(agent_mode) {
-                    if ephemeral_btw && primary_turn {
-                        remove_turn_worktree(self, &run_root, turn_lease);
+                    if ephemeral_btw {
+                        if primary_turn {
+                            remove_turn_worktree(self, &run_root, turn_lease);
+                        } else if let Some(guard) = secondary_guard.as_mut() {
+                            guard.mark_disposable();
+                        }
                     }
                     let note = "\nRead-only mode active. Patch apply skipped.";
                     assistant.push_str(note);
@@ -3168,8 +3197,12 @@ impl DaemonRuntime {
                 emit_cuj1_text_delta(self, session_id, turn_id, &note);
             }
         }
-        if primary_turn && turn_worktree_disposable {
-            remove_turn_worktree(self, &run_root, turn_lease);
+        if turn_worktree_disposable {
+            if primary_turn {
+                remove_turn_worktree(self, &run_root, turn_lease);
+            } else if let Some(guard) = secondary_guard.as_mut() {
+                guard.mark_disposable();
+            }
         }
         let _ = self.cuj1_record_spend(session_id, assistant.len() as u64);
         write_flag(&dir.join("bucket"), "ready")?;
@@ -7197,6 +7230,174 @@ mod tests {
             rt.quota_revision.load(std::sync::atomic::Ordering::Acquire),
             rev_after
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_cloud_model_for_provider_handles_unicode_without_panicking() {
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("openai", "gpt-12éx"),
+            ("gpt-12éx".to_owned(), None)
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("openai", "OpenAI/gpt-4é"),
+            ("gpt-4é".to_owned(), Some("gpt-4é".to_owned()))
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("huggingface", "HF/modél"),
+            ("modél".to_owned(), Some("modél".to_owned()))
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("gemini", "GoOgLe/gém"),
+            ("gém".to_owned(), Some("gém".to_owned()))
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("anthropic", "Anthropic/claudé"),
+            ("claudé".to_owned(), Some("claudé".to_owned()))
+        );
+        assert_eq!(
+            super::resolve_cloud_model_for_provider("openrouter", "OpenRouter/a/bé"),
+            ("a/bé".to_owned(), Some("a/bé".to_owned()))
+        );
+        for (provider, model) in [
+            ("anthropic", "claude-3-é"),
+            ("gemini", "geminí"),
+            ("openrouter", "a/b/c/d/é"),
+            ("huggingface", "hë"),
+            ("openai", "o1"),
+            ("openai", "é"),
+            ("huggingface", "hf/"),
+            ("openai", "openai/   "),
+        ] {
+            assert_eq!(
+                super::resolve_cloud_model_for_provider(provider, model),
+                (model.to_owned(), None),
+                "provider={provider} model={model}"
+            );
+        }
+    }
+
+    fn init_batch_ad_git_repo(base: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let repo = base.join(name);
+        fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        fs::write(repo.join("a.txt"), "initial-a\n").unwrap_or_else(|e| panic!("write a: {e}"));
+        fs::write(repo.join("b.txt"), "initial-b\n").unwrap_or_else(|e| panic!("write b: {e}"));
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "--no-gpg-sign", "-m", "init"]);
+        repo
+    }
+
+    #[test]
+    fn turn_applied_diff_propagates_git_add_failure_on_empty_and_partial_index() {
+        let base = std::env::temp_dir().join(format!(
+            "srxd-batch-ad-stage-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let repo = init_batch_ad_git_repo(&base, "repo");
+        let index_lock = repo.join(".git/index.lock");
+
+        // Empty index + failing `git add -A` must return None (never Some([])).
+        fs::write(repo.join("a.txt"), "edited-a\n").unwrap_or_else(|e| panic!("edit a: {e}"));
+        fs::write(&index_lock, b"locked").unwrap_or_else(|e| panic!("lock: {e}"));
+        assert!(super::turn_applied_diff(&repo, None).is_none());
+
+        // Partial index + failing `git add -A` must return None and leave edits intact.
+        let _ = fs::remove_file(&index_lock);
+        let stage_a = std::process::Command::new("git")
+            .args(["add", "a.txt"])
+            .current_dir(&repo)
+            .status()
+            .unwrap_or_else(|e| panic!("git add a: {e}"));
+        assert!(stage_a.success());
+        fs::write(repo.join("b.txt"), "edited-b\n").unwrap_or_else(|e| panic!("edit b: {e}"));
+        fs::write(&index_lock, b"locked").unwrap_or_else(|e| panic!("lock2: {e}"));
+        assert!(super::turn_applied_diff(&repo, None).is_none());
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).unwrap_or_default(),
+            "edited-a\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("b.txt")).unwrap_or_default(),
+            "edited-b\n"
+        );
+
+        // Once unlocked, both edited files appear in the staged diff.
+        let _ = fs::remove_file(&index_lock);
+        let Some(diff) = super::turn_applied_diff(&repo, None) else {
+            panic!("expected diff after unlocking index");
+        };
+        let diff_str = String::from_utf8_lossy(&diff);
+        assert!(diff_str.contains("a.txt"), "missing a.txt: {diff_str}");
+        assert!(diff_str.contains("b.txt"), "missing b.txt: {diff_str}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn secondary_worktree_guard_preserves_edits_until_marked_disposable() {
+        let base = std::env::temp_dir().join(format!(
+            "srxd-batch-ad-secwt-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let repo_b = init_batch_ad_git_repo(&base, "repo-b");
+        let wt_keep = base.join("wt-keep");
+        let wt_done = base.join("wt-done");
+        for wt in [&wt_keep, &wt_done] {
+            let wt_str = wt.to_string_lossy().into_owned();
+            let status = std::process::Command::new("git")
+                .args(["worktree", "add", "--detach", &wt_str])
+                .current_dir(&repo_b)
+                .status()
+                .unwrap_or_else(|e| panic!("worktree add: {e}"));
+            assert!(status.success(), "worktree add failed for {wt_str}");
+        }
+
+        // Non-disposable guard (failed diff / failed verify / failed apply) preserves edits.
+        fs::write(wt_keep.join("a.txt"), "unsaved-edit\n")
+            .unwrap_or_else(|e| panic!("write keep: {e}"));
+        {
+            let _keep =
+                super::SecondaryWorktreeGuard::keep_until_verified(repo_b.clone(), wt_keep.clone());
+        }
+        assert!(
+            wt_keep.is_dir(),
+            "secondary worktree must stay for recovery"
+        );
+        assert_eq!(
+            fs::read_to_string(wt_keep.join("a.txt")).unwrap_or_default(),
+            "unsaved-edit\n"
+        );
+
+        // Disposable guard (verified apply / empty diff) removes secondary worktree on drop.
+        {
+            let mut done =
+                super::SecondaryWorktreeGuard::keep_until_verified(repo_b.clone(), wt_done.clone());
+            done.mark_disposable();
+        }
+        assert!(
+            !wt_done.exists(),
+            "disposable secondary worktree must be removed"
+        );
+
+        // Explicit removal cleans up after recovery.
+        super::SecondaryWorktreeGuard::remove_now(&repo_b, &wt_keep);
+        assert!(!wt_keep.exists());
 
         let _ = fs::remove_dir_all(&base);
     }
