@@ -1143,6 +1143,9 @@ capabilities:
       - cli
       - tui
       - desktop
+      - web
+      - mobile
+      - tv
     parity_pages:
       - /config/
     design_docs:
@@ -1156,6 +1159,9 @@ capabilities:
       - srx-kernel
       - srx-proto
       - srx-llm
+      - srx-relay
+      - srx-web
+      - srx-mobile
       - srxd
       - srx
     evidence:
@@ -2326,7 +2332,7 @@ non_product_design_docs:
     reason: "Cross-ADE settings synthesis reference."
   - path: design/apps.md
     category: meta
-    reason: "Modular headless application engine architecture and naming catalog (proposed ADR-0056)."
+    reason: "Modular headless application engine architecture and naming catalog (ADR-0056)."
   - path: design/audit.md
     category: meta
     reason: "Consolidated 5-stage EGM Goldfish review report for design/rewrite.md."

@@ -24,6 +24,7 @@ pub fn render_features_css(catalog: &FeatureCatalog) -> String {
 .feat-dom-drawer{border:1px solid var(--srx-border);border-radius:6px;padding:.65rem .9rem;background:var(--srx-panel)}\n\
 .feat-dom-drawer>summary{cursor:pointer;font-size:.8rem;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--srx-muted);list-style:none}\n\
 .feat-dom-drawer[open]>summary{margin-bottom:.55rem}\n\
+.feat-dom-drawer .feat-fs>legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}\n\
 .feat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(19rem,1fr));gap:1rem;counter-reset:feat-shown}\n\
 .feat-item{display:flex;flex-direction:column;gap:.5rem;padding:1rem;border:1px solid var(--srx-border);border-radius:6px;background:var(--srx-panel);counter-increment:feat-shown}\n\
 .feat-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem}\n\
@@ -414,6 +415,7 @@ mod tests {
         for required in [
             ".feat-wrap",
             ".feat-empty",
+            ".feat-dom-drawer .feat-fs>legend",
             "--srx-border",
             "--srx-panel",
             "--srx-accent-ink",
