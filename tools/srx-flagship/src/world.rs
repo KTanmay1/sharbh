@@ -6,9 +6,9 @@ use crate::core::sim::{
     DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
     HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
     Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PipeMutator,
-    PoolMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
-    SliceMutator, SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator,
-    VialMutator, ViperMutator, VortexMutator, WorldPack,
+    PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator,
+    ServeMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator,
+    TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -212,6 +212,10 @@ impl WorldPack for SharbhWorld {
         "CYBER SWEEP"
     }
 
+    fn push_title(self) -> &'static str {
+        "CYBER PUSH"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -406,6 +410,10 @@ impl WorldPack for SharbhWorld {
 
     fn sweep_mutator(self) -> SweepMutator {
         SweepMutator::CedarProbe
+    }
+
+    fn push_mutator(self) -> PushMutator {
+        PushMutator::CedarMagnet
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -673,6 +681,10 @@ impl WorldPack for SharbhWorld {
 
     fn sweep_caption_start(self) -> &'static str {
         "A/D X, Down Y, Space reveal, E flag, B triggers Cedar Probe."
+    }
+
+    fn push_caption_start(self) -> &'static str {
+        "WASD/Arrows push crates, E undo, B triggers Cedar Magnet."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

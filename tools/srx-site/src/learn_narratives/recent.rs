@@ -601,4 +601,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify"
     ),
+    rec!(
+        "push",
+        Flagship,
+        "Warehouse Crate Push Guard",
+        "Transport and Air-Gap",
+        "Validates Sokoban crate moves fail-closed and docks loose crates with Cedar Magnet.",
+        "P-08",
+        "principles/offline.md",
+        "specs/proto.md",
+        "adr/0035-protocols.md",
+        "crates/srx-proto/src/lib.rs",
+        "transport",
+        "10.17487/RFC9000",
+        "QUIC RFC 9000",
+        [
+            ("Push guard", "Fail-closed crate and wall bounds"),
+            ("Step undo", "Single-snapshot board restore"),
+            ("Cedar Magnet", "Docks one loose crate pad")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx status"
+    ),
 ];

@@ -98,3 +98,5 @@ kata: 48-pipe-exit-port|developer|beginner|rustc_test|main.rs|routes_pipe_exit_p
 hint: 48-pipe-exit-port|Match (kind, entry_dir) exhaustively and return (d + 2) % 4 for Cross (kind 6) when d < 4.
 kata: 49-mine-neighbor-count|developer|beginner|rustc_test|main.rs|counts_adjacent_mines_with_edge_and_bounds_guards|Count Adjacent Hazard Mines|Count non-zero mine markers in the 8 cells around (col, row) and return 0 when out of bounds or short.
 hint: 49-mine-neighbor-count|Use checked_mul and checked_add_signed to guard every neighbor offset before indexing grid.
+kata: 50-crate-push-step|developer|beginner|rustc_test|main.rs|validates_sokoban_crate_push_step_fail_closed|Validate Sokoban Crate Push Step|Return Some((nx, ny)) when moving onto open floor or pushing a crate into open floor, else None fail-closed.
+hint: 50-crate-push-step|Check bounds, unit step, and match grid[ny * w + nx] for floor (0) or pushable crate (2).

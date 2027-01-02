@@ -696,6 +696,7 @@ fn page_shell_with_meta(
         "/learn/play/rally/" => Some(47u32),
         "/learn/play/pipe/" => Some(48u32),
         "/learn/play/sweep/" => Some(49u32),
+        "/learn/play/push/" => Some(50u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2202,6 +2203,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/sweep/",
             "Cyber Sweep — Hazard Grid Neighbor Guard Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/push/",
+            "Cyber Push — Warehouse Crate Push Guard Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4656,6 +4661,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Sweep (Flagship Neon Sweep)",
         "Tier-2 WebGL2 PBR 3D hazard-grid minesweeper defusal arcade with flood reveal, flag chords, and Cedar Probe.",
         &render_flagship_page("sweep", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/push/",
+        "Cyber Push (Flagship Neon Push)",
+        "Tier-2 WebGL2 PBR 3D Sokoban warehouse crate-docking puzzle with step undo and Cedar Magnet.",
+        &render_flagship_page("push", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);

@@ -846,6 +846,8 @@ pub fn render_play_hub(
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Pipe (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagpipe/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Pipe (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismpipe/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Pipe (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/pipe/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Pipe (Mandrh) {}</a></p>\n\
 <div class=\"eyebrow\">TANTRH 3D NEON SWEEP QUARTET</div>\n\
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Sweep (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagsweep/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Sweep (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismsweep/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Sweep (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/sweep/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Sweep (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON PUSH QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Push (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagpush/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Push (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismpush/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Push (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/push/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Push (Mandrh) {}</a></p>\n\
 </section>\n",
         href("/learn/play/metro/"),
         icon("arrow-right"),
@@ -1083,6 +1085,11 @@ pub fn render_play_hub(
         icon("arrow-right"),
         icon("arrow-right"),
         href("/learn/play/sweep/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/push/"),
         icon("arrow-right"),
         icon("arrow-right"),
         icon("arrow-right"),
@@ -2200,6 +2207,29 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("pipe", "Cyber Pipe"),
             ],
         ),
+        "push" => (
+            "Cyber Push",
+            "3D Sokoban warehouse crate-docking puzzle with step undo and Cedar Magnet.",
+            "Neon Push (3D)",
+            "Dock Crates",
+            "WASD/Arrows push crates, E undo, B triggers Cedar Magnet.",
+            "Docked",
+            "Goal",
+            [
+                ("metro", "Metro Rail"),
+                ("vault", "Obsidian Vault"),
+                ("breaker", "Vault Breaker"),
+                ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
+                ("drift", "Cyber Drift"),
+                ("vanguard", "Cyber Vanguard"),
+                ("green", "Cyber Green"),
+                ("billiards", "Cyber Cue"),
+                ("bowling", "Cyber Bowl"),
+                ("hockey", "Cyber Rink"),
+                ("sweep", "Cyber Sweep"),
+            ],
+        ),
         _ => (
             "Metro Rail",
             "Rain-soaked 3-lane Endless Runner with 12-bone exo-courier rig, Verlet scarf, hoverboard, and magnet.",
@@ -2312,6 +2342,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
         "rally" => ("47-smoke-fuel-guard", "Guard Smoke Screen Fuel Spend"),
         "pipe" => ("48-pipe-exit-port", "Route Pipe Exit Port Fail-Closed"),
         "sweep" => ("49-mine-neighbor-count", "Count Adjacent Hazard Mines"),
+        "push" => ("50-crate-push-step", "Validate Sokoban Crate Push Step"),
         _ => ("01-policy-tighten", "Enforce Tighten-Only Policy Merge"),
     };
     let uth_links = format!(
