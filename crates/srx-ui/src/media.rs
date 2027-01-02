@@ -20,6 +20,15 @@ pub const MAX_RASTER_BASE64_BYTES: usize = MAX_RASTER_INPUT_BYTES.div_ceil(3) * 
 pub const MAX_RASTER_DECODED_DIM: u32 = 2_048;
 /// Maximum decoded local raster RGBA8 footprint per image (`16 MiB`).
 pub const MAX_RASTER_DECODED_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum compressed Tier A viewport PNG frame bytes decoded in-process (`2 MiB`).
+pub const MAX_VIEWPORT_PNG_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum decoded Tier A viewport PNG edge length (`4096 px`).
+pub const MAX_VIEWPORT_PNG_DIM: u32 = 4_096;
+/// Maximum decoded Tier A viewport RGBA8 footprint (`64 MiB`).
+const MAX_VIEWPORT_PNG_DECODED_BYTES: usize =
+    (MAX_VIEWPORT_PNG_DIM as usize) * (MAX_VIEWPORT_PNG_DIM as usize) * 4;
+/// Standard 8-byte PNG signature.
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 /// Shared decoded local raster LRU cache byte cap (`32 MiB`, Wave 3).
 pub const MAX_RASTER_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MEDIA_PATH_BYTES: usize = 1_024;
@@ -158,6 +167,53 @@ pub fn decode_local_raster_bounded(
     }
     let source_blake3 = *blake3::hash(raw_bytes).as_bytes();
     Ok(DecodedRasterImage {
+        width,
+        height,
+        rgba8,
+        byte_len,
+        source_blake3,
+    })
+}
+
+/// Safely decodes a bounded Tier A browser viewport PNG frame (`<= 2 MiB` input, `<= 4096x4096`).
+///
+/// Returns `None` when bytes are empty, exceed [`MAX_VIEWPORT_PNG_BYTES`], lack the 8-byte PNG
+/// signature, exceed [`MAX_VIEWPORT_PNG_DIM`], or fail decoding.
+#[must_use]
+pub fn decode_viewport_png_rgba(png_bytes: &[u8]) -> Option<DecodedRasterImage> {
+    use image::{ImageFormat, ImageReader, Limits};
+    use std::io::Cursor;
+
+    if png_bytes.is_empty() || png_bytes.len() > MAX_VIEWPORT_PNG_BYTES {
+        return None;
+    }
+    if !png_bytes.starts_with(PNG_SIGNATURE) {
+        return None;
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(png_bytes), ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_VIEWPORT_PNG_DIM);
+    limits.max_image_height = Some(MAX_VIEWPORT_PNG_DIM);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+
+    let decoded = reader.decode().ok()?;
+    let rgba = decoded.into_rgba8();
+    let width = rgba.width();
+    let height = rgba.height();
+    if width == 0 || height == 0 || width > MAX_VIEWPORT_PNG_DIM || height > MAX_VIEWPORT_PNG_DIM {
+        return None;
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    let rgba8 = rgba.into_raw();
+    let byte_len = rgba8.len();
+    if byte_len != expected || byte_len > MAX_VIEWPORT_PNG_DECODED_BYTES {
+        return None;
+    }
+    let source_blake3 = *blake3::hash(png_bytes).as_bytes();
+    Some(DecodedRasterImage {
         width,
         height,
         rgba8,
@@ -1331,5 +1387,34 @@ mod tests {
             );
         }
         assert!(validate_safe_rel_path("assets/a.png").is_ok());
+    }
+
+    #[test]
+    fn decode_viewport_png_rgba_valid_1x1_png_decodes() {
+        let png = encode_test_image(1, 1, image::ImageFormat::Png);
+        let decoded = decode_viewport_png_rgba(&png).unwrap_or_else(|| panic!("expected decoded"));
+        assert_eq!(decoded.width, 1);
+        assert_eq!(decoded.height, 1);
+        assert_eq!(decoded.byte_len, 4);
+        assert_eq!(decoded.rgba8.len(), 4);
+        assert_eq!(decoded.source_blake3, *blake3::hash(&png).as_bytes());
+    }
+
+    #[test]
+    fn decode_viewport_png_rgba_rejects_empty_bad_magic_truncated_and_oversized() {
+        assert!(decode_viewport_png_rgba(&[]).is_none());
+
+        let jpeg = encode_test_image(2, 2, image::ImageFormat::Jpeg);
+        assert!(decode_viewport_png_rgba(&jpeg).is_none());
+        assert!(decode_viewport_png_rgba(b"NOTAPNG!\x00\x00\x00\x00").is_none());
+
+        let valid_png = encode_test_image(4, 4, image::ImageFormat::Png);
+        assert!(decode_viewport_png_rgba(&valid_png[..valid_png.len() / 2]).is_none());
+        assert!(decode_viewport_png_rgba(PNG_SIGNATURE).is_none());
+
+        let mut oversized = Vec::with_capacity(MAX_VIEWPORT_PNG_BYTES + 1);
+        oversized.extend_from_slice(PNG_SIGNATURE);
+        oversized.resize(MAX_VIEWPORT_PNG_BYTES + 1, 0);
+        assert!(decode_viewport_png_rgba(&oversized).is_none());
     }
 }

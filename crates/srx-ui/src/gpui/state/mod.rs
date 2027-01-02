@@ -418,6 +418,8 @@ pub struct DesktopBrowserToolState {
     pub active_viewport_tiles: usize,
     pub active_viewport_bytes: u64,
     pub active_viewport_png_bytes: usize,
+    pub active_viewport_image: Option<std::sync::Arc<gpui::RenderImage>>,
+    pub active_viewport_image_dims: Option<(u32, u32)>,
 }
 
 impl Default for DesktopBrowserToolState {
@@ -435,11 +437,36 @@ impl Default for DesktopBrowserToolState {
             active_viewport_tiles: 0,
             active_viewport_bytes: 0,
             active_viewport_png_bytes: 0,
+            active_viewport_image: None,
+            active_viewport_image_dims: None,
         }
     }
 }
 
 impl DesktopBrowserToolState {
+    /// Clears active viewport metadata and any decoded live frame image.
+    pub fn clear_active_viewport(&mut self) {
+        self.active_viewport = None;
+        self.active_viewport_tiles = 0;
+        self.active_viewport_bytes = 0;
+        self.active_viewport_png_bytes = 0;
+        self.active_viewport_image = None;
+        self.active_viewport_image_dims = None;
+    }
+
+    /// Converts and stores a decoded live viewport frame, or clears it when absent or invalid.
+    pub fn set_active_viewport_frame(&mut self, decoded: Option<&crate::media::DecodedRasterImage>) {
+        if let Some(d) = decoded
+            && let Some(render_img) = crate::gpui::overlays::decoded_raster_to_render_image(d)
+        {
+            self.active_viewport_image = Some(render_img);
+            self.active_viewport_image_dims = Some((d.width, d.height));
+        } else {
+            self.active_viewport_image = None;
+            self.active_viewport_image_dims = None;
+        }
+    }
+
     /// Appends a bounded browser console or network log line (max 64 entries).
     pub fn push_log(&mut self, line: impl Into<String>) {
         self.logs.push(line.into());

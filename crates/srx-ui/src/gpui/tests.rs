@@ -6807,6 +6807,49 @@ fn decoded_raster_to_render_image_swaps_rgba_to_bgra_for_gpui_canvas() {
 }
 
 #[test]
+fn active_viewport_image_clears_on_close_and_absent_frame() {
+    let mut browser = crate::gpui::state::DesktopBrowserToolState::default();
+    let decoded = crate::media::DecodedRasterImage {
+        width: 1,
+        height: 1,
+        rgba8: vec![0x10, 0x20, 0x30, 0xFF],
+        byte_len: 4,
+        source_blake3: [0u8; 32],
+    };
+    browser.active_viewport = Some(srx_proto::ViewportSessionDto {
+        session_id: "vp-test".to_owned(),
+        tier: srx_proto::ViewportTierDto::TierA,
+        origin: "http://127.0.0.1:8080".to_owned(),
+        width: 1280,
+        height: 720,
+        frame_seq: 3,
+        state: srx_proto::ViewportTakeoverStateDto::AgentActive,
+    });
+    browser.active_viewport_tiles = 2;
+    browser.active_viewport_bytes = 512;
+    browser.active_viewport_png_bytes = 128;
+    browser.set_active_viewport_frame(Some(&decoded));
+    assert!(browser.active_viewport_image.is_some());
+    assert_eq!(browser.active_viewport_image_dims, Some((1, 1)));
+
+    // Absent/invalid frame clears image while keeping metadata caller-managed.
+    browser.set_active_viewport_frame(None);
+    assert!(browser.active_viewport_image.is_none());
+    assert_eq!(browser.active_viewport_image_dims, None);
+
+    // Closing active viewport clears both metadata and live image.
+    browser.set_active_viewport_frame(Some(&decoded));
+    assert!(browser.active_viewport_image.is_some());
+    browser.clear_active_viewport();
+    assert!(browser.active_viewport.is_none());
+    assert_eq!(browser.active_viewport_tiles, 0);
+    assert_eq!(browser.active_viewport_bytes, 0);
+    assert_eq!(browser.active_viewport_png_bytes, 0);
+    assert!(browser.active_viewport_image.is_none());
+    assert_eq!(browser.active_viewport_image_dims, None);
+}
+
+#[test]
 fn gpui_sublime_wave5h_multicursor_edit_selection_tab_snippet_and_palette() {
     let dir = std::env::temp_dir().join(format!("srx-ui-sublime-w5h-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

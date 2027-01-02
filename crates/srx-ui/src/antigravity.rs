@@ -1087,8 +1087,9 @@ mod gpui_views {
     use crate::daemon::{DesktopLiveAction, DesktopLiveResult};
     use crate::gpui::tokens::{morph_control_radius_px, morph_inner_radius_px};
     use crate::gpui_app::{InputTarget, SharbhDesktopView, rgba8_to_gpui};
-    use gpui::{Context, IntoElement, SharedString, div, prelude::*, px};
+    use gpui::{Context, IntoElement, SharedString, div, img, prelude::*, px};
     use srx_editor::InlineCommandStatus;
+    use std::sync::Arc;
 
     impl SharbhDesktopView {
         pub(crate) fn render_browser_panel(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -1149,27 +1150,7 @@ mod gpui_views {
                                             .text_color(rgba8_to_gpui(chrome.fg_primary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                match this.shell.dispatch_live_action(
-                                                    DesktopLiveAction::BrowserAct(
-                                                        srx_proto::BrowserActReq {
-                                                            profile: "default".to_owned(),
-                                                            target: target_click.clone(),
-                                                            action_json: r#"{"kind":"Click"}"#
-                                                                .to_owned(),
-                                                        },
-                                                    ),
-                                                ) {
-                                                    Ok(_) => {
-                                                        this.status_message = format!(
-                                                            "Clicked {}.",
-                                                            target_click.handle
-                                                        );
-                                                    }
-                                                    Err(e) => {
-                                                        this.status_message =
-                                                            format!("Browser click failed: {e}");
-                                                    }
-                                                }
+                                                let _ = this.browser_click_async(target_click.clone());
                                                 cx.notify();
                                             }))
                                             .child("Click"),
@@ -1228,6 +1209,116 @@ mod gpui_views {
                         .child(line.clone()),
                 );
             }
+            let vp_label = match (
+                self.browser_tool.active_viewport.as_ref(),
+                self.browser_tool.active_viewport_image_dims,
+            ) {
+                (Some(vp), Some((w, h))) => format!(
+                    "Viewport '{}' | {}x{} px | seq {} | {} B",
+                    vp.session_id,
+                    w,
+                    h,
+                    vp.frame_seq,
+                    self.browser_tool.active_viewport_png_bytes
+                ),
+                (None, Some((w, h))) => format!(
+                    "Live frame | {}x{} px | {} B",
+                    w, h, self.browser_tool.active_viewport_png_bytes
+                ),
+                (Some(vp), None) => format!(
+                    "Viewport '{}' ({}x{}) | seq {} | no PNG frame",
+                    vp.session_id, vp.width, vp.height, vp.frame_seq
+                ),
+                (None, None) => "Live Viewport (no active session)".to_owned(),
+            };
+            let vp_canvas = if let Some(vp_img) = &self.browser_tool.active_viewport_image {
+                let (disp_w, disp_h) = match self.browser_tool.active_viewport_image_dims {
+                    Some((w, h)) if w > 0 && h > 0 => {
+                        let scale = (640.0_f32 / w as f32).min(360.0_f32 / h as f32).min(1.0);
+                        ((w as f32 * scale).max(16.0), (h as f32 * scale).max(16.0))
+                    }
+                    _ => (320.0_f32, 180.0_f32),
+                };
+                div()
+                    .p_1()
+                    .rounded(px(inner_r))
+                    .bg(rgba8_to_gpui(chrome.bg_canvas))
+                    .border_1()
+                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .child(img(Arc::clone(vp_img)).w(px(disp_w)).h(px(disp_h)))
+            } else {
+                div()
+                    .p_3()
+                    .rounded(px(inner_r))
+                    .bg(rgba8_to_gpui(chrome.bg_canvas))
+                    .text_xs()
+                    .text_color(rgba8_to_gpui(chrome.fg_muted))
+                    .child("No live viewport frame loaded yet. Open a Tier A viewport and click Pull Frame.")
+            };
+            let viewport_panel = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded(px(ctrl_r))
+                .bg(rgba8_to_gpui(chrome.bg_recessed))
+                .border_1()
+                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.fg_secondary))
+                                .child(vp_label),
+                        )
+                        .child(
+                            div()
+                                .id("btn-browser-pull-frame")
+                                .debug_selector(|| "btn-browser-pull-frame".to_owned())
+                                .flex_shrink_0()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(inner_r))
+                                .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                .border_1()
+                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.fg_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(session_id) = this
+                                        .browser_tool
+                                        .active_viewport
+                                        .as_ref()
+                                        .map(|vp| vp.session_id.clone())
+                                    {
+                                        let _ = this.viewport_frame_pull_async(
+                                            srx_proto::ViewportFramePullReq {
+                                                session_id,
+                                                actor_role: Some("Operator".to_owned()),
+                                                surface_kind: Some(
+                                                    srx_proto::SurfaceKind::DesktopGui,
+                                                ),
+                                            },
+                                        );
+                                    } else {
+                                        this.browser_tool.status =
+                                            "No active viewport session. Open a viewport first."
+                                                .to_owned();
+                                        this.status_message = this.browser_tool.status.clone();
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Pull Frame"),
+                        ),
+                )
+                .child(vp_canvas);
             div()
                 .flex()
                 .flex_col()
@@ -1671,6 +1762,7 @@ mod gpui_views {
                         )
                     },
                 )
+                .child(viewport_panel)
                 .child(refs)
                 .child(logs)
         }
@@ -2101,6 +2193,22 @@ mod gpui_views {
                         Ok(_) => {
                             view.browser_tool.status = format!("Loaded {url}");
                             view.status_message = format!("Browser navigated to {url}.");
+                            if let Some(session_id) = view
+                                .browser_tool
+                                .active_viewport
+                                .as_ref()
+                                .filter(|vp| vp.tier == srx_proto::ViewportTierDto::TierA)
+                                .map(|vp| vp.session_id.clone())
+                            {
+                                let _ = view.viewport_frame_pull_async(
+                                    srx_proto::ViewportFramePullReq {
+                                        session_id,
+                                        actor_role: Some("Operator".to_owned()),
+                                        surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+                                    },
+                                );
+                                view.browser_snapshot_active();
+                            }
                         }
                         Err(e) => {
                             view.browser_tool.status = format!("Blocked or offline: {e}");
@@ -2111,6 +2219,48 @@ mod gpui_views {
                     view.mark_region_dirty(srx_kit::PartRegion::StatusBar);
                 })
             });
+        }
+
+        pub(crate) fn browser_click_async(
+            &mut self,
+            target: srx_proto::BrowserElementRefDto,
+        ) -> bool {
+            if self.shell.is_kiosk_tv() {
+                self.status_message = "TV Kiosk is read-only.".to_owned();
+                return false;
+            }
+            let Some(sd) = self.shell.daemon_state_dir() else {
+                self.browser_tool.status =
+                    "Click failed or offline: daemon not attached.".to_owned();
+                self.status_message = "Browser click unavailable: daemon not attached.".to_owned();
+                return false;
+            };
+            let handle = target.handle.clone();
+            self.browser_tool.status = format!("Clicking {handle}...");
+            self.status_message = format!("Clicking {handle}...");
+            self.dispatch_bg_ipc(move || {
+                let client = crate::daemon::DesktopDaemonClient::new(sd);
+                let result =
+                    client.execute(DesktopLiveAction::BrowserAct(srx_proto::BrowserActReq {
+                        profile: "default".to_owned(),
+                        target,
+                        action_json: r#"{"kind":"Click"}"#.to_owned(),
+                    }));
+                Box::new(move |view| {
+                    match result {
+                        Ok(_) => {
+                            view.browser_tool.status = format!("Clicked {handle}.");
+                            view.status_message = format!("Clicked {handle}.");
+                        }
+                        Err(e) => {
+                            view.browser_tool.status = format!("Browser click failed: {e}");
+                            view.status_message = format!("Browser click failed: {e}");
+                        }
+                    }
+                    view.mark_region_dirty(srx_kit::PartRegion::DiffDrawer);
+                    view.mark_region_dirty(srx_kit::PartRegion::StatusBar);
+                })
+            })
         }
 
         fn browser_snapshot_active(&mut self) {

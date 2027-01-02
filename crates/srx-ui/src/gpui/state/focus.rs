@@ -746,9 +746,7 @@ impl SharbhDesktopView {
                             dto.width,
                             dto.height
                         );
-                        view.browser_tool.active_viewport_tiles = 0;
-                        view.browser_tool.active_viewport_bytes = 0;
-                        view.browser_tool.active_viewport_png_bytes = 0;
+                        view.browser_tool.clear_active_viewport();
                         view.browser_tool.active_viewport = Some(dto);
                         view.status_message = view.browser_tool.status.clone();
                     }
@@ -770,6 +768,13 @@ impl SharbhDesktopView {
         };
         self.dispatch_bg_ipc(move || {
             let result = crate::daemon::UiDaemonBridge::new(dir).viewport_frame_pull(&req);
+            let decoded_png = match &result {
+                Ok(resp) => resp
+                    .png_bytes
+                    .as_deref()
+                    .and_then(crate::media::decode_viewport_png_rgba),
+                Err(_) => None,
+            };
             Box::new(move |view| {
                 match result {
                     Ok(resp) => {
@@ -778,6 +783,8 @@ impl SharbhDesktopView {
                         view.browser_tool.active_viewport_tiles = tiles;
                         view.browser_tool.active_viewport_bytes = resp.byte_len;
                         view.browser_tool.active_viewport_png_bytes = png_len;
+                        view.browser_tool
+                            .set_active_viewport_frame(decoded_png.as_ref());
                         view.browser_tool.status = format!(
                             "Viewport '{}' seq {} rects {} bytes {} tiles {} png {}.",
                             resp.session.session_id,
@@ -900,10 +907,7 @@ impl SharbhDesktopView {
                             .as_ref()
                             .is_some_and(|v| v.session_id == resp.session_id)
                         {
-                            view.browser_tool.active_viewport = None;
-                            view.browser_tool.active_viewport_tiles = 0;
-                            view.browser_tool.active_viewport_bytes = 0;
-                            view.browser_tool.active_viewport_png_bytes = 0;
+                            view.browser_tool.clear_active_viewport();
                         }
                         view.browser_tool.status =
                             format!("Viewport '{}' closed={}.", resp.session_id, resp.closed);
