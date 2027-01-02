@@ -714,11 +714,67 @@ pub(crate) fn run_turn_with_interrupt(
     Ok((resp, graceful_signal))
 }
 
-/// Returns the chat session that `--continue` selects, or `None` when no chat exists.
-pub(crate) fn newest_chat_session_id(dir: &Path) -> Result<Option<String>, String> {
+/// Selects the newest session matching `workspace_repo_id`, or `list.first()` when no workspace is given.
+pub(crate) fn select_continue_session<'a>(
+    list: &'a [ChatSessionRecord],
+    workspace_repo_id: Option<&str>,
+) -> Option<&'a ChatSessionRecord> {
+    let Some(repo) = workspace_repo_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return list.first();
+    };
+    list.iter().find(|row| {
+        let row_repo = row.repo_id.trim();
+        if row_repo == repo {
+            return true;
+        }
+        std::fs::canonicalize(row_repo)
+            .ok()
+            .is_some_and(|canon| canon.to_string_lossy() == repo)
+    })
+}
+
+/// Prints a stderr note when an explicit session belongs to a different workspace.
+pub(crate) fn warn_if_cross_repo_session(
+    dir: &Path,
+    session_id: &str,
+    workspace_repo_id: Option<&str>,
+) {
+    let Some(cwd) = workspace_repo_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Ok(detail) = client::rpc_call::<_, ChatSessionDetailResp>(
+        dir,
+        SocketPlane::Client,
+        CMD_CHAT_SESSION_GET,
+        &ChatSessionIdReq {
+            session_id: session_id.to_owned(),
+        },
+    ) else {
+        return;
+    };
+    let sess_repo = detail.session.repo_id.trim();
+    if sess_repo.is_empty() || sess_repo == cwd {
+        return;
+    }
+    let same_canon = std::fs::canonicalize(sess_repo)
+        .ok()
+        .is_some_and(|canon| canon.to_string_lossy() == cwd);
+    if !same_canon {
+        eprintln!(
+            "Note: session {} belongs to workspace {}.",
+            detail.session.session_id, sess_repo
+        );
+    }
+}
+
+/// Returns the chat session that `--continue` selects for `workspace_repo_id`, or `None` when no matching chat exists.
+pub(crate) fn newest_chat_session_id(
+    dir: &Path,
+    workspace_repo_id: Option<&str>,
+) -> Result<Option<String>, String> {
     let list: Vec<ChatSessionRecord> =
         client::rpc_call_empty(dir, SocketPlane::Client, CMD_CHAT_SESSION_LIST)?;
-    Ok(list.into_iter().next().map(|row| row.session_id))
+    Ok(select_continue_session(&list, workspace_repo_id).map(|row| row.session_id.clone()))
 }
 
 /// Dispatches `srx chat` / `srx -p` live turn execution against `srxd`.
@@ -746,10 +802,16 @@ pub fn run_chat_prompt(
         &agent_mode,
         delivery,
     )?;
+    let workspace_repo = current_workspace_repo_id();
     let sid = match validated_sid {
-        Some(id) => id,
+        Some(id) => {
+            if !json {
+                warn_if_cross_repo_session(&dir, &id, workspace_repo.as_deref());
+            }
+            id
+        }
         None if continue_last => {
-            if let Some(newest) = newest_chat_session_id(&dir)? {
+            if let Some(newest) = newest_chat_session_id(&dir, workspace_repo.as_deref())? {
                 newest
             } else {
                 let created: ChatSessionRecord = client::rpc_call(
@@ -757,7 +819,7 @@ pub fn run_chat_prompt(
                     SocketPlane::Client,
                     CMD_CHAT_SESSION_CREATE,
                     &ChatSessionCreateReq {
-                        repo_id: current_workspace_repo_id(),
+                        repo_id: workspace_repo.clone(),
                         agent_mode: Some(agent_mode.clone()),
                         ..Default::default()
                     },
@@ -771,7 +833,7 @@ pub fn run_chat_prompt(
                 SocketPlane::Client,
                 CMD_CHAT_SESSION_CREATE,
                 &ChatSessionCreateReq {
-                    repo_id: current_workspace_repo_id(),
+                    repo_id: workspace_repo.clone(),
                     agent_mode: Some(agent_mode.clone()),
                     ..Default::default()
                 },
@@ -873,9 +935,12 @@ fn run_chat_restore(
         None if continue_last => {
             let list: Vec<ChatSessionRecord> =
                 client::rpc_call_empty(&dir, SocketPlane::Client, CMD_CHAT_SESSION_LIST)?;
-            list.first()
+            let workspace_repo = current_workspace_repo_id();
+            select_continue_session(&list, workspace_repo.as_deref())
                 .map(|row| row.session_id.clone())
-                .ok_or_else(|| "no durable chat session to restore".to_owned())?
+                .ok_or_else(|| {
+                    "no durable chat session in the current workspace to restore".to_owned()
+                })?
         }
         None => {
             return Err("pass --session or --continue before /undo or /redo".to_owned());
@@ -6282,5 +6347,41 @@ mod headless_resume_tests {
                 ..
             } if p == &local
         ));
+    }
+
+    #[test]
+    fn select_continue_session_filters_by_workspace_repo() {
+        let make = |id: &str, repo: &str| super::ChatSessionRecord {
+            session_id: id.to_owned(),
+            parent_session_id: None,
+            repo_id: repo.to_owned(),
+            title: String::new(),
+            agent_mode: "Build".to_owned(),
+            autonomy_mode: "Manual".to_owned(),
+            sandbox_tier: "Standard".to_owned(),
+            egress_tier: "AirgapLocal".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 0,
+            updated_ns: 0,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        };
+        let list = vec![
+            make("sess-a", "/tmp/repo-a"),
+            make("sess-b", "/tmp/repo-b"),
+            make("sess-b-older", "/tmp/repo-b"),
+        ];
+        assert_eq!(
+            super::select_continue_session(&list, Some("/tmp/repo-b"))
+                .map(|s| s.session_id.as_str()),
+            Some("sess-b")
+        );
+        assert!(super::select_continue_session(&list, Some("/tmp/repo-c")).is_none());
+        assert_eq!(
+            super::select_continue_session(&list, None).map(|s| s.session_id.as_str()),
+            Some("sess-a")
+        );
     }
 }

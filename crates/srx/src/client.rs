@@ -677,10 +677,21 @@ pub fn rpc_call_empty<Resp: DeserializeOwned>(
 }
 
 /// Builds `srxd` spawn arguments, propagating `--safe-mode` when requested.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_srxd_spawn_args(
     state_dir: &Path,
     workspace_root: &Path,
     safe_mode: bool,
+) -> Vec<std::ffi::OsString> {
+    build_srxd_spawn_args_with_egress(state_dir, workspace_root, safe_mode, None)
+}
+
+/// Builds `srxd` spawn arguments, propagating `--safe-mode` and optional `--egress <tier>`.
+pub(crate) fn build_srxd_spawn_args_with_egress(
+    state_dir: &Path,
+    workspace_root: &Path,
+    safe_mode: bool,
+    egress: Option<&str>,
 ) -> Vec<std::ffi::OsString> {
     let mut args = vec![
         std::ffi::OsString::from("--state-dir"),
@@ -688,6 +699,10 @@ pub(crate) fn build_srxd_spawn_args(
         std::ffi::OsString::from("--workspace"),
         workspace_root.as_os_str().to_os_string(),
     ];
+    if let Some(tier) = egress {
+        args.push(std::ffi::OsString::from("--egress"));
+        args.push(std::ffi::OsString::from(tier));
+    }
     if safe_mode {
         args.push(std::ffi::OsString::from("--safe-mode"));
     }
@@ -699,7 +714,7 @@ pub(crate) fn build_srxd_spawn_args(
 /// Coordinates concurrent launches through `srx_sys::ensure_daemon_ready` (`srxd-boot.lock`),
 /// reaps stale sockets when `srxd.lock` is released, and logs scrubbed bootstrap lines to `srxd.log`.
 pub fn ensure_daemon_running(state_dir: &Path, workspace_root: &Path) -> Result<PathBuf, String> {
-    ensure_daemon_running_with_options(state_dir, workspace_root, false)
+    ensure_daemon_running_with_egress(state_dir, workspace_root, false, None)
 }
 
 /// Starts `srxd` in the background with explicit `--safe-mode` propagation.
@@ -707,6 +722,16 @@ pub fn ensure_daemon_running_with_options(
     state_dir: &Path,
     workspace_root: &Path,
     safe_mode: bool,
+) -> Result<PathBuf, String> {
+    ensure_daemon_running_with_egress(state_dir, workspace_root, safe_mode, None)
+}
+
+/// Starts `srxd` in the background with explicit `--safe-mode` and optional `--egress` propagation.
+pub fn ensure_daemon_running_with_egress(
+    state_dir: &Path,
+    workspace_root: &Path,
+    safe_mode: bool,
+    egress: Option<&str>,
 ) -> Result<PathBuf, String> {
     validate_dir_if_exists(state_dir, "state_dir")?;
     validate_existing_dir(workspace_root, "workspace_root")?;
@@ -723,10 +748,12 @@ pub fn ensure_daemon_running_with_options(
         let log_len_before = srxd_log_len(dir);
         let srxd_bin = find_srxd_binary();
         let mut cmd = Command::new(&srxd_bin);
-        cmd.args(build_srxd_spawn_args(dir, &ws, safe_mode))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        cmd.args(build_srxd_spawn_args_with_egress(
+            dir, &ws, safe_mode, egress,
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
         for key in srx_sandbox_sys::PROVIDER_API_KEY_ENV {
             cmd.env_remove(key);
         }
@@ -991,6 +1018,25 @@ mod tests {
         );
         let safe = build_srxd_spawn_args(state, ws, true);
         assert_eq!(safe.last().and_then(|s| s.to_str()), Some("--safe-mode"));
+    }
+
+    #[test]
+    fn build_srxd_spawn_args_with_egress_appends_flag() {
+        let state = Path::new("/tmp/srx-state");
+        let ws = Path::new("/tmp/srx-ws");
+        let args = build_srxd_spawn_args_with_egress(state, ws, true, Some("airgap"));
+        assert_eq!(
+            args,
+            vec![
+                std::ffi::OsString::from("--state-dir"),
+                std::ffi::OsString::from("/tmp/srx-state"),
+                std::ffi::OsString::from("--workspace"),
+                std::ffi::OsString::from("/tmp/srx-ws"),
+                std::ffi::OsString::from("--egress"),
+                std::ffi::OsString::from("airgap"),
+                std::ffi::OsString::from("--safe-mode"),
+            ]
+        );
     }
 
     #[cfg(unix)]

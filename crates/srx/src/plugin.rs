@@ -927,7 +927,7 @@ pub fn doctor_plugin_summary(state_dir: &Path, safe_mode: bool) -> DoctorPluginS
     if !db_path.is_file() {
         return empty();
     }
-    let Ok(store) = KernelStore::open(&db_path) else {
+    let Ok(store) = KernelStore::open_read_only(&db_path) else {
         return empty();
     };
     let now_ns = now_unix_ns();
@@ -1094,7 +1094,16 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 fn open_kernel_store(state_dir: Option<PathBuf>) -> Result<KernelStore, String> {
     let dir = state_dir.unwrap_or_else(crate::default_state_dir);
     fs::create_dir_all(&dir).map_err(|e| format!("create state_dir failed: {e}"))?;
-    KernelStore::open(&dir.join("srx-kernel.db")).map_err(|e| format!("open kernel db failed: {e}"))
+    KernelStore::open(&dir.join("srx-kernel.db")).map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("database custody lock") {
+            format!(
+                "open kernel db failed: {msg} (srxd holds the database write lock; pass --via-daemon or stop srxd first)"
+            )
+        } else {
+            format!("open kernel db failed: {msg}")
+        }
+    })
 }
 
 /// Opens the kernel store read-only for list and read commands, so they succeed
@@ -1851,7 +1860,7 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
                     }
                 }
             }
-            let store = open_kernel_store(state_dir)?;
+            let store = open_kernel_store_read_only(state_dir)?;
             let now_ns = now_unix_ns();
             let records = store.list_plugins_installed().map_err(|e| e.to_string())?;
             let rows: Vec<serde_json::Value> = records
@@ -2886,7 +2895,7 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let store = open_kernel_store(state_dir)?;
+            let store = open_kernel_store_read_only(state_dir)?;
             let now_ns = now_unix_ns();
             let rec = store
                 .get_plugin_installed(&plugin_id)
@@ -4975,5 +4984,22 @@ mod tests {
             assert!(is_tuf_hex_key_or_fingerprint_revoked(&fp_crl, &bare));
             assert!(!is_tuf_hex_key_or_fingerprint_revoked(&fp_crl, ""));
         }
+    }
+
+    #[test]
+    fn open_kernel_store_read_only_succeeds_alongside_writer_lock() {
+        let dir = std::env::temp_dir().join(format!("srx-plugin-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("srx-kernel.db");
+        let writer =
+            srx_store::KernelStore::open(&db_path).unwrap_or_else(|e| panic!("open writer: {e}"));
+        let reader = super::open_kernel_store_read_only(Some(dir.clone()))
+            .unwrap_or_else(|e| panic!("open read-only alongside writer: {e}"));
+        assert!(reader.list_plugins_installed().is_ok());
+        assert!(reader.list_plugin_taps().is_ok());
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

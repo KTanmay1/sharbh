@@ -2234,6 +2234,16 @@ fn unknown_command_for_bare_target(targets: &[String]) -> Option<String> {
     Some(msg)
 }
 
+fn should_exit_after_first_run_mode(
+    interactive_tty: bool,
+    save_default: bool,
+    has_prompt: bool,
+    has_targets: bool,
+    has_diff: bool,
+) -> bool {
+    (!interactive_tty || save_default) && !has_prompt && !has_targets && !has_diff
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let _ = cli.print_version;
     if let Some(raw) = cli.mode.as_deref() {
@@ -2263,6 +2273,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         let sd = cli.state_dir.clone().unwrap_or_else(default_state_dir);
+        let mut first_run_egress: Option<&'static str> = None;
         if cli.cloud || cli.offline || cli.save_default {
             let mode = init::resolve_first_run_mode(cli.cloud, cli.offline, interactive_tty, &sd)?;
             let mut saved = false;
@@ -2270,7 +2281,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let _ = init::save_default_mode(&sd, mode)?;
                 saved = true;
             }
-            if (!interactive_tty || cli.save_default) && cli.prompt.is_none() {
+            if cli.offline {
+                first_run_egress = Some("airgap");
+            } else if cli.cloud {
+                first_run_egress = Some("internet");
+            }
+            if should_exit_after_first_run_mode(
+                interactive_tty,
+                cli.save_default,
+                cli.prompt.is_some(),
+                !cli.targets.is_empty(),
+                !cli.diff.is_empty(),
+            ) {
                 println!("mode={} saved={saved}", mode.as_str());
                 return Ok(ExitCode::SUCCESS);
             }
@@ -2460,19 +2482,36 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             };
             let state_dir = cli.state_dir.clone().unwrap_or_else(default_state_dir);
             let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            client::ensure_daemon_running_with_options(&state_dir, &workspace_root, cli.safe_mode)
-                .map_err(|err| format!("failed to connect to srxd: {err}"))?;
+            client::ensure_daemon_running_with_egress(
+                &state_dir,
+                &workspace_root,
+                cli.safe_mode,
+                first_run_egress,
+            )
+            .map_err(|err| format!("failed to connect to srxd: {err}"))?;
+            let session_repo_id = std::fs::canonicalize(&workspace_root)
+                .ok()
+                .filter(|p| p.parent().is_some())
+                .map(|p| p.to_string_lossy().into_owned());
             let existing_session_id = match validated_session_id {
-                None if cli.continue_last => opencode_cli::newest_chat_session_id(&state_dir)?,
-                explicit => explicit,
+                Some(explicit) => {
+                    if fmt != "json" && fmt != "stream-json" {
+                        opencode_cli::warn_if_cross_repo_session(
+                            &state_dir,
+                            &explicit,
+                            session_repo_id.as_deref(),
+                        );
+                    }
+                    Some(explicit)
+                }
+                None if cli.continue_last => {
+                    opencode_cli::newest_chat_session_id(&state_dir, session_repo_id.as_deref())?
+                }
+                None => None,
             };
             let sid = if let Some(existing) = existing_session_id {
                 existing
             } else {
-                let session_repo_id = std::fs::canonicalize(&workspace_root)
-                    .ok()
-                    .filter(|p| p.parent().is_some())
-                    .map(|p| p.to_string_lossy().into_owned());
                 let created: srx_proto::ChatSessionRecord = client::rpc_call(
                     &state_dir,
                     srx_proto::SocketPlane::Client,
@@ -2740,7 +2779,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             )?;
             let _ = init::resolve_first_run_mode(cli.cloud, cli.offline, true, &sd)?;
             let _ = init::harvest_and_isolate_provider_keys(&sd);
-            let _ = client::ensure_daemon_running_with_options(&sd, &cwd, cli.safe_mode);
+            let _ = client::ensure_daemon_running_with_egress(
+                &sd,
+                &cwd,
+                cli.safe_mode,
+                first_run_egress,
+            );
             srx_tui::run_interactive(&srx_tui::TuiRunOptions {
                 mini: cli.mini,
                 theme: cli.theme,
@@ -11084,6 +11128,31 @@ mod llm_pool_cli_tests {
             })) if ws == std::path::Path::new("/tmp/ws")
                 && sd == std::path::Path::new("/tmp/sd")
                 && theme == "sharbh-dark"
+        ));
+    }
+
+    #[test]
+    fn should_exit_after_first_run_mode_honors_prompt_targets_and_diff() {
+        assert!(!should_exit_after_first_run_mode(
+            false, false, true, false, false
+        ));
+        assert!(!should_exit_after_first_run_mode(
+            false, true, true, false, false
+        ));
+        assert!(!should_exit_after_first_run_mode(
+            false, false, false, true, false
+        ));
+        assert!(!should_exit_after_first_run_mode(
+            false, false, false, false, true
+        ));
+        assert!(should_exit_after_first_run_mode(
+            false, false, false, false, false
+        ));
+        assert!(should_exit_after_first_run_mode(
+            true, true, false, false, false
+        ));
+        assert!(!should_exit_after_first_run_mode(
+            true, false, false, false, false
         ));
     }
 }
