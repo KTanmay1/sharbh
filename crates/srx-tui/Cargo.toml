@@ -16,7 +16,7 @@ srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-kernel.workspace = true
 srx-sys.workspace = true
-srx-kit = { workspace = true, features = ["std", "editor", "mcp-host"] }
+srx-kit = { workspace = true, features = ["std", "kit-ade", "editor", "mcp-host"] }
 srx-editor = { workspace = true, default-features = false, features = ["ade"] }
 srx-icons = { workspace = true, default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
