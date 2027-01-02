@@ -548,6 +548,16 @@ jobs:
           git show "$BASE_SHA:.srx/allowed_signers" > "$GATE_BIN/allowed_signers"
           git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$GATE_BIN/allowed_signers" verify-commit "$MERGE_BASE"
           git --git-dir="$(git rev-parse --git-dir)" --work-tree="$GATE_SRC" checkout "$MERGE_BASE" -- .
+          for sub in apps/granth apps/shankh apps/netrh; do
+            sub_sha="$(git ls-tree "$MERGE_BASE" "$sub" | awk '$2 == "commit" {print $3}')"
+            if [ -n "$sub_sha" ] && [ -e "$sub/.git" ]; then
+              if ! git -C "$sub" rev-parse --verify "${sub_sha}^{commit}" >/dev/null 2>&1; then
+                git -C "$sub" fetch --depth=1 origin "$sub_sha"
+              fi
+              mkdir -p "$GATE_SRC/$sub"
+              git -C "$sub" archive "$sub_sha" | tar -x -C "$GATE_SRC/$sub"
+            fi
+          done
           cargo build --manifest-path "$GATE_SRC/tools/srx-xtask/Cargo.toml" --target-dir "$GATE_TARGET"
           cargo build --manifest-path "$GATE_SRC/Cargo.toml" -p srx-verify --bin srx-verify --target-dir "$GATE_TARGET"
           cargo build --manifest-path "$GATE_SRC/tools/srx-flow/Cargo.toml" --target-dir "$GATE_TARGET"
