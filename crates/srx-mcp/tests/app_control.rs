@@ -116,7 +116,7 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
             .and_then(|v| v.get("tools"))
             .and_then(|t| t.as_array())
             .map(Vec::len),
-        Some(37)
+        Some(43)
     );
     let sess_list = server.handle_jsonrpc(
         &JsonRpcRequest::new(
@@ -325,7 +325,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert!(resps[1]["result"].is_object());
     assert_eq!(
         resps[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(37)
+        Some(43)
     );
     assert_eq!(resps[3]["result"]["isError"].as_bool(), Some(false));
     assert!(resps[4]["error"].is_object());
@@ -386,7 +386,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(airgap_resps.len(), 2);
     assert_eq!(
         airgap_resps[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(37)
+        Some(43)
     );
     assert!(
         airgap_resps[1]["error"]["message"]
@@ -1501,6 +1501,133 @@ fn review_ship_and_redacted_pairing_tools_enforce_policy_and_redact_tickets() ->
     assert!(!listed.to_string().contains("ticket_code"));
     let rev = server.call_tool("srx.pair.revoke", &json!({"device_id": dev_id}), &approved)?;
     assert_eq!(rev["revoked"].as_bool(), Some(true));
+
+    Ok(())
+}
+
+#[test]
+fn diff_comments_customizations_and_diag_tools_enforce_policy_and_validation() -> Result<(), McpError>
+{
+    let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
+    let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
+    let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
+
+    // Read-only tools succeed in Plan mode.
+    assert!(server.call_tool("srx.customization.list", &json!({}), &plan).is_ok());
+    let diag = server.call_tool("srx.diag.bundle", &json!({}), &plan)?;
+    assert_eq!(diag["cedar_schema_valid"].as_bool(), Some(true));
+    assert!(server.call_tool("srx.diff_comment.list", &json!({}), &plan).is_ok());
+
+    let wt = server.call_tool(
+        "srx.worktree.create",
+        &json!({"slug": "diff-wt", "base_ref": "main"}),
+        &build,
+    )?;
+    let wt_id = wt["worktree_id"].as_str().unwrap_or_default().to_owned();
+    let file_diff = server.call_tool(
+        "srx.worktree.diff_file",
+        &json!({"worktree_id": wt_id, "rel_path": "src/lib.rs"}),
+        &plan,
+    )?;
+    assert_eq!(file_diff["rel_path"].as_str(), Some("src/lib.rs"));
+
+    // Path traversal rejected.
+    assert!(matches!(
+        server.call_tool(
+            "srx.worktree.diff_file",
+            &json!({"worktree_id": wt_id, "rel_path": "../secret.txt"}),
+            &plan
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    assert!(matches!(
+        server.call_tool(
+            "srx.diff_comment.add",
+            &json!({
+                "file_path": "/abs/path.rs",
+                "content_hash": "abc",
+                "line_start": 1,
+                "line_end": 1,
+                "author": "reviewer",
+                "body": "bad"
+            }),
+            &build
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+
+    // Line range validation and Plan denial.
+    assert!(matches!(
+        server.call_tool(
+            "srx.diff_comment.add",
+            &json!({
+                "file_path": "src/lib.rs",
+                "content_hash": "abc",
+                "line_start": 5,
+                "line_end": 2,
+                "author": "reviewer",
+                "body": "inverted"
+            }),
+            &build
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    assert!(matches!(
+        server.call_tool(
+            "srx.diff_comment.add",
+            &json!({
+                "file_path": "src/lib.rs",
+                "content_hash": "abc",
+                "line_start": 1,
+                "line_end": 2,
+                "author": "reviewer",
+                "body": "blocked in plan"
+            }),
+            &plan
+        ),
+        Err(McpError::PolicyDenied { .. })
+    ));
+
+    // Add, scrub, list, and resolve round-trip.
+    let added = server.call_tool(
+        "srx.diff_comment.add",
+        &json!({
+            "worktree_id": wt_id,
+            "file_path": "src/lib.rs",
+            "content_hash": "hash123",
+            "line_start": 1,
+            "line_end": 3,
+            "author": "reviewer",
+            "body": "leak token=sk-proj-1234567890abcdefghijklmnop"
+        }),
+        &build,
+    )?;
+    assert!(!added.to_string().contains("sk-proj-"));
+    let ann_id = added["annotation_id"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(added["resolved"].as_bool(), Some(false));
+
+    let listed = server.call_tool(
+        "srx.diff_comment.list",
+        &json!({"worktree_id": wt_id}),
+        &plan,
+    )?;
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+
+    assert!(matches!(
+        server.call_tool(
+            "srx.diff_comment.resolve",
+            &json!({"annotation_id": ann_id, "resolved": true}),
+            &plan
+        ),
+        Err(McpError::PolicyDenied { .. })
+    ));
+    let resolved = server.call_tool(
+        "srx.diff_comment.resolve",
+        &json!({"annotation_id": ann_id, "resolved": true}),
+        &build,
+    )?;
+    assert_eq!(resolved["updated"].as_bool(), Some(true));
+    assert_eq!(resolved["resolved"].as_bool(), Some(true));
 
     Ok(())
 }

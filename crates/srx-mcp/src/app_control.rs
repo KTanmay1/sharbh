@@ -287,6 +287,42 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         schema_json: r#"{"type":"object","additionalProperties":false,"required":["device_id"],"properties":{"device_id":{"type":"string"}}}"#,
         action_risk: ActionRisk::DestructiveOrPrivilege,
     },
+    ToolSpec {
+        name: "srx.worktree.diff_file",
+        summary: "Return unified diff hunks for one worktree file (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id","rel_path"],"properties":{"worktree_id":{"type":"string"},"rel_path":{"type":"string"},"base_ref":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.diff_comment.list",
+        summary: "List hash-anchored diff review comments (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{"file_path":{"type":"string"},"session_id":{"type":"string"},"worktree_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.diff_comment.add",
+        summary: "Add a hash-anchored diff review comment.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["file_path","content_hash","line_start","line_end","author","body"],"properties":{"worktree_id":{"type":"string"},"file_path":{"type":"string"},"content_hash":{"type":"string"},"line_start":{"type":"integer","minimum":1},"line_end":{"type":"integer","minimum":1},"author":{"type":"string"},"body":{"type":"string"},"session_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.diff_comment.resolve",
+        summary: "Mark a hash-anchored diff review comment resolved or reopened.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["annotation_id","resolved"],"properties":{"annotation_id":{"type":"string"},"resolved":{"type":"boolean"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.customization.list",
+        summary: "List discovered rules, skills, plugins, MCP servers, hooks, and sidecars.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.diag.bundle",
+        summary: "Return redacted local runtime diagnostic summary (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
 ];
 
 /// Returns `true` when `key` is malformed or protected by `SafetyCapsuleLock` rules.
@@ -499,6 +535,20 @@ fn validate_pair_surface(value: &str) -> Result<&'static str, McpError> {
             reason: "surface must be one of mobile, web, tablet, desktop, or tui".to_owned(),
         }),
     }
+}
+
+fn validate_rel_path(field: &str, value: &str) -> Result<(), McpError> {
+    validate_text(field, value, 512)?;
+    if value.starts_with('/')
+        || value.starts_with('-')
+        || value.contains('\\')
+        || value.contains("..")
+    {
+        return Err(McpError::FrameInvalid {
+            reason: format!("{field} must be a relative path without '..', '\\', or leading '-'"),
+        });
+    }
+    Ok(())
 }
 
 const MAX_IN_MEMORY_SUBAGENTS: usize = 16;
@@ -769,6 +819,99 @@ pub struct AppControlPairedDevice {
 pub struct AppControlPairRevokeResult {
     pub device_id: String,
     pub revoked: bool,
+}
+
+/// One unified diff hunk returned by `srx.worktree.diff_file`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlDiffHunk {
+    pub hunk_hash: String,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub unified_patch: String,
+}
+
+/// Per-file diff response returned by `srx.worktree.diff_file`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorktreeDiffFile {
+    pub worktree_id: String,
+    pub rel_path: String,
+    pub hunks: Vec<AppControlDiffHunk>,
+    pub truncated: bool,
+}
+
+/// Hash-anchored diff review comment returned by `srx.diff_comment.list` and `add`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlDiffComment {
+    pub annotation_id: String,
+    pub file_path: String,
+    pub base_oid_hex: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub line_blake3_prefix_hex: String,
+    pub trust_rank: u8,
+    pub author: String,
+    pub body: String,
+    pub created_ns: i64,
+    pub resolved: bool,
+    pub session_id: Option<String>,
+    pub worktree_id: Option<String>,
+}
+
+/// Result returned by `srx.diff_comment.resolve`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlDiffCommentResolveResult {
+    pub annotation_id: String,
+    pub resolved: bool,
+    pub updated: bool,
+}
+
+/// One discovered customization entry returned by `srx.customization.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlCustomizationEntry {
+    pub name: String,
+    pub path: String,
+    pub scope: String,
+    pub trigger: Option<String>,
+    pub enabled: bool,
+}
+
+/// Read-only customization inventory returned by `srx.customization.list`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlCustomizationList {
+    pub rules: Vec<AppControlCustomizationEntry>,
+    pub skills: Vec<AppControlCustomizationEntry>,
+    pub plugins: Vec<AppControlCustomizationEntry>,
+    pub mcp_servers: Vec<AppControlCustomizationEntry>,
+    pub hooks: Vec<AppControlCustomizationEntry>,
+    pub sidecars: Vec<AppControlCustomizationEntry>,
+}
+
+/// Redacted diagnostic summary returned by `srx.diag.bundle`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlDiagSummary {
+    pub schema_version: u32,
+    pub srx_version: String,
+    pub os: String,
+    pub arch: String,
+    pub autonomy_mode: String,
+    pub sandbox_tier: String,
+    pub egress_tier: String,
+    pub audit_db_present: bool,
+    pub audit_chain_ok: bool,
+    pub audit_table_counts: BTreeMap<String, u64>,
+    pub sandbox_backend: String,
+    pub egress_enforcement: String,
+    pub can_enforce_airgap_alone: bool,
+    pub cedar_schema_valid: bool,
 }
 
 /// Delegated subagent summary returned by `srx.subagent.list/spawn`.
@@ -1100,6 +1243,67 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.pair.revoke".to_owned(),
         })
     }
+    fn worktree_diff_file(
+        &self,
+        _worktree_id: &str,
+        _rel_path: &str,
+        _base_ref: Option<&str>,
+    ) -> Result<AppControlWorktreeDiffFile, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.worktree.diff_file".to_owned(),
+        })
+    }
+    fn list_diff_comments(
+        &self,
+        _file_path: Option<&str>,
+        _session_id: Option<&str>,
+        _worktree_id: Option<&str>,
+    ) -> Result<Vec<AppControlDiffComment>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.diff_comment.list".to_owned(),
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn add_diff_comment(
+        &self,
+        _worktree_id: Option<&str>,
+        _file_path: &str,
+        _content_hash: &str,
+        _line_start: u32,
+        _line_end: u32,
+        _author: &str,
+        _body: &str,
+        _session_id: Option<&str>,
+    ) -> Result<AppControlDiffComment, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.diff_comment.add".to_owned(),
+        })
+    }
+    fn resolve_diff_comment(
+        &self,
+        _annotation_id: &str,
+        _resolved: bool,
+    ) -> Result<AppControlDiffCommentResolveResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.diff_comment.resolve".to_owned(),
+        })
+    }
+    fn list_customizations(&self) -> Result<AppControlCustomizationList, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.customization.list".to_owned(),
+        })
+    }
+    fn diag_bundle(&self) -> Result<AppControlDiagSummary, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.diag.bundle".to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -1113,6 +1317,7 @@ struct InMemoryBackendState {
     subagents: Vec<AppControlSubagentInfo>,
     approvals: Vec<AppControlApprovalInfo>,
     paired_devices: Vec<AppControlPairedDevice>,
+    diff_comments: Vec<AppControlDiffComment>,
     skills: Vec<AppControlSkillInstallResult>,
     settings: BTreeMap<String, String>,
     threads: Vec<AppControlThreadInfo>,
@@ -1823,6 +2028,133 @@ impl AppControlBackend for InMemoryAppControlBackend {
         Ok(AppControlPairRevokeResult {
             device_id: device_id.to_owned(),
             revoked: true,
+        })
+    }
+
+    fn worktree_diff_file(
+        &self,
+        worktree_id: &str,
+        rel_path: &str,
+        _base_ref: Option<&str>,
+    ) -> Result<AppControlWorktreeDiffFile, McpError> {
+        let st = self.lock_state()?;
+        if !st
+            .worktrees
+            .iter()
+            .any(|w| w.worktree_id == worktree_id || w.slug == worktree_id)
+        {
+            return Err(McpError::FrameInvalid {
+                reason: format!("worktree not found: {worktree_id}"),
+            });
+        }
+        Ok(AppControlWorktreeDiffFile {
+            worktree_id: worktree_id.to_owned(),
+            rel_path: rel_path.to_owned(),
+            hunks: Vec::new(),
+            truncated: false,
+        })
+    }
+
+    fn list_diff_comments(
+        &self,
+        file_path: Option<&str>,
+        session_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<Vec<AppControlDiffComment>, McpError> {
+        let st = self.lock_state()?;
+        Ok(st
+            .diff_comments
+            .iter()
+            .filter(|c| file_path.is_none_or(|p| c.file_path == p))
+            .filter(|c| session_id.is_none_or(|s| c.session_id.as_deref() == Some(s)))
+            .filter(|c| worktree_id.is_none_or(|w| c.worktree_id.as_deref() == Some(w)))
+            .cloned()
+            .collect())
+    }
+
+    fn add_diff_comment(
+        &self,
+        worktree_id: Option<&str>,
+        file_path: &str,
+        content_hash: &str,
+        line_start: u32,
+        line_end: u32,
+        author: &str,
+        body: &str,
+        session_id: Option<&str>,
+    ) -> Result<AppControlDiffComment, McpError> {
+        let mut st = self.lock_state()?;
+        Self::check_cap(st.diff_comments.len(), "diff_comments")?;
+        let annotation_id = Self::next_id(&mut st, "ann");
+        let created_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let oid = hex_encode(&hex_digest_bytes(content_hash.as_bytes()));
+        let prefix = hex_encode(
+            &hex_digest_bytes(format!("{file_path}:{line_start}:{content_hash}").as_bytes())[..8],
+        );
+        let rec = AppControlDiffComment {
+            annotation_id,
+            file_path: file_path.to_owned(),
+            base_oid_hex: oid,
+            line_start,
+            line_end,
+            line_blake3_prefix_hex: prefix,
+            trust_rank: 3,
+            author: scrub_text(author),
+            body: scrub_text(body),
+            created_ns,
+            resolved: false,
+            session_id: session_id.map(str::to_owned),
+            worktree_id: worktree_id.map(str::to_owned),
+        };
+        st.diff_comments.push(rec.clone());
+        Ok(rec)
+    }
+
+    fn resolve_diff_comment(
+        &self,
+        annotation_id: &str,
+        resolved: bool,
+    ) -> Result<AppControlDiffCommentResolveResult, McpError> {
+        let mut st = self.lock_state()?;
+        let Some(rec) = st
+            .diff_comments
+            .iter_mut()
+            .find(|c| c.annotation_id == annotation_id)
+        else {
+            return Ok(AppControlDiffCommentResolveResult {
+                annotation_id: annotation_id.to_owned(),
+                resolved,
+                updated: false,
+            });
+        };
+        rec.resolved = resolved;
+        Ok(AppControlDiffCommentResolveResult {
+            annotation_id: annotation_id.to_owned(),
+            resolved,
+            updated: true,
+        })
+    }
+
+    fn list_customizations(&self) -> Result<AppControlCustomizationList, McpError> {
+        Ok(AppControlCustomizationList::default())
+    }
+
+    fn diag_bundle(&self) -> Result<AppControlDiagSummary, McpError> {
+        Ok(AppControlDiagSummary {
+            schema_version: 1,
+            srx_version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            autonomy_mode: "ask".to_owned(),
+            sandbox_tier: "strict".to_owned(),
+            egress_tier: "airgap_local".to_owned(),
+            audit_db_present: false,
+            audit_chain_ok: true,
+            audit_table_counts: BTreeMap::new(),
+            sandbox_backend: "in_memory".to_owned(),
+            egress_enforcement: "in_process".to_owned(),
+            can_enforce_airgap_alone: true,
+            cedar_schema_valid: true,
         })
     }
 }
@@ -2755,6 +3087,160 @@ impl AppControlBackend for DaemonAppControlBackend {
             revoked: resp.revoked,
         })
     }
+
+    fn worktree_diff_file(
+        &self,
+        worktree_id: &str,
+        rel_path: &str,
+        base_ref: Option<&str>,
+    ) -> Result<AppControlWorktreeDiffFile, McpError> {
+        let req = srx_proto::WorktreeDiffFileReq {
+            worktree_id: worktree_id.to_owned(),
+            rel_path: rel_path.to_owned(),
+            base_ref: base_ref.map(str::to_owned),
+        };
+        let resp: srx_proto::WorktreeDiffFileResp =
+            self.rpc_call(srx_proto::CMD_WORKTREE_DIFF_FILE, &req)?;
+        Ok(AppControlWorktreeDiffFile {
+            worktree_id: scrub_text(&resp.worktree_id),
+            rel_path: scrub_text(&resp.rel_path),
+            hunks: resp
+                .hunks
+                .into_iter()
+                .map(|h| AppControlDiffHunk {
+                    hunk_hash: h.hunk_hash,
+                    old_start: h.old_start,
+                    old_lines: h.old_lines,
+                    new_start: h.new_start,
+                    new_lines: h.new_lines,
+                    unified_patch: scrub_text(&h.unified_patch),
+                })
+                .collect(),
+            truncated: resp.truncated,
+        })
+    }
+
+    fn list_diff_comments(
+        &self,
+        file_path: Option<&str>,
+        session_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<Vec<AppControlDiffComment>, McpError> {
+        let req = srx_proto::DiffCommentListReq {
+            file_path: file_path.map(str::to_owned),
+            session_id: session_id.map(str::to_owned),
+            worktree_id: worktree_id.map(str::to_owned),
+        };
+        let rows: Vec<srx_proto::DiffCommentRecord> =
+            self.rpc_call(srx_proto::CMD_DIFF_COMMENT_LIST, &req)?;
+        Ok(rows.into_iter().map(map_diff_comment).collect())
+    }
+
+    fn add_diff_comment(
+        &self,
+        worktree_id: Option<&str>,
+        file_path: &str,
+        content_hash: &str,
+        line_start: u32,
+        line_end: u32,
+        author: &str,
+        body: &str,
+        session_id: Option<&str>,
+    ) -> Result<AppControlDiffComment, McpError> {
+        let req = srx_proto::DiffCommentAddReq {
+            worktree_id: worktree_id.map(str::to_owned),
+            file_path: file_path.to_owned(),
+            content_hash: content_hash.to_owned(),
+            line_start,
+            line_end,
+            author: author.to_owned(),
+            body: body.to_owned(),
+            session_id: session_id.map(str::to_owned),
+        };
+        let row: srx_proto::DiffCommentRecord =
+            self.rpc_call(srx_proto::CMD_DIFF_COMMENT_ADD, &req)?;
+        Ok(map_diff_comment(row))
+    }
+
+    fn resolve_diff_comment(
+        &self,
+        annotation_id: &str,
+        resolved: bool,
+    ) -> Result<AppControlDiffCommentResolveResult, McpError> {
+        let req = srx_proto::DiffCommentResolveReq {
+            annotation_id: annotation_id.to_owned(),
+            resolved,
+        };
+        let resp: srx_proto::DiffCommentResolveResp =
+            self.rpc_call(srx_proto::CMD_DIFF_COMMENT_RESOLVE, &req)?;
+        Ok(AppControlDiffCommentResolveResult {
+            annotation_id: resp.annotation_id,
+            resolved: resp.resolved,
+            updated: resp.updated,
+        })
+    }
+
+    fn list_customizations(&self) -> Result<AppControlCustomizationList, McpError> {
+        let resp: srx_proto::CustomizationListResp =
+            self.rpc_call(srx_proto::CMD_CUSTOMIZATION_LIST, &())?;
+        let map_entries = |rows: Vec<srx_proto::CustomizationEntryDto>| {
+            rows.into_iter()
+                .map(|e| AppControlCustomizationEntry {
+                    name: scrub_text(&e.name),
+                    path: scrub_text(&e.path),
+                    scope: scrub_text(&e.scope),
+                    trigger: e.trigger.map(|t| scrub_text(&t)),
+                    enabled: e.enabled,
+                })
+                .collect()
+        };
+        Ok(AppControlCustomizationList {
+            rules: map_entries(resp.rules),
+            skills: map_entries(resp.skills),
+            plugins: map_entries(resp.plugins),
+            mcp_servers: map_entries(resp.mcp_servers),
+            hooks: map_entries(resp.hooks),
+            sidecars: map_entries(resp.sidecars),
+        })
+    }
+
+    fn diag_bundle(&self) -> Result<AppControlDiagSummary, McpError> {
+        let dto: srx_proto::DiagBundleDto = self.rpc_call(srx_proto::CMD_DIAG_BUNDLE, &())?;
+        Ok(AppControlDiagSummary {
+            schema_version: dto.schema_version,
+            srx_version: scrub_text(&dto.srx_version),
+            os: scrub_text(&dto.os),
+            arch: scrub_text(&dto.arch),
+            autonomy_mode: format!("{:?}", dto.autonomy_mode),
+            sandbox_tier: format!("{:?}", dto.sandbox_tier),
+            egress_tier: format!("{:?}", dto.egress_tier),
+            audit_db_present: dto.audit_db_present,
+            audit_chain_ok: dto.audit_chain_ok,
+            audit_table_counts: dto.audit_table_counts,
+            sandbox_backend: scrub_text(&dto.sandbox_backend),
+            egress_enforcement: scrub_text(&dto.egress_enforcement),
+            can_enforce_airgap_alone: dto.can_enforce_airgap_alone,
+            cedar_schema_valid: dto.cedar_schema_valid,
+        })
+    }
+}
+
+fn map_diff_comment(r: srx_proto::DiffCommentRecord) -> AppControlDiffComment {
+    AppControlDiffComment {
+        annotation_id: r.annotation_id,
+        file_path: scrub_text(&r.file_path),
+        base_oid_hex: r.base_oid_hex,
+        line_start: r.line_start,
+        line_end: r.line_end,
+        line_blake3_prefix_hex: r.line_blake3_prefix_hex,
+        trust_rank: r.trust_rank,
+        author: scrub_text(&r.author),
+        body: scrub_text(&r.body),
+        created_ns: r.created_ns,
+        resolved: r.resolved,
+        session_id: r.session_id.map(|s| scrub_text(&s)),
+        worktree_id: r.worktree_id.map(|w| scrub_text(&w)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2973,6 +3459,48 @@ struct PairCreateArgs {
 #[serde(deny_unknown_fields)]
 struct PairRevokeArgs {
     device_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeDiffFileArgs {
+    worktree_id: String,
+    rel_path: String,
+    #[serde(default)]
+    base_ref: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffCommentListArgs {
+    #[serde(default)]
+    file_path: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    worktree_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffCommentAddArgs {
+    #[serde(default)]
+    worktree_id: Option<String>,
+    file_path: String,
+    content_hash: String,
+    line_start: u32,
+    line_end: u32,
+    author: String,
+    body: String,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffCommentResolveArgs {
+    annotation_id: String,
+    resolved: bool,
 }
 
 #[derive(Deserialize)]
@@ -3535,6 +4063,77 @@ where
                 let parsed: PairRevokeArgs = parse_args(args)?;
                 validate_identifier("device_id", &parsed.device_id)?;
                 to_value(&self.backend.revoke_pair(&parsed.device_id)?)
+            }
+            "srx.worktree.diff_file" => {
+                let parsed: WorktreeDiffFileArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                validate_rel_path("rel_path", &parsed.rel_path)?;
+                if let Some(ref base) = parsed.base_ref {
+                    validate_identifier("base_ref", base)?;
+                }
+                to_value(&self.backend.worktree_diff_file(
+                    &parsed.worktree_id,
+                    &parsed.rel_path,
+                    parsed.base_ref.as_deref(),
+                )?)
+            }
+            "srx.diff_comment.list" => {
+                let parsed: DiffCommentListArgs = parse_args(args)?;
+                if let Some(ref p) = parsed.file_path {
+                    validate_rel_path("file_path", p)?;
+                }
+                if let Some(ref s) = parsed.session_id {
+                    validate_identifier("session_id", s)?;
+                }
+                if let Some(ref w) = parsed.worktree_id {
+                    validate_identifier("worktree_id", w)?;
+                }
+                to_value(&self.backend.list_diff_comments(
+                    parsed.file_path.as_deref(),
+                    parsed.session_id.as_deref(),
+                    parsed.worktree_id.as_deref(),
+                )?)
+            }
+            "srx.diff_comment.add" => {
+                let parsed: DiffCommentAddArgs = parse_args(args)?;
+                if let Some(ref w) = parsed.worktree_id {
+                    validate_identifier("worktree_id", w)?;
+                }
+                validate_rel_path("file_path", &parsed.file_path)?;
+                validate_text("content_hash", &parsed.content_hash, MAX_APP_CONTROL_LABEL_BYTES)?;
+                if parsed.line_start == 0 || parsed.line_end < parsed.line_start {
+                    return Err(McpError::FrameInvalid {
+                        reason: "line_start must be >= 1 and line_end >= line_start".to_owned(),
+                    });
+                }
+                validate_text("author", &parsed.author, 64)?;
+                validate_text("body", &parsed.body, MAX_APP_CONTROL_VALUE_BYTES)?;
+                if let Some(ref s) = parsed.session_id {
+                    validate_identifier("session_id", s)?;
+                }
+                to_value(&self.backend.add_diff_comment(
+                    parsed.worktree_id.as_deref(),
+                    &parsed.file_path,
+                    &parsed.content_hash,
+                    parsed.line_start,
+                    parsed.line_end,
+                    &parsed.author,
+                    &parsed.body,
+                    parsed.session_id.as_deref(),
+                )?)
+            }
+            "srx.diff_comment.resolve" => {
+                let parsed: DiffCommentResolveArgs = parse_args(args)?;
+                validate_identifier("annotation_id", &parsed.annotation_id)?;
+                to_value(&self.backend.resolve_diff_comment(&parsed.annotation_id, parsed.resolved)?)
+            }
+            "srx.customization.list" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_customizations()?)
+            }
+            "srx.diag.bundle" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.diag_bundle()?)
             }
             other => Err(McpError::ToolNotFound {
                 server_id: APP_CONTROL_SERVER_ID.to_owned(),

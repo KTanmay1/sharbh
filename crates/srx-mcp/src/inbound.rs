@@ -27,7 +27,7 @@ const INVALID_PARAMS: i32 = -32602;
 /// Same code as the `app-control` server uses for a policy denial.
 const POLICY_DENIED: i32 = -32001;
 
-/// Stored schedules and destructive host/pairing controls are excluded from external MCP clients.
+/// Stored schedules, diagnostics, and destructive host/pairing controls are excluded from external MCP clients.
 const NOT_SERVED: &[&str] = &[
     "srx.schedule.create",
     "srx.schedule.toggle",
@@ -37,6 +37,7 @@ const NOT_SERVED: &[&str] = &[
     "srx.session.kill",
     "srx.pair.create",
     "srx.pair.revoke",
+    "srx.diag.bundle",
 ];
 const MAX_LOG_NAME_CHARS: usize = 96;
 const MAX_LOG_REASON_CHARS: usize = 256;
