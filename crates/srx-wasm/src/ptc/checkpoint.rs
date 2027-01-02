@@ -1,5 +1,6 @@
 //! Bounded `postcard` VM checkpoint serialization for `v0.2.0` PTC suspend/resume.
 
+use crate::ptc::check::is_valid_tool_name;
 use crate::ptc::lex::Span;
 use crate::ptc::limits::{MAX_AST_DEPTH, MAX_CALL_DEPTH, MAX_TRY_CATCHES, PtcScriptLimits};
 use crate::ptc::stdlib::{FuelMeter, HeapMeter, TaggedVal};
@@ -222,6 +223,54 @@ pub fn decode_and_validate_checkpoint(
     }
     if ckpt.host_calls_used > limits.max_host_calls {
         return Err("VM checkpoint host_calls_used exceeds limits.max_host_calls".to_owned());
+    }
+    if ckpt.virtual_now_ns < 0 {
+        return Err("VM checkpoint virtual_now_ns must be non-negative".to_owned());
+    }
+    let materialized_bindings = ckpt
+        .scopes
+        .iter()
+        .map(BTreeMap::len)
+        .fold(ckpt.plan_slots.len(), usize::saturating_add);
+    if materialized_bindings > limits.max_bindings as usize {
+        return Err("VM checkpoint materialized bindings exceed limits.max_bindings".to_owned());
+    }
+    let pending_names = match &ckpt.pending {
+        PendingContinuation::PushSingle { tool_names, .. } => {
+            if tool_names.len() != 1 {
+                return Err(format!(
+                    "VM checkpoint PushSingle continuation must have exactly 1 tool_name, got {}",
+                    tool_names.len()
+                ));
+            }
+            tool_names.as_slice()
+        }
+        PendingContinuation::PushArray { tool_names, .. } => {
+            let max_pending =
+                (limits.max_parallel_fanout as usize).min(limits.max_host_calls as usize);
+            if tool_names.is_empty() || tool_names.len() > max_pending {
+                return Err(format!(
+                    "VM checkpoint PushArray tool_names len {} out of bounds (1..={max_pending})",
+                    tool_names.len()
+                ));
+            }
+            tool_names.as_slice()
+        }
+    };
+    for name in pending_names {
+        if !is_valid_tool_name(name) {
+            return Err(
+                "VM checkpoint pending tool_name is empty, padded, oversized, or unsafe".to_owned(),
+            );
+        }
+    }
+    for call in &ckpt.completed_calls {
+        if !is_valid_tool_name(&call.tool_name) {
+            return Err(
+                "VM checkpoint completed_calls tool_name is empty, padded, oversized, or unsafe"
+                    .to_owned(),
+            );
+        }
     }
     for f in &ckpt.frames {
         if f.return_ip > ops_len
@@ -583,5 +632,102 @@ return { first: a.tool, second: b.tool, third: c.tool };
             .stack
             .push(TaggedVal::clean(VmVal::Str("z".repeat(4_096))));
         assert!(check(&bad_str).is_err());
+    }
+
+    #[test]
+    fn checkpoint_rejects_negative_clock_invalid_pending_continuations_and_binding_overflow() {
+        let script = r#"
+const a = await tools.call("read_file", { path: "a.txt" });
+return a;
+"#;
+        let limits = PtcScriptLimits {
+            max_bindings: 4,
+            ..PtcScriptLimits::default()
+        };
+        let script_sha = compute_script_sha256(script.as_bytes());
+        let checked = parse_program(script)
+            .and_then(|p| check_program(p, None, limits.max_parallel_fanout))
+            .unwrap_or_else(|e| panic!("check: {e:?}"));
+        let program = compile_checked(&checked).unwrap_or_else(|e| panic!("compile: {e:?}"));
+
+        let mut host = SuspendOnceHost {
+            suspend_at_batch: 1,
+            suspended_req: None,
+        };
+        let out = execute_program_with_checkpoint(
+            101,
+            &program,
+            script_sha,
+            &limits,
+            &mut host,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        );
+        let (ckpt_bytes, _) = out
+            .checkpoint
+            .unwrap_or_else(|| panic!("expected checkpoint"));
+        let base_ckpt =
+            decode_and_validate_checkpoint(&ckpt_bytes, script_sha, &limits, program.code.len())
+                .unwrap_or_else(|e| panic!("decode valid checkpoint: {e}"));
+
+        let check = |c: &PtcVmCheckpoint| -> Result<PtcVmCheckpoint, String> {
+            let bytes = encode_checkpoint(c)?;
+            decode_and_validate_checkpoint(&bytes, script_sha, &limits, program.code.len())
+        };
+        assert!(check(&base_ckpt).is_ok());
+
+        let mut neg_clock = base_ckpt.clone();
+        neg_clock.virtual_now_ns = -1;
+        assert!(check(&neg_clock).is_err());
+
+        for bad_pending in [
+            PendingContinuation::PushSingle {
+                span: Span::ZERO,
+                tool_names: vec![],
+            },
+            PendingContinuation::PushSingle {
+                span: Span::ZERO,
+                tool_names: vec!["read_file".to_owned(), "write_file".to_owned()],
+            },
+            PendingContinuation::PushArray {
+                span: Span::ZERO,
+                tool_names: vec![],
+            },
+            PendingContinuation::PushArray {
+                span: Span::ZERO,
+                tool_names: vec!["read_file".to_owned(); limits.max_parallel_fanout as usize + 1],
+            },
+            PendingContinuation::PushSingle {
+                span: Span::ZERO,
+                tool_names: vec![" read_file".to_owned()],
+            },
+            PendingContinuation::PushSingle {
+                span: Span::ZERO,
+                tool_names: vec!["read\u{200B}file".to_owned()],
+            },
+        ] {
+            let mut mutated = base_ckpt.clone();
+            mutated.pending = bad_pending;
+            assert!(check(&mutated).is_err());
+        }
+
+        let mut bad_completed = base_ckpt.clone();
+        bad_completed.completed_calls.push(PtcCallSummary {
+            index: 0,
+            tool_name: " write_file".to_owned(),
+            ok: true,
+            byte_len: 1,
+            trust_rank: TrustRank::OperatorSigned,
+        });
+        assert!(check(&bad_completed).is_err());
+
+        let mut bad_bindings = base_ckpt;
+        bad_bindings.active_bindings = 0;
+        for slot in 0..=(limits.max_bindings as u32) {
+            bad_bindings
+                .plan_slots
+                .insert(slot, TaggedVal::clean(crate::ptc::stdlib::VmVal::Null));
+        }
+        assert!(check(&bad_bindings).is_err());
     }
 }

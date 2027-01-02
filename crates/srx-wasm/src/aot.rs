@@ -168,6 +168,30 @@ pub fn reject_precompiled_lockfile_artifact(
     Ok(())
 }
 
+fn validate_cwasm_cache_ancestors(cache_dir: &Path) -> Result<(), WasmError> {
+    for ancestor in cache_dir.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor == Path::new("/")
+            || ancestor == Path::new(".")
+        {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(ancestor).map_err(|e| {
+            WasmError::InvalidModule(format!("stat cwasm cache dir ancestor failed: {e}"))
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(WasmError::InvalidModule(
+                "cwasm cache dir or ancestor must be a real non-symlink directory".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Writes machine-local `.cwasm` bytes atomically with `0600` mode and directory byte ceilings.
 pub fn write_ephemeral_cwasm_cache(
     cache_dir: &Path,
@@ -195,13 +219,7 @@ pub fn write_ephemeral_cwasm_cache(
     }
     let filename = key.cache_filename()?;
 
-    let dir_meta = fs::symlink_metadata(cache_dir)
-        .map_err(|e| WasmError::InvalidModule(format!("stat cwasm cache dir failed: {e}")))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-        return Err(WasmError::InvalidModule(
-            "cwasm cache dir must be a real non-symlink directory".to_owned(),
-        ));
-    }
+    validate_cwasm_cache_ancestors(cache_dir)?;
 
     let dest = cache_dir.join(&filename);
     if let Ok(existing_meta) = fs::symlink_metadata(&dest)
@@ -311,6 +329,14 @@ pub fn write_ephemeral_cwasm_cache(
     file.sync_all()
         .map_err(|e| WasmError::InvalidModule(format!("fsync cwasm temp file failed: {e}")))?;
     drop(file);
+    validate_cwasm_cache_ancestors(cache_dir)?;
+    if let Ok(existing_meta) = fs::symlink_metadata(&dest)
+        && (existing_meta.file_type().is_symlink() || !existing_meta.file_type().is_file())
+    {
+        return Err(WasmError::InvalidModule(
+            "cwasm cache target must not be a symlink or special file".to_owned(),
+        ));
+    }
     fs::rename(&tmp_path, &dest)
         .map_err(|e| WasmError::InvalidModule(format!("rename cwasm cache entry failed: {e}")))?;
     guard.disarm();
@@ -1495,6 +1521,12 @@ mod tests {
                 .map_err(|e| WasmError::InvalidModule(format!("symlink dir: {e}")))?;
             let link_err = write_ephemeral_cwasm_cache(&link_dir, &key, &cwasm);
             assert!(matches!(link_err, Err(WasmError::InvalidModule(_))));
+            let real_sub = base.join("real_sub");
+            fs::create_dir_all(&real_sub)
+                .map_err(|e| WasmError::InvalidModule(format!("mkdir real_sub: {e}")))?;
+            let ancestor_err =
+                write_ephemeral_cwasm_cache(&link_dir.join("real_sub"), &key, &cwasm);
+            assert!(matches!(ancestor_err, Err(WasmError::InvalidModule(_))));
             let _ = fs::remove_file(&link_dir);
 
             // Symlink target must fail closed.
