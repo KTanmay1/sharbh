@@ -122,7 +122,7 @@ srx-web = { path = "crates/srx-web", version = "0.0.1" }
 srx-mobile = { path = "crates/srx-mobile", version = "0.0.1" }
 srx-bots = { path = "crates/srx-bots", version = "0.0.1" }
 srx-wasm = { path = "crates/srx-wasm", version = "0.0.1" }
-srx-webview = { path = "crates/srx-webview", version = "0.0.1" }
+srx-webview = { path = "crates/srx-webview", version = "0.0.1", default-features = false }
 srx-wit = { path = "crates/srx-wit", version = "0.0.1" }
 srx-telemetry = { path = "crates/srx-telemetry", version = "0.0.1" }
 async-trait = "0.1"

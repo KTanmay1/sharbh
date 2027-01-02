@@ -3,11 +3,12 @@
 
 use srx_proto::{EgressTier, is_invisible_or_control};
 use srx_sandbox::{LoopbackPreviewProxy, PreviewProxy, PreviewRoute};
+use srx_webview::hooks::{EngineDiagEvent, EngineTelemetrySink, StderrTelemetrySink};
 use srx_webview::{
-    BrowserProfileId, FrameContext, FrameElementSpec, HumanGestureToken, IsolatedWebviewEngine,
-    LinkPreviewRequest, MCP_UI_IFRAME_SANDBOX, McpUiBridgeIntent, McpUiBridgeSession,
-    McpUiFrameRequest, TrustedChromeVault, VaultOrigin, WebviewAction, WebviewError, WebviewPolicy,
-    WebviewRole, render_pdf_visual_preview, validate_link_preview_request, validate_mcp_ui_frame,
+    BrowserProfileId, FrameElementSpec, IsolatedWebviewEngine, LinkPreviewRequest,
+    MCP_UI_IFRAME_SANDBOX, McpUiBridgeIntent, McpUiBridgeSession, McpUiFrameRequest, WebviewAction,
+    WebviewError, WebviewPolicy, WebviewRole, is_vault_domain_blocked, render_pdf_visual_preview,
+    validate_link_preview_request, validate_mcp_ui_frame,
 };
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
@@ -123,28 +124,11 @@ fn run_self_test() -> Result<(), String> {
         return Err("expected metadata-only PDF output with external handoff signal".to_owned());
     }
 
-    let mut vault = TrustedChromeVault::new();
-    let origin = VaultOrigin::parse("https://example.org").map_err(|e| e.to_string())?;
-    vault
-        .store_credential(
-            p_a.clone(),
-            origin.clone(),
-            "dev".to_owned(),
-            "secret".to_owned(),
-        )
-        .map_err(|e| e.to_string())?;
-    let lease = vault
-        .autofill_for_trusted_chrome(
-            &p_a,
-            &origin,
-            &origin,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(1, 100),
-            200,
-        )
-        .map_err(|e| e.to_string())?;
-    if format!("{lease:?}").contains("secret") {
-        return Err("vault lease Debug leaked password".to_owned());
+    if !matches!(
+        is_vault_domain_blocked("https://1password.com/app", &[]),
+        Ok(true)
+    ) {
+        return Err("vault domain blocklist did not block 1password.com".to_owned());
     }
 
     let ssrf = validate_link_preview_request(
@@ -200,7 +184,7 @@ fn run_self_test() -> Result<(), String> {
     }
 
     println!(
-        "srx-webview self-test OK: profiles=isolated preview_proxy=enforced epochs=pass pdf=rgba vault=zeroized ssrf=blocked mcp_ui=pass"
+        "srx-webview self-test OK: profiles=isolated preview_proxy=enforced epochs=pass pdf=rgba vault_blocklist=enforced ssrf=blocked mcp_ui=pass"
     );
     Ok(())
 }
@@ -368,13 +352,17 @@ fn run_serve(opts: ServeOptions) -> Result<(), String> {
 
     let server = WebviewIpcServer::bind(Path::new(&opts.sock_path)).map_err(|e| e.to_string())?;
     let engine = IsolatedWebviewEngine::new(None, opts.egress_tier, false);
+    let telemetry = StderrTelemetrySink;
     if opts.requests == 0 {
         loop {
             if let Err(err) = server.serve_one_for_role(&engine, opts.mode) {
-                eprintln!(
-                    "srx-webview request error: {}",
-                    sanitize_cli_arg(&err.to_string())
-                );
+                telemetry.record_event(EngineDiagEvent {
+                    code: "WEBVIEW-IPC",
+                    message: format!(
+                        "srx-webview request error: {}",
+                        sanitize_cli_arg(&err.to_string())
+                    ),
+                });
             }
         }
     }
@@ -497,7 +485,10 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("error: {msg}");
+            StderrTelemetrySink.record_event(EngineDiagEvent {
+                code: "WEBVIEW-FATAL",
+                message: format!("error: {msg}"),
+            });
             ExitCode::FAILURE
         }
     }

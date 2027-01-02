@@ -1,8 +1,9 @@
 //! Normative `srx-webview` contracts from `specs/surfaces.md` Section 6.1.
 
+#[cfg(feature = "worker")]
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use srx_kit::SurfaceError;
+#[cfg(feature = "worker")]
 use srx_policy::WebviewApprovalReceipt;
 use thiserror::Error;
 
@@ -122,7 +123,7 @@ pub fn parse_element_handle_index(handle: &str) -> Result<usize, WebviewError> {
     Ok(idx)
 }
 
-/// Per-profile policy enforced by [`WebviewHost`].
+/// Per-profile policy enforced by `WebviewHost`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebviewPolicy {
@@ -134,6 +135,7 @@ pub struct WebviewPolicy {
 }
 
 /// Typed agent-browser action dispatched against a validated [`ElementRef`].
+#[cfg(feature = "worker")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum WebviewAction {
@@ -184,12 +186,6 @@ pub enum WebviewError {
     ApprovalRequired(String),
     #[error("origin mismatch: expected {expected}, got {got}")]
     OriginMismatch { expected: String, got: String },
-    #[error("password vault autofill denied inside subframe")]
-    SubframeAutofillDenied,
-    #[error("password vault autofill requires a valid unused human gesture")]
-    HumanGestureRequired,
-    #[error("password vault entry not found for origin: {0}")]
-    VaultEntryNotFound(String),
     #[error("invalid vault origin: {0}")]
     InvalidVaultOrigin(String),
     #[error("navigation to password-manager vault domain blocked: {0}")]
@@ -211,35 +207,24 @@ pub enum WebviewError {
     Storage(String),
 }
 
-impl From<WebviewError> for SurfaceError {
-    fn from(err: WebviewError) -> Self {
-        match err {
-            WebviewError::PreviewProxyRequired(url)
-            | WebviewError::SsrfDenied { target: url, .. } => {
-                SurfaceError::PreviewHostBlocked { url }
-            }
-            other => SurfaceError::Platform(other.to_string()),
-        }
-    }
-}
-
 /// Normative out-of-process browser engine trait (`specs/surfaces.md` §6.1).
 ///
 /// Intentionally exposes zero password-vault read, list, or export methods to agents.
+#[cfg(feature = "worker")]
 #[async_trait]
 pub trait WebviewHost: Send + Sync {
-    async fn open_profile(&self, policy: WebviewPolicy) -> Result<(), SurfaceError>;
+    async fn open_profile(&self, policy: WebviewPolicy) -> Result<(), WebviewError>;
     async fn snapshot_refs(
         &self,
         profile: &BrowserProfileId,
         max_tokens: u32,
-    ) -> Result<Vec<ElementRef>, SurfaceError>;
+    ) -> Result<Vec<ElementRef>, WebviewError>;
     async fn invoke_ref(
         &self,
         profile: &BrowserProfileId,
         target: &ElementRef,
         action_json: &str,
-    ) -> Result<(), SurfaceError>;
+    ) -> Result<(), WebviewError>;
 }
 
 #[cfg(test)]

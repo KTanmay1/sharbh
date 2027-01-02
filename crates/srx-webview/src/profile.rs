@@ -1,5 +1,6 @@
 //! Profile isolation, `PreviewProxy` routing (`INV-GUI-07`), and `@eN` `frame_epoch` refs (`FF-095`, `FF-097`).
 
+use crate::hooks::{EngineClock, SystemClock};
 use crate::ipc::MAX_IPC_FRAME_BYTES;
 use crate::preview::{
     LinkPreviewRequest, extract_url_host, extract_url_origin, is_loopback_host_or_ip,
@@ -12,7 +13,6 @@ use crate::types::{
 };
 use crate::vault::is_vault_domain_blocked;
 use async_trait::async_trait;
-use srx_kit::SurfaceError;
 use srx_policy::{
     ExpectedWebviewApproval, LinearSecretMatcher, MAX_WEBVIEW_APPROVAL_NONCES, SecretMatcher,
     SessionId, WebviewApprovalReceipt, verify_webview_approval_receipt, webview_action_digest,
@@ -26,7 +26,6 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum `@eN` elements snapshotted in one request.
 pub const MAX_SNAPSHOT_REFS: usize = 512;
@@ -217,18 +216,12 @@ struct ProfileState {
 static INSTANCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn current_unix_ns() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+    i64::try_from(SystemClock.now_ns()).unwrap_or(i64::MAX)
 }
 
 fn next_webview_instance_id() -> [u8; 16] {
     let seq = INSTANCE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nanos = u128::from(SystemClock.now_ns());
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"SRX-WEBVIEW-INSTANCE-V1\0");
     if let Ok(rand_bytes) = srx_sandbox::generate_forward_uuid() {
@@ -1226,17 +1219,16 @@ impl IsolatedWebviewEngine {
 
 #[async_trait]
 impl WebviewHost for IsolatedWebviewEngine {
-    async fn open_profile(&self, policy: WebviewPolicy) -> Result<(), SurfaceError> {
-        self.open_profile_sync(policy).map_err(SurfaceError::from)
+    async fn open_profile(&self, policy: WebviewPolicy) -> Result<(), WebviewError> {
+        self.open_profile_sync(policy)
     }
 
     async fn snapshot_refs(
         &self,
         profile: &BrowserProfileId,
         max_tokens: u32,
-    ) -> Result<Vec<ElementRef>, SurfaceError> {
+    ) -> Result<Vec<ElementRef>, WebviewError> {
         self.snapshot_refs_sync(profile, max_tokens)
-            .map_err(SurfaceError::from)
     }
 
     async fn invoke_ref(
@@ -1244,10 +1236,8 @@ impl WebviewHost for IsolatedWebviewEngine {
         profile: &BrowserProfileId,
         target: &ElementRef,
         action_json: &str,
-    ) -> Result<(), SurfaceError> {
-        let _ = self
-            .invoke_ref_sync(profile, target, action_json)
-            .map_err(SurfaceError::from)?;
+    ) -> Result<(), WebviewError> {
+        let _ = self.invoke_ref_sync(profile, target, action_json)?;
         Ok(())
     }
 }
@@ -1407,10 +1397,7 @@ mod tests {
         let session_id = SessionId([0x11u8; 16]);
         let instance_id = [0x22u8; 16];
         let now_ns = 1_700_000_000_000_000_000i64;
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        let nanos = u128::from(SystemClock.now_ns());
         let ledger_dir =
             std::env::temp_dir().join(format!("srx-wv-nonce-{}-{nanos}", std::process::id()));
         let ledger_path = ledger_dir.join("nonces.bin");

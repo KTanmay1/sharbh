@@ -1,9 +1,13 @@
 //! Isolated optional third-party plugin `ui://` frame mount policy (`v0.2.0`, `FF-095`).
 
+use crate::TrustRank;
 use crate::types::WebviewError;
 use serde::{Deserialize, Serialize};
-use srx_kit::MAX_WIDGET_FRAME_BYTES;
-use srx_proto::TrustRank;
+
+/// Hard maximum byte cap for a plugin widget frame payload (`64 KiB`, matching `srx-kit`).
+pub const MAX_WIDGET_FRAME_BYTES: usize = 64 * 1024;
+const MAX_PLUGIN_ID_BYTES: usize = 128;
+const MAX_PLUGIN_ID_SEGMENT_BYTES: usize = 64;
 
 /// Strict iframe `sandbox` attribute applied to third-party plugin `ui://` frames.
 pub const PLUGIN_UI_IFRAME_SANDBOX: &str = "allow-scripts";
@@ -77,9 +81,47 @@ fn is_windows_reserved_device_segment(seg: &str) -> bool {
     )
 }
 
+fn is_valid_plugin_id_segment(seg: &str) -> bool {
+    let bytes = seg.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    !bytes.is_empty()
+        && bytes.len() <= MAX_PLUGIN_ID_SEGMENT_BYTES
+        && (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+        && !is_windows_reserved_device_segment(seg)
+}
+
 fn validate_plugin_id(plugin_id: &str) -> Result<(), WebviewError> {
-    srx_proto::validate_canonical_plugin_id(plugin_id, true)
-        .map_err(|msg| WebviewError::PluginFrameDenied(msg.to_owned()))
+    if plugin_id.is_empty()
+        || plugin_id.len() > MAX_PLUGIN_ID_BYTES
+        || plugin_id
+            .chars()
+            .any(|c| c.is_whitespace() || crate::hooks::is_invisible_or_control(c))
+    {
+        return Err(WebviewError::PluginFrameDenied(
+            "plugin id is empty, oversized, or contains unsafe characters".to_owned(),
+        ));
+    }
+    let Some((ns, name)) = plugin_id.split_once('/') else {
+        return Err(WebviewError::PluginFrameDenied(
+            "plugin id must use <namespace>/<name> format".to_owned(),
+        ));
+    };
+    if name.contains('/') {
+        return Err(WebviewError::PluginFrameDenied(
+            "plugin id must contain exactly one '/' separator".to_owned(),
+        ));
+    }
+    if !is_valid_plugin_id_segment(ns) || !is_valid_plugin_id_segment(name) {
+        return Err(WebviewError::PluginFrameDenied(
+            "plugin id segments must start with [a-z0-9], use lowercase [a-z0-9_-], and avoid reserved names".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_plugin_ui_uri(plugin_id: &str, uri: &str) -> Result<(), WebviewError> {

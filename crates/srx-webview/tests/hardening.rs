@@ -6,12 +6,11 @@
 use srx_proto::EgressTier;
 use srx_sandbox::{LoopbackPreviewProxy, PreviewProxy, PreviewRoute};
 use srx_webview::{
-    BrowserProfileId, FrameContext, FrameElementSpec, HumanGestureToken, IpcElementSeed,
-    IsolatedWebviewEngine, LinkPreviewRequest, MAX_GESTURE_TTL_MS, MAX_IPC_FRAME_BYTES,
-    MAX_RESOLVED_IPS, MAX_SNAPSHOT_REFS, MAX_VAULT_CREDENTIAL_BYTES, ProfileStorageLayout,
-    TrustedChromeVault, VaultOrigin, WebviewAction, WebviewError, WebviewIpcRequest, WebviewPolicy,
-    dispatch_ipc_request, extract_url_origin, is_loopback_host_or_ip, render_pdf_visual_preview,
-    sanitize_link_preview_card, validate_link_preview_request,
+    BrowserProfileId, FrameElementSpec, IpcElementSeed, IsolatedWebviewEngine, LinkPreviewRequest,
+    MAX_IPC_FRAME_BYTES, MAX_RESOLVED_IPS, MAX_SNAPSHOT_REFS, ProfileStorageLayout, WebviewAction,
+    WebviewError, WebviewIpcRequest, WebviewPolicy, dispatch_ipc_request, extract_url_origin,
+    is_loopback_host_or_ip, render_pdf_visual_preview, sanitize_link_preview_card,
+    validate_link_preview_request,
 };
 use std::fs;
 use std::sync::Arc;
@@ -94,84 +93,9 @@ fn preview_blocks_ipv4_mapped_v6_trailing_dot_localhost_backslashes_and_invalid_
 }
 
 #[test]
-fn vault_and_profile_enforce_origin_ports_zero_gesture_ttl_pruning_and_action_guards() {
-    for bad_origin in [
-        "https://example.org:abc",
-        "https://example.org:0",
-        "https://example.org\\foo",
-        "https://example.org\x07",
-    ] {
-        assert!(
-            matches!(
-                VaultOrigin::parse(bad_origin),
-                Err(WebviewError::InvalidVaultOrigin(_))
-            ),
-            "expected InvalidVaultOrigin for {bad_origin}"
-        );
-    }
-
+fn profile_enforces_action_guards_and_preview_proxy() {
+    // Vault custody checks live strictly in crates/srxd/src/vault.rs.
     let prof = BrowserProfileId::parse("hardening").unwrap_or_else(|e| panic!("prof: {e}"));
-    let origin =
-        VaultOrigin::parse("https://vault.example.org").unwrap_or_else(|e| panic!("origin: {e}"));
-    let mut vault = TrustedChromeVault::new();
-    assert!(matches!(
-        vault.store_credential(prof.clone(), origin.clone(), "u".to_owned(), String::new()),
-        Err(WebviewError::Storage(_))
-    ));
-    vault
-        .store_credential(
-            prof.clone(),
-            origin.clone(),
-            "alice".to_owned(),
-            "s3cret".to_owned(),
-        )
-        .unwrap_or_else(|e| panic!("store: {e}"));
-
-    assert!(matches!(
-        vault.autofill_for_trusted_chrome(
-            &prof,
-            &origin,
-            &origin,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(0, 100),
-            200,
-        ),
-        Err(WebviewError::HumanGestureRequired)
-    ));
-    let _lease = vault
-        .autofill_for_trusted_chrome(
-            &prof,
-            &origin,
-            &origin,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(42, 1_000),
-            1_100,
-        )
-        .unwrap_or_else(|e| panic!("first autofill: {e}"));
-    assert!(matches!(
-        vault.autofill_for_trusted_chrome(
-            &prof,
-            &origin,
-            &origin,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(42, 1_000),
-            1_200,
-        ),
-        Err(WebviewError::HumanGestureRequired)
-    ));
-    // After expiry, gesture id 42 is pruned on the next valid autofill call.
-    let after_expiry = 1_000 + MAX_GESTURE_TTL_MS + 100;
-    let _lease2 = vault
-        .autofill_for_trusted_chrome(
-            &prof,
-            &origin,
-            &origin,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(42, after_expiry),
-            after_expiry + 10,
-        )
-        .unwrap_or_else(|e| panic!("post-expiry autofill: {e}"));
-
     let now_ns = 1_000_000_000i64;
     let proxy =
         Arc::new(LoopbackPreviewProxy::try_new().unwrap_or_else(|e| panic!("try_new: {e}")));
@@ -456,43 +380,6 @@ fn ssrf_action_pdf_vault_and_ipc_deep_hardening() {
     assert!(!rendered.title.contains("AKIAIOSFODNN7"));
     assert!(!rendered.rendered_page.text_excerpt.contains("ghp_"));
 
-    // 6. VaultOrigin and credential length/BiDi bounds.
-    for bad_origin in [
-        "https://[not-an-ip]",
-        "https://[::1%25lo0]",
-        "https://example.org.",
-        "https://example.org\u{202E}",
-    ] {
-        assert!(
-            matches!(
-                VaultOrigin::parse(bad_origin),
-                Err(WebviewError::InvalidVaultOrigin(_))
-            ),
-            "expected InvalidVaultOrigin for {bad_origin:?}"
-        );
-    }
-    let origin =
-        VaultOrigin::parse("https://vault.example.org").unwrap_or_else(|e| panic!("origin: {e}"));
-    let mut vault = TrustedChromeVault::new();
-    assert!(matches!(
-        vault.store_credential(
-            prof.clone(),
-            origin.clone(),
-            "alice\u{202E}".to_owned(),
-            "pw".to_owned(),
-        ),
-        Err(WebviewError::Storage(_))
-    ));
-    assert!(matches!(
-        vault.store_credential(
-            prof.clone(),
-            origin,
-            "alice".to_owned(),
-            "x".repeat(MAX_VAULT_CREDENTIAL_BYTES + 1),
-        ),
-        Err(WebviewError::Storage(_))
-    ));
-
     // 7. dispatch_ipc_request rejects Navigate with > MAX_SNAPSHOT_REFS elements.
     let too_many_elems: Vec<IpcElementSeed> = (0..=MAX_SNAPSHOT_REFS)
         .map(|i| IpcElementSeed {
@@ -732,48 +619,6 @@ fn serde_profile_id_vault_action_guards_json_depth_dns_labels_and_invisible_char
             "expected SsrfDenied for {bad_url:?}"
         );
     }
-    for bad_origin in [
-        "https://-bad.example".to_owned(),
-        "https://bad-.example".to_owned(),
-        format!("https://{label_64}.example"),
-        "https://example.org\u{200B}".to_owned(),
-        "https://example.org\u{2028}".to_owned(),
-        "https://example.org\u{E0001}".to_owned(),
-    ] {
-        assert!(
-            matches!(
-                VaultOrigin::parse(&bad_origin),
-                Err(WebviewError::InvalidVaultOrigin(_))
-            ),
-            "expected InvalidVaultOrigin for {bad_origin:?}"
-        );
-    }
-
-    // 5. Vault credential rejects invisible username chars and embedded NUL in password.
-    let origin =
-        VaultOrigin::parse("https://vault.example.org").unwrap_or_else(|e| panic!("origin: {e}"));
-    let mut vault = TrustedChromeVault::new();
-    for bad_user in ["alice\u{200B}", "bob\u{2060}"] {
-        assert!(matches!(
-            vault.store_credential(
-                prof.clone(),
-                origin.clone(),
-                bad_user.to_owned(),
-                "pw".to_owned(),
-            ),
-            Err(WebviewError::Storage(_))
-        ));
-    }
-    assert!(matches!(
-        vault.store_credential(
-            prof.clone(),
-            origin,
-            "alice".to_owned(),
-            "pw\0secret".to_owned(),
-        ),
-        Err(WebviewError::Storage(_))
-    ));
-
     // 6. validate_policy, set_cookie, and set_storage reject expanded invisible chars.
     for invis in ["\u{200B}", "\u{FEFF}", "\u{2028}", "\u{E0001}"] {
         assert!(matches!(

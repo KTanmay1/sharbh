@@ -1,10 +1,10 @@
 //! Isolated MCP Apps (`ui://`) HTML frame grant and postMessage bridge (`ADR-0015`, `ADR-0035`).
 
+use crate::TrustRank;
+use crate::hooks::{SecretRedactor, default_redactor, is_invisible_or_control};
 use crate::types::WebviewError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use srx_policy::{LinearSecretMatcher, SecretMatcher};
-use srx_proto::{TrustRank, is_invisible_or_control};
 
 /// Strict iframe `sandbox` attribute enforced for MCP Apps HTML frames.
 pub const MCP_UI_IFRAME_SANDBOX: &str = "allow-scripts";
@@ -176,7 +176,7 @@ pub fn validate_mcp_ui_frame(req: &McpUiFrameRequest) -> Result<McpUiFrameGrant,
     })
 }
 
-fn scrub_value_secrets(value: &mut Value, matcher: &LinearSecretMatcher) {
+fn scrub_value_secrets(value: &mut Value, redactor: &dyn SecretRedactor) {
     let mut stack: Vec<(&mut Value, usize)> = vec![(value, 0)];
     while let Some((node, depth)) = stack.pop() {
         if depth > crate::MAX_JSON_NESTING_DEPTH {
@@ -185,9 +185,9 @@ fn scrub_value_secrets(value: &mut Value, matcher: &LinearSecretMatcher) {
         }
         match node {
             Value::String(s) => {
-                let (clean, hits) = matcher.redact(s);
-                if hits > 0 {
-                    *s = clean;
+                let outcome = redactor.redact_str(s);
+                if outcome.redacted_count > 0 {
+                    *s = outcome.text;
                 }
             }
             Value::Array(items) => {
@@ -211,19 +211,28 @@ pub struct McpUiBridgeSession {
     window_start_ms: u64,
     msgs_in_window: usize,
     terminated: bool,
-    matcher: LinearSecretMatcher,
+    redactor: &'static dyn SecretRedactor,
 }
 
 impl McpUiBridgeSession {
     /// Creates a new bridge session bound to a validated [`McpUiFrameGrant`].
     #[must_use]
     pub fn new(grant: McpUiFrameGrant) -> Self {
+        Self::new_with_redactor(grant, default_redactor())
+    }
+
+    /// Creates a new bridge session with an injected [`SecretRedactor`].
+    #[must_use]
+    pub fn new_with_redactor(
+        grant: McpUiFrameGrant,
+        redactor: &'static dyn SecretRedactor,
+    ) -> Self {
         Self {
             grant,
             window_start_ms: 0,
             msgs_in_window: 0,
             terminated: false,
-            matcher: LinearSecretMatcher::new(),
+            redactor,
         }
     }
 
@@ -276,7 +285,7 @@ impl McpUiBridgeSession {
         }
         let method = val.get("method").and_then(Value::as_str).unwrap_or("");
         let mut params = val.get("params").cloned().unwrap_or(Value::Null);
-        scrub_value_secrets(&mut params, &self.matcher);
+        scrub_value_secrets(&mut params, self.redactor);
         match method {
             "ui/initialize" => Ok(McpUiBridgeIntent::Initialized {
                 protocol_version: "2025-11-25".to_owned(),

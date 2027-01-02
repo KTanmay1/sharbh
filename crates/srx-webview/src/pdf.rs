@@ -1,8 +1,8 @@
 //! Pure-Rust visual PDF preview renderer moved out of `srx-ui` (`FF-095`, zero `mupdf`).
 
+use crate::hooks::{SecretRedactor, default_redactor};
 use crate::types::WebviewError;
 use serde::{Deserialize, Serialize};
-use srx_policy::{LinearSecretMatcher, SecretMatcher};
 
 /// Hard cap on PDF payload bytes accepted by `srx-webview` (`32 MiB`).
 pub const MAX_PDF_BYTES: usize = 32 * 1024 * 1024;
@@ -164,14 +164,13 @@ fn strip_ansi_sequences(raw: &str) -> String {
     out
 }
 
-fn scrub_bounded(raw: &str, max_bytes: usize) -> String {
+fn scrub_bounded(raw: &str, max_bytes: usize, redactor: &dyn SecretRedactor) -> String {
     let no_ansi = strip_ansi_sequences(raw);
     let cleaned: String = no_ansi
         .chars()
         .filter(|c| (!c.is_control() || *c == ' ') && !crate::is_invisible_format(*c))
         .collect();
-    let matcher = LinearSecretMatcher::new();
-    let (redacted, _) = matcher.redact(&cleaned);
+    let redacted = redactor.redact_str(&cleaned).text;
     let trimmed = redacted.trim();
     if trimmed.len() <= max_bytes {
         return trimmed.to_owned();
@@ -207,13 +206,13 @@ fn find_unescaped_close_paren(s: &str) -> Option<usize> {
     None
 }
 
-fn extract_pdf_title(text: &str) -> String {
+fn extract_pdf_title(text: &str, redactor: &dyn SecretRedactor) -> String {
     if let Some(pos) = text.find("/Title") {
         let rest = text[pos + 6..].trim_start();
         if let Some(inner) = rest.strip_prefix('(')
             && let Some(end) = find_unescaped_close_paren(inner)
         {
-            let title = scrub_bounded(&inner[..end], 128);
+            let title = scrub_bounded(&inner[..end], 128, redactor);
             if !title.is_empty() {
                 return title;
             }
@@ -240,7 +239,7 @@ fn count_pdf_pages(text: &str) -> usize {
     count.max(1)
 }
 
-fn extract_text_excerpt(text: &str) -> String {
+fn extract_text_excerpt(text: &str, redactor: &dyn SecretRedactor) -> String {
     let max_raw = MAX_PDF_EXCERPT_BYTES.saturating_mul(2);
     let mut out = String::new();
     let mut cursor = text;
@@ -266,7 +265,7 @@ fn extract_text_excerpt(text: &str) -> String {
         }
         cursor = &inner[close + 1..];
     }
-    scrub_bounded(&out, MAX_PDF_EXCERPT_BYTES)
+    scrub_bounded(&out, MAX_PDF_EXCERPT_BYTES, redactor)
 }
 
 fn normalize_pdf_name(raw: &[u8]) -> String {
@@ -574,6 +573,23 @@ pub fn render_pdf_visual_preview(
     width: u32,
     height: u32,
 ) -> Result<PdfPreviewOutput, WebviewError> {
+    render_pdf_visual_preview_with_redactor(
+        pdf_bytes,
+        page_index,
+        width,
+        height,
+        default_redactor(),
+    )
+}
+
+/// Validates PDF headers, rejects active directives, and redacts text using an injected [`SecretRedactor`].
+pub fn render_pdf_visual_preview_with_redactor(
+    pdf_bytes: &[u8],
+    page_index: usize,
+    width: u32,
+    height: u32,
+    redactor: &dyn SecretRedactor,
+) -> Result<PdfPreviewOutput, WebviewError> {
     if pdf_bytes.is_empty() || pdf_bytes.len() > MAX_PDF_BYTES {
         return Err(WebviewError::PdfRejected(format!(
             "PDF byte length must be 1..={MAX_PDF_BYTES}"
@@ -622,8 +638,9 @@ pub fn render_pdf_visual_preview(
             "page index {page_index} out of range for {page_count} page(s)"
         )));
     }
-    let title = extract_pdf_title(&lossy);
-    let text_excerpt = extract_text_excerpt(&lossy);
+    let title = extract_pdf_title(&lossy, redactor);
+    let text_excerpt = extract_text_excerpt(&lossy, redactor);
+    #[cfg(feature = "worker")]
     if let Some((real_pages, pix_w, pix_h, rgba)) =
         rasterize_pdf_page_hayro(pdf_bytes, page_index, width, height)
     {
@@ -656,6 +673,7 @@ pub fn render_pdf_visual_preview(
     })
 }
 
+#[cfg(feature = "worker")]
 fn unpremultiply_rgba_bytes(premul: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(premul.len());
     for px in premul.as_chunks::<4>().0 {
@@ -675,6 +693,7 @@ fn unpremultiply_rgba_bytes(premul: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "worker")]
 fn rasterize_pdf_page_hayro(
     pdf_bytes: &[u8],
     page_index: usize,
@@ -775,6 +794,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "worker")]
     fn build_minimal_valid_pdf_bytes() -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"%PDF-1.4\n");
@@ -811,6 +831,7 @@ mod tests {
         out
     }
 
+    #[cfg(feature = "worker")]
     #[test]
     fn hayro_rasterizes_valid_pdf_page_to_nonempty_rgba() -> Result<(), WebviewError> {
         let pdf = build_minimal_valid_pdf_bytes();
@@ -832,6 +853,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "worker")]
     #[test]
     fn hayro_rejects_pixel_bomb_mediabox_before_rendering() -> Result<(), WebviewError> {
         let mut out = Vec::new();

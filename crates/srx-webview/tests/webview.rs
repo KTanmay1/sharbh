@@ -3,10 +3,9 @@
 use srx_proto::EgressTier;
 use srx_sandbox::{LoopbackPreviewProxy, PreviewProxy, PreviewRoute};
 use srx_webview::{
-    BrowserProfileId, FrameContext, FrameElementSpec, HumanGestureToken, IsolatedWebviewEngine,
-    LinkPreviewRequest, MAX_GESTURE_TTL_MS, PreviewRedirectHop, ProfileStorageLayout,
-    TrustedChromeVault, VaultOrigin, WebviewAction, WebviewError, WebviewHost, WebviewPolicy,
-    dispatch_ipc_json, render_pdf_visual_preview, sanitize_link_preview_card,
+    BrowserProfileId, FrameElementSpec, IsolatedWebviewEngine, LinkPreviewRequest,
+    PreviewRedirectHop, ProfileStorageLayout, WebviewAction, WebviewError, WebviewHost,
+    WebviewPolicy, dispatch_ipc_json, render_pdf_visual_preview, sanitize_link_preview_card,
     validate_link_preview_request,
 };
 use std::fs;
@@ -470,103 +469,8 @@ fn raster_preview_decodes_png_jpeg_webp_and_enforces_caps() {
 }
 
 #[test]
-fn trusted_vault_enforces_top_frame_origin_gesture_and_zero_ipc_exposure() {
-    let mut vault = TrustedChromeVault::new();
-    let prof_a = BrowserProfileId::parse("main_a").unwrap_or_else(|e| panic!("a: {e}"));
-    let prof_b = BrowserProfileId::parse("main_b").unwrap_or_else(|e| panic!("b: {e}"));
-    let origin_ok =
-        VaultOrigin::parse("https://login.example.org").unwrap_or_else(|e| panic!("o1: {e}"));
-    let origin_evil =
-        VaultOrigin::parse("https://evil.example.org").unwrap_or_else(|e| panic!("o2: {e}"));
-    assert!(VaultOrigin::parse("http://example.org").is_err());
-    assert!(VaultOrigin::parse("https://user:pass@example.org").is_err());
-
-    vault
-        .store_credential(
-            prof_a.clone(),
-            origin_ok.clone(),
-            "alice".to_owned(),
-            "super-secret-pw".to_owned(),
-        )
-        .unwrap_or_else(|e| panic!("store: {e}"));
-
-    // Subframe denied.
-    assert!(matches!(
-        vault.autofill_for_trusted_chrome(
-            &prof_a,
-            &origin_ok,
-            &origin_ok,
-            FrameContext::Subframe,
-            HumanGestureToken::new(10, 1_000),
-            1_100,
-        ),
-        Err(WebviewError::SubframeAutofillDenied)
-    ));
-    // Cross-origin denied.
-    assert!(matches!(
-        vault.autofill_for_trusted_chrome(
-            &prof_a,
-            &origin_ok,
-            &origin_evil,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(11, 1_000),
-            1_100,
-        ),
-        Err(WebviewError::OriginMismatch { .. })
-    ));
-    // Wrong profile denied.
-    assert!(matches!(
-        vault.autofill_for_trusted_chrome(
-            &prof_b,
-            &origin_ok,
-            &origin_ok,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(12, 1_000),
-            1_100,
-        ),
-        Err(WebviewError::VaultEntryNotFound(_))
-    ));
-    // Expired gesture denied.
-    assert!(matches!(
-        vault.autofill_for_trusted_chrome(
-            &prof_a,
-            &origin_ok,
-            &origin_ok,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(13, 1_000),
-            1_000 + MAX_GESTURE_TTL_MS + 1,
-        ),
-        Err(WebviewError::HumanGestureRequired)
-    ));
-
-    // Valid call returns redacted-Debug Zeroizing lease; replaying gesture fails.
-    let lease = vault
-        .autofill_for_trusted_chrome(
-            &prof_a,
-            &origin_ok,
-            &origin_ok,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(14, 1_000),
-            1_200,
-        )
-        .unwrap_or_else(|e| panic!("autofill: {e}"));
-    assert_eq!(lease.username(), "alice");
-    assert_eq!(lease.password(), "super-secret-pw");
-    assert!(!format!("{lease:?}").contains("super-secret-pw"));
-    assert!(!format!("{vault:?}").contains("super-secret-pw"));
-    assert!(matches!(
-        vault.autofill_for_trusted_chrome(
-            &prof_a,
-            &origin_ok,
-            &origin_ok,
-            FrameContext::TopFrame,
-            HumanGestureToken::new(14, 1_000),
-            1_250,
-        ),
-        Err(WebviewError::HumanGestureRequired)
-    ));
-
-    // Agent IPC has zero vault opcodes (rejected fail-closed).
+fn agent_ipc_exposes_zero_vault_opcodes() {
+    // TrustedChromeVault custody moved strictly to crates/srxd/src/vault.rs.
     let engine = IsolatedWebviewEngine::default();
     let resp = dispatch_ipc_json(
         &engine,

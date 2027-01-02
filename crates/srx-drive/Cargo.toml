@@ -35,7 +35,7 @@ srx-mobile = { workspace = true }
 srx-policy = { workspace = true }
 srx-sys = { workspace = true }
 srx-kernel = { workspace = true }
-srx-webview = { workspace = true }
+srx-webview = { workspace = true, features = ["worker"] }
 srx-wit = { workspace = true }
 srx-wasm = { workspace = true }
 ratatui = { version = "0.30", default-features = false, features = ["layout-cache"] }

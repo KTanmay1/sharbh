@@ -1,5 +1,6 @@
 //! Bounded out-of-process IPC protocol for `srx-webview` (zero password-vault opcodes).
 
+use crate::hooks::{EngineClock, SystemClock};
 use crate::image_preview::decode_raster_preview;
 use crate::pdf::render_pdf_visual_preview;
 use crate::plugin_frame::{PluginUiFrameSpec, validate_plugin_ui_frame_mount};
@@ -9,7 +10,6 @@ use crate::svg_preview::render_svg_preview;
 use crate::types::{BrowserProfileId, ElementRef, WebviewError, WebviewPolicy};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Hard maximum byte size for one IPC request or response frame (`1 MiB`).
 pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
@@ -307,10 +307,7 @@ impl WebviewIpcResponse {
 }
 
 fn now_ns() -> i64 {
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(dur.as_nanos()).unwrap_or(i64::MAX)
+    i64::try_from(SystemClock.now_ns()).unwrap_or(i64::MAX)
 }
 
 impl WebviewIpcRequest {
