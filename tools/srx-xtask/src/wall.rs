@@ -36,13 +36,14 @@ pub const FORBIDDEN_LAYER0_CRATES: &[&str] = &[
 ];
 
 /// `Core 4` crates that have completed Layer 0 extraction (`--no-default-features`, zero `srx-*`).
-pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor", "srx-pty", "srx-webview"];
+pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor", "srx-pty", "srx-webview", "srx-kit"];
 
 /// Layer 0 fallback redactor hook files checked for `K-INV-12` marker parity.
 pub const LAYER0_HOOK_FILES: &[&str] = &[
     "crates/srx-editor/src/hooks.rs",
     "crates/srx-pty/src/hooks.rs",
     "crates/srx-webview/src/hooks.rs",
+    "crates/srx-kit/src/hooks.rs",
 ];
 
 /// Tokens forbidden in non-comment code lines under `crates/srx-webview/src/`.
@@ -175,6 +176,18 @@ pub fn check_k_inv_12_parity(repo_root: &Path) -> Result<(), String> {
             if !hooks_text.contains(&needle) {
                 missing.push(format!("{rel} missing marker {needle}"));
             }
+        }
+    }
+    let compat_path = repo_root.join("crates/srx-kit/src/secret_compat.rs");
+    let compat_lower = fs::read_to_string(&compat_path)
+        .map_err(|e| format!("read {}: {e}", compat_path.display()))?
+        .to_ascii_lowercase();
+    for &marker in REQUIRED_K_INV_12_MARKERS {
+        let needle = format!("\"{}\"", marker.to_ascii_lowercase());
+        if !compat_lower.contains(&needle) {
+            missing.push(format!(
+                "crates/srx-kit/src/secret_compat.rs missing marker {needle}"
+            ));
         }
     }
     if missing.is_empty() {
@@ -344,6 +357,26 @@ srx-webview v0.0.1 (/repo/crates/srx-webview)
 └── srx-kit v0.0.1 (/repo/crates/srx-kit)
 ";
         assert!(check_layer0_tree_text("srx-webview", webview_with_kit).is_err());
+
+        let clean_kit = "\
+srx-kit v0.0.1 (/repo/crates/srx-kit)
+├── pulldown-cmark v0.13.6
+├── serde v1.0.230
+└── thiserror v2.0.21
+";
+        assert!(check_layer0_tree_text("srx-kit", clean_kit).is_ok());
+
+        let kit_with_proto = "\
+srx-kit v0.0.1 (/repo/crates/srx-kit)
+└── srx-proto v0.0.1 (/repo/crates/srx-proto)
+";
+        assert!(check_layer0_tree_text("srx-kit", kit_with_proto).is_err());
+
+        let kit_with_policy = "\
+srx-kit v0.0.1 (/repo/crates/srx-kit)
+└── srx-policy v0.0.1 (/repo/crates/srx-policy)
+";
+        assert!(check_layer0_tree_text("srx-kit", kit_with_policy).is_err());
     }
 
     #[test]
@@ -355,6 +388,7 @@ srx-webview v0.0.1 (/repo/crates/srx-webview)
         assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-editor"));
         assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-pty"));
         assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-webview"));
+        assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-kit"));
         assert_eq!(check_k_inv_12_parity(repo_root), Ok(()));
         assert_eq!(check_layer1_webview_walls(repo_root), Ok(()));
     }
