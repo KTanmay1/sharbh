@@ -1617,7 +1617,7 @@ pub fn render_posture_badges_html(
         );
     }
     let clean_airgap = sanitize_single_line_badge(&airgap.badge_label);
-    let primary_label = if clean_airgap.is_empty() {
+    let primary_label = if clean_airgap.trim().is_empty() {
         format!("{egress:?}")
     } else {
         clean_airgap
@@ -2645,9 +2645,17 @@ fn render_shell(
     appearance: &ShellAppearance<'_>,
     body: &str,
 ) -> String {
-    let mut posture_badges = render_posture_badges_html(egress, airgap, proximity);
-    posture_badges.push_str(&render_mesh_status_badge_html(egress, mesh));
-    posture_badges.push_str(&render_identity_status_badge_html(egress, identity));
+    let effective_egress = if airgap.egress_tier == EgressTier::AirgapLocal {
+        EgressTier::AirgapLocal
+    } else {
+        egress
+    };
+    let mut posture_badges = render_posture_badges_html(effective_egress, airgap, proximity);
+    posture_badges.push_str(&render_mesh_status_badge_html(effective_egress, mesh));
+    posture_badges.push_str(&render_identity_status_badge_html(
+        effective_egress,
+        identity,
+    ));
     let fams = family_radios(appearance.theme_family);
     let brand_icon = render_icon_use("sharbh-mark", OpticalSize::Size16, "");
     let market_icon = render_icon_use("layers", OpticalSize::Size16, "");
@@ -4983,6 +4991,11 @@ pub fn render_workspace_page_for_view(view: &WorkspaceView<'_>, active_view: &st
     let active_theme_esc = html_escape(&view.session.theme_slug);
     let active_density_lbl = view.session.ui_density.as_str();
     let active_morph_esc = html_escape(&view.session.morph_profile);
+    let effective_egress = if view.daemon.airgap_view.egress_tier == EgressTier::AirgapLocal {
+        EgressTier::AirgapLocal
+    } else {
+        view.egress
+    };
     let body = format!(
         "<input class=\"sr-only\" type=\"radio\" name=\"srx-view\" id=\"view-workbench\"{vwb}>\n\
 <input class=\"sr-only\" type=\"radio\" name=\"srx-view\" id=\"view-threads\"{vth}>\n\
@@ -5293,18 +5306,18 @@ pub fn render_workspace_page_for_view(view: &WorkspaceView<'_>, active_view: &st
         oc_hub_html =
             render_opencode_hub_live(view.daemon, None, "", &tok, &cur_dir_esc, is_operator),
         proximity_disclosure_html = render_proximity_disclosure_card_html(
-            view.egress,
+            effective_egress,
             &view.daemon.airgap_view,
             &view.daemon.proximity_view,
         ),
-        mesh_status_html = render_mesh_status_card_html(view.egress, &view.daemon.mesh_banner),
+        mesh_status_html = render_mesh_status_card_html(effective_egress, &view.daemon.mesh_banner),
         identity_detail_html = render_identity_detail_card_html(
-            view.egress,
+            effective_egress,
             view.session.role == "KioskViewer" || view.session.role == "Kiosk",
             &view.daemon.identity_detail,
         ),
         identity_controls_html = render_identity_operator_controls_html(
-            view.egress,
+            effective_egress,
             is_operator,
             &tok,
             &cur_dir_esc,
@@ -5539,18 +5552,23 @@ pub fn render_tv_wallboard(view: &TvWallboardView<'_>) -> String {
 <div class=\"tv-card-row\"><span>Active Tile</span><span class=\"tv-key\">Tile {active_tile}</span></div>",
         safe_rect.width, safe_rect.height,
     );
+    let effective_egress = if view.daemon.airgap_view.egress_tier == EgressTier::AirgapLocal {
+        EgressTier::AirgapLocal
+    } else {
+        view.egress
+    };
     let mut posture_badges = render_posture_badges_html(
-        view.egress,
+        effective_egress,
         &view.daemon.airgap_view,
         &view.daemon.proximity_view,
     );
     posture_badges.push_str(&render_mesh_status_badge_html(
-        view.egress,
+        effective_egress,
         &view.daemon.mesh_banner,
     ));
     let tv_identity_view = view.daemon.identity_view.for_kiosk();
     posture_badges.push_str(&render_identity_status_badge_html(
-        view.egress,
+        effective_egress,
         &tv_identity_view,
     ));
     posture_badges.push_str(&render_tv_protocol_badge_html(
@@ -9758,6 +9776,116 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
         assert!(tv_lan.contains("MESH:1P"));
         assert!(!tv_lan.contains("<form"));
         assert!(!tv_lan.contains("<script"));
+    }
+
+    #[test]
+    fn posture_header_and_cards_enforce_live_airgap_view_override_and_blank_badge_fallback() {
+        let mut blank_airgap =
+            AirgapSurfaceView::from_posture(EgressTier::LanVpnMesh, HostRadioAdvisory::Clear);
+        blank_airgap.badge_label = "   ".to_owned();
+        let disabled_ble = ProximitySurfaceView::disabled();
+        let fallback_html =
+            render_posture_badges_html(EgressTier::LanVpnMesh, &blank_airgap, &disabled_ble);
+        assert!(fallback_html.contains(">LanVpnMesh<"));
+        assert!(!fallback_html.contains(">   <"));
+
+        let airgap_local_view =
+            AirgapSurfaceView::from_posture(EgressTier::AirgapLocal, HostRadioAdvisory::Clear);
+        let active_ble = ProximitySurfaceView::active(600, None);
+        let mesh_banner = srx_kit::MeshBannerState {
+            enabled: true,
+            paused_until_ns: None,
+            hold_reason: None,
+            peers: vec![srx_kit::MeshPeerBadge {
+                peer_short_id: "deadbeef".to_owned(),
+                trust_tier: srx_proto::MeshTrustTier::PersonalFleet,
+                online: true,
+                active_device: Some("mesh".to_owned()),
+            }],
+        };
+        let id_status = srx_proto::IdStatusResp {
+            active: true,
+            srx_id: Some("srx:id:abcdef0123456789".to_owned()),
+            egress_tier: EgressTier::LanVpnMesh,
+            device_count: 1,
+            revoked_count: 0,
+            vault_epochs: Vec::new(),
+        };
+        let identity_view =
+            IdentityStatusView::from_status_resp(&id_status, Some(EgressTier::LanVpnMesh));
+        let identity_detail = IdentityDetailView {
+            status: identity_view.clone(),
+            ..IdentityDetailView::default()
+        };
+        let daemon = DaemonSnapshot {
+            connected: true,
+            airgap_view: airgap_local_view,
+            proximity_view: active_ble,
+            mesh_banner,
+            identity_view,
+            identity_detail,
+            ..DaemonSnapshot::default()
+        };
+        let board = WorkspacePlanBoard::default();
+        let tv_html = render_tv_wallboard(&TvWallboardView {
+            egress: EgressTier::LanVpnMesh,
+            workspace_label: "sharbh",
+            active_sessions: 1,
+            plan_board: &board,
+            daemon: &daemon,
+            disconnected_secs: 0,
+            refresh_secs: None,
+            focus_tile: 1,
+            oled_minute_tick: 0,
+        });
+        assert!(tv_html.contains("AIRGAP:LOCAL"));
+        assert!(!tv_html.contains("MESH:"));
+        assert!(!tv_html.contains("BLE:ACTIVE"));
+        assert!(tv_html.contains("ID:LOCAL-ONLY"));
+        assert!(!tv_html.contains("ID:1D"));
+
+        let session = WebSessionSummary {
+            session_token: "tok-w62".to_owned(),
+            sas_code: "000-000".to_owned(),
+            role: "Operator".to_owned(),
+            expires_ns: 9_999_999,
+            gpu_backend: "Software".to_owned(),
+            theme_family: "sharbh".to_owned(),
+            theme_slug: "sharbh-dark".to_owned(),
+            cvd_safe: false,
+            ui_density: UiDensity::Normal,
+            morph_profile: "plain".to_owned(),
+        };
+        let probe = PolicyProbeInput::default();
+        let ws_html = render_workspace_page(&WorkspaceView {
+            egress: EgressTier::LanVpnMesh,
+            session: &session,
+            active_sessions: 1,
+            workspace_label: "sharbh",
+            current_dir: "",
+            entries: &[],
+            open_file: None,
+            highlight_line: None,
+            diff_view: None,
+            search_query: "",
+            search_scope_dir: false,
+            search_hits: &[],
+            plan_board: &board,
+            daemon: &daemon,
+            active_session_output: None,
+            worktree_diff: None,
+            audit_events: &[],
+            probe_form: &probe,
+            decision: None,
+            minted_invite: None,
+            notice: None,
+            browser_snapshot: None,
+        });
+        assert!(ws_html.contains("AIRGAP:LOCAL"));
+        assert!(!ws_html.contains("MESH:"));
+        assert!(!ws_html.contains("BLE:ACTIVE"));
+        assert!(ws_html.contains("ID:LOCAL-ONLY"));
+        assert!(!ws_html.contains("ID:1D"));
 
         let tv_airgap = render_tv_wallboard(&TvWallboardView {
             egress: EgressTier::AirgapLocal,
