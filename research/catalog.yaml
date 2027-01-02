@@ -1235,6 +1235,27 @@ swept:
     admitted: 12
     rejected: 373
     notes: "Batch 58 targeted T1 peer-reviewed validate sweep across all 12 domains (632 -> 644 papers, 420 -> 432 peer-reviewed, 752 -> 764 claims, 119 -> 131 validate)."
+  - from: 2018-01-01
+    to: 2027-01-02
+    run: 2027-01-02
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 354
+    admitted: 12
+    rejected: 342
+    notes: "Batch 59 targeted T1 peer-reviewed baseline sweep across all 12 domains (644 -> 656 papers, 432 -> 444 peer-reviewed, 764 -> 776 claims, 110 -> 122 baseline)."
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -30187,6 +30208,542 @@ papers:
         sharbh_implication: "Test srx-voice dictation against mid-utterance repairs and multi-turn instructions, not clean TTS clips."
         target_artifact: specs/surfaces.md
     limitations: Natural conversation rubrics rely on LLM judges rather than code-symbol edit accuracy.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3845995
+    pinned_id: 10.1145/3845995
+    channel: doi
+    title: "A Survey of LLM-based Software Repair: Taxonomies, Design Paradigms, and Applications"
+    authors:
+      - Boyang Yang
+      - Zijian Cai
+      - Fengling Liu
+      - Bach Le
+      - Lingming Zhang
+      - Tegawendé F. Bissyandé
+      - Yang Liu
+      - Haoye Tian
+    published: 2026-11-02
+    venue: ACM Transactions on Software Engineering and Methodology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3845995
+    pdf_url: null
+    doi: 10.1145/3845995
+    code_url: null
+    domain: agents
+    subdomain: software-repair-taxonomy-baseline
+    sharbh_components:
+      - srx-agent
+    target_artifacts:
+      - specs/agent.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACM TOSEM 2026 survey classifies 66 LLM repair systems across fine-tune, prompt, procedural, and agentic control tiers."
+    claims:
+      - id: C1
+        claim: "Cross-paper repair score comparisons fail without aligned metrics, base models, fault-location rules, and pass@k budgets."
+        evidence: "ACM TOSEM 2026 audits 66 repair systems and decouples adaptation, generation, control, and auxiliary evidence axes."
+        sharbh_implication: "Pin metric, model, localization rule, and pass@k budget inside every srx-agent repair benchmark manifest."
+        target_artifact: specs/agent.md
+    limitations: Taxonomy focuses on automated program repair rather than multi-feature software construction tasks.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1016/j.iot.2026.101960
+    pinned_id: 10.1016/j.iot.2026.101960
+    channel: doi
+    title: "IoT application protocols: a survey on Zenoh"
+    authors:
+      - Miguel Barón
+      - Luis Diez
+      - Raúl Torrego
+      - Xabier Eguiluz
+      - Ramón Agüero
+    published: 2026-07-01
+    venue: Internet of Things
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1016/j.iot.2026.101960
+    pdf_url: null
+    doi: 10.1016/j.iot.2026.101960
+    code_url: null
+    domain: crdt
+    subdomain: zenoh-data-sync-baseline
+    sharbh_components:
+      - srx-collab
+    target_artifacts:
+      - specs/collab.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Elsevier IoT 2026 survey reviews Zenoh, a unified pub/sub, query/reply, and distributed storage protocol baseline."
+    claims:
+      - id: C1
+        claim: "Zenoh unifies data-in-motion, data-at-rest, and remote computation across constrained edge nodes and cloud links."
+        evidence: "Elsevier Internet of Things Vol. 38 (2026, 101960) compares Zenoh protocol primitives against MQTT and DDS."
+        sharbh_implication: Benchmark srx-collab local-first query and pub/sub sync semantics against Zenoh baseline primitives.
+        target_artifact: specs/collab.md
+    limitations: IoT protocol review focuses on sensor pub/sub patterns rather than fine-grained collaborative text CRDTs.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/v1/2026.findings-acl.1916
+    pinned_id: 10.18653/v1/2026.findings-acl.1916
+    channel: doi
+    title: "Towards Efficient Large Language Model Serving: A Survey on System-Aware KV Cache Optimization"
+    authors:
+      - Jiantong Jiang
+      - Peiyu Yang
+      - Rui Zhang
+      - Feng Liu
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: ACL 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.findings-acl.1916
+    pdf_url: null
+    doi: 10.18653/v1/2026.findings-acl.1916
+    code_url: null
+    domain: decoding
+    subdomain: kv-cache-taxonomy-baseline
+    sharbh_components:
+      - srx-llm
+    target_artifacts:
+      - specs/agent.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Findings ACL 2026 survey classifies runtime KV-cache optimizations into temporal, spatial, and structural axes."
+    claims:
+      - id: C1
+        claim: "System-aware KV infrastructure decomposes into schedule (temporal), placement (spatial), and retention (structural) axes."
+        evidence: Findings ACL 2026 maps co-design affinities across these three axes to tail latency and throughput goals.
+        sharbh_implication: "Organize srx-llm KV-cache metrics and policies along temporal, spatial, and structural axes."
+        target_artifact: specs/agent.md
+    limitations: Taxonomy targets multi-tenant server engines rather than single-user laptop inference workloads.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3797147
+    pinned_id: 10.1145/3797147
+    channel: doi
+    title: "On the Road to Personalized Code Intelligence: Portraiting and Assisting Developers Based on Their In-IDE Behaviors"
+    authors:
+      - Yuhong Liu
+      - Yunhe Su
+      - Zhipeng Peng
+      - Zhiwen Luo
+      - Lin Shi
+      - Zhi Jin
+      - Li Zhang
+    published: 2026-06-30
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3797147
+    pdf_url: null
+    doi: 10.1145/3797147
+    code_url: null
+    domain: editor
+    subdomain: personalized-ide-baseline
+    sharbh_components:
+      - srx-editor
+      - srx-agent
+    target_artifacts:
+      - specs/surfaces.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This PACMSE FSE 2026 paper builds VirtualME to baseline personalized repository Q&A from local in-IDE behavior logs.
+    claims:
+      - id: C1
+        claim: Log-derived developer personas lift repository Q&A scores by over 30% on average versus generic assistant baselines.
+        evidence: "PACMSE FSE 2026 models authoring, navigation, and debug habits to tailor explanation depth inside VirtualME."
+        sharbh_implication: Keep local-only skill-level preferences opt-in in srx-editor to calibrate answer depth without cloud profiles.
+        target_artifact: specs/surfaces.md
+    limitations: Behavior telemetry models require strict local privacy guards before production deployment.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1109/access.2026.3709806
+    pinned_id: 10.1109/access.2026.3709806
+    channel: doi
+    title: "Fuzzing-Based Verification of Hardware Designs: A Comprehensive Survey"
+    authors:
+      - Raghul Saravanan
+      - Sudipta Paria
+      - Jayanth Thangellamudi
+      - Swarup Bhunia
+      - Sai Manoj P. D.
+    published: 2026-01-01
+    venue: IEEE Access
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/access.2026.3709806
+    pdf_url: null
+    doi: 10.1109/access.2026.3709806
+    code_url: null
+    domain: fuzzing
+    subdomain: hardware-fuzzing-survey-baseline
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This IEEE Access 2026 survey builds a unified taxonomy of coverage-guided hardware fuzzers and feedback limits.
+    claims:
+      - id: C1
+        claim: Naive software-fuzzer adaptations bottleneck on HDL simulator feedback and state-space growth across SoC targets.
+        evidence: IEEE Access 2026 compares native-HDL and software-translated fuzz frameworks across security goals.
+        sharbh_implication: Baseline srx-verify simulator and hypervisor fuzz targets with explicit coverage-feedback selection guides.
+        target_artifact: specs/verify.md
+    limitations: Hardware RTL simulator trade-offs differ from pure-Rust in-process libFuzzer harnesses.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/v1/2026.findings-acl.2069
+    pinned_id: 10.18653/v1/2026.findings-acl.2069
+    channel: doi
+    title: "From Storage to Experience: A Survey on the Evolution of LLM Agent Memory Mechanisms"
+    authors:
+      - Jinghao Luo
+      - Yuchen Tian
+      - Chuxue Cao
+      - Ziyang Luo
+      - Hongzhan Lin
+      - Kaixin Li
+      - Chuyi Kong
+      - Ruichao Yang
+      - Jing Ma
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: ACL 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.findings-acl.2069
+    pdf_url: null
+    doi: 10.18653/v1/2026.findings-acl.2069
+    code_url: null
+    domain: memory
+    subdomain: memory-evolution-taxonomy-baseline
+    sharbh_components:
+      - srx-memory
+    target_artifacts:
+      - specs/kernel.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Findings ACL 2026 survey groups agent memory into storage, reflection, and experience-abstraction maturity stages."
+    claims:
+      - id: C1
+        claim: Agent memory systems progress from raw trajectory storage to feedback reflection and portable cross-task skills.
+        evidence: "Findings ACL 2026 (pp. 41622-41652) maps systems to storage, reflection, and experience stages."
+        sharbh_implication: "Separate raw session storage, verified reflection notes, and promoted skill docs inside srx-memory."
+        target_artifact: specs/kernel.md
+    limitations: Conceptual maturity framework does not define strict latency or RSS budgets per stage.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1007/s10462-026-11700-9
+    pinned_id: 10.1007/s10462-026-11700-9
+    channel: doi
+    title: "The evolution of tool use in LLM agents: from single-tool call to multi-tool orchestration"
+    authors:
+      - Haoyuan Xu
+      - Chang Li
+      - Xinyan Ma
+      - Xianhao Ou
+      - Zihan Zhang
+      - Tao He
+      - Xiangyu Liu
+      - Zixiang Wang
+      - Jiafeng Liang
+      - Zheng Chu
+      - Runxuan Liu
+      - Rongchuan Mu
+      - Dandan Tu
+      - Ming Liu
+      - Bing Qin
+    published: 2026-10-27
+    venue: Artificial Intelligence Review
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1007/s10462-026-11700-9
+    pdf_url: null
+    doi: 10.1007/s10462-026-11700-9
+    code_url: null
+    domain: orchestration
+    subdomain: multi-tool-orchestration-baseline
+    sharbh_components:
+      - srx-flow
+      - srx-agent
+    target_artifacts:
+      - specs/kernel.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This Artificial Intelligence Review 2026 survey charts tool use from single API calls to sandboxed multi-tool graphs.
+    claims:
+      - id: C1
+        claim: "Large tool spaces demand dynamic tool search, sandboxed code execution, structured errors, and explicit step budgets."
+        evidence: Artificial Intelligence Review 2026 contrasts isolated JSON calls with multi-tool workflow orchestration.
+        sharbh_implication: "Baseline srx-flow tool orchestration on deferred tool search, structured error objects, and step budgets."
+        target_artifact: specs/kernel.md
+    limitations: Broad literature survey spans heterogeneous agent APIs without unified Rust runtime benchmarks.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3843915.3843921
+    pinned_id: 10.1145/3843915.3843921
+    channel: doi
+    title: "Wasm Runtimes for Edge Computing: A Survey"
+    authors:
+      - Wang Xiong
+      - Xi Wang
+      - Shufeng Chen
+      - Zhuocheng Ge
+      - Tinhang Hui
+      - Weilun Han
+      - Yang Zhang
+    published: 2026-05-29
+    venue: Proceedings of the 2026 International Conference on Artificial Intelligence and Computing Power
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3843915.3843921
+    pdf_url: null
+    doi: 10.1145/3843915.3843921
+    code_url: null
+    domain: security
+    subdomain: wasm-runtime-survey-baseline
+    sharbh_components:
+      - srx-sandbox
+    target_artifacts:
+      - specs/sandbox.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACM ICAICP 2026 survey compares edge Wasm runtimes across interpreter, JIT, AOT, startup, memory, and isolation."
+    claims:
+      - id: C1
+        claim: "Edge Wasm runtimes trade cold-start latency, RSS footprint, and isolation strength across interpreter, JIT, and AOT modes."
+        evidence: ACM ICAICP 2026 classifies standalone Wasm runtimes against container and microVM baselines.
+        sharbh_implication: "Track cold start, RSS, and host-kernel isolation trade-offs across srx-sandbox Wasmtime modes."
+        target_artifact: specs/sandbox.md
+    limitations: Edge-focused survey omits desktop IDE plugin permission UX details.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3744916.3787778
+    pinned_id: 10.1145/3744916.3787778
+    channel: doi
+    title: "SpecOps: A Fully Automated AI Agent Testing Framework in Real-World GUI Environments"
+    authors:
+      - Syed Yusuf Ahmed
+      - Shiwei Feng
+      - Chanwoo Bae
+      - Calix Barrus
+      - Xiangyu Zhang
+    published: 2026-04-12
+    venue: Proceedings of the 2026 IEEE/ACM 48th International Conference on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3744916.3787778
+    pdf_url: null
+    doi: 10.1145/3744916.3787778
+    code_url: null
+    domain: terminal
+    subdomain: automated-agent-testing-baseline
+    sharbh_components:
+      - srx-pty
+      - srx-verify
+    target_artifacts:
+      - specs/pty.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ICSE 2026 paper baselines SpecOps, a four-phase automated agent test framework for real-world desktop environments."
+    claims:
+      - id: C1
+        claim: "Spec-driven automated tests find 164 true bugs at 0.89 F1, under 8 minutes and $0.73 per test."
+        evidence: ICSE 2026 evaluates SpecOps across live GUI environments rather than simplified mock sandboxes.
+        sharbh_implication: Baseline srx-pty and desktop E2E suites on spec-driven live environments with strict cost budgets.
+        target_artifact: specs/pty.md
+    limitations: Per-test LLM costs scale steeply across large continuous pull-request queues.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3822163.3827920
+    pinned_id: 10.1145/3822163.3827920
+    channel: doi
+    title: "Reset the Stream, Keep the Keyframe: Partial Reliability for Media over QUIC Delivery Timeouts"
+    authors:
+      - Sebastian Rust
+      - Tobias Meuser
+      - Björn Scheuermann
+    published: 2026-07-20
+    venue: Proceedings of the 2026 Applied Networking Research Workshop
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3822163.3827920
+    pdf_url: null
+    doi: 10.1145/3822163.3827920
+    code_url: null
+    domain: transport
+    subdomain: quic-partial-reliability-baseline
+    sharbh_components:
+      - srx-proto
+      - srx-relay
+    target_artifacts:
+      - specs/proto.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ANRW 2026 paper baselines QUIC RESET_STREAM_AT partial-reliability prefixes against RESET_STREAM for MoQ relays.
+    claims:
+      - id: C1
+        claim: "RESET_STREAM_AT preserves keyframes and bounds stalls to one group, while RESET_STREAM risks multi-second freezes."
+        evidence: ANRW 2026 shows lower apparent RESET_STREAM latency omits dropped keyframes from its mean.
+        sharbh_implication: Preserve reliable prefix offsets on stream reset inside srx-proto media and snapshot relays.
+        target_artifact: specs/proto.md
+    limitations: Video-group keyframe results require adaptation for non-video telemetry event streams.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1007/s10703-026-00502-y
+    pinned_id: 10.1007/s10703-026-00502-y
+    channel: doi
+    title: "SLAM at 25: CEGAR in software verification"
+    authors:
+      - Thomas Ball
+      - Sriram K. Rajamani
+    published: 2026-12-01
+    venue: Formal Methods in System Design
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1007/s10703-026-00502-y
+    pdf_url: null
+    doi: 10.1007/s10703-026-00502-y
+    code_url: null
+    domain: verification
+    subdomain: cegar-verification-baseline
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This FMSD 2026 retrospective reviews 25 years of SLAM, CEGAR, predicate abstraction, and Static Driver Verifier."
+    claims:
+      - id: C1
+        claim: Counterexample-guided abstraction refinement scales automated software model checks to industrial OS device drivers.
+        evidence: Formal Methods in System Design (2026) documents 25 years of SLAM and SDV deployment lessons.
+        sharbh_implication: Ground srx-verify iterative refinement loops on explicit counterexample replay rather than blind retries.
+        target_artifact: specs/verify.md
+    limitations: C driver temporal property checks differ from concurrent async Rust ownership proofs.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/2026.emnlp-main.1126
+    pinned_id: 10.18653/2026.emnlp-main.1126
+    channel: doi
+    title: "Speaking While Listening: A Survey and Empirical Audit of Full-Duplex Spoken Dialogue Systems"
+    authors:
+      - Jingyu Lu
+      - Yuhan Wang
+      - Jianming Luo
+      - Yifu Chen
+      - Tianle Liang
+      - Shengpeng Ji
+      - Ziyue Jiang
+      - Xiaoda Yang
+      - Yu Zhang
+      - Xize Cheng
+      - Chenyuhao Wen
+      - Changhao Pan
+      - Haoxiao Wang
+      - Chen Ye
+      - Jian Wu
+      - Xiaoxi Jiang
+      - Guanjun Jiang
+      - Zhou Zhao
+    published: 2026-01-01
+    venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.emnlp-main.1126
+    pdf_url: null
+    doi: 10.18653/2026.emnlp-main.1126
+    code_url: null
+    domain: voice
+    subdomain: full-duplex-taxonomy-baseline
+    sharbh_components:
+      - srx-voice
+    target_artifacts:
+      - specs/surfaces.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This EMNLP 2026 survey defines an L0-L3 duplex hierarchy, T x I x R ontology, and five-state decision machine."
+    claims:
+      - id: C1
+        claim: Training-data dynamics cap real duplex behavior below theoretical L0-L3 architecture limits across audited systems.
+        evidence: "EMNLP 2026 audits open-source and commercial speech models across IDLE, LISTEN, SPEAK, WAIT, and DUAL states."
+        sharbh_implication: Model srx-voice turn control with the explicit five-state machine and document its L0-L3 tier.
+        target_artifact: specs/surfaces.md
+    limitations: Audit focuses on spoken dialogue datasets rather than hands-free IDE command dictation.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2027-01-02
