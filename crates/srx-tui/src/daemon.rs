@@ -7919,8 +7919,9 @@ diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n\
         let sid = "sess_alpha-1";
         let cuj1_dir = base.join("cuj1").join(sid);
         let rp_dir = base.join("restore-points");
-        std::fs::create_dir_all(&cuj1_dir).expect("create cuj1 dir");
-        std::fs::create_dir_all(&rp_dir).expect("create restore-points dir");
+        std::fs::create_dir_all(&cuj1_dir).unwrap_or_else(|e| panic!("create cuj1 dir: {e}"));
+        std::fs::create_dir_all(&rp_dir)
+            .unwrap_or_else(|e| panic!("create restore-points dir: {e}"));
 
         let patch_diff = "\
 diff --git a/src/main.rs b/src/main.rs
@@ -7943,10 +7944,14 @@ diff --git a/src/two.rs b/src/two.rs
 -let y = 1;
 +let y = 2;
 ";
-        std::fs::write(cuj1_dir.join("patch.diff"), patch_diff).expect("write patch");
-        std::fs::write(rp_dir.join(format!("{sid}-001.diff")), rp1).expect("write rp1");
-        std::fs::write(rp_dir.join(format!("{sid}-002.diff")), rp2).expect("write rp2");
-        std::fs::write(rp_dir.join("other-001.diff"), patch_diff).expect("write unrelated rp");
+        std::fs::write(cuj1_dir.join("patch.diff"), patch_diff)
+            .unwrap_or_else(|e| panic!("write patch: {e}"));
+        std::fs::write(rp_dir.join(format!("{sid}-001.diff")), rp1)
+            .unwrap_or_else(|e| panic!("write rp1: {e}"));
+        std::fs::write(rp_dir.join(format!("{sid}-002.diff")), rp2)
+            .unwrap_or_else(|e| panic!("write rp2: {e}"));
+        std::fs::write(rp_dir.join("other-001.diff"), patch_diff)
+            .unwrap_or_else(|e| panic!("write unrelated rp: {e}"));
 
         let bridge = DaemonBridge::new(base.clone());
         let mut app = TuiApp::new();
@@ -7954,7 +7959,9 @@ diff --git a/src/two.rs b/src/two.rs
 
         // LastTurnOnly prefers cuj1/<sid>/patch.diff.
         app.diff_review.set_scope(DiffScopeMode::LastTurnOnly);
-        let last_count = bridge.sync_session_diff(&mut app, None).expect("sync last");
+        let last_count = bridge
+            .sync_session_diff(&mut app, None)
+            .unwrap_or_else(|e| panic!("sync last: {e}"));
         assert_eq!(last_count, 1);
         assert_eq!(
             app.diff_review.prioritized_sections()[0].path,
@@ -7964,7 +7971,9 @@ diff --git a/src/two.rs b/src/two.rs
         // CumulativeUnreviewed concatenates matching restore-points/<sid>-*.diff.
         app.diff_review
             .set_scope(DiffScopeMode::CumulativeUnreviewed);
-        let cum_count = bridge.sync_session_diff(&mut app, None).expect("sync cum");
+        let cum_count = bridge
+            .sync_session_diff(&mut app, None)
+            .unwrap_or_else(|e| panic!("sync cum: {e}"));
         assert_eq!(cum_count, 2);
         let paths: Vec<String> = app
             .diff_review
@@ -7977,7 +7986,7 @@ diff --git a/src/two.rs b/src/two.rs
 
         // Symlinks and unsafe session IDs must be rejected.
         let escape_target = base.join("escape.diff");
-        std::fs::write(&escape_target, patch_diff).expect("write escape");
+        std::fs::write(&escape_target, patch_diff).unwrap_or_else(|e| panic!("write escape: {e}"));
         assert!(
             read_cuj1_session_diff_bytes(&base, "../escape", DiffScopeMode::LastTurnOnly).is_none()
         );
@@ -7985,11 +7994,11 @@ diff --git a/src/two.rs b/src/two.rs
         {
             let sym_sid = "sess_sym";
             let sym_dir = base.join("cuj1").join(sym_sid);
-            std::fs::create_dir_all(&sym_dir).expect("create sym dir");
+            std::fs::create_dir_all(&sym_dir).unwrap_or_else(|e| panic!("create sym dir: {e}"));
             std::os::unix::fs::symlink(&escape_target, sym_dir.join("patch.diff"))
-                .expect("create patch symlink");
+                .unwrap_or_else(|e| panic!("create patch symlink: {e}"));
             std::os::unix::fs::symlink(&escape_target, rp_dir.join(format!("{sym_sid}-001.diff")))
-                .expect("create rp symlink");
+                .unwrap_or_else(|e| panic!("create rp symlink: {e}"));
             assert!(
                 read_cuj1_session_diff_bytes(&base, sym_sid, DiffScopeMode::LastTurnOnly).is_none()
             );
