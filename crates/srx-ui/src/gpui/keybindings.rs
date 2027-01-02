@@ -572,6 +572,13 @@ impl SharbhDesktopView {
                     self.open_settings();
                     return true;
                 }
+                "\\" | "backslash" if shift => {
+                    let res = self
+                        .split_editor_pane(srx_kit::PaneSplitAxis::Horizontal)
+                        .map(|_| ());
+                    self.apply_action_status(res);
+                    return true;
+                }
                 "\\" | "backslash" => {
                     self.cycle_center_split();
                     return true;

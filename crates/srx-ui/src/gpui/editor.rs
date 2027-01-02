@@ -4031,10 +4031,11 @@ impl SharbhDesktopView {
                     .buffer
                     .slice_utf8(srx_editor::ByteOffset(0)..doc.buffer.len_bytes())
                     .unwrap_or_default();
+                let target_group = self.shell.ide().grid.active_group_id();
                 let _ = self
                     .shell
                     .dispatch_ide_action(crate::ide::IdeAction::OpenFile {
-                        group_id: srx_kit::EditorGroupId(1),
+                        group_id: target_group,
                         path: rel_path.to_owned(),
                         title,
                         content,

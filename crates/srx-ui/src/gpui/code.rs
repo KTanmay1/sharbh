@@ -10,9 +10,10 @@ use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::security::DropPasteGuard;
 use crate::workspace::GutterMarkKind;
 use gpui::{
-    Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, canvas, div, prelude::FluentBuilder, px, uniform_list,
+    AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, canvas, div, prelude::FluentBuilder, px,
+    relative, uniform_list,
 };
 use srx_editor::{BufferRev, TextBuffer};
 use std::collections::{BTreeMap, VecDeque};
@@ -494,6 +495,519 @@ pub(crate) fn compute_annotations_rev(view: &SharbhDesktopView, rel_path: &str) 
     hasher.finish()
 }
 
+fn render_pane_tab_actions(
+    pane_id: u64,
+    pane_count: usize,
+    is_zoomed: bool,
+    chrome: &srx_icons::theme::ChromeTokens,
+    chip_r: f32,
+    kiosk: bool,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .when(!kiosk, |el| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "code-pane-split-right-{pane_id}"
+                    )))
+                    .p_1()
+                    .rounded(px(chip_r))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.focus_split_pane(pane_id);
+                        let res = this
+                            .split_editor_pane(srx_kit::PaneSplitAxis::Horizontal)
+                            .map(|_| ());
+                        this.apply_action_status(res);
+                        cx.notify();
+                    }))
+                    .child(icon("split-h", 12.0, chrome.fg_muted)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "code-pane-split-down-{pane_id}"
+                    )))
+                    .p_1()
+                    .rounded(px(chip_r))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.focus_split_pane(pane_id);
+                        let res = this
+                            .split_editor_pane(srx_kit::PaneSplitAxis::Vertical)
+                            .map(|_| ());
+                        this.apply_action_status(res);
+                        cx.notify();
+                    }))
+                    .child(icon("split-v", 12.0, chrome.fg_muted)),
+            )
+        })
+        .when(pane_count > 1, |el| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("code-pane-zoom-{pane_id}")))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(chip_r))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .text_xs()
+                    .text_color(rgba8(if is_zoomed {
+                        chrome.accent_primary
+                    } else {
+                        chrome.fg_muted
+                    }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.focus_split_pane(pane_id);
+                        let zoomed = this.workspace.splits.toggle_zoom().is_some();
+                        this.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                        this.status_message = if zoomed {
+                            format!("Zoomed pane #{pane_id}.")
+                        } else {
+                            "Restored pane layout.".to_owned()
+                        };
+                        cx.notify();
+                    }))
+                    .child(if is_zoomed { "Unzoom" } else { "Zoom" }),
+            )
+            .when(!kiosk, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("code-pane-close-{pane_id}")))
+                        .p_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let res = this.close_split_pane(pane_id).map(|_| ());
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child(icon("x", 11.0, chrome.fg_muted)),
+                )
+            })
+        })
+}
+
+fn render_inactive_split_pane(
+    view: &SharbhDesktopView,
+    pane: &srx_kit::PaneGroup,
+    pane_count: usize,
+    theme_id: srx_icons::ThemeRef,
+    chrome: &srx_icons::theme::ChromeTokens,
+    syn: &srx_icons::theme::SyntaxTokens,
+    chrome_bg: gpui::Rgba,
+    card_r: f32,
+    chip_r: f32,
+    z1_border: srx_icons::theme::Rgba8,
+    mono: SharedString,
+    kiosk: bool,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> AnyElement {
+    let pane_id = pane.id;
+    let active_tab = pane.active();
+    let active_rel = active_tab.map(|t| t.rel_path.as_str());
+    let mut tabs_row = div()
+        .id(SharedString::from(format!(
+            "code-pane-tabs-scroll-{pane_id}"
+        )))
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_w_0()
+        .overflow_x_scroll()
+        .items_center()
+        .gap_1();
+
+    for tab in &pane.tabs {
+        let is_active = active_rel == Some(tab.rel_path.as_str());
+        let name = tab
+            .rel_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(tab.rel_path.as_str())
+            .to_owned();
+        let rel_open = tab.rel_path.clone();
+        let rel_close = tab.rel_path.clone();
+        let is_dirty = view.workspace.has_unsaved_edits(&tab.rel_path);
+        tabs_row = tabs_row.child(
+            div()
+                .id(SharedString::from(format!(
+                    "code-pane-{pane_id}-tab-{}",
+                    tab.rel_path
+                )))
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(chip_r))
+                .when(is_active, |el| {
+                    el.bg(rgba8(chrome.bg_canvas))
+                        .border_b_2()
+                        .border_color(rgba8(chrome.fg_muted))
+                })
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                .text_xs()
+                .when(is_active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .text_color(rgba8(if is_active {
+                    chrome.fg_primary
+                } else {
+                    chrome.fg_muted
+                }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let res = this.open_tab_in_split_pane(pane_id, &rel_open);
+                    this.apply_action_status(res);
+                    cx.notify();
+                }))
+                .child(file_icon(&tab.rel_path, false, false, 12.0, syn, chrome))
+                .child(if is_dirty { format!("{name} *") } else { name })
+                .when(!kiosk, |el| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "code-pane-{pane_id}-tab-close-{}",
+                                tab.rel_path
+                            )))
+                            .p_1()
+                            .rounded(px(chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let res = this.close_tab_in_split_pane(pane_id, &rel_close);
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child(icon("x", 10.0, chrome.fg_muted)),
+                    )
+                }),
+        );
+    }
+
+    let tab_bar = div()
+        .id(SharedString::from(format!("code-pane-tabs-{pane_id}")))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .flex_shrink_0()
+        .min_w_0()
+        .gap_2()
+        .h(px(32.0))
+        .px_2()
+        .bg(chrome_bg)
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1().border_color(rgba8(z1_border))
+        })
+        .child(tabs_row)
+        .child(render_pane_tab_actions(
+            pane_id, pane_count, false, chrome, chip_r, kiosk, cx,
+        ));
+
+    let preview_doc = active_rel.and_then(|rel| {
+        view.workspace
+            .active_doc
+            .as_ref()
+            .filter(|d| d.rel_path == rel)
+            .or_else(|| view.workspace.open_docs.get(rel))
+    });
+
+    let body = match preview_doc {
+        Some(doc) => {
+            let start_line = doc.cursor_line.saturating_sub(8);
+            let lines = doc.visible_lines(start_line, 120);
+            let code_bg = view
+                .active_sublime_code_colors()
+                .map_or(chrome.bg_canvas, |(_, bg)| bg);
+            let gutter_w = ((doc.line_count().max(1).ilog10() as f32 + 1.0) * 8.0 + 16.0).max(40.0);
+            let mut rows = div()
+                .id(SharedString::from(format!("code-pane-preview-{pane_id}")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .py_2()
+                .font_family(mono.clone())
+                .text_size(px(TERM_FONT_PX))
+                .bg(rgba8(code_bg));
+
+            for (line_idx, text) in lines {
+                let spans = doc.cached_syntax_highlights_for_line(line_idx, &text);
+                let highlights: Vec<_> = spans
+                    .into_iter()
+                    .map(|(r, role)| {
+                        let style = match view.active_sublime_token_style(role, code_bg) {
+                            Some(tok) => HighlightStyle {
+                                color: Some(hsla8(srx_icons::theme::Rgba8 {
+                                    r: tok.foreground_rgb[0],
+                                    g: tok.foreground_rgb[1],
+                                    b: tok.foreground_rgb[2],
+                                    a: 255,
+                                })),
+                                font_weight: tok.bold.then_some(FontWeight::BOLD),
+                                font_style: tok.italic.then_some(FontStyle::Italic),
+                                ..HighlightStyle::default()
+                            },
+                            None => HighlightStyle {
+                                color: Some(hsla8(role.color(syn))),
+                                ..HighlightStyle::default()
+                            },
+                        };
+                        (r, style)
+                    })
+                    .collect();
+                let display = if text.is_empty() { " ".to_owned() } else { text };
+                rows = rows.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "code-pane-{pane_id}-ln-{line_idx}"
+                        )))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .w_full()
+                        .px_2()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let res = this.focus_split_pane_at_line(pane_id, line_idx);
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .w(px(gutter_w))
+                                .flex_shrink_0()
+                                .pr_2()
+                                .text_right()
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(format!("{}", line_idx + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_x_hidden()
+                                .whitespace_nowrap()
+                                .text_color(rgba8(chrome.fg_primary))
+                                .child(StyledText::new(display).with_highlights(highlights)),
+                        ),
+                );
+            }
+            rows.into_any_element()
+        }
+        None => div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(icon("code", 20.0, chrome.fg_muted))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!("Click to focus pane #{pane_id}")),
+            )
+            .into_any_element(),
+    };
+
+    div()
+        .id(SharedString::from(format!("code-split-pane-{pane_id}")))
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .rounded(px(card_r))
+        .border_1()
+        .border_color(rgba8(surface_pane_border_ref(false, theme_id, chrome)))
+        .bg(rgba8(chrome.bg_canvas))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let res = this.focus_split_pane(pane_id);
+            this.apply_action_status(res);
+            cx.notify();
+        }))
+        .child(tab_bar)
+        .child(body)
+        .into_any_element()
+}
+
+fn render_split_node(
+    view: &SharbhDesktopView,
+    node: &srx_kit::SplitNode,
+    focused_pane_id: u64,
+    focused_el: &mut Option<AnyElement>,
+    pane_count: usize,
+    theme_id: srx_icons::ThemeRef,
+    chrome: &srx_icons::theme::ChromeTokens,
+    syn: &srx_icons::theme::SyntaxTokens,
+    border: srx_icons::theme::Rgba8,
+    chrome_bg: gpui::Rgba,
+    card_r: f32,
+    chip_r: f32,
+    z1_border: srx_icons::theme::Rgba8,
+    mono: &SharedString,
+    kiosk: bool,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> AnyElement {
+    match node {
+        srx_kit::SplitNode::Leaf(pane) => {
+            if pane.id == focused_pane_id {
+                focused_el.take().unwrap_or_else(|| div().into_any_element())
+            } else {
+                render_inactive_split_pane(
+                    view,
+                    pane,
+                    pane_count,
+                    theme_id,
+                    chrome,
+                    syn,
+                    chrome_bg,
+                    card_r,
+                    chip_r,
+                    z1_border,
+                    mono.clone(),
+                    kiosk,
+                    cx,
+                )
+            }
+        }
+        srx_kit::SplitNode::Split {
+            axis,
+            ratio_bps,
+            children,
+        } => {
+            let is_horizontal = *axis == srx_kit::PaneSplitAxis::Horizontal;
+            let mut container = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .gap_1();
+            container = if is_horizontal {
+                container.flex_row()
+            } else {
+                container.flex_col()
+            };
+            if children.len() == 2 {
+                let ratio = (*ratio_bps as f32 / 10_000.0).clamp(0.15, 0.85);
+                let first = render_split_node(
+                    view,
+                    &children[0],
+                    focused_pane_id,
+                    focused_el,
+                    pane_count,
+                    theme_id,
+                    chrome,
+                    syn,
+                    border,
+                    chrome_bg,
+                    card_r,
+                    chip_r,
+                    z1_border,
+                    mono,
+                    kiosk,
+                    cx,
+                );
+                let second = render_split_node(
+                    view,
+                    &children[1],
+                    focused_pane_id,
+                    focused_el,
+                    pane_count,
+                    theme_id,
+                    chrome,
+                    syn,
+                    border,
+                    chrome_bg,
+                    card_r,
+                    chip_r,
+                    z1_border,
+                    mono,
+                    kiosk,
+                    cx,
+                );
+                let divider = if is_horizontal {
+                    div().w(px(1.0)).h_full().flex_shrink_0().bg(rgba8(border))
+                } else {
+                    div().h(px(1.0)).w_full().flex_shrink_0().bg(rgba8(border))
+                };
+                container
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_basis(relative(ratio))
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(first),
+                    )
+                    .child(divider)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(second),
+                    )
+                    .into_any_element()
+            } else {
+                for child in children {
+                    let rendered = render_split_node(
+                        view,
+                        child,
+                        focused_pane_id,
+                        focused_el,
+                        pane_count,
+                        theme_id,
+                        chrome,
+                        syn,
+                        border,
+                        chrome_bg,
+                        card_r,
+                        chip_r,
+                        z1_border,
+                        mono,
+                        kiosk,
+                        cx,
+                    );
+                    container = container.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(rendered),
+                    );
+                }
+                container.into_any_element()
+            }
+        }
+    }
+}
+
 /// Renders the Zed-style syntax-highlighted multi-tab code pane.
 pub fn render_code_pane(
     view: &SharbhDesktopView,
@@ -519,37 +1033,50 @@ pub fn render_code_pane(
     );
     let kiosk = view.shell.is_kiosk_tv();
     let mono = resolve_mono_font(view.shell.font_profile());
+    let pane_count = view.workspace.splits.root.pane_count();
+    let focused_pane_id = view.workspace.splits.focused_pane_id;
+    let is_zoomed = view.workspace.splits.zoomed_pane_id.is_some();
+    let multi_pane_active = pane_count > 1 && !is_zoomed;
     let active_rel = view
         .workspace
         .active_doc
         .as_ref()
         .map(|d| d.rel_path.clone());
 
-    let mut tab_strip = div()
-        .id("code-tab-strip")
-        .debug_selector(|| "code-tab-strip".to_owned())
+    let focused_pane_tabs: Vec<String> = if multi_pane_active {
+        let tabs: Vec<String> = view
+            .workspace
+            .splits
+            .focused_pane()
+            .map(|p| p.tabs.iter().map(|t| t.rel_path.clone()).collect())
+            .unwrap_or_default();
+        if tabs.is_empty() && active_rel.is_some() {
+            view.open_tabs.clone()
+        } else {
+            tabs
+        }
+    } else {
+        view.open_tabs.clone()
+    };
+
+    let mut tabs_row = div()
+        .id("code-tab-strip-scroll")
         .flex()
         .flex_row()
-        .items_center()
-        .flex_shrink_0()
+        .flex_1()
         .min_w_0()
         .overflow_x_scroll()
-        .gap_1()
-        .h(px(32.0))
-        .px_2()
-        .bg(chrome_bg)
-        .when(theme_id.is_high_contrast(), |el| {
-            el.border_b_1().border_color(rgba8(z1_border))
-        });
+        .items_center()
+        .gap_1();
 
-    for rel in &view.open_tabs {
+    for rel in &focused_pane_tabs {
         let is_active = active_rel.as_deref() == Some(rel.as_str());
         let name = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned();
         let rel_open = rel.clone();
         let rel_close = rel.clone();
         let rel_dbg = rel.clone();
         let is_dirty = view.workspace.has_unsaved_edits(rel);
-        tab_strip = tab_strip.child(
+        tabs_row = tabs_row.child(
             div()
                 .id(SharedString::from(format!("code-tab-{rel}")))
                 .flex()
@@ -575,7 +1102,11 @@ pub fn render_code_pane(
                 }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let res = this.open_workspace_file(&rel_open);
+                    let res = if multi_pane_active {
+                        this.open_tab_in_split_pane(focused_pane_id, &rel_open)
+                    } else {
+                        this.open_workspace_file(&rel_open)
+                    };
                     this.apply_action_status(res);
                     cx.notify();
                 }))
@@ -591,7 +1122,13 @@ pub fn render_code_pane(
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.close_editor_tab(&rel_close);
+                                if multi_pane_active {
+                                    let res =
+                                        this.close_tab_in_split_pane(focused_pane_id, &rel_close);
+                                    this.apply_action_status(res);
+                                } else {
+                                    this.close_editor_tab(&rel_close);
+                                }
                                 cx.notify();
                             }))
                             .child(icon("x", 10.0, chrome.fg_muted)),
@@ -599,6 +1136,33 @@ pub fn render_code_pane(
                 }),
         );
     }
+
+    let tab_strip = div()
+        .id("code-tab-strip")
+        .debug_selector(|| "code-tab-strip".to_owned())
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .flex_shrink_0()
+        .min_w_0()
+        .gap_2()
+        .h(px(32.0))
+        .px_2()
+        .bg(chrome_bg)
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1().border_color(rgba8(z1_border))
+        })
+        .child(tabs_row)
+        .child(render_pane_tab_actions(
+            focused_pane_id,
+            pane_count,
+            is_zoomed,
+            chrome,
+            chip_r,
+            kiosk,
+            cx,
+        ));
 
     let body = match &view.workspace.active_doc {
         Some(doc) => {
@@ -1758,7 +2322,7 @@ pub fn render_code_pane(
                 .overflow_hidden()
                 .when_some(code_bg_override, |el, bg| el.bg(rgba8(bg)))
                 .py_2()
-                .font_family(mono)
+                .font_family(mono.clone())
                 .text_size(px(TERM_FONT_PX))
                 .border_1()
                 .border_color(rgba8(if canvas_focused {
@@ -2807,10 +3371,12 @@ pub fn render_code_pane(
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .when(view.show_editor_tab_strip(), |el| el.child(tab_strip))
+        .when(multi_pane_active || view.show_editor_tab_strip(), |el| {
+            el.child(tab_strip)
+        })
         .child(body);
 
-    crate::gpui::widgets::render_focus_stable_panel(
+    let focused_panel = crate::gpui::widgets::render_focus_stable_panel(
         "code-pane",
         is_code_focused,
         1.0,
@@ -2820,6 +3386,38 @@ pub fn render_code_pane(
     )
     .rounded(px(card_r))
     .bg(rgba8(chrome.bg_canvas))
+    .into_any_element();
+
+    if !multi_pane_active {
+        return focused_panel;
+    }
+
+    let mut focused_slot = Some(focused_panel);
+    let tree = render_split_node(
+        view,
+        &view.workspace.splits.root,
+        focused_pane_id,
+        &mut focused_slot,
+        pane_count,
+        theme_id,
+        chrome,
+        syn,
+        border,
+        chrome_bg,
+        card_r,
+        chip_r,
+        z1_border,
+        &mono,
+        kiosk,
+        cx,
+    );
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .child(tree)
+        .into_any_element()
 }
 
 pub(crate) fn parse_hex_rgba8(hex: &str) -> Option<[u8; 4]> {

@@ -660,6 +660,15 @@ impl SharbhDesktopView {
 
     /// Closes one open editor tab, records it in `closed_tabs`, and selects an adjacent tab.
     pub fn close_editor_tab(&mut self, rel_path: &str) {
+        if let Some(pane) = self.workspace.splits.focused_pane_mut()
+            && let Some(tab_id) = pane
+                .tabs
+                .iter()
+                .find(|t| t.rel_path == rel_path)
+                .map(|t| t.id)
+        {
+            let _ = pane.close_tab(tab_id);
+        }
         if let Some(pos) = self.open_tabs.iter().position(|p| p == rel_path) {
             let closed = self.open_tabs.remove(pos);
             self.closed_tabs.retain(|p| p != &closed);
@@ -739,6 +748,11 @@ impl SharbhDesktopView {
 
     /// Closes every open editor tab and records each closed path in `closed_tabs` (cap 32).
     pub fn close_all_tabs(&mut self) -> usize {
+        if let Some(pane) = self.workspace.splits.focused_pane_mut() {
+            pane.tabs.clear();
+            pane.active_tab = 0;
+            pane.mru_history.clear();
+        }
         let to_close: Vec<String> = std::mem::take(&mut self.open_tabs);
         let count = to_close.len();
         for rel in to_close {
@@ -754,6 +768,189 @@ impl SharbhDesktopView {
         self.media_pdf_page = 0;
         self.status_message = format!("Closed {count} tab(s).");
         count
+    }
+
+    /// Focuses `pane_id` and syncs `active_doc` to that pane's active tab (read-only safe).
+    pub fn focus_split_pane(&mut self, pane_id: u64) -> Result<(), SurfaceError> {
+        self.workspace.sync_active_doc_into_map();
+        if !self.workspace.splits.focus_pane(pane_id) {
+            return Err(SurfaceError::Platform(format!(
+                "split pane #{pane_id} not found"
+            )));
+        }
+        let tab_path = self
+            .workspace
+            .splits
+            .focused_pane()
+            .and_then(|p| p.active())
+            .map(|t| t.rel_path.clone());
+        if let Some(path) = tab_path
+            && !path.is_empty()
+        {
+            if self
+                .workspace
+                .active_doc
+                .as_ref()
+                .is_none_or(|d| d.rel_path != path)
+            {
+                self.open_workspace_file(&path)?;
+            }
+        } else {
+            self.workspace.active_doc = None;
+            self.workspace.active_preview = None;
+            self.media_pdf_page = 0;
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
+        self.mark_region_dirty(PartRegion::TopBar);
+        self.status_message = format!("Focused pane #{pane_id}.");
+        Ok(())
+    }
+
+    /// Focuses `pane_id` and opens or selects `rel_path` inside that pane.
+    pub fn open_tab_in_split_pane(
+        &mut self,
+        pane_id: u64,
+        rel_path: &str,
+    ) -> Result<(), SurfaceError> {
+        self.workspace.sync_active_doc_into_map();
+        if !self.workspace.splits.focus_pane(pane_id) {
+            return Err(SurfaceError::Platform(format!(
+                "split pane #{pane_id} not found"
+            )));
+        }
+        self.open_workspace_file(rel_path)
+    }
+
+    /// Focuses `pane_id` and places the caret on `line_idx` outside TV kiosk mode.
+    pub fn focus_split_pane_at_line(
+        &mut self,
+        pane_id: u64,
+        line_idx: usize,
+    ) -> Result<(), SurfaceError> {
+        self.focus_split_pane(pane_id)?;
+        if !self.shell.is_kiosk_tv() && self.workspace.active_doc.is_some() {
+            self.click_editor_canvas(line_idx, 0, 1, false, false)?;
+        }
+        Ok(())
+    }
+
+    /// Splits the focused editor pane along `axis` and mirrors the split to `shell.ide().grid`.
+    pub fn split_editor_pane(&mut self, axis: srx_kit::PaneSplitAxis) -> Result<u64, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.workspace.sync_active_doc_into_map();
+        let Some(new_id) = self.workspace.splits.split_pane(axis) else {
+            return Err(SurfaceError::PlanCapExceeded {
+                detail: "editor split limit reached".to_owned(),
+            });
+        };
+        let ide_axis = match axis {
+            srx_kit::PaneSplitAxis::Horizontal => srx_kit::SplitAxis::Horizontal,
+            srx_kit::PaneSplitAxis::Vertical => srx_kit::SplitAxis::Vertical,
+        };
+        let _ = self
+            .shell
+            .dispatch_ide_action(crate::ide::IdeAction::SplitGroup { axis: ide_axis });
+        self.mark_region_dirty(PartRegion::MainStage);
+        self.mark_region_dirty(PartRegion::TopBar);
+        let dir = if axis == srx_kit::PaneSplitAxis::Horizontal {
+            "right"
+        } else {
+            "down"
+        };
+        self.status_message = format!(
+            "Split {dir} ({} panes).",
+            self.workspace.splits.root.pane_count()
+        );
+        Ok(new_id)
+    }
+
+    /// Closes `pane_id` when multiple panes exist and syncs `active_doc` to the focused pane.
+    pub fn close_split_pane(&mut self, pane_id: u64) -> Result<bool, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.workspace.sync_active_doc_into_map();
+        if !self.workspace.splits.close_pane(pane_id) {
+            self.status_message = "Cannot close the last editor pane.".to_owned();
+            return Ok(false);
+        }
+        let next_path = self
+            .workspace
+            .splits
+            .focused_pane()
+            .and_then(|p| p.active())
+            .map(|t| t.rel_path.clone());
+        if let Some(path) = next_path
+            && !path.is_empty()
+        {
+            let _ = self.open_workspace_file(&path);
+        } else {
+            self.workspace.active_doc = None;
+            self.workspace.active_preview = None;
+            self.media_pdf_page = 0;
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
+        self.mark_region_dirty(PartRegion::TopBar);
+        self.status_message = format!(
+            "Closed pane ({} panes).",
+            self.workspace.splits.root.pane_count()
+        );
+        Ok(true)
+    }
+
+    /// Closes `rel_path` in `pane_id` and collapses empty split panes when multiple panes exist.
+    pub fn close_tab_in_split_pane(
+        &mut self,
+        pane_id: u64,
+        rel_path: &str,
+    ) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let mut removed = false;
+        let mut pane_empty = false;
+        let mut next_tab_in_pane = None;
+        if let Some(pane) = self.workspace.splits.root.find_pane_mut(pane_id) {
+            if let Some(tab_id) = pane
+                .tabs
+                .iter()
+                .find(|t| t.rel_path == rel_path)
+                .map(|t| t.id)
+            {
+                removed = pane.close_tab(tab_id).is_some();
+            }
+            pane_empty = pane.tabs.is_empty();
+            next_tab_in_pane = pane.active().map(|t| t.rel_path.clone());
+        }
+        if removed {
+            self.closed_tabs.retain(|p| p != rel_path);
+            if self.closed_tabs.len() >= 32 {
+                self.closed_tabs.remove(0);
+            }
+            self.closed_tabs.push(rel_path.to_owned());
+        }
+        if !split_tree_contains_tab(&self.workspace.splits.root, rel_path) {
+            self.open_tabs.retain(|p| p != rel_path);
+        }
+        let pane_count = self.workspace.splits.root.pane_count();
+        if pane_id == self.workspace.splits.focused_pane_id {
+            if let Some(next_rel) = next_tab_in_pane {
+                let _ = self.open_workspace_file(&next_rel);
+            } else if pane_count > 1 {
+                let _ = self.close_split_pane(pane_id)?;
+            } else {
+                self.workspace.active_doc = None;
+                self.workspace.active_preview = None;
+                self.media_pdf_page = 0;
+            }
+        } else if pane_empty && pane_count > 1 {
+            let _ = self.workspace.splits.close_pane(pane_id);
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
+        self.mark_region_dirty(PartRegion::TopBar);
+        Ok(())
     }
 
     /// Switches to the 0-based tab slot (`Primary+1`..`Primary+9`; slot 8 targets the last tab).
@@ -1297,5 +1494,14 @@ impl SharbhDesktopView {
         }
         view.observe_quota_rotation();
         view
+    }
+}
+
+fn split_tree_contains_tab(node: &srx_kit::SplitNode, rel_path: &str) -> bool {
+    match node {
+        srx_kit::SplitNode::Leaf(pane) => pane.tabs.iter().any(|t| t.rel_path == rel_path),
+        srx_kit::SplitNode::Split { children, .. } => children
+            .iter()
+            .any(|c| split_tree_contains_tab(c, rel_path)),
     }
 }

@@ -19038,3 +19038,155 @@ fn gpui_sublime_wave7a_live_canvas_find_minimap_goto_anything_and_status()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn rscode_phase2_multi_pane_split_editor_groups_tabs_and_kiosk_guards()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "srx-ui-rscode-p2-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("a.rs"), "pub fn a() {\n    let x = 1;\n}\n")?;
+    std::fs::write(
+        dir.join("b.rs"),
+        "pub fn b() {\n    let y = 2;\n    let z = y + 1;\n}\n",
+    )?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("a.rs")?;
+    let p1 = view.workspace.splits.focused_pane_id;
+    assert_eq!(view.workspace.splits.root.pane_count(), 1);
+    assert_eq!(view.shell.ide().grid.groups().len(), 1);
+
+    // 1. Cmd+Shift+\ splits right and mirrors IdeController::grid; unshifted Cmd+\ cycles dock.
+    assert!(view.handle_key_input_full("\\", Some("\\"), false, true, true, false));
+    let p2 = view.workspace.splits.focused_pane_id;
+    assert_ne!(p2, p1);
+    assert_eq!(view.workspace.splits.root.pane_count(), 2);
+    assert_eq!(view.shell.ide().grid.groups().len(), 2);
+    let ide_g2 = view.shell.ide().grid.active_group_id();
+    assert_ne!(ide_g2, srx_kit::EditorGroupId(1));
+
+    let before_dock = view.terminal_drawer_open;
+    assert!(view.handle_key_input_full("\\", Some("\\"), false, true, false, false));
+    assert_ne!(view.terminal_drawer_open, before_dock);
+    assert_eq!(view.workspace.splits.root.pane_count(), 2);
+
+    // 2. Open b.rs into pane 2 (active_doc + active IDE group receive b.rs).
+    view.open_tab_in_split_pane(p2, "b.rs")?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("b.rs")
+    );
+    assert_eq!(
+        view.workspace
+            .splits
+            .root
+            .find_pane(p1)
+            .and_then(|p| p.active())
+            .map(|t| t.rel_path.as_str()),
+        Some("a.rs")
+    );
+    assert_eq!(
+        view.workspace
+            .splits
+            .root
+            .find_pane(p2)
+            .and_then(|p| p.active())
+            .map(|t| t.rel_path.as_str()),
+        Some("b.rs")
+    );
+    assert_eq!(
+        view.shell.ide().grid.active_tab().map(|t| t.path.as_str()),
+        Some("b.rs")
+    );
+
+    // 3. Focus switching syncs active_doc; focus_split_pane_at_line places caret.
+    view.focus_split_pane(p1)?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("a.rs")
+    );
+    view.focus_split_pane_at_line(p2, 2)?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("b.rs")
+    );
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        Some(2)
+    );
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+
+    // 4. Closing all tabs in pane 2 auto-collapses back to pane 1 and records closed_tabs.
+    view.close_tab_in_split_pane(p2, "a.rs")?;
+    assert_eq!(view.workspace.splits.root.pane_count(), 2);
+    view.close_tab_in_split_pane(p2, "b.rs")?;
+    assert_eq!(view.workspace.splits.root.pane_count(), 1);
+    assert_eq!(view.workspace.splits.focused_pane_id, p1);
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("a.rs")
+    );
+    assert!(view.closed_tabs.iter().any(|p| p == "b.rs"));
+
+    // 5. Split down, zoom toggle, close split pane, and cannot close last pane.
+    let p_down = view.split_editor_pane(srx_kit::PaneSplitAxis::Vertical)?;
+    assert_eq!(view.workspace.splits.root.pane_count(), 2);
+    assert_eq!(view.workspace.splits.toggle_zoom(), Some(p_down));
+    assert_eq!(view.workspace.splits.toggle_zoom(), None);
+    assert!(view.close_split_pane(p_down)?);
+    assert_eq!(view.workspace.splits.root.pane_count(), 1);
+    assert!(!view.close_split_pane(p1)?);
+
+    // 6. TV kiosk blocks mutating split/close actions but allows read-only focus.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("a.rs")?;
+    assert_eq!(
+        kiosk.split_editor_pane(srx_kit::PaneSplitAxis::Horizontal),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.close_split_pane(kiosk.workspace.splits.focused_pane_id),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.close_tab_in_split_pane(kiosk.workspace.splits.focused_pane_id, "a.rs"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.execute_palette_action("workspace: split right"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert!(!kiosk.handle_key_input_full("\\", Some("\\"), false, true, true, false));
+    assert_eq!(kiosk.workspace.splits.root.pane_count(), 1);
+
+    let kp2 = kiosk
+        .workspace
+        .splits
+        .split_pane(srx_kit::PaneSplitAxis::Horizontal)
+        .ok_or("kiosk seed split failed")?;
+    kiosk.active_input = InputTarget::None;
+    kiosk.focus_split_pane(kp2)?;
+    kiosk.focus_split_pane_at_line(kp2, 1)?;
+    assert_eq!(kiosk.active_input, InputTarget::None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

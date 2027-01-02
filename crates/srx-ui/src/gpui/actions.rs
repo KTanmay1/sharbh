@@ -639,7 +639,7 @@ impl SharbhDesktopView {
             ("Tools: Plugins", "Drawer", "layers"),
             ("Tools: Background Tasks", "Drawer", "play"),
             ("Tools: Block Stack", "Drawer", "layers"),
-            ("Workspace: Split Pane Right", "Split", "split-h"),
+            ("Workspace: Split Pane Right", "Cmd+Shift+\\", "split-h"),
             ("Workspace: Split Pane Down", "Split", "split-v"),
             ("Workspace: Close Pane", "Split", "x"),
             ("Workspace: Focus Next Pane", "Cmd+K Right", "panel-right"),
@@ -1311,10 +1311,7 @@ impl SharbhDesktopView {
             }
             "Editor: Split Group Vertical" => {
                 let res = self
-                    .shell
-                    .dispatch_ide_action(crate::ide::IdeAction::SplitGroup {
-                        axis: srx_kit::SplitAxis::Vertical,
-                    })
+                    .split_editor_pane(srx_kit::PaneSplitAxis::Vertical)
                     .map(|_| ());
                 self.apply_action_status(res);
             }
@@ -3806,32 +3803,14 @@ impl SharbhDesktopView {
                 self.status_message = "Keymap set to Helix.".to_owned();
             }
             "workspace: split right" => {
-                let _ = self
-                    .workspace
-                    .splits
-                    .split_pane(srx_kit::PaneSplitAxis::Horizontal);
-                self.status_message = format!(
-                    "Split right ({} panes).",
-                    self.workspace.splits.root.pane_count()
-                );
+                let _ = self.split_editor_pane(srx_kit::PaneSplitAxis::Horizontal)?;
             }
             "workspace: split down" => {
-                let _ = self
-                    .workspace
-                    .splits
-                    .split_pane(srx_kit::PaneSplitAxis::Vertical);
-                self.status_message = format!(
-                    "Split down ({} panes).",
-                    self.workspace.splits.root.pane_count()
-                );
+                let _ = self.split_editor_pane(srx_kit::PaneSplitAxis::Vertical)?;
             }
             "workspace: close pane" => {
                 let id = self.workspace.splits.focused_pane_id;
-                let _ = self.workspace.splits.close_pane(id);
-                self.status_message = format!(
-                    "Closed pane ({} panes).",
-                    self.workspace.splits.root.pane_count()
-                );
+                let _ = self.close_split_pane(id)?;
             }
             "workspace: focus next pane" => {
                 let _ = self.focus_split_pane_delta(true)?;
@@ -3841,6 +3820,7 @@ impl SharbhDesktopView {
             }
             "workspace: toggle zoom" => {
                 let zoomed = self.workspace.splits.toggle_zoom().is_some();
+                self.mark_region_dirty(PartRegion::MainStage);
                 self.status_message = if zoomed {
                     "Zoomed focused pane.".to_owned()
                 } else {
