@@ -13,9 +13,9 @@ This folder holds print-flattened Register A vector masters for Sharbh. Every sh
 <!-- srx:brand:start:inventory_print -->
 | Path | Bytes | SHA-256 |
 | :--- | ---: | :--- |
-| `brand/print/mark-dark.svg` | 1073 | `f1198ea07d08` |
-| `brand/print/mark-light.svg` | 1074 | `b3b808fc1f2a` |
-| `brand/print/sticker-diecut.svg` | 1342 | `f122726b85d2` |
+| `brand/print/mark-dark.svg` | 6115 | `f95e1dae17c7` |
+| `brand/print/mark-light.svg` | 6116 | `4aa228aa952d` |
+| `brand/print/sticker-diecut.svg` | 6384 | `8c35d51e5724` |
 <!-- srx:brand:end:inventory_print -->
 
 ## Usage

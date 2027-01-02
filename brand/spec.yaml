@@ -5,7 +5,7 @@ zone1_denylist: null
 theme_file: brand/themes/sharbh.toml
 theme_section: "[themes.sharbh-dark.chrome]"
 rim_rgb: [56, 189, 248]
-artwork_stops: ["#86EFAC", "#16A34A", "#15803D", "#7DD3FC", "#38BDF8", "#0369A1", "#E11D48", "#10B981", "#ED9C0A"]
+artwork_stops: ["#38BDF8", "#202124", "#323747", "#245337", "#2F476B", "#6D4425", "#52565A", "#306F4E", "#3A6490", "#7B7E81", "#548BB4", "#4AA175", "#E11D48", "#98AAAC", "#C1D3D5"]
 cut_contour: "#EC008C"
 master:
   path: brand/masters/foundry-subject.png
