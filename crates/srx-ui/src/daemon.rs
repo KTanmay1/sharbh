@@ -4129,16 +4129,6 @@ impl DesktopDaemonClient {
         call_json(&mut client, srx_proto::CMD_CHAT_PROMPT, req)
     }
 
-    #[cfg(not(unix))]
-    pub fn send_chat_prompt(
-        &self,
-        _req: &srx_proto::ChatPromptReq,
-    ) -> Result<srx_proto::ChatPromptResp, SurfaceError> {
-        Err(SurfaceError::Platform(
-            "live UDS desktop client requires Unix".to_owned(),
-        ))
-    }
-
     /// Syncs pinned session order across desktop and mobile (`CMD_PIN_SYNC`).
     #[cfg(unix)]
     pub fn sync_pins(
