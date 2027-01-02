@@ -94,3 +94,5 @@ kata: 46-counter-lane-step|developer|beginner|rustc_test|main.rs|steps_counter_l
 hint: 46-counter-lane-step|Convert lane and lanes to i128 before applying rem_euclid so negative deltas wrap safely.
 kata: 47-smoke-fuel-guard|developer|beginner|rustc_test|main.rs|spends_smoke_fuel_fail_closed|Guard Smoke Screen Fuel Spend|Return None when cost is 0 or fuel < cost, else return Some(fuel - cost).
 hint: 47-smoke-fuel-guard|Check cost == 0 || fuel < cost before subtracting cost from fuel.
+kata: 48-pipe-exit-port|developer|beginner|rustc_test|main.rs|routes_pipe_exit_port_fail_closed|Route Pipe Exit Port Fail-Closed|Map pipe kind (0..=6) and entry dir (0=N,1=E,2=S,3=W) to the exit dir, returning None for mismatches.
+hint: 48-pipe-exit-port|Match (kind, entry_dir) exhaustively and return (d + 2) % 4 for Cross (kind 6) when d < 4.

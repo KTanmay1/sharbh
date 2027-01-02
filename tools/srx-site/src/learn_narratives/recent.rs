@@ -555,4 +555,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify drill",
     ),
+    rec!(
+        "pipe",
+        Flagship,
+        "Conduit Exit Port Router",
+        "Containment and Policy",
+        "Routes plasma flow strictly through matched pipe ports and rejects invalid directions fail-closed.",
+        "P-02",
+        "principles/confinement.md",
+        "specs/sandbox.md",
+        "adr/0034-rings.md",
+        "crates/srx-sandbox/src/lib.rs",
+        "security",
+        "10.1145/3381052.3381315",
+        "Containers and VMs (2020)",
+        [
+            ("Port routing", "Fail-closed entry-to-exit lookup"),
+            ("Cross pass", "Dual orthogonal pass bonus"),
+            ("Cedar Freeze", "Halts plasma flow for 4 seconds")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx verify drill",
+    ),
 ];

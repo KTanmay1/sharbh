@@ -694,6 +694,7 @@ fn page_shell_with_meta(
         "/learn/play/chef/" => Some(45u32),
         "/learn/play/serve/" => Some(46u32),
         "/learn/play/rally/" => Some(47u32),
+        "/learn/play/pipe/" => Some(48u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2191,6 +2192,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/rally/",
             "Cyber Rally — Maze Chase Fuel Guard Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/pipe/",
+            "Cyber Pipe — Conduit Port Router Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4633,6 +4638,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Rally (Flagship Neon Rally)",
         "Tier-2 WebGL2 PBR 3D maze-chase flag-rally arcade with fuel budgets, smoke screens, pursuing chasers, and Cedar Smoke.",
         &render_flagship_page("rally", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/pipe/",
+        "Cyber Pipe (Flagship Neon Pipe)",
+        "Tier-2 WebGL2 PBR 3D conduit routing grid with plasma fluid flow, cross-pipe bonuses, preview queue, and Cedar Freeze.",
+        &render_flagship_page("pipe", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);
