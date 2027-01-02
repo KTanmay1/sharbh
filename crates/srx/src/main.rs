@@ -181,6 +181,9 @@ struct Cli {
     /// Run a non-interactive one-shot prompt and exit.
     #[arg(short = 'p', long = "prompt")]
     prompt: Option<String>,
+    /// Send a read-only ephemeral side question without mutating session history.
+    #[arg(long = "btw")]
+    btw: bool,
     /// Wait for opened files to close before exiting (Zed parity).
     #[arg(short = 'w', long = "wait")]
     wait: bool,
@@ -2547,7 +2550,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 agent_mode: daemon_agent_mode.to_owned(),
                 model_id: validated_model.clone(),
                 attachments: Vec::new(),
-                btw: trimmed.starts_with("/btw"),
+                btw: cli.btw || trimmed.starts_with("/btw"),
             };
             let cuj1_session_dir = state_dir.join("cuj1").join(&sid);
             if cli.offline {
@@ -11154,5 +11157,18 @@ mod llm_pool_cli_tests {
         assert!(!should_exit_after_first_run_mode(
             true, false, false, false, false
         ));
+    }
+
+    #[test]
+    fn cli_parses_prompt_with_btw_flag() {
+        let with_btw = Cli::try_parse_from(["srx", "-p", "explain this error", "--btw"])
+            .unwrap_or_else(|e| panic!("parse srx -p --btw: {e}"));
+        assert!(with_btw.btw);
+        assert_eq!(with_btw.prompt.as_deref(), Some("explain this error"));
+
+        let without_btw = Cli::try_parse_from(["srx", "-p", "explain this error"])
+            .unwrap_or_else(|e| panic!("parse srx -p: {e}"));
+        assert!(!without_btw.btw);
+        assert_eq!(without_btw.prompt.as_deref(), Some("explain this error"));
     }
 }
