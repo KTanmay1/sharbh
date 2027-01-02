@@ -2877,10 +2877,15 @@ impl MobilePostureState {
 
     /// Returns the sanitized one-line summary for the active optical `SyncFrontier` sheet.
     pub fn optical_frontier_summary(&self) -> Option<String> {
+        let is_airgap = self.airgap.egress_tier == EgressTier::AirgapLocal;
         self.optical_frontier
             .as_ref()
             .filter(|sheet| sheet.validate().is_ok())
-            .map(OpticalFrontierSurfaceView::summary_line)
+            .map(|sheet| {
+                let mut effective = sheet.clone();
+                effective.airgap_enforced |= is_airgap;
+                effective.summary_line()
+            })
     }
 
     /// Updates proximity posture, refusing activation while `AirgapLocal` is active.
@@ -7318,6 +7323,42 @@ mod posture_tests {
                 .any(|l| l.contains("[QR:"))
         );
         Ok(())
+    }
+
+    #[test]
+    fn mobile_optical_frontier_summary_reflects_live_airgap_override() {
+        let mut posture = MobilePostureState::default();
+        posture.apply_airgap(AirgapSurfaceView::from_posture(
+            EgressTier::LanVpnMesh,
+            HostRadioAdvisory::Clear,
+        ));
+        let sheet = OpticalFrontierSurfaceView {
+            workspace_id: "sharbh-main".to_owned(),
+            repo_head_short: "e2bd4ded".to_owned(),
+            frame_count: 2,
+            signature_verified: false,
+            airgap_enforced: false,
+        };
+        assert!(posture.apply_optical_frontier(sheet).is_ok());
+
+        let before = posture.optical_frontier_summary().unwrap_or_default();
+        assert!(!before.contains(" AIRGAP"));
+        assert!(
+            !posture
+                .posture_badge_lines()
+                .iter()
+                .any(|l| l.contains(" AIRGAP"))
+        );
+
+        posture.airgap.egress_tier = EgressTier::AirgapLocal;
+        let after = posture.optical_frontier_summary().unwrap_or_default();
+        assert!(after.contains(" AIRGAP"));
+        assert!(
+            posture
+                .posture_badge_lines()
+                .iter()
+                .any(|l| l.contains(" AIRGAP"))
+        );
     }
 
     #[test]
