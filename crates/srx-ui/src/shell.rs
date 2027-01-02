@@ -148,6 +148,8 @@ pub struct DesktopShell {
     pub pointer_capture: srx_kit::PointerCapture,
     pub focus_modality: srx_kit::FocusModality,
     last_orca_import_preview: Option<crate::OrcaImportPreview>,
+    standalone_app_mode: Option<crate::app_mode::StandaloneAppMode>,
+    runtime_posture: crate::app_mode::RuntimePosture,
 }
 
 fn default_tv_grid() -> NormalizedTileGrid {
@@ -275,7 +277,37 @@ impl DesktopShell {
             pointer_capture: srx_kit::PointerCapture::new(),
             focus_modality: srx_kit::FocusModality::Programmatic,
             last_orca_import_preview: None,
+            standalone_app_mode: None,
+            runtime_posture: crate::app_mode::RuntimePosture::AdeCedarSandbox,
         }
+    }
+
+    /// Configures a standalone multicall `--app` mode and explicit runtime posture badge.
+    pub fn set_standalone_app(
+        &mut self,
+        mode: crate::app_mode::StandaloneAppMode,
+        posture: crate::app_mode::RuntimePosture,
+    ) {
+        self.standalone_app_mode = Some(mode);
+        self.runtime_posture = posture;
+    }
+
+    /// Returns the active standalone multicall mode, if launched via `--app`.
+    #[must_use]
+    pub const fn standalone_app_mode(&self) -> Option<crate::app_mode::StandaloneAppMode> {
+        self.standalone_app_mode
+    }
+
+    /// Returns the active runtime posture displayed in shell chrome.
+    #[must_use]
+    pub const fn runtime_posture(&self) -> &crate::app_mode::RuntimePosture {
+        &self.runtime_posture
+    }
+
+    /// Returns the canonical posture disclosure badge label (`design/apps.md` §4).
+    #[must_use]
+    pub const fn posture_badge_label(&self) -> &'static str {
+        self.runtime_posture.badge_label()
     }
 
     /// Parses `orca.yaml` passively and caches the fail-closed preview without opening drawers.

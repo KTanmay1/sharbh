@@ -423,6 +423,42 @@ pub fn run_native_window_with_surface_config(
     org_mdm_min_opacity_pct: Option<u8>,
     safe_graphics: bool,
 ) -> Result<(), String> {
+    run_native_window_with_app_mode(
+        state_dir,
+        workspace_root,
+        kiosk_tv,
+        theme_id,
+        cvd_safe,
+        font_profile,
+        backdrop_mode,
+        requested_profile,
+        requested_level_pct,
+        chrome_opacity_pct,
+        org_mdm_min_opacity_pct,
+        safe_graphics,
+        None,
+        crate::app_mode::RuntimePosture::AdeCedarSandbox,
+    )
+}
+
+#[cfg(feature = "gpui-native")]
+#[allow(clippy::too_many_arguments)]
+pub fn run_native_window_with_app_mode(
+    state_dir: Option<PathBuf>,
+    workspace_root: Option<PathBuf>,
+    kiosk_tv: bool,
+    theme_id: ThemeId,
+    cvd_safe: bool,
+    font_profile: Option<String>,
+    backdrop_mode: srx_kit::BackdropMode,
+    requested_profile: Option<srx_proto::FidelityProfile>,
+    requested_level_pct: Option<u8>,
+    chrome_opacity_pct: Option<u8>,
+    org_mdm_min_opacity_pct: Option<u8>,
+    safe_graphics: bool,
+    app_mode: Option<crate::app_mode::StandaloneAppMode>,
+    posture: crate::app_mode::RuntimePosture,
+) -> Result<(), String> {
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
@@ -530,6 +566,9 @@ pub fn run_native_window_with_surface_config(
                             }
                         }
                         view.set_focus_handle(handle.clone());
+                        if let Some(mode) = app_mode {
+                            view.shell.set_standalone_app(mode, posture.clone());
+                        }
                         view.bootstrap_interactive_window();
                         let open_ms = boot_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
                         view.shell.record_boot_phase_ms("window_open", open_ms);

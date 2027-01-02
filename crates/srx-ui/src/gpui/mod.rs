@@ -10,6 +10,7 @@ pub mod code;
 pub mod composer;
 pub mod daemon_bridge;
 pub mod diff;
+pub mod direct_surface;
 pub mod editor;
 pub mod input;
 pub mod inspector;

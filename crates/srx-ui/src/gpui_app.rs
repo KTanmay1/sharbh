@@ -68,7 +68,7 @@ pub use crate::gpui::state::{
 pub use crate::gpui::window::{
     NativeBenchOptions, run_native_bench, run_native_window, run_native_window_with_fonts,
     run_native_window_with_morph, run_native_window_with_morph_level,
-    run_native_window_with_surface_config,
+    run_native_window_with_app_mode, run_native_window_with_surface_config,
 };
 pub use crate::gpui::window::{
     WindowReopenSnapshot, native_backend_label, resolve_native_window_background,
@@ -333,6 +333,8 @@ pub struct SharbhDesktopView {
     pub(crate) hotexit_owner_lock: srx_sys::AdvisoryFileLock,
     /// Whether this window currently holds the owner lock. A non-owner retries it at each tick.
     pub(crate) hotexit_is_owner: bool,
+    /// Optional safe seqlock-copied `DirectSurfaceSlot` bridge for custom GPUI element painting.
+    pub direct_surface: Option<std::rc::Rc<std::cell::RefCell<crate::app_mode::DirectSurfaceBridge>>>,
 }
 
 /// Canonical profile string for the per-workspace desktop hot-exit journal.
@@ -1173,6 +1175,7 @@ impl SharbhDesktopView {
             hotexit_autosave_running: false,
             hotexit_owner_lock,
             hotexit_is_owner,
+            direct_surface: None,
         };
         if !defer_initial_sync {
             let live = view.shell.live_state();

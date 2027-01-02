@@ -1252,6 +1252,36 @@ pub fn render_status_bar(
                         .into_any_element(),
                 });
             }
+            if !narrow_desktop || view.shell.standalone_app_mode().is_some() {
+                let posture_label = view.shell.posture_badge_label();
+                let posture_text = if let Some(mode) = view.shell.standalone_app_mode() {
+                    format!("{posture_label} ({})", mode.as_str())
+                } else {
+                    posture_label.to_owned()
+                };
+                let is_standalone = view.shell.standalone_app_mode().is_some();
+                right_entries.push(OverflowBarEntry {
+                    id: "posture-badge",
+                    min_width_px: 132,
+                    priority: if is_standalone { 1 } else { 5 },
+                    element: div()
+                        .id("status-posture-badge")
+                        .debug_selector(|| "status-posture-badge".to_owned())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .rounded(px(status_chip_r))
+                        .text_color(rgba8(if is_standalone {
+                            chrome.status_warn
+                        } else {
+                            chrome.fg_muted
+                        }))
+                        .child(posture_text)
+                        .into_any_element(),
+                });
+            }
             if let Some(label) = mesh_badge {
                 right_entries.push(OverflowBarEntry {
                     id: "mesh-badge",

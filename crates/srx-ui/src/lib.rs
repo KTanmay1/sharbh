@@ -4,6 +4,7 @@
 //! Desktop and TV kiosk `StranglerSeam` shell for Sharbh (`ADR-0001`, `specs/surfaces.md`).
 
 pub mod antigravity;
+pub mod app_mode;
 pub mod backend;
 pub mod daemon;
 pub mod fonts;
@@ -31,6 +32,11 @@ pub mod zed_delta;
 pub mod zed_runtime;
 
 pub use antigravity::AntigravityDeskState;
+pub use app_mode::{
+    DirectSurfaceBridge, MAX_LOOPBACK_ORIGIN_BYTES, MAX_OFFLINE_CHAT_FILE_BYTES,
+    MountedStandaloneEngine, RuntimePosture, StandaloneAppMode, StandaloneAppSession,
+    validate_pinned_loopback_origin,
+};
 pub use backend::{
     ACTIVE_TICK_HZ, GPU_RESET_TRIP_COUNT, GPU_RESET_WINDOW_SECS, GpuBackend, GpuCircuitBreaker,
     GpuiSurfaceBackend, HEADLESS_FRAME_HEIGHT, HEADLESS_FRAME_WIDTH, HeadlessDesktopBackend,

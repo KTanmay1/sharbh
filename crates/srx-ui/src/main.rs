@@ -88,6 +88,9 @@ fn print_help() {
     println!(
         "  srx-ui --native-bench [--width <PX>] [--height <PX>] [--frames <N>] [--theme <slug>] [--json] [--fidelity-profile <auto|f0..f5|plain|solid|flat|balanced|layered|optical>] [--backdrop-mode <auto|vibrancy|opaque>]"
     );
+    println!(
+        "  srx-ui --app <terminal|editor|chat|browser> [--attach-daemon] [--allow-loopback-origin <http://127.0.0.1:PORT>] [--chat-file <path>] [--smoke-render]"
+    );
     println!("  srx-ui --live-status --state-dir <path> [--json] [--kiosk-tv]");
     println!("  srx-ui --version | --help");
     println!(
@@ -262,6 +265,10 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
     let mut cvd_safe = false;
     let mut ui_state_path: Option<PathBuf> = None;
     let mut srxcap_dir: Option<PathBuf> = None;
+    let mut app_mode: Option<srx_ui::StandaloneAppMode> = None;
+    let mut attach_daemon = false;
+    let mut allow_loopback_origin: Option<String> = None;
+    let mut chat_files: Vec<PathBuf> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -397,6 +404,36 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
                 srxcap_dir = Some(PathBuf::from(dir));
                 i += 1;
             }
+            "--app" => {
+                let Some(raw) = args.get(i + 1) else {
+                    return Err("missing value for --app".to_owned());
+                };
+                validate_cli_value(raw, "--app")?;
+                app_mode = Some(srx_ui::StandaloneAppMode::parse_str(raw).ok_or_else(|| {
+                    format!(
+                        "invalid --app value '{}': expected terminal, editor, chat, or browser",
+                        sanitize_err_token(raw)
+                    )
+                })?);
+                i += 1;
+            }
+            "--attach-daemon" => attach_daemon = true,
+            "--allow-loopback-origin" => {
+                let Some(raw) = args.get(i + 1) else {
+                    return Err("missing value for --allow-loopback-origin".to_owned());
+                };
+                validate_cli_value(raw, "--allow-loopback-origin")?;
+                allow_loopback_origin = Some(raw.clone());
+                i += 1;
+            }
+            "--chat-file" => {
+                let Some(raw) = args.get(i + 1) else {
+                    return Err("missing value for --chat-file".to_owned());
+                };
+                validate_cli_value(raw, "--chat-file")?;
+                chat_files.push(PathBuf::from(raw));
+                i += 1;
+            }
             other if is_macos_launch_psn_arg(other) => {}
             other => {
                 return Err(format!("unknown argument: {}", sanitize_err_token(other)));
@@ -461,6 +498,65 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
     }
 
     let explicit_headless = smoke_render || headless_bench || live_status;
+    if let Some(mode) = app_mode {
+        let ws_root = workspace_root
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| ".".to_owned());
+        let chat_refs: Vec<&std::path::Path> = chat_files.iter().map(PathBuf::as_path).collect();
+        let session = srx_ui::StandaloneAppSession::mount(
+            mode,
+            attach_daemon,
+            allow_loopback_origin.as_deref(),
+            &ws_root,
+            &chat_refs,
+        )?;
+        #[cfg(feature = "gpui-native")]
+        if open_window || !explicit_headless {
+            let ws = resolve_default_workspace(
+                workspace_root,
+                std::env::current_dir().ok(),
+                std::env::var_os("HOME").map(PathBuf::from),
+            );
+            let effective_state_dir = if attach_daemon {
+                state_dir.or_else(srx_ui::default_ui_state_dir)
+            } else {
+                None
+            };
+            if attach_daemon
+                && let (Some(dir), Some(ws_path)) = (effective_state_dir.as_deref(), ws.as_deref())
+            {
+                let _ = srx_ui::ensure_desktop_daemon_running(dir, ws_path);
+            }
+            return srx_ui::gpui_app::run_native_window_with_app_mode(
+                effective_state_dir,
+                ws,
+                kiosk_tv,
+                theme_id,
+                resolved_cvd_safe,
+                requested_font_profile,
+                backdrop_mode,
+                requested_profile,
+                requested_level_pct,
+                surface_cfg.chrome_opacity_pct,
+                surface_cfg.org_mdm_min_opacity_pct,
+                surface_cfg.safe_graphics,
+                Some(mode),
+                session.posture,
+            );
+        }
+        #[cfg(not(feature = "gpui-native"))]
+        if open_window {
+            return Err(
+                "native window mode requires srx-ui built with --features gpui-native".to_owned(),
+            );
+        }
+        println!("{}", session.smoke_summary_line());
+        return Ok(());
+    }
+    if allow_loopback_origin.is_some() {
+        return Err("--allow-loopback-origin requires --app browser".to_owned());
+    }
     #[cfg(feature = "gpui-native")]
     if open_window || !explicit_headless {
         let ws = resolve_default_workspace(

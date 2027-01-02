@@ -10854,6 +10854,7 @@ dependencies = [
  "srx-policy",
  "srx-proto",
  "srx-pty",
+ "srx-pty-sys",
  "srx-sys",
  "thiserror 2.0.21",
 ]
