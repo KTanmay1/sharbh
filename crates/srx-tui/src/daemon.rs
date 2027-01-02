@@ -455,7 +455,6 @@ pub struct DaemonBridge {
     conn: std::sync::Arc<std::sync::Mutex<Option<LocalRpcClient>>>,
     #[cfg(unix)]
     quota_pool_cache: std::sync::Arc<std::sync::Mutex<Option<(u64, srx_proto::PoolStatusResp)>>>,
-    #[cfg(unix)]
     pty_cursors: std::sync::Arc<
         std::sync::Mutex<std::collections::BTreeMap<String, srx_kit::TerminalCursorTracker>>,
     >,
@@ -480,7 +479,6 @@ impl DaemonBridge {
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             #[cfg(unix)]
             quota_pool_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(unix)]
             pty_cursors: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::BTreeMap::new(),
             )),
@@ -2383,6 +2381,11 @@ impl DaemonBridge {
     #[cfg(unix)]
     pub fn usage_summary(&self) -> Result<srx_proto::UsageSummaryResp, String> {
         self.call_json_empty(srx_proto::CMD_USAGE_SUMMARY)
+    }
+
+    #[cfg(not(unix))]
+    pub fn usage_summary(&self) -> Result<srx_proto::UsageSummaryResp, String> {
+        Err("UDS daemon bridge is only available on Unix".to_owned())
     }
 
     #[cfg(unix)]

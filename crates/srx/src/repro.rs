@@ -215,7 +215,8 @@ fn sanitize_and_check_twin_json(
 #[cfg(unix)]
 use crate::client::{rpc_call_structured, rpc_call_structured_with_ext_caps};
 #[cfg(unix)]
-use crate::{default_state_dir, print_or_json};
+use crate::default_state_dir;
+use crate::print_or_json;
 
 /// Subcommands under `srx reproduce`.
 #[derive(Debug, Clone, Subcommand)]

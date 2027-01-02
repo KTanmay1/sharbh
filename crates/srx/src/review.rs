@@ -2,7 +2,6 @@
 
 #[cfg(unix)]
 use crate::client::{rpc_call_raw_with_ext_caps, rpc_call_structured};
-#[cfg(unix)]
 use crate::default_state_dir;
 use crate::print_or_json;
 use clap::Subcommand;
