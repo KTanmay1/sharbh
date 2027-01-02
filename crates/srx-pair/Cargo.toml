@@ -1,0 +1,30 @@
+[package]
+name = "srx-pair"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "LAN TLS front for phone, tablet, and LAN browser pair."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "srx-pair"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+srx-proto = { workspace = true, features = ["std"] }
+srx-policy = { workspace = true }
+srx-mobile = { workspace = true }
+rustls = { workspace = true }
+rcgen = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true }
+postcard = { workspace = true, features = ["use-std"] }

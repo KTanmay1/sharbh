@@ -10489,6 +10489,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "srx-lsp"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "srx-editor",
+ "srx-policy",
+ "srx-proto",
+ "srx-sandbox",
+ "srx-sys",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "srx-mcp"
 version = "0.0.1"
 dependencies = [
@@ -10555,6 +10570,21 @@ dependencies = [
  "srx-store",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "srx-pair"
+version = "0.0.1"
+dependencies = [
+ "postcard",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "srx-mobile",
+ "srx-policy",
+ "srx-proto",
 ]
 
 [[package]]

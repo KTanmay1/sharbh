@@ -17,7 +17,7 @@ use std::path::Path;
 
 const MAX_ARCH_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Canonical 44-crate workspace layer assignment (`L0` = `0` .. `L4` = `4`).
+/// Canonical 46-crate workspace layer assignment (`L0` = `0` .. `L4` = `4`).
 pub const LAYER_MAP: &[(&str, u8)] = &[
     // L0 — Micro-Kernel (11 crates)
     ("srx-proto-sys", 0),
@@ -42,7 +42,7 @@ pub const LAYER_MAP: &[(&str, u8)] = &[
     ("srx-kit", 1),
     ("srx-tui", 1),
     ("srx", 1),
-    // L2 — Rooms, Workbench, Extensions (8 crates)
+    // L2 — Rooms, Workbench, Extensions (9 crates)
     ("srx-oracle", 2),
     ("srx-dream", 2),
     ("srx-mcp", 2),
@@ -51,12 +51,14 @@ pub const LAYER_MAP: &[(&str, u8)] = &[
     ("srx-index", 2),
     ("srx-ui", 2),
     ("srx-debug", 2),
-    // L3 — Thin Surfaces and Sync (5 crates)
+    ("srx-lsp", 2),
+    // L3 — Thin Surfaces and Sync (6 crates)
     ("srx-relay", 3),
     ("srx-web", 3),
     ("srx-mobile", 3),
     ("srx-remote", 3),
     ("srx-telemetry", 3),
+    ("srx-pair", 3),
     // L4 — Capability Packs and Harness (10 crates)
     ("srx-voice", 4),
     ("srx-webview", 4),
@@ -722,8 +724,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layer_map_has_exact_44_crates_with_no_duplicates() {
-        assert_eq!(LAYER_MAP.len(), 44);
+    fn layer_map_has_exact_46_crates_with_no_duplicates() {
+        assert_eq!(LAYER_MAP.len(), 46);
         let mut counts = [0usize; 5];
         let mut seen = BTreeSet::new();
         for &(name, layer) in LAYER_MAP {
@@ -731,7 +733,7 @@ mod tests {
             assert!((layer as usize) < 5, "invalid layer for {name}: {layer}");
             counts[layer as usize] += 1;
         }
-        assert_eq!(counts, [11, 10, 8, 5, 10]);
+        assert_eq!(counts, [11, 10, 9, 6, 10]);
     }
 
     #[test]

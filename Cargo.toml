@@ -31,7 +31,9 @@ members = [
     "crates/srx-index-sys",
     "crates/srx-onnx",
     "crates/srx-index",
+    "crates/srx-lsp",
     "crates/srx-web",
+    "crates/srx-pair",
     "crates/srx-dream",
     "crates/srx-bots",
     "crates/srx-webview",
@@ -134,6 +136,8 @@ srx-index-sys = { path = "crates/srx-index-sys", version = "0.0.1" }
 srx-onnx = { path = "crates/srx-onnx", version = "0.0.1" }
 srx-web = { path = "crates/srx-web", version = "0.0.1" }
 srx-mobile = { path = "crates/srx-mobile", version = "0.0.1" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto", "pem"] }
 srx-bots = { path = "crates/srx-bots", version = "0.0.1" }
 srx-wasm = { path = "crates/srx-wasm", version = "0.0.1" }
 srx-webview = { path = "crates/srx-webview", version = "0.0.1", default-features = false }
