@@ -1749,6 +1749,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Hardens remaining srx-xtask production file writes with atomic nofollow I/O (ff10d9503), gates mmap and ring FFI tests with bounded table cells under Miri (e748414ae), and bumps the mandrh submodule for K36 CPTR_EL2.TFP lazy FP/SIMD isolation (9d0e440b2).",
         local_cmd: "cargo test -p srx-xtask --lib",
     },
+    Act1ProofAnchor {
+        title: "632 Verified Papers (420 PR, 752 Claims), 1,240 Dossiers (Kitesurf), & First-Party srx-webview HTML Engine",
+        commit_ref: "94404277a",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 12 peer-reviewed T1 adopt DOIs to reach 632 verified research papers, 420 peer-reviewed, and 752 claims with strict floors >=49 papers, >=34 peer-reviewed, >=35 recent, and >=13 adopt per domain (71186431c, 94404277a), and adds the first-party Html engine in srx-webview with the Kitesurf Interop dossier (28da0084c, 1,240 dossiers).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "srx-lsp & srx-pair Daily-Loop Workers, Wave 42-43 (196 Games Cyber Sweep), & Track-Grouped Flagship Hubs",
+        commit_ref: "f430d3511",
+        anchor_rel: "crates/srx-lsp/src/lib.rs",
+        boundary: "Adds srx-lsp and srx-pair daily-loop workspace workers (f430d3511), ships Wave 42 Pipe 192-game quartet parity and Wave 43 Cyber Sweep Kata 49 (ee4e58e07, 196 games), and groups flagship hubs by engineering track with diversified Wave 35-42 narratives (dcb46458e).",
+        local_cmd: "cargo test -p srx-lsp --lib",
+    },
+    Act1ProofAnchor {
+        title: "Layer 0 srx-kit chat_dag & kit-ade Split, Live AirgapLocal Overrides, & 2-of-3 CVE Ed25519 Ingress Gate",
+        commit_ref: "d5035ad38",
+        anchor_rel: "crates/srx-kit/src/lib.rs",
+        boundary: "Extracts Layer 0 chat_dag, pulldown-cmark IR, hooks, and kit-shell/kit-ade split and graduates srx-kit in Wave 1D wall check (024a0e9fd, 18f8aea39, d5035ad38), enforces live AirgapLocal overrides across srx-web, srx-tui, and srx-ui (08d5777e1, 2fd9a67e1), and enforces 2-of-3 CVE advisory and Ed25519 bot trigger verification with opt-in offline usage rollups (ddae24a97, 3ca26e502).",
+        local_cmd: "cargo test -p srx-kit --lib",
+    },
+    Act1ProofAnchor {
+        title: "Native step35/laguna/gpt2 GGUF, Pure-Rust LaTeX & Live @eN Browser Refs, & Mandrh K38 Submodule Bump",
+        commit_ref: "5245dc9ad",
+        anchor_rel: "crates/srx-llm/src/lib.rs",
+        boundary: "Adds native step35, laguna, and gpt2 GGUF support in srx-llm (5245dc9ad), adds pure-Rust LaTeX math rendering, bounded CSV/TSV previews, live Tier A PNG viewport with async clickable @eN refs, and Prangri empty-state presenters in srx-ui (841644c30, a8b930072, ecd72bb9b), adds sandbox StderrRingBuffer and editor host store (a2342386c, 763d78816), and bumps mandrh to K38 GICH maintenance IRQ (c412e0872).",
+        local_cmd: "cargo test -p srx-llm --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1795,7 +1823,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 248);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 252);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2105,6 +2133,11 @@ mod tests {
             "Prangri widget presenters",
             "ConfigSyncScope",
             "CPTR_EL2.TFP",
+            "632 verified research papers",
+            "1,240 dossiers",
+            "srx-lsp and srx-pair",
+            "Cyber Sweep",
+            "step35, laguna, and gpt2",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
