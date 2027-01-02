@@ -806,3 +806,25 @@ fn desktop_posture_badges_and_identity_detail_enforce_live_airgap_override() {
         "detail lines were:\n{detail_lines}"
     );
 }
+
+#[test]
+fn desktop_proximity_disclosures_reject_whitespace_only_disclosures() {
+    let mut shell = DesktopShell::new(
+        Box::new(HeadlessDesktopBackend::default()),
+        false,
+        ThemeId::SharbhDark,
+    );
+    shell.set_airgap_posture(EgressTier::LanVpnMesh, HostRadioAdvisory::Clear);
+
+    shell.set_proximity_view(ProximitySurfaceView::active(600, None));
+    shell.proximity_view.hostname_exposure_warning = "   ".to_owned();
+    assert!(shell.proximity_disclosures().is_empty());
+
+    shell.set_proximity_view(ProximitySurfaceView::active(600, None));
+    shell.proximity_view.controller_power_disclosure = "   ".to_owned();
+    assert!(shell.proximity_disclosures().is_empty());
+
+    shell.set_proximity_view(ProximitySurfaceView::active(600, None));
+    shell.proximity_view.oversize_fallback_hint = "   ".to_owned();
+    assert!(shell.proximity_disclosures().is_empty());
+}

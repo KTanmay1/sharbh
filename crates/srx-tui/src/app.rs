@@ -2019,7 +2019,7 @@ impl TuiApp {
         let power =
             Self::sanitize_single_line_badge(&self.proximity_view.controller_power_disclosure);
         let hint = Self::sanitize_single_line_badge(&self.proximity_view.oversize_fallback_hint);
-        if warn.is_empty() || power.is_empty() || hint.is_empty() {
+        if warn.trim().is_empty() || power.trim().is_empty() || hint.trim().is_empty() {
             return None;
         }
         let base = format!(

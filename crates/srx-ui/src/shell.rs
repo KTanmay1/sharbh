@@ -800,7 +800,7 @@ impl DesktopShell {
             Self::sanitize_single_line_badge(&self.proximity_view.controller_power_disclosure);
         let fallback =
             Self::sanitize_single_line_badge(&self.proximity_view.oversize_fallback_hint);
-        if hostname.is_empty() || power.is_empty() || fallback.is_empty() {
+        if hostname.trim().is_empty() || power.trim().is_empty() || fallback.trim().is_empty() {
             return Vec::new();
         }
         let mut lines = vec![

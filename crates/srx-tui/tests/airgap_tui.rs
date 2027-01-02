@@ -838,3 +838,21 @@ fn tui_header_and_identity_detail_enforce_live_airgap_override_and_trim_blank_ba
     );
     Ok(())
 }
+
+#[test]
+fn tui_proximity_disclosure_line_rejects_whitespace_only_disclosures() {
+    let mut app = TuiApp::new();
+    app.set_airgap_posture(EgressTier::LanVpnMesh, HostRadioAdvisory::Clear);
+
+    app.set_proximity_view(ProximitySurfaceView::active(600, None));
+    app.proximity_view.hostname_exposure_warning = "   ".to_owned();
+    assert_eq!(app.proximity_disclosure_line(), None);
+
+    app.set_proximity_view(ProximitySurfaceView::active(600, None));
+    app.proximity_view.controller_power_disclosure = "   ".to_owned();
+    assert_eq!(app.proximity_disclosure_line(), None);
+
+    app.set_proximity_view(ProximitySurfaceView::active(600, None));
+    app.proximity_view.oversize_fallback_hint = "   ".to_owned();
+    assert_eq!(app.proximity_disclosure_line(), None);
+}
