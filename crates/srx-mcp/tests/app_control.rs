@@ -116,7 +116,7 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
             .and_then(|v| v.get("tools"))
             .and_then(|t| t.as_array())
             .map(Vec::len),
-        Some(43)
+        Some(49)
     );
     let sess_list = server.handle_jsonrpc(
         &JsonRpcRequest::new(
@@ -330,7 +330,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert!(resps[1]["result"].is_object());
     assert_eq!(
         resps[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(43)
+        Some(49)
     );
     assert_eq!(resps[3]["result"]["isError"].as_bool(), Some(false));
     assert!(resps[4]["error"].is_object());
@@ -391,7 +391,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(airgap_resps.len(), 2);
     assert_eq!(
         airgap_resps[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(43)
+        Some(49)
     );
     assert!(
         airgap_resps[1]["error"]["message"]
@@ -1657,6 +1657,102 @@ fn diff_comments_customizations_and_diag_tools_enforce_policy_and_validation()
     )?;
     assert_eq!(resolved["updated"].as_bool(), Some(true));
     assert_eq!(resolved["resolved"].as_bool(), Some(true));
+
+    Ok(())
+}
+
+#[test]
+fn workspace_status_fork_bg_tasks_and_machines_enforce_policy_and_bounds() -> Result<(), McpError> {
+    let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
+    let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
+    let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
+
+    assert!(server.call_tool("srx.bg_tasks.summary", &json!({}), &plan).is_ok());
+    assert!(server.call_tool("srx.machine.list", &json!({}), &plan).is_ok());
+
+    let wt = server.call_tool(
+        "srx.worktree.create",
+        &json!({"slug": "ws-wt", "base_ref": "main"}),
+        &build,
+    )?;
+    let wt_id = wt["worktree_id"].as_str().unwrap_or_default().to_owned();
+
+    // Read-only workspace & status tools succeed in Plan mode.
+    let status = server.call_tool("srx.worktree.status", &json!({"worktree_id": wt_id}), &plan)?;
+    assert_eq!(status["exists"].as_bool(), Some(true));
+    assert!(
+        server
+            .call_tool("srx.workspace.file_list", &json!({"worktree_id": wt_id}), &plan)
+            .is_ok()
+    );
+    assert!(
+        server
+            .call_tool(
+                "srx.workspace.file_read",
+                &json!({"worktree_id": wt_id, "rel_path": "README.md"}),
+                &plan
+            )
+            .is_ok()
+    );
+
+    // Traversal and range bounds rejected fail-closed.
+    for (tool, args) in [
+        (
+            "srx.workspace.file_list",
+            json!({"worktree_id": wt_id, "rel_dir": "../secret"}),
+        ),
+        (
+            "srx.workspace.file_list",
+            json!({"worktree_id": wt_id, "limit": 0}),
+        ),
+        (
+            "srx.workspace.file_list",
+            json!({"worktree_id": wt_id, "limit": 513}),
+        ),
+        (
+            "srx.workspace.file_read",
+            json!({"worktree_id": wt_id, "rel_path": "/etc/passwd"}),
+        ),
+        (
+            "srx.workspace.file_read",
+            json!({"worktree_id": wt_id, "rel_path": "a.rs", "max_bytes": 0}),
+        ),
+        (
+            "srx.workspace.file_read",
+            json!({"worktree_id": wt_id, "rel_path": "a.rs", "max_bytes": 70000}),
+        ),
+        ("srx.bg_tasks.summary", json!({"limit": 201})),
+    ] {
+        assert!(
+            matches!(
+                server.call_tool(tool, &args, &plan),
+                Err(McpError::FrameInvalid { .. })
+            ),
+            "expected FrameInvalid for {tool} with {args}"
+        );
+    }
+
+    // Session fork denied in Plan mode, succeeds in-place and isolated in Build mode.
+    assert!(matches!(
+        server.call_tool("srx.session.fork", &json!({"session_id": "sess-1"}), &plan),
+        Err(McpError::PolicyDenied { .. })
+    ));
+    let in_place = server.call_tool(
+        "srx.session.fork",
+        &json!({"session_id": "sess-1", "turn_index": 2}),
+        &build,
+    )?;
+    assert!(in_place["worktree_slug"].is_null());
+    let isolated = server.call_tool(
+        "srx.session.fork",
+        &json!({
+            "session_id": "sess-1",
+            "isolated_worktree": true,
+            "worktree_slug": "fork-iso"
+        }),
+        &build,
+    )?;
+    assert_eq!(isolated["worktree_slug"].as_str(), Some("fork-iso"));
 
     Ok(())
 }

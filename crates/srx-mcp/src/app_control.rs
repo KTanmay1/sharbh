@@ -323,6 +323,42 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
         action_risk: ActionRisk::ReadOnly,
     },
+    ToolSpec {
+        name: "srx.workspace.file_list",
+        summary: "List immediate entries in a worktree directory (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id"],"properties":{"worktree_id":{"type":"string"},"rel_dir":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":512},"cursor":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.workspace.file_read",
+        summary: "Read a bounded scrubbed UTF-8 slice of a worktree file (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id","rel_path"],"properties":{"worktree_id":{"type":"string"},"rel_path":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_bytes":{"type":"integer","minimum":1,"maximum":65536}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.worktree.status",
+        summary: "Return Git status metadata for a worktree (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id"],"properties":{"worktree_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.session.fork",
+        summary: "Fork a session in place or into an isolated worktree.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"},"turn_index":{"type":"integer","minimum":0},"isolated_worktree":{"type":"boolean"},"worktree_slug":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.bg_tasks.summary",
+        summary: "Summarize active and failed background tasks (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{"include_completed":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.machine.list",
+        summary: "List configured remote SSH, WSL, relay, or iroh machines (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
 ];
 
 /// Returns `true` when `key` is malformed or protected by `SafetyCapsuleLock` rules.
@@ -914,6 +950,92 @@ pub struct AppControlDiagSummary {
     pub cedar_schema_valid: bool,
 }
 
+/// One directory entry returned by `srx.workspace.file_list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorkspaceFileEntry {
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+}
+
+/// Directory listing returned by `srx.workspace.file_list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorkspaceFileList {
+    pub entries: Vec<AppControlWorkspaceFileEntry>,
+    pub next_cursor: Option<String>,
+    pub truncated: bool,
+}
+
+/// Bounded UTF-8 file slice returned by `srx.workspace.file_read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorkspaceFileRead {
+    pub rel_path: String,
+    pub offset: u64,
+    pub total_bytes: u64,
+    pub eof: bool,
+    pub content_utf8: String,
+}
+
+/// Git status summary returned by `srx.worktree.status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorktreeStatus {
+    pub worktree_id: String,
+    pub slug: String,
+    pub branch: String,
+    pub path: String,
+    pub exists: bool,
+    pub dirty_files: u32,
+    pub head_oid: Option<String>,
+}
+
+/// Fork result returned by `srx.session.fork`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlSessionForkResult {
+    pub new_session_id: String,
+    pub parent_session_id: String,
+    pub turn_index: Option<u32>,
+    pub workspace_path: String,
+    pub worktree_slug: Option<String>,
+}
+
+/// One background task entry returned by `srx.bg_tasks.summary`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlBgTaskEntry {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub state: String,
+    pub failed: bool,
+}
+
+/// Background task rollup returned by `srx.bg_tasks.summary`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlBgTasksSummary {
+    pub active_count: u16,
+    pub failed_count: u16,
+    pub entries: Vec<AppControlBgTaskEntry>,
+    pub truncated: bool,
+}
+
+/// Configured remote machine summary returned by `srx.machine.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlMachineInfo {
+    pub machine_id: String,
+    pub label: String,
+    pub transport: String,
+    pub host: String,
+    pub user: Option<String>,
+    pub verified: bool,
+}
+
 /// Delegated subagent summary returned by `srx.subagent.list/spawn`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1304,6 +1426,64 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.diag.bundle".to_owned(),
         })
     }
+    fn workspace_file_list(
+        &self,
+        _worktree_id: &str,
+        _rel_dir: &str,
+        _limit: u16,
+        _cursor: Option<&str>,
+    ) -> Result<AppControlWorkspaceFileList, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.workspace.file_list".to_owned(),
+        })
+    }
+    fn workspace_file_read(
+        &self,
+        _worktree_id: &str,
+        _rel_path: &str,
+        _offset: u64,
+        _max_bytes: u32,
+    ) -> Result<AppControlWorkspaceFileRead, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.workspace.file_read".to_owned(),
+        })
+    }
+    fn worktree_status(&self, _worktree_id: &str) -> Result<AppControlWorktreeStatus, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.worktree.status".to_owned(),
+        })
+    }
+    fn fork_session(
+        &self,
+        _session_id: &str,
+        _turn_index: Option<u32>,
+        _isolated_worktree: bool,
+        _worktree_slug: Option<&str>,
+    ) -> Result<AppControlSessionForkResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.session.fork".to_owned(),
+        })
+    }
+    fn bg_tasks_summary(
+        &self,
+        _include_completed: bool,
+        _limit: u16,
+    ) -> Result<AppControlBgTasksSummary, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.bg_tasks.summary".to_owned(),
+        })
+    }
+    fn list_machines(&self) -> Result<Vec<AppControlMachineInfo>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.machine.list".to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -1318,6 +1498,7 @@ struct InMemoryBackendState {
     approvals: Vec<AppControlApprovalInfo>,
     paired_devices: Vec<AppControlPairedDevice>,
     diff_comments: Vec<AppControlDiffComment>,
+    machines: Vec<AppControlMachineInfo>,
     skills: Vec<AppControlSkillInstallResult>,
     settings: BTreeMap<String, String>,
     threads: Vec<AppControlThreadInfo>,
@@ -2158,6 +2339,180 @@ impl AppControlBackend for InMemoryAppControlBackend {
             can_enforce_airgap_alone: true,
             cedar_schema_valid: true,
         })
+    }
+
+    fn workspace_file_list(
+        &self,
+        worktree_id: &str,
+        _rel_dir: &str,
+        _limit: u16,
+        _cursor: Option<&str>,
+    ) -> Result<AppControlWorkspaceFileList, McpError> {
+        let st = self.lock_state()?;
+        if !st
+            .worktrees
+            .iter()
+            .any(|w| w.worktree_id == worktree_id || w.slug == worktree_id)
+        {
+            return Err(McpError::FrameInvalid {
+                reason: format!("worktree not found: {worktree_id}"),
+            });
+        }
+        Ok(AppControlWorkspaceFileList {
+            entries: Vec::new(),
+            next_cursor: None,
+            truncated: false,
+        })
+    }
+
+    fn workspace_file_read(
+        &self,
+        worktree_id: &str,
+        rel_path: &str,
+        offset: u64,
+        _max_bytes: u32,
+    ) -> Result<AppControlWorkspaceFileRead, McpError> {
+        let st = self.lock_state()?;
+        if !st
+            .worktrees
+            .iter()
+            .any(|w| w.worktree_id == worktree_id || w.slug == worktree_id)
+        {
+            return Err(McpError::FrameInvalid {
+                reason: format!("worktree not found: {worktree_id}"),
+            });
+        }
+        Ok(AppControlWorkspaceFileRead {
+            rel_path: rel_path.to_owned(),
+            offset,
+            total_bytes: 0,
+            eof: true,
+            content_utf8: String::new(),
+        })
+    }
+
+    fn worktree_status(&self, worktree_id: &str) -> Result<AppControlWorktreeStatus, McpError> {
+        let st = self.lock_state()?;
+        let Some(wt) = st
+            .worktrees
+            .iter()
+            .find(|w| w.worktree_id == worktree_id || w.slug == worktree_id)
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("worktree not found: {worktree_id}"),
+            });
+        };
+        Ok(AppControlWorktreeStatus {
+            worktree_id: wt.worktree_id.clone(),
+            slug: wt.slug.clone(),
+            branch: format!("wt/{}", wt.slug),
+            path: format!("/virtual/worktrees/{}", wt.slug),
+            exists: true,
+            dirty_files: 0,
+            head_oid: None,
+        })
+    }
+
+    fn fork_session(
+        &self,
+        session_id: &str,
+        turn_index: Option<u32>,
+        isolated_worktree: bool,
+        worktree_slug: Option<&str>,
+    ) -> Result<AppControlSessionForkResult, McpError> {
+        let mut st = self.lock_state()?;
+        Self::check_cap(st.sessions.len(), "sessions")?;
+        let new_session_id = Self::next_id(&mut st, "sess");
+        let (workspace_path, slug_out) = if isolated_worktree {
+            Self::check_cap(st.worktrees.len(), "worktrees")?;
+            let slug = worktree_slug
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("fork-{new_session_id}"));
+            let wt_id = Self::next_id(&mut st, "wt");
+            st.worktrees.push(AppControlWorktreeInfo {
+                worktree_id: wt_id,
+                slug: slug.clone(),
+                base_ref: "HEAD".to_owned(),
+            });
+            (format!("/virtual/worktrees/{slug}"), Some(slug))
+        } else {
+            ("/virtual/workspace".to_owned(), None)
+        };
+        st.sessions.push(AppControlSessionInfo {
+            session_id: new_session_id.clone(),
+            name: format!("fork-{session_id}"),
+        });
+        Ok(AppControlSessionForkResult {
+            new_session_id,
+            parent_session_id: session_id.to_owned(),
+            turn_index,
+            workspace_path,
+            worktree_slug: slug_out,
+        })
+    }
+
+    fn bg_tasks_summary(
+        &self,
+        include_completed: bool,
+        limit: u16,
+    ) -> Result<AppControlBgTasksSummary, McpError> {
+        let st = self.lock_state()?;
+        let mut active_count = 0u16;
+        let mut failed_count = 0u16;
+        let mut entries = Vec::new();
+        for sa in &st.subagents {
+            let failed = sa.state.eq_ignore_ascii_case("failed");
+            let active = sa.state.eq_ignore_ascii_case("running")
+                || sa.state.eq_ignore_ascii_case("waiting");
+            if active {
+                active_count = active_count.saturating_add(1);
+            }
+            if failed {
+                failed_count = failed_count.saturating_add(1);
+            }
+            if !include_completed
+                && matches!(sa.state.as_str(), "killed" | "completed" | "stopped")
+            {
+                continue;
+            }
+            entries.push(AppControlBgTaskEntry {
+                id: sa.conversation_id.clone(),
+                kind: "subagent".to_owned(),
+                label: sa.role.clone(),
+                state: sa.state.clone(),
+                failed,
+            });
+        }
+        for sch in &st.schedule_records {
+            if sch.enabled {
+                active_count = active_count.saturating_add(1);
+            }
+            if !include_completed && !sch.enabled {
+                continue;
+            }
+            entries.push(AppControlBgTaskEntry {
+                id: sch.automation_id.clone(),
+                kind: "schedule".to_owned(),
+                label: sch.prompt_text.clone(),
+                state: if sch.enabled { "enabled" } else { "disabled" }.to_owned(),
+                failed: false,
+            });
+        }
+        let max_len = usize::from(limit);
+        let truncated = entries.len() > max_len;
+        if truncated {
+            entries.truncate(max_len);
+        }
+        Ok(AppControlBgTasksSummary {
+            active_count,
+            failed_count,
+            entries,
+            truncated,
+        })
+    }
+
+    fn list_machines(&self) -> Result<Vec<AppControlMachineInfo>, McpError> {
+        Ok(self.lock_state()?.machines.clone())
     }
 }
 
@@ -3226,6 +3581,153 @@ impl AppControlBackend for DaemonAppControlBackend {
             cedar_schema_valid: dto.cedar_schema_valid,
         })
     }
+
+    fn workspace_file_list(
+        &self,
+        worktree_id: &str,
+        rel_dir: &str,
+        limit: u16,
+        cursor: Option<&str>,
+    ) -> Result<AppControlWorkspaceFileList, McpError> {
+        let req = srx_proto::WorkspaceFileListReq {
+            worktree_id: worktree_id.to_owned(),
+            rel_dir: rel_dir.to_owned(),
+            limit,
+            cursor: cursor.map(str::to_owned),
+        };
+        let resp: srx_proto::WorkspaceFileListResp =
+            self.rpc_call(srx_proto::CMD_WORKSPACE_FILE_LIST, &req)?;
+        Ok(AppControlWorkspaceFileList {
+            entries: resp
+                .entries
+                .into_iter()
+                .map(|e| AppControlWorkspaceFileEntry {
+                    rel_path: scrub_text(&e.rel_path),
+                    is_dir: e.is_dir,
+                    size_bytes: e.size_bytes,
+                })
+                .collect(),
+            next_cursor: resp.next_cursor.map(|c| scrub_text(&c)),
+            truncated: resp.truncated,
+        })
+    }
+
+    fn workspace_file_read(
+        &self,
+        worktree_id: &str,
+        rel_path: &str,
+        offset: u64,
+        max_bytes: u32,
+    ) -> Result<AppControlWorkspaceFileRead, McpError> {
+        let req = srx_proto::WorkspaceFileReadReq {
+            worktree_id: worktree_id.to_owned(),
+            rel_path: rel_path.to_owned(),
+            offset,
+            max_bytes,
+        };
+        let resp: srx_proto::WorkspaceFileReadResp =
+            self.rpc_call(srx_proto::CMD_WORKSPACE_FILE_READ, &req)?;
+        Ok(AppControlWorkspaceFileRead {
+            rel_path: scrub_text(&resp.rel_path),
+            offset: resp.offset,
+            total_bytes: resp.total_bytes,
+            eof: resp.eof,
+            content_utf8: scrub_text(&resp.content_utf8),
+        })
+    }
+
+    fn worktree_status(&self, worktree_id: &str) -> Result<AppControlWorktreeStatus, McpError> {
+        let req = srx_proto::WorktreeStatusReq {
+            id: worktree_id.to_owned(),
+        };
+        let resp: srx_proto::WorktreeStatusResp =
+            self.rpc_call(srx_proto::CMD_WORKTREE_STATUS, &req)?;
+        Ok(AppControlWorktreeStatus {
+            worktree_id: resp.record.id,
+            slug: scrub_text(&resp.record.slug),
+            branch: scrub_text(&resp.record.branch),
+            path: scrub_text(&resp.record.path),
+            exists: resp.exists,
+            dirty_files: resp.dirty_files,
+            head_oid: resp.head_oid.map(|o| scrub_text(&o)),
+        })
+    }
+
+    fn fork_session(
+        &self,
+        session_id: &str,
+        turn_index: Option<u32>,
+        isolated_worktree: bool,
+        worktree_slug: Option<&str>,
+    ) -> Result<AppControlSessionForkResult, McpError> {
+        let req = srx_proto::SessionForkReq {
+            session_id: session_id.to_owned(),
+            turn_index,
+            isolated_worktree,
+            worktree_slug: worktree_slug.map(str::to_owned),
+        };
+        let resp: srx_proto::SessionForkResp =
+            self.rpc_call(srx_proto::CMD_SESSION_FORK, &req)?;
+        Ok(AppControlSessionForkResult {
+            new_session_id: resp.new_session_id,
+            parent_session_id: resp.parent_session_id,
+            turn_index: resp.turn_index,
+            workspace_path: scrub_text(&resp.workspace_path),
+            worktree_slug: resp.worktree_slug.map(|s| scrub_text(&s)),
+        })
+    }
+
+    fn bg_tasks_summary(
+        &self,
+        include_completed: bool,
+        limit: u16,
+    ) -> Result<AppControlBgTasksSummary, McpError> {
+        let req = srx_proto::BgTasksSummaryReq {
+            include_completed,
+            limit,
+        };
+        let resp: srx_proto::BgTasksSummaryResp =
+            self.rpc_call(srx_proto::CMD_BG_TASKS_SUMMARY, &req)?;
+        Ok(AppControlBgTasksSummary {
+            active_count: resp.active_count,
+            failed_count: resp.failed_count,
+            entries: resp
+                .entries
+                .into_iter()
+                .map(|e| AppControlBgTaskEntry {
+                    id: e.id,
+                    kind: match e.kind {
+                        srx_proto::BgTaskRollupKind::Run => "run",
+                        srx_proto::BgTaskRollupKind::Task => "task",
+                        srx_proto::BgTaskRollupKind::Schedule => "schedule",
+                        srx_proto::BgTaskRollupKind::Subagent => "subagent",
+                        srx_proto::BgTaskRollupKind::Process => "process",
+                    }
+                    .to_owned(),
+                    label: scrub_text(&e.label),
+                    state: scrub_text(&e.state),
+                    failed: e.failed,
+                })
+                .collect(),
+            truncated: resp.truncated,
+        })
+    }
+
+    fn list_machines(&self) -> Result<Vec<AppControlMachineInfo>, McpError> {
+        let rows: Vec<srx_proto::MachineRecord> =
+            self.rpc_call(srx_proto::CMD_MACHINE_LIST, &())?;
+        Ok(rows
+            .into_iter()
+            .map(|m| AppControlMachineInfo {
+                machine_id: m.machine_id,
+                label: scrub_text(&m.label),
+                transport: scrub_text(&m.transport),
+                host: scrub_text(&m.host),
+                user: m.user.map(|u| scrub_text(&u)),
+                verified: m.verified,
+            })
+            .collect())
+    }
 }
 
 fn map_diff_comment(r: srx_proto::DiffCommentRecord) -> AppControlDiffComment {
@@ -3504,6 +4006,68 @@ struct DiffCommentAddArgs {
 struct DiffCommentResolveArgs {
     annotation_id: String,
     resolved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceFileListArgs {
+    worktree_id: String,
+    #[serde(default)]
+    rel_dir: String,
+    #[serde(default = "default_file_list_limit")]
+    limit: u16,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+fn default_file_list_limit() -> u16 {
+    100
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceFileReadArgs {
+    worktree_id: String,
+    rel_path: String,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default = "default_file_read_max_bytes")]
+    max_bytes: u32,
+}
+
+fn default_file_read_max_bytes() -> u32 {
+    8192
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeStatusArgs {
+    worktree_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionForkArgs {
+    session_id: String,
+    #[serde(default)]
+    turn_index: Option<u32>,
+    #[serde(default)]
+    isolated_worktree: bool,
+    #[serde(default)]
+    worktree_slug: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BgTasksSummaryArgs {
+    #[serde(default)]
+    include_completed: bool,
+    #[serde(default = "default_bg_tasks_limit")]
+    limit: u16,
+}
+
+fn default_bg_tasks_limit() -> u16 {
+    50
 }
 
 #[derive(Deserialize)]
@@ -4166,6 +4730,78 @@ where
             "srx.diag.bundle" => {
                 let _: EmptyArgs = parse_args(args)?;
                 to_value(&self.backend.diag_bundle()?)
+            }
+            "srx.workspace.file_list" => {
+                let parsed: WorkspaceFileListArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                if !parsed.rel_dir.is_empty() {
+                    validate_rel_path("rel_dir", &parsed.rel_dir)?;
+                }
+                if !(1..=512).contains(&parsed.limit) {
+                    return Err(McpError::FrameInvalid {
+                        reason: "limit must be within 1..=512".to_owned(),
+                    });
+                }
+                if let Some(ref c) = parsed.cursor {
+                    validate_rel_path("cursor", c)?;
+                }
+                to_value(&self.backend.workspace_file_list(
+                    &parsed.worktree_id,
+                    &parsed.rel_dir,
+                    parsed.limit,
+                    parsed.cursor.as_deref(),
+                )?)
+            }
+            "srx.workspace.file_read" => {
+                let parsed: WorkspaceFileReadArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                validate_rel_path("rel_path", &parsed.rel_path)?;
+                if !(1..=65536).contains(&parsed.max_bytes) {
+                    return Err(McpError::FrameInvalid {
+                        reason: "max_bytes must be within 1..=65536".to_owned(),
+                    });
+                }
+                to_value(&self.backend.workspace_file_read(
+                    &parsed.worktree_id,
+                    &parsed.rel_path,
+                    parsed.offset,
+                    parsed.max_bytes,
+                )?)
+            }
+            "srx.worktree.status" => {
+                let parsed: WorktreeStatusArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                to_value(&self.backend.worktree_status(&parsed.worktree_id)?)
+            }
+            "srx.session.fork" => {
+                let parsed: SessionForkArgs = parse_args(args)?;
+                validate_identifier("session_id", &parsed.session_id)?;
+                if let Some(ref s) = parsed.worktree_slug {
+                    validate_identifier("worktree_slug", s)?;
+                }
+                to_value(&self.backend.fork_session(
+                    &parsed.session_id,
+                    parsed.turn_index,
+                    parsed.isolated_worktree,
+                    parsed.worktree_slug.as_deref(),
+                )?)
+            }
+            "srx.bg_tasks.summary" => {
+                let parsed: BgTasksSummaryArgs = parse_args(args)?;
+                if !(1..=200).contains(&parsed.limit) {
+                    return Err(McpError::FrameInvalid {
+                        reason: "limit must be within 1..=200".to_owned(),
+                    });
+                }
+                to_value(
+                    &self
+                        .backend
+                        .bg_tasks_summary(parsed.include_completed, parsed.limit)?,
+                )
+            }
+            "srx.machine.list" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_machines()?)
             }
             other => Err(McpError::ToolNotFound {
                 server_id: APP_CONTROL_SERVER_ID.to_owned(),
