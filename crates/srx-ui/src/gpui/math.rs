@@ -378,10 +378,18 @@ mod tests {
         let _ = render_math_nodes(&[matrix], chrome, false);
 
         let mut counter = 0usize;
-        let _ = render_inline_math_text(dirty, chrome, 4.0, "preview", &mut counter);
+        let _ = render_inline_math_text(
+            dirty,
+            chrome,
+            rgba8(chrome.border_subtle),
+            4.0,
+            "preview",
+            &mut counter,
+        );
         let _ = render_inline_math_text(
             &format!("{dirty} $x+1$"),
             chrome,
+            rgba8(chrome.border_subtle),
             4.0,
             "preview",
             &mut counter,
