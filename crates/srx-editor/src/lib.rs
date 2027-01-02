@@ -21,6 +21,7 @@ pub mod ide;
 pub mod json_edit;
 pub mod macros;
 pub mod markdown;
+pub mod math;
 pub mod modal;
 pub mod modeline;
 pub mod multibuffer;
@@ -115,6 +116,10 @@ pub use macros::{
 pub use markdown::{
     MAX_LATEX_NESTING_DEPTH, MAX_MARKDOWN_WYSIWYG_BYTES, MarkdownBlock, MarkdownError,
     ParsedMarkdownDoc, parse_outliner_preview, parse_safe_markdown, sanitize_latex_expr,
+};
+pub use math::{
+    InlineMarkdownSegment, MathNode, RenderedLatexMath, parse_latex_math, render_latex_unicode,
+    render_math_nodes_unicode, split_inline_markdown_math,
 };
 pub use modal::{
     CompoundGotoQuery, DefaultModalEngine, GhostPredictionState, GotoQuery, HelixSubMode,

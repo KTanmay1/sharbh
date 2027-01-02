@@ -5482,30 +5482,37 @@ fn render_inline_spans(
                 );
             }
             InlineSpan::Math(s) => {
-                row = row.child(
-                    div()
+                let el = match srx_editor::parse_latex_math(s) {
+                    Ok(rendered) => div()
                         .px_1()
                         .rounded(px(chip_r))
                         .bg(rgba8(chrome.bg_recessed))
                         .border_1()
                         .border_color(rgba8(border))
+                        .child(crate::gpui::math::render_math_nodes(
+                            &rendered.nodes,
+                            chrome,
+                            false,
+                        )),
+                    Err(err) => div()
+                        .px_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_recessed))
+                        .border_1()
+                        .border_color(rgba8(chrome.status_warn))
                         .text_xs()
-                        .text_color(rgba8(chrome.accent_primary))
-                        .child(format!("${s}$")),
-                );
+                        .text_color(rgba8(chrome.status_warn))
+                        .child(format!("[blocked-math: {err}]")),
+                };
+                row = row.child(el);
             }
             InlineSpan::DisplayMath(s) => {
-                row = row.child(
-                    div()
-                        .px_1()
-                        .rounded(px(chip_r))
-                        .bg(rgba8(chrome.bg_recessed))
-                        .border_1()
-                        .border_color(rgba8(border))
-                        .text_xs()
-                        .text_color(rgba8(chrome.accent_primary))
-                        .child(format!("$${s}$$")),
-                );
+                row = row.child(crate::gpui::math::render_display_math_block(
+                    s,
+                    chrome,
+                    chip_r,
+                    "outliner-display-math".to_owned(),
+                ));
             }
             InlineSpan::Video(u) => {
                 row = row.child(

@@ -6,7 +6,7 @@ use crate::gpui::widgets::{ControlStyle, render_alert_banner_div, render_empty_s
 use crate::gpui_app::{SharbhDesktopView, native_backend_label, rgba8_to_gpui};
 use crate::security::PreviewRenderOutput;
 use crate::workspace::FilePreviewKind;
-use gpui::{Context, SharedString, div, img, prelude::*, px};
+use gpui::{Context, FontWeight, SharedString, div, img, prelude::*, px};
 use srx_kit::{
     AlertBannerModel, EmptyStateCardModel, PlanProposalReviewModel, ToastSeverity,
     sanitize_presenter_text,
@@ -241,8 +241,14 @@ impl SharbhDesktopView {
             PreviewRenderOutput::Markdown {
                 safe_text,
                 mermaid_blocks,
+                blocks,
             } => {
+                let divider = rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                    self.shell.theme_ref(),
+                    chrome,
+                ));
                 let mut text_panel = div()
+                    .debug_selector(|| "preview-markdown-panel".to_owned())
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -250,46 +256,171 @@ impl SharbhDesktopView {
                     .rounded(px(card_r))
                     .bg(rgba8_to_gpui(chrome.bg_recessed))
                     .border_1()
-                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
-                        self.shell.theme_ref(),
-                        chrome,
-                    )));
-                for line in safe_text.lines().take(60) {
-                    text_panel = text_panel.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgba8_to_gpui(chrome.fg_primary))
-                            .child(line.to_owned()),
-                    );
-                }
-                let mut wrap = div().flex().flex_col().flex_1().gap_2().child(text_panel);
-                for (idx, block) in mermaid_blocks.iter().enumerate() {
-                    wrap = wrap.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .p_3()
-                            .rounded(px(card_r))
-                            .bg(rgba8_to_gpui(chrome.bg_elevated))
-                            .border_1()
-                            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
-                                self.shell.theme_ref(),
-                                chrome,
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba8_to_gpui(chrome.accent_primary))
-                                    .child(format!("Mermaid Diagram #{}", idx + 1)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba8_to_gpui(chrome.fg_secondary))
-                                    .child(block.clone()),
-                            ),
-                    );
+                    .border_color(divider);
+                let mut wrap = div().flex().flex_col().flex_1().gap_2();
+                if !blocks.is_empty() {
+                    let mut inline_math_idx = 0usize;
+                    let mut math_block_idx = 0usize;
+                    let mut mermaid_idx = 0usize;
+                    for block in blocks.iter().take(200) {
+                        match block {
+                            srx_editor::MarkdownBlock::Heading { level, text } => {
+                                let el = crate::gpui::math::render_inline_math_text(
+                                    text,
+                                    chrome,
+                                    chip_r,
+                                    "preview",
+                                    &mut inline_math_idx,
+                                );
+                                text_panel = text_panel.child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .when(*level <= 2, |d| d.text_sm())
+                                        .when(*level > 2, |d| d.text_xs())
+                                        .pt_1()
+                                        .child(el),
+                                );
+                            }
+                            srx_editor::MarkdownBlock::Paragraph(text) => {
+                                text_panel =
+                                    text_panel.child(crate::gpui::math::render_inline_math_text(
+                                        text,
+                                        chrome,
+                                        chip_r,
+                                        "preview",
+                                        &mut inline_math_idx,
+                                    ));
+                            }
+                            srx_editor::MarkdownBlock::ListItem(text) => {
+                                text_panel = text_panel.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .pl_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgba8_to_gpui(chrome.fg_muted))
+                                                .child("•"),
+                                        )
+                                        .child(crate::gpui::math::render_inline_math_text(
+                                            text,
+                                            chrome,
+                                            chip_r,
+                                            "preview",
+                                            &mut inline_math_idx,
+                                        )),
+                                );
+                            }
+                            srx_editor::MarkdownBlock::MathBlock(expr) => {
+                                let sel = format!("preview-math-block-{math_block_idx}");
+                                math_block_idx = math_block_idx.saturating_add(1);
+                                text_panel =
+                                    text_panel.child(crate::gpui::math::render_display_math_block(
+                                        expr, chrome, card_r, sel,
+                                    ));
+                            }
+                            srx_editor::MarkdownBlock::CodeFence { lang, body } => {
+                                text_panel = text_panel.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .p_2()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .border_1()
+                                        .border_color(divider)
+                                        .when(!lang.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgba8_to_gpui(chrome.fg_muted))
+                                                    .child(lang.clone()),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgba8_to_gpui(chrome.fg_secondary))
+                                                .child(body.clone()),
+                                        ),
+                                );
+                            }
+                            srx_editor::MarkdownBlock::MermaidFence(body) => {
+                                mermaid_idx = mermaid_idx.saturating_add(1);
+                                text_panel = text_panel.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .p_3()
+                                        .rounded(px(card_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .border_1()
+                                        .border_color(divider)
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgba8_to_gpui(chrome.accent_primary))
+                                                .child(format!("Mermaid Diagram #{mermaid_idx}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgba8_to_gpui(chrome.fg_secondary))
+                                                .child(body.clone()),
+                                        ),
+                                );
+                            }
+                            srx_editor::MarkdownBlock::RawFallback { reason, .. } => {
+                                text_panel = text_panel.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba8_to_gpui(chrome.fg_muted))
+                                        .child(reason.clone()),
+                                );
+                            }
+                        }
+                    }
+                    wrap = wrap.child(text_panel);
+                } else {
+                    for line in safe_text.lines().take(60) {
+                        text_panel = text_panel.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.fg_primary))
+                                .child(line.to_owned()),
+                        );
+                    }
+                    wrap = wrap.child(text_panel);
+                    for (idx, block) in mermaid_blocks.iter().enumerate() {
+                        wrap = wrap.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_3()
+                                .rounded(px(card_r))
+                                .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                .border_1()
+                                .border_color(divider)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba8_to_gpui(chrome.accent_primary))
+                                        .child(format!("Mermaid Diagram #{}", idx + 1)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba8_to_gpui(chrome.fg_secondary))
+                                        .child(block.clone()),
+                                ),
+                        );
+                    }
                 }
                 wrap
             }
@@ -927,6 +1058,7 @@ impl SharbhDesktopView {
                 );
                 let read_only = payload.size_bytes > crate::workspace::MAX_EDITOR_FILE_BYTES;
                 let mut panel = div()
+                    .debug_selector(|| "preview-tabular-panel".to_owned())
                     .flex()
                     .flex_col()
                     .gap_1()

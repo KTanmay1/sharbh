@@ -664,6 +664,34 @@ fn render_workbench_markdown_timeline(
                 }
                 tbl.into_any_element()
             }
+            MarkdownBlock::MathBlock {
+                raw,
+                rendered,
+                blocked_reason,
+                ..
+            } => {
+                if blocked_reason.is_some() {
+                    div()
+                        .id(block_id)
+                        .debug_selector(move || format!("workbench-md-block-{idx}"))
+                        .p_2()
+                        .rounded(px(card_r))
+                        .bg(rgba8(chrome.bg_elevated))
+                        .border_1()
+                        .border_color(rgba8(chrome.status_warn))
+                        .text_xs()
+                        .text_color(rgba8(chrome.status_warn))
+                        .child(rendered.clone())
+                        .into_any_element()
+                } else {
+                    crate::gpui::math::render_display_math_block(
+                        raw,
+                        chrome,
+                        card_r,
+                        format!("workbench-md-block-{idx}"),
+                    )
+                }
+            }
             MarkdownBlock::ThinkingRow {
                 id,
                 summary,

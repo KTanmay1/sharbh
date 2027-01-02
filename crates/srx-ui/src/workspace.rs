@@ -4336,6 +4336,7 @@ pub fn preview_confined(
                     PreviewRenderOutput::Markdown {
                         safe_text: text.to_owned(),
                         mermaid_blocks: Vec::new(),
+                        blocks: Vec::new(),
                     },
                 )
             }

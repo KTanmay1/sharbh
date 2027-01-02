@@ -7385,3 +7385,162 @@ fn thread_first_worktree_terminal_split_renders_horizontal_and_vertical() {
     vcx.run_until_parked();
     assert!(vcx.refresh().is_ok());
 }
+
+#[gpui::test]
+fn e2e_csv_100mb_and_tsv_preview_open_with_bounded_memory(cx: &mut TestAppContext) {
+    use std::io::Write;
+    let dir = make_temp_workspace("csv100mb");
+    let big_csv_path = dir.join("big.csv");
+    let target_bytes = 100 * 1024 * 1024u64;
+    {
+        let f =
+            std::fs::File::create(&big_csv_path).unwrap_or_else(|e| panic!("create big.csv: {e}"));
+        let mut w = std::io::BufWriter::with_capacity(1024 * 1024, f);
+        w.write_all(b"col1,col2,col3,col4\n")
+            .unwrap_or_else(|e| panic!("write header: {e}"));
+        let row = b"alpha,bravo,charlie,delta\n";
+        let mut chunk = Vec::with_capacity(1024 * 1024);
+        while chunk.len() + row.len() <= 1024 * 1024 {
+            chunk.extend_from_slice(row);
+        }
+        let mut written = 0u64;
+        while written < target_bytes {
+            w.write_all(&chunk)
+                .unwrap_or_else(|e| panic!("write chunk: {e}"));
+            written += chunk.len() as u64;
+        }
+        w.flush().unwrap_or_else(|e| panic!("flush big.csv: {e}"));
+    }
+    std::fs::write(dir.join("metrics.tsv"), "metric\tvalue\nlatency_ms\t12\n")
+        .unwrap_or_else(|e| panic!("write metrics.tsv: {e}"));
+
+    let (view, vcx) = open_test_view(cx, Some(dir.clone()));
+    view.update(vcx, |v, cx| {
+        v.open_workspace_file("big.csv")
+            .unwrap_or_else(|e| panic!("open big.csv: {e}"));
+        assert_eq!(v.active_drawer_tool, srx_kit::ToolId::Media);
+        assert!(v.inspector_open);
+        assert!(
+            v.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()) != Some("big.csv"),
+            "100 MiB CSV must stay read-only preview without loading an editable buffer"
+        );
+        let preview = must_some(v.workspace.active_preview.as_ref(), "active_preview");
+        assert_eq!(preview.kind, srx_ui::workspace::FilePreviewKind::Tabular);
+        assert!(preview.size_bytes >= target_bytes);
+        match &preview.output {
+            srx_ui::security::PreviewRenderOutput::Tabular {
+                delimiter,
+                window,
+                file_truncated,
+            } => {
+                assert_eq!(*delimiter, srx_editor::TabularDelimiter::Csv);
+                assert!(*file_truncated);
+                assert_eq!(window.headers.len(), 4);
+                assert!(!window.rows.is_empty());
+                assert!(window.rows.len() <= srx_editor::tabular::MAX_TABULAR_WINDOW_ROWS);
+            }
+            other => panic!("expected Tabular preview, got {other:?}"),
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(
+        vcx.debug_bounds("preview-tabular-panel").is_some(),
+        "preview-tabular-panel must render for 100 MiB CSV"
+    );
+
+    view.update(vcx, |v, cx| {
+        v.open_workspace_file("metrics.tsv")
+            .unwrap_or_else(|e| panic!("open metrics.tsv: {e}"));
+        let preview = must_some(v.workspace.active_preview.as_ref(), "tsv preview");
+        assert_eq!(preview.kind, srx_ui::workspace::FilePreviewKind::Tabular);
+        match &preview.output {
+            srx_ui::security::PreviewRenderOutput::Tabular {
+                delimiter, window, ..
+            } => {
+                assert_eq!(*delimiter, srx_editor::TabularDelimiter::Tsv);
+                assert_eq!(window.headers.len(), 2);
+                assert_eq!(window.headers[0].display, "metric");
+                assert_eq!(window.rows[0][1].display, "12");
+            }
+            other => panic!("expected TSV Tabular preview, got {other:?}"),
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn e2e_markdown_preview_renders_inline_and_block_latex_safely(cx: &mut TestAppContext) {
+    let dir = make_temp_workspace("latex");
+    let md = concat!(
+        "# Wave 69 Math\n\n",
+        "Inline $E = mc^2$, $\\alpha + \\beta \\leq \\gamma$, \\(x_i^2\\), ",
+        "price $100 and $10-$20, code `$not_math$`, bad $\\write18{id}$.\n\n",
+        "$$\\sum_{i=1}^{n} \\frac{1}{i^2} = \\frac{\\pi^2}{6}$$\n\n",
+        "\\[\\sqrt{x^2 + y^2}\\]\n"
+    );
+    std::fs::write(dir.join("formula.md"), md).unwrap_or_else(|e| panic!("write formula.md: {e}"));
+
+    let (view, vcx) = open_test_view(cx, Some(dir.clone()));
+    view.update(vcx, |v, cx| {
+        v.open_workspace_file("formula.md")
+            .unwrap_or_else(|e| panic!("open formula.md: {e}"));
+        v.active_drawer_tool = srx_kit::ToolId::Media;
+        v.inspector_open = true;
+        let preview = must_some(v.workspace.active_preview.as_ref(), "active_preview");
+        assert_eq!(preview.kind, srx_ui::workspace::FilePreviewKind::Markdown);
+        match &preview.output {
+            srx_ui::security::PreviewRenderOutput::Markdown { blocks, .. } => {
+                let math_blocks = blocks
+                    .iter()
+                    .filter(|b| matches!(b, srx_editor::MarkdownBlock::MathBlock(_)))
+                    .count();
+                assert_eq!(math_blocks, 2, "expected 2 MathBlocks: {blocks:?}");
+            }
+            other => panic!("expected Markdown preview, got {other:?}"),
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(
+        vcx.debug_bounds("preview-markdown-panel").is_some(),
+        "preview-markdown-panel must render"
+    );
+    assert!(
+        vcx.debug_bounds("preview-inline-math-0").is_some(),
+        "preview-inline-math-0 must render"
+    );
+    assert!(
+        vcx.debug_bounds("preview-math-block-0").is_some(),
+        "preview-math-block-0 must render"
+    );
+    assert!(
+        vcx.debug_bounds("preview-math-block-1").is_some(),
+        "preview-math-block-1 must render"
+    );
+
+    let inline = srx_editor::parse_latex_math(r"\alpha + \beta \leq \gamma")
+        .unwrap_or_else(|e| panic!("inline parse: {e}"));
+    for ch in ['α', 'β', '≤', 'γ'] {
+        assert!(
+            inline.unicode.contains(ch),
+            "missing {ch} in {}",
+            inline.unicode
+        );
+    }
+    let sum = srx_editor::parse_latex_math(r"\sum_{i=1}^{n} \frac{1}{i^2} = \frac{\pi^2}{6}")
+        .unwrap_or_else(|e| panic!("sum parse: {e}"));
+    for ch in ['∑', 'π'] {
+        assert!(sum.unicode.contains(ch), "missing {ch} in {}", sum.unicode);
+    }
+    let root = srx_editor::parse_latex_math(r"\sqrt{x^2 + y^2}")
+        .unwrap_or_else(|e| panic!("root parse: {e}"));
+    assert!(root.unicode.contains('√'), "missing √ in {}", root.unicode);
+    assert!(srx_editor::parse_latex_math(r"\write18{id}").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -81,6 +81,9 @@ pub enum MarkdownBlock {
         headers: Vec<String>,
         rows: Vec<Vec<String>>,
     },
+    MathBlock {
+        tex: String,
+    },
     ThinkingRow {
         id: u64,
         summary: String,
@@ -765,7 +768,7 @@ fn parse_markdown_blocks_with<F>(
 where
     F: FnMut(&str, &str) -> Vec<SyntaxSpan>,
 {
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH;
     let parser = Parser::new_ext(input, opts);
     let mut blocks = Vec::new();
 
@@ -930,6 +933,31 @@ where
                 {
                     links.push(valid);
                 }
+            }
+            Event::InlineMath(tex) => {
+                let raw = format!("${}$", tex.as_ref());
+                push_text(
+                    &raw,
+                    &mut heading,
+                    &mut paragraph,
+                    &mut code,
+                    &mut item_text,
+                    &mut quote_text,
+                    &mut current_cell,
+                );
+            }
+            Event::DisplayMath(tex) => {
+                if let Some((text, links)) = paragraph.take()
+                    && !text.trim().is_empty()
+                {
+                    blocks.push(MarkdownBlock::Paragraph {
+                        text: strip_bidi_controls(&text),
+                        links,
+                    });
+                }
+                blocks.push(MarkdownBlock::MathBlock {
+                    tex: strip_bidi_controls(tex.as_ref()),
+                });
             }
             Event::Text(t) | Event::Code(t) => {
                 push_text(

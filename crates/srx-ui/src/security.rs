@@ -814,6 +814,7 @@ pub enum PreviewRenderOutput {
     Markdown {
         safe_text: String,
         mermaid_blocks: Vec<String>,
+        blocks: Vec<srx_editor::MarkdownBlock>,
     },
     RawFallback {
         reason: String,
@@ -883,9 +884,21 @@ impl PreviewRenderer {
             let cleaned = sanitize_mermaid_block(&current)?;
             mermaid_blocks.push(cleaned);
         }
+        let parsed = srx_editor::parse_safe_markdown(markdown);
+        let mut blocks = Vec::with_capacity(parsed.blocks.len());
+        for block in parsed.blocks {
+            match block {
+                srx_editor::MarkdownBlock::MermaidFence(body) => {
+                    let cleaned = sanitize_mermaid_block(&body)?;
+                    blocks.push(srx_editor::MarkdownBlock::MermaidFence(cleaned));
+                }
+                other => blocks.push(other),
+            }
+        }
         Ok(PreviewRenderOutput::Markdown {
             safe_text: text_out,
             mermaid_blocks,
+            blocks,
         })
     }
 

@@ -16,6 +16,7 @@ pub mod inspector;
 pub mod keybindings;
 pub mod kiosk;
 pub mod markdown;
+pub mod math;
 pub mod neighbors;
 pub mod opencode;
 pub mod outliner;

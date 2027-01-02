@@ -56,6 +56,12 @@ pub enum MarkdownBlock {
         headers: Vec<String>,
         rows: Vec<Vec<String>>,
     },
+    MathBlock {
+        raw: String,
+        rendered: String,
+        nodes: Vec<srx_editor::MathNode>,
+        blocked_reason: Option<String>,
+    },
     ThinkingRow {
         id: u64,
         summary: String,
@@ -75,14 +81,29 @@ pub enum MarkdownBlock {
     },
 }
 
+fn render_inline_latex_in_text(text: &str) -> String {
+    let segments = srx_editor::split_inline_markdown_math(text);
+    let mut out = String::with_capacity(text.len());
+    for seg in segments {
+        match seg {
+            srx_editor::InlineMarkdownSegment::Text(plain) => out.push_str(&plain),
+            srx_editor::InlineMarkdownSegment::InlineMath(m) => out.push_str(&m.unicode),
+            srx_editor::InlineMarkdownSegment::BlockedMath(err) => {
+                out.push_str(&format!("[blocked-math: {err}]"));
+            }
+        }
+    }
+    out
+}
+
 fn convert_block(block: &srx_kit::markdown::MarkdownBlock) -> MarkdownBlock {
     match block {
         srx_kit::markdown::MarkdownBlock::Heading { level, text } => MarkdownBlock::Heading {
             level: *level,
-            text: text.clone(),
+            text: render_inline_latex_in_text(text),
         },
         srx_kit::markdown::MarkdownBlock::Paragraph { text, links } => MarkdownBlock::Paragraph {
-            text: text.clone(),
+            text: render_inline_latex_in_text(text),
             links: links.clone(),
         },
         srx_kit::markdown::MarkdownBlock::CodeFence {
@@ -113,15 +134,31 @@ fn convert_block(block: &srx_kit::markdown::MarkdownBlock) -> MarkdownBlock {
         } => MarkdownBlock::ListItem {
             depth: *depth,
             ordered: *ordered,
-            text: text.clone(),
+            text: render_inline_latex_in_text(text),
         },
-        srx_kit::markdown::MarkdownBlock::BlockQuote { text } => {
-            MarkdownBlock::BlockQuote { text: text.clone() }
-        }
+        srx_kit::markdown::MarkdownBlock::BlockQuote { text } => MarkdownBlock::BlockQuote {
+            text: render_inline_latex_in_text(text),
+        },
         srx_kit::markdown::MarkdownBlock::Table { headers, rows } => MarkdownBlock::Table {
             headers: headers.clone(),
             rows: rows.clone(),
         },
+        srx_kit::markdown::MarkdownBlock::MathBlock { tex } => {
+            match srx_editor::parse_latex_math(tex) {
+                Ok(parsed) => MarkdownBlock::MathBlock {
+                    raw: parsed.source,
+                    rendered: parsed.unicode,
+                    nodes: parsed.nodes,
+                    blocked_reason: None,
+                },
+                Err(err) => MarkdownBlock::MathBlock {
+                    raw: String::new(),
+                    rendered: format!("[blocked-math: {err}]"),
+                    nodes: Vec::new(),
+                    blocked_reason: Some(err.to_string()),
+                },
+            }
+        }
         srx_kit::markdown::MarkdownBlock::ThinkingRow {
             id,
             summary,
@@ -383,6 +420,13 @@ fn render_block_element(block: &MarkdownBlock) -> AnyElement {
             }
             col.into_any_element()
         }
+        MarkdownBlock::MathBlock { rendered, .. } => div()
+            .text_sm()
+            .py(px(4.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .child(SharedString::from(rendered.clone()))
+            .into_any_element(),
         MarkdownBlock::ThinkingRow {
             summary,
             body,
@@ -586,5 +630,35 @@ mod tests {
             .filter(|&i| matches!(doc2.block_at(i), Some(MarkdownBlock::CodeFence { .. })))
             .count();
         assert_eq!(fences, 1, "open fence must not split into two halves");
+    }
+
+    #[test]
+    fn pulldown_cmark_math_events_render_and_block_unsafe_tex() {
+        let mut doc = IncrementalMarkdownDoc::new("/tmp/repo");
+        doc.push_delta("Energy $E = mc^2$.\n\n$$\\frac{1}{2} + \\alpha$$\n\n$$\\write18{id}$$\n");
+        let para_text = match doc.block_at(0) {
+            Some(MarkdownBlock::Paragraph { text, .. }) => text.as_str(),
+            other => panic!("expected Paragraph at 0, got {other:?}"),
+        };
+        assert!(
+            para_text.contains("E = mc²"),
+            "expected inline Unicode math in paragraph: {para_text}"
+        );
+        let math_blocks: Vec<(&str, &Option<String>)> = (0..doc.block_count())
+            .filter_map(|i| match doc.block_at(i) {
+                Some(MarkdownBlock::MathBlock {
+                    rendered,
+                    blocked_reason,
+                    ..
+                }) => Some((rendered.as_str(), blocked_reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(math_blocks.len(), 2, "expected two MathBlock entries");
+        assert!(math_blocks[0].1.is_none());
+        assert!(math_blocks[0].0.contains("1/2"));
+        assert!(math_blocks[0].0.contains('α'));
+        assert!(math_blocks[1].1.is_some());
+        assert!(math_blocks[1].0.contains("[blocked-math:"));
     }
 }

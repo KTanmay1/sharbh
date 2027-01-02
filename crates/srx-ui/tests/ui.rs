@@ -196,17 +196,40 @@ fn ver_surf_37_41_58_59_62_security_guards_preview_and_report() {
             .unwrap_or_else(|e| panic!("md big: {e}")),
         PreviewRenderOutput::RawFallback { .. }
     ));
-    let md = "Hi <script>x</script>\n```mermaid\nflowchart LR\nclick A \"https://evil\"\nA[\"OK\"] --> B[\"Go\"]\n```\n";
+    let md = "Hi <script>x</script>\n\nInline $E = mc^2$ and \\(\\alpha + \\beta\\)\n\n$$\\frac{1}{2}$$\n\n\\[\\sqrt{x^2 + y^2}\\]\n\n```mermaid\nflowchart LR\nclick A \"https://evil\"\nA[\"OK\"] --> B[\"Go\"]\n```\n";
     let rendered = pr.render_markdown(md).unwrap_or_else(|e| panic!("md: {e}"));
     match rendered {
         PreviewRenderOutput::Markdown {
             safe_text,
             mermaid_blocks,
+            blocks,
         } => {
             assert!(!safe_text.contains("<script>"));
             assert_eq!(mermaid_blocks.len(), 1);
             assert!(!mermaid_blocks[0].contains("click "));
             assert!(mermaid_blocks[0].contains("A[\"OK\"] --> B[\"Go\"]"));
+            let math_blocks = blocks
+                .iter()
+                .filter(|b| matches!(b, srx_editor::MarkdownBlock::MathBlock(_)))
+                .count();
+            assert_eq!(
+                math_blocks, 2,
+                "expected both $$ and \\[\\] MathBlocks: {blocks:?}"
+            );
+        }
+        other => panic!("unexpected markdown output: {other:?}"),
+    }
+    let blocked_tex = pr
+        .render_markdown("$$\\write18{id}$$\n")
+        .unwrap_or_else(|e| panic!("md blocked tex: {e}"));
+    match blocked_tex {
+        PreviewRenderOutput::Markdown { blocks, .. } => {
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| matches!(b, srx_editor::MarkdownBlock::Paragraph(p) if p.contains("[blocked-math:"))),
+                "expected blocked-math paragraph: {blocks:?}"
+            );
         }
         other => panic!("unexpected markdown output: {other:?}"),
     }
@@ -1292,11 +1315,13 @@ fn preview_confined_handles_markdown_mermaid_raw_fallback_png_and_pdf() {
         PreviewRenderOutput::Markdown {
             safe_text,
             mermaid_blocks,
+            blocks,
         } => {
             assert!(!safe_text.contains("<script>"));
             assert!(safe_text.contains("Safe"));
             assert_eq!(mermaid_blocks.len(), 1);
             assert!(mermaid_blocks[0].contains("flowchart LR"));
+            assert!(!blocks.is_empty());
         }
         other => panic!("unexpected markdown output: {other:?}"),
     }

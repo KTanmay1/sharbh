@@ -374,6 +374,39 @@ pub fn parse_safe_markdown(input: &str) -> ParsedMarkdownDoc {
             continue;
         }
 
+        if let Some(rest) = trimmed.strip_prefix("\\[") {
+            let mut math_buf = Vec::new();
+            if let Some(inline_body) = rest.strip_suffix("\\]") {
+                math_buf.push(inline_body);
+                i += 1;
+            } else {
+                if !rest.is_empty() {
+                    math_buf.push(rest);
+                }
+                i += 1;
+                while i < lines.len() {
+                    let cur = lines[i].trim();
+                    if let Some(before) = cur.strip_suffix("\\]") {
+                        if !before.is_empty() {
+                            math_buf.push(before);
+                        }
+                        i += 1;
+                        break;
+                    }
+                    math_buf.push(cur);
+                    i += 1;
+                }
+            }
+            let raw_math = math_buf.join("\n");
+            match sanitize_latex_expr(&raw_math) {
+                Ok(safe) => blocks.push(MarkdownBlock::MathBlock(safe)),
+                Err(err) => {
+                    blocks.push(MarkdownBlock::Paragraph(format!("[blocked-math: {err}]")));
+                }
+            }
+            continue;
+        }
+
         let hash_count = trimmed.bytes().take_while(|b| *b == b'#').count();
         if (1..=6).contains(&hash_count) && trimmed.as_bytes().get(hash_count) == Some(&b' ') {
             let (safe, math_n, html_n) =
@@ -676,18 +709,52 @@ fn find_unescaped_dollar(input: &str, start: usize) -> Option<usize> {
     None
 }
 
+fn find_unescaped_paren_close(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut j = start;
+    while j + 1 < bytes.len() {
+        if bytes[j] == b'\\' && bytes[j + 1] == b')' && !is_escaped_at(bytes, j) {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
 fn sanitize_inline_math(input: &str) -> (String, usize) {
     let mut out = String::with_capacity(input.len());
     let mut count = 0usize;
     let bytes = input.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && bytes.get(i + 1) == Some(&b'(')
+            && !is_escaped_at(bytes, i)
+            && let Some(end_idx) = find_unescaped_paren_close(input, i + 2)
+        {
+            let expr = &input[i + 2..end_idx];
+            if !expr.trim().is_empty() {
+                count += 1;
+                match sanitize_latex_expr(expr) {
+                    Ok(safe) => {
+                        out.push_str("\\(");
+                        out.push_str(&safe);
+                        out.push_str("\\)");
+                    }
+                    Err(err) => {
+                        out.push_str(&format!("[blocked-math: {err}]"));
+                    }
+                }
+                i = end_idx + 2;
+                continue;
+            }
+        }
         if bytes[i] == b'$'
             && !is_escaped_at(bytes, i)
             && let Some(end_idx) = find_unescaped_dollar(input, i + 1)
         {
             let expr = &input[i + 1..end_idx];
-            if !expr.trim().is_empty() {
+            if crate::math::is_plausible_inline_dollar_math(expr) {
                 count += 1;
                 match sanitize_latex_expr(expr) {
                     Ok(safe) => {
