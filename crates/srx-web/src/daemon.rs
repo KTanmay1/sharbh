@@ -1516,8 +1516,10 @@ mod unix {
         for pair in &mut paired_devices {
             sanitize_pair_record(pair, true);
         }
-        let swarm_events = drain_swarm_events_on_client(
-            &mut client,
+        // The subscription shortens the read deadline and can push frames after the drain ends,
+        // so it gets its own connection.
+        let swarm_events = subscribe_swarm_events(
+            dir,
             &srx_proto::SwarmEventSubscribeRequest {
                 run_id: None,
                 max_events: 16,
