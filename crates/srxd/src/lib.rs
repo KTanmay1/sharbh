@@ -9194,11 +9194,70 @@ impl DaemonRuntime {
         out
     }
 
-    fn collect_vault_note_paths(root: &Path, out: &mut Vec<String>, prefix: &str, depth: u8) {
-        // The same limit as `DEFAULT_MAX_VAULT_FILES` in `srx-index`. A lower one leaves the links
-        // of the other notes broken after a rename.
+    fn is_vault_note_ext(path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        lower.ends_with(".md") || lower.ends_with(".org")
+    }
+
+    fn strip_vault_note_ext(name: &str) -> &str {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".md") {
+            name.get(..name.len().saturating_sub(3)).unwrap_or(name)
+        } else if lower.ends_with(".org") {
+            name.get(..name.len().saturating_sub(4)).unwrap_or(name)
+        } else {
+            name
+        }
+    }
+
+    fn read_configured_vault_dirs(root_path: &Path) -> (String, String) {
+        let mut pages_dir = "pages".to_owned();
+        let mut journals_dir = "journals".to_owned();
+        let cfg_path = root_path.join(".srx").join("logseq.toml");
+        if let Ok(meta) = std::fs::symlink_metadata(&cfg_path)
+            && meta.file_type().is_file()
+            && meta.len() <= 64 * 1024
+            && let Some(raw) =
+                srx_sys::read_regular_file_capped(&cfg_path, 64 * 1024, "logseq.toml")
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+        {
+            let mut in_outliner = false;
+            for line in raw.lines() {
+                let t = line.trim();
+                if t.starts_with('[') {
+                    in_outliner = t == "[outliner]";
+                    continue;
+                }
+                if !in_outliner {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !val.is_empty() && srx_policy::is_safe_vault_rel_path(val) {
+                        if key == "pages_directory" {
+                            pages_dir = val.to_owned();
+                        } else if key == "journals_directory" {
+                            journals_dir = val.to_owned();
+                        }
+                    }
+                }
+            }
+        }
+        (pages_dir, journals_dir)
+    }
+
+    fn collect_vault_note_paths_recursive(
+        root: &Path,
+        prefix: &str,
+        depth: usize,
+        out: &mut Vec<String>,
+    ) {
+        // Match `DEFAULT_MAX_VAULT_FILES` (10,000) and max depth (16) in `srx-index`.
         const MAX_FILES: usize = 10_000;
-        if out.len() >= MAX_FILES || depth > 2 {
+        const MAX_DEPTH: usize = 16;
+        if out.len() >= MAX_FILES || depth > MAX_DEPTH {
             return;
         }
         let dir = if prefix.is_empty() {
@@ -9206,6 +9265,11 @@ impl DaemonRuntime {
         } else {
             root.join(prefix)
         };
+        if !std::fs::symlink_metadata(&dir)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+        {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return;
         };
@@ -9232,13 +9296,23 @@ impl DaemonRuntime {
                 format!("{prefix}/{name}")
             };
             if meta.file_type().is_dir() {
-                Self::collect_vault_note_paths(root, out, &rel, depth.saturating_add(1));
-            } else if meta.file_type().is_file()
-                && (name.ends_with(".md") || name.ends_with(".org"))
-            {
+                Self::collect_vault_note_paths_recursive(root, &rel, depth.saturating_add(1), out);
+            } else if meta.file_type().is_file() && Self::is_vault_note_ext(name) {
                 out.push(rel);
             }
         }
+    }
+
+    fn collect_vault_note_paths(root: &Path) -> Vec<String> {
+        let (pages_dir, journals_dir) = Self::read_configured_vault_dirs(root);
+        let mut out = Vec::new();
+        Self::collect_vault_note_paths_recursive(root, &pages_dir, 0, &mut out);
+        if journals_dir != pages_dir {
+            Self::collect_vault_note_paths_recursive(root, &journals_dir, 0, &mut out);
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Atomically renames a vault note and rewrites matching wikilinks across vault notes.
@@ -9254,8 +9328,9 @@ impl DaemonRuntime {
                 "unsafe vault relative path in rename".to_owned(),
             ));
         }
-        let is_note_ext = |p: &str| p.ends_with(".md") || p.ends_with(".org");
-        if !is_note_ext(&req.old_rel_path) || !is_note_ext(&req.new_rel_path) {
+        if !Self::is_vault_note_ext(&req.old_rel_path)
+            || !Self::is_vault_note_ext(&req.new_rel_path)
+        {
             return Err(DaemonError::BadRequest(
                 "rename paths must end in .md or .org".to_owned(),
             ));
@@ -9377,7 +9452,7 @@ impl DaemonRuntime {
 
         let old_text = String::from_utf8(old_bytes)
             .map_err(|_| DaemonError::BadRequest("source page must be valid UTF-8".to_owned()))?;
-        let is_org = req.new_rel_path.ends_with(".org");
+        let is_org = req.new_rel_path.to_ascii_lowercase().ends_with(".org");
         let updated_page = Self::rewrite_page_title_header(&old_text, is_org, old_title, new_title);
         if matches!(
             matcher.scan(updated_page.as_bytes()),
@@ -9403,15 +9478,10 @@ impl DaemonRuntime {
             .rsplit('/')
             .next()
             .unwrap_or(&req.old_rel_path);
-        let old_stem = old_fname
-            .strip_suffix(".md")
-            .or_else(|| old_fname.strip_suffix(".org"))
-            .unwrap_or(old_fname);
+        let old_stem = Self::strip_vault_note_ext(old_fname);
         let old_slug = old_stem.replace("___", "/");
 
-        let mut candidates = Vec::new();
-        Self::collect_vault_note_paths(root_path, &mut candidates, "", 0);
-        candidates.sort();
+        let candidates = Self::collect_vault_note_paths(root_path);
         let mut updated_files = 0u32;
         let mut reindex_targets: Vec<(String, [u8; 32])> = Vec::new();
         for rel in candidates {
@@ -9490,38 +9560,7 @@ impl DaemonRuntime {
     }
 
     fn read_vault_journals_dir(root_path: &Path) -> String {
-        let cfg_path = root_path.join(".srx").join("logseq.toml");
-        if let Ok(meta) = std::fs::symlink_metadata(&cfg_path)
-            && meta.file_type().is_file()
-            && meta.len() <= 64 * 1024
-            && let Some(raw) =
-                srx_sys::read_regular_file_capped(&cfg_path, 64 * 1024, "logseq.toml")
-                    .ok()
-                    .and_then(|b| String::from_utf8(b).ok())
-        {
-            let mut in_outliner = false;
-            for line in raw.lines() {
-                let t = line.trim();
-                if t.starts_with('[') {
-                    in_outliner = t == "[outliner]";
-                    continue;
-                }
-                if in_outliner
-                    && let Some((k, v)) = t.split_once('=')
-                    && k.trim() == "journals_directory"
-                {
-                    let val = v.trim().trim_matches('"').trim_matches('\'').trim();
-                    if !val.is_empty()
-                        && !val.contains("..")
-                        && !val.contains('/')
-                        && !val.contains('\\')
-                    {
-                        return val.to_owned();
-                    }
-                }
-            }
-        }
-        "journals".to_owned()
+        Self::read_configured_vault_dirs(root_path).1
     }
 
     fn extract_page_title_header(text: &str, is_org: bool) -> Option<String> {
@@ -9689,7 +9728,7 @@ impl DaemonRuntime {
                 "unsafe vault relative path in delete".to_owned(),
             ));
         }
-        if !req.rel_path.ends_with(".md") && !req.rel_path.ends_with(".org") {
+        if !Self::is_vault_note_ext(&req.rel_path) {
             return Err(DaemonError::BadRequest(
                 "delete path must end in .md or .org".to_owned(),
             ));
@@ -9792,12 +9831,9 @@ impl DaemonRuntime {
         let text = String::from_utf8(bytes)
             .map_err(|_| DaemonError::BadRequest("page must be valid UTF-8".to_owned()))?;
         let fname = req.rel_path.rsplit('/').next().unwrap_or(&req.rel_path);
-        let stem = fname
-            .strip_suffix(".md")
-            .or_else(|| fname.strip_suffix(".org"))
-            .unwrap_or(fname);
+        let stem = Self::strip_vault_note_ext(fname);
         let slug = stem.replace("___", "/");
-        let is_org = req.rel_path.ends_with(".org");
+        let is_org = req.rel_path.to_ascii_lowercase().ends_with(".org");
         let title = Self::extract_page_title_header(&text, is_org);
         let confirm_ok = confirm.eq_ignore_ascii_case(&slug)
             || title
@@ -9815,8 +9851,7 @@ impl DaemonRuntime {
             });
         }
 
-        let mut candidates = Vec::new();
-        Self::collect_vault_note_paths(root_path, &mut candidates, "", 0);
+        let candidates = Self::collect_vault_note_paths(root_path);
         let mut broken_backlink_count = 0u32;
         for rel in candidates {
             if rel == req.rel_path {
@@ -15714,6 +15749,109 @@ mod editor_broker_tests {
             })
             .unwrap_or_else(|e| panic!("delete: {e}"));
         assert_eq!(deleted.broken_backlink_count, 520);
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outliner_rename_and_delete_cover_nested_custom_dirs_mixed_case_and_skip_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "srxd-outliner-nested-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let vault = root.join("vault");
+        let outside = root.join("outside");
+        for dir in [
+            vault.join(".srx"),
+            vault.join("notes/kb/a/b/c/d"),
+            vault.join("daily/2026/01"),
+            vault.join("scratch"),
+            outside.clone(),
+        ] {
+            std::fs::create_dir_all(&dir)
+                .unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
+        }
+        std::fs::write(vault.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        std::fs::write(
+            vault.join(".srx/logseq.toml"),
+            "[outliner]\npages_directory = \"notes/kb\"\njournals_directory = \"daily\"\n",
+        )
+        .unwrap_or_else(|e| panic!("write logseq.toml: {e}"));
+
+        let old_src = "title:: Old\n- Body\n";
+        std::fs::write(vault.join("notes/kb/old.md"), old_src)
+            .unwrap_or_else(|e| panic!("write old: {e}"));
+        std::fs::write(vault.join("notes/kb/a/b/c/d/ref.MD"), "- See [[Old]]\n")
+            .unwrap_or_else(|e| panic!("write nested MD: {e}"));
+        std::fs::write(vault.join("daily/2026/01/log.Org"), "* See [[Old]]\n")
+            .unwrap_or_else(|e| panic!("write journal Org: {e}"));
+        std::fs::write(vault.join("scratch/outside.md"), "- Keep [[Old]]\n")
+            .unwrap_or_else(|e| panic!("write outside.md: {e}"));
+
+        let sym_target = outside.join("linked.md");
+        let sym_dir_target = outside.join("linked_dir");
+        std::fs::create_dir_all(&sym_dir_target)
+            .unwrap_or_else(|e| panic!("mkdir sym_dir_target: {e}"));
+        std::fs::write(&sym_target, "- Keep symlink [[Old]]\n")
+            .unwrap_or_else(|e| panic!("write sym_target: {e}"));
+        std::fs::write(sym_dir_target.join("in_sym.md"), "- Keep dirlink [[Old]]\n")
+            .unwrap_or_else(|e| panic!("write in_sym: {e}"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&sym_target, vault.join("notes/kb/sym.md"))
+                .unwrap_or_else(|e| panic!("symlink file: {e}"));
+            std::os::unix::fs::symlink(&sym_dir_target, vault.join("notes/kb/symdir"))
+                .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+        }
+
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(root.join("state"), vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+        let vault_str = vault.to_string_lossy().into_owned();
+        let renamed = rt
+            .handle_outliner_rename_page(srx_proto::OutlinerRenamePageReq {
+                vault_root: vault_str.clone(),
+                old_rel_path: "notes/kb/old.md".to_owned(),
+                new_rel_path: "notes/kb/new.md".to_owned(),
+                old_title: "Old".to_owned(),
+                new_title: "New".to_owned(),
+                expected_blake3: *blake3::hash(old_src.as_bytes()).as_bytes(),
+            })
+            .unwrap_or_else(|e| panic!("rename: {e}"));
+        assert_eq!(renamed.updated_files, 2);
+        assert_eq!(
+            std::fs::read_to_string(vault.join("notes/kb/a/b/c/d/ref.MD")).unwrap_or_default(),
+            "- See [[New]]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(vault.join("daily/2026/01/log.Org")).unwrap_or_default(),
+            "* See [[New]]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(vault.join("scratch/outside.md")).unwrap_or_default(),
+            "- Keep [[Old]]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sym_target).unwrap_or_default(),
+            "- Keep symlink [[Old]]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sym_dir_target.join("in_sym.md")).unwrap_or_default(),
+            "- Keep dirlink [[Old]]\n"
+        );
+
+        let deleted = rt
+            .handle_outliner_delete_page(srx_proto::OutlinerDeletePageReq {
+                vault_root: vault_str,
+                rel_path: "notes/kb/new.md".to_owned(),
+                expected_blake3: renamed.new_blake3,
+                confirm_title: "New".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("delete: {e}"));
+        assert!(deleted.deleted);
+        assert_eq!(deleted.broken_backlink_count, 2);
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);

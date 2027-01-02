@@ -427,20 +427,12 @@ impl LivePtyManager {
                 created_ns: now_ns,
             };
             let mut guard = self.sessions.lock().map_err(|_| lock_err())?;
-            if guard.len() >= MAX_LIVE_SESSIONS {
-                // UUIDv7 keys sort by creation time, so the first match is the oldest one.
-                let oldest_exited = guard
-                    .iter()
-                    .find(|(_, s)| !s.is_live())
-                    .map(|(id, _)| id.clone());
-                let Some(id) = oldest_exited else {
-                    drop(guard);
-                    let _ = srx_pty_sys::terminate_group(pgid, 100);
-                    return Err(DaemonError::BadRequest(
-                        "live PTY session cap reached".to_owned(),
-                    ));
-                };
-                guard.remove(&id);
+            if let Err(err) =
+                reserve_session_slot(&mut guard, ManagedPty::is_live, MAX_LIVE_SESSIONS)
+            {
+                drop(guard);
+                let _ = srx_pty_sys::terminate_group(pgid, 100);
+                return Err(err);
             }
             guard.insert(
                 session_id,
@@ -520,12 +512,15 @@ impl LivePtyManager {
                 created_ns: now_ns,
             };
             let mut guard = self.sessions.lock().map_err(|_| lock_err())?;
-            if guard.len() >= MAX_LIVE_SESSIONS {
-                drop(guard);
-                return Err(DaemonError::BadRequest(
-                    "live PTY session cap reached".to_owned(),
-                ));
-            }
+            let evicted =
+                match reserve_session_slot(&mut guard, ManagedPty::is_live, MAX_LIVE_SESSIONS) {
+                    Ok(old) => old,
+                    Err(err) => {
+                        drop(guard);
+                        let _ = spawned.terminate_and_close();
+                        return Err(err);
+                    }
+                };
             guard.insert(
                 session_id,
                 ManagedPty {
@@ -535,6 +530,10 @@ impl LivePtyManager {
                     spawned,
                 },
             );
+            drop(guard);
+            if let Some(old) = evicted {
+                let _ = old.spawned.terminate_and_close();
+            }
             Ok(info)
         }
 
@@ -733,6 +732,27 @@ impl LivePtyManager {
             }
         }
     }
+}
+
+fn reserve_session_slot<T>(
+    sessions: &mut BTreeMap<String, T>,
+    is_live: impl Fn(&T) -> bool,
+    max_sessions: usize,
+) -> Result<Option<T>, DaemonError> {
+    if sessions.len() < max_sessions {
+        return Ok(None);
+    }
+    // UUIDv7 keys sort by creation time, so the first match is the oldest one.
+    let oldest_exited = sessions
+        .iter()
+        .find(|(_, s)| !is_live(s))
+        .map(|(id, _)| id.clone());
+    let Some(id) = oldest_exited else {
+        return Err(DaemonError::BadRequest(
+            "live PTY session cap reached".to_owned(),
+        ));
+    };
+    Ok(sessions.remove(&id))
 }
 
 fn lock_err() -> DaemonError {
@@ -954,5 +974,41 @@ mod tests {
             mgr.read_v2(&bad_read_v2),
             Err(DaemonError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn reserve_session_slot_evicts_oldest_exited_and_preserves_live_at_cap() {
+        // 64 exited sessions: 65th reserves slot by evicting the oldest exited entry (`s-00`).
+        let mut exited: BTreeMap<String, bool> = (0..MAX_LIVE_SESSIONS)
+            .map(|i| (format!("s-{i:02}"), false))
+            .collect();
+        let evicted = super::reserve_session_slot(&mut exited, |live| *live, MAX_LIVE_SESSIONS)
+            .unwrap_or_else(|e| panic!("exited cap should evict: {e}"));
+        assert!(evicted.is_some());
+        assert_eq!(exited.len(), MAX_LIVE_SESSIONS - 1);
+        assert!(!exited.contains_key("s-00"));
+        exited.insert("s-64".to_owned(), true);
+        assert_eq!(exited.len(), MAX_LIVE_SESSIONS);
+
+        // Mixed live + exited at cap: preserves all live sessions and evicts oldest exited (`s-01`).
+        let mut mixed: BTreeMap<String, bool> = (0..MAX_LIVE_SESSIONS)
+            .map(|i| (format!("s-{i:02}"), i == 0 || i % 2 == 0))
+            .collect();
+        let evicted_mixed =
+            super::reserve_session_slot(&mut mixed, |live| *live, MAX_LIVE_SESSIONS)
+                .unwrap_or_else(|e| panic!("mixed cap should evict exited: {e}"));
+        assert_eq!(evicted_mixed, Some(false));
+        assert!(mixed.contains_key("s-00"));
+        assert!(!mixed.contains_key("s-01"));
+        assert_eq!(mixed.len(), MAX_LIVE_SESSIONS - 1);
+
+        // 64 live sessions: rejects cleanly and preserves every live session.
+        let mut full_live: BTreeMap<String, bool> = (0..MAX_LIVE_SESSIONS)
+            .map(|i| (format!("s-{i:02}"), true))
+            .collect();
+        let rejected = super::reserve_session_slot(&mut full_live, |live| *live, MAX_LIVE_SESSIONS);
+        assert!(matches!(rejected, Err(DaemonError::BadRequest(_))));
+        assert_eq!(full_live.len(), MAX_LIVE_SESSIONS);
+        assert!(full_live.values().all(|live| *live));
     }
 }
