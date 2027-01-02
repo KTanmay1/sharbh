@@ -524,6 +524,28 @@ fn refresh_tui_diff_review(app: &mut TuiApp, bridge: Option<&DaemonBridge>, anno
 }
 
 /// Options passed from the unified `srx` binary into the interactive TUI loop.
+/// Standalone multicall focus mode routed into `srx-tui` (`design/apps.md` §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TuiAppMode {
+    Terminal,
+    Editor,
+    Chat,
+    Browser,
+}
+
+impl TuiAppMode {
+    /// Returns the canonical lowercase CLI name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Editor => "editor",
+            Self::Chat => "chat",
+            Self::Browser => "browser",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TuiRunOptions {
     pub mini: bool,
@@ -535,6 +557,8 @@ pub struct TuiRunOptions {
     pub state_dir: Option<PathBuf>,
     pub esc_timeout_ms: u64,
     pub enable_kkp: bool,
+    pub app_mode: Option<TuiAppMode>,
+    pub posture_badge: &'static str,
 }
 
 impl Default for TuiRunOptions {
@@ -549,6 +573,8 @@ impl Default for TuiRunOptions {
             state_dir: None,
             esc_timeout_ms: crate::editor::DEFAULT_ESC_TIMEOUT_MS,
             enable_kkp: true,
+            app_mode: None,
+            posture_badge: "ADE: Cedar + Sandbox",
         }
     }
 }

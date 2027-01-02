@@ -3213,6 +3213,28 @@ pub fn smoke_render_summary() -> Result<String, TuiError> {
     Ok("srx-tui smoke render OK: 120x40, 5 panes, mode=PairXp".to_owned())
 }
 
+/// Renders one headless standalone focus frame summary for `srx --app <mode> --smoke-render`.
+pub fn smoke_render_app_summary(
+    mode: crate::runtime::TuiAppMode,
+    posture_badge: &str,
+    attach_daemon: bool,
+) -> Result<String, TuiError> {
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = match Terminal::new(backend) {
+        Ok(t) => t,
+        Err(e) => match e {},
+    };
+    let app = TuiApp::new().with_layout_mode(LayoutMode::Mini);
+    match terminal.draw(|f| render_app(f, &app)) {
+        Ok(_) => {}
+        Err(e) => match e {},
+    }
+    Ok(format!(
+        "srx app: mode={} surface=tui posture=\"{posture_badge}\" attach_daemon={attach_daemon} egress=airgap",
+        mode.as_str()
+    ))
+}
+
 /// Renders one headless `80x24` compact `srx mini` frame and returns a summary line.
 pub fn smoke_render_mini_summary() -> Result<String, TuiError> {
     let backend = TestBackend::new(80, 24);

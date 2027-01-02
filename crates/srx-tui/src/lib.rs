@@ -56,8 +56,8 @@ pub use editor::{
 };
 pub use render::{
     density_padding, render_app, render_plugin_approval_lines, render_plugin_slot_lines,
-    render_protocol_summary_lines, render_ptc_trace_lines, smoke_render_mini_summary,
-    smoke_render_summary,
+    render_protocol_summary_lines, render_ptc_trace_lines, smoke_render_app_summary,
+    smoke_render_mini_summary, smoke_render_summary,
 };
 pub use report::{ReportComposerModal, ReportField};
 pub use review::{
@@ -66,9 +66,10 @@ pub use review::{
     freeze_autoclear, refresh_review_state, walkthrough_step_count,
 };
 pub use runtime::{
-    MAX_COMPOSER_BUF_BYTES, TuiLoopAction, TuiRunOptions, apply_kkp_attach, dispatch_blobs_command,
-    dispatch_submitted_line, handle_key_event, handle_paste_event, read_masked_secret_line,
-    resolve_esc_timeout, run_interactive, write_user_surface_density, write_user_surface_profile,
+    MAX_COMPOSER_BUF_BYTES, TuiAppMode, TuiLoopAction, TuiRunOptions, apply_kkp_attach,
+    dispatch_blobs_command, dispatch_submitted_line, handle_key_event, handle_paste_event,
+    read_masked_secret_line, resolve_esc_timeout, run_interactive, write_user_surface_density,
+    write_user_surface_profile,
 };
 pub use theme::{
     BUILTIN_JSON_THEME_COUNT, MAX_THEME_JSON_BYTES, MIN_THEME_CONTRAST_RATIO, ThemeSchemaColors,

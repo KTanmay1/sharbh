@@ -6,6 +6,7 @@
 mod acp;
 mod airgap;
 mod antigravity_cli;
+mod app_mode;
 mod archive;
 mod audit;
 mod blob;
@@ -135,6 +136,18 @@ struct Cli {
     /// Run a headless TUI smoke render and exit.
     #[arg(long)]
     smoke_render: bool,
+    /// Launch a standalone multicall focus mode (`terminal`, `editor`, `chat`, `browser`).
+    #[arg(long = "app", value_enum)]
+    app: Option<app_mode::AppModeArg>,
+    /// Opt in to attaching `srxd` (`ADE: Cedar + Sandbox`) when using `--app`.
+    #[arg(long = "attach-daemon")]
+    attach_daemon: bool,
+    /// Allow one port-pinned loopback origin (`http://127.0.0.1:PORT`) in `--app browser`.
+    #[arg(long = "allow-loopback-origin")]
+    allow_loopback_origin: Option<String>,
+    /// Load a local `.jsonl` or `.md` transcript offline in `--app chat`.
+    #[arg(long = "chat-file")]
+    chat_file: Option<PathBuf>,
     /// Connect to a live srxd daemon state directory (Zed parity alias: `--user-data-dir`).
     #[arg(long, visible_alias = "user-data-dir")]
     state_dir: Option<PathBuf>,
@@ -2185,6 +2198,26 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     }
     set_force_json_output(cli.output_format.eq_ignore_ascii_case("json"));
     let Some(command) = cli.command else {
+        if let Some(app_mode) = cli.app {
+            return app_mode::run_app_mode(
+                app_mode,
+                cli.attach_daemon,
+                cli.allow_loopback_origin.as_deref(),
+                cli.chat_file.as_deref(),
+                cli.smoke_render,
+                cli.mini,
+                cli.theme,
+                cli.cvd_safe,
+                cli.ascii_icons,
+                cli.nerd_font,
+                cli.font_profile,
+                cli.state_dir,
+                cli.safe_mode,
+            );
+        }
+        if cli.allow_loopback_origin.is_some() {
+            return Err("--allow-loopback-origin requires --app browser".to_owned());
+        }
         let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         let sd = cli.state_dir.clone().unwrap_or_else(default_state_dir);
         if cli.cloud || cli.offline || cli.save_default {
@@ -2637,6 +2670,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 state_dir: Some(sd),
                 esc_timeout_ms: srx_tui::DEFAULT_ESC_TIMEOUT_MS,
                 enable_kkp: true,
+                app_mode: None,
+                posture_badge: "ADE: Cedar + Sandbox",
             })
             .map_err(|e| e.to_string())?;
             return Ok(ExitCode::SUCCESS);
