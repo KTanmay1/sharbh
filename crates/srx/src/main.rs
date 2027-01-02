@@ -5610,6 +5610,9 @@ fn cmd_doctor(
             "  remediation:        record this acknowledgment with `srx --acknowledge-best-effort`"
         );
     }
+    if let Some(note) = &plugin_summary.schema_note {
+        println!("  kernel db:          {note}");
+    }
     if verbose {
         println!("  backend:            {}", report.backend_id);
         println!("  recommended_tier:   {:?}", report.recommended_tier);

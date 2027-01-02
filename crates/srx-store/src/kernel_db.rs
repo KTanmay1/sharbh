@@ -680,6 +680,59 @@ fn system_now_ns() -> i64 {
     i64::try_from(dur.as_nanos()).unwrap_or(i64::MAX)
 }
 
+/// Read-only classification of the on-disk kernel schema for non-destructive CLI diagnostics.
+///
+/// Reads `user_version` without DDL or migration so `srx doctor` and other read-only CLI
+/// paths never migrate a database that `srxd` owns (`#2170`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KernelSchemaState {
+    /// The database file is absent.
+    Missing,
+    /// `user_version` equals [`KERNEL_SCHEMA_VERSION`].
+    Current,
+    /// `1 <= user_version < KERNEL_SCHEMA_VERSION`; `srxd` migrates it at its next start.
+    Older(u32),
+    /// `user_version > KERNEL_SCHEMA_VERSION`; a newer build wrote it.
+    Newer(u32),
+    /// `user_version` is 0, a non-regular file, or an unreadable database.
+    Unreadable(String),
+}
+
+/// Classifies the kernel schema strictly read-only, without DDL or migration (`#2170`).
+pub fn kernel_schema_state(path: &Path) -> KernelSchemaState {
+    match std::fs::symlink_metadata(path) {
+        Err(_) => return KernelSchemaState::Missing,
+        Ok(meta) if !meta.file_type().is_file() => {
+            return KernelSchemaState::Unreadable(format!(
+                "kernel database is not a regular file: {}",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
+    }
+    let conn = match open_db_read_only_nofollow(path) {
+        Ok(conn) => conn,
+        Err(e) => return KernelSchemaState::Unreadable(e.to_string()),
+    };
+    let current_ver: u32 = match conn.pragma_query_value(None, "user_version", |row| row.get(0)) {
+        Ok(ver) => ver,
+        Err(e) => {
+            return KernelSchemaState::Unreadable(format!("read kernel user_version failed: {e}"));
+        }
+    };
+    if current_ver == 0 {
+        KernelSchemaState::Unreadable(
+            "kernel database is uninitialized (user_version 0)".to_owned(),
+        )
+    } else if current_ver < KERNEL_SCHEMA_VERSION {
+        KernelSchemaState::Older(current_ver)
+    } else if current_ver > KERNEL_SCHEMA_VERSION {
+        KernelSchemaState::Newer(current_ver)
+    } else {
+        KernelSchemaState::Current
+    }
+}
+
 impl KernelStore {
     /// Opens or initializes an on-disk `srx-kernel.db` file with `WAL` and `STRICT` tables.
     pub fn open(path: &Path) -> Result<Self, KernelError> {
@@ -18502,6 +18555,70 @@ impl KernelStore {
 #[cfg(test)]
 mod local_automation_tests {
     use super::*;
+
+    #[test]
+    fn kernel_schema_state_classifies_without_migrating() -> Result<(), KernelError> {
+        let base = std::env::temp_dir().join(format!("srx-store-schemastate-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&base)
+            .map_err(|e| KernelError::Storage(format!("create base dir: {e}")))?;
+        let make = |name: &str, ver: i64| -> Result<std::path::PathBuf, KernelError> {
+            let p = base.join(name);
+            let conn = Connection::open(&p)
+                .map_err(|e| KernelError::Storage(format!("open db {name}: {e}")))?;
+            conn.pragma_update(None, "user_version", ver)
+                .map_err(|e| KernelError::Storage(format!("set user_version {name}: {e}")))?;
+            drop(conn);
+            Ok(p)
+        };
+
+        let older = make("older.db", 5)?;
+        assert_eq!(kernel_schema_state(&older), KernelSchemaState::Older(5));
+
+        let current = make("current.db", i64::from(KERNEL_SCHEMA_VERSION))?;
+        assert_eq!(kernel_schema_state(&current), KernelSchemaState::Current);
+
+        let newer = make("newer.db", i64::from(KERNEL_SCHEMA_VERSION) + 5)?;
+        assert_eq!(
+            kernel_schema_state(&newer),
+            KernelSchemaState::Newer(KERNEL_SCHEMA_VERSION + 5)
+        );
+
+        // The read-only classification must never change user_version on disk.
+        for (p, want) in [
+            (&older, 5_i64),
+            (&current, i64::from(KERNEL_SCHEMA_VERSION)),
+            (&newer, i64::from(KERNEL_SCHEMA_VERSION) + 5),
+        ] {
+            let conn =
+                Connection::open(p).map_err(|e| KernelError::Storage(format!("reopen db: {e}")))?;
+            let got: i64 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(|e| KernelError::Storage(format!("read user_version: {e}")))?;
+            assert_eq!(got, want, "kernel_schema_state migrated {p:?}");
+        }
+
+        assert_eq!(
+            kernel_schema_state(&base.join("absent.db")),
+            KernelSchemaState::Missing
+        );
+
+        let zero = make("zero.db", 0)?;
+        assert!(matches!(
+            kernel_schema_state(&zero),
+            KernelSchemaState::Unreadable(_)
+        ));
+
+        let broken = base.join("broken.db");
+        std::fs::write(&broken, b"this is not a sqlite database file")
+            .map_err(|e| KernelError::Storage(format!("write broken db: {e}")))?;
+        assert!(matches!(
+            kernel_schema_state(&broken),
+            KernelSchemaState::Unreadable(_)
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
 
     #[test]
     fn opencode_v010_store_crud_and_secret_rejection() -> Result<(), KernelError> {

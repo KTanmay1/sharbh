@@ -826,6 +826,9 @@ pub struct DoctorPluginSummary {
     pub zone0_max_tokens: usize,
     pub cedar_plugin_policy_ids: Vec<String>,
     pub legacy_plugin_json_warnings: Vec<String>,
+    /// Honest note when the kernel db is not at the current schema (#2170); read-only, never migrates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_note: Option<String>,
 }
 
 fn ensure_sha256_prefixed(digest: &str) -> String {
@@ -922,13 +925,41 @@ pub fn doctor_plugin_summary(state_dir: &Path, safe_mode: bool) -> DoctorPluginS
         zone0_max_tokens: srx_kernel::plugin::MAX_ZONE0_SKILL_TOKENS,
         cedar_plugin_policy_ids: Vec::new(),
         legacy_plugin_json_warnings: Vec::new(),
+        schema_note: None,
     };
     let db_path = state_dir.join("srx-kernel.db");
-    if !db_path.is_file() {
-        return empty();
+    match srx_store::kernel_schema_state(&db_path) {
+        srx_store::KernelSchemaState::Missing => return empty(),
+        srx_store::KernelSchemaState::Older(ver) => {
+            return DoctorPluginSummary {
+                schema_note: Some(format!(
+                    "the database is from an older version (v{ver}); srxd updates it at its next start"
+                )),
+                ..empty()
+            };
+        }
+        srx_store::KernelSchemaState::Newer(ver) => {
+            return DoctorPluginSummary {
+                schema_note: Some(format!(
+                    "the database is from a newer version (v{ver}); update this build to read it"
+                )),
+                ..empty()
+            };
+        }
+        srx_store::KernelSchemaState::Unreadable(why) => {
+            return DoctorPluginSummary {
+                schema_note: Some(format!("the database could not be read: {why}")),
+                ..empty()
+            };
+        }
+        srx_store::KernelSchemaState::Current => {}
     }
-    let Ok(store) = KernelStore::open(&db_path) else {
-        return empty();
+    // Read-only open: doctor reports, srxd migrates (#2170).
+    let Ok(store) = KernelStore::open_read_only(&db_path) else {
+        return DoctorPluginSummary {
+            schema_note: Some("the database could not be opened read-only".to_owned()),
+            ..empty()
+        };
     };
     let now_ns = now_unix_ns();
     let records = store.list_plugins_installed().unwrap_or_default();
@@ -1064,6 +1095,7 @@ pub fn doctor_plugin_summary(state_dir: &Path, safe_mode: bool) -> DoctorPluginS
         zone0_max_tokens: srx_kernel::plugin::MAX_ZONE0_SKILL_TOKENS,
         cedar_plugin_policy_ids: policy_ids.into_iter().collect(),
         legacy_plugin_json_warnings,
+        schema_note: None,
     }
 }
 
@@ -4678,6 +4710,58 @@ mod tests {
         default_trinity_snapshot_url_for_tap, drain_bounded_stream, parse_hub_coordinate,
         resolve_crl_tap_trust_root,
     };
+
+    #[test]
+    fn doctor_plugin_summary_reads_while_a_writer_holds_the_lock()
+    -> Result<(), srx_kernel::KernelError> {
+        use super::{
+            KernelStore, PluginInstalledRecord, PluginLifecycleState, TrustRank,
+            doctor_plugin_summary, now_unix_ns,
+        };
+
+        let now_ns = now_unix_ns();
+        let dir =
+            std::env::temp_dir().join(format!("srx-doctor-ro-{}-{}", std::process::id(), now_ns));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| srx_kernel::KernelError::Storage(format!("create state dir: {e}")))?;
+        let db_path = dir.join("srx-kernel.db");
+
+        {
+            let store = KernelStore::open(&db_path)?;
+            let rec = PluginInstalledRecord {
+                plugin_id: "doctor-ro-probe".to_owned(),
+                bundle_cas_digest: format!("blake3:{}", "0".repeat(64)),
+                manifest_jcs_sha256: "0".repeat(64),
+                scope: "UserGlobal".to_owned(),
+                state: PluginLifecycleState::Active,
+                trust_rank: TrustRank::VerifiedArtifact,
+                license_spdx: "Apache-2.0".to_owned(),
+                source_uri: "local".to_owned(),
+                tap_id: None,
+                signer_key_pin: None,
+                transpiler_meta_jcs: None,
+                installed_ns: now_ns,
+                updated_ns: now_ns,
+            };
+            store.upsert_plugin_installed(&rec, "operator", now_ns)?;
+
+            // The live daemon keeps the writer lock: a second writer open must fail.
+            assert!(
+                KernelStore::open(&db_path).is_err(),
+                "writer lock must block a second writer open"
+            );
+
+            // doctor must still read the installed plugin read-only, without migrating (#2170).
+            let summary = doctor_plugin_summary(&dir, false);
+            assert_eq!(
+                summary.installed, 1,
+                "doctor must read installed plugins while the writer lock is held"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 
     #[test]
     fn drain_bounded_stream_caps_output_and_flags_truncation() {
