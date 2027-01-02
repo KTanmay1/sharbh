@@ -39,6 +39,10 @@ name = "srx-editor-worker"
 path = "src/bin/srx-editor-worker.rs"
 required-features = ["worker"]
 
+[[test]]
+name = "worker_rev"
+required-features = ["worker"]
+
 [lints]
 workspace = true
 

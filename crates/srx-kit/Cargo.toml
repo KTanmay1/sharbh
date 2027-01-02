@@ -46,7 +46,7 @@ toml_edit = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
-srx-kit = { path = ".", features = ["tv", "mcp-host"] }
+srx-kit = { path = ".", default-features = false, features = ["tv", "mcp-host"] }
 
 [[test]]
 name = "airgap"
