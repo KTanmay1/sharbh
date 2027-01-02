@@ -2692,6 +2692,7 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_EDGE_INGRESS_V1,
         srx_proto::EXT_CAP_CHECKER_LIB_V1,
         srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+        srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
         srx_proto::EXT_CAP_DELEGATED_POLICY_V1,
         srx_proto::EXT_CAP_A2A_CONTRACT_V1,
         srx_proto::EXT_CAP_EVOLUTION_V1,
@@ -5834,6 +5835,11 @@ impl DaemonRuntime {
                 discovery::require_host_discovery_cap(negotiated_ext_caps)?;
                 let req: srx_proto::ConfigExplainReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_config_explain(plane, &req)?)
+            }
+            rpc_kind::CMD_HOST_USAGE_ROLLUP => {
+                discovery::require_host_usage_rollup_cap(negotiated_ext_caps)?;
+                let req: srx_proto::HostUsageRollupReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_host_usage_rollup(plane, &req)?)
             }
             rpc_kind::CMD_CHECKER_LIB_MUTATE => {
                 checkers::require_checker_lib_cap(negotiated_ext_caps)?;

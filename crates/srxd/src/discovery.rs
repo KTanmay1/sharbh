@@ -6,14 +6,16 @@
 use crate::{DaemonError, DaemonRuntime};
 use srx_kernel::{
     HostDetectedDefaults, HostDiscoveryConfig, MAX_SHELL_STDOUT_BYTES, NativeHostProbeEnv,
-    SecurityAxes, ShadowAccountInventory, ShadowAccountRecord, derive_account_fp,
-    handle_label_local, parse_shell_path_output, run_phase0_discovery, validate_posix_login_shell,
+    NativeUsageRollupFs, OfflineUsageRollupState, SecurityAxes, ShadowAccountInventory,
+    ShadowAccountRecord, derive_account_fp, handle_label_local, parse_shell_path_output,
+    run_phase0_discovery, validate_posix_login_shell,
 };
 use srx_proto::{
     ConfigExplainEntry, ConfigExplainReq, ConfigExplainResp, EXT_CAP_HOST_DISCOVERY_V1,
-    EffectiveConfigSource, EgressTier, HOST_DISCOVERY_EVENT_TOPIC, HostDiscoveryDiagnostics,
-    HostDiscoveryEventPayload, HostDiscoveryStatusReq, HostDiscoveryStatusResp,
-    MAX_DISCOVERY_PATH_ENTRIES, ObservedState, PathHydrationMode, ProbeStage, SocketPlane,
+    EXT_CAP_HOST_USAGE_ROLLUP_V1, EffectiveConfigSource, EgressTier, HOST_DISCOVERY_EVENT_TOPIC,
+    HostDiscoveryDiagnostics, HostDiscoveryEventPayload, HostDiscoveryStatusReq,
+    HostDiscoveryStatusResp, HostUsageRollupReq, HostUsageRollupResp, MAX_DISCOVERY_PATH_ENTRIES,
+    ObservedState, PathHydrationMode, ProbeStage, SocketPlane,
 };
 use srx_sandbox_sys::{
     JailPlan, PortOwnerVerdict, listener_uid_for_addr, spawn_confined_process,
@@ -64,6 +66,20 @@ pub fn require_host_discovery_cap(negotiated_caps: &[String]) -> Result<(), Daem
     }
 }
 
+/// Verifies that the peer negotiated [`EXT_CAP_HOST_USAGE_ROLLUP_V1`] inside `EXT_TAG_CAP_EXT_V2`.
+pub fn require_host_usage_rollup_cap(negotiated_caps: &[String]) -> Result<(), DaemonError> {
+    if negotiated_caps
+        .iter()
+        .any(|tok| tok == EXT_CAP_HOST_USAGE_ROLLUP_V1)
+    {
+        Ok(())
+    } else {
+        Err(DaemonError::BadRequest(format!(
+            "peer omitted required capability token '{EXT_CAP_HOST_USAGE_ROLLUP_V1}'"
+        )))
+    }
+}
+
 /// Immutable snapshot swapped via `Arc` inside `HostDiscoveryState`.
 #[derive(Debug, Clone)]
 pub struct HostDiscoverySnapshot {
@@ -75,16 +91,19 @@ pub struct HostDiscoverySnapshot {
     pub needs_phase1b_shell_path: bool,
 }
 
-/// Thread-safe state backing `0x0381` and `0x0382`.
+/// Thread-safe state backing `0x0381`, `0x0382`, and `0x0383`.
 pub struct HostDiscoveryState {
     snapshot: RwLock<Arc<HostDiscoverySnapshot>>,
     mdm: HostDiscoveryConfig,
     last_refresh_at: Mutex<Option<Instant>>,
     in_flight: AtomicBool,
+    usage_rollup_scanner: Mutex<OfflineUsageRollupState>,
+    usage_rollup: RwLock<Arc<HostUsageRollupResp>>,
+    last_usage_rescan_at: Mutex<Option<Instant>>,
 }
 
 impl HostDiscoveryState {
-    /// Runs synchronous Phase 0 discovery (`< 1 ms`, zero subprocesses).
+    /// Runs synchronous Phase 0 discovery (`< 1 ms`, zero subprocesses, zero session-log reads).
     #[must_use]
     pub fn init_phase0(mdm: HostDiscoveryConfig, egress: EgressTier) -> Self {
         let out = run_phase0_discovery(&NativeHostProbeEnv, &mdm, egress);
@@ -101,7 +120,95 @@ impl HostDiscoveryState {
             mdm,
             last_refresh_at: Mutex::new(None),
             in_flight: AtomicBool::new(false),
+            usage_rollup_scanner: Mutex::new(OfflineUsageRollupState::new()),
+            usage_rollup: RwLock::new(Arc::new(HostUsageRollupResp::disabled())),
+            last_usage_rescan_at: Mutex::new(None),
         }
+    }
+
+    /// Clones the current cached usage rollup `Arc`.
+    #[must_use]
+    pub fn current_usage_rollup(&self) -> Arc<HostUsageRollupResp> {
+        match self.usage_rollup.read() {
+            Ok(guard) => Arc::clone(&guard),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        }
+    }
+
+    fn replace_usage_rollup(&self, next: HostUsageRollupResp) {
+        let arc = Arc::new(next);
+        match self.usage_rollup.write() {
+            Ok(mut guard) => *guard = arc,
+            Err(poisoned) => *poisoned.into_inner() = arc,
+        }
+    }
+
+    /// Runs an opt-in incremental JSONL usage rollup scan on a blocking thread.
+    ///
+    /// Returns [`HostUsageRollupResp::disabled`] with zero filesystem accesses when
+    /// `allow_session_usage_scan` (or `enabled` / `allow_account_probes`) is `false`.
+    #[must_use]
+    pub fn refresh_usage_rollup_blocking(&self) -> HostUsageRollupResp {
+        if !self.mdm.enabled || !self.mdm.allow_account_probes || !self.mdm.allow_session_usage_scan
+        {
+            let disabled = HostUsageRollupResp::disabled();
+            self.replace_usage_rollup(disabled.clone());
+            return disabled;
+        }
+        let resp = match self.usage_rollup_scanner.lock() {
+            Ok(mut scanner) => scanner.scan_incremental(&NativeUsageRollupFs, &self.mdm),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .scan_incremental(&NativeUsageRollupFs, &self.mdm),
+        };
+        let has_claude = resp
+            .providers
+            .iter()
+            .any(|p| p.source_kind == "claude_jsonl" && p.request_count > 0);
+        let has_codex = resp
+            .providers
+            .iter()
+            .any(|p| p.source_kind == "codex_jsonl" && p.request_count > 0);
+        let prev = self.current_snapshot();
+        let mut next = (*prev).clone();
+        let mut updated = false;
+        for rec in &mut next.inventory.records {
+            let target = match rec.handle_label.as_str() {
+                "host-cli:claude" => Some(has_claude),
+                "host-cli:codex" => Some(has_codex),
+                _ => None,
+            };
+            if let Some(active) = target {
+                if active && rec.usage_source != "local_session_jsonl" {
+                    rec.usage_source = "local_session_jsonl".to_owned();
+                    updated = true;
+                } else if !active && rec.usage_source == "local_session_jsonl" {
+                    rec.usage_source = "none".to_owned();
+                    updated = true;
+                }
+            }
+        }
+        if updated {
+            next.discovery_epoch = next.discovery_epoch.saturating_add(1);
+            next.diagnostics.discovery_epoch = next.discovery_epoch;
+            self.replace_snapshot(next);
+        }
+        self.replace_usage_rollup(resp.clone());
+        resp
+    }
+
+    fn try_begin_usage_rescan(&self, now: Instant) -> bool {
+        let mut last = match self.last_usage_rescan_at.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if let Some(prev) = *last
+            && now.saturating_duration_since(prev) < REFRESH_DEBOUNCE
+        {
+            return false;
+        }
+        *last = Some(now);
+        true
     }
 
     /// Returns the active immutable discovery config clamps.
@@ -181,6 +288,7 @@ impl HostDiscoveryState {
             "host_discovery.enabled",
             "host_discovery.allow_account_probes",
             "host_discovery.allow_local_llm_probe",
+            "host_discovery.allow_session_usage_scan",
         ];
         let keys: Vec<&str> = if req.keys.is_empty() {
             default_keys.to_vec()
@@ -262,6 +370,16 @@ impl HostDiscoveryState {
                         EffectiveConfigSource::BuiltIn
                     } else {
                         EffectiveConfigSource::OrgMdm
+                    },
+                ),
+                "host_discovery.allow_session_usage_scan" => (
+                    self.mdm.allow_session_usage_scan.to_string(),
+                    if self.mdm.allow_session_usage_scan {
+                        EffectiveConfigSource::UserGlobal
+                    } else if !self.mdm.enabled {
+                        EffectiveConfigSource::OrgMdm
+                    } else {
+                        EffectiveConfigSource::BuiltIn
                     },
                 ),
                 _ => (String::from("<unknown>"), EffectiveConfigSource::BuiltIn),
@@ -679,6 +797,14 @@ pub async fn run_phase1a_for_runtime(runtime: Arc<DaemonRuntime>) {
     state.replace_snapshot(next);
     emit_discovery_event(&runtime, epoch, stage);
     state.finish_refresh();
+
+    if mdm.enabled && mdm.allow_account_probes && mdm.allow_session_usage_scan {
+        let usage_state = Arc::clone(&state);
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = usage_state.refresh_usage_rollup_blocking();
+        })
+        .await;
+    }
 }
 
 fn run_posix_shell_path_blocking(shell_path: &std::path::Path) -> (PathHydrationMode, Vec<String>) {
@@ -868,6 +994,39 @@ impl DaemonRuntime {
         self.host_discovery.explain_config(req, &self.axes)
     }
 
+    /// Handles `CMD_HOST_USAGE_ROLLUP` (`0x0383`, `Lane::Quota`).
+    pub fn handle_host_usage_rollup(
+        &self,
+        plane: SocketPlane,
+        req: &HostUsageRollupReq,
+    ) -> Result<HostUsageRollupResp, DaemonError> {
+        if plane == SocketPlane::Worker {
+            return Err(DaemonError::UnauthorizedPlane(
+                srx_proto::CMD_HOST_USAGE_ROLLUP,
+            ));
+        }
+        if req.is_kiosk_surface() {
+            return Err(DaemonError::Policy(
+                "tv/kiosk surface cannot query host usage rollups".to_owned(),
+            ));
+        }
+        let mdm = self.host_discovery.mdm_config();
+        if !mdm.enabled || !mdm.allow_account_probes || !mdm.allow_session_usage_scan {
+            return Ok(HostUsageRollupResp::disabled());
+        }
+        if req.force_rescan {
+            if self.host_discovery.try_begin_usage_rescan(Instant::now()) {
+                return Ok(self.host_discovery.refresh_usage_rollup_blocking());
+            }
+            return Ok((*self.host_discovery.current_usage_rollup()).clone());
+        }
+        let cached = self.host_discovery.current_usage_rollup();
+        if cached.rollup_epoch == 0 {
+            return Ok(self.host_discovery.refresh_usage_rollup_blocking());
+        }
+        Ok((*cached).clone())
+    }
+
     /// Triggers a debounced host discovery refresh after `NoActiveEngine` or `ECONNREFUSED`.
     pub fn trigger_host_discovery_rescan(&self) {
         let _ = self.handle_host_discovery_status(
@@ -900,9 +1059,13 @@ mod tests {
     #[test]
     fn cap_gate_and_daemon_ext_caps_v2() {
         assert!(DaemonRuntime::DAEMON_EXT_CAPS_V2.contains(&EXT_CAP_HOST_DISCOVERY_V1));
+        assert!(DaemonRuntime::DAEMON_EXT_CAPS_V2.contains(&EXT_CAP_HOST_USAGE_ROLLUP_V1));
         assert!(require_host_discovery_cap(&[]).is_err());
         assert!(require_host_discovery_cap(&["other_v1".to_owned()]).is_err());
         assert!(require_host_discovery_cap(&[EXT_CAP_HOST_DISCOVERY_V1.to_owned()]).is_ok());
+        assert!(require_host_usage_rollup_cap(&[]).is_err());
+        assert!(require_host_usage_rollup_cap(&[EXT_CAP_HOST_DISCOVERY_V1.to_owned()]).is_err());
+        assert!(require_host_usage_rollup_cap(&[EXT_CAP_HOST_USAGE_ROLLUP_V1.to_owned()]).is_ok());
     }
 
     async fn serve_probe_mock(
@@ -1027,15 +1190,25 @@ mod tests {
         let resp = state
             .explain_config(
                 &ConfigExplainReq {
-                    keys: vec!["autonomy".to_owned(), "git.user_name".to_owned()],
+                    keys: vec![
+                        "autonomy".to_owned(),
+                        "git.user_name".to_owned(),
+                        "host_discovery.allow_session_usage_scan".to_owned(),
+                    ],
                 },
                 &SecurityAxes::default(),
             )
             .map_err(|e| e.to_string())?;
-        assert_eq!(resp.entries.len(), 2);
+        assert_eq!(resp.entries.len(), 3);
         assert_eq!(resp.entries[0].source, EffectiveConfigSource::BuiltIn);
         assert_eq!(resp.entries[1].source, EffectiveConfigSource::HostDetected);
         assert_eq!(resp.entries[1].value_redacted, "Ada");
+        assert_eq!(
+            resp.entries[2].key,
+            "host_discovery.allow_session_usage_scan"
+        );
+        assert_eq!(resp.entries[2].value_redacted, "false");
+        assert_eq!(resp.entries[2].source, EffectiveConfigSource::BuiltIn);
 
         let now = Instant::now();
         assert!(state.try_begin_refresh(now).is_ok());
@@ -1091,6 +1264,26 @@ mod tests {
             .map_err(|e| e.to_string())?;
         assert!(second.debounced);
         assert!(second.retry_after_ms > 0);
+
+        for kind in ["tv", "tv_kiosk"] {
+            let ures = rt.handle_host_usage_rollup(
+                SocketPlane::Client,
+                &HostUsageRollupReq {
+                    force_rescan: false,
+                    surface_kind: Some(kind.to_owned()),
+                },
+            );
+            assert!(matches!(ures, Err(DaemonError::Policy(_))));
+        }
+        let uworker = rt.handle_host_usage_rollup(
+            SocketPlane::Worker,
+            &HostUsageRollupReq::default(),
+        );
+        assert!(matches!(uworker, Err(DaemonError::UnauthorizedPlane(_))));
+        let udisabled = rt
+            .handle_host_usage_rollup(SocketPlane::Client, &HostUsageRollupReq::default())
+            .map_err(|e| e.to_string())?;
+        assert!(!udisabled.enabled);
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
