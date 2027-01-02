@@ -946,6 +946,7 @@ pub fn run_tier0(repo_root: &Path) -> Result<(), String> {
     check_deny_toml_bans(&deny_text)?;
 
     check_kit_clock_hygiene(&repo_root.join("crates/srx-kit/src"))?;
+    check_kit_clock_hygiene(&repo_root.join("apps/sutrh/src"))?;
     check_web_storage_hygiene(&repo_root.join("crates/srx-web/src"))?;
 
     let tmp_dir = std::env::temp_dir().join(format!("srx-gui-tier0-{}", std::process::id()));

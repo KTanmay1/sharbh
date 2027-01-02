@@ -10,7 +10,7 @@ description = "Headless wasm32-clean UI models, LayoutTree, breakpoints, TV grid
 
 [features]
 default = ["std", "kit-shell", "kit-ade", "editor"]
-std = ["serde/std", "thiserror/std", "srx-proto?/std", "sha2?/std"]
+std = ["sutrh/std", "serde/std", "thiserror/std", "srx-proto?/std", "sha2?/std"]
 kit-shell = [
     "dep:srx-proto",
     "dep:srx-icons",
@@ -28,7 +28,7 @@ mcp-host = []
 workspace = true
 
 [dependencies]
-pulldown-cmark.workspace = true
+sutrh = { path = "../../apps/sutrh", default-features = false }
 serde.workspace = true
 thiserror.workspace = true
 srx-proto = { workspace = true, default-features = false, optional = true }

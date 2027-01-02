@@ -57,7 +57,11 @@ pub mod catalog_batch9_composites;
 pub mod catalog_shadcn_atoms;
 #[cfg(feature = "kit-ade")]
 pub mod catalog_shadcn_forms;
-pub mod chat_dag;
+#[cfg(feature = "kit-shell")]
+pub mod chat_ade;
+#[cfg(feature = "kit-shell")]
+pub use chat_ade::{chat_layout_budget_from_stream, trust_level_from_proto};
+pub use sutrh::chat_dag;
 #[cfg(feature = "kit-ade")]
 pub mod components;
 #[cfg(feature = "kit-ade")]
@@ -72,7 +76,7 @@ pub mod eval;
 pub mod focus;
 #[cfg(feature = "kit-shell")]
 pub mod fonts;
-pub mod hooks;
+pub use sutrh::hooks;
 #[cfg(all(not(target_arch = "wasm32"), feature = "kit-ade"))]
 pub mod hotexit;
 #[cfg(feature = "kit-shell")]
@@ -81,7 +85,7 @@ pub mod i18n;
 pub mod identity;
 #[cfg(all(not(target_arch = "wasm32"), feature = "editor"))]
 pub mod logseq;
-pub mod markdown;
+pub use sutrh::markdown;
 #[cfg(all(feature = "kit-ade", feature = "mcp-host"))]
 pub mod mcp_host;
 #[cfg(feature = "kit-ade")]

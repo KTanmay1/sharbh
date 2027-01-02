@@ -43,11 +43,12 @@ pub const LAYER0_HOOK_FILES: &[&str] = &[
     "apps/granth/src/hooks.rs",
     "apps/shankh/src/hooks.rs",
     "apps/netrh/src/hooks.rs",
-    "crates/srx-kit/src/hooks.rs",
+    "apps/sutrh/src/hooks.rs",
 ];
 
 /// Path-linked Layer 0 app submodules required for workspace builds (`ADR-0056`).
-pub const REQUIRED_APP_SUBMODULES: &[&str] = &["apps/granth", "apps/shankh", "apps/netrh"];
+pub const REQUIRED_APP_SUBMODULES: &[&str] =
+    &["apps/granth", "apps/shankh", "apps/netrh", "apps/sutrh"];
 
 /// Tokens forbidden in non-comment code lines under `crates/srx-webview/src/`.
 pub const FORBIDDEN_WEBVIEW_TOKENS: &[&str] = &[
@@ -88,7 +89,7 @@ pub fn check_app_submodules_layout(repo_root: &Path) -> Result<(), String> {
         if !sub_dir.join(".git").exists() {
             if REQUIRED_APP_SUBMODULES.contains(&rel_dir) {
                 violations.push(format!(
-                    "{rel_dir} is not initialized; run: git submodule update --init apps/granth apps/shankh apps/netrh"
+                    "{rel_dir} is not initialized; run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh"
                 ));
             }
             continue;
@@ -187,7 +188,7 @@ pub fn check_k_inv_12_parity(repo_root: &Path) -> Result<(), String> {
             }
         }
     }
-    let compat_path = repo_root.join("crates/srx-kit/src/secret_compat.rs");
+    let compat_path = repo_root.join("apps/sutrh/src/secret_compat.rs");
     let compat_lower = fs::read_to_string(&compat_path)
         .map_err(|e| format!("read {}: {e}", compat_path.display()))?
         .to_ascii_lowercase();
@@ -195,7 +196,7 @@ pub fn check_k_inv_12_parity(repo_root: &Path) -> Result<(), String> {
         let needle = format!("\"{}\"", marker.to_ascii_lowercase());
         if !compat_lower.contains(&needle) {
             missing.push(format!(
-                "crates/srx-kit/src/secret_compat.rs missing marker {needle}"
+                "apps/sutrh/src/secret_compat.rs missing marker {needle}"
             ));
         }
     }
