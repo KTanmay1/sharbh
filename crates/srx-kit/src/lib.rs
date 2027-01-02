@@ -53,6 +53,10 @@ pub mod catalog_batch8_composites;
 pub mod catalog_batch9;
 #[cfg(feature = "kit-ade")]
 pub mod catalog_batch9_composites;
+#[cfg(feature = "kit-ade")]
+pub mod catalog_shadcn_atoms;
+#[cfg(feature = "kit-ade")]
+pub mod catalog_shadcn_forms;
 pub mod chat_dag;
 #[cfg(feature = "kit-ade")]
 pub mod components;
@@ -101,6 +105,8 @@ pub mod ref_uri;
 #[cfg(feature = "kit-ade")]
 pub mod roam;
 mod secret_compat;
+#[cfg(feature = "kit-ade")]
+pub mod shadcn_map;
 pub use chat_dag::{
     CHAT_CAS_SPILL_THRESHOLD_BYTES, CHAT_REPLAY_RING_CAPACITY, CasSpillRecord, CasSpillSink,
     ChatDagError, ChatEnvelope, ChatInputEvent, ChatLayoutBudget, ChatNode, ChatNodeKind,
@@ -291,6 +297,17 @@ pub use catalog_batch12_composites::{
     MAX_PIPELINE_STAGES, MAX_STAGE_TEXT_BYTES, PipelineFlowDiagramModel, PipelineStage,
 };
 #[cfg(feature = "kit-ade")]
+pub use catalog_shadcn_atoms::{
+    AspectRatioBoxModel, BadgeTone, DirectionScopeModel, FieldLabelModel, KbdChordModel,
+    MAX_KIT_ATOM_BYTES, SeparatorRuleModel, SpinnerIndicatorModel, StatusBadgeModel, TextDirection,
+    TypeBlockModel, TypeRole,
+};
+#[cfg(feature = "kit-ade")]
+pub use catalog_shadcn_forms::{
+    FormFieldModel, InputGroupModel, MAX_KIT_FORM_BYTES, MAX_NATIVE_SELECT_OPTIONS,
+    NativeSelectModel,
+};
+#[cfg(feature = "kit-ade")]
 pub use components::{
     APPROVAL_ESC_HINT, DRAG_DEADZONE_PX, EscOutcome, EscPrecedence, FocusModality, LocalEditGuard,
     MAX_LOCAL_EDIT_BYTES, MAX_PREEDIT_CLAUSES, MAX_SELECTED_ITEMS, MAX_TEXT_FIELD_BYTES,
@@ -456,6 +473,10 @@ pub use ref_uri::{
 pub use roam::{
     ROAM_ONBOARDING_STEPS, RoamFrameRequest, RoamFrameResponse, RoamReturnsDoc, RoamSessionInfoTab,
     RoamWidgetSlot, RoamWorkspaceState,
+};
+#[cfg(feature = "kit-ade")]
+pub use shadcn_map::{
+    SHADCN_PARITY_MAP, ShadcnParityEntry, catalog_id_for_shadcn, shadcn_names_for_catalog_id,
 };
 #[cfg(feature = "kit-ade")]
 pub use shell::{
