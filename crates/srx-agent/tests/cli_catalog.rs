@@ -782,3 +782,154 @@ fn compute_cli_bundle_merkle_rejects_unsafe_and_duplicate_paths() {
     ));
     assert!(srx_agent::compute_cli_bundle_merkle(&[("bin/a", b"1"), ("bin/b", b"2")]).is_ok());
 }
+
+#[test]
+fn cve_advisory_2_of_3_expedites_age_gate_and_rejects_1_of_3_revoked_and_mismatch() -> TestResult {
+    use srx_agent::{
+        MANAGED_CLI_CVE_DSSE_PAYLOAD_TYPE, ManagedCliCveAdvisory,
+        evaluate_managed_cli_install_with_advisory, verify_managed_cli_cve_advisory,
+    };
+    use srx_policy::sign_dsse_envelope;
+    use srx_proto::{HUB_SNAPSHOT_SCHEMA_VERSION, TufRoleDelegation, TufRootMetadata};
+    use std::collections::BTreeMap;
+
+    let now = 1_800_000_000u64;
+    let r_sks = [
+        SigningKey::from_bytes(&[41u8; 32]),
+        SigningKey::from_bytes(&[42u8; 32]),
+        SigningKey::from_bytes(&[43u8; 32]),
+    ];
+    let hex_pk = |sk: &SigningKey| {
+        let mut s = String::with_capacity(64);
+        for b in sk.verifying_key().to_bytes() {
+            s.push_str(&format!("{b:02x}"));
+        }
+        s
+    };
+    let root = TufRootMetadata {
+        schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+        version: 2,
+        expires_utc_secs: (now + 86_400 * 30) as i64,
+        keys: BTreeMap::from([
+            ("release-root-1".to_owned(), hex_pk(&r_sks[0])),
+            ("release-root-2".to_owned(), hex_pk(&r_sks[1])),
+            ("release-root-3".to_owned(), hex_pk(&r_sks[2])),
+        ]),
+        root: TufRoleDelegation {
+            threshold: 2,
+            key_ids: vec![
+                "release-root-1".to_owned(),
+                "release-root-2".to_owned(),
+                "release-root-3".to_owned(),
+            ],
+        },
+        timestamp: TufRoleDelegation {
+            threshold: 1,
+            key_ids: Vec::new(),
+        },
+        snapshot: TufRoleDelegation {
+            threshold: 1,
+            key_ids: Vec::new(),
+        },
+        revocation: TufRoleDelegation {
+            threshold: 1,
+            key_ids: Vec::new(),
+        },
+        targets: BTreeMap::new(),
+    };
+
+    let cand_seed = [44u8; 32];
+    let sha = "e".repeat(64);
+    let (candidate, cand_pk) = signed_candidate(
+        "claude-code",
+        "2.0.1",
+        &sha,
+        &cand_seed,
+        vec![WitnessTimestamp {
+            class: WitnessClass::TransparencyLog,
+            observed_unix_secs: now,
+        }],
+        PluginCrlState::Fresh,
+    )?;
+
+    // Without advisory, 0 h candidate fails the 168 h witness hold.
+    assert!(matches!(
+        evaluate_managed_cli_install(
+            &candidate,
+            true,
+            EgressTier::InternetRelay,
+            "key-1",
+            &cand_pk,
+            now,
+        ),
+        Err(CliCatalogError::WitnessAgeHold { .. })
+    ));
+
+    let adv = ManagedCliCveAdvisory {
+        schema_ver: 1,
+        tool_id: "claude-code".to_owned(),
+        patched_version: "2.0.1".to_owned(),
+        cve_ids: vec!["CVE-2026-99999".to_owned()],
+        min_release_age_secs: 0,
+    };
+    let adv_bytes = serde_json::to_vec(&adv)?;
+    let empty_revoked = BTreeSet::new();
+
+    // 1-of-3 signature fails closed.
+    let env_1 = sign_dsse_envelope(
+        MANAGED_CLI_CVE_DSSE_PAYLOAD_TYPE,
+        &adv_bytes,
+        &[("release-root-1", &r_sks[0])],
+    )?;
+    assert!(matches!(
+        verify_managed_cli_cve_advisory(&env_1, &root, &empty_revoked, "claude-code", "2.0.1"),
+        Err(CliCatalogError::SignatureInvalid(_))
+    ));
+
+    // 2-of-3 signature with one revoked signer fails closed.
+    let env_2 = sign_dsse_envelope(
+        MANAGED_CLI_CVE_DSSE_PAYLOAD_TYPE,
+        &adv_bytes,
+        &[("release-root-1", &r_sks[0]), ("release-root-2", &r_sks[1])],
+    )?;
+    let revoked_one = BTreeSet::from(["release-root-2".to_owned()]);
+    assert!(matches!(
+        verify_managed_cli_cve_advisory(&env_2, &root, &revoked_one, "claude-code", "2.0.1"),
+        Err(CliCatalogError::SignatureInvalid(_))
+    ));
+
+    // Mismatched patched_version fails closed.
+    assert!(matches!(
+        verify_managed_cli_cve_advisory(&env_2, &root, &empty_revoked, "claude-code", "2.0.2"),
+        Err(CliCatalogError::PayloadMismatch(_))
+    ));
+
+    // Invalid CVE ID format fails closed.
+    let bad_adv = ManagedCliCveAdvisory {
+        cve_ids: vec!["not-a-cve".to_owned()],
+        ..adv.clone()
+    };
+    let bad_env = sign_dsse_envelope(
+        MANAGED_CLI_CVE_DSSE_PAYLOAD_TYPE,
+        &serde_json::to_vec(&bad_adv)?,
+        &[("release-root-1", &r_sks[0]), ("release-root-2", &r_sks[1])],
+    )?;
+    assert!(matches!(
+        verify_managed_cli_cve_advisory(&bad_env, &root, &empty_revoked, "claude-code", "2.0.1"),
+        Err(CliCatalogError::PayloadMismatch(_))
+    ));
+
+    // Valid 2-of-3 CVE advisory expedites the 0 h install and preserves --ignore-scripts.
+    let plan = evaluate_managed_cli_install_with_advisory(
+        &candidate,
+        true,
+        EgressTier::InternetRelay,
+        "key-1",
+        &cand_pk,
+        now,
+        Some((&env_2, &root, &empty_revoked)),
+    )?;
+    assert_eq!(plan.slug, "claude-code");
+    assert!(plan.args.iter().any(|a| a == "--ignore-scripts"));
+    Ok(())
+}

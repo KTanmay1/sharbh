@@ -59,8 +59,8 @@ pub use catalog::{
     ManagedCliReleasePayload, WITNESS_MIN_RELEASE_AGE_HOURS, WITNESS_MIN_RELEASE_AGE_SECS,
     WitnessClass, WitnessTimestamp, build_cli_catalog_status, build_sandboxed_acp_config,
     builtin_managed_cli_catalog, compute_cli_bundle_merkle, evaluate_managed_cli_install,
-    find_managed_cli, pin_managed_cli_binary, select_authoritative_witness,
-    verify_managed_cli_tuf_bundle,
+    evaluate_managed_cli_install_with_advisory, find_managed_cli, pin_managed_cli_binary,
+    select_authoritative_witness, verify_managed_cli_cve_advisory, verify_managed_cli_tuf_bundle,
 };
 pub use codemode::{
     AgentCodemodeClient, DEFAULT_PTC_OUTPUT_BYTES, MAX_PTC_RPC_PAYLOAD_BYTES, PtcDispatcher,

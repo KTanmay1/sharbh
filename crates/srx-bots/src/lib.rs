@@ -201,6 +201,9 @@ ALTER TABLE bot_edge_endpoints ADD COLUMN max_future_skew_s INTEGER NOT NULL DEF
 CREATE INDEX idx_bot_edge_endpoints_active ON bot_edge_endpoints (provider, route_slug, enabled);
 "#;
 
+/// Domain-separation prefix for Ed25519 signatures on `bot_trigger_rules` rows (`ADR-0046`).
+pub const BOT_TRIGGER_RULE_DOMAIN: &[u8] = b"srx.bot.trigger_rule.v1\0";
+
 /// Signed trigger rule row inside `bot_trigger_rules` (`srx-bots.db` v4, `ADR-0046`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotTriggerRuleRow {
@@ -216,6 +219,105 @@ pub struct BotTriggerRuleRow {
     pub max_fires_per_hour: u32,
     pub spend_cap_micro_usd: u64,
     pub created_ns: i64,
+}
+
+/// Builds the canonical length-prefixed signing payload for a [`BotTriggerRuleRow`].
+pub fn trigger_rule_signing_bytes(row: &BotTriggerRuleRow) -> Result<Vec<u8>, BotError> {
+    fn push_lp(buf: &mut Vec<u8>, field: &str, bytes: &[u8]) -> Result<(), BotError> {
+        let len = u32::try_from(bytes.len())
+            .map_err(|_| BotError::InvalidInput(format!("{field} length overflow")))?;
+        buf.extend_from_slice(&len.to_le_bytes());
+        buf.extend_from_slice(bytes);
+        Ok(())
+    }
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(BOT_TRIGGER_RULE_DOMAIN);
+    push_lp(&mut out, "rule_id", row.rule_id.as_bytes())?;
+    push_lp(&mut out, "profile_slug", row.profile_slug.as_bytes())?;
+    push_lp(&mut out, "provider", row.provider.as_str().as_bytes())?;
+    out.push(row.author_trust_rank);
+    out.extend_from_slice(&row.author_pubkey);
+    push_lp(
+        &mut out,
+        "allowed_events_json",
+        row.allowed_events_json.as_bytes(),
+    )?;
+    push_lp(
+        &mut out,
+        "allowed_senders_json",
+        row.allowed_senders_json.as_bytes(),
+    )?;
+    push_lp(
+        &mut out,
+        "action_template_id",
+        row.action_template_id.as_bytes(),
+    )?;
+    out.extend_from_slice(&row.max_fires_per_hour.to_le_bytes());
+    out.extend_from_slice(&row.spend_cap_micro_usd.to_le_bytes());
+    out.extend_from_slice(&row.created_ns.to_le_bytes());
+    Ok(out)
+}
+
+/// Signs a [`BotTriggerRuleRow`] in place with an Ed25519 signing key (`ADR-0046`).
+pub fn sign_trigger_rule(
+    row: &mut BotTriggerRuleRow,
+    signing_key: &ed25519_dalek::SigningKey,
+) -> Result<(), BotError> {
+    use ed25519_dalek::Signer;
+    row.author_pubkey = signing_key.verifying_key().to_bytes();
+    let msg = trigger_rule_signing_bytes(row)?;
+    row.author_signature = signing_key.sign(&msg).to_bytes();
+    Ok(())
+}
+
+/// Strictly verifies a [`BotTriggerRuleRow`]'s trust rank, non-weak Ed25519 key, and signature.
+pub fn verify_trigger_rule_signature(row: &BotTriggerRuleRow) -> Result<(), BotError> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    if row.author_trust_rank < 3 {
+        return Err(BotError::InvalidInput(
+            "trigger rule author_trust_rank must be >= 3 (VerifiedArtifact)".to_owned(),
+        ));
+    }
+    if row.author_pubkey == [0u8; 32] {
+        return Err(BotError::InvalidInput(
+            "trigger rule author_pubkey must not be all-zero".to_owned(),
+        ));
+    }
+    if row.author_signature == [0u8; 64] {
+        return Err(BotError::InvalidInput(
+            "trigger rule author_signature must not be all-zero".to_owned(),
+        ));
+    }
+    let vk = VerifyingKey::from_bytes(&row.author_pubkey)
+        .map_err(|_| BotError::SignatureInvalid("trigger rule author_pubkey invalid".to_owned()))?;
+    if vk.is_weak() {
+        return Err(BotError::SignatureInvalid(
+            "trigger rule author_pubkey is weak".to_owned(),
+        ));
+    }
+    let msg = trigger_rule_signing_bytes(row)?;
+    vk.verify_strict(&msg, &Signature::from_bytes(&row.author_signature))
+        .map_err(|_| {
+            BotError::SignatureInvalid("trigger rule Ed25519 signature invalid".to_owned())
+        })
+}
+
+/// Verifies `row`'s Ed25519 signature and returns whether `(provider, event_name, sender)` matches.
+pub fn matches_trigger_rule(
+    row: &BotTriggerRuleRow,
+    provider: WebhookProviderProfile,
+    event_name: &str,
+    sender: &str,
+) -> Result<bool, BotError> {
+    verify_trigger_rule_signature(row)?;
+    if row.provider != provider {
+        return Ok(false);
+    }
+    let events: Vec<String> = serde_json::from_str(&row.allowed_events_json)
+        .map_err(|e| BotError::InvalidInput(format!("invalid allowed_events_json: {e}")))?;
+    let senders: Vec<String> = serde_json::from_str(&row.allowed_senders_json)
+        .map_err(|e| BotError::InvalidInput(format!("invalid allowed_senders_json: {e}")))?;
+    Ok(events.iter().any(|e| e == event_name) && senders.iter().any(|s| s == sender))
 }
 
 const BOT_STATE_DDL: &str = r#"
@@ -960,6 +1062,7 @@ impl BotStateStore {
                 "trigger rule spend_cap_micro_usd must be >= 1".to_owned(),
             ));
         }
+        verify_trigger_rule_signature(row)?;
         let spend_i64 = i64::try_from(row.spend_cap_micro_usd)
             .map_err(|_| BotError::InvalidInput("spend_cap_micro_usd overflow".to_owned()))?;
         let provider = row.provider.as_str();

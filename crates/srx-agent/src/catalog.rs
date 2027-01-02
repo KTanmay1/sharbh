@@ -9,7 +9,7 @@ use crate::types::ByoExecutionTier;
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use srx_policy::{
-    ReleaseVerifyOptions, VerifiedReleaseBundle, verify_cli_catalog_bundle,
+    ReleaseVerifyOptions, VerifiedReleaseBundle, verify_cli_catalog_bundle, verify_dsse_threshold,
     verify_single_dsse_ed25519,
 };
 use srx_proto::{
@@ -611,7 +611,72 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Verifies opt-in, `AirgapLocal`, `crlState`, `72 h` witness hold, and Ed25519 DSSE signature.
+/// Verifies a dual-track `>= 2-of-3` Release Root CVE advisory DSSE envelope (`ADR-0046`).
+pub fn verify_managed_cli_cve_advisory(
+    dsse_envelope: &HubDsseEnvelope,
+    root: &TufRootMetadata,
+    revoked_key_ids: &BTreeSet<String>,
+    expected_slug: &str,
+    expected_version: &str,
+) -> Result<ManagedCliCveAdvisory, CliCatalogError> {
+    if find_managed_cli(expected_slug).is_none() {
+        return Err(CliCatalogError::UnknownTool(expected_slug.to_owned()));
+    }
+    validate_safe_version(expected_version)?;
+    if root.root.threshold < 2 {
+        return Err(CliCatalogError::SignatureInvalid(
+            "CVE advisory requires >= 2-of-3 Release Root threshold".to_owned(),
+        ));
+    }
+    let (payload_bytes, _signers) = verify_dsse_threshold(
+        "cli_cve_advisory",
+        MANAGED_CLI_CVE_DSSE_PAYLOAD_TYPE,
+        dsse_envelope,
+        &root.keys,
+        &root.root,
+        revoked_key_ids,
+        MAX_MANAGED_CLI_DSSE_PAYLOAD_BYTES,
+    )
+    .map_err(|e| CliCatalogError::SignatureInvalid(e.to_string()))?;
+    let advisory: ManagedCliCveAdvisory = serde_json::from_slice(&payload_bytes)
+        .map_err(|e| CliCatalogError::PayloadMismatch(format!("invalid CVE advisory JSON: {e}")))?;
+    if advisory.schema_ver != 1 {
+        return Err(CliCatalogError::PayloadMismatch(format!(
+            "unsupported CVE advisory schema_ver {}",
+            advisory.schema_ver
+        )));
+    }
+    if advisory.tool_id != expected_slug || advisory.patched_version != expected_version {
+        return Err(CliCatalogError::PayloadMismatch(
+            "CVE advisory tool_id or patched_version mismatch".to_owned(),
+        ));
+    }
+    if advisory.cve_ids.is_empty() || advisory.cve_ids.len() > 16 {
+        return Err(CliCatalogError::PayloadMismatch(
+            "CVE advisory cve_ids must contain 1..=16 entries".to_owned(),
+        ));
+    }
+    for cve in &advisory.cve_ids {
+        if !cve.starts_with("CVE-")
+            || cve.len() > 32
+            || !cve
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase() || b == b'-')
+        {
+            return Err(CliCatalogError::PayloadMismatch(format!(
+                "invalid CVE identifier '{cve}'"
+            )));
+        }
+    }
+    if advisory.min_release_age_secs > WITNESS_MIN_RELEASE_AGE_SECS {
+        return Err(CliCatalogError::PayloadMismatch(
+            "CVE advisory min_release_age_secs exceeds default cooldown".to_owned(),
+        ));
+    }
+    Ok(advisory)
+}
+
+/// Verifies opt-in, `AirgapLocal`, `crlState`, `7 d` witness hold, and Ed25519 DSSE signature.
 pub fn evaluate_managed_cli_install(
     candidate: &ManagedCliReleaseCandidate,
     opt_in_enabled: bool,
@@ -620,6 +685,67 @@ pub fn evaluate_managed_cli_install(
     trusted_verifying_key: &[u8; 32],
     now_unix_secs: u64,
 ) -> Result<ManagedCliInstallPlan, CliCatalogError> {
+    evaluate_managed_cli_install_inner(
+        candidate,
+        opt_in_enabled,
+        egress_tier,
+        key_id,
+        trusted_verifying_key,
+        now_unix_secs,
+        WITNESS_MIN_RELEASE_AGE_SECS,
+    )
+}
+
+/// Verifies a managed CLI install candidate, optionally applying a `>= 2-of-3` Release Root CVE
+/// advisory to expedite the witness age-gate (`ADR-0046`).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_managed_cli_install_with_advisory(
+    candidate: &ManagedCliReleaseCandidate,
+    opt_in_enabled: bool,
+    egress_tier: EgressTier,
+    key_id: &str,
+    trusted_verifying_key: &[u8; 32],
+    now_unix_secs: u64,
+    cve_advisory: Option<(&HubDsseEnvelope, &TufRootMetadata, &BTreeSet<String>)>,
+) -> Result<ManagedCliInstallPlan, CliCatalogError> {
+    let min_age_secs = match cve_advisory {
+        Some((env, root, revoked)) => {
+            let advisory = verify_managed_cli_cve_advisory(
+                env,
+                root,
+                revoked,
+                &candidate.slug,
+                &candidate.version,
+            )?;
+            advisory.min_release_age_secs
+        }
+        None => WITNESS_MIN_RELEASE_AGE_SECS,
+    };
+    evaluate_managed_cli_install_inner(
+        candidate,
+        opt_in_enabled,
+        egress_tier,
+        key_id,
+        trusted_verifying_key,
+        now_unix_secs,
+        min_age_secs,
+    )
+}
+
+fn evaluate_managed_cli_install_inner(
+    candidate: &ManagedCliReleaseCandidate,
+    opt_in_enabled: bool,
+    egress_tier: EgressTier,
+    key_id: &str,
+    trusted_verifying_key: &[u8; 32],
+    now_unix_secs: u64,
+    min_age_secs: u64,
+) -> Result<ManagedCliInstallPlan, CliCatalogError> {
+    let required_hours = if min_age_secs == WITNESS_MIN_RELEASE_AGE_SECS {
+        WITNESS_MIN_RELEASE_AGE_HOURS
+    } else {
+        min_age_secs.div_ceil(3_600)
+    };
     let entry = find_managed_cli(&candidate.slug)
         .ok_or_else(|| CliCatalogError::UnknownTool(sanitize_catalog_text(&candidate.slug, 128)))?;
     if !opt_in_enabled {
@@ -665,7 +791,7 @@ pub fn evaluate_managed_cli_install(
     let Some(selected_witness) = select_authoritative_witness(&candidate.witnesses) else {
         return Err(CliCatalogError::WitnessAgeHold {
             age_hours: 0,
-            required_hours: WITNESS_MIN_RELEASE_AGE_HOURS,
+            required_hours,
         });
     };
     if selected_witness.observed_unix_secs == 0 {
@@ -675,12 +801,10 @@ pub fn evaluate_managed_cli_install(
     }
     let age_secs = now_unix_secs.saturating_sub(selected_witness.observed_unix_secs);
     let age_hours = age_secs / 3_600;
-    if now_unix_secs < selected_witness.observed_unix_secs
-        || age_secs < WITNESS_MIN_RELEASE_AGE_SECS
-    {
+    if now_unix_secs < selected_witness.observed_unix_secs || age_secs < min_age_secs {
         return Err(CliCatalogError::WitnessAgeHold {
             age_hours,
-            required_hours: WITNESS_MIN_RELEASE_AGE_HOURS,
+            required_hours,
         });
     }
     if bool::from(trusted_verifying_key.ct_eq(&[0u8; 32])) {

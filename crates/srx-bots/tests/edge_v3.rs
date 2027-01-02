@@ -94,14 +94,15 @@ fn migrates_v2_to_v3_with_backup_and_edge_crud() -> TestResult {
     let mut downgrade = ep.clone();
     downgrade.auth_scheme = EdgeAuthScheme::HmacSha256;
     assert!(store.upsert_edge_endpoint(&downgrade).is_err());
-    // Signed trigger rule CRUD (author_trust_rank >= 3, spend_cap >= 1).
-    let rule = srx_bots::BotTriggerRuleRow {
+    // Signed trigger rule CRUD (author_trust_rank >= 3, spend_cap >= 1, strict Ed25519).
+    let rule_sk = SigningKey::from_bytes(&[0x44; 32]);
+    let mut rule = srx_bots::BotTriggerRuleRow {
         rule_id: "rule-pr-check".to_owned(),
         profile_slug: "default".to_owned(),
         provider: WebhookProviderProfile::GitHub,
         author_trust_rank: 3,
-        author_pubkey: [0x44; 32],
-        author_signature: [0x55; 64],
+        author_pubkey: [0u8; 32],
+        author_signature: [0u8; 64],
         allowed_events_json: r#"["pull_request"]"#.to_owned(),
         allowed_senders_json: r#"["octocat"]"#.to_owned(),
         action_template_id: "tpl-review".to_owned(),
@@ -109,8 +110,55 @@ fn migrates_v2_to_v3_with_backup_and_edge_crud() -> TestResult {
         spend_cap_micro_usd: 500_000,
         created_ns: 1_000,
     };
+    srx_bots::sign_trigger_rule(&mut rule, &rule_sk)?;
     store.upsert_trigger_rule(&rule)?;
     assert_eq!(store.get_trigger_rule("rule-pr-check")?, Some(rule.clone()));
+    assert!(srx_bots::matches_trigger_rule(
+        &rule,
+        WebhookProviderProfile::GitHub,
+        "pull_request",
+        "octocat",
+    )?);
+    assert!(!srx_bots::matches_trigger_rule(
+        &rule,
+        WebhookProviderProfile::GitHub,
+        "issues",
+        "octocat",
+    )?);
+    assert!(!srx_bots::matches_trigger_rule(
+        &rule,
+        WebhookProviderProfile::GitHub,
+        "pull_request",
+        "stranger",
+    )?);
+    let mut tampered_spend = rule.clone();
+    tampered_spend.spend_cap_micro_usd = 999_999;
+    assert!(matches!(
+        store.upsert_trigger_rule(&tampered_spend),
+        Err(srx_bots::BotError::SignatureInvalid(_))
+    ));
+    assert!(matches!(
+        srx_bots::matches_trigger_rule(
+            &tampered_spend,
+            WebhookProviderProfile::GitHub,
+            "pull_request",
+            "octocat",
+        ),
+        Err(srx_bots::BotError::SignatureInvalid(_))
+    ));
+    let mut tampered_sig = rule.clone();
+    tampered_sig.author_signature[0] ^= 0x01;
+    assert!(matches!(
+        store.upsert_trigger_rule(&tampered_sig),
+        Err(srx_bots::BotError::SignatureInvalid(_))
+    ));
+    let mut weak_pk = rule.clone();
+    weak_pk.author_pubkey = [0u8; 32];
+    weak_pk.author_pubkey[0] = 0x01;
+    assert!(matches!(
+        store.upsert_trigger_rule(&weak_pk),
+        Err(srx_bots::BotError::SignatureInvalid(_))
+    ));
     let mut bad_rule = rule.clone();
     bad_rule.author_trust_rank = 2;
     assert!(store.upsert_trigger_rule(&bad_rule).is_err());
