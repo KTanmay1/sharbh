@@ -2286,3 +2286,99 @@ custom_flag = true
     let _ = std::fs::remove_dir_all(&dir);
     res
 }
+
+#[test]
+fn id_sync_config_routing_enforces_scopes_and_blocks_sensitive_vaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-id-sync-routing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let state_dir = dir.join("state");
+    let cfg_path = dir.join("config.toml");
+    let secret = "ghp_1234567890abcdef1234567890abcdef1234";
+    std::fs::write(
+        &cfg_path,
+        format!(
+            r#"
+[surface]
+theme = "dark"
+[ui]
+banner = "{secret}"
+[agent]
+compact_buffer = 8192
+[sandbox]
+tier = "tier2"
+[secrets]
+api_token = "should-not-leak"
+"#
+        ),
+    )?;
+
+    let res = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let init_out = srx_cmd()
+            .args(["id", "init", "--offline", "--state-dir"])
+            .arg(&state_dir)
+            .args(["--label", "test-host", "--json"])
+            .output()?;
+        assert!(
+            init_out.status.success(),
+            "id init stderr: {}",
+            String::from_utf8_lossy(&init_out.stderr)
+        );
+
+        let sync_out = srx_cmd()
+            .args(["id", "sync", "--offline", "--state-dir"])
+            .arg(&state_dir)
+            .args(["--config"])
+            .arg(&cfg_path)
+            .args(["--json"])
+            .output()?;
+        assert!(
+            sync_out.status.success(),
+            "id sync stderr: {}",
+            String::from_utf8_lossy(&sync_out.stderr)
+        );
+        let stdout_txt = String::from_utf8_lossy(&sync_out.stdout);
+        let stderr_txt = String::from_utf8_lossy(&sync_out.stderr);
+        assert!(
+            !stdout_txt.contains(secret) && !stderr_txt.contains(secret),
+            "raw secret leaked in id sync output"
+        );
+        let sync_json: serde_json::Value = serde_json::from_slice(&sync_out.stdout)?;
+        assert_eq!(sync_json["code"], "ID_AIRGAP_BLOCKED");
+        assert_eq!(
+            sync_json["config_routing"]["appearance_wallboard_keys"],
+            serde_json::json!(["surface.theme"])
+        );
+        assert_eq!(
+            sync_json["config_routing"]["workspace_keys"],
+            serde_json::json!(["agent.compact_buffer"])
+        );
+        assert_eq!(
+            sync_json["config_routing"]["blocked_local_keys"],
+            serde_json::json!(["sandbox.tier"])
+        );
+        let blocked_sensitive = sync_json["config_routing"]["blocked_sensitive_keys"]
+            .as_array()
+            .ok_or("missing blocked_sensitive_keys array")?;
+        assert!(blocked_sensitive.iter().any(|v| v == "secrets.api_token"));
+        assert!(blocked_sensitive.iter().any(|v| v == "ui.banner"));
+
+        let sens_out = srx_cmd()
+            .args(["id", "sync", "--offline", "--state-dir"])
+            .arg(&state_dir)
+            .args(["--vault", "3", "--config"])
+            .arg(&cfg_path)
+            .args(["--json"])
+            .output()?;
+        assert!(!sens_out.status.success());
+        let sens_err = String::from_utf8_lossy(&sens_out.stderr);
+        assert!(
+            sens_err.contains("ID_SECRET_LEAK_BLOCKED"),
+            "expected ID_SECRET_LEAK_BLOCKED in stderr: {sens_err}"
+        );
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}

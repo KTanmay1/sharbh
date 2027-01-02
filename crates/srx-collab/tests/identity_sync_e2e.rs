@@ -6,8 +6,9 @@ use srx_collab::{
     CrdtOp, DeviceAddPayload, DeviceRevokePayload, LocalCrdtStore, VAULT_DISPLAY_DOC_ID,
     VAULT_WORKSPACE_DOC_ID, VaultCipherEnvelope, X25519Key, decode_recovery_kit,
     derive_recovery_x25519_keypair, derive_root_ed25519_seed, derive_srx_id, encode_recovery_kit,
-    merge_id_log_dag, open_vault_snapshot, seal_vault_snapshot, sign_id_log_entry,
-    sign_vault_header, verify_vault_writer_sig,
+    merge_id_log_dag, open_routed_config_vault_snapshot, open_vault_snapshot,
+    seal_routed_config_vault_snapshot, seal_vault_snapshot, sign_id_log_entry, sign_vault_header,
+    verify_vault_writer_sig,
 };
 use srx_proto::{
     DeviceCert, IdLogKind, IdentityFailureCode, MAX_PUSH_BOX_BYTES, SignerRole, SurfaceKind,
@@ -438,5 +439,176 @@ fn multi_host_two_vault_blind_mailbox_sync_revocation_and_recovery()
         store_e.snapshot_map(VAULT_WORKSPACE_DOC_ID)?,
         store_a.snapshot_map(VAULT_WORKSPACE_DOC_ID)?
     );
+    Ok(())
+}
+
+#[test]
+fn config_sync_scope_routing_enforces_vault_isolation() -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeMap;
+
+    let master_seed = [0x51u8; 32];
+    let root_sk = SigningKey::from_bytes(&derive_root_ed25519_seed(&master_seed));
+    let srx_id = derive_srx_id(&root_sk.verifying_key().to_bytes());
+    let desk_sk = SigningKey::from_bytes(&[0x61u8; 32]);
+    let desk_x = X25519Key::from_secret_bytes([0x62u8; 32]);
+    let desk_id = desk_sk.verifying_key().to_bytes();
+    let tv_x = X25519Key::from_secret_bytes([0x72u8; 32]);
+    let tv_id = [0x71u8; 32];
+
+    let desk_cert = DeviceCert {
+        srx_id,
+        node_id: desk_id,
+        device_label: "Desk".to_owned(),
+        surface_kind: SurfaceKind::DesktopGui,
+        vault_mask: VAULT_MASK_ALL_V020,
+        role: SignerRole::DeviceAdmin,
+        issued_entry_hash: [0x01u8; 32],
+    };
+
+    let raw_toml = r#"
+[surface]
+theme = "aranya-dark"
+[ui]
+density = "compact"
+banner = "ghp_1234567890abcdef1234567890abcdef1234"
+[agent]
+compact_buffer = 12000
+[pty]
+clipboard_read = false
+[sandbox]
+tier = "tier2"
+[secrets]
+api_token = "should-not-sync"
+"#;
+    let plan = srx_kernel::partition_config_toml_for_vault_sync(raw_toml)?;
+    let store = LocalCrdtStore::new();
+    let (v0_count, v1_count) = store.apply_routed_config_plan(&plan, 1, desk_id)?;
+    assert_eq!(v0_count, 2);
+    assert_eq!(v1_count, 2);
+
+    let v0_map = store.snapshot_map(VAULT_DISPLAY_DOC_ID)?;
+    let v1_map = store.snapshot_map(VAULT_WORKSPACE_DOC_ID)?;
+    assert_eq!(
+        v0_map.get("surface.theme").map(String::as_str),
+        Some("aranya-dark")
+    );
+    assert_eq!(
+        v0_map.get("ui.density").map(String::as_str),
+        Some("compact")
+    );
+    assert!(!v0_map.contains_key("ui.banner"));
+    assert!(!v0_map.contains_key("sandbox.tier"));
+    assert!(!v0_map.contains_key("secrets.api_token"));
+    assert_eq!(
+        v1_map.get("agent.compact_buffer").map(String::as_str),
+        Some("12000")
+    );
+    assert_eq!(
+        v1_map.get("pty.clipboard_read").map(String::as_str),
+        Some("false")
+    );
+    assert!(!v1_map.contains_key("surface.theme"));
+
+    // Direct apply_routed_config_op rejects LocalOnly, SensitiveVault, cross-vault,
+    // sensitive target vaults, and secret-bearing values.
+    for (vault, key, val) in [
+        (VaultId::Workspace, "sandbox.tier", "tier2"),
+        (VaultId::Workspace, "secrets.token", "x"),
+        (VaultId::AppearanceWallboard, "agent.compact_buffer", "4096"),
+        (VaultId::Secrets, "surface.theme", "dark"),
+        (
+            VaultId::AppearanceWallboard,
+            "surface.theme",
+            "ghp_1234567890abcdef1234567890abcdef1234",
+        ),
+    ] {
+        let res = store.apply_routed_config_op(
+            vault,
+            CrdtOp {
+                op_id: [0xEEu8; 32],
+                lamport: 2,
+                peer_id: desk_id,
+                key: key.to_owned(),
+                value: Some(val.to_owned()),
+                inverse_of: None,
+                deleted: false,
+            },
+        );
+        assert!(res.is_err(), "expected rejection for {vault:?} {key}");
+    }
+
+    // Sealed routed snapshots round-trip cleanly and enforce recipient isolation.
+    let v0_env = seal_routed_config_vault_snapshot(
+        srx_id,
+        VaultId::AppearanceWallboard,
+        1,
+        &desk_cert,
+        &desk_sk,
+        &[(desk_id, desk_x.public_key()), (tv_id, tv_x.public_key())],
+        &plan.appearance_wallboard,
+    )?;
+    let v1_env = seal_routed_config_vault_snapshot(
+        srx_id,
+        VaultId::Workspace,
+        1,
+        &desk_cert,
+        &desk_sk,
+        &[(desk_id, desk_x.public_key())],
+        &plan.workspace,
+    )?;
+    assert_eq!(
+        open_routed_config_vault_snapshot(&v0_env, &desk_cert, tv_id, &tv_x, 1)?,
+        plan.appearance_wallboard
+    );
+    assert_eq!(
+        open_routed_config_vault_snapshot(&v1_env, &desk_cert, desk_id, &desk_x, 1)?,
+        plan.workspace
+    );
+    assert!(open_routed_config_vault_snapshot(&v1_env, &desk_cert, tv_id, &tv_x, 1).is_err());
+
+    // Tampered/poisoned envelope carrying a sensitive key fails closed on open.
+    let poisoned_plain = serde_json::json!({
+        "schema_version": 1,
+        "vault_id": VaultId::AppearanceWallboard as u8,
+        "entries": { "secrets.token": "leaked" },
+    })
+    .to_string();
+    let poisoned_env = seal_vault_snapshot(
+        srx_id,
+        VaultId::AppearanceWallboard,
+        1,
+        &desk_cert,
+        &desk_sk,
+        &[(desk_id, desk_x.public_key())],
+        poisoned_plain.as_bytes(),
+    )?;
+    assert!(matches!(
+        open_routed_config_vault_snapshot(&poisoned_env, &desk_cert, desk_id, &desk_x, 1),
+        Err(srx_collab::IdentityError::Failure(
+            IdentityFailureCode::SecretLeakBlocked,
+            _
+        ))
+    ));
+
+    // Vault mismatch inside plaintext payload fails closed on open.
+    let mismatch_plain = serde_json::json!({
+        "schema_version": 1,
+        "vault_id": VaultId::Workspace as u8,
+        "entries": BTreeMap::<String, String>::new(),
+    })
+    .to_string();
+    let mismatch_env = seal_vault_snapshot(
+        srx_id,
+        VaultId::AppearanceWallboard,
+        1,
+        &desk_cert,
+        &desk_sk,
+        &[(desk_id, desk_x.public_key())],
+        mismatch_plain.as_bytes(),
+    )?;
+    assert!(matches!(
+        open_routed_config_vault_snapshot(&mismatch_env, &desk_cert, desk_id, &desk_x, 1),
+        Err(srx_collab::IdentityError::InvalidInput(_))
+    ));
     Ok(())
 }

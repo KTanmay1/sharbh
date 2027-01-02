@@ -12,6 +12,8 @@ use std::path::{Component, Path};
 
 /// Maximum flattened leaf keys returned by [`classify_config_toml_scopes`].
 pub const MAX_CONFIG_SYNC_KEYS: usize = 512;
+/// Maximum encoded byte length for a routed config sync value.
+pub const MAX_CONFIG_SYNC_VALUE_BYTES: usize = 4_096;
 const MAX_CONFIG_TOML_DEPTH: usize = 8;
 
 const MAX_SWARM_ALIASES: usize = 128;
@@ -19,7 +21,8 @@ const MAX_MODEL_PRESETS: usize = 64;
 const MAX_ALIAS_EXPANSION_BYTES: usize = 512;
 const MAX_PRESET_ROTATION: usize = 16;
 const MAX_LLAMA_SERVER_PATH_BYTES: usize = 1_024;
-const MAX_CONFIG_TOML_BYTES: usize = 256 * 1024;
+/// Maximum accepted byte length for a config TOML document.
+pub const MAX_CONFIG_TOML_BYTES: usize = 256 * 1024;
 const MAX_STYLE_IDENT_BYTES: usize = 64;
 const MAX_GATEWAY_BASE_URL_BYTES: usize = 2048;
 const MAX_GATEWAY_KEY_ID_BYTES: usize = 128;
@@ -1479,6 +1482,156 @@ pub fn classify_config_toml_scopes(
     let mut out = BTreeMap::new();
     flatten_toml_scopes(table, "", 0, &mut out)?;
     Ok(out)
+}
+
+/// Partitioned config sync plan separating vault-routed entries from blocked key names.
+///
+/// Values for `LocalOnly` and `SensitiveVault` entries are dropped immediately and never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoutedConfigSyncPlan {
+    pub appearance_wallboard: BTreeMap<String, String>,
+    pub workspace: BTreeMap<String, String>,
+    pub blocked_local: Vec<String>,
+    pub blocked_sensitive: Vec<String>,
+}
+
+impl RoutedConfigSyncPlan {
+    /// Returns the routed entries targeted at `vault_id`, or `None` for sensitive `ADR-0027` vaults.
+    pub fn entries_for_vault(
+        &self,
+        vault_id: srx_proto::VaultId,
+    ) -> Option<&BTreeMap<String, String>> {
+        match vault_id {
+            srx_proto::VaultId::AppearanceWallboard => Some(&self.appearance_wallboard),
+            srx_proto::VaultId::Workspace => Some(&self.workspace),
+            srx_proto::VaultId::SecurityPolicy
+            | srx_proto::VaultId::Secrets
+            | srx_proto::VaultId::HistoryMemory => None,
+        }
+    }
+
+    /// Returns total entries eligible for Vault `0` or Vault `1` sync.
+    pub fn total_routed(&self) -> usize {
+        self.appearance_wallboard.len() + self.workspace.len()
+    }
+
+    /// Returns total keys blocked from plain config sync.
+    pub fn total_blocked(&self) -> usize {
+        self.blocked_local.len() + self.blocked_sensitive.len()
+    }
+}
+
+fn format_routed_toml_value(val: &toml::Value) -> Result<String, KernelError> {
+    let encoded = match val {
+        toml::Value::String(s) => s.clone(),
+        other => {
+            let json_val = serde_json::to_value(other)
+                .map_err(|e| KernelError::ConfigWeakenDenied(format!("config value: {e}")))?;
+            serde_json::to_string(&json_val)
+                .map_err(|e| KernelError::ConfigWeakenDenied(format!("config value: {e}")))?
+        }
+    };
+    if encoded.len() > MAX_CONFIG_SYNC_VALUE_BYTES {
+        return Err(KernelError::ConfigWeakenDenied(format!(
+            "routed config value size {} exceeds {MAX_CONFIG_SYNC_VALUE_BYTES}",
+            encoded.len()
+        )));
+    }
+    if encoded
+        .chars()
+        .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+    {
+        return Err(KernelError::ConfigWeakenDenied(
+            "routed config value contains control or invisible characters".into(),
+        ));
+    }
+    Ok(encoded)
+}
+
+fn partition_toml_table_for_sync(
+    table: &toml::map::Map<String, toml::Value>,
+    prefix: &str,
+    depth: usize,
+    seen_keys: &mut usize,
+    matcher: &LinearSecretMatcher,
+    plan: &mut RoutedConfigSyncPlan,
+) -> Result<(), KernelError> {
+    if depth > MAX_CONFIG_TOML_DEPTH {
+        return Err(KernelError::ConfigWeakenDenied(format!(
+            "config nesting depth exceeds {MAX_CONFIG_TOML_DEPTH}"
+        )));
+    }
+    for (k, v) in table {
+        let key = if prefix.is_empty() {
+            k.to_ascii_lowercase()
+        } else {
+            format!("{prefix}.{}", k.to_ascii_lowercase())
+        };
+        if let Some(sub) = v.as_table() {
+            partition_toml_table_for_sync(sub, &key, depth + 1, seen_keys, matcher, plan)?;
+        } else {
+            if *seen_keys >= MAX_CONFIG_SYNC_KEYS {
+                return Err(KernelError::ConfigWeakenDenied(format!(
+                    "config key count exceeds {MAX_CONFIG_SYNC_KEYS}"
+                )));
+            }
+            *seen_keys += 1;
+            match classify_config_sync_scope(&key) {
+                ConfigSyncScope::LocalOnly => {
+                    plan.blocked_local.push(key);
+                }
+                ConfigSyncScope::SensitiveVault => {
+                    plan.blocked_sensitive.push(key);
+                }
+                ConfigSyncScope::AppearanceWallboard => {
+                    let encoded = format_routed_toml_value(v)?;
+                    if matcher.redact(&encoded).1 > 0 {
+                        plan.blocked_sensitive.push(key);
+                    } else {
+                        plan.appearance_wallboard.insert(key, encoded);
+                    }
+                }
+                ConfigSyncScope::Workspace => {
+                    let encoded = format_routed_toml_value(v)?;
+                    if matcher.redact(&encoded).1 > 0 {
+                        plan.blocked_sensitive.push(key);
+                    } else {
+                        plan.workspace.insert(key, encoded);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Parses a bounded TOML config string and routes eligible keys into target sync vaults.
+///
+/// `LocalOnly` and `SensitiveVault` keys (plus any benign-named key whose value triggers
+/// [`LinearSecretMatcher`]) are blocked and only their key names are recorded.
+pub fn partition_config_toml_for_vault_sync(
+    raw: &str,
+) -> Result<RoutedConfigSyncPlan, KernelError> {
+    if raw.len() > MAX_CONFIG_TOML_BYTES {
+        return Err(KernelError::ConfigWeakenDenied(format!(
+            "config TOML size {} exceeds {MAX_CONFIG_TOML_BYTES}",
+            raw.len()
+        )));
+    }
+    let root: toml::Value = toml::from_str(raw)
+        .map_err(|e| KernelError::ConfigWeakenDenied(format!("malformed TOML: {e}")))?;
+    let Some(table) = root.as_table() else {
+        return Err(KernelError::ConfigWeakenDenied(
+            "config root must be a TOML table".into(),
+        ));
+    };
+    let matcher = LinearSecretMatcher::new();
+    let mut plan = RoutedConfigSyncPlan::default();
+    let mut seen_keys = 0usize;
+    partition_toml_table_for_sync(table, "", 0, &mut seen_keys, &matcher, &mut plan)?;
+    plan.blocked_local.sort();
+    plan.blocked_sensitive.sort();
+    Ok(plan)
 }
 
 /// Updates `[llm] engine` in a TOML document using `toml_edit`, preserving formatting.
@@ -5736,6 +5889,97 @@ experimental = true
             many.push_str(&format!("k{i} = {i}\n"));
         }
         assert!(classify_config_toml_scopes(&many).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn partition_config_toml_for_vault_sync_routes_and_blocks_secrets() -> Result<(), KernelError> {
+        let raw = r#"
+[surface]
+theme = "ghp_1234567890abcdef1234567890abcdef1234"
+[ui]
+density = "compact"
+secret = "nope"
+[agent]
+compact_buffer = 16000
+[pty]
+clipboard_read = false
+[sandbox]
+tier = "tier2"
+[llm.local]
+server_path = "/opt/llama-server"
+[security]
+autonomy = "pair"
+[secrets]
+token = "redacted"
+[custom]
+unknown = true
+"#;
+        let plan = partition_config_toml_for_vault_sync(raw)?;
+        assert_eq!(
+            plan.appearance_wallboard
+                .get("ui.density")
+                .map(String::as_str),
+            Some("compact")
+        );
+        assert!(!plan.appearance_wallboard.contains_key("surface.theme"));
+        assert!(!plan.appearance_wallboard.contains_key("ui.secret"));
+        assert_eq!(
+            plan.workspace
+                .get("agent.compact_buffer")
+                .map(String::as_str),
+            Some("16000")
+        );
+        assert_eq!(
+            plan.workspace.get("pty.clipboard_read").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            plan.blocked_local,
+            vec!["custom.unknown", "llm.local.server_path", "sandbox.tier"]
+        );
+        assert_eq!(
+            plan.blocked_sensitive,
+            vec![
+                "secrets.token",
+                "security.autonomy",
+                "surface.theme",
+                "ui.secret",
+            ]
+        );
+        assert_eq!(plan.total_routed(), 3);
+        assert_eq!(plan.total_blocked(), 7);
+        assert!(
+            plan.entries_for_vault(srx_proto::VaultId::AppearanceWallboard)
+                .is_some()
+        );
+        assert!(
+            plan.entries_for_vault(srx_proto::VaultId::Workspace)
+                .is_some()
+        );
+        assert!(
+            plan.entries_for_vault(srx_proto::VaultId::SecurityPolicy)
+                .is_none()
+        );
+        assert!(
+            plan.entries_for_vault(srx_proto::VaultId::Secrets)
+                .is_none()
+        );
+        assert!(
+            plan.entries_for_vault(srx_proto::VaultId::HistoryMemory)
+                .is_none()
+        );
+
+        // BiDi/control characters in routed values fail closed.
+        let bidi = "[surface]\ntheme = \"dark\\u202E\"\n";
+        assert!(partition_config_toml_for_vault_sync(bidi).is_err());
+
+        // Oversized routed values fail closed.
+        let huge = format!(
+            "[surface]\ntheme = \"{}\"\n",
+            "a".repeat(MAX_CONFIG_SYNC_VALUE_BYTES + 1)
+        );
+        assert!(partition_config_toml_for_vault_sync(&huge).is_err());
         Ok(())
     }
 }

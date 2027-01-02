@@ -305,6 +305,9 @@ pub enum IdAction {
         /// Minimum acceptable envelope version (defaults to stored policy or 1).
         #[arg(long)]
         min_envelope_ver: Option<u16>,
+        /// Optional TOML config file to partition and validate via `ConfigSyncScope` before sync.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Optional loopback srx-relay gateway URL (`http://127.0.0.1:<port>`).
         #[arg(long)]
         relay: Option<String>,
@@ -2212,6 +2215,7 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
             vault,
             pqc,
             min_envelope_ver,
+            config,
             relay,
             token,
             state_dir,
@@ -2248,18 +2252,27 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 Some(raw) => Some(parse_loopback_relay_url(raw)?),
                 None => None,
             };
+            let vault_id = vault.and_then(VaultId::from_wire);
+            let config_plan = match config.as_deref() {
+                Some(cfg_path) => Some(load_and_route_config_for_sync(cfg_path, vault_id)?),
+                None => None,
+            };
+            let routing_summary = config_plan
+                .as_ref()
+                .map(|plan| config_routing_summary_json(plan, vault_id));
             let dir = state_dir.unwrap_or(default_dir);
             validate_id_state_dir(&dir)?;
             if offline && validated_relay.is_some() {
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "ok": false,
-                            "code": "ID_AIRGAP_BLOCKED",
-                            "note": "Offline AirgapLocal blocks network relay sync."
-                        })
-                    );
+                    let mut payload = serde_json::json!({
+                        "ok": false,
+                        "code": "ID_AIRGAP_BLOCKED",
+                        "note": "Offline AirgapLocal blocks network relay sync."
+                    });
+                    if let Some(ref routing) = routing_summary {
+                        payload["config_routing"] = routing.clone();
+                    }
+                    println!("{payload}");
                 } else {
                     println!("sync: blocked under AirgapLocal (ID_AIRGAP_BLOCKED)");
                 }
@@ -2278,7 +2291,6 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 if !pqc && required_min_ver >= IDENTITY_ENVELOPE_VER_V2_XWING {
                     return emit_envelope_downgrade_rejected(json, required_min_ver);
                 }
-                let vault_id = vault.and_then(VaultId::from_wire);
                 let req = IdVaultSyncReq {
                     vault_id,
                     actor_surface: Some(SurfaceKind::Cli),
@@ -2292,7 +2304,11 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                         .failure_code
                         .map_or("ID_AIRGAP_BLOCKED", |c| c.as_code());
                     if json {
-                        println!("{}", serde_json::json!({ "ok": false, "code": code }));
+                        let mut payload = serde_json::json!({ "ok": false, "code": code });
+                        if let Some(ref routing) = routing_summary {
+                            payload["config_routing"] = routing.clone();
+                        }
+                        println!("{payload}");
                     } else {
                         println!("sync: blocked ({code})");
                     }
@@ -2301,11 +2317,15 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 let pqc_result = if pqc {
                     require_pqc_xwing_available()?;
                     let target_vault = vault_id.unwrap_or(VaultId::Workspace);
+                    let routed_entries = config_plan
+                        .as_ref()
+                        .and_then(|plan| plan.entries_for_vault(target_vault));
                     Some(seal_and_verify_xwing_v2_envelope(
                         &dir,
                         target_vault,
                         1,
                         required_min_ver.max(IDENTITY_ENVELOPE_VER_V2_XWING),
+                        routed_entries,
                     )?)
                 } else {
                     None
@@ -2351,6 +2371,9 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                         payload["envelope_ver"] = serde_json::json!(IDENTITY_ENVELOPE_VER_V2_XWING);
                         payload["pqc_xwing"] = serde_json::json!(true);
                     }
+                    if let Some(ref routing) = routing_summary {
+                        payload["config_routing"] = routing.clone();
+                    }
                     if let Some(status) = relay_status {
                         payload["relay"] = status;
                     }
@@ -2383,6 +2406,14 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                     } else {
                         println!("sync: ok ({} vaults{pqc_suffix})", resp.synced_vaults.len());
                     }
+                    if let Some(ref plan) = config_plan {
+                        println!(
+                            "config_routing: routed={} blocked_local={} blocked_sensitive={}",
+                            plan.total_routed(),
+                            plan.blocked_local.len(),
+                            plan.blocked_sensitive.len()
+                        );
+                    }
                 }
                 return Ok(());
             }
@@ -2406,37 +2437,61 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
             }
             if pqc {
                 require_pqc_xwing_available()?;
-                let target_vault = vault
-                    .and_then(VaultId::from_wire)
-                    .unwrap_or(VaultId::Workspace);
+                let target_vault = vault_id.unwrap_or(VaultId::Workspace);
+                let routed_entries = config_plan
+                    .as_ref()
+                    .and_then(|plan| plan.entries_for_vault(target_vault));
                 let _ = seal_and_verify_xwing_v2_envelope(
                     &dir,
                     target_vault,
                     1,
                     required_min_ver.max(IDENTITY_ENVELOPE_VER_V2_XWING),
+                    routed_entries,
                 )?;
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "ok": true,
-                            "envelope_ver": IDENTITY_ENVELOPE_VER_V2_XWING,
-                            "pqc_xwing": true,
-                            "note": "Offline X-Wing v2 envelope sealed and verified locally."
-                        })
-                    );
+                    let mut payload = serde_json::json!({
+                        "ok": true,
+                        "envelope_ver": IDENTITY_ENVELOPE_VER_V2_XWING,
+                        "pqc_xwing": true,
+                        "note": "Offline X-Wing v2 envelope sealed and verified locally."
+                    });
+                    if let Some(ref routing) = routing_summary {
+                        payload["config_routing"] = routing.clone();
+                    }
+                    println!("{payload}");
                 } else {
                     println!("sync: ok (offline envelope_ver=2 xwing verified)");
+                    if let Some(ref plan) = config_plan {
+                        println!(
+                            "config_routing: routed={} blocked_local={} blocked_sensitive={}",
+                            plan.total_routed(),
+                            plan.blocked_local.len(),
+                            plan.blocked_sensitive.len()
+                        );
+                    }
                 }
                 return Ok(());
             }
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({ "ok": false, "code": "ID_AIRGAP_BLOCKED", "note": "Offline AirgapLocal blocks network relay sync." })
-                );
+                let mut payload = serde_json::json!({
+                    "ok": false,
+                    "code": "ID_AIRGAP_BLOCKED",
+                    "note": "Offline AirgapLocal blocks network relay sync."
+                });
+                if let Some(ref routing) = routing_summary {
+                    payload["config_routing"] = routing.clone();
+                }
+                println!("{payload}");
             } else {
                 println!("sync: blocked under AirgapLocal (ID_AIRGAP_BLOCKED)");
+                if let Some(ref plan) = config_plan {
+                    println!(
+                        "config_routing: routed={} blocked_local={} blocked_sensitive={}",
+                        plan.total_routed(),
+                        plan.blocked_local.len(),
+                        plan.blocked_sensitive.len()
+                    );
+                }
             }
             Ok(())
         }
@@ -2902,12 +2957,64 @@ struct SealedXWingEnvelope {
     recipient_id: [u8; 32],
 }
 
+fn load_and_route_config_for_sync(
+    path: &Path,
+    vault: Option<VaultId>,
+) -> Result<srx_kernel::RoutedConfigSyncPlan, String> {
+    if matches!(
+        vault,
+        Some(VaultId::SecurityPolicy | VaultId::Secrets | VaultId::HistoryMemory)
+    ) {
+        return Err(ste_err(
+            "Sensitive vault rejected for config sync",
+            "ID_SECRET_LEAK_BLOCKED: plain config sync cannot target ADR-0027 sensitive vaults",
+            "Target Vault 0 (AppearanceWallboard) or Vault 1 (Workspace), or use srx id policy / srx id secrets",
+        ));
+    }
+    let raw = load_safe_utf8_file(path, srx_kernel::MAX_CONFIG_TOML_BYTES, "config file")?;
+    let plan = srx_kernel::partition_config_toml_for_vault_sync(&raw).map_err(|e| {
+        ste_err(
+            "Invalid config for vault sync",
+            &e.to_string(),
+            "Fix TOML syntax, nesting depth, or remove control/invisible characters and retry",
+        )
+    })?;
+    srx_kernel::collab::validate_config_sync_entries_for_vault(
+        VaultId::AppearanceWallboard,
+        &plan.appearance_wallboard,
+    )
+    .map_err(|e| e.to_string())?;
+    srx_kernel::collab::validate_config_sync_entries_for_vault(VaultId::Workspace, &plan.workspace)
+        .map_err(|e| e.to_string())?;
+    Ok(plan)
+}
+
+fn config_routing_summary_json(
+    plan: &srx_kernel::RoutedConfigSyncPlan,
+    target: Option<VaultId>,
+) -> serde_json::Value {
+    let appearance_keys: Vec<&str> = plan
+        .appearance_wallboard
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let workspace_keys: Vec<&str> = plan.workspace.keys().map(String::as_str).collect();
+    serde_json::json!({
+        "selected_vault": target.map(VaultId::as_cedar_kind),
+        "appearance_wallboard_keys": appearance_keys,
+        "workspace_keys": workspace_keys,
+        "blocked_local_keys": plan.blocked_local,
+        "blocked_sensitive_keys": plan.blocked_sensitive,
+    })
+}
+
 #[cfg(feature = "identity-pqc")]
 fn seal_and_verify_xwing_v2_envelope(
     dir: &Path,
     vault_id: VaultId,
     vault_epoch: u64,
     required_min_ver: u16,
+    routed_entries: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<SealedXWingEnvelope, String> {
     let db_path = identity_db(dir);
     let _ = ensure_identity_db_safe(&db_path)?;
@@ -2944,52 +3051,95 @@ fn seal_and_verify_xwing_v2_envelope(
         role: SignerRole::DeviceAdmin,
         issued_entry_hash,
     };
-    let payload = serde_json::json!({
-        "srx_id": format_srx_id(&root.srx_id),
-        "vault_id": vault_id as u8,
-        "vault_epoch": vault_epoch,
-        "envelope_ver": IDENTITY_ENVELOPE_VER_V2_XWING,
-        "ts_ns": now_ns(),
-    })
-    .to_string();
-    let env = srx_kernel::collab::seal_vault_snapshot_v2_xwing(
-        root.srx_id,
-        vault_id,
-        vault_epoch,
-        &cert,
-        &admin_sk,
-        &[(node_id, kp.public_key_bytes())],
-        payload.as_bytes(),
-    )
-    .map_err(|e| {
-        ste_err(
-            "X-Wing envelope sealing failed",
-            &e.to_string(),
-            "Verify libsrx_pqc_sys.a linkage and retry",
+    let env = if let Some(entries) = routed_entries {
+        let sealed = srx_kernel::collab::seal_routed_config_vault_snapshot_v2_xwing(
+            root.srx_id,
+            vault_id,
+            vault_epoch,
+            &cert,
+            &admin_sk,
+            &[(node_id, kp.public_key_bytes())],
+            entries,
         )
-    })?;
-    let opened = srx_kernel::collab::open_vault_snapshot_v2_xwing(
-        &env,
-        &cert,
-        node_id,
-        &kp,
-        vault_epoch,
-        required_min_ver,
-    )
-    .map_err(|e| {
-        ste_err(
-            "X-Wing envelope verification failed",
-            &e.to_string(),
-            "Do not downgrade min_envelope_ver; verify PQC archive integrity",
+        .map_err(|e| {
+            ste_err(
+                "X-Wing routed config sealing failed",
+                &e.to_string(),
+                "Remove blocked or secret-bearing keys and verify libsrx_pqc_sys.a linkage",
+            )
+        })?;
+        let opened = srx_kernel::collab::open_routed_config_vault_snapshot_v2_xwing(
+            &sealed,
+            &cert,
+            node_id,
+            &kp,
+            vault_epoch,
+            required_min_ver,
         )
-    })?;
-    if opened != payload.as_bytes() {
-        return Err(ste_err(
-            "X-Wing roundtrip mismatch",
-            "Decrypted snapshot did not match sealed plaintext",
-            "Abort sync and inspect local PQC archive build",
-        ));
-    }
+        .map_err(|e| {
+            ste_err(
+                "X-Wing routed config verification failed",
+                &e.to_string(),
+                "Do not downgrade min_envelope_ver; verify PQC archive integrity",
+            )
+        })?;
+        if &opened != entries {
+            return Err(ste_err(
+                "X-Wing roundtrip mismatch",
+                "Decrypted routed config did not match sealed entries",
+                "Abort sync and inspect local PQC archive build",
+            ));
+        }
+        sealed
+    } else {
+        let payload = serde_json::json!({
+            "srx_id": format_srx_id(&root.srx_id),
+            "vault_id": vault_id as u8,
+            "vault_epoch": vault_epoch,
+            "envelope_ver": IDENTITY_ENVELOPE_VER_V2_XWING,
+            "ts_ns": now_ns(),
+        })
+        .to_string();
+        let sealed = srx_kernel::collab::seal_vault_snapshot_v2_xwing(
+            root.srx_id,
+            vault_id,
+            vault_epoch,
+            &cert,
+            &admin_sk,
+            &[(node_id, kp.public_key_bytes())],
+            payload.as_bytes(),
+        )
+        .map_err(|e| {
+            ste_err(
+                "X-Wing envelope sealing failed",
+                &e.to_string(),
+                "Verify libsrx_pqc_sys.a linkage and retry",
+            )
+        })?;
+        let opened = srx_kernel::collab::open_vault_snapshot_v2_xwing(
+            &sealed,
+            &cert,
+            node_id,
+            &kp,
+            vault_epoch,
+            required_min_ver,
+        )
+        .map_err(|e| {
+            ste_err(
+                "X-Wing envelope verification failed",
+                &e.to_string(),
+                "Do not downgrade min_envelope_ver; verify PQC archive integrity",
+            )
+        })?;
+        if opened != payload.as_bytes() {
+            return Err(ste_err(
+                "X-Wing roundtrip mismatch",
+                "Decrypted snapshot did not match sealed plaintext",
+                "Abort sync and inspect local PQC archive build",
+            ));
+        }
+        sealed
+    };
     let bytes = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
     Ok(SealedXWingEnvelope {
         bytes,
@@ -3004,6 +3154,7 @@ fn seal_and_verify_xwing_v2_envelope(
     _vault_id: VaultId,
     _vault_epoch: u64,
     _required_min_ver: u16,
+    _routed_entries: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<SealedXWingEnvelope, String> {
     Err(ste_err(
         "X-Wing PQC unavailable",

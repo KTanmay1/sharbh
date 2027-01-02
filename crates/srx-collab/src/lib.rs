@@ -74,18 +74,22 @@ pub use identity::{
     derive_root_ed25519_seed, derive_srx_id, encode_recovery_kit, enforce_min_envelope_ver,
     format_srx_id, merge_id_log_dag, parse_and_validate_did_web, parse_srx_id, sign_bind_intent,
     sign_id_log_entry, sign_vault_header, sign_vault_purge_chunk, validate_and_scrub_history_chunk,
-    validate_byok_secret_entry, validate_rfc8628_device_auth, verify_bind_intent,
-    verify_id_log_entry, verify_oidc_jwt_with_jwks, verify_policy_vault_apply,
-    verify_secrets_jit_unwrap, verify_vault_purge_chunk, verify_vault_writer_sig,
+    validate_byok_secret_entry, validate_config_sync_entries_for_vault,
+    validate_config_sync_key_for_vault, validate_config_sync_surface_access,
+    validate_rfc8628_device_auth, verify_bind_intent, verify_id_log_entry,
+    verify_oidc_jwt_with_jwks, verify_policy_vault_apply, verify_secrets_jit_unwrap,
+    verify_vault_purge_chunk, verify_vault_writer_sig,
 };
 #[cfg(feature = "identity-sync")]
 pub use identity::{
-    VaultCipherEnvelope, open_vault_snapshot, seal_vault_snapshot, unwrap_dek_for_recipient,
+    VaultCipherEnvelope, open_routed_config_vault_snapshot, open_vault_snapshot,
+    seal_routed_config_vault_snapshot, seal_vault_snapshot, unwrap_dek_for_recipient,
     wrap_dek_for_recipients,
 };
 #[cfg(feature = "identity-pqc")]
 pub use identity::{
-    XWingKeypair, derive_recovery_xwing_keypair, open_vault_snapshot_v2_xwing,
+    XWingKeypair, derive_recovery_xwing_keypair, open_routed_config_vault_snapshot_v2_xwing,
+    open_vault_snapshot_v2_xwing, seal_routed_config_vault_snapshot_v2_xwing,
     seal_vault_snapshot_v2_xwing,
 };
 pub use live::{

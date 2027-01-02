@@ -564,6 +564,92 @@ impl LocalCrdtStore {
         }
         Ok(count)
     }
+
+    /// Applies one config CRDT operation strictly into `vault_id.doc_id()` after scope,
+    /// bound, invisible-character, and secret-value validation.
+    pub fn apply_routed_config_op(
+        &self,
+        vault_id: srx_proto::VaultId,
+        op: CrdtOp,
+    ) -> Result<(), CollabError> {
+        srx_kernel::collab::validate_config_sync_key_for_vault(&op.key, vault_id)
+            .map_err(|e| CollabError::Transport(e.to_string()))?;
+        if let Some(ref val) = op.value {
+            if val.len() > srx_kernel::MAX_CONFIG_SYNC_VALUE_BYTES {
+                return Err(CollabError::CrdtRssBudgetExceeded {
+                    rss_bytes: val.len(),
+                    limit_bytes: srx_kernel::MAX_CONFIG_SYNC_VALUE_BYTES,
+                });
+            }
+            if val
+                .chars()
+                .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+            {
+                return Err(CollabError::Transport(
+                    "routed config CRDT value contains control or invisible characters".to_owned(),
+                ));
+            }
+            use srx_policy::SecretMatcher as _;
+            if srx_policy::LinearSecretMatcher::new().redact(val).1 > 0 {
+                return Err(CollabError::Transport(format!(
+                    "secret value blocked for config key '{}'",
+                    op.key
+                )));
+            }
+        }
+        self.apply_op(vault_id.doc_id(), op)
+    }
+
+    /// Applies all vault-eligible entries from `plan`, re-validating every key and value.
+    ///
+    /// Blocked keys (`blocked_local` and `blocked_sensitive`) are never written.
+    /// Returns `(appearance_wallboard_count, workspace_count)`.
+    pub fn apply_routed_config_plan(
+        &self,
+        plan: &srx_kernel::RoutedConfigSyncPlan,
+        lamport: u64,
+        peer_id: [u8; 32],
+    ) -> Result<(usize, usize), CollabError> {
+        let mut display_count = 0usize;
+        for (key, value) in &plan.appearance_wallboard {
+            let doc_id = srx_proto::VaultId::AppearanceWallboard.doc_id();
+            let op_id =
+                *blake3::hash(format!("{doc_id}\0{key}\0{value}\0{lamport}").as_bytes()).as_bytes();
+            self.apply_routed_config_op(
+                srx_proto::VaultId::AppearanceWallboard,
+                CrdtOp {
+                    op_id,
+                    lamport,
+                    peer_id,
+                    key: key.clone(),
+                    value: Some(value.clone()),
+                    inverse_of: None,
+                    deleted: false,
+                },
+            )?;
+            display_count += 1;
+        }
+        let mut workspace_count = 0usize;
+        for (key, value) in &plan.workspace {
+            let doc_id = srx_proto::VaultId::Workspace.doc_id();
+            let op_id =
+                *blake3::hash(format!("{doc_id}\0{key}\0{value}\0{lamport}").as_bytes()).as_bytes();
+            self.apply_routed_config_op(
+                srx_proto::VaultId::Workspace,
+                CrdtOp {
+                    op_id,
+                    lamport,
+                    peer_id,
+                    key: key.clone(),
+                    value: Some(value.clone()),
+                    inverse_of: None,
+                    deleted: false,
+                },
+            )?;
+            workspace_count += 1;
+        }
+        Ok((display_count, workspace_count))
+    }
 }
 
 impl CrdtStore for LocalCrdtStore {

@@ -9,11 +9,12 @@ use sha2::{Digest, Sha256};
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
 use srx_proto::{
     ApprovalDecision, ApprovalReceipt, BindIntent, ByokSecretEntry, ByokSecretKind,
-    DeviceAttestationTier, DeviceCert, FederatedAttestationRecord, FederationKind, HardwareSig,
-    HistoryMemoryChunk, IDENTITY_ENVELOPE_VER_V1, IDENTITY_ENVELOPE_VER_V2_XWING, IdLogEntry,
-    IdLogKind, IdentityFailureCode, MAX_SECRETS_JIT_LEASE_SECS, MemoryFactQuarantineState,
-    OidcDeviceAuthStart, PolicyVaultApplyReq, SecretsVaultUnwrapPolicy, SignerRole, SurfaceKind,
-    VaultEpochHeader, VaultPurgeChunk, crc32c_pure,
+    ConfigSyncScope, DeviceAttestationTier, DeviceCert, FederatedAttestationRecord, FederationKind,
+    HardwareSig, HistoryMemoryChunk, IDENTITY_ENVELOPE_VER_V1, IDENTITY_ENVELOPE_VER_V2_XWING,
+    IdLogEntry, IdLogKind, IdentityFailureCode, MAX_SECRETS_JIT_LEASE_SECS,
+    MemoryFactQuarantineState, OidcDeviceAuthStart, PolicyVaultApplyReq, SecretsVaultUnwrapPolicy,
+    SignerRole, SurfaceKind, VaultEpochHeader, VaultId, VaultPurgeChunk,
+    classify_config_sync_scope, crc32c_pure, is_invisible_or_control,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
@@ -1914,6 +1915,47 @@ mod envelope {
         Ok(plain.to_vec())
     }
 
+    /// Encrypts and signs a scope-validated config map for `vault_id` (Vault `0` or Vault `1` only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn seal_routed_config_vault_snapshot(
+        srx_id: [u8; 32],
+        vault_id: VaultId,
+        vault_epoch: u64,
+        writer_cert: &DeviceCert,
+        writer_key: &SigningKey,
+        recipients: &[([u8; 32], [u8; 32])],
+        entries: &BTreeMap<String, String>,
+    ) -> Result<VaultCipherEnvelope, IdentityError> {
+        let payload = encode_routed_config_payload(vault_id, entries)?;
+        seal_vault_snapshot(
+            srx_id,
+            vault_id,
+            vault_epoch,
+            writer_cert,
+            writer_key,
+            recipients,
+            &payload,
+        )
+    }
+
+    /// Decrypts a routed config vault snapshot and re-validates scope, vault binding, and secrets.
+    pub fn open_routed_config_vault_snapshot(
+        env: &VaultCipherEnvelope,
+        writer_cert: &DeviceCert,
+        recipient_id: [u8; 32],
+        recipient_key: &X25519Key,
+        min_expected_epoch: u64,
+    ) -> Result<BTreeMap<String, String>, IdentityError> {
+        let plain = open_vault_snapshot(
+            env,
+            writer_cert,
+            recipient_id,
+            recipient_key,
+            min_expected_epoch,
+        )?;
+        decode_and_validate_routed_config_payload(env.header.vault_id, &plain)
+    }
+
     #[cfg(test)]
     mod zero_dek_tests {
         use super::*;
@@ -1978,7 +2020,8 @@ mod envelope {
 
 #[cfg(feature = "identity-sync")]
 pub use envelope::{
-    VaultCipherEnvelope, open_vault_snapshot, seal_vault_snapshot, unwrap_dek_for_recipient,
+    VaultCipherEnvelope, open_routed_config_vault_snapshot, open_vault_snapshot,
+    seal_routed_config_vault_snapshot, seal_vault_snapshot, unwrap_dek_for_recipient,
     wrap_dek_for_recipients,
 };
 
@@ -3213,13 +3256,223 @@ mod pqc_v2 {
             })?;
         Ok(plain.to_vec())
     }
+
+    /// Encrypts and signs a scope-validated config map with X-Wing (`envelope_ver = 2`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn seal_routed_config_vault_snapshot_v2_xwing(
+        srx_id: [u8; 32],
+        vault_id: VaultId,
+        vault_epoch: u64,
+        writer_cert: &DeviceCert,
+        writer_key: &SigningKey,
+        recipients: &[([u8; 32], Vec<u8>)],
+        entries: &BTreeMap<String, String>,
+    ) -> Result<VaultCipherEnvelope, IdentityError> {
+        let payload = encode_routed_config_payload(vault_id, entries)?;
+        seal_vault_snapshot_v2_xwing(
+            srx_id,
+            vault_id,
+            vault_epoch,
+            writer_cert,
+            writer_key,
+            recipients,
+            &payload,
+        )
+    }
+
+    /// Decrypts an X-Wing routed config vault snapshot and re-validates scope and secrets.
+    pub fn open_routed_config_vault_snapshot_v2_xwing(
+        env: &VaultCipherEnvelope,
+        writer_cert: &DeviceCert,
+        recipient_id: [u8; 32],
+        recipient_key: &XWingKeypair,
+        min_expected_epoch: u64,
+        min_envelope_ver: u16,
+    ) -> Result<BTreeMap<String, String>, IdentityError> {
+        let plain = open_vault_snapshot_v2_xwing(
+            env,
+            writer_cert,
+            recipient_id,
+            recipient_key,
+            min_expected_epoch,
+            min_envelope_ver,
+        )?;
+        decode_and_validate_routed_config_payload(env.header.vault_id, &plain)
+    }
 }
 
 #[cfg(feature = "identity-pqc")]
 pub use pqc_v2::{
-    XWingKeypair, derive_recovery_xwing_keypair, open_vault_snapshot_v2_xwing,
+    XWingKeypair, derive_recovery_xwing_keypair, open_routed_config_vault_snapshot_v2_xwing,
+    open_vault_snapshot_v2_xwing, seal_routed_config_vault_snapshot_v2_xwing,
     seal_vault_snapshot_v2_xwing,
 };
+
+/// Canonical schema version for routed config vault payloads.
+#[cfg(feature = "identity-sync")]
+const ROUTED_CONFIG_PAYLOAD_SCHEMA_V1: u8 = 1;
+
+#[cfg(feature = "identity-sync")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoutedConfigVaultPayload {
+    schema_version: u8,
+    vault_id: VaultId,
+    entries: BTreeMap<String, String>,
+}
+
+/// Validates that `raw_key` is permitted for plaintext config sync into `target_vault`.
+pub fn validate_config_sync_key_for_vault(
+    raw_key: &str,
+    target_vault: VaultId,
+) -> Result<ConfigSyncScope, IdentityError> {
+    if matches!(
+        target_vault,
+        VaultId::SecurityPolicy | VaultId::Secrets | VaultId::HistoryMemory
+    ) {
+        return Err(IdentityError::Failure(
+            IdentityFailureCode::SecretLeakBlocked,
+            "plain config sync cannot target ADR-0027 sensitive vaults".to_owned(),
+        ));
+    }
+    let scope = classify_config_sync_scope(raw_key);
+    match scope {
+        ConfigSyncScope::SensitiveVault => Err(IdentityError::Failure(
+            IdentityFailureCode::SecretLeakBlocked,
+            format!("sensitive config key '{raw_key}' blocked from plaintext vault sync"),
+        )),
+        ConfigSyncScope::LocalOnly => Err(IdentityError::InvalidInput(format!(
+            "local-only config key '{raw_key}' cannot sync to vault"
+        ))),
+        ConfigSyncScope::AppearanceWallboard | ConfigSyncScope::Workspace => {
+            if scope.target_vault() != Some(target_vault) {
+                return Err(IdentityError::InvalidInput(format!(
+                    "config key '{raw_key}' targets {:?}, not {target_vault:?}",
+                    scope.target_vault()
+                )));
+            }
+            Ok(scope)
+        }
+    }
+}
+
+/// Validates all config entries destined for `vault_id` against scope, bounds, BiDi, and secrets.
+pub fn validate_config_sync_entries_for_vault(
+    vault_id: VaultId,
+    entries: &BTreeMap<String, String>,
+) -> Result<(), IdentityError> {
+    if matches!(
+        vault_id,
+        VaultId::SecurityPolicy | VaultId::Secrets | VaultId::HistoryMemory
+    ) {
+        return Err(IdentityError::Failure(
+            IdentityFailureCode::SecretLeakBlocked,
+            "plain config sync cannot target ADR-0027 sensitive vaults".to_owned(),
+        ));
+    }
+    if entries.len() > crate::MAX_CONFIG_SYNC_KEYS {
+        return Err(IdentityError::InvalidInput(format!(
+            "config sync entry count {} exceeds {}",
+            entries.len(),
+            crate::MAX_CONFIG_SYNC_KEYS
+        )));
+    }
+    let matcher = LinearSecretMatcher::new();
+    for (key, value) in entries {
+        validate_config_sync_key_for_vault(key, vault_id)?;
+        if value.len() > crate::MAX_CONFIG_SYNC_VALUE_BYTES {
+            return Err(IdentityError::InvalidInput(format!(
+                "config sync value for '{key}' exceeds {} bytes",
+                crate::MAX_CONFIG_SYNC_VALUE_BYTES
+            )));
+        }
+        if value
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_control(c))
+        {
+            return Err(IdentityError::InvalidInput(format!(
+                "config sync value for '{key}' contains control or invisible characters"
+            )));
+        }
+        if matcher.redact(value).1 > 0 {
+            return Err(IdentityError::Failure(
+                IdentityFailureCode::SecretLeakBlocked,
+                format!("secret value blocked for config key '{key}'"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Enforces `ConfigSyncScope` surface rules (including `TvKiosk` read-only wallboard lock).
+pub fn validate_config_sync_surface_access(
+    scope: ConfigSyncScope,
+    surface: SurfaceKind,
+    write_intent: bool,
+) -> Result<(), IdentityError> {
+    match scope {
+        ConfigSyncScope::SensitiveVault => {
+            return Err(IdentityError::Failure(
+                IdentityFailureCode::SecretLeakBlocked,
+                "sensitive config scope requires ADR-0027 vault flow".to_owned(),
+            ));
+        }
+        ConfigSyncScope::LocalOnly => {
+            return Err(IdentityError::InvalidInput(
+                "local-only config scope cannot cross device sync".to_owned(),
+            ));
+        }
+        ConfigSyncScope::AppearanceWallboard | ConfigSyncScope::Workspace => {}
+    }
+    if surface == SurfaceKind::TvKiosk && (write_intent || !scope.allows_tv_kiosk()) {
+        return Err(IdentityError::Failure(
+            IdentityFailureCode::TvWriteRejected,
+            "TvKiosk peers are restricted to read-only AppearanceWallboard sync".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "identity-sync")]
+fn encode_routed_config_payload(
+    vault_id: VaultId,
+    entries: &BTreeMap<String, String>,
+) -> Result<Vec<u8>, IdentityError> {
+    validate_config_sync_entries_for_vault(vault_id, entries)?;
+    let payload = RoutedConfigVaultPayload {
+        schema_version: ROUTED_CONFIG_PAYLOAD_SCHEMA_V1,
+        vault_id,
+        entries: entries.clone(),
+    };
+    let value = serde_json::to_value(&payload)
+        .map_err(|e| IdentityError::InvalidInput(format!("encode routed config payload: {e}")))?;
+    crate::to_jcs(&value)
+        .map(|s| s.into_bytes())
+        .map_err(|e| IdentityError::InvalidInput(format!("canonicalize routed config: {e}")))
+}
+
+#[cfg(feature = "identity-sync")]
+fn decode_and_validate_routed_config_payload(
+    expected_vault: VaultId,
+    plain: &[u8],
+) -> Result<BTreeMap<String, String>, IdentityError> {
+    let payload: RoutedConfigVaultPayload = serde_json::from_slice(plain)
+        .map_err(|e| IdentityError::InvalidInput(format!("invalid routed config payload: {e}")))?;
+    if payload.schema_version != ROUTED_CONFIG_PAYLOAD_SCHEMA_V1 {
+        return Err(IdentityError::InvalidInput(format!(
+            "unsupported routed config schema_version {}",
+            payload.schema_version
+        )));
+    }
+    if payload.vault_id != expected_vault {
+        return Err(IdentityError::InvalidInput(format!(
+            "routed config vault_id mismatch: payload {:?}, envelope {expected_vault:?}",
+            payload.vault_id
+        )));
+    }
+    validate_config_sync_entries_for_vault(expected_vault, &payload.entries)?;
+    Ok(payload.entries)
+}
 
 fn base32_encode_no_pad(input: &[u8]) -> String {
     let mut out = String::with_capacity((input.len() * 8).div_ceil(5));
@@ -3302,5 +3555,115 @@ fn hex_nibble(b: u8) -> Result<u8, IdentityError> {
         _ => Err(IdentityError::InvalidInput(
             "expected lowercase hex character".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_sync_scope_guards_enforce_vault_surface_and_secret_rules() {
+        assert_eq!(
+            validate_config_sync_key_for_vault("surface.theme", VaultId::AppearanceWallboard),
+            Ok(ConfigSyncScope::AppearanceWallboard)
+        );
+        assert_eq!(
+            validate_config_sync_key_for_vault("agent.compact_buffer", VaultId::Workspace),
+            Ok(ConfigSyncScope::Workspace)
+        );
+        assert!(
+            validate_config_sync_key_for_vault(
+                "agent.compact_buffer",
+                VaultId::AppearanceWallboard
+            )
+            .is_err()
+        );
+        assert!(validate_config_sync_key_for_vault("sandbox.tier", VaultId::Workspace).is_err());
+        assert!(matches!(
+            validate_config_sync_key_for_vault("secrets.token", VaultId::Workspace),
+            Err(IdentityError::Failure(
+                IdentityFailureCode::SecretLeakBlocked,
+                _
+            ))
+        ));
+        for sensitive in [
+            VaultId::SecurityPolicy,
+            VaultId::Secrets,
+            VaultId::HistoryMemory,
+        ] {
+            assert!(matches!(
+                validate_config_sync_key_for_vault("surface.theme", sensitive),
+                Err(IdentityError::Failure(
+                    IdentityFailureCode::SecretLeakBlocked,
+                    _
+                ))
+            ));
+        }
+
+        let mut clean = BTreeMap::new();
+        clean.insert("surface.theme".to_owned(), "dark".to_owned());
+        assert!(
+            validate_config_sync_entries_for_vault(VaultId::AppearanceWallboard, &clean).is_ok()
+        );
+
+        let mut poisoned = BTreeMap::new();
+        poisoned.insert(
+            "surface.theme".to_owned(),
+            "ghp_1234567890abcdef1234567890abcdef1234".to_owned(),
+        );
+        assert!(matches!(
+            validate_config_sync_entries_for_vault(VaultId::AppearanceWallboard, &poisoned),
+            Err(IdentityError::Failure(
+                IdentityFailureCode::SecretLeakBlocked,
+                _
+            ))
+        ));
+
+        let mut cross_vault = BTreeMap::new();
+        cross_vault.insert("agent.compact_buffer".to_owned(), "8192".to_owned());
+        assert!(
+            validate_config_sync_entries_for_vault(VaultId::AppearanceWallboard, &cross_vault)
+                .is_err()
+        );
+
+        assert!(
+            validate_config_sync_surface_access(
+                ConfigSyncScope::AppearanceWallboard,
+                SurfaceKind::TvKiosk,
+                false
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            validate_config_sync_surface_access(
+                ConfigSyncScope::AppearanceWallboard,
+                SurfaceKind::TvKiosk,
+                true
+            ),
+            Err(IdentityError::Failure(
+                IdentityFailureCode::TvWriteRejected,
+                _
+            ))
+        ));
+        assert!(matches!(
+            validate_config_sync_surface_access(
+                ConfigSyncScope::Workspace,
+                SurfaceKind::TvKiosk,
+                false
+            ),
+            Err(IdentityError::Failure(
+                IdentityFailureCode::TvWriteRejected,
+                _
+            ))
+        ));
+        assert!(
+            validate_config_sync_surface_access(
+                ConfigSyncScope::Workspace,
+                SurfaceKind::DesktopGui,
+                true
+            )
+            .is_ok()
+        );
     }
 }
