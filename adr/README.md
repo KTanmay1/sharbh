@@ -9,7 +9,7 @@
 These records lock Sharbh's foundation crates and runtime boundaries. Each record documents trade-offs, a first-party library or fork path, future enhancements, rejected options, and an exit trigger.
 
 <!-- srx:sync:start:adr_index_summary -->
-* **Records:** 56 (54 Accepted, 2 Proposed) | **Version:** `0.0.1`
+* **Records:** 57 (55 Accepted, 2 Proposed) | **Version:** `0.0.1`
 
 | ID | Title | Status | Scope |
 | :--- | :--- | :--- | :--- |
@@ -69,6 +69,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0054](./0054-rewrite.md) | First-Party Clean-Room Rewrite Boundary and Composite Surface Ratchet | **Accepted** | — |
 | [ADR-0055](./0055-graphics.md) | Track A Graphics Policy, Live OrgMdm Surface Wiring, and Confined Shader Path Guard | **Accepted** | Track A `Gfx-M1` opacity policy, `INV-SURF-02` lockdown, live `FsMdmPolicyLoader` surface wiring, `K-INV-15` wall checks, and confined `Gfx-M2` user shader path guard (`srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask`). |
 | [ADR-0056](./0056-apps.md) | Modular Headless Application Engine Architecture | **Accepted** | Three-layer headless engine seams (`Core 4`: `srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`), `14` dedicated `Tantrh/<name>` GitHub repositories submoduled at `apps/<name>/` with live path-linked Layer 0 crates, `20`-submodule HTTPS allowlist, fail-closed capability injection, `cargo xtask wall check`, and multicall `--app` modes. |
+| [ADR-0057](./0057-html.md) | First-Party Agent HTML Engine | **Accepted** | First-party `Html` execution class inside `srx-webview`, license-clean CSS subset, Layer 0 parse and layout, Layer 1 fetch and optional JavaScript, optional loopback Kitesurf `Interop`, `Cedar` `inv-19c`, and zero new workspace crates. |
 <!-- srx:sync:end:adr_index_summary -->
 
 ## First-Party Library and Fork Policy

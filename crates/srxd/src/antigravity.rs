@@ -1526,6 +1526,15 @@ impl DaemonRuntime {
         if !srx_sys::is_safe_helper_file(&sibling) {
             return None;
         }
+        let egress_arg = match self.axes.egress {
+            srx_proto::EgressTier::AirgapLocal => "airgap",
+            _ => "relay",
+        };
+        let html_allowlist = self
+            .viewport_sessions
+            .lock()
+            .map(|reg| reg.html_allowlist_csv())
+            .unwrap_or_default();
         let child = Command::new(sibling)
             .args([
                 "serve",
@@ -1535,8 +1544,11 @@ impl DaemonRuntime {
                 "browser",
                 "--requests",
                 "0",
+                "--egress",
+                egress_arg,
             ])
             .args(srx_sys::parent_pid_args())
+            .env("SRX_HTML_ALLOWLIST", html_allowlist)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -7,6 +7,9 @@
 * **Date:** `2026-12-28`
 * **Amends:** [ADR-0033](./0033-mandrh.md), [ADR-0034](./0034-rings.md)
 * **Scope:** Split-tier browser execution (`Static` default, opt-in `Tier A` out-of-process Chromium `Interop` with strict per-method CDP allowlist, hostile-default `Tier B` `Mandrh` `Tier1MicroVm` dirty-rect viewport stream), `CapFlags::BROWSER_VIEWPORT_V1` (`1 << 47`), disjoint `VIEWPORT_RANGE` (`0x0DA0..=0x0DAF`), `Cedar` invariants `inv-19a`/`inv-19b`, `webview_action_digest_v2` payload/file binding, and persistent `0600` consumed-nonce custody in `srx-webview`.
+* **Amended by:** [ADR-0057](./0057-html.md)
+
+> **Amendment Notice (`2027-01-01`):** [ADR-0057](./0057-html.md) adds the first-party `Html` class between `Static` and `Tier A`, keeps hostile-origin routing unchanged, and permits optional loopback Kitesurf `Interop` behind the existing CDP allowlist. The historical record body below remains unchanged.
 
 ## Context
 

@@ -51,6 +51,7 @@ fn strict_schema_includes_browser_takeover_invariants_19a_and_19b() {
     for id in [
         "inv-19a-browser-tier-a-allowlist",
         "inv-19b-browser-kiosk-deny",
+        "inv-19c-browser-html-allowlist",
     ] {
         assert!(
             metas.iter().any(|m| m.id == id && m.is_forbid),
@@ -129,6 +130,40 @@ fn inv_19a_and_19b_enforce_allowlist_and_deny_kiosk() {
         );
         assert!(matches!(dec.verdict, PolicyVerdict::Forbid { .. }));
     }
+
+    // Html without allowlist denies with inv-19c.
+    let html_unlisted = BrowserTakeoverPolicyContext {
+        tier: Some("Html".to_owned()),
+        origin_allowlisted: false,
+        takeover_active: false,
+    };
+    let dec = engine
+        .evaluate_with_browser_takeover_attrs(
+            &base_req(SurfaceKind::DesktopGui, "Operator", "ReadFile"),
+            &html_unlisted,
+            100,
+        )
+        .unwrap_or_else(|e| panic!("html deny eval: {e}"));
+    assert_eq!(
+        dec.verdict,
+        PolicyVerdict::Forbid {
+            rule_id: "inv-19c-browser-html-allowlist".to_owned(),
+        }
+    );
+
+    // Html with allowlist permits Operator.
+    let html_listed = BrowserTakeoverPolicyContext {
+        origin_allowlisted: true,
+        ..html_unlisted
+    };
+    let dec = engine
+        .evaluate_with_browser_takeover_attrs(
+            &base_req(SurfaceKind::DesktopGui, "Operator", "ReadFile"),
+            &html_listed,
+            100,
+        )
+        .unwrap_or_else(|e| panic!("html allow eval: {e}"));
+    assert_eq!(dec.verdict, PolicyVerdict::Permit);
 
     // Invalid tier fails closed.
     let bad = BrowserTakeoverPolicyContext {

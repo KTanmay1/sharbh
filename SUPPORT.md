@@ -11,7 +11,7 @@ Sharbh holds pre-code architecture specifications at version `0.0.1`. Read the d
 * **Master system architecture:** [design/architecture.md](./design/architecture.md)
 * **Normative crate specs (10 specs):** [specs/README.md](./specs/README.md)
 * **Feature matrix and specs (38 docs):** [features/README.md](./features/README.md) and [features/matrix.md](./features/matrix.md)
-* **Architecture decisions (56 ADRs):** [adr/README.md](./adr/README.md)
+* **Architecture decisions (57 ADRs):** [adr/README.md](./adr/README.md)
 * **Landscape matrix and glossary:** [design/landscape.md](./design/landscape.md)
 * **Concept brief:** [design/sharbh.md](./design/sharbh.md)
 * **Go-to-Market (GTM) strategy:** [design/gtm.md](./design/gtm.md)
@@ -121,7 +121,7 @@ Sharbh holds pre-code architecture specifications at version `0.0.1`. Read the d
 * **Brand and UI iconography:** [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md)
 * **Verbal identity kit:** [brand/VOICE.md](./brand/VOICE.md)
 * **Clean-room Nerd Font suite (`brand/fonts/`):** [brand/fonts/README.md](./brand/fonts/README.md)
-* **Dossier catalog (1239 tools):** [dossiers/README.md](./dossiers/README.md)
+* **Dossier catalog (1240 tools):** [dossiers/README.md](./dossiers/README.md)
 * **Research literature (632 papers):** [research/README.md](./research/README.md)
 <!-- srx:sync:end:support_docs -->
 

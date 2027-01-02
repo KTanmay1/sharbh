@@ -233,6 +233,30 @@ pub fn extract_url_host(raw: &str) -> Result<String, WebviewError> {
     Ok(authority.split(':').next().unwrap_or("").to_owned())
 }
 
+/// Extracts the URL port, using `443` for `https` and `80` for `http` when the port is absent.
+pub fn extract_url_port(raw: &str) -> Result<u16, WebviewError> {
+    let origin = extract_url_origin(raw)?;
+    let (scheme, authority) = origin.split_once("://").unwrap_or(("http", &origin));
+    let port = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((_, rest)) = after_open.split_once(']') else {
+            return Err(WebviewError::SsrfDenied {
+                target: raw.to_owned(),
+                rule: "malformed_ipv6_host".to_owned(),
+            });
+        };
+        rest.strip_prefix(':')
+    } else {
+        authority.split_once(':').map(|(_, port)| port)
+    };
+    if let Some(port) = port {
+        return port.parse::<u16>().map_err(|_| WebviewError::SsrfDenied {
+            target: raw.to_owned(),
+            rule: "invalid_port".to_owned(),
+        });
+    }
+    if scheme == "https" { Ok(443) } else { Ok(80) }
+}
+
 /// Returns `true` when `host` is `localhost` or parses as a loopback or unspecified IP address.
 pub fn is_loopback_host_or_ip(host: &str) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();

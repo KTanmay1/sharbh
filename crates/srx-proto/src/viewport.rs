@@ -13,10 +13,11 @@ pub use crate::version::rpc_kind::{
 /// Maximum UTF-8 bytes allowed in a viewport input payload.
 pub const MAX_VIEWPORT_INPUT_PAYLOAD_BYTES: usize = 4_096;
 
-/// Execution tier selected for an interactive browser viewport session (`ADR-0037`).
+/// Execution tier selected for an interactive browser viewport session (`ADR-0037`, `ADR-0057`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewportTierDto {
     Static,
+    Html,
     TierA,
     TierB,
 }
@@ -25,6 +26,7 @@ impl ViewportTierDto {
     pub const fn as_cedar_str(self) -> &'static str {
         match self {
             Self::Static => "Static",
+            Self::Html => "Html",
             Self::TierA => "TierA",
             Self::TierB => "TierB",
         }
@@ -201,6 +203,7 @@ mod tests {
             Err(e) => panic!("de open: {e}"),
         };
         assert_eq!(back, open);
+        assert_eq!(ViewportTierDto::Html.as_cedar_str(), "Html");
         assert!(
             serde_json::from_str::<ViewportSessionOpenReq>(
                 r#"{"session_id":"a","url":"https://x.test","extra":1}"#

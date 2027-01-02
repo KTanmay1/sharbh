@@ -1,6 +1,11 @@
 //! Profile isolation, `PreviewProxy` routing (`INV-GUI-07`), and `@eN` `frame_epoch` refs (`FF-095`, `FF-097`).
 
+use crate::cdp::OriginTierRouter;
 use crate::hooks::{EngineClock, SystemClock};
+#[cfg(feature = "html")]
+use crate::html_fetch::{HtmlFetchRequest, fetch_html_document};
+#[cfg(feature = "html")]
+use crate::html_session::HtmlSessionPool;
 use crate::ipc::MAX_IPC_FRAME_BYTES;
 use crate::preview::{
     LinkPreviewRequest, extract_url_host, extract_url_origin, is_loopback_host_or_ip,
@@ -322,6 +327,9 @@ pub struct IsolatedWebviewEngine {
     consumed_approval_nonces: Mutex<BTreeMap<[u8; 16], i64>>,
     nonce_store_path: Option<PathBuf>,
     tier_a_pool: Mutex<crate::cdp::TierACdpSessionPool>,
+    html_router: OriginTierRouter,
+    #[cfg(feature = "html")]
+    html_pool: Mutex<HtmlSessionPool>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -354,8 +362,18 @@ impl IsolatedWebviewEngine {
             consumed_approval_nonces: Mutex::new(BTreeMap::new()),
             nonce_store_path: None,
             tier_a_pool: Mutex::new(crate::cdp::TierACdpSessionPool::default()),
+            html_router: OriginTierRouter::default(),
+            #[cfg(feature = "html")]
+            html_pool: Mutex::new(HtmlSessionPool::new()),
             clock: Arc::new(current_unix_ns),
         }
+    }
+
+    /// Attaches an operator Html origin allowlist (`ADR-0057`). Unlisted origins stay refused.
+    pub fn with_html_allowlist(mut self, origins: &[&str]) -> Result<Self, WebviewError> {
+        self.html_router =
+            OriginTierRouter::with_html_allowlist(origins, &[], self.extra_vault_blocked.clone())?;
+        Ok(self)
     }
 
     /// Attaches a persistent `0600` `O_NOFOLLOW` nonce ledger file so consumed approval nonces
@@ -1213,6 +1231,126 @@ impl IsolatedWebviewEngine {
             .tier_a_pool
             .lock()
             .map_err(|_| WebviewError::Storage("tier_a_pool lock poisoned".to_owned()))?;
+        Ok(pool.close_session(session_id))
+    }
+
+    #[cfg(feature = "html")]
+    fn html_cookie_header(
+        &self,
+        profile: Option<&BrowserProfileId>,
+    ) -> Result<(Option<String>, String), WebviewError> {
+        let Some(profile) = profile else {
+            return Ok((None, "SharbhHtml/0.0.1".to_owned()));
+        };
+        let profiles = self.lock_profiles()?;
+        let state = profiles
+            .get(profile.as_str())
+            .ok_or_else(|| WebviewError::ProfileNotFound(profile.as_str().to_owned()))?;
+        let user_agent = state
+            .policy
+            .user_agent_override
+            .clone()
+            .unwrap_or_else(|| "SharbhHtml/0.0.1".to_owned());
+        if state.cookies.is_empty() {
+            return Ok((None, user_agent));
+        }
+        let mut cookie = String::new();
+        for (name, value) in &state.cookies {
+            if !cookie.is_empty() {
+                cookie.push_str("; ");
+            }
+            cookie.push_str(name);
+            cookie.push('=');
+            cookie.push_str(value);
+        }
+        Ok((Some(cookie), user_agent))
+    }
+
+    /// Fetches an allowlisted Html document and opens a bounded session.
+    #[cfg(feature = "html")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn html_session_open(
+        &self,
+        session_id: &str,
+        url: &str,
+        resolved_ips: &[IpAddr],
+        width: u32,
+        height: u32,
+        profile: Option<&BrowserProfileId>,
+    ) -> Result<crate::html_session::HtmlOpenOutcome, WebviewError> {
+        let now_ns = (self.clock)();
+        let (cookie_header, user_agent) = self.html_cookie_header(profile)?;
+        let fetched = fetch_html_document(
+            &HtmlFetchRequest {
+                url: url.to_owned(),
+                resolved_ips: resolved_ips.to_vec(),
+                egress_tier: self.egress_tier,
+                allow_lan_rfc1918: self.allow_lan_rfc1918,
+                cookie_header,
+                user_agent,
+            },
+            self.preview_proxy.as_deref(),
+            &self.html_router,
+            now_ns,
+        )?;
+        let mut pool = self
+            .html_pool
+            .lock()
+            .map_err(|_| WebviewError::Storage("html_pool lock poisoned".to_owned()))?;
+        pool.open_session(
+            session_id,
+            &fetched.final_url,
+            &fetched.origin,
+            &fetched.body,
+            width,
+            height,
+            now_ns,
+        )
+    }
+
+    /// Returns the text extract for one live Html session.
+    #[cfg(feature = "html")]
+    pub fn html_session_extract(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::html_session::HtmlOpenOutcome, WebviewError> {
+        let mut pool = self
+            .html_pool
+            .lock()
+            .map_err(|_| WebviewError::Storage("html_pool lock poisoned".to_owned()))?;
+        pool.extract(session_id, (self.clock)())
+    }
+
+    /// Returns the PNG screenshot for one live Html session.
+    #[cfg(feature = "html")]
+    pub fn html_session_screenshot(&self, session_id: &str) -> Result<Vec<u8>, WebviewError> {
+        let mut pool = self
+            .html_pool
+            .lock()
+            .map_err(|_| WebviewError::Storage("html_pool lock poisoned".to_owned()))?;
+        pool.screenshot(session_id, (self.clock)())
+    }
+
+    /// Returns `@eN` refs for one live Html session.
+    #[cfg(feature = "html")]
+    pub fn html_session_refs(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::types::ElementRef>, WebviewError> {
+        let mut pool = self
+            .html_pool
+            .lock()
+            .map_err(|_| WebviewError::Storage("html_pool lock poisoned".to_owned()))?;
+        pool.refs(session_id, (self.clock)())
+    }
+
+    /// Closes one live Html session.
+    #[cfg(feature = "html")]
+    pub fn html_session_close(&self, session_id: &str) -> Result<bool, WebviewError> {
+        let mut pool = self
+            .html_pool
+            .lock()
+            .map_err(|_| WebviewError::Storage("html_pool lock poisoned".to_owned()))?;
         Ok(pool.close_session(session_id))
     }
 }

@@ -6,17 +6,28 @@
 //! memory for `resvg` SVG `<text>` preview rasterization without system font
 //! enumeration, external crates, or binary `.ttf` assets in Git (`P-01`, `P-06`).
 
+#[cfg(feature = "worker")]
 const UNITS_PER_EM: i16 = 1000;
+#[cfg(feature = "worker")]
 const ASCENT: i16 = 800;
+#[cfg(feature = "worker")]
 const DESCENT: i16 = -200;
+#[cfg(feature = "worker")]
 const LINE_GAP: i16 = 200;
+#[cfg(feature = "worker")]
 const ADVANCE_WIDTH: u16 = 600;
+#[cfg(feature = "worker")]
 const CELL_SIZE: i16 = 100;
+#[cfg(feature = "worker")]
 const X_OFFSET: i16 = 50;
+#[cfg(feature = "worker")]
 const FIRST_CHAR: u16 = 0x0020;
+#[cfg(feature = "worker")]
 const LAST_CHAR: u16 = 0x007E;
 const NUM_PRINTABLE_ASCII: usize = 94;
+#[cfg(feature = "worker")]
 const NUM_GLYPHS: usize = 2 + NUM_PRINTABLE_ASCII; // .notdef + space + U+0021..=U+007E
+#[cfg(feature = "worker")]
 const SFNT_CHECKSUM_MAGIC: u32 = 0xB1B0_AFBA;
 
 /// Clean-room 5×7 pixel bitmap table for printable ASCII `U+0021` (`!`) .. `U+007E` (`~`).
@@ -121,6 +132,7 @@ const ASCII_5X7: [[u8; 7]; NUM_PRINTABLE_ASCII] = [
     [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00], // ~
 ];
 
+#[cfg(feature = "worker")]
 struct GlyphStats {
     lsb: i16,
     rsb: i16,
@@ -133,24 +145,29 @@ struct GlyphStats {
     contours: u16,
 }
 
+#[cfg(feature = "worker")]
 fn push_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_be_bytes());
 }
 
+#[cfg(feature = "worker")]
 fn push_i16(out: &mut Vec<u8>, v: i16) {
     out.extend_from_slice(&v.to_be_bytes());
 }
 
+#[cfg(feature = "worker")]
 fn push_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_be_bytes());
 }
 
+#[cfg(feature = "worker")]
 fn pad4(out: &mut Vec<u8>) {
     while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
 
+#[cfg(feature = "worker")]
 fn calc_checksum(bytes: &[u8]) -> u32 {
     let mut sum = 0u32;
     let (chunks, remainder) = bytes.as_chunks::<4>();
@@ -167,6 +184,7 @@ fn calc_checksum(bytes: &[u8]) -> u32 {
     sum
 }
 
+#[cfg(feature = "worker")]
 fn encode_simple_glyph(contours: &[Vec<(i16, i16)>]) -> (Vec<u8>, GlyphStats) {
     if contours.is_empty() {
         return (
@@ -249,6 +267,7 @@ fn encode_simple_glyph(contours: &[Vec<(i16, i16)>]) -> (Vec<u8>, GlyphStats) {
     )
 }
 
+#[cfg(feature = "worker")]
 fn notdef_contours() -> Vec<Vec<(i16, i16)>> {
     vec![
         // Outer clockwise frame.
@@ -258,6 +277,7 @@ fn notdef_contours() -> Vec<Vec<(i16, i16)>> {
     ]
 }
 
+#[cfg(feature = "worker")]
 fn bitmap_contours(rows: &[u8; 7]) -> Vec<Vec<(i16, i16)>> {
     let mut contours = Vec::new();
     for (r, &bits) in rows.iter().enumerate() {
@@ -288,6 +308,7 @@ fn bitmap_contours(rows: &[u8; 7]) -> Vec<Vec<(i16, i16)>> {
     contours
 }
 
+#[cfg(feature = "worker")]
 fn build_os2() -> Vec<u8> {
     let mut out = Vec::with_capacity(96);
     push_u16(&mut out, 4); // version
@@ -330,6 +351,7 @@ fn build_os2() -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "worker")]
 fn build_cmap() -> Vec<u8> {
     let mut out = Vec::with_capacity(52);
     push_u16(&mut out, 0); // version
@@ -362,6 +384,7 @@ fn build_cmap() -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "worker")]
 fn build_head(x_min: i16, y_min: i16, x_max: i16, y_max: i16) -> Vec<u8> {
     let mut out = Vec::with_capacity(54);
     push_u16(&mut out, 1); // majorVersion
@@ -387,6 +410,7 @@ fn build_head(x_min: i16, y_min: i16, x_max: i16, y_max: i16) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "worker")]
 fn build_hhea(min_lsb: i16, min_rsb: i16, max_x_extent: i16) -> Vec<u8> {
     let mut out = Vec::with_capacity(36);
     push_u16(&mut out, 1); // majorVersion
@@ -409,6 +433,7 @@ fn build_hhea(min_lsb: i16, min_rsb: i16, max_x_extent: i16) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "worker")]
 fn build_maxp(max_points: u16, max_contours: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(32);
     push_u32(&mut out, 0x0001_0000); // version 1.0
@@ -429,6 +454,7 @@ fn build_maxp(max_points: u16, max_contours: u16) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "worker")]
 fn build_name(family_name: &str) -> Vec<u8> {
     let full_name = format!("{family_name} Regular");
     let ps_family: String = family_name.chars().filter(|c| !c.is_whitespace()).collect();
@@ -470,6 +496,7 @@ fn build_name(family_name: &str) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "worker")]
 fn build_post() -> Vec<u8> {
     let mut out = Vec::with_capacity(32);
     push_u32(&mut out, 0x0003_0000); // format 3.0 (no glyph names)
@@ -484,7 +511,17 @@ fn build_post() -> Vec<u8> {
     out
 }
 
+/// Returns the 5×7 bitmap for printable ASCII, or `None` for space and non-ASCII.
+pub(crate) fn ascii_5x7_rows(ch: char) -> Option<&'static [u8; 7]> {
+    let code = ch as u32;
+    if !(0x21..=0x7E).contains(&code) {
+        return None;
+    }
+    ASCII_5X7.get((code - 0x21) as usize)
+}
+
 /// Builds a deterministic in-memory TrueType SFNT fallback font covering printable ASCII.
+#[cfg(feature = "worker")]
 pub(crate) fn build_fallback_sans_ttf(family_name: &str) -> Vec<u8> {
     let mut glyf = Vec::new();
     let mut loca = Vec::with_capacity((NUM_GLYPHS + 1) * 4);
@@ -588,7 +625,7 @@ pub(crate) fn build_fallback_sans_ttf(family_name: &str) -> Vec<u8> {
     sfnt
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "worker"))]
 mod tests {
     use super::*;
     use resvg::usvg::fontdb;

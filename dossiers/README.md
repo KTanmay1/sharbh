@@ -7,10 +7,10 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1239 (7 manual source-level audits + 1232 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 66 | `Interop`: 763 | `Disqualified`: 133
+* **Total Tool Dossiers:** 1240 (7 manual source-level audits + 1233 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 66 | `Interop`: 764 | `Disqualified`: 133
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
-* **Core Artifacts:** 15 principles | 10 crate specs | 56 ADRs | 38 feature docs (34 subsystem) | 632 papers
+* **Core Artifacts:** 15 principles | 10 crate specs | 57 ADRs | 38 feature docs (34 subsystem) | 632 papers
 <!-- srx:sync:end:design_index_stats -->
 
 ---
@@ -555,6 +555,7 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | Anthropic Computer Use / OpenAI CUA | [vendor-cua](./vendor-cua/README.md) | **Proprietary** | **Supersede** |
 | deja-vu | [deja-vu](./deja-vu/README.md) | Open-source, **MIT** | **Supersede** |
 | Steel Browser | [steel-browser](./steel-browser/README.md) | Open-source, **Apache-2.0** | **Interop** |
+| Kitesurf | [kitesurf](./kitesurf/README.md) | Open-source, **Apache-2.0** *(Stylo crates stay `MPL-2.0`)* | **Interop** |
 | Cua | [cua](./cua/README.md) | Open-source, **MIT** | **Interop** |
 | LongHorizon-Harness | [longhorizon-harness](./longhorizon-harness/README.md) | Open-source, **MIT** | **Supersede** |
 | Agent Duel | [agent-duel](./agent-duel/README.md) | Open-source, **AGPL-3.0-or-later** *(clean-room)* | **Supersede** |

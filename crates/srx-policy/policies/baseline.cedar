@@ -778,6 +778,17 @@ forbid (
     (principal.surfaceKind == "TvKiosk" || principal.role == "KioskViewer")
 };
 
+// Invariant 19c (ADR-0057): Restrict Html class to signed origin allowlists.
+@id("inv-19c-browser-html-allowlist")
+forbid (
+    principal,
+    action,
+    resource
+) when {
+    context.browserTier == "Html" &&
+    !context.browserOriginAllowlisted
+};
+
 // Invariant 20a (RFC-A Phase A2): Forbid AutoMergeReview unless opt-in and all 5 soundness guards hold.
 // Note: `context.sourceTrustRank == 4` matches `TrustRank::OperatorSigned` (`Long` in schema).
 @id("inv-review-1-automerge-optin-allowlist")

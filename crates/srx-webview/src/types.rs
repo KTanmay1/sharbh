@@ -194,6 +194,8 @@ pub enum WebviewError {
     PdfRejected(String),
     #[error("raster image preview rejected: {0}")]
     ImageRejected(String),
+    #[error("HTML engine rejected: {0}")]
+    HtmlRejected(String),
     #[error("plugin UI frame policy denied: {0}")]
     PluginFrameDenied(String),
     #[error("webview IPC error: {0}")]

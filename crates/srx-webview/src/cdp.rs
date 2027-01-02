@@ -63,11 +63,13 @@ pub const ALLOWED_CDP_METHODS: &[&str] = &[
     "Emulation.setDeviceMetricsOverride",
 ];
 
-/// Execution tier selected for a target origin (`ADR-0037`).
+/// Execution tier selected for a target origin (`ADR-0037`, `ADR-0057`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BrowserExecutionTier {
     /// Default pure-Rust zero-JS static rasterizers.
     Static,
+    /// First-party CSS-only HTML engine for operator-allowlisted origins.
+    Html,
     /// Opt-in out-of-process external Chromium `Interop` for operator-allowlisted origins only.
     TierA,
     /// Hostile-origin isolation inside `Mandrh` `Tier1MicroVm` (`Firecracker`).
@@ -78,6 +80,7 @@ impl BrowserExecutionTier {
     pub const fn as_cedar_str(self) -> &'static str {
         match self {
             Self::Static => "Static",
+            Self::Html => "Html",
             Self::TierA => "TierA",
             Self::TierB => "TierB",
         }
@@ -199,8 +202,26 @@ impl TakeoverSession {
 /// Default-hostile origin router: unlisted origins ALWAYS escalate to `TierB` (`Mandrh`).
 #[derive(Clone, Debug, Default)]
 pub struct OriginTierRouter {
+    html_allowlist: BTreeSet<String>,
     tier_a_allowlist: BTreeSet<String>,
     extra_vault_blocked: Vec<String>,
+}
+
+fn normalize_allowlist(origins: &[&str]) -> Result<BTreeSet<String>, WebviewError> {
+    let mut out = BTreeSet::new();
+    for raw in origins {
+        if raw
+            .chars()
+            .any(|c| c.is_control() || crate::is_invisible_format(c))
+        {
+            return Err(WebviewError::Ipc(
+                "allowlisted origin contains control or invisible chars".to_owned(),
+            ));
+        }
+        let norm = extract_url_origin(raw)?;
+        out.insert(norm.to_ascii_lowercase());
+    }
+    Ok(out)
 }
 
 impl OriginTierRouter {
@@ -209,26 +230,23 @@ impl OriginTierRouter {
         allowlist_origins: &[&str],
         extra_vault_blocked: Vec<String>,
     ) -> Result<Self, WebviewError> {
-        let mut tier_a_allowlist = BTreeSet::new();
-        for raw in allowlist_origins {
-            if raw
-                .chars()
-                .any(|c| c.is_control() || crate::is_invisible_format(c))
-            {
-                return Err(WebviewError::Ipc(
-                    "allowlisted origin contains control or invisible chars".to_owned(),
-                ));
-            }
-            let norm = extract_url_origin(raw)?;
-            tier_a_allowlist.insert(norm.to_ascii_lowercase());
-        }
+        Self::with_html_allowlist(&[], allowlist_origins, extra_vault_blocked)
+    }
+
+    /// Builds a router with separate `Html` and `TierA` origin allowlists (`ADR-0057`).
+    pub fn with_html_allowlist(
+        html_origins: &[&str],
+        tier_a_origins: &[&str],
+        extra_vault_blocked: Vec<String>,
+    ) -> Result<Self, WebviewError> {
         Ok(Self {
-            tier_a_allowlist,
+            html_allowlist: normalize_allowlist(html_origins)?,
+            tier_a_allowlist: normalize_allowlist(tier_a_origins)?,
             extra_vault_blocked,
         })
     }
 
-    /// Classifies `url` as `TierA` (only if allowlisted) or default-hostile `TierB`.
+    /// Classifies `url` as `Html` or `TierA` when allowlisted, else default-hostile `TierB`.
     pub fn route(&self, url: &str) -> Result<BrowserExecutionTier, WebviewError> {
         if url
             .chars()
@@ -242,7 +260,9 @@ impl OriginTierRouter {
             return Err(WebviewError::VaultDomainBlocked(url.to_owned()));
         }
         let norm = extract_url_origin(url)?.to_ascii_lowercase();
-        if self.tier_a_allowlist.contains(&norm) {
+        if self.html_allowlist.contains(&norm) {
+            Ok(BrowserExecutionTier::Html)
+        } else if self.tier_a_allowlist.contains(&norm) {
             Ok(BrowserExecutionTier::TierA)
         } else {
             Ok(BrowserExecutionTier::TierB)
@@ -1982,6 +2002,21 @@ mod tests {
             router.route("https://unknown.example.org/").ok(),
             Some(BrowserExecutionTier::TierB)
         );
+        let html_router = OriginTierRouter::with_html_allowlist(
+            &["https://docs.example.com"],
+            &["https://portal.example.com"],
+            vec![],
+        )
+        .unwrap_or_else(|e| panic!("html router init: {e}"));
+        assert_eq!(
+            html_router.route("https://docs.example.com/guide").ok(),
+            Some(BrowserExecutionTier::Html)
+        );
+        assert_eq!(
+            html_router.route("https://portal.example.com/login").ok(),
+            Some(BrowserExecutionTier::TierA)
+        );
+        assert_eq!(BrowserExecutionTier::Html.as_cedar_str(), "Html");
         assert!(matches!(
             router.route("https://vault.1password.com/"),
             Err(WebviewError::VaultDomainBlocked(_))

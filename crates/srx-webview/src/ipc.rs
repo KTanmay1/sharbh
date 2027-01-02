@@ -267,6 +267,25 @@ pub enum WebviewIpcRequest {
     TierAViewportClose {
         session_id: String,
     },
+    HtmlSessionOpen {
+        session_id: String,
+        url: String,
+        #[serde(default)]
+        resolved_ips: Vec<IpAddr>,
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        profile: Option<BrowserProfileId>,
+    },
+    HtmlSessionExtract {
+        session_id: String,
+    },
+    HtmlSessionScreenshot {
+        session_id: String,
+    },
+    HtmlSessionClose {
+        session_id: String,
+    },
 }
 
 /// Seeded DOM element transmitted over IPC for headless tests and preview mounts.
@@ -334,6 +353,10 @@ impl WebviewIpcRequest {
             Self::TierAViewportFramePull { .. } => "tier_a_viewport_frame_pull",
             Self::TierAViewportInput { .. } => "tier_a_viewport_input",
             Self::TierAViewportClose { .. } => "tier_a_viewport_close",
+            Self::HtmlSessionOpen { .. } => "html_session_open",
+            Self::HtmlSessionExtract { .. } => "html_session_extract",
+            Self::HtmlSessionScreenshot { .. } => "html_session_screenshot",
+            Self::HtmlSessionClose { .. } => "html_session_close",
         }
     }
 }
@@ -666,6 +689,152 @@ pub fn dispatch_ipc_request_for_role(
                     "closed": closed,
                 })),
                 Err(e) => WebviewIpcResponse::failure(e),
+            }
+        }
+        WebviewIpcRequest::HtmlSessionOpen {
+            session_id,
+            url,
+            resolved_ips,
+            width,
+            height,
+            profile,
+        } => {
+            #[cfg(not(feature = "html"))]
+            {
+                let _ = (
+                    session_id,
+                    url,
+                    resolved_ips,
+                    width,
+                    height,
+                    profile,
+                    engine,
+                );
+                WebviewIpcResponse::failure(WebviewError::HtmlRejected(
+                    "Html class is off in this build".to_owned(),
+                ))
+            }
+            #[cfg(feature = "html")]
+            {
+                if resolved_ips.len() > crate::preview::MAX_RESOLVED_IPS {
+                    return WebviewIpcResponse::failure(WebviewError::SsrfDenied {
+                        target: url,
+                        rule: format!(
+                            "resolved_ips_exceeded_max_{}",
+                            crate::preview::MAX_RESOLVED_IPS
+                        ),
+                    });
+                }
+                if url.len() > crate::preview::MAX_URL_BYTES {
+                    return WebviewIpcResponse::failure(WebviewError::SsrfDenied {
+                        target: url.chars().take(128).collect(),
+                        rule: format!("url_exceeded_max_{}", crate::preview::MAX_URL_BYTES),
+                    });
+                }
+                match engine.html_session_open(
+                    &session_id,
+                    &url,
+                    &resolved_ips,
+                    width,
+                    height,
+                    profile.as_ref(),
+                ) {
+                    Ok(out) => match serde_json::to_value(serde_json::json!({
+                        "session_id": out.session_id,
+                        "url": out.url,
+                        "origin": out.origin,
+                        "title": out.title,
+                        "extract": out.extract,
+                        "width": out.width,
+                        "height": out.height,
+                        "trust_rank": "UntrustedExternal",
+                    })) {
+                        Ok(val) => WebviewIpcResponse::success(val),
+                        Err(e) => WebviewIpcResponse::failure(WebviewError::Ipc(e.to_string())),
+                    },
+                    Err(e) => WebviewIpcResponse::failure(e),
+                }
+            }
+        }
+        WebviewIpcRequest::HtmlSessionExtract { session_id } => {
+            #[cfg(not(feature = "html"))]
+            {
+                let _ = (session_id, engine);
+                WebviewIpcResponse::failure(WebviewError::HtmlRejected(
+                    "Html class is off in this build".to_owned(),
+                ))
+            }
+            #[cfg(feature = "html")]
+            {
+                match engine.html_session_extract(&session_id) {
+                    Ok(out) => match serde_json::to_value(serde_json::json!({
+                        "session_id": out.session_id,
+                        "url": out.url,
+                        "origin": out.origin,
+                        "title": out.title,
+                        "extract": out.extract,
+                        "width": out.width,
+                        "height": out.height,
+                        "trust_rank": "UntrustedExternal",
+                    })) {
+                        Ok(val) => WebviewIpcResponse::success(val),
+                        Err(e) => WebviewIpcResponse::failure(WebviewError::Ipc(e.to_string())),
+                    },
+                    Err(e) => WebviewIpcResponse::failure(e),
+                }
+            }
+        }
+        WebviewIpcRequest::HtmlSessionScreenshot { session_id } => {
+            #[cfg(not(feature = "html"))]
+            {
+                let _ = (session_id, engine);
+                WebviewIpcResponse::failure(WebviewError::HtmlRejected(
+                    "Html class is off in this build".to_owned(),
+                ))
+            }
+            #[cfg(feature = "html")]
+            {
+                match engine.html_session_screenshot(&session_id) {
+                    Ok(png) => {
+                        let refs = match engine.html_session_refs(&session_id) {
+                            Ok(refs) => refs,
+                            Err(e) => return WebviewIpcResponse::failure(e),
+                        };
+                        let png_len = png.len();
+                        let digest = blake3::hash(&png).to_hex().to_string();
+                        match serde_json::to_value(serde_json::json!({
+                            "session_id": session_id,
+                            "png_base64": encode_base64_std(&png),
+                            "png_len": png_len,
+                            "png_blake3": digest,
+                            "element_refs": refs,
+                            "trust_rank": "UntrustedExternal",
+                        })) {
+                            Ok(val) => WebviewIpcResponse::success(val),
+                            Err(e) => WebviewIpcResponse::failure(WebviewError::Ipc(e.to_string())),
+                        }
+                    }
+                    Err(e) => WebviewIpcResponse::failure(e),
+                }
+            }
+        }
+        WebviewIpcRequest::HtmlSessionClose { session_id } => {
+            #[cfg(not(feature = "html"))]
+            {
+                let _ = (session_id, engine);
+                WebviewIpcResponse::failure(WebviewError::HtmlRejected(
+                    "Html class is off in this build".to_owned(),
+                ))
+            }
+            #[cfg(feature = "html")]
+            {
+                match engine.html_session_close(&session_id) {
+                    Ok(closed) => WebviewIpcResponse::success(serde_json::json!({
+                        "session_id": session_id,
+                        "closed": closed,
+                    })),
+                    Err(e) => WebviewIpcResponse::failure(e),
+                }
             }
         }
     }
@@ -1089,6 +1258,71 @@ mod unix_uds {
                     return write_tagged_frame_to_stream(stream, &TaggedIpcFrame::Json(body));
                 }
             },
+            WebviewIpcRequest::HtmlSessionScreenshot { session_id } => {
+                #[cfg(not(feature = "html"))]
+                {
+                    let resp = WebviewIpcResponse::failure(WebviewError::HtmlRejected(
+                        "Html class is off in this build".to_owned(),
+                    ));
+                    let body = serde_json::to_vec(&resp).map_err(|e| {
+                        WebviewError::Ipc(format!("encode html screenshot error failed: {e}"))
+                    })?;
+                    let _ = session_id;
+                    return write_tagged_frame_to_stream(stream, &TaggedIpcFrame::Json(body));
+                }
+                #[cfg(feature = "html")]
+                match engine.html_session_screenshot(&session_id) {
+                    Ok(png) if !png.is_empty() && png.len() <= MAX_IPC_FRAME_BYTES => {
+                        let refs = match engine.html_session_refs(&session_id) {
+                            Ok(refs) => refs,
+                            Err(err) => {
+                                let resp = WebviewIpcResponse::failure(err);
+                                let body = serde_json::to_vec(&resp).map_err(|e| {
+                                    WebviewError::Ipc(format!(
+                                        "encode html screenshot refs error failed: {e}"
+                                    ))
+                                })?;
+                                return write_tagged_frame_to_stream(
+                                    stream,
+                                    &TaggedIpcFrame::Json(body),
+                                );
+                            }
+                        };
+                        let meta = WebviewIpcResponse::success(serde_json::json!({
+                            "session_id": session_id,
+                            "format": "png",
+                            "png_bytes": png.len(),
+                            "element_refs": refs,
+                            "trust_rank": "UntrustedExternal",
+                            "binary_media_following": true,
+                        }));
+                        let body = serde_json::to_vec(&meta).map_err(|e| {
+                            WebviewError::Ipc(format!("encode html screenshot header failed: {e}"))
+                        })?;
+                        write_tagged_frame_to_stream(stream, &TaggedIpcFrame::Json(body))?;
+                        return write_tagged_frame_to_stream(
+                            stream,
+                            &TaggedIpcFrame::BinaryMedia(png),
+                        );
+                    }
+                    Ok(_) => {
+                        let resp = WebviewIpcResponse::failure(WebviewError::Ipc(
+                            "Html screenshot exceeds IPC media bounds".to_owned(),
+                        ));
+                        let body = serde_json::to_vec(&resp).map_err(|e| {
+                            WebviewError::Ipc(format!("encode html screenshot error failed: {e}"))
+                        })?;
+                        return write_tagged_frame_to_stream(stream, &TaggedIpcFrame::Json(body));
+                    }
+                    Err(err) => {
+                        let resp = WebviewIpcResponse::failure(err);
+                        let body = serde_json::to_vec(&resp).map_err(|e| {
+                            WebviewError::Ipc(format!("encode html screenshot error failed: {e}"))
+                        })?;
+                        return write_tagged_frame_to_stream(stream, &TaggedIpcFrame::Json(body));
+                    }
+                }
+            }
             other => {
                 let resp = dispatch_ipc_request_for_role(engine, role, other);
                 let mut body = serde_json::to_vec(&resp)
@@ -1259,6 +1493,38 @@ mod unix_uds {
 
 #[cfg(unix)]
 pub use unix_uds::{WebviewIpcClient, WebviewIpcServer};
+
+#[cfg(feature = "html")]
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, rem) = input.as_chunks::<3>();
+    for chunk in chunks {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        out.push(TABLE[(n & 0x3F) as usize] as char);
+    }
+    match rem.len() {
+        1 => {
+            let n = u32::from(rem[0]) << 16;
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        2 => {
+            let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {

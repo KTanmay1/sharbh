@@ -30,33 +30,33 @@ The tables below summarize tracked sources, verdict tiers, and item lifecycle st
 
 | Metric | Count |
 | :--- | ---: |
-| Total `dossiers/` entries | 1239 |
-| Sources with GitHub `owner/repo` | 1158 |
+| Total `dossiers/` entries | 1240 |
+| Sources with GitHub `owner/repo` | 1159 |
 | Verdict `Supersede` | 277 |
 | Verdict `Foundation` | 66 |
-| Verdict `Interop` | 763 |
+| Verdict `Interop` | 764 |
 | Verdict `Disqualified` | 133 |
 | Poll tier `tier1-submodule` | 0 |
 | Poll tier `tier2-supersede` | 244 |
 | Poll tier `tier3-foundation` | 60 |
-| Poll tier `tier4-interop` | 722 |
+| Poll tier `tier4-interop` | 723 |
 | Poll tier `none` | 213 |
 
 ### 1.2 Tracked Items by Kind and Status
 
 | Kind | Pending | Approved | In Progress | Implemented | Deferred | Rejected | Total |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `feature` | 12196 | 3602 | 0 | 0 | 1875 | 158 | 17831 |
-| `pain-point` | 4920 | 4821 | 0 | 0 | 1 | 39 | 9781 |
+| `feature` | 12212 | 3602 | 0 | 0 | 1875 | 158 | 17847 |
+| `pain-point` | 4932 | 4821 | 0 | 0 | 1 | 39 | 9793 |
 | `feature-request` | 0 | 160 | 0 | 0 | 85 | 18 | 263 |
 | `anti-feature` | 0 | 0 | 0 | 0 | 0 | 18 | 18 |
-| **Total** | **17116** | **8583** | **0** | **0** | **1961** | **233** | **27893** |
+| **Total** | **17144** | **8583** | **0** | **0** | **1961** | **233** | **27921** |
 
 ---
 
 ## 2. Pending Approval Queue
 
-17116 items wait for maintainer approval before implementation.
+17144 items wait for maintainer approval before implementation.
 Run `cargo xtask track approve <ID>` to approve an item or `cargo xtask track reject <ID> --note <reason>` to reject it.
 
 | ID | Kind | Source | Title | Origin | Approve Command |
@@ -7231,6 +7231,22 @@ Run `cargo xtask track approve <ID>` to approve an item or `cargo xtask track re
 | `FEAT-KIND-005` | `feature` | [kind](../dossiers/kind/README.md) | Privileged container caveat | `dossier` | `cargo xtask track approve FEAT-KIND-005` |
 | `FEAT-KIND-006` | `feature` | [kind](../dossiers/kind/README.md) | Why Sharbh uses it as Interop | `dossier` | `cargo xtask track approve FEAT-KIND-006` |
 | `FEAT-KIND-007` | `feature` | [kind](../dossiers/kind/README.md) | Sets the upstream CI benchmark for multi-node Kubernetes testing (15,708 stars, Apache-... | `dossier` | `cargo xtask track approve FEAT-KIND-007` |
+| `FEAT-KITESURF-001` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Engine | `dossier` | `cargo xtask track approve FEAT-KITESURF-001` |
+| `FEAT-KITESURF-002` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | PageScript | `dossier` | `cargo xtask track approve FEAT-KITESURF-002` |
+| `FEAT-KITESURF-003` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | PageRenderer | `dossier` | `cargo xtask track approve FEAT-KITESURF-003` |
+| `FEAT-KITESURF-004` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | SandboxOutbound | `dossier` | `cargo xtask track approve FEAT-KITESURF-004` |
+| `FEAT-KITESURF-005` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Rust/Wasm core | `dossier` | `cargo xtask track approve FEAT-KITESURF-005` |
+| `FEAT-KITESURF-006` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Isolation model | `dossier` | `cargo xtask track approve FEAT-KITESURF-006` |
+| `FEAT-KITESURF-007` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Agent trade-off | `dossier` | `cargo xtask track approve FEAT-KITESURF-007` |
+| `FEAT-KITESURF-008` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | It gives agents HTML parse, CSS, JavaScript, screenshots, and PDF without a Chromium pr... | `dossier` | `cargo xtask track approve FEAT-KITESURF-008` |
+| `FEAT-KITESURF-009` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | CDP lets Puppeteer, Playwright, and Chrome DevTools attach with little client change. | `dossier` | `cargo xtask track approve FEAT-KITESURF-009` |
+| `FEAT-KITESURF-010` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Cloudflare reports large CPU and memory savings versus Chromium on screenshot and HTML ... | `dossier` | `cargo xtask track approve FEAT-KITESURF-010` |
+| `FEAT-KITESURF-011` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Public WPT and playground pages make compatibility inspectable. | `dossier` | `cargo xtask track approve FEAT-KITESURF-011` |
+| `FEAT-KITESURF-012` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | CDP attach | `dossier` | `cargo xtask track approve FEAT-KITESURF-012` |
+| `FEAT-KITESURF-013` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Local eval split | `dossier` | `cargo xtask track approve FEAT-KITESURF-013` |
+| `FEAT-KITESURF-014` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Wasm cache flag | `dossier` | `cargo xtask track approve FEAT-KITESURF-014` |
+| `FEAT-KITESURF-015` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | WebMCP | `dossier` | `cargo xtask track approve FEAT-KITESURF-015` |
+| `FEAT-KITESURF-016` | `feature` | [kitesurf](../dossiers/kitesurf/README.md) | Quick actions | `dossier` | `cargo xtask track approve FEAT-KITESURF-016` |
 | `FEAT-KITTY-008` | `feature` | [kitty](../dossiers/kitty/README.md) | GPU terminal and kittens | `dossier` | `cargo xtask track approve FEAT-KITTY-008` |
 | `FEAT-KITTY-009` | `feature` | [kitty](../dossiers/kitty/README.md) | Shows practical local Unix-socket automation (kitty @) for scripting terminal windows a... | `dossier` | `cargo xtask track approve FEAT-KITTY-009` |
 | `FEAT-KITTY-010` | `feature` | [kitty](../dossiers/kitty/README.md) | Config file surface | `dossier` | `cargo xtask track approve FEAT-KITTY-010` |
@@ -12958,6 +12974,18 @@ Run `cargo xtask track approve <ID>` to approve an item or `cargo xtask track re
 | `PAIN-KIND-001` | `pain-point` | [kind](../dossiers/kind/README.md) | Mutating the user's primary ~/.kube/config current context silently. | `dossier` | `cargo xtask track approve PAIN-KIND-001` |
 | `PAIN-KIND-002` | `pain-point` | [kind](../dossiers/kind/README.md) | Mounting unreviewed host paths via extraMounts into privileged containers. | `dossier` | `cargo xtask track approve PAIN-KIND-002` |
 | `PAIN-KIND-003` | `pain-point` | [kind](../dossiers/kind/README.md) | Running heavy multi-node Docker clusters for non-Kubernetes builds. | `dossier` | `cargo xtask track approve PAIN-KIND-003` |
+| `PAIN-KITESURF-001` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Workers lock-in | `dossier` | `cargo xtask track approve PAIN-KITESURF-001` |
+| `PAIN-KITESURF-002` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Runtime-on-runtime eval | `dossier` | `cargo xtask track approve PAIN-KITESURF-002` |
+| `PAIN-KITESURF-003` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | License split | `dossier` | `cargo xtask track approve PAIN-KITESURF-003` |
+| `PAIN-KITESURF-004` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Compatibility gap | `dossier` | `cargo xtask track approve PAIN-KITESURF-004` |
+| `PAIN-KITESURF-005` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Human browser features | `dossier` | `cargo xtask track approve PAIN-KITESURF-005` |
+| `PAIN-KITESURF-006` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | CDP subset | `dossier` | `cargo xtask track approve PAIN-KITESURF-006` |
+| `PAIN-KITESURF-007` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Unauthenticated CDP or HTTP engine ports. | `dossier` | `cargo xtask track approve PAIN-KITESURF-007` |
+| `PAIN-KITESURF-008` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Local workerd as the untrusted-page sandbox. | `dossier` | `cargo xtask track approve PAIN-KITESURF-008` |
+| `PAIN-KITESURF-009` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | MPL-2.0 Stylo or Blitz graphs inside Track A. | `dossier` | `cargo xtask track approve PAIN-KITESURF-009` |
+| `PAIN-KITESURF-010` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Cloudflare Dynamic Workers as the primary ADE runtime. | `dossier` | `cargo xtask track approve PAIN-KITESURF-010` |
+| `PAIN-KITESURF-011` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Private-network opt-in that reaches loopback or metadata addresses. | `dossier` | `cargo xtask track approve PAIN-KITESURF-011` |
+| `PAIN-KITESURF-012` | `pain-point` | [kitesurf](../dossiers/kitesurf/README.md) | Docker idle RSS on the order of 350 MiB inside the <50 MiB srxd budget. | `dossier` | `cargo xtask track approve PAIN-KITESURF-012` |
 | `PAIN-KITTY-009` | `pain-point` | [kitty](../dossiers/kitty/README.md) | GPL-3.0 copyleft licensing contaminating permissive MIT distribution. | `dossier` | `cargo xtask track approve PAIN-KITTY-009` |
 | `PAIN-KLUCTL-001` | `pain-point` | [kluctl](../dossiers/kluctl/README.md) | Composed multi-tool glue vs. pure single-format tools | `dossier` | `cargo xtask track approve PAIN-KLUCTL-001` |
 | `PAIN-KLUCTL-002` | `pain-point` | [kluctl](../dossiers/kluctl/README.md) | CLI + optional controller vs. pull-only GitOps | `dossier` | `cargo xtask track approve PAIN-KLUCTL-002` |
@@ -21151,7 +21179,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-OPENCODE-AUTH-PLUGINS-016` | [opencode-auth-plugins](../dossiers/opencode-auth-plugins/README.md) | Keeps multi-agent runs alive across HTTP 429 and 5xx outages via cooldown quarantine an... | `Supersede` | `approved` | `srx-llm` |
 | `FEAT-OPENCODE-AUTH-PLUGINS-023` | [opencode-auth-plugins](../dossiers/opencode-auth-plugins/README.md) | Concurrent OAuth refresh race | `Supersede` | `pending-approval` | `srx-sandbox` |
 
-### 3.6 Security and Sandboxing (1896 features)
+### 3.6 Security and Sandboxing (1897 features)
 
 | ID | Source | Feature | Verdict | Status | Sharbh Owner |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -22160,6 +22188,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-KILO-CODE-028` | [kilo-code](../dossiers/kilo-code/README.md) | Sharbh zero-gateway routing | `Supersede` | `pending-approval` | `srx-index` |
 | `FEAT-KIND-006` | [kind](../dossiers/kind/README.md) | Why Sharbh uses it as Interop | `Interop` | `pending-approval` | `srx-sandbox` |
 | `FEAT-KIRO-022` | [kiro](../dossiers/kiro/README.md) | Explicit cloud config sync | `Supersede` | `pending-approval` | `srx-sandbox` |
+| `FEAT-KITESURF-004` | [kitesurf](../dossiers/kitesurf/README.md) | SandboxOutbound | `Interop` | `pending-approval` | `srx-webview` |
 | `FEAT-KODE-CLI-012` | [kode-cli](../dossiers/kode-cli/README.md) | Sharbh parity boundary | `Supersede` | `pending-approval` | `srx-pty` |
 | `FEAT-KODO-IDE-007` | [kodo-ide](../dossiers/kodo-ide/README.md) | No Unix-socket control daemon | `Disqualified` | `approved` | `srx-kernel` |
 | `FEAT-KODO-IDE-008` | [kodo-ide](../dossiers/kodo-ide/README.md) | No Cedar or Landlock integration | `Disqualified` | `approved` | `srx-kernel` |
@@ -23052,7 +23081,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-ZELLIJ-013` | [zellij](../dossiers/zellij/README.md) | WASM-first UI architecture (zellij-tile) | `Supersede` | `approved` | `srx-oracle` |
 | `FEAT-ZENML-011` | [zenml](../dossiers/zenml/README.md) | Why Sharbh uses it as Interop | `Interop` | `pending-approval` | `srx-sandbox` |
 
-### 3.7 Verification and Oracle (1608 features)
+### 3.7 Verification and Oracle (1623 features)
 
 | ID | Source | Feature | Verdict | Status | Sharbh Owner |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -23791,6 +23820,21 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 | `FEAT-KIBANA-010` | [kibana](../dossiers/kibana/README.md) | Permissive observability alternatives | `Disqualified` | `pending-approval` | `srx-policy` |
 | `FEAT-KIBANA-011` | [kibana](../dossiers/kibana/README.md) | Why Sharbh disqualifies it | `Disqualified` | `pending-approval` | `srx-policy` |
 | `FEAT-KIBANA-012` | [kibana](../dossiers/kibana/README.md) | Provides polished log exploration, Lens charts, and SIEM dashboards atop Elasticsearch ... | `Disqualified` | `pending-approval` | `srx-policy` |
+| `FEAT-KITESURF-001` | [kitesurf](../dossiers/kitesurf/README.md) | Engine | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-002` | [kitesurf](../dossiers/kitesurf/README.md) | PageScript | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-003` | [kitesurf](../dossiers/kitesurf/README.md) | PageRenderer | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-005` | [kitesurf](../dossiers/kitesurf/README.md) | Rust/Wasm core | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-006` | [kitesurf](../dossiers/kitesurf/README.md) | Isolation model | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-007` | [kitesurf](../dossiers/kitesurf/README.md) | Agent trade-off | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-008` | [kitesurf](../dossiers/kitesurf/README.md) | It gives agents HTML parse, CSS, JavaScript, screenshots, and PDF without a Chromium pr... | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-009` | [kitesurf](../dossiers/kitesurf/README.md) | CDP lets Puppeteer, Playwright, and Chrome DevTools attach with little client change. | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-010` | [kitesurf](../dossiers/kitesurf/README.md) | Cloudflare reports large CPU and memory savings versus Chromium on screenshot and HTML ... | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-011` | [kitesurf](../dossiers/kitesurf/README.md) | Public WPT and playground pages make compatibility inspectable. | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-012` | [kitesurf](../dossiers/kitesurf/README.md) | CDP attach | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-013` | [kitesurf](../dossiers/kitesurf/README.md) | Local eval split | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-014` | [kitesurf](../dossiers/kitesurf/README.md) | Wasm cache flag | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-015` | [kitesurf](../dossiers/kitesurf/README.md) | WebMCP | `Interop` | `pending-approval` | `srx-webview` |
+| `FEAT-KITESURF-016` | [kitesurf](../dossiers/kitesurf/README.md) | Quick actions | `Interop` | `pending-approval` | `srx-webview` |
 | `FEAT-KUBE-STATE-METRICS-001` | [kube-state-metrics](../dossiers/kube-state-metrics/README.md) | Kubernetes API state listener (pkg/, internal/) | `Interop` | `pending-approval` | `srx-policy` |
 | `FEAT-KUBE-STATE-METRICS-002` | [kube-state-metrics](../dossiers/kube-state-metrics/README.md) | Custom resource state metrics (custom_resource_state_config_file) | `Interop` | `pending-approval` | `srx-policy` |
 | `FEAT-KUBE-STATE-METRICS-003` | [kube-state-metrics](../dossiers/kube-state-metrics/README.md) | Strict YAML options decoding (v2.21.0, #3187) | `Interop` | `pending-approval` | `srx-policy` |
@@ -35094,7 +35138,7 @@ Features are grouped by canonical Sharbh domain across every analyzed dossier.
 
 ## 4. Unified ADE Pain-Points Register
 
-This register lists 9781 pain points across analyzed ADEs, community reports, and upstream bug issues.
+This register lists 9793 pain points across analyzed ADEs, community reports, and upstream bug issues.
 
 | ID | Source | Pain Point | Status | Sharbh Owner |
 | :--- | :--- | :--- | :--- | :--- |
@@ -39783,6 +39827,18 @@ This register lists 9781 pain points across analyzed ADEs, community reports, an
 | `PAIN-KIRO-CLI-008` | [kiro-cli](../dossiers/kiro-cli/README.md) | Never bind local spec-driven development to AWS Builder ID or IAM Identity Center accou... | `approved` | `srx-sandbox` |
 | `PAIN-KIRO-CLI-009` | [kiro-cli](../dossiers/kiro-cli/README.md) | Never auto-execute repository event hooks without explicit Cedar policy approval. | `approved` | `srx-sandbox` |
 | `PAIN-KIRO-CLI-010` | [kiro-cli](../dossiers/kiro-cli/README.md) | Never auto-run repository event hooks without explicit Cedar policy approval. | `pending-approval` | `srx-sandbox` |
+| `PAIN-KITESURF-001` | [kitesurf](../dossiers/kitesurf/README.md) | Workers lock-in | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-002` | [kitesurf](../dossiers/kitesurf/README.md) | Runtime-on-runtime eval | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-003` | [kitesurf](../dossiers/kitesurf/README.md) | License split | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-004` | [kitesurf](../dossiers/kitesurf/README.md) | Compatibility gap | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-005` | [kitesurf](../dossiers/kitesurf/README.md) | Human browser features | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-006` | [kitesurf](../dossiers/kitesurf/README.md) | CDP subset | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-007` | [kitesurf](../dossiers/kitesurf/README.md) | Unauthenticated CDP or HTTP engine ports. | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-008` | [kitesurf](../dossiers/kitesurf/README.md) | Local workerd as the untrusted-page sandbox. | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-009` | [kitesurf](../dossiers/kitesurf/README.md) | MPL-2.0 Stylo or Blitz graphs inside Track A. | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-010` | [kitesurf](../dossiers/kitesurf/README.md) | Cloudflare Dynamic Workers as the primary ADE runtime. | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-011` | [kitesurf](../dossiers/kitesurf/README.md) | Private-network opt-in that reaches loopback or metadata addresses. | `pending-approval` | `srx-webview` |
+| `PAIN-KITESURF-012` | [kitesurf](../dossiers/kitesurf/README.md) | Docker idle RSS on the order of 350 MiB inside the <50 MiB srxd budget. | `pending-approval` | `srxd` |
 | `PAIN-KITTY-001` | [kitty](../dossiers/kitty/README.md) | GPL-3.0 Copyleft Incompatibility | `approved` | `srx-pty` |
 | `PAIN-KITTY-002` | [kitty](../dossiers/kitty/README.md) | Multi-Language Runtime Stack (C + Python + Go) | `approved` | `srx-pty` |
 | `PAIN-KITTY-003` | [kitty](../dossiers/kitty/README.md) | Host-Socket Security Boundary | `approved` | `srx-pty` |
@@ -45181,7 +45237,7 @@ Sharbh rejects these 18 patterns based on developer feedback and security rules.
 
 ---
 
-## 7. Complete 1239-Tool Design Coverage Matrix
+## 7. Complete 1240-Tool Design Coverage Matrix
 
 Every analyzed dossier in `dossiers/` has one row below with live counts from `features/ledger.yaml`.
 
@@ -45790,6 +45846,7 @@ Every analyzed dossier in `dossiers/` has one row below with live counts from `f
 | [kind](../dossiers/kind/README.md) | `Interop` | [kubernetes-sigs/kind](https://github.com/kubernetes-sigs/kind) | `tier4-interop` | 7 | 3 | 0 | 10 | 0 |
 | [kiro](../dossiers/kiro/README.md) | `Supersede` | — | `none` | 22 | 14 | 0 | 5 | 31 |
 | [kiro-cli](../dossiers/kiro-cli/README.md) | `Interop` | — | `none` | 18 | 10 | 0 | 11 | 9 |
+| [kitesurf](../dossiers/kitesurf/README.md) | `Interop` | [cloudflare/kitesurf](https://github.com/cloudflare/kitesurf) | `tier4-interop` | 16 | 12 | 0 | 28 | 0 |
 | [kitty](../dossiers/kitty/README.md) | `Interop` | [kovidgoyal/kitty](https://github.com/kovidgoyal/kitty) | `tier4-interop` | 15 | 9 | 0 | 9 | 8 |
 | [kluctl](../dossiers/kluctl/README.md) | `Interop` | [kluctl/kluctl](https://github.com/kluctl/kluctl) | `tier4-interop` | 11 | 6 | 0 | 17 | 0 |
 | [knative](../dossiers/knative/README.md) | `Interop` | [knative/serving](https://github.com/knative/serving) | `tier4-interop` | 12 | 5 | 0 | 17 | 0 |

@@ -6,21 +6,32 @@
 pub mod browser_core;
 #[cfg(feature = "worker")]
 pub mod cdp;
-#[cfg(feature = "worker")]
+pub mod css;
 pub(crate) mod font;
 pub mod hooks;
+pub mod html;
+#[cfg(feature = "html")]
+pub mod html_fetch;
+#[cfg(feature = "html")]
+pub mod html_session;
 #[cfg(feature = "worker")]
 pub mod image_preview;
 #[cfg(feature = "worker")]
 pub mod ipc;
+pub mod layout;
 pub mod mcp_ui;
+#[cfg(feature = "html")]
+pub mod paint;
 pub mod pdf;
 pub mod plugin_frame;
 pub mod preview;
 #[cfg(feature = "worker")]
 pub mod profile;
+#[cfg(feature = "html")]
+pub mod quick;
 #[cfg(feature = "worker")]
 pub mod svg_preview;
+pub mod text;
 pub mod types;
 pub mod vault;
 
@@ -87,6 +98,15 @@ pub use cdp::{
     parse_dom_document_element_refs, sweep_orphaned_tier_a_profiles, validate_tier_a_launch_args,
     validate_tier_b_endpoint,
 };
+pub use html::{HtmlDocument, MAX_DOM_NODES, MAX_HTML_BYTES, parse_html_document};
+#[cfg(feature = "html")]
+pub use html_fetch::{
+    HtmlFetchOutcome, HtmlFetchRequest, MAX_HTML_RESPONSE_HEADER_BYTES, fetch_html_document,
+};
+#[cfg(feature = "html")]
+pub use html_session::{
+    HTML_IDLE_REAP_NS, HtmlOpenOutcome, HtmlSession, HtmlSessionPool, MAX_HTML_SESSIONS,
+};
 #[cfg(feature = "worker")]
 pub use image_preview::{
     MAX_RASTER_DIM, MAX_RASTER_FILE_BYTES, MAX_RASTER_RGBA_BYTES, RasterPreviewOutput,
@@ -102,11 +122,14 @@ pub use ipc::{
 };
 #[cfg(all(feature = "worker", unix))]
 pub use ipc::{WebviewIpcClient, WebviewIpcServer};
+pub use layout::{HtmlLayout, MAX_HTML_VIEWPORT_DIM, layout_html_document};
 pub use mcp_ui::{
     MAX_MCP_UI_HTML_BYTES, MAX_MCP_UI_MSGS_PER_SEC, MAX_MCP_UI_RPC_BYTES, MCP_UI_FRAME_CSP,
     MCP_UI_IFRAME_SANDBOX, McpUiBridgeIntent, McpUiBridgeSession, McpUiFrameGrant,
     McpUiFrameRequest, validate_mcp_ui_frame,
 };
+#[cfg(feature = "html")]
+pub use paint::{HtmlScreenshot, screenshot_html_layout};
 pub use pdf::{
     MAX_PDF_BYTES, MAX_PDF_EXCERPT_BYTES, MAX_PDF_PAGES, MAX_PDF_RENDER_DIM, PdfPageVisual,
     PdfPreviewOutput, render_pdf_visual_preview, render_pdf_visual_preview_with_redactor,
@@ -121,8 +144,8 @@ pub use preview::validate_link_preview_request;
 pub use preview::{
     DEFAULT_MAX_REDIRECTS, LinkPreviewCard, LinkPreviewRequest, MAX_PREVIEW_DESC_BYTES,
     MAX_PREVIEW_TITLE_BYTES, MAX_RESOLVED_IPS, MAX_URL_BYTES, PinnedPreviewTarget,
-    PreviewRedirectHop, extract_url_host, extract_url_origin, is_loopback_host_or_ip,
-    sanitize_link_preview_card, sanitize_link_preview_card_with_redactor,
+    PreviewRedirectHop, extract_url_host, extract_url_origin, extract_url_port,
+    is_loopback_host_or_ip, sanitize_link_preview_card, sanitize_link_preview_card_with_redactor,
     validate_link_preview_core,
 };
 #[cfg(feature = "worker")]
@@ -130,6 +153,8 @@ pub use profile::{
     FrameElementSpec, IsolatedWebviewEngine, MAX_PROFILE_KV_BYTES, MAX_PROFILE_KV_ENTRIES,
     MAX_SNAPSHOT_REFS, MAX_WEBVIEW_PROFILES, ProfileStorageLayout,
 };
+#[cfg(feature = "html")]
+pub use quick::{HtmlPage, MAX_HTML_EXTRACT_BYTES, load_html_page};
 #[cfg(feature = "worker")]
 pub use srx_policy::WebviewApprovalReceipt;
 #[cfg(feature = "worker")]

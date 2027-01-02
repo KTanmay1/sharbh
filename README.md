@@ -87,7 +87,7 @@ gh attestation verify oci://ghcr.io/tantrh/sharbh:0.0.1 --owner Tantrh
 
 <!-- srx:sync:start:readme_status -->
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 56 ADRs (54 accepted, 2 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1239-tool audit](./dossiers/README.md), [632 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
+> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 57 ADRs (55 accepted, 2 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1240-tool audit](./dossiers/README.md), [632 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
 <!-- srx:sync:end:readme_status -->
 
 ---
@@ -323,7 +323,7 @@ Full budget details live in [design/architecture.md](./design/architecture.md).
 
 <!-- srx:sync:start:readme_adr_drawer -->
 <details>
-<summary><strong>Architecture Decisions (56 ADRs: 54 Accepted, 2 Proposed)</strong></summary>
+<summary><strong>Architecture Decisions (57 ADRs: 55 Accepted, 2 Proposed)</strong></summary>
 
 Each external library sits behind a first-party Sharbh trait in [adr/README.md](./adr/README.md):
 
@@ -385,6 +385,7 @@ Each external library sits behind a first-party Sharbh trait in [adr/README.md](
 | [ADR-0054](./adr/0054-rewrite.md) | First-Party Clean-Room Rewrite Boundary and Composite Surface Ratchet | — |
 | [ADR-0055](./adr/0055-graphics.md) | Track A Graphics Policy, Live OrgMdm Surface Wiring, and Confined Shader Path Guard | Track A `Gfx-M1` opacity policy, `INV-SURF-02` lockdown, live `FsMdmPolicyLoader` surface wiring, `K-INV-15` wall checks, and confined `Gfx-M2` user shader path guard (`srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask`). |
 | [ADR-0056](./adr/0056-apps.md) | Modular Headless Application Engine Architecture | Three-layer headless engine seams (`Core 4`: `srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`), `14` dedicated `Tantrh/<name>` GitHub repositories submoduled at `apps/<name>/` with live path-linked Layer 0 crates, `20`-submodule HTTPS allowlist, fail-closed capability injection, `cargo xtask wall check`, and multicall `--app` modes. |
+| [ADR-0057](./adr/0057-html.md) | First-Party Agent HTML Engine | First-party `Html` execution class inside `srx-webview`, license-clean CSS subset, Layer 0 parse and layout, Layer 1 fetch and optional JavaScript, optional loopback Kitesurf `Interop`, `Cedar` `inv-19c`, and zero new workspace crates. |
 
 </details>
 <!-- srx:sync:end:readme_adr_drawer -->
@@ -524,7 +525,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 | [specs/README.md](./specs/README.md) | 10 normative Rust crate specifications, workspace DAG, and config map. |
 | [design/architecture.md](./design/architecture.md) | Master system architecture, CUJs, alternatives, NFRs, and file-by-file plan. |
 | [features/matrix.md](./features/matrix.md) | Cross-ADE feature matrix, token-overhead matrix, and auth-rotation matrix. |
-| [adr/README.md](./adr/README.md) | 56 Architecture Decision Records (54 accepted, 2 proposed) and exit triggers. |
+| [adr/README.md](./adr/README.md) | 57 Architecture Decision Records (55 accepted, 2 proposed) and exit triggers. |
 | [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, Mermaid standard, and ASD-STE100 rules. |
 <!-- srx:sync:end:readme_docs_table -->
 
@@ -533,8 +534,8 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 
 <!-- srx:sync:start:readme_research_drawer -->
 * [principles/README.md](./principles/README.md) — 15 normative core principles (`P-01`–`P-15`), conflict precedence, and literature backing.
-* [dossiers/README.md](./dossiers/README.md) — Master index of 1239 tool dossiers, 3 Room A source-inspected audits, and 23 `anomalyco` projects.
-* [design/landscape.md](./design/landscape.md) — 16-track verdict ledger (`277 Supersede`, `66 Foundation`, `763 Interop`, `133 Disqualified`), crate audit, and threat model.
+* [dossiers/README.md](./dossiers/README.md) — Master index of 1240 tool dossiers, 3 Room A source-inspected audits, and 23 `anomalyco` projects.
+* [design/landscape.md](./design/landscape.md) — 16-track verdict ledger (`277 Supersede`, `66 Foundation`, `764 Interop`, `133 Disqualified`), crate audit, and threat model.
 * [features/README.md](./features/README.md) — 38 feature docs (`34` subsystem specs, `matrix.md`, `freeze.md`, `unified.md`, and `wishlist.md`).
 * [research/README.md](./research/README.md) — 632 verified academic papers (`catalog.yaml`, `papers.yaml`, `references.bib`, and 12 domain briefs).
 * [design/sharbh.md](./design/sharbh.md) — Concept brief and cross-track analysis.

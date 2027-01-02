@@ -5,7 +5,7 @@
 * **Status:** Implemented (v0.4 Track A Complete; Live Tier B Mandrh AF_UNIX Bridge Landed)
 * **Date:** `2026-12-28`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Design Index](./README.md) | [Bots Phase 0/1](./bots.md) | [Team Spaces (`v0.3`)](./spaces.md) | [Frontier Brief](./frontier.md) | [ADR-0033](../adr/0033-mandrh.md) | [ADR-0034](../adr/0034-rings.md) | [ADR-0037](../adr/0037-browser.md)
+* **References:** [Design Index](./README.md) | [Bots Phase 0/1](./bots.md) | [Team Spaces (`v0.3`)](./spaces.md) | [Frontier Brief](./frontier.md) | [HTML Engine](./html.md) | [ADR-0033](../adr/0033-mandrh.md) | [ADR-0034](../adr/0034-rings.md) | [ADR-0037](../adr/0037-browser.md) | [ADR-0057](../adr/0057-html.md)
 
 ---
 

@@ -2186,8 +2186,10 @@ capabilities:
       - /antigravity/
     adrs:
       - ADR-0037
+      - ADR-0057
     design_docs:
       - design/browser.md
+      - design/html.md
     specs:
       - specs/surfaces.md
       - features/browser.md

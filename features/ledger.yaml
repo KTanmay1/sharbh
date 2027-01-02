@@ -7236,6 +7236,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: kitesurf
+    name: Kitesurf (cloudflare/kitesurf)
+    track: "Section 8C. Memory, QA/Browser, SRE & Evaluation Harnesses"
+    verdict: Interop
+    license: "Open-source, Apache-2.0. Bundled Stylo crates stay MPL-2.0."
+    dossier_path: dossiers/kitesurf/README.md
+    local_checkout: null
+    upstream_repo: cloudflare/kitesurf
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: kitty
     name: Kitty
     track: "Section 1. Agentic Terminals, Multiplexers & Persistent Session Daemons"
@@ -188649,6 +188661,326 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: b373d8437b74dee6
+  - id: FEAT-KITESURF-001
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Engine
+    summary: Owns CDP WebSocket and HTTP APIs. It is the only public component. It stores session state.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L48
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 29e77a750d5c6512
+  - id: FEAT-KITESURF-002
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: PageScript
+    summary: Runs each page or out-of-process iframe in a Dynamic Worker isolate.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L49
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8cd833555d01331c
+  - id: FEAT-KITESURF-003
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: PageRenderer
+    summary: "Rasterizes a recorded scene into PNG, JPEG, or PDF. The renderer holds no durable page state."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L50
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 395d1355ed0c7dd4
+  - id: FEAT-KITESURF-004
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Security and Sandboxing
+    title: SandboxOutbound
+    summary: "Is the only network path. It enforces CORS, cookie jars, and policy 403 responses."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L51
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8c073a1d12f0139f
+  - id: FEAT-KITESURF-005
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Rust/Wasm core
+    summary: "Uses Blitz for HTML, DOM, layout, and paint; Stylo for CSS; Boa for eval; Linebender libraries for text and 2D graphics; Krilla for PDF."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L52
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2566bf8a046c7021
+  - id: FEAT-KITESURF-006
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Isolation model
+    summary: Each page load starts from a clean isolate. Failures degrade to a blank frame or a missing element.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L53
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3087f31830336f6d
+  - id: FEAT-KITESURF-007
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Agent trade-off
+    summary: "Cloudflare states that agents need structure, screenshots, and HTML extraction more than pixel-perfect 60 FPS paint."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L54
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a1a38fe239586ada
+  - id: FEAT-KITESURF-008
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: "It gives agents HTML parse, CSS, JavaScript, screenshots, and PDF without a Chromium pr..."
+    summary: "It gives agents HTML parse, CSS, JavaScript, screenshots, and PDF without a Chromium process."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L253
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 78221d710a17c220
+  - id: FEAT-KITESURF-009
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: "CDP lets Puppeteer, Playwright, and Chrome DevTools attach with little client change."
+    summary: "CDP lets Puppeteer, Playwright, and Chrome DevTools attach with little client change."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L254
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 28a301c79f8e4b7d
+  - id: FEAT-KITESURF-010
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Cloudflare reports large CPU and memory savings versus Chromium on screenshot and HTML ...
+    summary: Cloudflare reports large CPU and memory savings versus Chromium on screenshot and HTML extraction.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L255
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cb8b63d1fb750eb1
+  - id: FEAT-KITESURF-011
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Public WPT and playground pages make compatibility inspectable.
+    summary: Public WPT and playground pages make compatibility inspectable.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L256
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1648739ba2e34da0
+  - id: FEAT-KITESURF-012
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: CDP attach
+    summary: Clients connect to ws://127.0.0.1:8787/devtools/browser. HTTP discovery uses /json/version and /health.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L55
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: af60e31db17578ba
+  - id: FEAT-KITESURF-013
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Local eval split
+    summary: Docker sets KITESURF_NATIVE_EVAL=1 so eval runs on V8. Cloudflare runs eval on Boa.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L56
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d88b70b1f7da4b0f
+  - id: FEAT-KITESURF-014
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Wasm cache flag
+    summary: MINIFLARE_WORKERD_V8_FLAGS=--no-flush-liftoff-code keeps compiled Wasm across page isolates.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L57
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bed36921635ba070
+  - id: FEAT-KITESURF-015
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: WebMCP
+    summary: The 2026-12-18 WPT folder webmcp/ reports 140 of 159 enrolled subtests (88.1%).
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L58
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7d5cdb830fae3162
+  - id: FEAT-KITESURF-016
+    kind: feature
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Quick actions
+    summary: "Agents request screenshots, HTML extracts, and PDF output without a Chromium process."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L59
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4c6c82968be6b484
   - id: FEAT-KITTY-001
     kind: feature
     source_slug: kitty
@@ -465189,6 +465521,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 12371d34c87e48bc
+  - id: PAIN-KITESURF-001
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Workers lock-in
+    summary: Production isolation depends on Cloudflare Dynamic Workers.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L149
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f86cb30925ae9340
+  - id: PAIN-KITESURF-002
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Runtime-on-runtime eval
+    summary: Cloudflare uses Boa inside Wasm because Workers still restrict native eval.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L150
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f3d846a2367d6670
+  - id: PAIN-KITESURF-003
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: License split
+    summary: Kitesurf core is Apache-2.0. Stylo remains MPL-2.0. Track A cannot link that graph.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L151
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 62b256e8262d972a
+  - id: PAIN-KITESURF-004
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Compatibility gap
+    summary: "Upstream states that video, WebGL, bot-challenge TLS fingerprints, and long authenticated sessions still need Chromium Browser Run."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L152
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 00e2c9e69c25a5f9
+  - id: PAIN-KITESURF-005
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Human browser features
+    summary: "Tabs, extensions, and sync stay out of scope by design."
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L153
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 644d58bcbb430ff3
+  - id: PAIN-KITESURF-006
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: CDP subset
+    summary: Chrome DevTools and Puppeteer work for a subset of methods. Some panels still fail.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L154
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f6f7d93a797a6c4a
+  - id: PAIN-KITESURF-007
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Unauthenticated CDP or HTTP engine ports.
+    summary: Unauthenticated CDP or HTTP engine ports.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L267
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dee1dbe60328b1e1
+  - id: PAIN-KITESURF-008
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Security and Sandboxing
+    title: Local workerd as the untrusted-page sandbox.
+    summary: Local workerd as the untrusted-page sandbox.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L268
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8145a595db0a7c03
+  - id: PAIN-KITESURF-009
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: MPL-2.0 Stylo or Blitz graphs inside Track A.
+    summary: MPL-2.0 Stylo or Blitz graphs inside Track A.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L269
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d34c0b71d2046bd0
+  - id: PAIN-KITESURF-010
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Cloudflare Dynamic Workers as the primary ADE runtime.
+    summary: Cloudflare Dynamic Workers as the primary ADE runtime.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L270
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 94c55b4bbe4e6a37
+  - id: PAIN-KITESURF-011
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Private-network opt-in that reaches loopback or metadata addresses.
+    summary: Private-network opt-in that reaches loopback or metadata addresses.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L271
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0cbead6e4ddd9e31
+  - id: PAIN-KITESURF-012
+    kind: pain-point
+    source_slug: kitesurf
+    source_name: Kitesurf (cloudflare/kitesurf)
+    verdict: Interop
+    domain: Verification and Oracle
+    title: Docker idle RSS on the order of 350 MiB inside the <50 MiB srxd budget.
+    summary: Docker idle RSS on the order of 350 MiB inside the <50 MiB srxd budget.
+    origin: dossier
+    origin_ref: dossiers/kitesurf/README.md#L272
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-01
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a355c4ff74bcc8f2
   - id: PAIN-KITTY-001
     kind: pain-point
     source_slug: kitty

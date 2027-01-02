@@ -117,6 +117,13 @@ deny = [
   { crate = "mn-attest", reason = "Mandrh OS substrate runs out-of-process (Interop); never link inside Sharbh core." },
   { crate = "mn-cli", reason = "Mandrh OS substrate runs out-of-process (Interop); never link inside Sharbh core." },
   { crate = "reqwest", wrappers = ["iroh", "iroh-relay", "n0-dns-resolver"], reason = "Use hyper + rustls + ring; reqwest is banned by P-01 except transitively inside iroh." },
+  { crate = "stylo", reason = "MPL-2.0 CSS engine banned by ADR-0057; Html uses a first-party CSS subset." },
+  { crate = "cssparser", reason = "MPL-2.0 banned by ADR-0057; Html CSS subset is first-party." },
+  { crate = "lightningcss", reason = "MPL-2.0 banned by ADR-0057; Html CSS subset is first-party." },
+  { crate = "blitz", reason = "Blitz depends on Stylo MPL-2.0; Track A refuses Blitz linkage (ADR-0057)." },
+  { crate = "blitz-dom", reason = "blitz-dom depends on Stylo MPL-2.0; Track A refuses Blitz linkage (ADR-0057)." },
+  { crate = "blitz-html", reason = "Blitz HTML stack is excluded from Track A (ADR-0057)." },
+  { crate = "workerd", reason = "Kitesurf local Workers runtime is Interop-only; never link workerd in Track A." },
 ]
 
 [sources]

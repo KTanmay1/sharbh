@@ -24,6 +24,8 @@ use std::sync::atomic::Ordering;
 
 /// Maximum concurrent Tier A Chromium sessions per host (`ADR-0037`).
 pub const MAX_TIER_A_SESSIONS: usize = 2;
+/// Maximum concurrent first-party Html sessions per host (`ADR-0057`).
+pub const MAX_HTML_SESSIONS: usize = 2;
 /// Maximum concurrent Tier B `Mandrh` microVM sessions per host (`ADR-0037`).
 pub const MAX_TIER_B_SESSIONS: usize = 2;
 /// TTL for an unanswered `HumanTakeoverRequested` transition (`300 s`).
@@ -45,6 +47,101 @@ const MAX_TIER_A_NAME_BYTES: usize = 256;
 /// Maximum raw JSON items scanned per `TierAViewportFramePull`.
 const MAX_TIER_A_SCAN_ITEMS: usize = MAX_TIER_A_ELEMENT_REFS * 4;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+
+fn decode_html_viewport_png(payload: &serde_json::Value) -> Result<Option<Vec<u8>>, DaemonError> {
+    let bytes = if let Some(raw) = payload
+        .get("png_base64")
+        .and_then(serde_json::Value::as_str)
+    {
+        decode_base64_std_bounded(raw, MAX_TIER_A_PNG_BYTES)?
+    } else if let Some(raw) = payload.get("png_bytes") {
+        if raw.is_array() {
+            serde_json::from_value(raw.clone())
+                .map_err(|e| DaemonError::Io(format!("Html viewport PNG decode failed: {e}")))?
+        } else {
+            return Ok(None);
+        }
+    } else {
+        return Ok(None);
+    };
+    if bytes.len() < 33
+        || bytes.len() > MAX_TIER_A_PNG_BYTES
+        || !bytes.starts_with(&PNG_SIGNATURE)
+        || bytes.get(12..16) != Some(b"IHDR")
+    {
+        return Err(DaemonError::Io(
+            "Html viewport PNG frame invalid or exceeds 2 MiB".to_owned(),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+fn decode_base64_std_bounded(input: &str, max_bytes: usize) -> Result<Vec<u8>, DaemonError> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        return Err(DaemonError::Io(
+            "Html viewport PNG base64 length is invalid".to_owned(),
+        ));
+    }
+    let estimated = (bytes.len() / 4) * 3;
+    if estimated > max_bytes.saturating_add(2) {
+        return Err(DaemonError::Io(
+            "Html viewport PNG exceeds 2 MiB".to_owned(),
+        ));
+    }
+    let mut out = Vec::with_capacity(estimated);
+    let (chunks, _) = bytes.as_chunks::<4>();
+    for chunk in chunks {
+        let pad = chunk.iter().filter(|b| **b == b'=').count();
+        if pad > 2 {
+            return Err(DaemonError::Io(
+                "Html viewport PNG base64 padding is invalid".to_owned(),
+            ));
+        }
+        let a = val(chunk[0])
+            .ok_or_else(|| DaemonError::Io("Html viewport PNG base64 is invalid".to_owned()))?;
+        let b = val(chunk[1])
+            .ok_or_else(|| DaemonError::Io("Html viewport PNG base64 is invalid".to_owned()))?;
+        let c = if chunk[2] == b'=' {
+            0
+        } else {
+            val(chunk[2])
+                .ok_or_else(|| DaemonError::Io("Html viewport PNG base64 is invalid".to_owned()))?
+        };
+        let d = if chunk[3] == b'=' {
+            0
+        } else {
+            val(chunk[3])
+                .ok_or_else(|| DaemonError::Io("Html viewport PNG base64 is invalid".to_owned()))?
+        };
+        out.push((a << 2) | (b >> 4));
+        if pad < 2 {
+            out.push((b << 4) | (c >> 2));
+        }
+        if pad < 1 {
+            out.push((c << 6) | d);
+        }
+        if out.len() > max_bytes {
+            return Err(DaemonError::Io(
+                "Html viewport PNG exceeds 2 MiB".to_owned(),
+            ));
+        }
+    }
+    Ok(out)
+}
 
 fn is_valid_element_handle(handle: &str) -> bool {
     let Some(digits) = handle.strip_prefix("@e") else {
@@ -195,6 +292,7 @@ struct ViewportSessionEntry {
 /// Daemon-side registry managing Tier A allowlist, `Mandrh` Tier B readiness, and active sessions.
 pub struct ViewportSessionRegistry {
     sessions: BTreeMap<String, ViewportSessionEntry>,
+    html_allowlist: BTreeSet<String>,
     tier_a_allowlist: BTreeSet<String>,
     mandrh_available: bool,
     mandrh_attested: bool,
@@ -208,6 +306,7 @@ impl Default for ViewportSessionRegistry {
     fn default() -> Self {
         Self {
             sessions: BTreeMap::new(),
+            html_allowlist: BTreeSet::new(),
             tier_a_allowlist: BTreeSet::new(),
             mandrh_available: false,
             mandrh_attested: false,
@@ -222,6 +321,17 @@ impl Default for ViewportSessionRegistry {
 impl ViewportSessionRegistry {
     pub fn new() -> Self {
         let mut reg = Self::default();
+        if let Ok(raw) = std::env::var("SRX_HTML_ALLOWLIST") {
+            for token in raw.split(',') {
+                let trimmed = token.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(norm) = normalize_origin_and_check_vault(trimmed) {
+                    reg.html_allowlist.insert(norm);
+                }
+            }
+        }
         if let Ok(raw) = std::env::var("SRX_TIER_A_ALLOWLIST") {
             for token in raw.split(',') {
                 let trimmed = token.trim();
@@ -250,6 +360,23 @@ impl ViewportSessionRegistry {
             }
         }
         reg
+    }
+
+    pub(crate) fn html_allowlist_csv(&self) -> String {
+        self.html_allowlist
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn set_html_allowlist(&mut self, origins: &[&str]) -> Result<(), DaemonError> {
+        let mut next = BTreeSet::new();
+        for raw in origins {
+            next.insert(normalize_origin_and_check_vault(raw)?);
+        }
+        self.html_allowlist = next;
+        Ok(())
     }
 
     pub fn set_tier_a_allowlist(&mut self, origins: &[&str]) -> Result<(), DaemonError> {
@@ -311,7 +438,8 @@ impl ViewportSessionRegistry {
             .sessions
             .values()
             .filter(|e| {
-                e.dto.tier == ViewportTierDto::TierA && !e.last_tier_a_element_refs.is_empty()
+                matches!(e.dto.tier, ViewportTierDto::Html | ViewportTierDto::TierA)
+                    && !e.last_tier_a_element_refs.is_empty()
             })
             .max_by_key(|e| (e.last_activity_ns, e.last_tier_a_frame_epoch))?;
         let refs = entry
@@ -332,6 +460,15 @@ impl ViewportSessionRegistry {
 }
 
 impl DaemonRuntime {
+    /// Configures normalized operator-allowlisted origins permitted for first-party `Html`.
+    pub fn configure_browser_html_allowlist(&self, origins: &[&str]) -> Result<(), DaemonError> {
+        let mut reg = self
+            .viewport_sessions
+            .lock()
+            .map_err(|_| DaemonError::Io("viewport_sessions lock poisoned".to_owned()))?;
+        reg.set_html_allowlist(origins)
+    }
+
     /// Configures normalized operator-allowlisted origins permitted for `TierA` Chromium `Interop`.
     pub fn configure_browser_tier_a_allowlist(&self, origins: &[&str]) -> Result<(), DaemonError> {
         let mut reg = self
@@ -507,8 +644,12 @@ impl DaemonRuntime {
                 .lock()
                 .map_err(|_| DaemonError::Io("viewport_sessions lock poisoned".to_owned()))?;
             reg.reap_idle(ts);
-            let allowlisted = reg.tier_a_allowlist.contains(&origin);
-            let tier = if allowlisted {
+            let html_allowlisted = reg.html_allowlist.contains(&origin);
+            let tier_a_allowlisted = reg.tier_a_allowlist.contains(&origin);
+            let allowlisted = html_allowlisted || tier_a_allowlisted;
+            let tier = if html_allowlisted {
+                ViewportTierDto::Html
+            } else if tier_a_allowlisted {
                 ViewportTierDto::TierA
             } else {
                 ViewportTierDto::TierB
@@ -549,6 +690,7 @@ impl DaemonRuntime {
                 .lock()
                 .map_err(|_| DaemonError::Io("viewport_sessions lock poisoned".to_owned()))?;
             let cap = match tier {
+                ViewportTierDto::Html => MAX_HTML_SESSIONS,
                 ViewportTierDto::TierA => MAX_TIER_A_SESSIONS,
                 ViewportTierDto::TierB => MAX_TIER_B_SESSIONS,
                 ViewportTierDto::Static => MAX_TIER_A_SESSIONS,
@@ -584,7 +726,26 @@ impl DaemonRuntime {
             };
             (prev, mandrh)
         };
-        if tier == ViewportTierDto::TierA {
+        if tier == ViewportTierDto::Html {
+            let ipc = serde_json::json!({
+                "op": "HtmlSessionOpen",
+                "session_id": sid,
+                "url": req.url,
+                "resolved_ips": [],
+                "width": width,
+                "height": height,
+            });
+            if let Err(err) = self.forward_webview_json(&ipc) {
+                if let Ok(mut reg) = self.viewport_sessions.lock() {
+                    if let Some(prev) = prev_entry {
+                        reg.sessions.insert(sid, prev);
+                    } else {
+                        reg.sessions.remove(&sid);
+                    }
+                }
+                return Err(err);
+            }
+        } else if tier == ViewportTierDto::TierA {
             let ipc = serde_json::json!({
                 "op": "TierAViewportOpen",
                 "session_id": sid,
@@ -670,15 +831,35 @@ impl DaemonRuntime {
         };
         self.enforce_viewport_policy(
             tier,
-            tier == ViewportTierDto::TierA,
+            matches!(tier, ViewportTierDto::Html | ViewportTierDto::TierA),
             takeover_active,
             req.actor_role.as_deref(),
             req.surface_kind,
             false,
         )?;
         let (dirty_rect_count, byte_len, tier_b_tiles, tier_a_png, mut tier_a_refs) = if tier
-            == ViewportTierDto::TierA
+            == ViewportTierDto::Html
         {
+            let ipc = serde_json::json!({
+                "op": "HtmlSessionScreenshot",
+                "session_id": sid,
+            });
+            match self.forward_webview_json(&ipc)? {
+                Some(val) => {
+                    let png_opt = decode_html_viewport_png(&val)?;
+                    let parsed_refs = parse_tier_a_element_refs(val.get("element_refs"), 0);
+                    let byte_len = png_opt.as_ref().map(|b| b.len() as u64).unwrap_or(0);
+                    (
+                        usize::from(png_opt.is_some()),
+                        byte_len,
+                        None,
+                        png_opt,
+                        parsed_refs,
+                    )
+                }
+                None => (0, 0, None, None, Vec::new()),
+            }
+        } else if tier == ViewportTierDto::TierA {
             let ipc = serde_json::json!({
                 "op": "TierAViewportFramePull",
                 "session_id": sid,
@@ -764,7 +945,11 @@ impl DaemonRuntime {
         }
         entry.dto.frame_seq = entry.dto.frame_seq.saturating_add(1);
         entry.last_activity_ns = ts;
-        if entry.dto.tier == ViewportTierDto::TierA && !tier_a_refs.is_empty() {
+        if matches!(
+            entry.dto.tier,
+            ViewportTierDto::Html | ViewportTierDto::TierA
+        ) && !tier_a_refs.is_empty()
+        {
             let epoch = entry.dto.frame_seq;
             for item in &mut tier_a_refs {
                 item.frame_epoch = epoch;
@@ -848,12 +1033,17 @@ impl DaemonRuntime {
         };
         self.enforce_viewport_policy(
             tier,
-            tier == ViewportTierDto::TierA,
+            matches!(tier, ViewportTierDto::Html | ViewportTierDto::TierA),
             takeover_active,
             req.actor_role.as_deref(),
             req.surface_kind,
             true,
         )?;
+        if tier == ViewportTierDto::Html {
+            return Err(DaemonError::Policy(
+                "Html input stays off until a JavaScript grant".to_owned(),
+            ));
+        }
         if tier == ViewportTierDto::TierA {
             let ipc = serde_json::json!({
                 "op": "TierAViewportInput",
@@ -922,12 +1112,17 @@ impl DaemonRuntime {
         };
         self.enforce_viewport_policy(
             tier,
-            tier == ViewportTierDto::TierA,
+            matches!(tier, ViewportTierDto::Html | ViewportTierDto::TierA),
             req.accept,
             req.actor_role.as_deref(),
             req.surface_kind,
             true,
         )?;
+        if tier == ViewportTierDto::Html {
+            return Err(DaemonError::Policy(
+                "Html takeover stays off until a JavaScript grant".to_owned(),
+            ));
+        }
         if let Some((sock, seq)) = mandrh_call {
             let payload = crate::mandrh_viewport::encode_takeover_payload(
                 &sid,
@@ -1023,12 +1218,17 @@ impl DaemonRuntime {
         };
         self.enforce_viewport_policy(
             tier,
-            tier == ViewportTierDto::TierA,
+            matches!(tier, ViewportTierDto::Html | ViewportTierDto::TierA),
             false,
             req.actor_role.as_deref(),
             req.surface_kind,
             true,
         )?;
+        if tier == ViewportTierDto::Html {
+            return Err(DaemonError::Policy(
+                "Html takeover stays off until a JavaScript grant".to_owned(),
+            ));
+        }
         if let Some((sock, seq)) = mandrh_call {
             let payload = crate::mandrh_viewport::encode_resume_payload(&sid, ts.max(0) as u64)?;
             let _ = crate::mandrh_viewport::call_mandrh_viewport_unix(
@@ -1094,7 +1294,13 @@ impl DaemonRuntime {
                 tile.qoi_bytes.fill(0);
             }
             entry.last_tier_b_tiles.clear();
-            if entry.dto.tier == ViewportTierDto::TierA {
+            if entry.dto.tier == ViewportTierDto::Html {
+                let ipc = serde_json::json!({
+                    "op": "HtmlSessionClose",
+                    "session_id": sid,
+                });
+                let _ = self.forward_webview_json(&ipc);
+            } else if entry.dto.tier == ViewportTierDto::TierA {
                 let ipc = serde_json::json!({
                     "op": "TierAViewportClose",
                     "session_id": sid,
@@ -1353,6 +1559,140 @@ mod tests {
         assert!(snap_after_close.elements.is_empty());
         assert_eq!(snap_after_close.frame_epoch, 1);
 
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn html_viewport_routes_allowlisted_origin_and_bridges_screenshot_refs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let short_id = &uuid::Uuid::now_v7().simple().to_string()[..12];
+        let base = std::env::temp_dir().join(format!("srxd-html-{short_id}"));
+        let state_dir = base.join("s");
+        let ws_dir = base.join("w");
+        std::fs::create_dir_all(&state_dir)?;
+        std::fs::create_dir_all(&ws_dir)?;
+        let sock_path = state_dir.join("srx-webview.sock");
+        let listener = UnixListener::bind(&sock_path)?;
+        listener.set_nonblocking(true)?;
+
+        let png = {
+            let mut bytes = PNG_SIGNATURE.to_vec();
+            bytes.extend_from_slice(&[0, 0, 0, 13]);
+            bytes.extend_from_slice(b"IHDR");
+            bytes.extend_from_slice(&[0u8; 17]);
+            bytes
+        };
+        let png_for_server = png.clone();
+
+        let server = std::thread::spawn(move || {
+            let mut handled = 0usize;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while handled < 4 && std::time::Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let mut line = String::new();
+                let Ok(cloned) = stream.try_clone() else {
+                    break;
+                };
+                let mut reader = BufReader::new(cloned);
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: serde_json::Value = serde_json::from_str(line.trim())
+                    .unwrap_or_else(|e| panic!("valid request JSON: {e}"));
+                let op = req.get("op").and_then(serde_json::Value::as_str);
+                let resp = match op {
+                    Some("HtmlSessionOpen") => serde_json::json!({
+                        "ok": true,
+                        "payload": { "opened": true }
+                    }),
+                    Some("HtmlSessionScreenshot") => serde_json::json!({
+                        "ok": true,
+                        "payload": {
+                            "session_id": "html-1",
+                            "png_bytes": png_for_server,
+                            "element_refs": [
+                                { "handle": "@e1", "frame_epoch": 99, "role": "heading", "accessible_name": "Docs" }
+                            ]
+                        }
+                    }),
+                    Some("SnapshotRefs") => serde_json::json!({
+                        "ok": true,
+                        "payload": []
+                    }),
+                    Some("HtmlSessionClose") => serde_json::json!({
+                        "ok": true,
+                        "payload": { "closed": true }
+                    }),
+                    other => panic!("unexpected op: {other:?}"),
+                };
+                let out = format!("{resp}\n");
+                let _ = stream.write_all(out.as_bytes());
+                let _ = stream.flush();
+                handled += 1;
+            }
+        });
+
+        let rt = DaemonRuntime::open(crate::DaemonConfig::zero_config(state_dir, ws_dir))?;
+        rt.configure_browser_html_allowlist(&["https://docs.example.test"])?;
+
+        let opened = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "html-1".to_owned(),
+            url: "https://docs.example.test/guide".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: None,
+            surface_kind: None,
+        })?;
+        assert_eq!(opened.tier, ViewportTierDto::Html);
+
+        let pulled = rt.handle_viewport_frame_pull(&ViewportFramePullReq {
+            session_id: "html-1".to_owned(),
+            actor_role: None,
+            surface_kind: None,
+        })?;
+        assert_eq!(pulled.session.frame_seq, 1);
+        assert_eq!(pulled.png_bytes.as_deref(), Some(png.as_slice()));
+        assert_eq!(pulled.byte_len, png.len() as u64);
+
+        let snap = rt.handle_browser_snapshot(&srx_proto::BrowserSnapshotReq {
+            profile: "default".to_owned(),
+            max_tokens: 16,
+        })?;
+        assert_eq!(snap.frame_epoch, 1);
+        assert_eq!(snap.trust_rank, srx_proto::TrustRank::UntrustedExternal);
+        assert_eq!(snap.elements.len(), 1);
+        assert_eq!(snap.elements[0].handle, "@e1");
+        assert_eq!(snap.elements[0].role, "heading");
+
+        let input_err = rt.handle_viewport_input_send(&ViewportInputSendReq {
+            session_id: "html-1".to_owned(),
+            kind: "click".to_owned(),
+            payload_json: "{}".to_owned(),
+            actor_role: None,
+            surface_kind: None,
+        });
+        assert!(matches!(input_err, Err(DaemonError::Policy(_))));
+
+        let closed = rt.handle_viewport_session_close(&ViewportSessionCloseReq {
+            session_id: "html-1".to_owned(),
+            actor_role: None,
+            surface_kind: None,
+        })?;
+        assert!(closed.closed);
+
+        if server.join().is_err() {
+            return Err("mock server thread".into());
+        }
+        let _ = std::fs::remove_file(&sock_path);
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }

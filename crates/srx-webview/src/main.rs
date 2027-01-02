@@ -351,7 +351,17 @@ fn run_serve(opts: ServeOptions) -> Result<(), String> {
     use std::path::Path;
 
     let server = WebviewIpcServer::bind(Path::new(&opts.sock_path)).map_err(|e| e.to_string())?;
-    let engine = IsolatedWebviewEngine::new(None, opts.egress_tier, false);
+    let mut engine = IsolatedWebviewEngine::new(None, opts.egress_tier, false);
+    if let Ok(raw) = std::env::var("SRX_HTML_ALLOWLIST") {
+        let origins: Vec<&str> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .collect();
+        engine = engine
+            .with_html_allowlist(&origins)
+            .map_err(|e| e.to_string())?;
+    }
     let telemetry = StderrTelemetrySink;
     if opts.requests == 0 {
         loop {

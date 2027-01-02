@@ -210,7 +210,7 @@ pub struct SpacePolicyContext {
     pub is_mutation: bool,
 }
 
-/// Sidecar split-tier browser takeover attributes (`ADR-0037`, `inv-19a`/`inv-19b`).
+/// Sidecar split-tier browser takeover attributes (`ADR-0037`, `ADR-0057`, `inv-19a`/`inv-19b`/`inv-19c`).
 ///
 /// Kept outside [`PolicyContext`] so existing callers and struct literals remain unchanged.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,7 +654,7 @@ impl Default for ReproPolicyContext {
 fn validate_browser_tier_attr(raw: Option<&str>) -> Result<&str, PolicyError> {
     match raw {
         None | Some("") => Ok(""),
-        Some(t @ ("Static" | "TierA" | "TierB")) => Ok(t),
+        Some(t @ ("Static" | "Html" | "TierA" | "TierB")) => Ok(t),
         Some(other) => Err(PolicyError::EntityParse(format!(
             "invalid browser tier '{other}'"
         ))),
