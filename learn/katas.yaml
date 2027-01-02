@@ -92,3 +92,5 @@ kata: 45-slab-step-drop|developer|beginner|rustc_test|main.rs|triggers_slab_drop
 hint: 45-slab-step-drop|Guard segment_count > 0 before comparing segments_hit >= segment_count.
 kata: 46-counter-lane-step|developer|beginner|rustc_test|main.rs|steps_counter_lane_with_wrapping_fail_closed|Step Counter Lane With Wrapping|Return None when lanes is 0 or lane >= lanes, else wrap lane plus delta with rem_euclid.
 hint: 46-counter-lane-step|Convert lane and lanes to i128 before applying rem_euclid so negative deltas wrap safely.
+kata: 47-smoke-fuel-guard|developer|beginner|rustc_test|main.rs|spends_smoke_fuel_fail_closed|Guard Smoke Screen Fuel Spend|Return None when cost is 0 or fuel < cost, else return Some(fuel - cost).
+hint: 47-smoke-fuel-guard|Check cost == 0 || fuel < cost before subtracting cost from fuel.

@@ -6,9 +6,9 @@ use crate::core::sim::{
     DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
     HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
     Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
-    RaidMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator,
-    SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator,
-    VortexMutator, WorldPack,
+    RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
+    SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator,
+    ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -200,6 +200,10 @@ impl WorldPack for SharbhWorld {
         "CYBER SERVE"
     }
 
+    fn rally_title(self) -> &'static str {
+        "CYBER RALLY"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -382,6 +386,10 @@ impl WorldPack for SharbhWorld {
 
     fn serve_mutator(self) -> ServeMutator {
         ServeMutator::CedarTap
+    }
+
+    fn rally_mutator(self) -> RallyMutator {
+        RallyMutator::CedarSmoke
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -637,6 +645,10 @@ impl WorldPack for SharbhWorld {
 
     fn serve_caption_start(self) -> &'static str {
         "W/S switch bars, A/D slide, E pours mug, B triggers Cedar Tap."
+    }
+
+    fn rally_caption_start(self) -> &'static str {
+        "WASD drive, E smoke screen, B triggers Cedar Smoke."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
