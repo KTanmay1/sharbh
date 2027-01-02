@@ -746,3 +746,63 @@ fn desktop_optical_frontier_read_paths_reflect_live_airgap_override() {
     assert!(after.contains(" AIRGAP"));
     assert!(shell.posture_badges().iter().any(|b| b.contains(" AIRGAP")));
 }
+
+#[test]
+fn desktop_posture_badges_and_identity_detail_enforce_live_airgap_override() {
+    let mut shell = DesktopShell::new(
+        Box::new(HeadlessDesktopBackend::default()),
+        false,
+        ThemeId::SharbhDark,
+    );
+    shell.set_airgap_posture(EgressTier::LanVpnMesh, HostRadioAdvisory::Clear);
+    shell.set_mesh_banner(srx_kit::MeshBannerState {
+        enabled: true,
+        paused_until_ns: None,
+        hold_reason: None,
+        peers: vec![srx_kit::MeshPeerBadge {
+            peer_short_id: "deadbeef".to_owned(),
+            trust_tier: srx_proto::MeshTrustTier::PersonalFleet,
+            online: true,
+            active_device: Some("mesh".to_owned()),
+        }],
+    });
+    shell.set_blob_view(srx_kit::BlobSurfaceView {
+        egress_tier: EgressTier::LanVpnMesh,
+        active_count: 1,
+        seeding_count: 0,
+        transferring_count: 1,
+        truncated: false,
+        entries: Vec::new(),
+    });
+    let id_status = srx_proto::IdStatusResp {
+        active: true,
+        srx_id: Some("srx:id:abcdef0123456789".to_owned()),
+        egress_tier: EgressTier::LanVpnMesh,
+        device_count: 1,
+        revoked_count: 0,
+        vault_epochs: Vec::new(),
+    };
+    let identity_view =
+        srx_kit::IdentityStatusView::from_status_resp(&id_status, Some(EgressTier::LanVpnMesh));
+    shell.set_identity_detail(srx_kit::IdentityDetailView {
+        status: identity_view,
+        ..srx_kit::IdentityDetailView::default()
+    });
+    shell.set_proximity_view(ProximitySurfaceView::active(600, None));
+    shell.proximity_view.badge_label = "   ".to_owned();
+    assert!(!shell.posture_badges().iter().any(|b| b.trim().is_empty()));
+
+    shell.airgap_view.egress_tier = EgressTier::AirgapLocal;
+    let badges = shell.posture_badges();
+    assert!(badges.iter().any(|b| b == "AIRGAP:LOCAL"));
+    assert!(badges.iter().any(|b| b == "ID:LOCAL-ONLY"));
+    assert!(!badges.iter().any(|b| b.starts_with("MESH:")));
+    assert!(!badges.iter().any(|b| b.starts_with("BLOB:")));
+    assert!(!badges.iter().any(|b| b == "ID:1D"));
+
+    let detail_lines = shell.identity_detail_lines().join("\n");
+    assert!(
+        detail_lines.contains("ID:LOCAL-ONLY"),
+        "detail lines were:\n{detail_lines}"
+    );
+}

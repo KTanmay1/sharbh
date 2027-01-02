@@ -408,11 +408,15 @@ impl DesktopShell {
 
     /// Returns bounded, read-only Sharbh Identity detail lines (kiosk-filtered on TV kiosks).
     pub fn identity_detail_lines(&self) -> Vec<String> {
-        if self.kiosk_tv {
-            self.identity_detail.for_kiosk().plain_lines()
+        let mut effective = if self.kiosk_tv {
+            self.identity_detail.for_kiosk()
         } else {
-            self.identity_detail.plain_lines()
+            self.identity_detail.clone()
+        };
+        if self.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal {
+            effective = effective.with_airgap_override();
         }
+        effective.plain_lines()
     }
 
     /// Applies a `PtcRunRep` onto the desktop or TV kiosk shell (`v0.2.0`).
@@ -672,7 +676,7 @@ impl DesktopShell {
             && self.proximity_view.is_dtn_consistent()
         {
             let label = Self::sanitize_single_line_badge(&self.proximity_view.badge_label);
-            if !label.is_empty() {
+            if !label.trim().is_empty() {
                 badges.push(label);
                 if self.proximity_view.transport_mode.is_some()
                     && let Some(spool) = self.dtn_spool_summary()
@@ -687,10 +691,18 @@ impl DesktopShell {
         if !airgap_local && let Some(label) = self.mesh_banner.badge_label() {
             badges.push(label);
         }
-        if let Some(label) = self.identity_view.badge_label() {
+        let mut effective_identity = if self.kiosk_tv {
+            self.identity_view.for_kiosk()
+        } else {
+            self.identity_view.clone()
+        };
+        if airgap_local {
+            effective_identity = effective_identity.with_airgap_override();
+        }
+        if let Some(label) = effective_identity.badge_label() {
             badges.push(label);
         }
-        if let Some(label) = self.blob_view.badge_label() {
+        if !airgap_local && let Some(label) = self.blob_view.badge_label() {
             badges.push(label);
         }
         badges

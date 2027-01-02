@@ -248,18 +248,19 @@ fn build_header_line<'a>(
             safety_badge_style_for_palette(spec, true, app.output_cap),
         ));
     }
-    if app.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal {
+    let airgap_local = app.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal;
+    if airgap_local {
         p2_warnings.push((
             "[AIRGAP:LOCAL]".to_owned(),
             safety_badge_style_for_palette(spec, false, app.output_cap),
         ));
     }
-    if app.airgap_view.egress_tier != srx_proto::EgressTier::AirgapLocal
+    if !airgap_local
         && app.proximity_view.is_active_posture_valid()
         && app.proximity_view.is_dtn_consistent()
     {
         let label = TuiApp::sanitize_single_line_badge(&app.proximity_view.badge_label);
-        if !label.is_empty() {
+        if !label.trim().is_empty() {
             p2_warnings.push((
                 format!("[{label}]"),
                 safety_badge_style_for_palette(spec, true, app.output_cap),
@@ -282,23 +283,28 @@ fn build_header_line<'a>(
             safety_badge_style_for_palette(spec, !frontier.signature_verified, app.output_cap),
         ));
     }
-    if let Some(label) = app.mesh_banner.badge_label() {
+    if !airgap_local && let Some(label) = app.mesh_banner.badge_label() {
         p2_warnings.push((
             format!("[{}]", app.scrub_text(&label)),
             safety_badge_style_for_palette(spec, !app.mesh_banner.is_alert(), app.output_cap),
         ));
     }
-    if let Some(label) = app.identity_view.badge_label() {
+    let effective_identity = if airgap_local {
+        app.identity_view.with_airgap_override()
+    } else {
+        app.identity_view.clone()
+    };
+    if let Some(label) = effective_identity.badge_label() {
         p2_warnings.push((
             format!("[{}]", app.scrub_text(&label)),
             safety_badge_style_for_palette(
                 spec,
-                !app.identity_view.is_airgap_paused(),
+                !effective_identity.is_airgap_paused(),
                 app.output_cap,
             ),
         ));
     }
-    if let Some(label) = app.blob_view.badge_label() {
+    if !airgap_local && let Some(label) = app.blob_view.badge_label() {
         p2_warnings.push((
             format!("[{}]", app.scrub_text(&label)),
             safety_badge_style_for_palette(spec, !app.blob_view.truncated, app.output_cap),
@@ -3335,21 +3341,24 @@ pub fn render_identity_detail_lines(app: &TuiApp) -> Vec<Line<'static>> {
         app.output_cap,
         app.morph_slider.active_profile,
     );
-    let presence = if !app.identity_detail.status.active {
+    let effective_detail = if app.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal {
+        app.identity_detail.with_airgap_override()
+    } else {
+        app.identity_detail.clone()
+    };
+    let presence = if !effective_detail.status.active {
         srx_kit::PresenceStatus::Offline
-    } else if app.identity_detail.status.is_airgap_paused() {
+    } else if effective_detail.status.is_airgap_paused() {
         srx_kit::PresenceStatus::Away
     } else {
         srx_kit::PresenceStatus::Online
     };
-    let display_name = app
-        .identity_detail
+    let display_name = effective_detail
         .status
         .srx_id_short
         .as_deref()
         .unwrap_or("Local Identity");
-    let badge_label = app
-        .identity_detail
+    let badge_label = effective_detail
         .status
         .badge_label()
         .unwrap_or_else(|| "ID".to_owned());
@@ -3365,7 +3374,7 @@ pub fn render_identity_detail_lines(app: &TuiApp) -> Vec<Line<'static>> {
         crate::widgets::render_pin_code_input_line(&pin, &widget_theme),
     ];
     lines.extend(
-        app.identity_detail
+        effective_detail
             .plain_lines()
             .into_iter()
             .map(|line| Line::from(app.scrub_single_line(&line))),

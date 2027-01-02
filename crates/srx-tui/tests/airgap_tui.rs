@@ -776,3 +776,65 @@ fn tui_optical_frontier_read_paths_reflect_live_airgap_override()
     assert!(render_header_text(&app)?.contains(" AIRGAP"));
     Ok(())
 }
+
+#[test]
+fn tui_header_and_identity_detail_enforce_live_airgap_override_and_trim_blank_badge()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut app = TuiApp::new();
+    app.set_airgap_posture(EgressTier::LanVpnMesh, HostRadioAdvisory::Clear);
+    app.set_mesh_banner(srx_kit::MeshBannerState {
+        enabled: true,
+        paused_until_ns: None,
+        hold_reason: None,
+        peers: vec![srx_kit::MeshPeerBadge {
+            peer_short_id: "deadbeef".to_owned(),
+            trust_tier: srx_proto::MeshTrustTier::PersonalFleet,
+            online: true,
+            active_device: Some("mesh".to_owned()),
+        }],
+    });
+    app.set_blob_view(srx_kit::BlobSurfaceView {
+        egress_tier: EgressTier::LanVpnMesh,
+        active_count: 1,
+        seeding_count: 0,
+        transferring_count: 1,
+        truncated: false,
+        entries: Vec::new(),
+    });
+    let id_status = srx_proto::IdStatusResp {
+        active: true,
+        srx_id: Some("srx:id:abcdef0123456789".to_owned()),
+        egress_tier: EgressTier::LanVpnMesh,
+        device_count: 1,
+        revoked_count: 0,
+        vault_epochs: Vec::new(),
+    };
+    let identity_view =
+        srx_kit::IdentityStatusView::from_status_resp(&id_status, Some(EgressTier::LanVpnMesh));
+    app.set_identity_detail(srx_kit::IdentityDetailView {
+        status: identity_view,
+        ..srx_kit::IdentityDetailView::default()
+    });
+    app.set_proximity_view(ProximitySurfaceView::active(600, None));
+    app.proximity_view.badge_label = "   ".to_owned();
+    assert!(!render_header_text(&app)?.contains("[   ]"));
+
+    app.airgap_view.egress_tier = EgressTier::AirgapLocal;
+    let header = render_header_text(&app)?;
+    assert!(header.contains("[AIRGAP:LOCAL]"), "header was:\n{header}");
+    assert!(header.contains("[ID:LOCAL-ONLY]"), "header was:\n{header}");
+    assert!(!header.contains("[MESH:"), "header was:\n{header}");
+    assert!(!header.contains("[BLOB:"), "header was:\n{header}");
+    assert!(!header.contains("[ID:1D]"), "header was:\n{header}");
+
+    let detail_text = srx_tui::render::render_identity_detail_lines(&app)
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        detail_text.contains("ID:LOCAL-ONLY"),
+        "detail was:\n{detail_text}"
+    );
+    Ok(())
+}
