@@ -1447,7 +1447,11 @@ pub trait ComputerControl: Send + Sync {
 * **Web (`srx-web`):** Exposes `GET /api/v1/daemon/host-discovery`, `POST /api/v1/daemon/host-discovery/rescan` (Operator-only), and `POST /api/v1/daemon/config/explain` (`<= 16 KiB`, kiosk `403`). Strips `host_discovery` in `DaemonSnapshot::for_kiosk()` and renders a zero-JS, zero-`style=` SSR card on `/workspace` with Operator-only `/workspace/daemon/host-discovery/rescan`.
 * **Mobile (`srx-mobile`):** Appends tail-only `postcard` frames (`SyncHostDiscovery` tag `39`, `GetHostDiscovery` tag `40`, `HostDiscoveryUpdated`, `HostDiscoveryState`, `HostDiscoveryEpochChanged` tag `14`). Enforces monotonic `discovery_epoch`, secret scrubbing, `64`-account cap, and `TvKiosk` denial. Frozen 8-symbol `srx_mobile.h` stays at `SRX_MOBILE_ABI_VERSION = 1`.
 * **Native companions (`SrxMobileKit`, `GatewayClient.kt`):** Bind `/api/v1/host-discovery/status`, `/api/v1/host-discovery/rescan`, `/api/v1/config/explain`, and tail `postcard` tags `39`, `40`, `29`, `30`, and `14`. Both shells enforce `!tvKiosk` guards and clear discovery state in kiosk mode.
-* **Offline usage rollups (`v1.1` opt-in, `0x0383`):** `srx auth list` shows an **Offline Usage Rollups (Estimated)** section when `[host_discovery].allow_session_usage_scan` is `true`, or one opt-in note when `false`. `srx-relay` exposes `GET /api/v1/host-discovery/usage` and `POST /api/v1/host-discovery/usage/rescan` (`EXT_CAP_HOST_USAGE_ROLLUP_V1`) and denies `ReadOnlyKiosk` with `403`.
+* **Offline usage rollups (`v1.1` opt-in, `0x0383`):** `srx auth list`, `srx-tui` (`/auth`), and `srx-ui` (`Providers`) show **Offline Usage Rollups (Estimated)** when `[host_discovery].allow_session_usage_scan` is `true`, or one opt-in note when `false`.
+  `srx-ui` blocks `0x0383` on `tv` and `tv_kiosk` surfaces.
+  `srx-relay` exposes `GET /api/v1/host-discovery/usage` and `POST /api/v1/host-discovery/usage/rescan` (`EXT_CAP_HOST_USAGE_ROLLUP_V1`) and denies `ReadOnlyKiosk` with `403`.
+  `srx-web` exposes `GET /api/v1/daemon/host-discovery/usage`, Operator-only `POST /api/v1/daemon/host-discovery/usage/rescan`, and a zero-JS SSR section with Operator-only `/workspace/daemon/host-discovery/usage/rescan`; `DaemonSnapshot::for_kiosk()` strips `host_usage_rollup`.
+  Apple (`SrxMobileKit`, `SrxMobileUI`) and Android (`GatewayClient.kt`, `SharbhApp.kt`) bind the relay routes with `!tvKiosk` guards inside `QuotaScreen` and leave `srx_mobile.h` unchanged.
 
 ---
 

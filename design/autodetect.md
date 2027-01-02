@@ -229,7 +229,11 @@ Reuse `srx-sys::libexec` (`is_safe_path_executable`, `is_safe_path_dir`) and `sr
 Clean-room review of Orca (`./orca/src/main/rate-limits/providers/` and `./orca/src/main/usage/`) maps into three strict tiers under [ADR-0030](../adr/0030-quota.md):
 
 * **Adopted in `v1`:** Offline `stat`-only presence across all 13 external CLI and IDE footprints, canonical API env vars (including `DEEPSEEK_API_KEY`, `MINIMAX_API_KEY`, `KIMI_API_KEY`, and `MOONSHOT_API_KEY`), cloud ADC/STS metadata, same-UID loopback LLMs, and live quota from official `2xx`/`429` headers plus the local token ledger (`usage_source`).
-* **Implemented (`v1.1` opt-in):** Read-only incremental byte-offset scan of local session JSONL files (`~/.claude/projects`, `~/.codex/sessions`) for `Estimated` offline usage rollups (`EXT_CAP_HOST_USAGE_ROLLUP_V1`, `0x0383`), gated behind `[host_discovery].allow_session_usage_scan = false`, with zero token reads and zero network traffic.
+* **Implemented (`v1.1` opt-in):** Read-only incremental byte-offset scan of local session JSONL files (`~/.claude/projects`, `~/.codex/sessions`) produces `Estimated` offline usage rollups (`EXT_CAP_HOST_USAGE_ROLLUP_V1`, `0x0383`).
+  The default setting is `[host_discovery].allow_session_usage_scan = false`.
+  It reads zero tokens and sends zero network traffic.
+  CLI, TUI (`/auth`), Desktop (`Providers`), Web (`/workspace`), and Apple and Android (`QuotaScreen`) render rollups with kiosk guards and keep `srx_mobile.h` unchanged.
+  `srx-relay` serves `/api/v1/host-discovery/usage` and `/api/v1/host-discovery/usage/rescan`; `srx-web` serves `/api/v1/daemon/host-discovery/usage` and Operator-only `/api/v1/daemon/host-discovery/usage/rescan`.
 * **Rejected (`ADR-0030` hard wall):** Private consumer rate-limit endpoint polling, `state.vscdb` or Keychain OAuth extraction, browser cookie scraping, and startup CLI probes (`agy -p /usage`, `gh auth status`).
 
 ### 5. `OrgMdm` 4-Knob Clamp and Surface Integration
