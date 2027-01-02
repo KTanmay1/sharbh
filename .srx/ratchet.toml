@@ -22,20 +22,19 @@ locked = [
   "tools/srx-flagship-sys/Cargo.toml",
   "tools/srx-island/Cargo.toml",
   "tools/srx-island-sys/Cargo.toml",
-]
-# Lockfile-less fuzz manifest omits --locked; vendor/gpui_platform_apple and vendor/zed-font-kit
-# are patched into root Cargo.toml [patch.crates-io] and measured via Cargo.toml + srx-ui.
-unlocked = [
   "fuzz/Cargo.toml",
 ]
+# vendor/gpui_platform_apple and vendor/zed-font-kit are patched into root Cargo.toml
+# [patch.crates-io] and measured via Cargo.toml + srx-ui.
+unlocked = []
 
 [static_graph.runtime_default]
-transitive_crates = 615
-native_build_crates = 101
+transitive_crates = 598
+native_build_crates = 95
 
 [static_graph.optional]
-transitive_crates = 1156
-native_build_crates = 182
+transitive_crates = 1139
+native_build_crates = 176
 
 [dynamic_artifact]
 shipped_binary_kib = 0

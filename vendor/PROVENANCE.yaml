@@ -7,12 +7,12 @@ crates:
     upstream_repo: https://github.com/zed-industries/gpui
     source_url: https://crates.io/api/v1/crates/gpui_platform_apple/0.3.0/download
     crate_sha256: "40c66e5c761edd470af0006b280667165bc660767e4baf1f426eed6315ee7c52"
-    local_tree_sha256: "2afe7e7480d281efc4b273307e48394f7faac76428ec11441a98f93a1cee0d34"
+    local_tree_sha256: "e2a64e3d5e6b18313c88a4ab264c41fd165090bc14fd5438b6cb757ac7abb653"
     modified_files:
       - Cargo.toml
       - build.rs
       - src/gpui_platform_apple.rs
-    rationale: "Set publish = false and replace MPL-2.0 cbindgen code generation with checked-in src/scene.h and compile-time ABI assertions in src/scene_abi.rs."
+    rationale: "Set publish = false, replace MPL-2.0 cbindgen code generation with checked-in src/scene.h and compile-time ABI assertions in src/scene_abi.rs, and trim unused image crate features to jpeg, png, and webp."
   - name: zed-font-kit
     version: "0.3.0"
     path: vendor/zed-font-kit
