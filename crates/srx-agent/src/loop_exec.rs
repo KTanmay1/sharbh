@@ -49,7 +49,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 const MAX_READ_BYTES: usize = 256 * 1024;
@@ -711,6 +711,24 @@ impl BuiltinWorkspaceTools {
             reply_edits: BTreeMap::new(),
             reply_edits_turn: 0,
         })
+    }
+
+    /// Moves confinement to a newly created turn worktree.
+    pub fn switch_root(&mut self, workspace_root: &Path) -> Result<(), AgentError> {
+        let meta =
+            std::fs::symlink_metadata(workspace_root).map_err(|e| AgentError::PolicyDenied {
+                reason: format!("invalid workspace root: {e}"),
+            })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(AgentError::PolicyDenied {
+                reason: "workspace root must be a non-symlink directory".to_owned(),
+            });
+        }
+        self.root =
+            std::fs::canonicalize(workspace_root).map_err(|e| AgentError::PolicyDenied {
+                reason: format!("invalid workspace root: {e}"),
+            })?;
+        Ok(())
     }
 
     /// Attaches a sandboxed [`CommandRunner`]. Without one, `run_command` fails closed.
@@ -2920,6 +2938,27 @@ pub struct AgentLoopRunner<T: LlmTransport> {
     approval_seq: u64,
     session_approved_scopes: BTreeSet<String>,
     project_rules_loaded: bool,
+    lazy_turn: Option<LazyTurnWorktree>,
+}
+
+/// Paths for a chat-turn worktree that `srxd` creates on the first mutation.
+#[derive(Clone, Debug)]
+struct LazyTurnWorktree {
+    path: PathBuf,
+    need_flag: PathBuf,
+    fail_flag: PathBuf,
+    ready_flag: PathBuf,
+}
+
+/// Longest the agent waits for `srxd` to create the turn worktree.
+const LAZY_TURN_WORKTREE_WAIT: Duration = Duration::from_secs(180);
+
+/// Returns `true` when `name` can change workspace files and needs isolation.
+fn tool_needs_turn_worktree(name: &str) -> bool {
+    matches!(
+        name,
+        "write_file" | "edit_file" | "apply_patch" | "run_command" | "execute_code" | "mcp_invoke"
+    )
 }
 
 impl<T: LlmTransport> AgentLoopRunner<T> {
@@ -2984,7 +3023,63 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             approval_seq: 0,
             session_approved_scopes: BTreeSet::new(),
             project_rules_loaded: false,
+            lazy_turn: None,
         })
+    }
+
+    /// Asks `srxd` to create the turn worktree on the first mutating tool call.
+    pub fn with_lazy_turn_worktree(
+        mut self,
+        path: PathBuf,
+        need_flag: PathBuf,
+        fail_flag: PathBuf,
+        ready_flag: PathBuf,
+    ) -> Self {
+        self.lazy_turn = Some(LazyTurnWorktree {
+            path,
+            need_flag,
+            fail_flag,
+            ready_flag,
+        });
+        self
+    }
+
+    /// Creates the turn worktree before a mutating tool writes any file.
+    fn ensure_lazy_turn_worktree(&mut self) -> Result<(), String> {
+        let Some(lazy) = self.lazy_turn.clone() else {
+            return Ok(());
+        };
+        if self.tools.root == lazy.path
+            || std::fs::canonicalize(&self.tools.root).ok()
+                == std::fs::canonicalize(&lazy.path).ok()
+        {
+            return Ok(());
+        }
+        std::fs::write(&lazy.need_flag, b"1")
+            .map_err(|e| format!("turn worktree request failed: {e}"))?;
+        let started = Instant::now();
+        loop {
+            if lazy.fail_flag.is_file() {
+                return Err("turn worktree create failed".to_owned());
+            }
+            // Git creates the directory before checkout finishes. Wait for the
+            // daemon ready flag so the first mutation sees the checked-out files.
+            let ready = lazy.ready_flag.is_file()
+                && std::fs::symlink_metadata(&lazy.path)
+                    .map(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+                    .unwrap_or(false);
+            if ready {
+                self.tools
+                    .switch_root(&lazy.path)
+                    .map_err(|e| e.to_string())?;
+                self.config.workspace_root = lazy.path;
+                return Ok(());
+            }
+            if started.elapsed() > LAZY_TURN_WORKTREE_WAIT {
+                return Err("turn worktree create timed out".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
     }
 
     /// Seeds prior `"user"` and `"assistant"` conversation turns into the unpinned transcript.
@@ -5161,12 +5256,24 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                         .await;
                     (ok, text, None)
                 }
-                "execute_code" => self.execute_ptc_tool(&call.arguments).await,
+                "execute_code" => {
+                    if let Err(reason) = self.ensure_lazy_turn_worktree() {
+                        (false, reason, None)
+                    } else {
+                        self.execute_ptc_tool(&call.arguments).await
+                    }
+                }
                 _ => {
-                    let (ok, text) =
-                        self.tools
-                            .execute(u64::from(turn), &call.name, &call.arguments);
-                    (ok, text, None)
+                    if tool_needs_turn_worktree(&call.name)
+                        && let Err(reason) = self.ensure_lazy_turn_worktree()
+                    {
+                        (false, reason, None)
+                    } else {
+                        let (ok, text) =
+                            self.tools
+                                .execute(u64::from(turn), &call.name, &call.arguments);
+                        (ok, text, None)
+                    }
                 }
             };
             let (output, _) = cached_secret_matcher().redact(&raw_output);

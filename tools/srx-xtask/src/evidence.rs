@@ -152,6 +152,7 @@ const ALPHA_EVIDENCE: &[EvidenceItem] = &[
         "agent",
         "v_agt_01_06_14_prompt_budget_dedup_and_frozen_tools",
     ),
+    test("0C", "srx-agent", "cuj1", "wire_faithful_edit_and_undo"),
     test(
         "0C",
         "srx-tui",

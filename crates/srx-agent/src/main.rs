@@ -1161,6 +1161,10 @@ const RUN_VALUE_FLAGS: &[&str] = &[
     "--credential",
     "--egress",
     "--proxy-bin",
+    "--lazy-turn-worktree",
+    "--lazy-turn-need",
+    "--lazy-turn-fail",
+    "--lazy-turn-ready",
 ];
 
 /// Rejects unknown `--` flags for `srx-agent run`, skipping each flag's value.
@@ -1235,6 +1239,14 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
             dir,
             cancel_file.clone(),
         )));
+    }
+    if let (Some(path), Some(need), Some(fail), Some(ready)) = (
+        parse_flag(args, "--lazy-turn-worktree")?.map(PathBuf::from),
+        parse_flag(args, "--lazy-turn-need")?.map(PathBuf::from),
+        parse_flag(args, "--lazy-turn-fail")?.map(PathBuf::from),
+        parse_flag(args, "--lazy-turn-ready")?.map(PathBuf::from),
+    ) {
+        runner = runner.with_lazy_turn_worktree(path, need, fail, ready);
     }
     if let Some(path) = history_file.as_deref() {
         let history = load_history_file(path)?;

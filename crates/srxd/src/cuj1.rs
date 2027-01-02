@@ -2085,6 +2085,96 @@ fn is_turn_worktree(worktrees_dir: &Path, path: &Path) -> bool {
             })
 }
 
+/// Planned chat-turn worktree. `srxd` creates it only after the agent asks.
+struct LazyTurnPlan {
+    slug: String,
+    path: PathBuf,
+    same_primary: bool,
+    workspace: PathBuf,
+}
+
+/// Creates the isolated worktree for one chat turn.
+fn create_cuj1_turn_worktree(
+    runtime: &DaemonRuntime,
+    plan: &LazyTurnPlan,
+    session_id: &str,
+) -> Result<Option<[u8; 16]>, String> {
+    if plan.same_primary {
+        runtime
+            .orch
+            .worktree_create(&WorktreeCreateReq {
+                slug: plan.slug.clone(),
+                branch: Some(format!("task/{}", plan.slug)),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: true,
+            })
+            .map_err(|e| e.to_string())?;
+        let lease = acquire_lease(runtime, &plan.path.to_string_lossy());
+        if let Ok(rec) = runtime
+            .orch
+            .worktree_list()
+            .map(|rows| rows.into_iter().find(|row| row.slug == plan.slug))
+            && let Some(rec) = rec
+        {
+            let _ = runtime.orch.set_worktree_owner(&rec.id, session_id);
+            bind_worktree_isolation(runtime, &rec.id);
+        }
+        Ok(lease)
+    } else {
+        fs::create_dir_all(&runtime.orch.worktrees_dir).map_err(|e| e.to_string())?;
+        let wt_str = plan.path.to_string_lossy().into_owned();
+        if git_output(
+            &plan.workspace,
+            &["worktree", "add", "--detach", &wt_str, "HEAD"],
+        )
+        .is_none()
+        {
+            return Err("secondary turn worktree create failed".to_owned());
+        }
+        Ok(None)
+    }
+}
+
+/// Handshake flags and result slots for one lazy chat-turn worktree.
+struct LazyTurnPoll<'a> {
+    need_flag: &'a Path,
+    fail_flag: &'a Path,
+    ready_flag: &'a Path,
+    created: &'a AtomicBool,
+    lease_slot: &'a Mutex<Option<[u8; 16]>>,
+    baseline_slot: &'a Mutex<Option<BTreeMap<String, SeedSnap>>>,
+}
+
+/// Creates the planned turn worktree when the agent writes the need flag.
+fn poll_lazy_turn_worktree(
+    runtime: &DaemonRuntime,
+    plan: &LazyTurnPlan,
+    session_id: &str,
+    poll: LazyTurnPoll<'_>,
+) {
+    if poll.created.load(Ordering::Relaxed) || !poll.need_flag.is_file() {
+        return;
+    }
+    match create_cuj1_turn_worktree(runtime, plan, session_id) {
+        Ok(lease) => {
+            if let Ok(mut slot) = poll.lease_slot.lock() {
+                *slot = lease;
+            }
+            if let Ok(mut slot) = poll.baseline_slot.lock() {
+                *slot = turn_baseline(&plan.path);
+            }
+            // Publish ready only after checkout finishes. The agent must not
+            // switch roots when Git has only created an empty directory.
+            let _ = write_flag(poll.ready_flag, "1");
+            poll.created.store(true, Ordering::Relaxed);
+        }
+        Err(_) => {
+            let _ = write_flag(poll.fail_flag, "1");
+            poll.created.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Reaps dead worktree leases and unlinks leaked chat-turn worktrees.
 ///
 /// Earlier versions also recorded leases for user worktrees. Those leases are released here, but
@@ -2121,6 +2211,34 @@ pub fn reap_worktree_leases(runtime: &DaemonRuntime) {
             // primary workspace.
             remove_turn_worktree(runtime, &p, None);
         }
+    }
+    reap_orphan_turn_worktrees(runtime);
+}
+
+/// Removes leftover `cuj1-<nonce>` directories that have no live lease.
+fn reap_orphan_turn_worktrees(runtime: &DaemonRuntime) {
+    let live: BTreeSet<String> = runtime
+        .kernel_db
+        .lock()
+        .ok()
+        .and_then(|db| db.list_active_worktree_leases().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.worktree_path)
+        .collect();
+    let Ok(entries) = fs::read_dir(&runtime.orch.worktrees_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_turn_worktree(&runtime.orch.worktrees_dir, &path) {
+            continue;
+        }
+        let path_str = path.to_string_lossy().into_owned();
+        if live.contains(&path_str) {
+            continue;
+        }
+        remove_turn_worktree(runtime, &path, None);
     }
 }
 
@@ -2466,63 +2584,33 @@ impl DaemonRuntime {
         let mut primary_turn = false;
         let mut turn_lease: Option<[u8; 16]> = None;
         let mut turn_worktree_disposable = false;
-        if workspace.join(".git").exists() && !is_read_only_agent_mode(agent_mode) && !ephemeral_btw
+        // Plan the isolated worktree, but do not create it until the agent
+        // emits a mutating tool call. Read-only turns stay on the workspace.
+        let lazy_plan = if workspace.join(".git").exists()
+            && !is_read_only_agent_mode(agent_mode)
+            && !ephemeral_btw
         {
             let nonce = uuid::Uuid::now_v7().simple().to_string();
             let nonce = &nonce[..TURN_WORKTREE_NONCE_LEN.min(nonce.len())];
             let slug = format!("{TURN_WORKTREE_PREFIX}{nonce}");
-            if same_primary {
-                if self
-                    .orch
-                    .worktree_create(&WorktreeCreateReq {
-                        slug: slug.clone(),
-                        branch: Some(format!("task/{slug}")),
-                        base_ref: Some("HEAD".to_owned()),
-                        cow_seed: true,
-                    })
-                    .is_ok()
-                {
-                    let wt = self.orch.worktrees_dir.join(&slug);
-                    turn_lease = acquire_lease(self, &wt.to_string_lossy());
-                    if let Ok(rec) = self
-                        .orch
-                        .worktree_list()
-                        .map(|rows| rows.into_iter().find(|row| row.slug == slug))
-                        && let Some(rec) = rec
-                    {
-                        let _ = self.orch.set_worktree_owner(&rec.id, session_id);
-                        bind_worktree_isolation(self, &rec.id);
-                    }
-                    run_root = wt;
-                    isolated = true;
-                    primary_turn = true;
-                }
-            } else {
-                let wt = self.orch.worktrees_dir.join(&slug);
-                if let Ok(()) = fs::create_dir_all(&self.orch.worktrees_dir) {
-                    let wt_str = wt.to_string_lossy().into_owned();
-                    if git_output(
-                        &workspace,
-                        &["worktree", "add", "--detach", &wt_str, "HEAD"],
-                    )
-                    .is_some()
-                    {
-                        _secondary_guard = Some(SecondaryWorktreeGuard {
-                            repo_root: workspace.clone(),
-                            worktree_path: wt.clone(),
-                        });
-                        run_root = wt;
-                        isolated = true;
-                    }
-                }
-            }
-        }
-
-        let turn_seed_baseline = if isolated {
-            turn_baseline(&run_root)
+            Some(LazyTurnPlan {
+                path: self.orch.worktrees_dir.join(&slug),
+                slug,
+                same_primary,
+                workspace: workspace.clone(),
+            })
         } else {
             None
         };
+        let need_worktree_path = dir.join("need-worktree");
+        let worktree_fail_path = dir.join("worktree-fail");
+        let worktree_ready_path = dir.join("worktree-ready");
+        let _ = srx_sys::remove_regular_file_nofollow(&need_worktree_path, "cuj1 control flag");
+        let _ = srx_sys::remove_regular_file_nofollow(&worktree_fail_path, "cuj1 control flag");
+        let _ = srx_sys::remove_regular_file_nofollow(&worktree_ready_path, "cuj1 control flag");
+        let lazy_created = AtomicBool::new(false);
+        let lazy_lease: Mutex<Option<[u8; 16]>> = Mutex::new(None);
+        let lazy_baseline: Mutex<Option<BTreeMap<String, SeedSnap>>> = Mutex::new(None);
 
         let steer_path = dir.join("steer.txt");
         let cancel_path = dir.join("cancel");
@@ -2569,9 +2657,17 @@ impl DaemonRuntime {
         {
             args.push("--untrusted-web".to_owned());
         }
-        if isolated {
-            // The worktree is disposable and the Restore Point covers the workspace.
+        if let Some(plan) = lazy_plan.as_ref() {
+            // Mutations land in the turn worktree. The Restore Point covers undo.
             args.push("--ephemeral-checkpoints".to_owned());
+            args.push("--lazy-turn-worktree".to_owned());
+            args.push(plan.path.to_string_lossy().into_owned());
+            args.push("--lazy-turn-need".to_owned());
+            args.push(need_worktree_path.to_string_lossy().into_owned());
+            args.push("--lazy-turn-fail".to_owned());
+            args.push(worktree_fail_path.to_string_lossy().into_owned());
+            args.push("--lazy-turn-ready".to_owned());
+            args.push(worktree_ready_path.to_string_lossy().into_owned());
         } else {
             args.push("--state-dir".to_owned());
             args.push(self.config.state_dir.to_string_lossy().into_owned());
@@ -2586,7 +2682,7 @@ impl DaemonRuntime {
             stdin_bytes = Some(proxy.receipt_seed_hex.as_bytes().to_vec());
         }
         let mut extra_env = worktree_spawn_env(self, &run_root);
-        if !isolated {
+        if lazy_plan.is_none() {
             extra_env.extend(crate::KEYRING_ENV.iter().filter_map(|key| {
                 let value = std::env::var(key).ok()?;
                 Some(((*key).to_owned(), value))
@@ -2613,6 +2709,13 @@ impl DaemonRuntime {
             let tail_first = &mut first_token_ms;
             let tail_approval = &mut approval_bridge;
             let tail_progress = &last_progress_ms;
+            let tail_lazy = lazy_plan.as_ref();
+            let tail_need = &need_worktree_path;
+            let tail_fail = &worktree_fail_path;
+            let tail_ready = &worktree_ready_path;
+            let tail_created = &lazy_created;
+            let tail_lease = &lazy_lease;
+            let tail_baseline = &lazy_baseline;
             let tailer = scope.spawn(move || {
                 while !tail_done.load(Ordering::Relaxed) {
                     let before = *tail_shown;
@@ -2633,6 +2736,21 @@ impl DaemonRuntime {
                         tail_events_path,
                         tail_events_shown,
                     );
+                    if let Some(plan) = tail_lazy {
+                        poll_lazy_turn_worktree(
+                            self,
+                            plan,
+                            session_id,
+                            LazyTurnPoll {
+                                need_flag: tail_need,
+                                fail_flag: tail_fail,
+                                ready_flag: tail_ready,
+                                created: tail_created,
+                                lease_slot: tail_lease,
+                                baseline_slot: tail_baseline,
+                            },
+                        );
+                    }
                     tail_approval.poll(self, session_id, turn_id);
                     if *tail_shown > before
                         || *tail_events_shown > events_before
@@ -2674,6 +2792,22 @@ impl DaemonRuntime {
         let stdout = match run_result {
             Ok(bytes) => bytes,
             Err(err) => {
+                if let Some(plan) = lazy_plan.as_ref()
+                    && plan.path.is_dir()
+                {
+                    if plan.same_primary {
+                        remove_turn_worktree(
+                            self,
+                            &plan.path,
+                            lazy_lease.lock().ok().and_then(|slot| *slot),
+                        );
+                    } else {
+                        let _ = SecondaryWorktreeGuard {
+                            repo_root: plan.workspace.clone(),
+                            worktree_path: plan.path.clone(),
+                        };
+                    }
+                }
                 write_flag(&dir.join("bucket"), "failed")?;
                 return Ok(Cuj1TurnOutput {
                     assistant_text: format!("Live agent turn failed: {err}"),
@@ -2682,6 +2816,30 @@ impl DaemonRuntime {
                     resolved_model: resolved_model.clone(),
                 });
             }
+        };
+        if let Some(plan) = lazy_plan.as_ref()
+            && plan.path.is_dir()
+        {
+            run_root = plan.path.clone();
+            isolated = true;
+            turn_lease = lazy_lease.lock().ok().and_then(|slot| *slot);
+            if plan.same_primary {
+                primary_turn = true;
+            } else {
+                _secondary_guard = Some(SecondaryWorktreeGuard {
+                    repo_root: plan.workspace.clone(),
+                    worktree_path: plan.path.clone(),
+                });
+            }
+        }
+        let turn_seed_baseline = if isolated {
+            lazy_baseline
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone())
+                .or_else(|| turn_baseline(&run_root))
+        } else {
+            None
         };
         drop(cloud_proxy);
         let parsed: AgentRunJson = serde_json::from_slice(&stdout).unwrap_or(AgentRunJson {
@@ -6699,13 +6857,9 @@ mod tests {
             .unwrap_or_else(|e| panic!("sync recover: {e}"));
         }
 
-        let rev_before = rt
-            .quota_revision
-            .load(std::sync::atomic::Ordering::Acquire);
+        let rev_before = rt.quota_revision.load(std::sync::atomic::Ordering::Acquire);
         assert!(super::record_cuj1_cloud_success(&rt, aid));
-        let rev_after = rt
-            .quota_revision
-            .load(std::sync::atomic::Ordering::Acquire);
+        let rev_after = rt.quota_revision.load(std::sync::atomic::Ordering::Acquire);
         assert!(rev_after > rev_before);
 
         let hydrated = {
@@ -6728,8 +6882,7 @@ mod tests {
         // Second clean call is a no-op with zero revision bump.
         assert!(!super::record_cuj1_cloud_success(&rt, aid));
         assert_eq!(
-            rt.quota_revision
-                .load(std::sync::atomic::Ordering::Acquire),
+            rt.quota_revision.load(std::sync::atomic::Ordering::Acquire),
             rev_after
         );
 

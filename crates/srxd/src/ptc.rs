@@ -2034,6 +2034,137 @@ fn resolve_origin(
     }
 }
 
+/// Crockford alphabet used by the 3-character `read_file` line tag.
+const PTC_CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Returns the 3-character line tag that `read_file` prints for `line`.
+fn ptc_line_anchor(line: &str) -> [u8; 3] {
+    let digest = Sha256::digest(line.trim().as_bytes());
+    [
+        PTC_CROCKFORD[usize::from(digest[0] & 0x1f)],
+        PTC_CROCKFORD[usize::from(digest[1] & 0x1f)],
+        PTC_CROCKFORD[usize::from(digest[2] & 0x1f)],
+    ]
+}
+
+/// Applies one Code Mode `edit_file` call.
+///
+/// The agent schema is `{path, line, anchor, replacement}`. Older scripts still
+/// send `{path, target, replacement}`. Both forms stay valid so a model that
+/// copies the agent schema and a script that copies the old snippet form both
+/// edit the same file.
+fn apply_ptc_edit_file(
+    args: &serde_json::Value,
+    pre_bytes: Option<&[u8]>,
+    rel_path: &str,
+) -> Result<Vec<u8>, (String, bool)> {
+    let replacement = args
+        .get("replacement")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ("edit_file requires string 'replacement'".to_owned(), false))?;
+    let existing =
+        pre_bytes.ok_or_else(|| (format!("edit_file target not found: '{rel_path}'"), false))?;
+    let existing_str = std::str::from_utf8(existing)
+        .map_err(|_| ("edit_file target is not valid UTF-8".to_owned(), false))?;
+    let updated = if let (Some(line), Some(anchor)) = (
+        args.get("line")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        args.get("anchor").and_then(|v| v.as_str()),
+    ) {
+        apply_ptc_hash_anchored_edit(existing_str, line, anchor, replacement, rel_path)?
+    } else {
+        let target = args.get("target").and_then(|v| v.as_str()).ok_or_else(|| {
+            (
+                "edit_file requires line and anchor from read_file, or a non-empty target snippet"
+                    .to_owned(),
+                false,
+            )
+        })?;
+        if target.is_empty() {
+            return Err(("edit_file 'target' must be non-empty".to_owned(), false));
+        }
+        let Some(pos) = existing_str.find(target) else {
+            return Err((
+                format!("edit_file target snippet not found in '{rel_path}'"),
+                false,
+            ));
+        };
+        let mut out = String::with_capacity(existing_str.len() + replacement.len());
+        out.push_str(&existing_str[..pos]);
+        out.push_str(replacement);
+        out.push_str(&existing_str[pos + target.len()..]);
+        out
+    };
+    if updated.len() as u64 > MAX_PTC_MUTATION_FILE_BYTES {
+        return Err(("edit_file result exceeds 1 MiB cap".to_owned(), false));
+    }
+    Ok(updated.into_bytes())
+}
+
+/// Replaces one 1-based line when `anchor` matches the `read_file` tag.
+fn apply_ptc_hash_anchored_edit(
+    content: &str,
+    line: u32,
+    anchor: &str,
+    replacement: &str,
+    rel_path: &str,
+) -> Result<String, (String, bool)> {
+    if anchor.len() != 3 || !anchor.is_ascii() {
+        return Err((
+            "anchor must be exactly 3 ASCII characters (the 3-char line tag printed by read_file; call read_file on the file first, or use write_file)".to_owned(),
+            false,
+        ));
+    }
+    if line == 0 {
+        return Err((
+            "edit_file 'line' must be a 1-based line number".to_owned(),
+            false,
+        ));
+    }
+    let mut rows: Vec<&str> = content.split_inclusive('\n').collect();
+    if rows.is_empty() {
+        rows.push("");
+    }
+    let idx = usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX);
+    let Some(current) = rows.get(idx).copied() else {
+        return Err((
+            format!("edit_file line {line} is past the end of '{rel_path}'"),
+            false,
+        ));
+    };
+    let body = current.strip_suffix('\n').unwrap_or(current);
+    let body = body.strip_suffix('\r').unwrap_or(body);
+    let tag = ptc_line_anchor(body);
+    if tag.as_slice() != anchor.as_bytes() {
+        return Err((
+            format!(
+                "edit_file anchor mismatch on '{rel_path}' line {line}; call read_file and use the printed 3-char tag"
+            ),
+            false,
+        ));
+    }
+    let newline = if current.ends_with("\r\n") {
+        "\r\n"
+    } else if current.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    let mut out = String::with_capacity(content.len() + replacement.len());
+    for (i, row) in rows.iter().enumerate() {
+        if i == idx {
+            out.push_str(replacement);
+            if !replacement.ends_with('\n') {
+                out.push_str(newline);
+            }
+        } else {
+            out.push_str(row);
+        }
+    }
+    Ok(out)
+}
+
 fn execute_readonly_item<F>(
     item: &PtcWorkerCallItem,
     args: &serde_json::Value,
@@ -2498,38 +2629,7 @@ fn execute_local_mutation_item(
             }
             content.as_bytes().to_vec()
         }
-        "edit_file" => {
-            let target = args
-                .get("target")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ("edit_file requires string 'target'".to_owned(), false))?;
-            let replacement = args
-                .get("replacement")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ("edit_file requires string 'replacement'".to_owned(), false))?;
-            if target.is_empty() {
-                return Err(("edit_file 'target' must be non-empty".to_owned(), false));
-            }
-            let existing = pre_bytes
-                .as_deref()
-                .ok_or_else(|| (format!("edit_file target not found: '{rel_path}'"), false))?;
-            let existing_str = std::str::from_utf8(existing)
-                .map_err(|_| ("edit_file target is not valid UTF-8".to_owned(), false))?;
-            let Some(pos) = existing_str.find(target) else {
-                return Err((
-                    format!("edit_file target snippet not found in '{rel_path}'"),
-                    false,
-                ));
-            };
-            let mut updated = String::with_capacity(existing_str.len() + replacement.len());
-            updated.push_str(&existing_str[..pos]);
-            updated.push_str(replacement);
-            updated.push_str(&existing_str[pos + target.len()..]);
-            if updated.len() as u64 > MAX_PTC_MUTATION_FILE_BYTES {
-                return Err(("edit_file result exceeds 1 MiB cap".to_owned(), false));
-            }
-            updated.into_bytes()
-        }
+        "edit_file" => apply_ptc_edit_file(args, pre_bytes.as_deref(), rel_path)?,
         other => return Err((format!("unsupported local mutation tool '{other}'"), false)),
     };
 
@@ -3007,5 +3107,38 @@ mod ptc_checkpoint_hardening_tests {
             "the lone cut line must not be dropped to empty"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn edit_file_accepts_the_agent_hash_anchor_schema() {
+        let tag = super::ptc_line_anchor("old line");
+        let anchor = std::str::from_utf8(&tag).unwrap_or("000");
+        let updated = super::apply_ptc_edit_file(
+            &serde_json::json!({
+                "path": "hello.txt",
+                "line": 1,
+                "anchor": anchor,
+                "replacement": "new line"
+            }),
+            Some(b"old line\n"),
+            "hello.txt",
+        )
+        .unwrap_or_else(|e| panic!("hash edit: {e:?}"));
+        assert_eq!(updated, b"new line\n");
+    }
+
+    #[test]
+    fn edit_file_still_accepts_the_snippet_schema() {
+        let updated = super::apply_ptc_edit_file(
+            &serde_json::json!({
+                "path": "hello.txt",
+                "target": "old",
+                "replacement": "new"
+            }),
+            Some(b"old line\n"),
+            "hello.txt",
+        )
+        .unwrap_or_else(|e| panic!("snippet edit: {e:?}"));
+        assert_eq!(updated, b"new line\n");
     }
 }
