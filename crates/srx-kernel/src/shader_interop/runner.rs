@@ -24,8 +24,9 @@ fn secret_matcher() -> &'static LinearSecretMatcher {
     SECRET_MATCHER.get_or_init(LinearSecretMatcher::new)
 }
 
-fn validate_executable_bin(bin: &Path) -> Result<(), KernelError> {
-    validate_path_syntax(bin, "confined command binary")?;
+fn validate_bin_ancestors(bin: &Path) -> Result<(), KernelError> {
+    #[cfg(unix)]
+    let euid = srx_sys::current_euid();
     for anc in bin.ancestors().skip(1) {
         if anc.as_os_str().is_empty() || is_macos_root_symlink(anc) {
             continue;
@@ -45,15 +46,29 @@ fn validate_executable_bin(bin: &Path) -> Result<(), KernelError> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let amode = anc_meta.mode();
-            if (amode & 0o002) != 0 && (amode & 0o1000) == 0 {
+            let anc_mode = anc_meta.mode();
+            if (anc_mode & 0o022) != 0 && (anc_mode & 0o1000) == 0 {
                 return Err(KernelError::PolicyDenied(format!(
-                    "confined command binary ancestor must not be non-sticky world-writable: {}",
+                    "confined command binary ancestor must not be group/other writable without sticky bit (mode={:o}): {}",
+                    anc_mode & 0o7777,
+                    anc.display()
+                )));
+            }
+            if anc_meta.uid() != euid && anc_meta.uid() != 0 {
+                return Err(KernelError::PolicyDenied(format!(
+                    "confined command binary ancestor owner uid {} must match euid {euid} or root: {}",
+                    anc_meta.uid(),
                     anc.display()
                 )));
             }
         }
     }
+    Ok(())
+}
+
+fn validate_executable_bin(bin: &Path) -> Result<(), KernelError> {
+    validate_path_syntax(bin, "confined command binary")?;
+    validate_bin_ancestors(bin)?;
     let meta = std::fs::symlink_metadata(bin).map_err(|e| {
         KernelError::PolicyDenied(format!("cannot stat confined command binary: {e}"))
     })?;
@@ -194,6 +209,7 @@ fn terminate_and_join(
     stdout_handle: Option<JoinHandle<(Vec<u8>, bool)>>,
     stderr_handle: Option<JoinHandle<(Vec<u8>, bool)>>,
 ) {
+    srx_sys::kill_process_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
     if let Some(h) = writer_handle {

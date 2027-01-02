@@ -603,6 +603,143 @@ fn live_sn_shader_binary_rejects_over_budget_shader() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn confined_stdio_command_kills_grandchild_holding_stdout_on_timeout() {
+    let dir = make_temp_dir("grandchild-kill");
+    let script = dir.0.join("spawn-grandchild.sh");
+    // Background grandchild inherits stdout/stderr; without -pgid kill, pipe join blocks 30s.
+    write_file_mode(
+        &script,
+        b"#!/bin/sh\n/bin/sleep 30 &\n/bin/sleep 30\n",
+        0o700,
+    );
+    let start = Instant::now();
+    let err = match run_confined_stdio_command(&script, &[], b"", 150) {
+        Ok(out) => panic!("grandchild script must time out, got {} bytes", out.len()),
+        Err(err) => err,
+    };
+    let elapsed_ms = start.elapsed().as_millis();
+    assert!(
+        matches!(err, KernelError::PolicyDenied(ref msg) if msg.contains("timeout")),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        elapsed_ms < 1_500,
+        "grandchild kept pipe open too long: {elapsed_ms} ms"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_executable_bin_rejects_non_sticky_group_writable_ancestor() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = make_temp_dir("gw-ancestor");
+    let bad_parent = dir.0.join("bad-parent");
+    std::fs::create_dir(&bad_parent).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::set_permissions(&bad_parent, std::fs::Permissions::from_mode(0o770))
+        .unwrap_or_else(|e| panic!("chmod 0770: {e}"));
+    let script = bad_parent.join("tool.sh");
+    write_file_mode(&script, b"#!/bin/sh\nexit 0\n", 0o700);
+    let err = run_confined_stdio_command(&script, &[], b"", 250);
+    assert!(
+        matches!(err, Err(KernelError::PolicyDenied(ref msg)) if msg.contains("sticky bit")),
+        "expected non-sticky group-writable ancestor denial, got: {err:?}"
+    );
+}
+
+#[test]
+fn validate_shader_envelope_hardens_uniforms_array() {
+    let source_hex = "a".repeat(64);
+    let payload = "fn fs_main() {}";
+    let payload_hex = blake3::hash(payload.as_bytes()).to_hex().to_string();
+    let make_env = |uniforms_json: &str| {
+        format!(
+            "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"wgsl\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{payload_hex}\",\
+\"payload_utf8\":\"{payload}\",\"uniforms\":{uniforms_json},\
+\"cost_receipt\":{{\"source_bytes\":15,\"weighted_ir_ops\":1,\"texture_samples\":0,\
+\"uniform_bytes\":64,\"local_bytes\":0,\"max_loop_trip\":0}}}}"
+        )
+    };
+
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env("[{\"name\":\"color\",\"ty\":\"vec4<f32>\",\"offset_bytes\":0}]"),
+            &source_hex
+        )
+        .is_ok()
+    );
+    let too_many: String = (0..65)
+        .map(|i| format!("{{\"name\":\"u{i}\",\"ty\":\"f32\",\"offset_bytes\":0}}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(
+        validate_sn_shader_envelope_json(&make_env(&format!("[{too_many}]")), &source_hex).is_err()
+    );
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env(
+                "[{\"name\":\"c\",\"ty\":\"f32\",\"offset_bytes\":0},\
+{\"name\":\"c\",\"ty\":\"f32\",\"offset_bytes\":4}]"
+            ),
+            &source_hex
+        )
+        .is_err()
+    );
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env("[{\"name\":\"c\u{202E}\",\"ty\":\"f32\",\"offset_bytes\":0}]"),
+            &source_hex
+        )
+        .is_err()
+    );
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env("[{\"name\":\"c\",\"ty\":\"f32\",\"offset_bytes\":0,\"extra\":1}]"),
+            &source_hex
+        )
+        .is_err()
+    );
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env("[{\"name\":\"c\",\"ty\":\"f32\",\"offset_bytes\":64}]"),
+            &source_hex
+        )
+        .is_err()
+    );
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env("[{\"name\":\"   \",\"ty\":\"f32\",\"offset_bytes\":0}]"),
+            &source_hex
+        )
+        .is_err()
+    );
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env("[{\"name\":\"c\",\"ty\":\"f32\u{202F}\",\"offset_bytes\":0}]"),
+            &source_hex
+        )
+        .is_err()
+    );
+    assert!(
+        validate_sn_shader_envelope_json(
+            &make_env("[{\"name\":\"\u{0441}\",\"ty\":\"f32\",\"offset_bytes\":0}]"),
+            &source_hex
+        )
+        .is_err()
+    );
+    assert!(validate_sn_shader_envelope_json(&make_env("[\"bad\"]"), &source_hex).is_err());
+    let zero_buf_env = format!(
+        "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"wgsl\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{payload_hex}\",\
+\"payload_utf8\":\"{payload}\",\"uniforms\":[{{\"name\":\"c\",\"ty\":\"f32\",\"offset_bytes\":0}}],\
+\"cost_receipt\":{{\"source_bytes\":15,\"weighted_ir_ops\":1,\"texture_samples\":0,\
+\"uniform_bytes\":0,\"local_bytes\":0,\"max_loop_trip\":0}}}}"
+    );
+    assert!(validate_sn_shader_envelope_json(&zero_buf_env, &source_hex).is_err());
+}
+
 #[test]
 fn validate_shader_envelope_and_cli_args_enforce_hardening_bounds() {
     let source_hex = "a".repeat(64);

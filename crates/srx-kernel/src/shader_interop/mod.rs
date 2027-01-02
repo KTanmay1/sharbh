@@ -49,6 +49,8 @@ pub const MAX_SN_SHADER_UNIFORM_BYTES: u64 = 256;
 pub const MAX_SN_SHADER_LOCAL_BYTES: u64 = 1_024;
 /// Maximum loop trip count admitted by the shader cost receipt.
 pub const MAX_SN_SHADER_MAX_LOOP_TRIP: u64 = 16;
+/// Maximum UTF-8 byte length for a uniform `name` or `ty` field inside an `sn-shader` envelope.
+pub const MAX_SN_SHADER_UNIFORM_STR_BYTES: usize = 64;
 
 pub(super) const fn is_variation_selector(c: char) -> bool {
     matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')

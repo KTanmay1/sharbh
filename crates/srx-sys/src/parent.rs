@@ -79,6 +79,37 @@ fn exit_with_parent(_parent_pid: u32) -> Result<(), String> {
     Err(format!("{PARENT_PID_FLAG} requires Unix"))
 }
 
+/// Sends `SIGKILL` to the Unix process group identified by `pgid`.
+///
+/// Precondition: the caller MUST own the target process group (spawned with
+/// `CommandExt::process_group(0)`) and MUST invoke this before reaping the leader
+/// via `wait()` so the PGID cannot be reused.
+///
+/// Guards against signalling process groups `0`, `1`, `> i32::MAX`, or the caller's
+/// own process group. Best-effort cleanup ignores errors (for example `ESRCH` if
+/// the group already exited). No-op off Unix.
+pub fn kill_process_group(pgid: u32) {
+    #[cfg(unix)]
+    {
+        let Ok(raw) = i32::try_from(pgid) else {
+            return;
+        };
+        if raw <= 1 {
+            return;
+        }
+        if let Some(pid) = rustix::process::Pid::from_raw(raw) {
+            if pid == rustix::process::getpgrp() {
+                return;
+            }
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +151,13 @@ mod tests {
         ] {
             assert!(take_parent_pid(&mut args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn kill_process_group_ignores_reserved_pgids() {
+        kill_process_group(0);
+        kill_process_group(1);
+        kill_process_group((i32::MAX as u32) + 1);
+        kill_process_group(u32::MAX);
     }
 }

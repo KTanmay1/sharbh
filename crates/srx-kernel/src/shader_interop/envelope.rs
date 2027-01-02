@@ -3,12 +3,13 @@
 use super::{
     MAX_SN_SHADER_ENVELOPE_BYTES, MAX_SN_SHADER_JSON_DEPTH, MAX_SN_SHADER_LOCAL_BYTES,
     MAX_SN_SHADER_MAX_LOOP_TRIP, MAX_SN_SHADER_PAYLOAD_BYTES, MAX_SN_SHADER_UNIFORM_BYTES,
-    MAX_SN_SHADER_WEIGHTED_IR_OPS, SN_SHADER_PROFILE_TIER, is_disallowed_path_char,
-    is_variation_selector,
+    MAX_SN_SHADER_UNIFORM_STR_BYTES, MAX_SN_SHADER_UNIFORMS, MAX_SN_SHADER_WEIGHTED_IR_OPS,
+    SN_SHADER_PROFILE_TIER, is_disallowed_path_char, is_variation_selector,
 };
 use crate::MAX_USER_SHADER_BYTES;
 use crate::dag::KernelError;
 use srx_policy::{decode_base64_bounded, parse_json_no_duplicate_keys};
+use std::collections::BTreeSet;
 use subtle::ConstantTimeEq as _;
 
 const ALLOWED_SHADER_TARGETS: &[&str] = &["wgsl", "msl", "hlsl", "spv"];
@@ -34,6 +35,7 @@ const ALLOWED_RECEIPT_KEYS: &[&str] = &[
     "local_bytes",
     "max_loop_trip",
 ];
+const ALLOWED_UNIFORM_KEYS: &[&str] = &["name", "ty", "offset_bytes"];
 
 fn is_disallowed_shader_text_char(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
@@ -236,20 +238,14 @@ pub fn validate_sn_shader_envelope_json_with_source_len(
             }
         }
     }
-    if let Some(v) = obj.get("uniforms") {
-        let Some(arr) = v.as_array() else {
-            return Err(KernelError::PolicyDenied(
-                "shader envelope 'uniforms' must be an array".to_owned(),
-            ));
-        };
-        if arr.len() > super::MAX_SN_SHADER_UNIFORMS {
-            return Err(KernelError::PolicyDenied(format!(
-                "shader envelope 'uniforms' count {} exceeds {}",
-                arr.len(),
-                super::MAX_SN_SHADER_UNIFORMS
-            )));
-        }
-    }
+    let uniforms_arr = obj
+        .get("uniforms")
+        .map(|v| {
+            v.as_array().ok_or_else(|| {
+                KernelError::PolicyDenied("shader envelope 'uniforms' must be an array".to_owned())
+            })
+        })
+        .transpose()?;
 
     let source_blake3 = req_str(obj, "source_blake3")?;
     let source_bytes_digest = decode_lower_hex_32(source_blake3, "source_blake3")?;
@@ -281,6 +277,9 @@ pub fn validate_sn_shader_envelope_json_with_source_len(
         max_loop_trip: req_u64(receipt_obj, "max_loop_trip")?,
     };
     validate_cost_receipt(cost_receipt)?;
+    if let Some(arr) = uniforms_arr {
+        validate_uniforms_array(arr, cost_receipt.uniform_bytes)?;
+    }
     if let Some(expected_len) = expected_source_len
         && cost_receipt.source_bytes != expected_len as u64
     {
@@ -410,6 +409,71 @@ fn validate_cost_receipt(receipt: ShaderCostReceipt) -> Result<(), KernelError> 
         return Err(KernelError::PolicyDenied(
             "shader cost_receipt max_loop_trip exceeds 16".to_owned(),
         ));
+    }
+    Ok(())
+}
+
+fn is_ascii_shader_ident(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn validate_uniforms_array(
+    arr: &[serde_json::Value],
+    uniform_bytes: u64,
+) -> Result<(), KernelError> {
+    if arr.len() > MAX_SN_SHADER_UNIFORMS {
+        return Err(KernelError::PolicyDenied(format!(
+            "shader envelope uniforms count {} exceeds {MAX_SN_SHADER_UNIFORMS}",
+            arr.len()
+        )));
+    }
+    let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+    for entry in arr {
+        let obj = entry.as_object().ok_or_else(|| {
+            KernelError::PolicyDenied("shader uniform entry must be a JSON object".to_owned())
+        })?;
+        validate_allowed_keys(obj, ALLOWED_UNIFORM_KEYS, "shader uniform entry")?;
+        let name = req_str(obj, "name")?;
+        let ty = req_str(obj, "ty")?;
+        for (label, value) in [("name", name), ("ty", ty)] {
+            if value.trim().is_empty() || value.len() > MAX_SN_SHADER_UNIFORM_STR_BYTES {
+                return Err(KernelError::PolicyDenied(format!(
+                    "shader uniform '{label}' length must be 1..={MAX_SN_SHADER_UNIFORM_STR_BYTES} non-empty bytes"
+                )));
+            }
+            if value
+                .chars()
+                .any(|c| is_disallowed_path_char(c) || c == '\u{202F}')
+            {
+                return Err(KernelError::PolicyDenied(format!(
+                    "shader uniform '{label}' contains disallowed control/BiDi character"
+                )));
+            }
+        }
+        if !is_ascii_shader_ident(name) {
+            return Err(KernelError::PolicyDenied(format!(
+                "shader uniform name '{}' must be an ASCII identifier",
+                super::sanitize_label(name, MAX_SN_SHADER_UNIFORM_STR_BYTES)
+            )));
+        }
+        if !seen_names.insert(name) {
+            return Err(KernelError::PolicyDenied(format!(
+                "duplicate shader uniform name '{}'",
+                super::sanitize_label(name, MAX_SN_SHADER_UNIFORM_STR_BYTES)
+            )));
+        }
+        let offset_bytes = req_u64(obj, "offset_bytes")?;
+        if uniform_bytes == 0 || offset_bytes >= uniform_bytes {
+            return Err(KernelError::PolicyDenied(format!(
+                "shader uniform '{}' offset_bytes {offset_bytes} out of bounds for uniform_bytes {uniform_bytes}",
+                super::sanitize_label(name, MAX_SN_SHADER_UNIFORM_STR_BYTES)
+            )));
+        }
     }
     Ok(())
 }
