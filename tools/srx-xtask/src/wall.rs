@@ -36,12 +36,22 @@ pub const FORBIDDEN_LAYER0_CRATES: &[&str] = &[
 ];
 
 /// `Core 4` crates that have completed Layer 0 extraction (`--no-default-features`, zero `srx-*`).
-pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor", "srx-pty"];
+pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor", "srx-pty", "srx-webview"];
 
 /// Layer 0 fallback redactor hook files checked for `K-INV-12` marker parity.
 pub const LAYER0_HOOK_FILES: &[&str] = &[
     "crates/srx-editor/src/hooks.rs",
     "crates/srx-pty/src/hooks.rs",
+    "crates/srx-webview/src/hooks.rs",
+];
+
+/// Tokens forbidden in non-comment code lines under `crates/srx-webview/src/`.
+pub const FORBIDDEN_WEBVIEW_TOKENS: &[&str] = &[
+    "TrustedChromeVault",
+    "AutofillLease",
+    "autofill_for_trusted_chrome",
+    "store_credential",
+    "eprintln!(",
 ];
 
 /// Canonical `K-INV-12` secret prefixes required in Layer 0 fallback redactors.
@@ -177,7 +187,69 @@ pub fn check_k_inv_12_parity(repo_root: &Path) -> Result<(), String> {
     }
 }
 
-/// Runs `cargo xtask wall check` across `Layer0Pure`, `K-INV-12` parity, and `gui::run_wall`.
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read_dir entry {}: {e}", dir.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files(&path, out)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Scans `crates/srx-webview/src/` code lines (skipping `//` comments) for forbidden vault
+/// custody and unstructured `eprintln!` calls, and confirms `TrustedChromeVault` lives in `srxd`.
+pub fn check_layer1_webview_walls(repo_root: &Path) -> Result<(), String> {
+    let webview_src = repo_root.join("crates/srx-webview/src");
+    let mut files = Vec::new();
+    collect_rs_files(&webview_src, &mut files)?;
+    files.sort();
+    let mut violations = Vec::new();
+    for path in files {
+        let text =
+            fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let rel = path
+            .strip_prefix(repo_root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        for (line_no, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for &token in FORBIDDEN_WEBVIEW_TOKENS {
+                if line.contains(token) {
+                    violations.push(format!(
+                        "{rel}:{} contains forbidden '{token}'",
+                        line_no + 1
+                    ));
+                }
+            }
+        }
+    }
+    let srxd_vault = repo_root.join("crates/srxd/src/vault.rs");
+    let srxd_text = fs::read_to_string(&srxd_vault)
+        .map_err(|e| format!("read {}: {e}", srxd_vault.display()))?;
+    if !srxd_text.contains("pub struct TrustedChromeVault") {
+        violations
+            .push("crates/srxd/src/vault.rs missing 'pub struct TrustedChromeVault'".to_owned());
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Layer1Driver webview wall violation(s):\n  - {}",
+            violations.join("\n  - ")
+        ))
+    }
+}
+
+/// Runs `cargo xtask wall check` across `Layer0Pure`, `Layer1Driver`, `K-INV-12` parity, and `gui::run_wall`.
 pub fn run_check(repo_root: &Path) -> Result<(), String> {
     gui::run_wall(repo_root)?;
     for &pkg in LAYER0_GRADUATED_CRATES {
@@ -196,8 +268,9 @@ pub fn run_check(repo_root: &Path) -> Result<(), String> {
     }
     check_k_inv_12_parity(repo_root)?;
     check_app_submodules_layout(repo_root)?;
+    check_layer1_webview_walls(repo_root)?;
     println!(
-        "OK: unified wall check passed (Layer0Pure=[{}], K-INV-12 parity, K-INV-15 gui wall).",
+        "OK: unified wall check passed (Layer0Pure=[{}], Layer1Driver webview custody wall, app submodules layout, K-INV-12 parity, K-INV-15 gui wall).",
         LAYER0_GRADUATED_CRATES.join(", ")
     );
     Ok(())
@@ -258,16 +331,31 @@ srx-pty v0.0.1 (/repo/crates/srx-pty)
 └── srx-policy v0.0.1 (/repo/crates/srx-policy)
 ";
         assert!(check_layer0_tree_text("srx-pty", pty_with_policy).is_err());
+
+        let clean_webview = "\
+srx-webview v0.0.1 (/repo/crates/srx-webview)
+├── blake3 v1.8.9
+└── miniz_oxide v0.8.9
+";
+        assert!(check_layer0_tree_text("srx-webview", clean_webview).is_ok());
+
+        let webview_with_kit = "\
+srx-webview v0.0.1 (/repo/crates/srx-webview)
+└── srx-kit v0.0.1 (/repo/crates/srx-kit)
+";
+        assert!(check_layer0_tree_text("srx-webview", webview_with_kit).is_err());
     }
 
     #[test]
-    fn k_inv_12_parity_matches_live_repo() {
+    fn k_inv_12_parity_and_webview_walls_match_live_repo() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
             .unwrap_or_else(|| Path::new("."));
         assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-editor"));
         assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-pty"));
+        assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-webview"));
         assert_eq!(check_k_inv_12_parity(repo_root), Ok(()));
+        assert_eq!(check_layer1_webview_walls(repo_root), Ok(()));
     }
 }
