@@ -314,7 +314,7 @@ class MainActivity : FragmentActivity() {
                                         mainHandler.post { quotaRefreshSeq += 1 }
                                     }
                                     is MobileEvent.HostDiscoveryEpochChanged -> {
-                                        if (!tvKiosk) {
+                                        if (!client.tvKiosk) {
                                             mainHandler.post { quotaRefreshSeq += 1 }
                                         }
                                     }

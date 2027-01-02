@@ -92,6 +92,7 @@ import dev.sharbh.app.net.AuthAccountSummaryDto
 import dev.sharbh.app.net.BgTasksSummaryDto
 import dev.sharbh.app.net.ChatSessionDetailResp
 import dev.sharbh.app.net.GatewaySettingsResp
+import dev.sharbh.app.net.HostDiscoveryStatusDto
 import dev.sharbh.app.net.HostProfile
 import dev.sharbh.app.net.ScheduleItem
 import dev.sharbh.app.net.SubagentItem
