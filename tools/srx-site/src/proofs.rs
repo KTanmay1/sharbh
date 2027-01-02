@@ -415,7 +415,7 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
     Act1ProofAnchor {
         title: "Outliner Parser, Durable SRS, Fresh Index & Strict Sidecars",
         commit_ref: "8436aadee",
-        anchor_rel: "crates/srx-editor/src/outliner.rs",
+        anchor_rel: "crates/srx-editor/src/outliner_ade.rs",
         boundary: "Fixes outliner core parser, durable SRS persistence, fresh index refresh, strict sidecars, and CLI parity.",
         local_cmd: "cargo test -p srx-editor",
     },
@@ -450,7 +450,7 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
     Act1ProofAnchor {
         title: "Web Focus Rings, Wide-Glyph Cut Clearing & Replace-All Cursor Mapping",
         commit_ref: "2b89c3a27",
-        anchor_rel: "crates/srx-editor/src/buffer.rs",
+        anchor_rel: "crates/srx-editor/src/lib.rs",
         boundary: "Adds keyboard focus rings for pill and tab labels in srx-web, clears cut wide glyphs, and maps replace-all cursors across edits in srx-editor.",
         local_cmd: "cargo test -p srx-editor",
     },
@@ -1367,7 +1367,7 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
     Act1ProofAnchor {
         title: "Wave 5Z Editor Transforms, srx edit -w Pipe, CSV/TSV Preview, & srx-site Hardening",
         commit_ref: "e69fcca60",
-        anchor_rel: "crates/srx-editor/src/buffer.rs",
+        anchor_rel: "crates/srx-editor/src/lib.rs",
         boundary: "Adds Wave 5Z quote/join/split lines, blake3/slug/regex/base64url codecs, unique/trim selections, cycle brackets, and cut bookmarked lines across srx-editor, srx-kit, UI, TUI, and Web (e69fcca60, 7813aabca), wires srx edit -w OS wait pipe 0x00B0-0x00B2 closing gap #1557 (e557db730, da609b08c), adds CSV/TSV table preview (84583d049), and hardens srx-site CLI validation, asset hashing, and atomic O_NOFOLLOW writes (697707b57).",
         local_cmd: "cargo test -p srx-editor --lib",
     },
@@ -1777,6 +1777,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Adds native step35, laguna, and gpt2 GGUF support in srx-llm (5245dc9ad), adds pure-Rust LaTeX math rendering, bounded CSV/TSV previews, live Tier A PNG viewport with async clickable @eN refs, and Prangri empty-state presenters in srx-ui (841644c30, a8b930072, ecd72bb9b), adds sandbox StderrRingBuffer and editor host store (a2342386c, 763d78816), and bumps mandrh to K38 GICH maintenance IRQ (c412e0872).",
         local_cmd: "cargo test -p srx-llm --lib",
     },
+    Act1ProofAnchor {
+        title: "644 Verified Research Papers (432 PR / 764 Claims), wasmtime 52.0.1, PTC Invariants & Wave 43 Sweep Quartet",
+        commit_ref: "f1fcca0dd",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 12 peer-reviewed T1 validate DOIs to reach 644 verified research papers (432 peer-reviewed, 764 claims; f1fcca0dd), bumps wasmtime from 48.0.12 to 52.0.1 (d241980ca), validates PTC checkpoint invariants and hardens cwasm cache symlink ancestors (db0a08c45), cuts CI over to unified wall check and Core 4 Layer 0 path-linked apps (4091f88c7, b109f210a), and bumps mandrh to K40 (9661ac190) and prangri to M42 (28ff4696b).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "Six-Surface Opt-In Offline Usage Rollups (0x0383), Multicall --app Modes & HashAnchoredAnnotation",
+        commit_ref: "cd197cb60",
+        anchor_rel: "crates/srx-tui/src/lib.rs",
+        boundary: "Wires opt-in offline usage rollups (0x0383) across TUI /auth (cd197cb60), Desktop Providers (f7473a791), Web API and zero-JS SSR card (aae240ebe), Apple and Android mobile bindings (80de8dc04, b81c8fda8), and six-surface docs (31bbe4aa3), adds multicall --app standalone focus modes and offline routing (a89a47153, e601b7065), adds HashAnchoredAnnotation post-rebase re-anchoring (442f330f2), and enforces ConfigSyncScope routing across vault and CRDT sync (7aa99a2f6).",
+        local_cmd: "cargo test -p srx-tui --lib",
+    },
+    Act1ProofAnchor {
+        title: "Unified srx-web /workspace RBAC Workbench, Live SSE Composer & Interactive Rex Elevation",
+        commit_ref: "08ac042bb",
+        anchor_rel: "crates/srx-web/src/lib.rs",
+        boundary: "Unifies /workspace workbench RBAC, dark-theme shell, and /envelopes + /evolution nav in srx-web (08ac042bb, 4005d87b3), wires POST /workspace composer with bounded live follow SSE chat stream (d81c79c4b), drains swarm events on a separate daemon connection (f2ea022c7), converts interactive.css widgets to Rex elevation levels (94ab21ea4), and ports Prangri b1326e80 shadcn kit Wave 1 models into srx-kit (9b0c28e0e, 0f8229106).",
+        local_cmd: "cargo test -p srx-web --lib",
+    },
+    Act1ProofAnchor {
+        title: "Outliner & RSCode Split-Pane Editor Upgrades, Scoped CloudProxy & Native starcoder/bloom/jais GGUF",
+        commit_ref: "6bb2888a8",
+        anchor_rel: "crates/srx-ui/src/lib.rs",
+        boundary: "Ships outliner completion nav, page history, shift-click pin, TUI empty-enter outdent, and web journals stream (6bb2888a8), wires live multi-pane split editor groups (c5599b9b8), drag-to-select, Cmd/Ctrl+Click go-to-definition, middle-click tab close (b4ec7f21e), Zed font zoom and tab cycling (3895e347f), icon-first revealed bars with transient status toast (0e50e2db8), routes serve CloudProxy through scoped srx-proxy (1514569fa), adds native starcoder, bloom, and jais GGUF support (8ca9e1deb), and scopes -c to workspace with read-only plugin DB (3b451fe13).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1823,7 +1851,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 252);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 256);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2138,6 +2166,10 @@ mod tests {
             "srx-lsp and srx-pair",
             "Cyber Sweep",
             "step35, laguna, and gpt2",
+            "644 verified research papers",
+            "0x0383",
+            "/workspace workbench RBAC",
+            "starcoder, bloom, and jais",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }

@@ -21,7 +21,7 @@ Every Sharbh daemon, worker, CLI, GUI, TUI, and extension imports these shared t
 
 `srx-proto` defines pure-Rust data contracts, framed RPC codecs, and trait boundaries under Rust Edition `2024` and Cargo resolver `3`. The workspace targets stable Rust `1.100.x` with a rolling MSRV of `1.92.0+`.
 
-`srx-wit` defines versioned `WASI 0.3` Interface Types (WIT) packages shared between `srx-wasm` (`wasmtime 48.0.x` LTS) and optional `wasmCloud` hosts.
+`srx-wit` defines versioned `WASI 0.3` Interface Types (WIT) packages shared between `srx-wasm` (`wasmtime 52.0.x`) and optional `wasmCloud` hosts.
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
     Daemon["srxd (Immutable Control Plane)"] --> Proto
     Proto --> Uds["Unix Domain Socket (client, worker, admin) or Named Pipe"]
     Proto --> Ring["SCM_RIGHTS Sealed SHM Ring (Payloads over 64 KiB)"]
-    Wasm["srx-wasm (wasmtime 48.0.x LTS)"] --> Wit["srx-wit (WASI 0.3 async future and stream)"]
+    Wasm["srx-wasm (wasmtime 52.0.x)"] --> Wit["srx-wit (WASI 0.3 async future and stream)"]
     Cloud["Optional wasmCloud Host"] --> Wit
     Wit --> Proto
 ```
@@ -2082,7 +2082,7 @@ CI executes every gate below before any commit lands on `main`.
 | Dependency wall | `srx-proto` crate graph (`--no-default-features` and `--all-features`) | `cargo tree` | Zero LLM, K8s, UI, SQLite, or `openssl-sys` crates |
 | License wall | All dependencies of `srx-proto` and `srx-wit` | `cargo-deny` | Only allowlisted SPDX expressions appear |
 | `unsafe` audit | Core `srx-proto` crate modules | `rustc` `#![forbid(unsafe_code)]` | Zero `unsafe` blocks outside audited OS leaf crate |
-| WIT validation | `srx-wit` package compilation and `wasmtime 48.0.x` bindgen | `wit-component` + `wasm-tools` | Clean `WASI 0.3` `async` component instantiation |
+| WIT validation | `srx-wit` package compilation and `wasmtime 52.0.x` bindgen | `wit-component` + `wasm-tools` | Clean `WASI 0.3` `async` component instantiation |
 | Peer auth injection | Wrong UID, forged `pid`, missing `socketpair` token, symlinked socket path | Integration harness | Every spoof fails closed with typed `ProtoError` |
 | SHM fault injection | Truncated `memfd`, missing `F_SEAL_GROW`, oversized `fd_count > 4`, ring full | Integration harness | Zero `SIGBUS`, zero overwrite, clean error return |
 | Secret leak scan | `Debug` output, logs, panic hooks, env dump, disk temp dir | Integration harness | Zero `CapabilityToken` or `ReconnectSecret` bytes found |

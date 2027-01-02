@@ -150,7 +150,7 @@ Each count is cumulative from `0A` to the column. `srx-proxy` and `srx-jail` com
 ### Multi-Protocol Live Runtime Status ([ADR-0035](../adr/0035-protocols.md))
 
 * **Completed Waves `0`, `1A`, `1B`, `2A`, and `2B`:** Record `CapFlags::PROTOCOL_WAVE1_V1` (`1 << 39`) and `CapFlags::PROTOCOL_WAVE2_V1` (`1 << 40`). Keep official `srx acp` and live `srxd` ACP relay.
-* **Completed `v0.2.0` and `v0.4.0` modules:** Land `srx-webview` `ui://` HTML bridge, zero-`protoc` binary `.scip` decoder, pure-Rust `SharbhLspServer`, `A2A v1.0`, `AG-UI` SSE, Git 3.0 binary reftable reader (`srx-vcs`), RFC 9114 HTTP/3 and WebTransport framing (`srx-relay`), `WASI 0.3` dual-world negotiation (`srx-wit`), and `wasmtime 48.0.12` `aot-wasmtime` (`srx-wasm`).
+* **Completed `v0.2.0` and `v0.4.0` modules:** Land `srx-webview` `ui://` HTML bridge, zero-`protoc` binary `.scip` decoder, pure-Rust `SharbhLspServer`, `A2A v1.0`, `AG-UI` SSE, Git 3.0 binary reftable reader (`srx-vcs`), RFC 9114 HTTP/3 and WebTransport framing (`srx-relay`), `WASI 0.3` dual-world negotiation (`srx-wit`), and `wasmtime 52.0.1` `aot-wasmtime` (`srx-wasm`).
 * **Layer mapping:** `srx-mcp`, `srx-index`, and `srx-debug` ship in `v0.2.0`. `srx-telemetry` ships in `v0.3.0`. `srx-wasm` and `srx-wit` ship in `v0.4.0`.
 * **Optional QUIC transport:** `srx-relay` ships optional feature `quic-quinn` (`quinn` `0.11`, `rustls` `0.23`, and `ring`) for TLS 1.3 ALPN `h3` WebTransport datagrams. Default builds keep zero QUIC dependencies.
 * **Live protocol surface:** `srxd` hosts `0x0360..=0x0362` RPCs. `srx-tui`, `srx-ui`, `srx-web`, `srx`, and `srx-relay` (`/api/v1/protocols/*`) read state, and `srx-agent` and `srx-index` send live updates.
