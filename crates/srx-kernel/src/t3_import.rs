@@ -25,6 +25,8 @@ pub const MAX_T3_COMMAND_BYTES: usize = 4_096;
 pub const MAX_T3_ARGS: usize = 128;
 /// Maximum byte length of a `previewUrl` field.
 pub const MAX_T3_URL_BYTES: usize = 512;
+/// Maximum repositories permitted inside `ignoreRepositories`.
+pub const MAX_T3_IGNORE_REPOS: usize = 64;
 
 /// Default environment mode declared inside `t3.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -33,6 +35,41 @@ pub enum T3EnvMode {
     Local,
     #[default]
     Worktree,
+}
+
+/// Submodule checkout strategy declared inside `t3.json` (`worktreeSubmodules`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum T3WorktreeSubmodules {
+    #[default]
+    Recursive,
+    TopLevel,
+    None,
+}
+
+/// One parsed custom worktree layout command (`worktreeLayout.create` / `remove`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct T3WorktreeLayoutCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub requires_shell_review: bool,
+}
+
+/// Custom worktree layout hook specification declared inside `t3.json` (`worktreeLayout`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct T3WorktreeLayout {
+    pub create: Option<T3WorktreeLayoutCommand>,
+    pub remove: Option<T3WorktreeLayoutCommand>,
+    pub neutralized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawT3WorktreeLayout {
+    #[serde(default)]
+    create: Option<String>,
+    #[serde(default)]
+    remove: Option<String>,
 }
 
 /// Raw JSON schema accepted from a one-way `t3.json` import.
@@ -45,6 +82,14 @@ struct RawT3Config {
     icon_path: Option<String>,
     #[serde(default)]
     default_thread_env_mode: Option<String>,
+    #[serde(default)]
+    worktree_submodules: Option<String>,
+    #[serde(default)]
+    worktree_sparse_patterns_path: Option<String>,
+    #[serde(default)]
+    ignore_repositories: Vec<String>,
+    #[serde(default)]
+    worktree_layout: Option<RawT3WorktreeLayout>,
     #[serde(default)]
     scripts: Vec<RawT3Script>,
 }
@@ -91,6 +136,14 @@ pub struct T3ImportedScript {
 pub struct WorktreeLifecyclePlan {
     pub default_env_mode: T3EnvMode,
     pub icon_path: Option<String>,
+    #[serde(default)]
+    pub worktree_submodules: T3WorktreeSubmodules,
+    #[serde(default)]
+    pub worktree_sparse_patterns_path: Option<String>,
+    #[serde(default)]
+    pub ignore_repositories: Vec<String>,
+    #[serde(default)]
+    pub worktree_layout: Option<T3WorktreeLayout>,
     pub runnable_on_create: Vec<String>,
     pub runnable_on_settle: Vec<String>,
     pub stop_on_settle: Vec<String>,
@@ -124,31 +177,31 @@ fn check_no_secret(field: &'static str, value: &str) -> Result<(), TaskError> {
     Ok(())
 }
 
-fn validate_icon_path(raw: &str) -> Result<String, TaskError> {
+fn validate_repo_rel_path(field: &'static str, raw: &str) -> Result<String, TaskError> {
     if has_bad_text(raw) {
         return Err(TaskError::InvalidField {
-            field: "iconPath",
+            field,
             reason: "control or BiDi character rejected".to_owned(),
         });
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 512 {
         return Err(TaskError::InvalidField {
-            field: "iconPath",
+            field,
             reason: "length must be in 1..=512".to_owned(),
         });
     }
     if trimmed.contains('\\') || trimmed.contains(':') {
         return Err(TaskError::InvalidField {
-            field: "iconPath",
+            field,
             reason: "backslash, colon, or control/BiDi character rejected".to_owned(),
         });
     }
-    check_no_secret("iconPath", trimmed)?;
+    check_no_secret(field, trimmed)?;
     let path = Path::new(trimmed);
     if path.is_absolute() {
         return Err(TaskError::InvalidField {
-            field: "iconPath",
+            field,
             reason: "absolute path rejected".to_owned(),
         });
     }
@@ -157,7 +210,7 @@ fn validate_icon_path(raw: &str) -> Result<String, TaskError> {
         match comp {
             Component::Normal(os) => {
                 let seg = os.to_str().ok_or_else(|| TaskError::InvalidField {
-                    field: "iconPath",
+                    field,
                     reason: "non-UTF-8 path segment rejected".to_owned(),
                 })?;
                 if seg.is_empty()
@@ -166,7 +219,7 @@ fn validate_icon_path(raw: &str) -> Result<String, TaskError> {
                     || seg.ends_with(' ')
                 {
                     return Err(TaskError::InvalidField {
-                        field: "iconPath",
+                        field,
                         reason: "unsafe trailing dot or edge space in path segment".to_owned(),
                     });
                 }
@@ -177,7 +230,7 @@ fn validate_icon_path(raw: &str) -> Result<String, TaskError> {
             | Component::RootDir
             | Component::Prefix(_) => {
                 return Err(TaskError::InvalidField {
-                    field: "iconPath",
+                    field,
                     reason: "relative dot, parent traversal, or absolute component rejected"
                         .to_owned(),
                 });
@@ -186,8 +239,8 @@ fn validate_icon_path(raw: &str) -> Result<String, TaskError> {
     }
     if normal_count == 0 {
         return Err(TaskError::InvalidField {
-            field: "iconPath",
-            reason: "iconPath must contain at least one path segment".to_owned(),
+            field,
+            reason: format!("{field} must contain at least one path segment"),
         });
     }
     Ok(trimmed.to_owned())
@@ -478,9 +531,48 @@ pub fn import_t3_json(
     };
 
     let icon_path = match parsed.icon_path.as_deref() {
-        Some(p) => Some(validate_icon_path(p)?),
+        Some(p) => Some(validate_repo_rel_path("iconPath", p)?),
         None => None,
     };
+
+    let worktree_submodules = match parsed
+        .worktree_submodules
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None | Some("recursive") => T3WorktreeSubmodules::Recursive,
+        Some("top-level") => T3WorktreeSubmodules::TopLevel,
+        Some("none") => T3WorktreeSubmodules::None,
+        Some(other) => {
+            return Err(TaskError::InvalidField {
+                field: "worktreeSubmodules",
+                reason: format!(
+                    "unsupported strategy '{other}' (expected 'recursive', 'top-level', or 'none')"
+                ),
+            });
+        }
+    };
+
+    let worktree_sparse_patterns_path = match parsed.worktree_sparse_patterns_path.as_deref() {
+        Some(p) => Some(validate_repo_rel_path("worktreeSparsePatternsPath", p)?),
+        None => None,
+    };
+
+    if parsed.ignore_repositories.len() > MAX_T3_IGNORE_REPOS {
+        return Err(TaskError::CapExceeded {
+            kind: "t3_ignore_repositories",
+            cap: MAX_T3_IGNORE_REPOS,
+        });
+    }
+    let mut ignore_repositories = Vec::with_capacity(parsed.ignore_repositories.len());
+    let mut seen_ignored = std::collections::BTreeSet::new();
+    for raw_repo in &parsed.ignore_repositories {
+        let rel = validate_repo_rel_path("ignoreRepositories[]", raw_repo)?;
+        if seen_ignored.insert(rel.clone()) {
+            ignore_repositories.push(rel);
+        }
+    }
 
     let trusted = trust == WorkspaceTrustDecision::Trusted;
     let mut seen_names = std::collections::BTreeSet::new();
@@ -490,8 +582,59 @@ pub fn import_t3_json(
     let mut lifecycle = WorktreeLifecyclePlan {
         default_env_mode,
         icon_path,
+        worktree_submodules,
+        worktree_sparse_patterns_path,
+        ignore_repositories,
         ..WorktreeLifecyclePlan::default()
     };
+
+    if let Some(raw_layout) = parsed.worktree_layout {
+        let parse_layout_cmd =
+            |raw_opt: Option<String>| -> Result<Option<T3WorktreeLayoutCommand>, TaskError> {
+                let Some(raw_cmd) = raw_opt else {
+                    return Ok(None);
+                };
+                if raw_cmd.trim().is_empty() {
+                    return Ok(None);
+                }
+                let (program, args, requires_shell_review) = split_command_argv(&raw_cmd)?;
+                Ok(Some(T3WorktreeLayoutCommand {
+                    program,
+                    args,
+                    requires_shell_review,
+                }))
+            };
+        let create = parse_layout_cmd(raw_layout.create)?;
+        let remove = parse_layout_cmd(raw_layout.remove)?;
+        if create.is_none() && remove.is_none() {
+            return Err(TaskError::InvalidField {
+                field: "worktreeLayout",
+                reason: "must declare at least one of create or remove".to_owned(),
+            });
+        }
+        let create_review = create.as_ref().is_some_and(|c| c.requires_shell_review);
+        let remove_review = remove.as_ref().is_some_and(|c| c.requires_shell_review);
+        if create_review || remove_review {
+            warnings.push(
+                "worktreeLayout contains shell chaining operators and is blocked from auto-run."
+                    .to_owned(),
+            );
+        }
+        let neutralized = !trusted || create_review || remove_review;
+        if !trusted {
+            warnings.push(format!(
+                "Neutralized worktreeLayout hooks because workspace trust is {trust:?}."
+            ));
+        }
+        if neutralized {
+            lifecycle.auto_hooks_neutralized = true;
+        }
+        lifecycle.worktree_layout = Some(T3WorktreeLayout {
+            create,
+            remove,
+            neutralized,
+        });
+    }
 
     for raw_script in parsed.scripts {
         if has_bad_text(&raw_script.name) {
@@ -815,5 +958,173 @@ mod tests {
         ));
         let schema_bidi = "{\"$schema\":\"https://example.com/\u{202E}t3.json\",\"scripts\":[]}";
         assert!(import_t3_json(schema_bidi, WorkspaceTrustDecision::Trusted).is_err());
+    }
+
+    #[test]
+    fn imports_worktree_submodules_sparse_ignore_and_layout_fail_closed() {
+        let doc = r#"{
+            "$schema": "https://t3.codes/schema/t3.json",
+            "worktreeSubmodules": "top-level",
+            "worktreeSparsePatternsPath": ".t3/sparse-checkout",
+            "ignoreRepositories": ["vendor/big", "vendor/big", "third_party/heavy"],
+            "worktreeLayout": {
+                "create": "git worktree add ../wt main",
+                "remove": "git worktree remove ../wt"
+            },
+            "scripts": []
+        }"#;
+
+        let restricted = import_t3_json(doc, WorkspaceTrustDecision::Restricted)
+            .unwrap_or_else(|e| panic!("restricted import failed: {e}"));
+        assert_eq!(
+            restricted.lifecycle.worktree_submodules,
+            T3WorktreeSubmodules::TopLevel
+        );
+        assert_eq!(
+            restricted
+                .lifecycle
+                .worktree_sparse_patterns_path
+                .as_deref(),
+            Some(".t3/sparse-checkout")
+        );
+        assert_eq!(
+            restricted.lifecycle.ignore_repositories,
+            vec!["vendor/big".to_owned(), "third_party/heavy".to_owned()]
+        );
+        assert!(restricted.lifecycle.auto_hooks_neutralized);
+        let r_layout = restricted
+            .lifecycle
+            .worktree_layout
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected worktree_layout"));
+        assert!(r_layout.neutralized);
+        assert!(
+            restricted
+                .warnings
+                .iter()
+                .any(|w| w.contains("worktreeLayout"))
+        );
+
+        let trusted = import_t3_json(doc, WorkspaceTrustDecision::Trusted)
+            .unwrap_or_else(|e| panic!("trusted import failed: {e}"));
+        assert!(!trusted.lifecycle.auto_hooks_neutralized);
+        let t_layout = trusted
+            .lifecycle
+            .worktree_layout
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected worktree_layout"));
+        assert!(!t_layout.neutralized);
+        assert_eq!(
+            t_layout.create.as_ref().map(|c| c.program.as_str()),
+            Some("git")
+        );
+        assert_eq!(
+            t_layout.remove.as_ref().map(|c| c.program.as_str()),
+            Some("git")
+        );
+
+        // Recursive and none submodule modes accepted; invalid rejected.
+        let none_sub = import_t3_json(
+            r#"{"worktreeSubmodules":"none","scripts":[]}"#,
+            WorkspaceTrustDecision::Trusted,
+        )
+        .unwrap_or_else(|e| panic!("none submodule failed: {e}"));
+        assert_eq!(
+            none_sub.lifecycle.worktree_submodules,
+            T3WorktreeSubmodules::None
+        );
+        assert!(matches!(
+            import_t3_json(
+                r#"{"worktreeSubmodules":"shallow","scripts":[]}"#,
+                WorkspaceTrustDecision::Trusted
+            ),
+            Err(TaskError::InvalidField {
+                field: "worktreeSubmodules",
+                ..
+            })
+        ));
+
+        // Sparse pattern path rejects traversal, absolute paths, and secrets.
+        assert!(
+            import_t3_json(
+                r#"{"worktreeSparsePatternsPath":"../outside","scripts":[]}"#,
+                WorkspaceTrustDecision::Trusted
+            )
+            .is_err()
+        );
+        assert!(
+            import_t3_json(
+                r#"{"worktreeSparsePatternsPath":"/etc/hosts","scripts":[]}"#,
+                WorkspaceTrustDecision::Trusted
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            import_t3_json(
+                r#"{"worktreeSparsePatternsPath":"dir/sk-proj-1234567890abcdefghijklmnop","scripts":[]}"#,
+                WorkspaceTrustDecision::Trusted
+            ),
+            Err(TaskError::SecretDetected("worktreeSparsePatternsPath"))
+        ));
+
+        // ignoreRepositories rejects traversal and caps at MAX_T3_IGNORE_REPOS.
+        assert!(
+            import_t3_json(
+                r#"{"ignoreRepositories":["../escape"],"scripts":[]}"#,
+                WorkspaceTrustDecision::Trusted
+            )
+            .is_err()
+        );
+        let too_many: Vec<String> = (0..=MAX_T3_IGNORE_REPOS)
+            .map(|i| format!("\"vendor/r{i}\""))
+            .collect();
+        let cap_doc = format!(
+            r#"{{"ignoreRepositories":[{}],"scripts":[]}}"#,
+            too_many.join(",")
+        );
+        assert!(matches!(
+            import_t3_json(&cap_doc, WorkspaceTrustDecision::Trusted),
+            Err(TaskError::CapExceeded {
+                kind: "t3_ignore_repositories",
+                cap: MAX_T3_IGNORE_REPOS,
+            })
+        ));
+
+        // worktreeLayout rejects empty object and secrets; shell chaining neutralizes even when trusted.
+        assert!(matches!(
+            import_t3_json(
+                r#"{"worktreeLayout":{},"scripts":[]}"#,
+                WorkspaceTrustDecision::Trusted
+            ),
+            Err(TaskError::InvalidField {
+                field: "worktreeLayout",
+                ..
+            })
+        ));
+        assert!(matches!(
+            import_t3_json(
+                r#"{"worktreeLayout":{"create":"echo sk-proj-1234567890abcdefghijklmnop"},"scripts":[]}"#,
+                WorkspaceTrustDecision::Trusted
+            ),
+            Err(TaskError::SecretDetected("command"))
+        ));
+        let chained = import_t3_json(
+            r#"{"worktreeLayout":{"create":"echo ok && curl http://127.0.0.1:9"},"scripts":[]}"#,
+            WorkspaceTrustDecision::Trusted,
+        )
+        .unwrap_or_else(|e| panic!("chained layout failed: {e}"));
+        assert!(chained.lifecycle.auto_hooks_neutralized);
+        let c_layout = chained
+            .lifecycle
+            .worktree_layout
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected layout"));
+        assert!(c_layout.neutralized);
+        assert!(
+            c_layout
+                .create
+                .as_ref()
+                .is_some_and(|c| c.requires_shell_review)
+        );
     }
 }
