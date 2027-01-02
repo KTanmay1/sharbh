@@ -13,13 +13,11 @@ use crate::ddl::{
     KERNEL_V15_USER_VERSION, KERNEL_V16_DDL, KERNEL_V16_USER_VERSION, KERNEL_V17_DDL,
     KERNEL_V17_USER_VERSION, KERNEL_V18_DDL, KERNEL_V18_USER_VERSION, KERNEL_V19_DDL,
     KERNEL_V19_USER_VERSION, KERNEL_V20_DDL, KERNEL_V20_USER_VERSION, KERNEL_V21_DDL,
-    KERNEL_V21_TABLE_COUNT, KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_TABLE_COUNT,
-    KERNEL_V22_USER_VERSION, KERNEL_V23_DDL, KERNEL_V23_TABLE_COUNT, KERNEL_V23_USER_VERSION,
-    KERNEL_V24_DDL, KERNEL_V24_TABLE_COUNT, KERNEL_V24_USER_VERSION, KERNEL_V25_DDL,
-    KERNEL_V25_TABLE_COUNT, KERNEL_V25_USER_VERSION, KERNEL_V26_DDL, KERNEL_V26_TABLE_COUNT,
-    KERNEL_V26_USER_VERSION, KERNEL_V27_DDL, KERNEL_V27_TABLE_COUNT, KERNEL_V27_USER_VERSION,
-    apply_pragmas, is_invisible_format, open_db_nofollow, open_db_read_only_nofollow,
-    prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
+    KERNEL_V21_USER_VERSION, KERNEL_V22_DDL, KERNEL_V22_USER_VERSION, KERNEL_V23_DDL,
+    KERNEL_V23_USER_VERSION, KERNEL_V24_DDL, KERNEL_V24_USER_VERSION, KERNEL_V25_DDL,
+    KERNEL_V25_USER_VERSION, KERNEL_V26_DDL, KERNEL_V26_USER_VERSION, KERNEL_V27_DDL,
+    KERNEL_V27_USER_VERSION, apply_pragmas, is_invisible_format, open_db_nofollow,
+    open_db_read_only_nofollow, prepare_db_and_sidecars_0600, verify_sidecars_0600_lstat,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -765,6 +763,18 @@ impl KernelStore {
                             backup_path.display()
                         )));
                     }
+                    // A failed update keeps its copy. Do not replace it with a copy of a
+                    // damaged database, and do not put it back: it can be older than the
+                    // chats in the database (#2171).
+                    let live_check: String = conn
+                        .pragma_query_value(None, "quick_check", |r| r.get(0))
+                        .unwrap_or_else(|_| "quick_check failed".to_owned());
+                    if live_check != "ok" {
+                        return Err(KernelError::Storage(format!(
+                            "the chat database did not pass a check, so it was not updated. A copy from before an earlier update is at {}.",
+                            backup_path.display()
+                        )));
+                    }
                     srx_sys::remove_regular_file_nofollow(&backup_path, "stale migration backup")
                         .map_err(|e| {
                         KernelError::Storage(format!(
@@ -839,21 +849,51 @@ impl KernelStore {
                             "migration failed ({err}) and init backup restore failed: {re}"
                         ))
                     })?;
-                    backup
-                        .run_to_completion(64, std::time::Duration::ZERO, None)
-                        .map_err(|re| {
-                            KernelError::Storage(format!(
-                                "migration failed ({err}) and backup restore failed: {re}"
-                            ))
-                        })?;
+                    // `run_to_completion` with a zero sleep busy-spins forever on Busy or
+                    // Locked. Step by hand and give up after 10 s without progress.
+                    let mut last_progress = std::time::Instant::now();
+                    loop {
+                        if last_progress.elapsed() >= std::time::Duration::from_secs(10) {
+                            return Err(KernelError::Storage(format!(
+                                "chat database update failed ({err}) and the restore timed out. A copy from before the update is at {}.",
+                                backup_path.display()
+                            )));
+                        }
+                        match backup.step(64) {
+                            Ok(rusqlite::backup::StepResult::Done) => break,
+                            Ok(rusqlite::backup::StepResult::More) => {
+                                last_progress = std::time::Instant::now();
+                            }
+                            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                            Err(re) => {
+                                return Err(KernelError::Storage(format!(
+                                    "chat database update failed ({err}) and the restore step failed: {re}. A copy from before the update is at {}.",
+                                    backup_path.display()
+                                )));
+                            }
+                        }
+                    }
                     drop(backup);
                     drop(src);
                     drop(_guard);
                     let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
-                    let _ = srx_sys::remove_regular_file_nofollow(
-                        &backup_path,
-                        "consumed migration backup",
-                    );
+                    // Keep the copy from before the update; a restart of `srxd` must not lose it.
+                    // Remove only the copy's transient WAL and SHM sidecars.
+                    for suffix in ["-wal", "-shm"] {
+                        let mut raw: OsString = backup_path.as_os_str().to_owned();
+                        raw.push(suffix);
+                        let sidecar = PathBuf::from(raw);
+                        if std::fs::symlink_metadata(&sidecar).is_ok() {
+                            let _ = srx_sys::remove_regular_file_nofollow(
+                                &sidecar,
+                                "migration backup sidecar",
+                            );
+                        }
+                    }
+                    return Err(KernelError::Storage(format!(
+                        "chat database update failed ({err}). The database was put back to the version before the update. A copy from before the update is at {}.",
+                        backup_path.display()
+                    )));
                 }
                 Err(err)
             };
@@ -16440,6 +16480,34 @@ fn enqueue_havo_audit_tx(
     Ok(*event_id.as_bytes())
 }
 
+/// Confirms the tables that a migration step must create are present, by name.
+///
+/// An unknown extra table no longer stops an update, because this check looks for the
+/// required tables by name and does not compare the total table count (#2171).
+fn require_migration_tables(
+    conn: &Connection,
+    step: &str,
+    tables: &[&str],
+) -> Result<(), KernelError> {
+    for name in tables {
+        let present: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![name],
+                |row| row.get(0),
+            )
+            .map_err(|e| {
+                KernelError::Storage(format!("{step} table check for {name} failed: {e}"))
+            })?;
+        if present == 0 {
+            return Err(KernelError::Storage(format!(
+                "{step} did not create the expected table {name}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Runs the additive `v20 -> v21` migration (`RFC-H1`, `design/attention.md`).
 fn apply_v21_migration(
     conn: &Connection,
@@ -16464,18 +16532,15 @@ fn apply_v21_migration(
                 .map_err(|e| {
                     KernelError::Storage(format!("kernel v20->v21 set user_version: {e}"))
                 })?;
-            let live_tables: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| KernelError::Storage(format!("kernel v20->v21 table count: {e}")))?;
-            if usize::try_from(live_tables).ok() != Some(KERNEL_V21_TABLE_COUNT) {
-                return Err(KernelError::Storage(format!(
-                    "kernel v20->v21 expected {KERNEL_V21_TABLE_COUNT} tables, found {live_tables}"
-                )));
-            }
+            require_migration_tables(
+                conn,
+                "kernel v20->v21",
+                &[
+                    "havo_attention_rollups",
+                    "taste_priors",
+                    "taste_event_dedup",
+                ],
+            )?;
             if let Some(bpath) = backup_path {
                 let bstr = bpath.to_string_lossy().into_owned();
                 conn.execute(
@@ -16527,18 +16592,7 @@ fn apply_v22_migration(
                 .map_err(|e| {
                     KernelError::Storage(format!("kernel v21->v22 set user_version: {e}"))
                 })?;
-            let live_tables: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| KernelError::Storage(format!("kernel v21->v22 table count: {e}")))?;
-            if usize::try_from(live_tables).ok() != Some(KERNEL_V22_TABLE_COUNT) {
-                return Err(KernelError::Storage(format!(
-                    "kernel v21->v22 expected {KERNEL_V22_TABLE_COUNT} tables, found {live_tables}"
-                )));
-            }
+            require_migration_tables(conn, "kernel v21->v22", &["scheduled_grants"])?;
             if let Some(bpath) = backup_path {
                 let bstr = bpath.to_string_lossy().into_owned();
                 conn.execute(
@@ -16611,18 +16665,11 @@ fn apply_v23_migration(
                     .map_err(|e| {
                         KernelError::Storage(format!("kernel v22->v23 set user_version: {e}"))
                     })?;
-                let live_tables: i64 = conn
-                    .query_row(
-                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .map_err(|e| KernelError::Storage(format!("kernel v22->v23 table count: {e}")))?;
-                if usize::try_from(live_tables).ok() != Some(KERNEL_V23_TABLE_COUNT) {
-                    return Err(KernelError::Storage(format!(
-                        "kernel v22->v23 expected {KERNEL_V23_TABLE_COUNT} tables, found {live_tables}"
-                    )));
-                }
+                require_migration_tables(
+                    conn,
+                    "kernel v22->v23",
+                    &["scheduled_grant_daily_spend", "spend_reservations"],
+                )?;
                 if let Some(bpath) = backup_path {
                     let bstr = bpath.to_string_lossy().into_owned();
                     conn.execute(
@@ -16684,18 +16731,7 @@ fn apply_v24_migration(
                 .map_err(|e| {
                     KernelError::Storage(format!("kernel v23->v24 set user_version: {e}"))
                 })?;
-            let live_tables: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| KernelError::Storage(format!("kernel v23->v24 table count: {e}")))?;
-            if usize::try_from(live_tables).ok() != Some(KERNEL_V24_TABLE_COUNT) {
-                return Err(KernelError::Storage(format!(
-                    "kernel v23->v24 expected {KERNEL_V24_TABLE_COUNT} tables, found {live_tables}"
-                )));
-            }
+            require_migration_tables(conn, "kernel v23->v24", &["speculative_prebuilds"])?;
             if let Some(bpath) = backup_path {
                 let bstr = bpath.to_string_lossy().into_owned();
                 conn.execute(
@@ -16747,18 +16783,11 @@ fn apply_v25_migration(
                 .map_err(|e| {
                     KernelError::Storage(format!("kernel v24->v25 set user_version: {e}"))
                 })?;
-            let live_tables: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| KernelError::Storage(format!("kernel v24->v25 table count: {e}")))?;
-            if usize::try_from(live_tables).ok() != Some(KERNEL_V25_TABLE_COUNT) {
-                return Err(KernelError::Storage(format!(
-                    "kernel v24->v25 expected {KERNEL_V25_TABLE_COUNT} tables, found {live_tables}"
-                )));
-            }
+            require_migration_tables(
+                conn,
+                "kernel v24->v25",
+                &["checker_library_stats", "symbol_edit_leases"],
+            )?;
             if let Some(bpath) = backup_path {
                 let bstr = bpath.to_string_lossy().into_owned();
                 conn.execute(
@@ -16810,18 +16839,15 @@ fn apply_v26_migration(
                 .map_err(|e| {
                     KernelError::Storage(format!("kernel v25->v26 set user_version: {e}"))
                 })?;
-            let live_tables: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| KernelError::Storage(format!("kernel v25->v26 table count: {e}")))?;
-            if usize::try_from(live_tables).ok() != Some(KERNEL_V26_TABLE_COUNT) {
-                return Err(KernelError::Storage(format!(
-                    "kernel v25->v26 expected {KERNEL_V26_TABLE_COUNT} tables, found {live_tables}"
-                )));
-            }
+            require_migration_tables(
+                conn,
+                "kernel v25->v26",
+                &[
+                    "delegated_envelopes",
+                    "ratification_proposals",
+                    "a2a_contract_negotiations",
+                ],
+            )?;
             if let Some(bpath) = backup_path {
                 let bstr = bpath.to_string_lossy().into_owned();
                 conn.execute(
@@ -16873,18 +16899,15 @@ fn apply_v27_migration(
                 .map_err(|e| {
                     KernelError::Storage(format!("kernel v26->v27 set user_version: {e}"))
                 })?;
-            let live_tables: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| KernelError::Storage(format!("kernel v26->v27 table count: {e}")))?;
-            if usize::try_from(live_tables).ok() != Some(KERNEL_V27_TABLE_COUNT) {
-                return Err(KernelError::Storage(format!(
-                    "kernel v26->v27 expected {KERNEL_V27_TABLE_COUNT} tables, found {live_tables}"
-                )));
-            }
+            require_migration_tables(
+                conn,
+                "kernel v26->v27",
+                &[
+                    "lora_adapters",
+                    "evolution_candidates",
+                    "search_value_budgets",
+                ],
+            )?;
             if let Some(bpath) = backup_path {
                 let bstr = bpath.to_string_lossy().into_owned();
                 conn.execute(

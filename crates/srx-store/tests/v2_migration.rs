@@ -105,10 +105,20 @@ fn failed_v1_to_v2_migration_restores_original_v1_backup() -> Result<(), Box<dyn
     let res = KernelStore::open_at(&db_path, 500_000);
     assert!(res.is_err());
     assert!(
-        !bak_path.exists(),
-        "consumed backup file should be removed after Backup API restore: {}",
+        bak_path.exists(),
+        "copy from before the update must be kept after a failed migration: {}",
         bak_path.display()
     );
+    for suffix in ["-wal", "-shm"] {
+        let mut raw = std::ffi::OsString::from(bak_path.as_os_str());
+        raw.push(suffix);
+        let sidecar = std::path::PathBuf::from(raw);
+        assert!(
+            !sidecar.exists(),
+            "kept backup must not leave a {suffix} sidecar: {}",
+            sidecar.display()
+        );
+    }
 
     // Reopen raw DB and verify original v1 schema and row remain intact.
     let conn = Connection::open(&db_path)?;
@@ -120,6 +130,82 @@ fn failed_v1_to_v2_migration_restores_original_v1_backup() -> Result<(), Box<dyn
         |r| r.get(0),
     )?;
     assert_eq!(val, "intact");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn unknown_extra_table_does_not_block_migration() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("extratable")?;
+    let db_path = dir.join("srx-kernel.db");
+    {
+        let conn = Connection::open(&db_path)?;
+        conn.execute_batch(&format!(
+            "{KERNEL_V1_DDL}\n\
+             CREATE TABLE my_extra_table (id INTEGER PRIMARY KEY);\n\
+             PRAGMA user_version = {KERNEL_V1_USER_VERSION};"
+        ))?;
+    }
+
+    // An unknown extra table must not stop the migration to the current schema (#2171).
+    let store = KernelStore::open_at(&db_path, 500_000)?;
+    assert_eq!(store.user_version()?, KERNEL_SCHEMA_VERSION);
+    drop(store);
+
+    let conn = Connection::open(&db_path)?;
+    let present: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'my_extra_table'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(present, 1, "unknown extra table must survive the migration");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn damaged_database_stops_the_update_and_keeps_the_earlier_copy()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("damagedkeep")?;
+    let db_path = dir.join("srx-kernel.db");
+    {
+        let conn = Connection::open(&db_path)?;
+        conn.execute_batch(&format!(
+            "{KERNEL_V1_DDL}\n\
+             CREATE TABLE my_rows (id INTEGER PRIMARY KEY, body TEXT);\n\
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)\n\
+             INSERT INTO my_rows SELECT i, hex(zeroblob(400)) FROM n;\n\
+             PRAGMA user_version = {KERNEL_V1_USER_VERSION};"
+        ))?;
+    }
+    // A failed update left this copy. It can be older than the chats in the database.
+    let bak_path = migration_backup_path(&db_path);
+    std::fs::copy(&db_path, &bak_path)?;
+    let copy = std::fs::read(&bak_path)?;
+    let mut raw = std::fs::read(&db_path)?;
+    // Damage one page with rows. The header stays good, so the file still opens.
+    let page = raw.len() / 4096 * 3 / 4 * 4096;
+    raw[page..page + 4096].fill(0xFF);
+    std::fs::write(&db_path, &raw)?;
+
+    let err = match KernelStore::open_at(&db_path, 500_000) {
+        Ok(_) => return Err("a damaged database must not be updated".into()),
+        Err(err) => err.to_string(),
+    };
+    assert!(err.contains("did not pass a check"), "{err}");
+    assert!(err.contains(".bak"), "the error must name the copy: {err}");
+    assert!(
+        std::fs::read(&bak_path)? == copy,
+        "the earlier copy must not change"
+    );
+    assert!(
+        std::fs::read(&db_path)?[page..page + 4096]
+            .iter()
+            .all(|b| *b == 0xFF),
+        "the copy must not replace the database"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
