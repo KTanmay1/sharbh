@@ -380,6 +380,7 @@ impl SharbhDesktopView {
                                 let el = crate::gpui::math::render_inline_math_text(
                                     text,
                                     chrome,
+                                    divider,
                                     chip_r,
                                     "preview",
                                     &mut inline_math_idx,
@@ -398,6 +399,7 @@ impl SharbhDesktopView {
                                     text_panel.child(crate::gpui::math::render_inline_math_text(
                                         text,
                                         chrome,
+                                        divider,
                                         chip_r,
                                         "preview",
                                         &mut inline_math_idx,
@@ -420,6 +422,7 @@ impl SharbhDesktopView {
                                         .child(crate::gpui::math::render_inline_math_text(
                                             text,
                                             chrome,
+                                            divider,
                                             chip_r,
                                             "preview",
                                             &mut inline_math_idx,

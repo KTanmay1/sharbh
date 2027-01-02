@@ -222,6 +222,7 @@ fn render_math_node_depth(
 pub(crate) fn render_inline_math_text(
     text: &str,
     chrome: &ChromeTokens,
+    border: gpui::Rgba,
     chip_r: f32,
     selector_prefix: &str,
     inline_counter: &mut usize,
@@ -263,7 +264,7 @@ pub(crate) fn render_inline_math_text(
                         .rounded(px(chip_r))
                         .bg(rgba8(chrome.bg_elevated))
                         .border_1()
-                        .border_color(rgba8(chrome.border_subtle))
+                        .border_color(border)
                         .child(render_math_nodes(&rendered.nodes, chrome, false)),
                 );
             }

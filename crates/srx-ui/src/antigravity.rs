@@ -1122,7 +1122,10 @@ mod gpui_views {
                             .rounded(px(ctrl_r))
                             .bg(rgba8_to_gpui(chrome.bg_elevated))
                             .border_1()
-                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                            .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            )))
                             .child(
                                 div()
                                     .text_xs()
@@ -1145,7 +1148,12 @@ mod gpui_views {
                                             .rounded(px(inner_r))
                                             .bg(rgba8_to_gpui(chrome.bg_elevated))
                                             .border_1()
-                                            .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                            .border_color(rgba8_to_gpui(
+                                                crate::gpui::tokens::surface_divider_ref(
+                                                    self.shell.theme_ref(),
+                                                    chrome,
+                                                ),
+                                            ))
                                             .text_xs()
                                             .text_color(rgba8_to_gpui(chrome.fg_primary))
                                             .cursor_pointer()
@@ -1241,7 +1249,10 @@ mod gpui_views {
                     .rounded(px(inner_r))
                     .bg(rgba8_to_gpui(chrome.bg_canvas))
                     .border_1()
-                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                        self.shell.theme_ref(),
+                        chrome,
+                    )))
                     .child(img(Arc::clone(vp_img)).w(px(disp_w)).h(px(disp_h)))
             } else {
                 div()
@@ -1260,7 +1271,10 @@ mod gpui_views {
                 .rounded(px(ctrl_r))
                 .bg(rgba8_to_gpui(chrome.bg_recessed))
                 .border_1()
-                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                    self.shell.theme_ref(),
+                    chrome,
+                )))
                 .child(
                     div()
                         .flex()
@@ -1284,7 +1298,12 @@ mod gpui_views {
                                 .rounded(px(inner_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(
+                                    crate::gpui::tokens::surface_divider_ref(
+                                        self.shell.theme_ref(),
+                                        chrome,
+                                    ),
+                                ))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -1348,7 +1367,7 @@ mod gpui_views {
                                 .border_color(rgba8_to_gpui(if url_active {
                                     chrome.accent_primary
                                 } else {
-                                    chrome.border_subtle
+                                    crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)
                                 }))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
@@ -1373,7 +1392,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -1407,7 +1426,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -1425,7 +1444,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -1443,7 +1462,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -1461,7 +1480,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -1479,7 +1498,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
                                 .cursor_pointer()
@@ -1497,7 +1516,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                 .cursor_pointer()
@@ -1515,7 +1534,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                 .cursor_pointer()
@@ -1533,7 +1552,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                 .cursor_pointer()
@@ -1551,7 +1570,7 @@ mod gpui_views {
                                 .rounded(px(ctrl_r))
                                 .bg(rgba8_to_gpui(chrome.bg_elevated))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_secondary))
                                 .cursor_pointer()
@@ -1579,7 +1598,7 @@ mod gpui_views {
                                     },
                                 ))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(
                                     if self
@@ -1617,7 +1636,7 @@ mod gpui_views {
                                     },
                                 ))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(
                                     if self
@@ -1655,7 +1674,7 @@ mod gpui_views {
                                     },
                                 ))
                                 .border_1()
-                                .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(
                                     if self
@@ -1684,7 +1703,7 @@ mod gpui_views {
                                     .rounded(px(ctrl_r))
                                     .bg(rgba8_to_gpui(chrome.bg_elevated))
                                     .border_1()
-                                    .border_color(rgba8_to_gpui(chrome.border_subtle))
+                                    .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
                                     .text_xs()
                                     .text_color(rgba8_to_gpui(chrome.accent_primary))
                                     .cursor_pointer()
@@ -1940,7 +1959,10 @@ mod gpui_views {
                         .rounded(px(inner_r))
                         .bg(rgba8_to_gpui(chrome.bg_elevated))
                         .border_1()
-                        .border_color(rgba8_to_gpui(chrome.border_subtle))
+                        .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(
+                            self.shell.theme_ref(),
+                            chrome,
+                        )))
                         .text_xs()
                         .text_color(rgba8_to_gpui(chrome.accent_primary))
                         .cursor_pointer()
