@@ -2925,7 +2925,7 @@ impl MobilePostureState {
         if self.airgap.egress_tier != EgressTier::AirgapLocal
             && self.proximity.is_active_posture_valid()
             && self.proximity.is_dtn_consistent()
-            && !self.proximity.badge_label.is_empty()
+            && !self.proximity.badge_label.trim().is_empty()
         {
             badges.push(self.proximity.badge_label.as_str());
         }
@@ -2937,7 +2937,7 @@ impl MobilePostureState {
         let mut lines = Vec::new();
         for raw in self.posture_badges() {
             let cleaned = Self::sanitize_single_line_badge(raw);
-            if !cleaned.is_empty() {
+            if !cleaned.trim().is_empty() {
                 lines.push(cleaned);
             }
         }
@@ -2945,7 +2945,9 @@ impl MobilePostureState {
             lines.push(mesh);
         }
         if self.proximity.transport_mode.is_some()
-            && !Self::sanitize_single_line_badge(&self.proximity.badge_label).is_empty()
+            && !Self::sanitize_single_line_badge(&self.proximity.badge_label)
+                .trim()
+                .is_empty()
             && let Some(spool) = self.dtn_spool_summary()
         {
             lines.push(spool);
@@ -2984,7 +2986,7 @@ impl MobilePostureState {
             ));
         }
         let mut bar = srx_kit::StatusToastBarModel::new(1, "Posture", segments);
-        if self.airgap.egress_tier != EgressTier::AirgapLocal {
+        if self.airgap.egress_tier != EgressTier::AirgapLocal && self.mesh.enabled {
             if let Some(reason) = self.mesh.hold_reason {
                 bar.push_toast(srx_kit::ToastItem::new(
                     1,
@@ -2993,7 +2995,7 @@ impl MobilePostureState {
                     0,
                     0,
                 ));
-            } else if self.mesh.enabled && self.mesh.paused_until_ns.is_some() {
+            } else if self.mesh.paused_until_ns.is_some_and(|ns| ns > 0) {
                 bar.push_toast(srx_kit::ToastItem::new(
                     2,
                     "Mesh paused",
@@ -3033,7 +3035,7 @@ impl MobilePostureState {
         let hostname = Self::sanitize_single_line_badge(&self.proximity.hostname_exposure_warning);
         let power = Self::sanitize_single_line_badge(&self.proximity.controller_power_disclosure);
         let fallback = Self::sanitize_single_line_badge(&self.proximity.oversize_fallback_hint);
-        if hostname.is_empty() || power.is_empty() || fallback.is_empty() {
+        if hostname.trim().is_empty() || power.trim().is_empty() || fallback.trim().is_empty() {
             return Vec::new();
         }
         let mut lines = vec![
@@ -7359,6 +7361,54 @@ mod posture_tests {
                 .iter()
                 .any(|l| l.contains(" AIRGAP"))
         );
+    }
+
+    #[test]
+    fn mobile_posture_read_paths_reject_blank_badges_disclosures_and_disabled_mesh_toasts() {
+        let mut posture = MobilePostureState::default();
+        posture.apply_airgap(AirgapSurfaceView::from_posture(
+            EgressTier::LanVpnMesh,
+            HostRadioAdvisory::Clear,
+        ));
+        posture.apply_proximity(ProximitySurfaceView::active(600, None).with_dtn_telemetry(
+            Some("l2cap_coc".to_owned()),
+            5,
+            2,
+            3,
+            1,
+        ));
+        posture.proximity.badge_label = "   ".to_owned();
+        assert!(!posture.posture_badges().iter().any(|b| b.trim().is_empty()));
+        assert!(
+            !posture
+                .posture_badge_lines()
+                .iter()
+                .any(|l| l.trim().is_empty() || l.contains("BLE:L2CAP"))
+        );
+
+        posture.proximity.hostname_exposure_warning = "   ".to_owned();
+        assert!(posture.proximity_disclosures().is_empty());
+
+        posture.mesh = MeshBannerState {
+            enabled: false,
+            paused_until_ns: None,
+            hold_reason: Some(srx_proto::HoldReason::DonorPreempted),
+            peers: Vec::new(),
+        };
+        assert!(posture.status_toast_widget(false).toasts.is_empty());
+
+        posture.mesh = MeshBannerState {
+            enabled: true,
+            paused_until_ns: Some(0),
+            hold_reason: None,
+            peers: Vec::new(),
+        };
+        assert!(posture.status_toast_widget(false).toasts.is_empty());
+
+        posture.mesh.paused_until_ns = Some(42);
+        let toasts = posture.status_toast_widget(false).toasts;
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].message, "Mesh paused");
     }
 
     #[test]
