@@ -2,14 +2,83 @@
 //! (`design/reliability.md` Phase 3 Slice 2).
 
 use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, morph_control_radius_px};
+use crate::gpui::widgets::{ControlStyle, render_alert_banner_div, render_empty_state_card_div};
 use crate::gpui_app::{SharbhDesktopView, native_backend_label, rgba8_to_gpui};
 use crate::security::PreviewRenderOutput;
 use crate::workspace::FilePreviewKind;
 use gpui::{Context, SharedString, div, img, prelude::*, px};
-use srx_kit::PlanProposalReviewModel;
+use srx_kit::{
+    AlertBannerModel, EmptyStateCardModel, PlanProposalReviewModel, ToastSeverity,
+    sanitize_presenter_text,
+};
 use srx_proto::{ActionRisk, McpCallReq, McpGrantReq, McpRevokeReq, WorktreeCardState};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+const MAX_BOARD_CARDS_PER_COL: usize = 64;
+const MAX_EVAL_OVERLAY_CASES: usize = 128;
+
+pub(crate) fn sanitize_board_card_fields(
+    id: &str,
+    slug: &str,
+    branch: &str,
+) -> (String, String, String) {
+    let clean_id = sanitize_presenter_text(id);
+    let clean_slug = sanitize_presenter_text(slug);
+    let clean_branch = sanitize_presenter_text(branch);
+    (
+        if clean_id.is_empty() {
+            "wt".to_owned()
+        } else {
+            clean_id
+        },
+        if clean_slug.is_empty() {
+            "worktree".to_owned()
+        } else {
+            clean_slug
+        },
+        if clean_branch.is_empty() {
+            "detached".to_owned()
+        } else {
+            clean_branch
+        },
+    )
+}
+
+pub(crate) fn build_eval_overlay_models(
+    gate: &srx_kit::EvalGateView,
+) -> (String, EmptyStateCardModel, AlertBannerModel) {
+    let header_text = format!(
+        "Grammar: {} | Digest: {} | Status: {}",
+        sanitize_presenter_text(&gate.grammar_id),
+        sanitize_presenter_text(&gate.schema_digest_hex),
+        gate.status.label()
+    );
+    let empty_model = EmptyStateCardModel::new(
+        1,
+        ToastSeverity::Warn,
+        "No eval cases recorded",
+        "Fail-closed: GATE BLOCKED until a passing case is recorded.",
+    );
+    let can_promote = gate.can_promote();
+    let verdict = if can_promote {
+        "PROMOTE READY"
+    } else {
+        "GATE BLOCKED"
+    };
+    let verdict_severity = if can_promote {
+        ToastSeverity::Pass
+    } else {
+        ToastSeverity::Fail
+    };
+    let verdict_model = AlertBannerModel::new(
+        2,
+        verdict_severity,
+        verdict,
+        sanitize_presenter_text(&gate.summary_badge()),
+    );
+    (header_text, empty_model, verdict_model)
+}
 
 /// Converts an RGBA8 [`crate::media::DecodedRasterImage`] into a BGRA8 [`gpui::RenderImage`].
 pub(crate) fn decoded_raster_to_render_image(
@@ -955,6 +1024,8 @@ impl SharbhDesktopView {
         let inner_r = crate::gpui::tokens::morph_inner_radius_px(intent);
         let worktrees = &self.shell.live_state().worktrees;
         let kiosk = self.shell.is_kiosk_tv();
+        let hc = self.shell.theme_ref().is_high_contrast();
+        let widget_style = ControlStyle::from_chrome(chrome, card_r, hc, kiosk);
         let selected_wt = self.selected_worktree.clone();
         let columns = [
             ("Todo", WorktreeCardState::Todo),
@@ -964,7 +1035,7 @@ impl SharbhDesktopView {
         ];
 
         let mut row = div().flex().flex_row().flex_1().gap_3();
-        for (title, state) in columns {
+        for (col_idx, (title, state)) in columns.into_iter().enumerate() {
             let matching: Vec<_> = worktrees.iter().filter(|w| w.card_state == state).collect();
             let mut col = div()
                 .flex()
@@ -986,7 +1057,23 @@ impl SharbhDesktopView {
                         .child(format!("{title} ({})", matching.len())),
                 );
 
-            for wt in matching {
+            if matching.is_empty() {
+                let empty_model = EmptyStateCardModel::new(
+                    (col_idx + 1) as u64,
+                    ToastSeverity::Info,
+                    title,
+                    "No worktrees in this column.",
+                );
+                col = col.child(render_empty_state_card_div(
+                    format!("board-empty-{col_idx}"),
+                    &empty_model,
+                    &widget_style,
+                ));
+            }
+
+            for wt in matching.into_iter().take(MAX_BOARD_CARDS_PER_COL) {
+                let (clean_id, clean_slug, clean_branch) =
+                    sanitize_board_card_fields(&wt.id, &wt.slug, &wt.branch);
                 let wt_id_sel = wt.id.clone();
                 let wt_id_move = wt.id.clone();
                 let is_sel = selected_wt.as_deref() == Some(wt.id.as_str());
@@ -1003,7 +1090,7 @@ impl SharbhDesktopView {
                 };
                 col = col.child(
                     div()
-                        .id(SharedString::from(format!("board-wt-{}", wt.id)))
+                        .id(SharedString::from(format!("board-wt-{clean_id}")))
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -1024,7 +1111,7 @@ impl SharbhDesktopView {
                             div()
                                 .text_xs()
                                 .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .child(wt.slug.clone()),
+                                .child(clean_slug),
                         )
                         .child(
                             div()
@@ -1036,14 +1123,13 @@ impl SharbhDesktopView {
                                     div()
                                         .text_xs()
                                         .text_color(rgba8_to_gpui(chrome.fg_muted))
-                                        .child(wt.branch.clone()),
+                                        .child(clean_branch),
                                 )
                                 .when(!kiosk, |el| {
                                     el.child(
                                         div()
                                             .id(SharedString::from(format!(
-                                                "btn-move-wt-{}",
-                                                wt.id
+                                                "btn-move-wt-{clean_id}"
                                             )))
                                             .px_2()
                                             .py_1()
@@ -1084,27 +1170,19 @@ impl SharbhDesktopView {
         let intent = self.shell.active_effect_intent();
         let card_r = morph_card_radius_px(intent);
         let ctrl_r = morph_control_radius_px(intent);
-        let can_promote = self.eval_gate.can_promote();
-        let verdict = if can_promote {
-            "PROMOTE READY"
-        } else {
-            "GATE BLOCKED"
-        };
-        let verdict_color = if can_promote {
-            chrome.status_pass
-        } else {
-            chrome.status_fail
-        };
+        let hc = self.shell.theme_ref().is_high_contrast();
+        let kiosk = self.shell.is_kiosk_tv();
+        let widget_style = ControlStyle::from_chrome(chrome, card_r, hc, kiosk);
+        let (header_text, empty_model, verdict_model) = build_eval_overlay_models(&self.eval_gate);
         let mut rows = div().flex().flex_col().gap_1();
         if self.eval_gate.cases.is_empty() {
-            rows = rows.child(
-                div()
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(chrome.fg_muted))
-                    .child("No eval cases recorded yet (fail-closed: GATE BLOCKED)."),
-            );
+            rows = rows.child(render_empty_state_card_div(
+                "eval-empty",
+                &empty_model,
+                &widget_style,
+            ));
         } else {
-            for case in &self.eval_gate.cases {
+            for case in self.eval_gate.cases.iter().take(MAX_EVAL_OVERLAY_CASES) {
                 let tag = if case.passed { "PASS" } else { "FAIL" };
                 rows = rows.child(
                     div()
@@ -1120,7 +1198,9 @@ impl SharbhDesktopView {
                         .text_color(rgba8_to_gpui(chrome.fg_primary))
                         .child(format!(
                             "[{tag}] {} ({}) — {}",
-                            case.id, case.schema_name, case.detail
+                            sanitize_presenter_text(&case.id),
+                            sanitize_presenter_text(&case.schema_name),
+                            sanitize_presenter_text(&case.detail)
                         )),
                 );
             }
@@ -1144,25 +1224,17 @@ impl SharbhDesktopView {
                     .text_xs()
                     .text_color(rgba8_to_gpui(chrome.fg_primary))
                     .debug_selector(|| "eval-grammar-header".to_owned())
-                    .child(format!(
-                        "Grammar: {} | Digest: {} | Status: {}",
-                        self.eval_gate.grammar_id,
-                        self.eval_gate.schema_digest_hex,
-                        self.eval_gate.status.label()
-                    )),
+                    .child(header_text),
             )
             .child(rows)
             .child(
                 div()
-                    .p_2()
-                    .rounded(px(card_r))
-                    .bg(rgba8_to_gpui(chrome.bg_recessed))
-                    .border_1()
-                    .border_color(rgba8_to_gpui(verdict_color))
-                    .text_xs()
-                    .text_color(rgba8_to_gpui(verdict_color))
                     .debug_selector(|| "eval-gate-verdict".to_owned())
-                    .child(format!("{} | {verdict}", self.eval_gate.summary_badge())),
+                    .child(render_alert_banner_div(
+                        "eval-verdict",
+                        &verdict_model,
+                        &widget_style,
+                    )),
             )
     }
 
@@ -2863,5 +2935,49 @@ impl SharbhDesktopView {
             out.push(crate::gpui::capsule::render_thread_join_capsule(self, cx).into_any_element());
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::ThemeId;
+
+    #[test]
+    fn board_and_eval_overlay_helpers_sanitize_hostile_inputs_and_render_widgets() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        let (clean_id, clean_slug, clean_branch) = sanitize_board_card_fields(dirty, dirty, dirty);
+        assert_eq!(clean_id, "Redtxt");
+        assert_eq!(clean_slug, "Redtxt");
+        assert_eq!(clean_branch, "Redtxt");
+
+        let (fallback_id, fallback_slug, fallback_branch) =
+            sanitize_board_card_fields("\x1b[0m", "\u{202E}", "\n");
+        assert_eq!(fallback_id, "wt");
+        assert_eq!(fallback_slug, "worktree");
+        assert_eq!(fallback_branch, "detached");
+
+        let palette = palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+
+        let empty_gate = srx_kit::EvalGateView::new(dirty, dirty, 64);
+        let (header, empty_model, blocked_verdict) = build_eval_overlay_models(&empty_gate);
+        assert!(!header.contains('\x1b'));
+        assert!(!header.contains('\u{202E}'));
+        assert_eq!(blocked_verdict.severity(), ToastSeverity::Fail);
+        let _ = render_empty_state_card_div("eval-empty", &empty_model, &style);
+        let _ = render_alert_banner_div("eval-verdict", &blocked_verdict, &style);
+
+        let mut fail_gate = srx_kit::EvalGateView::new(dirty, dirty, 64);
+        fail_gate.record_case(dirty, dirty, false, dirty);
+        let (_, _, fail_verdict) = build_eval_overlay_models(&fail_gate);
+        assert_eq!(fail_verdict.severity(), ToastSeverity::Fail);
+
+        let mut pass_gate = srx_kit::EvalGateView::new("schema/v1", "cafebabe", 64);
+        pass_gate.record_case("c1", "OutputV1", true, "ok");
+        let (_, _, pass_verdict) = build_eval_overlay_models(&pass_gate);
+        assert_eq!(pass_verdict.severity(), ToastSeverity::Pass);
+        let _ = render_alert_banner_div("eval-verdict-pass", &pass_verdict, &style);
     }
 }

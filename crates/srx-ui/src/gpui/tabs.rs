@@ -140,16 +140,22 @@ pub fn build_top_bar_tabs(
             .into_iter()
             .take(12)
             .map(|s| {
-                let raw = if s.title.trim().is_empty() {
-                    s.session_id.as_str()
+                let clean_title = srx_kit::sanitize_presenter_text(s.title.trim());
+                let raw = if clean_title.is_empty() {
+                    let clean_id = srx_kit::sanitize_presenter_text(s.session_id.trim());
+                    if clean_id.is_empty() {
+                        "Session".to_owned()
+                    } else {
+                        clean_id
+                    }
                 } else {
-                    s.title.trim()
+                    clean_title
                 };
                 let label = if raw.chars().count() > 20 {
                     let prefix: String = raw.chars().take(19).collect();
                     format!("{prefix}…")
                 } else {
-                    raw.to_owned()
+                    raw
                 };
                 (s.session_id.clone(), label)
             })
@@ -220,8 +226,15 @@ pub fn render_integrated_top_bar(
     {
         let active_label = tabs
             .get(active_idx)
-            .map(|(_, label)| label.as_str())
-            .unwrap_or("Session");
+            .map(|(_, label)| {
+                let clean = srx_kit::sanitize_presenter_text(label);
+                if clean.is_empty() {
+                    "Session".to_owned()
+                } else {
+                    clean
+                }
+            })
+            .unwrap_or_else(|| "Session".to_owned());
         tabs_row = tabs_row.child(
             div()
                 .id("top-bar-autohide-pill")
@@ -251,8 +264,15 @@ pub fn render_integrated_top_bar(
     } else if layout.collapsed_to_pill {
         let active_label = tabs
             .get(active_idx)
-            .map(|(_, label)| label.as_str())
-            .unwrap_or("Session");
+            .map(|(_, label)| {
+                let clean = srx_kit::sanitize_presenter_text(label);
+                if clean.is_empty() {
+                    "Session".to_owned()
+                } else {
+                    clean
+                }
+            })
+            .unwrap_or_else(|| "Session".to_owned());
         tabs_row = tabs_row.child(
             div()
                 .id("top-bar-pill-tab")
@@ -334,7 +354,14 @@ pub fn render_integrated_top_bar(
                             cx.notify();
                         }))
                     })
-                    .child(SharedString::from(label.clone())),
+                    .child(SharedString::from({
+                        let clean = srx_kit::sanitize_presenter_text(label);
+                        if clean.is_empty() {
+                            "Session".to_owned()
+                        } else {
+                            clean
+                        }
+                    })),
             );
         }
         if layout.overflow_tabs > 0 {
@@ -826,5 +853,45 @@ mod tests {
         assert!(!zone.update_pointer(50.0, 599, true, false, &mut strip));
         assert!(zone.update_pointer(50.0, 600, true, false, &mut strip));
         assert!(!strip.revealed);
+    }
+
+    #[test]
+    fn build_top_bar_tabs_sanitizes_hostile_titles_and_falls_back_cleanly() {
+        let mut oc = crate::opencode_desk::OpenCodeDeskState::default();
+        let make = |id: &str, title: &str| srx_proto::ChatSessionRecord {
+            session_id: id.to_owned(),
+            parent_session_id: None,
+            repo_id: "r1".to_owned(),
+            title: title.to_owned(),
+            agent_mode: "build".to_owned(),
+            autonomy_mode: "auto".to_owned(),
+            sandbox_tier: "strict".to_owned(),
+            egress_tier: "none".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 0,
+            updated_ns: 0,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        };
+        oc.sessions.push(make(
+            "s-1",
+            "\x1b[31mFix\x1b[0m\x1b]0;title\x07\u{202E}tab\n",
+        ));
+        oc.sessions.push(make("s-2", "\x1b[31m\x1b[0m\u{202E}\n"));
+        oc.sessions.push(make("\x1b[31m\n", "\x1b[0m\n"));
+
+        let (tabs, active_idx) = build_top_bar_tabs(&oc);
+        assert_eq!(active_idx, 0);
+        assert_eq!(tabs.len(), 3);
+        assert_eq!(tabs[0].1, "Fixtab");
+        assert_eq!(tabs[1].1, "s-2");
+        assert_eq!(tabs[2].1, "Session");
+        for (_, label) in &tabs {
+            assert!(!label.contains('\x1b'));
+            assert!(!label.contains('\u{202E}'));
+            assert!(!label.contains('\n'));
+        }
     }
 }
