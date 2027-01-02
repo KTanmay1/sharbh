@@ -470,6 +470,28 @@
   relation: baseline
   sharbh_components: "srx-agent, srx-oracle, ADEMark"
   summary: This empirical study measures how autonomous AI coding agents perform refactor tasks across real open-source Java repositories in the AIDev dataset.
+- id: 10.1145/3832117
+  canonical_id: doi:10.1145/3832117
+  channel: doi
+  title: "SWE-PDB: Teaching LLMs to Leverage Debugging Tools via Agentic Training"
+  authors:
+    - Jiaxing Liu
+    - Xing Hu
+    - Xin Xia
+  published: 2026-10-01
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832117
+  pdf_url: null
+  doi: 10.1145/3832117
+  domain: agents
+  subdomain: debugger-tool-training-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-agent, srx-debug"
+  summary: This PACMSE 2026 paper trains LLMs with multi-turn interactive debugger trajectories through SFT and rule-based RL.
 - id: 10.1145/3832267
   canonical_id: doi:10.1145/3832267
   channel: doi
@@ -2097,6 +2119,28 @@
   relation: threat
   sharbh_components: "srx-flow, srx-xtask"
   summary: This IEEE ICSA 2026 study formalizes and empirically measures supply-chain rug pulls triggered by mutable tags and branches in GitHub Actions workflows.
+- id: 10.1145/3802046
+  canonical_id: doi:10.1145/3802046
+  channel: doi
+  title: "Efficient LLM Serving for Agentic Workflows: A Data Systems Perspective"
+  authors:
+    - Noppanat Wadlom
+    - Junyi Shen
+    - Yao Lu
+  published: 2026-05-18
+  venue: Proceedings of the ACM on Management of Data
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3802046
+  pdf_url: null
+  doi: 10.1145/3802046
+  domain: orchestration
+  subdomain: dag-query-plan-serving-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srxd, srx-flow"
+  summary: This SIGMOD 2026 paper models agent workflows as DAG query plans in Helium for proactive cache share and schedule.
 - id: 10.1145/3774904.3792240
   canonical_id: doi:10.1145/3774904.3792240
   channel: doi
@@ -3479,6 +3523,27 @@
   relation: threat
   sharbh_components: "srx-sandbox, AgentPolicyGate"
   summary: Prompt Injection as Role Confusion shows LLMs infer text authority from phrasing instead of structured role tags.
+- id: 10.1109/access.2026.3732375
+  canonical_id: doi:10.1109/access.2026.3732375
+  channel: doi
+  title: "ePipe: Decomposing the WebAssembly Streaming I/O Tax Into Data-Path and Guest-Computation Costs"
+  authors:
+    - Ho Kim
+    - Jongwon Kim
+  published: 2026-01-01
+  venue: IEEE Access
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/access.2026.3732375
+  pdf_url: null
+  doi: 10.1109/access.2026.3732375
+  domain: security
+  subdomain: wasm-streaming-io-tax-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-sandbox
+  summary: This IEEE Access 2026 paper decomposes WebAssembly stream I/O overhead into host data-path and guest compute costs.
 - id: 10.1109/access.2026.3733354
   canonical_id: doi:10.1109/access.2026.3733354
   channel: doi
@@ -4750,6 +4815,33 @@
   relation: threat
   sharbh_components: srx-verify
   summary: This ASE 2026 paper detects cross-method state mutation unsoundness inside safe Rust wrappers over unsafe struct fields.
+- id: 10.1145/3832783.3837559
+  canonical_id: doi:10.1145/3832783.3837559
+  channel: doi
+  title: Certified Program Synthesis with a Multi-modal Verifier
+  authors:
+    - Yueyang Feng
+    - Dipesh Kafle
+    - Vladimir Gladshtein
+    - Vitaly Kurin
+    - George Pîrlea
+    - Qiyuan Zhao
+    - Peter Müller
+    - Ilya Sergey
+  published: 2026-10-07
+  venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832783.3837559
+  pdf_url: null
+  doi: 10.1145/3832783.3837559
+  domain: verification
+  subdomain: multimodal-verifier-synthesis-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-verify
+  summary: "This ASE 2026 paper builds LeetProof on Velvet inside Lean to combine property tests, auto-active, and interactive proofs."
 - id: 10.1145/3832239
   canonical_id: doi:10.1145/3832239
   channel: doi
@@ -6032,6 +6124,37 @@
   relation: adopt
   sharbh_components: "srx-memory, srx-kernel"
   summary: "This ACL 2026 paper introduces Mnemis, a dual-route memory framework that pairs base graph search with hierarchical global selection."
+- id: 10.18653/v1/2026.acl-long.1600
+  canonical_id: doi:10.18653/v1/2026.acl-long.1600
+  channel: doi
+  title: "GAM: Hierarchical Graph-based Agentic Memory for LLM Agents"
+  authors:
+    - Zhaofen Wu
+    - Hanrong Zhang
+    - Fulin Lin
+    - Wujiang Xu
+    - Xinran Xu
+    - Yankai Chen
+    - Henry Peng Zou
+    - Shaowen Chen
+    - Weizhi Zhang
+    - Xue Liu
+    - Philip S. Yu
+    - Hongwei Wang
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.1600
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.1600
+  domain: memory
+  subdomain: hierarchical-graph-memory-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-memory
+  summary: This ACL 2026 paper decouples memory encode and consolidation across an event graph and topic associative network.
 - id: 10.18653/v1/2026.acl-long.588
   canonical_id: doi:10.18653/v1/2026.acl-long.588
   channel: doi
@@ -7168,6 +7291,40 @@
   relation: threat
   sharbh_components: "srx-llm, srx-sandbox"
   summary: This work shows grammar-constrained decoding can jailbreak LLMs into producing syntactically valid malicious code.
+- id: 10.1145/3802028
+  canonical_id: doi:10.1145/3802028
+  channel: doi
+  title: "CoDec: Prefix-Shared Decoding Kernel for LLMs"
+  authors:
+    - Zhibin Wang
+    - Rui Ning
+    - Chao Fang
+    - Zhonghui Zhang
+    - Xi Lin
+    - Shaobo Ma
+    - Mo Zhou
+    - Xue Li
+    - Zhongfeng Wang
+    - Chengying Huan
+    - Rong Gu
+    - Kun Yang
+    - Guihai Chen
+    - Sheng Zhong
+    - Chen Tian
+  published: 2026-05-18
+  venue: Proceedings of the ACM on Management of Data
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3802028
+  pdf_url: null
+  doi: 10.1145/3802028
+  domain: decoding
+  subdomain: prefix-shared-decode-kernel-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-llm
+  summary: This SIGMOD 2026 paper builds a tree-aware decode attention kernel with dynamic cost estimation and load balance.
 - id: 10.1145/3767295.3769315
   canonical_id: doi:10.1145/3767295.3769315
   channel: doi
@@ -8847,6 +9004,27 @@
   relation: counterpoint
   sharbh_components: "srx-collab, srx-mesh"
   summary: This PaPoC 2025 paper shows that naive Byzantine CRDT validation requires full causal logs and evaluates proof-carrying CRDT updates.
+- id: 10.1145/3721473.3722144
+  canonical_id: doi:10.1145/3721473.3722144
+  channel: doi
+  title: CRDT-Based Game State Synchronization in Peer-to-Peer VR
+  authors:
+    - Abel Dantas
+    - Carlos Baquero
+  published: 2025-03-30
+  venue: Proceedings of the 12th Workshop on Principles and Practice of Consistency for Distributed Data
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3721473.3722144
+  pdf_url: null
+  doi: 10.1145/3721473.3722144
+  domain: crdt
+  subdomain: p2p-crdt-state-sync-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-collab
+  summary: This PaPoC 2025 paper applies lock-free CRDT state merge over peer-to-peer WebRTC channels with lightweight peer discovery.
 - id: 10.1145/3721473.3722145
   canonical_id: doi:10.1145/3721473.3722145
   channel: doi
@@ -9995,6 +10173,32 @@
   relation: baseline
   sharbh_components: srx-verify
   summary: "This PACMPL 2026 paper introduces PoCo, which removes obstacle branches iteratively to rescue suppressed seeds discarded during corpus minimization."
+- id: 10.1145/3798257
+  canonical_id: doi:10.1145/3798257
+  channel: doi
+  title: "RandSet: Randomized Corpus Reduction for Fuzzing Seed Scheduling"
+  authors:
+    - Yuchong Xie
+    - Kaikai Zhang
+    - Yu Liu
+    - Rundong Yang
+    - Ping Chen
+    - Shuai Wang
+    - Dongdong She
+  published: 2026-04-10
+  venue: Proceedings of the ACM on Programming Languages
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3798257
+  pdf_url: null
+  doi: 10.1145/3798257
+  domain: fuzzing
+  subdomain: randomized-corpus-reduction-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-verify
+  summary: This PACMPL 2026 paper reduces fuzz corpus explosion via frontier CFG node detection and randomized set cover.
 - id: 10.1145/3732936
   canonical_id: doi:10.1145/3732936
   channel: doi
@@ -10772,6 +10976,27 @@
   relation: threat
   sharbh_components: "srx-editor, srx-verify"
   summary: "ASE 2026 evaluates seven inference-time defenses against package hallucination across eight models and four languages, including Rust."
+- id: 10.1145/3837062.3838878
+  canonical_id: doi:10.1145/3837062.3838878
+  channel: doi
+  title: "Fastbelt: An Architecture for Efficient Language Engineering"
+  authors:
+    - Mark Sujew
+    - Steven Smyth
+  published: 2026-10-04
+  venue: Proceedings of the ACM/IEEE 29th International Conference on Model Driven Engineering Languages and Systems
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3837062.3838878
+  pdf_url: null
+  doi: 10.1145/3837062.3838878
+  domain: editor
+  subdomain: parallel-lsp-workbench-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-editor
+  summary: "This MODELS 2026 paper presents Fastbelt, a compiled Go language engineering architecture with parallel AST builds and LSP."
 - id: 10.1145/3837062.3838881
   canonical_id: doi:10.1145/3837062.3838881
   channel: doi
@@ -11869,6 +12094,31 @@
   relation: threat
   sharbh_components: "srx-pty, srx-policy, AgentPolicyGate"
   summary: ParseGap differentially tests agent shell checkers against GNU Bash 5.2 and introduces ShellPlan for single-interpretation `execve` dispatch.
+- id: 10.1145/3830454.3832704
+  canonical_id: doi:10.1145/3830454.3832704
+  channel: doi
+  title: "MirrorGuard: Toward Secure Computer-Use Agents via Simulation-to-Real Reasoning Correction"
+  authors:
+    - Wenqi Zhang
+    - Yulin Shen
+    - Changyue Jiang
+    - Jiarun Dai
+    - Geng Hong
+    - Xudong Pan
+  published: 2026-11-15
+  venue: Proceedings of the 2026 ACM SIGSAC Conference on Computer and Communications Security
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3830454.3832704
+  pdf_url: null
+  doi: 10.1145/3830454.3832704
+  domain: terminal
+  subdomain: cua-reasoning-correction-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-pty, srx-sandbox"
+  summary: This ACM CCS 2026 paper corrects unsafe computer-use agent plans through text simulation before OS action dispatch.
 - id: 10.1145/3847352.3848083
   canonical_id: doi:10.1145/3847352.3848083
   channel: doi
@@ -13360,6 +13610,28 @@
   relation: counterpoint
   sharbh_components: "srx-relay, srx-proto"
   summary: This Electronics 2026 paper quantifies availability and CPU amplification costs across hybrid post-quantum TLS handshakes.
+- id: 10.1145/3822163.3827925
+  canonical_id: doi:10.1145/3822163.3827925
+  channel: doi
+  title: "Tokens, Not Packets: Rethinking the Multipath QUIC Scheduling Interface"
+  authors:
+    - Hendrik Cech
+    - Patrick Bokelmann
+    - Nitinder Mohan
+  published: 2026-07-20
+  venue: Proceedings of the 2026 Applied Networking Research Workshop
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3822163.3827925
+  pdf_url: null
+  doi: 10.1145/3822163.3827925
+  domain: transport
+  subdomain: mpquic-token-scheduler-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-proto
+  summary: This ANRW 2026 paper replaces per-packet Multipath QUIC hooks with per-path multi-level abstract token queues.
 - id: 10.1145/3822163.3827933
   canonical_id: doi:10.1145/3822163.3827933
   channel: doi
@@ -14641,6 +14913,29 @@
   relation: threat
   sharbh_components: srx-voice
   summary: This IEEE TASLP 2026 paper reports 53-team ASVspoof 5 results showing countermeasure drops under codecs and adversarial audio.
+- id: 10.18653/2026.emnlp-main.2331
+  canonical_id: doi:10.18653/2026.emnlp-main.2331
+  channel: doi
+  title: Multi-Faceted Interactivity Alignment in Full-Duplex Speech Models
+  authors:
+    - Atsumoto Ohashi
+    - Neil Zeghidour
+    - Alexandre Défossez
+    - Eugene Kharitonov
+  published: 2026-01-01
+  venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.emnlp-main.2331
+  pdf_url: null
+  doi: 10.18653/2026.emnlp-main.2331
+  domain: voice
+  subdomain: duplex-interactivity-alignment-adopt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-voice
+  summary: "This EMNLP 2026 paper aligns full-duplex speech models with RL across pause, turn-take, backchannel, and barge-in axes."
 - id: 10.18653/2026.emnlp-main.2349
   canonical_id: doi:10.18653/2026.emnlp-main.2349
   channel: doi
