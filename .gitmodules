@@ -28,3 +28,73 @@
   url = https://github.com/Tantrh/mandrh.git
   branch = main
   update = merge
+[submodule "apps/shankh"]
+	path = apps/shankh
+	url = https://github.com/Tantrh/shankh.git
+	branch = main
+	update = merge
+[submodule "apps/granth"]
+	path = apps/granth
+	url = https://github.com/Tantrh/granth.git
+	branch = main
+	update = merge
+[submodule "apps/sutrh"]
+	path = apps/sutrh
+	url = https://github.com/Tantrh/sutrh.git
+	branch = main
+	update = merge
+[submodule "apps/netrh"]
+	path = apps/netrh
+	url = https://github.com/Tantrh/netrh.git
+	branch = main
+	update = merge
+[submodule "apps/bhedh"]
+	path = apps/bhedh
+	url = https://github.com/Tantrh/bhedh.git
+	branch = main
+	update = merge
+[submodule "apps/kramh"]
+	path = apps/kramh
+	url = https://github.com/Tantrh/kramh.git
+	branch = main
+	update = merge
+[submodule "apps/shakh"]
+	path = apps/shakh
+	url = https://github.com/Tantrh/shakh.git
+	branch = main
+	update = merge
+[submodule "apps/shodh"]
+	path = apps/shodh
+	url = https://github.com/Tantrh/shodh.git
+	branch = main
+	update = merge
+[submodule "apps/suchi"]
+	path = apps/suchi
+	url = https://github.com/Tantrh/suchi.git
+	branch = main
+	update = merge
+[submodule "apps/chitr"]
+	path = apps/chitr
+	url = https://github.com/Tantrh/chitr.git
+	branch = main
+	update = merge
+[submodule "apps/vyuhh"]
+	path = apps/vyuhh
+	url = https://github.com/Tantrh/vyuhh.git
+	branch = main
+	update = merge
+[submodule "apps/sarni"]
+	path = apps/sarni
+	url = https://github.com/Tantrh/sarni.git
+	branch = main
+	update = merge
+[submodule "apps/swarh"]
+	path = apps/swarh
+	url = https://github.com/Tantrh/swarh.git
+	branch = main
+	update = merge
+[submodule "apps/sabha"]
+	path = apps/sabha
+	url = https://github.com/Tantrh/sabha.git
+	branch = main
+	update = merge
