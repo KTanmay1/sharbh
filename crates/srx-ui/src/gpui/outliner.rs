@@ -5659,6 +5659,14 @@ const OUTLINER_SLASH_COMMANDS: &[OutlinerSlashCommand] = &[
     },
 ];
 
+/// One autocomplete candidate for an active `((` block reference in the desktop outliner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockRefCandidate {
+    pub uuid: String,
+    pub label: String,
+    pub src_slug: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7306,12 +7314,4 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         assert!(st.source_text.contains("#card "));
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// One autocomplete candidate for an active `((` block reference in the desktop outliner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockRefCandidate {
-    pub uuid: String,
-    pub label: String,
-    pub src_slug: String,
 }
