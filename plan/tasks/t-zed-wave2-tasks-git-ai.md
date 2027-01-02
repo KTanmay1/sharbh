@@ -23,9 +23,9 @@ spec = "features/freeze.md"
 
 ## Status Evidence
 
-The [Zed AI model](../../crates/srx-ui/src/zed_ai.rs) does not establish live edit prediction. The [task panel state](../../crates/srx-ui/src/subsystems.rs) now runs trusted tasks in `srxd` PTY sessions after confirmation. The [CLI open tests](../../crates/srx/tests/open_cli.rs) verify Zed CLI flag parity.
+The [Zed AI model](../../crates/srx-ui/src/zed_ai.rs) does not establish live edit prediction. The [task panel state](../../crates/srx-ui/src/subsystems.rs) now runs trusted tasks in `srxd` PTY sessions after confirmation. The [CLI open tests](../../crates/srx/tests/open_cli.rs) verify Zed CLI flag parity. [HashAnchoredAnnotation](../../crates/srx-agent/src/edit.rs), live `srxd` post-rebase re-anchoring and `CMD_DIFF_COMMENT_SEND` inbox delivery, and Desktop and TUI review UIs now deliver diff comments to agent inboxes.
 
-Open gaps: [#1509](https://github.com/Tantrh/sharbh/issues/1509), [#1545](https://github.com/Tantrh/sharbh/issues/1545).
+Open gap: [#1545](https://github.com/Tantrh/sharbh/issues/1545).
 
 ## Scope
 

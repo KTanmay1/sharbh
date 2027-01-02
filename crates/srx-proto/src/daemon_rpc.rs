@@ -2363,6 +2363,8 @@ pub const CMD_MACHINE_LIST: u16 = 0x0095;
 pub const CMD_MACHINE_MANAGE: u16 = 0x0096;
 /// Marks a hash-anchored diff review comment resolved or reopened (`CMD_DIFF_COMMENT_RESOLVE`).
 pub const CMD_DIFF_COMMENT_RESOLVE: u16 = 0x0097;
+/// Re-anchors a diff review comment and delivers it to an agent's `session_inbox` (`CMD_DIFF_COMMENT_SEND`).
+pub const CMD_DIFF_COMMENT_SEND: u16 = 0x0147;
 /// Updates chat session metadata (`title`, `archived`, and/or `agent_mode`) (`CMD_CHAT_SESSION_UPDATE`).
 pub const CMD_CHAT_SESSION_UPDATE: u16 = 0x0098;
 
@@ -2764,6 +2766,38 @@ pub struct DiffCommentRecord {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored_line_start: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored_line_end: Option<u32>,
+}
+
+/// Request payload for `CMD_DIFF_COMMENT_SEND` (`0x0147`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffCommentSendReq {
+    pub annotation_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub delivery_mode: InboxDeliveryMode,
+}
+
+/// Response payload for `CMD_DIFF_COMMENT_SEND` (`0x0147`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffCommentSendResp {
+    pub annotation_id: String,
+    pub session_id: String,
+    pub inbox_id: i64,
+    pub anchor_status: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub original_line_start: u32,
+    pub original_line_end: u32,
+    pub line_blake3_prefix_hex: String,
+    pub delivered_payload: String,
 }
 
 /// Request payload for `CMD_DIFF_COMMENT_RESOLVE` (`0x0097`).
@@ -5212,6 +5246,33 @@ mod opencode_phase1_tests {
                 .unwrap_or_default()
                 .contains("session_id")
         );
+
+        let send_req = DiffCommentSendReq {
+            annotation_id: String::from("01900000-0000-7000-8000-000000000001"),
+            session_id: String::from("01900000-0000-7000-8000-000000000002"),
+            delivery_mode: InboxDeliveryMode::Steer,
+        };
+        let send_json = serde_json::to_string(&send_req).unwrap_or_default();
+        let send_back: DiffCommentSendReq =
+            serde_json::from_str(&send_json).unwrap_or_else(|e| panic!("send req decode: {e}"));
+        assert_eq!(send_back, send_req);
+
+        let send_resp = DiffCommentSendResp {
+            annotation_id: send_req.annotation_id.clone(),
+            session_id: send_req.session_id.clone(),
+            inbox_id: 7,
+            anchor_status: String::from("relocated"),
+            line_start: 9,
+            line_end: 10,
+            original_line_start: 4,
+            original_line_end: 5,
+            line_blake3_prefix_hex: String::from("0123456789abcdef"),
+            delivered_payload: String::from("[Diff Review Annotation]"),
+        };
+        let resp_json = serde_json::to_string(&send_resp).unwrap_or_default();
+        let resp_back: DiffCommentSendResp =
+            serde_json::from_str(&resp_json).unwrap_or_else(|e| panic!("send resp decode: {e}"));
+        assert_eq!(resp_back, send_resp);
     }
 
     #[test]

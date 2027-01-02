@@ -1430,6 +1430,30 @@ impl DaemonBridge {
         Err("UDS daemon bridge is only available on Unix".to_owned())
     }
 
+    /// Re-anchors a hash-anchored diff comment and delivers it to an agent's `session_inbox` (`CMD_DIFF_COMMENT_SEND`).
+    #[cfg(unix)]
+    pub fn send_diff_comment(
+        &self,
+        req: &srx_proto::DiffCommentSendReq,
+    ) -> Result<srx_proto::DiffCommentSendResp, String> {
+        let sock = self.state_dir.join("client.sock");
+        let mut client =
+            LocalRpcClient::connect(&sock, SocketPlane::Client).map_err(|e| e.to_string())?;
+        let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+        let raw = client
+            .call_raw(srx_proto::CMD_DIFF_COMMENT_SEND, payload)
+            .map_err(|e| e.to_string())?;
+        serde_json::from_slice(&raw).map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(unix))]
+    pub fn send_diff_comment(
+        &self,
+        _req: &srx_proto::DiffCommentSendReq,
+    ) -> Result<srx_proto::DiffCommentSendResp, String> {
+        Err("UDS daemon bridge is only available on Unix".to_owned())
+    }
+
     /// Evaluates a voice dictation transcript via `srxd`'s safety gate (`CMD_VOICE_SESSION`).
     #[cfg(unix)]
     pub fn voice_session(

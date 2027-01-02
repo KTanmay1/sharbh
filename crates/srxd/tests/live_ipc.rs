@@ -5091,4 +5091,165 @@ done\n",
         let _ = std::fs::remove_dir_all(&state_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
     }
+
+    #[tokio::test]
+    async fn live_uds_diff_comment_reanchors_after_rebase_and_delivers_to_agent_inbox() {
+        let state_dir = temp_dir("dc-s");
+        let work_dir = temp_dir("dc-w");
+        let src_dir = work_dir.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap_or_else(|e| panic!("mkdir src: {e}"));
+        let target_hunk = "pub fn compute(x: i32) -> i32 {\n    x + 1";
+        let orig_file = format!(
+            "mod a;\nmod b;\nmod c;\n{target_hunk}\n}}\npub fn helper() -> i32 {{\n    42\n}}\n"
+        );
+        std::fs::write(src_dir.join("lib.rs"), &orig_file)
+            .unwrap_or_else(|e| panic!("write lib.rs: {e}"));
+
+        let rt = Arc::new(
+            DaemonRuntime::open(DaemonConfig::zero_config(
+                state_dir.clone(),
+                work_dir.clone(),
+            ))
+            .unwrap_or_else(|e| panic!("open runtime: {e}")),
+        );
+        let client_sock = rt.client_sock.clone();
+        let admin_sock = rt.admin_sock.clone();
+        let shutdown = Arc::new(Notify::new());
+        let task = tokio::spawn(serve_daemon(Arc::clone(&rt), Arc::clone(&shutdown)));
+        for _ in 0..80 {
+            if client_sock.exists() && admin_sock.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(client_sock.exists(), "client.sock must bind");
+
+        let client_sock_t = client_sock.clone();
+        let admin_sock_t = admin_sock.clone();
+        let work_dir_t = work_dir.clone();
+        let expected_prefix = {
+            let d = blake3::hash(target_hunk.as_bytes());
+            d.to_hex()[..16].to_owned()
+        };
+        tokio::task::spawn_blocking(move || {
+            let mut client = LocalRpcClient::connect(&client_sock_t, SocketPlane::Client)
+                .unwrap_or_else(|e| panic!("connect client: {e}"));
+
+            let sess_raw = client
+                .call_raw(
+                    srx_proto::CMD_CHAT_SESSION_CREATE,
+                    serde_json::to_vec(&srx_proto::ChatSessionCreateReq {
+                        repo_id: None,
+                        title: Some("diff-review".to_owned()),
+                        agent_mode: Some("Build".to_owned()),
+                        parent_session_id: None,
+                        worktree_id: None,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("create session: {e}"));
+            let sess: srx_proto::ChatSessionRecord =
+                serde_json::from_slice(&sess_raw).unwrap_or_else(|e| panic!("decode session: {e}"));
+
+            let add_raw = client
+                .call_raw(
+                    srx_proto::CMD_DIFF_COMMENT_ADD,
+                    serde_json::to_vec(&srx_proto::DiffCommentAddReq {
+                        worktree_id: None,
+                        file_path: "src/lib.rs".to_owned(),
+                        content_hash: format!("b3:{expected_prefix}"),
+                        line_start: 4,
+                        line_end: 5,
+                        author: "reviewer".to_owned(),
+                        body: "Guard overflow on i32::MAX.".to_owned(),
+                        session_id: Some(sess.session_id.clone()),
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("add comment: {e}"));
+            let added: srx_proto::DiffCommentRecord = serde_json::from_slice(&add_raw)
+                .unwrap_or_else(|e| panic!("decode added comment: {e}"));
+            assert_eq!(added.anchor_status.as_deref(), Some("exact"));
+            assert_eq!(added.line_blake3_prefix_hex, expected_prefix);
+
+            // Simulate rebase adding 5 unrelated lines above the commented hunk (4..=5 -> 9..=10).
+            let rebased = format!("// r1\n// r2\n// r3\n// r4\n// r5\n{orig_file}");
+            std::fs::write(work_dir_t.join("src/lib.rs"), rebased)
+                .unwrap_or_else(|e| panic!("write rebased lib.rs: {e}"));
+
+            let list_raw = client
+                .call_raw(
+                    srx_proto::CMD_DIFF_COMMENT_LIST,
+                    serde_json::to_vec(&srx_proto::DiffCommentListReq {
+                        file_path: Some("src/lib.rs".to_owned()),
+                        session_id: Some(sess.session_id.clone()),
+                        worktree_id: None,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("list comments: {e}"));
+            let listed: Vec<srx_proto::DiffCommentRecord> = serde_json::from_slice(&list_raw)
+                .unwrap_or_else(|e| panic!("decode listed comments: {e}"));
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].anchor_status.as_deref(), Some("relocated"));
+            assert_eq!(listed[0].anchored_line_start, Some(9));
+            assert_eq!(listed[0].anchored_line_end, Some(10));
+
+            let send_raw = client
+                .call_raw(
+                    srx_proto::CMD_DIFF_COMMENT_SEND,
+                    serde_json::to_vec(&srx_proto::DiffCommentSendReq {
+                        annotation_id: added.annotation_id.clone(),
+                        session_id: sess.session_id.clone(),
+                        delivery_mode: srx_proto::InboxDeliveryMode::Steer,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("send comment: {e}"));
+            let sent: srx_proto::DiffCommentSendResp = serde_json::from_slice(&send_raw)
+                .unwrap_or_else(|e| panic!("decode send resp: {e}"));
+            assert!(sent.inbox_id > 0);
+            assert_eq!(sent.anchor_status, "relocated");
+            assert_eq!(sent.line_start, 9);
+            assert_eq!(sent.line_end, 10);
+            assert!(
+                sent.delivered_payload
+                    .contains("Guard overflow on i32::MAX.")
+            );
+
+            let get_raw = client
+                .call_raw(
+                    srx_proto::CMD_CHAT_SESSION_GET,
+                    serde_json::to_vec(&srx_proto::ChatSessionIdReq {
+                        session_id: sess.session_id,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("get session: {e}"));
+            let detail: srx_proto::ChatSessionDetailResp =
+                serde_json::from_slice(&get_raw).unwrap_or_else(|e| panic!("decode detail: {e}"));
+            assert!(
+                detail.inbox.iter().any(|item| {
+                    item.payload_json.contains("diff_annotation")
+                        && item.payload_json.contains("src/lib.rs")
+                        && item.payload_json.contains("L9-L10")
+                        && item.payload_json.contains(&expected_prefix)
+                        && item.payload_json.contains("Guard overflow on i32::MAX.")
+                }),
+                "expected relocated diff annotation in agent inbox: {:?}",
+                detail.inbox
+            );
+
+            let mut admin = LocalRpcClient::connect(&admin_sock_t, SocketPlane::Admin)
+                .unwrap_or_else(|e| panic!("connect admin: {e}"));
+            let _ = admin.call_raw(CMD_SHUTDOWN, Vec::new());
+        })
+        .await
+        .unwrap_or_else(|e| panic!("join: {e}"));
+
+        shutdown.notify_waiters();
+        let _ = task.await;
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
 }

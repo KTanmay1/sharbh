@@ -833,6 +833,7 @@ pub struct TuiDiffSection {
 pub struct TuiDiffReview {
     pub scope: DiffScopeMode,
     pub hunks: Vec<String>,
+    pub comments: Vec<srx_proto::DiffCommentRecord>,
     pub show_boilerplate_hunks: bool,
     pub active_toast: Option<UndoToast>,
     saved_hunks: Vec<String>,

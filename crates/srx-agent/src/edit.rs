@@ -208,6 +208,209 @@ fn fallback_for_retries(retries: u8) -> EditFallbackMode {
     }
 }
 
+/// Maximum bytes hashed while re-anchoring a [`HashAnchoredAnnotation`] in updated text.
+pub const MAX_ANNOTATION_REANCHOR_HASH_BYTES: usize = 512 * 1024;
+
+/// Hash-anchored diff review annotation sent back to agents across rebases.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HashAnchoredAnnotation {
+    pub annotation_id: String,
+    pub file_path: String,
+    pub base_oid_hex: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub line_blake3_prefix: [u8; 8],
+    pub trust_rank: u8,
+    pub author: String,
+    pub body: String,
+}
+
+/// Anchor resolution status after re-checking a [`HashAnchoredAnnotation`] against updated text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationAnchorStatus {
+    Exact,
+    Relocated { new_start: u32, new_end: u32 },
+    Orphaned,
+}
+
+/// Computes the canonical 8-byte BLAKE3 prefix over a normalized slice of lines.
+pub fn compute_annotation_line_prefix(slice: &str) -> [u8; 8] {
+    let digest = blake3::hash(slice.as_bytes());
+    let mut prefix = [0u8; 8];
+    prefix.copy_from_slice(&digest.as_bytes()[..8]);
+    prefix
+}
+
+fn split_lines_no_trailing_empty(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if let Some(last) = lines.last()
+        && last.is_empty()
+    {
+        let _ = lines.pop();
+    }
+    for line in &mut lines {
+        if let Some(stripped) = line.strip_suffix('\r') {
+            *line = stripped;
+        }
+    }
+    lines
+}
+
+fn hash_annotation_window(lines: &[&str], budget: &mut usize) -> Option<[u8; 8]> {
+    let mut hasher = blake3::Hasher::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let step = line.len().saturating_add(usize::from(idx > 0));
+        if step > *budget {
+            return None;
+        }
+        *budget -= step;
+        if idx > 0 {
+            hasher.update(b"\n");
+        }
+        hasher.update(line.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut prefix = [0u8; 8];
+    prefix.copy_from_slice(&digest.as_bytes()[..8]);
+    Some(prefix)
+}
+
+fn relocated_annotation(start_idx: usize, span_len: usize) -> AnnotationAnchorStatus {
+    match (
+        u32::try_from(start_idx.saturating_add(1)),
+        u32::try_from(start_idx.saturating_add(span_len)),
+    ) {
+        (Ok(new_start), Ok(new_end)) => AnnotationAnchorStatus::Relocated { new_start, new_end },
+        _ => AnnotationAnchorStatus::Orphaned,
+    }
+}
+
+/// Re-anchors a [`HashAnchoredAnnotation`] against `new_text` using 1-based inclusive lines.
+pub fn reanchor_annotation(
+    annotation: &HashAnchoredAnnotation,
+    new_text: &str,
+) -> AnnotationAnchorStatus {
+    if annotation.line_start == 0 || annotation.line_end < annotation.line_start {
+        return AnnotationAnchorStatus::Orphaned;
+    }
+    let lines = split_lines_no_trailing_empty(new_text);
+    let span_len_u64 = u64::from(annotation.line_end) - u64::from(annotation.line_start) + 1;
+    let Ok(span_len) = usize::try_from(span_len_u64) else {
+        return AnnotationAnchorStatus::Orphaned;
+    };
+    if span_len > lines.len() {
+        return AnnotationAnchorStatus::Orphaned;
+    }
+
+    let max_start = lines.len() - span_len;
+    let exact_start = (annotation.line_start - 1) as usize;
+    let mut budget = MAX_ANNOTATION_REANCHOR_HASH_BYTES;
+
+    if exact_start <= max_start {
+        let Some(prefix) =
+            hash_annotation_window(&lines[exact_start..exact_start + span_len], &mut budget)
+        else {
+            return AnnotationAnchorStatus::Orphaned;
+        };
+        if prefix == annotation.line_blake3_prefix {
+            return AnnotationAnchorStatus::Exact;
+        }
+    } else {
+        let Some(prefix) =
+            hash_annotation_window(&lines[max_start..max_start + span_len], &mut budget)
+        else {
+            return AnnotationAnchorStatus::Orphaned;
+        };
+        if prefix == annotation.line_blake3_prefix {
+            return relocated_annotation(max_start, span_len);
+        }
+    }
+
+    let center = exact_start.min(max_start);
+    let max_dist = center.max(max_start.saturating_sub(center));
+    for dist in 1..=max_dist {
+        if let Some(cand) = center.checked_sub(dist)
+            && cand != exact_start
+        {
+            let Some(prefix) = hash_annotation_window(&lines[cand..cand + span_len], &mut budget)
+            else {
+                return AnnotationAnchorStatus::Orphaned;
+            };
+            if prefix == annotation.line_blake3_prefix {
+                return relocated_annotation(cand, span_len);
+            }
+        }
+        if let Some(cand) = center.checked_add(dist)
+            && cand <= max_start
+            && cand != exact_start
+        {
+            let Some(prefix) = hash_annotation_window(&lines[cand..cand + span_len], &mut budget)
+            else {
+                return AnnotationAnchorStatus::Orphaned;
+            };
+            if prefix == annotation.line_blake3_prefix {
+                return relocated_annotation(cand, span_len);
+            }
+        }
+    }
+    AnnotationAnchorStatus::Orphaned
+}
+
+fn hex_prefix_8(bytes: &[u8; 8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(16);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Formats a [`HashAnchoredAnnotation`] and its post-rebase status for an agent inbox prompt.
+pub fn format_annotation_for_agent_inbox(
+    annotation: &HashAnchoredAnnotation,
+    status: AnnotationAnchorStatus,
+) -> String {
+    let prefix_hex = hex_prefix_8(&annotation.line_blake3_prefix);
+    match status {
+        AnnotationAnchorStatus::Relocated { new_start, new_end } => format!(
+            "[Diff Review Annotation {}] {}:L{}-L{} (relocated from L{}-L{}, blake3={}, author={}): {}",
+            annotation.annotation_id,
+            annotation.file_path,
+            new_start,
+            new_end,
+            annotation.line_start,
+            annotation.line_end,
+            prefix_hex,
+            annotation.author,
+            annotation.body,
+        ),
+        AnnotationAnchorStatus::Exact => format!(
+            "[Diff Review Annotation {}] {}:L{}-L{} (anchor=exact, blake3={}, author={}): {}",
+            annotation.annotation_id,
+            annotation.file_path,
+            annotation.line_start,
+            annotation.line_end,
+            prefix_hex,
+            annotation.author,
+            annotation.body,
+        ),
+        AnnotationAnchorStatus::Orphaned => format!(
+            "[Diff Review Annotation {}] {}:L{}-L{} (anchor=orphaned, blake3={}, author={}): {}",
+            annotation.annotation_id,
+            annotation.file_path,
+            annotation.line_start,
+            annotation.line_end,
+            prefix_hex,
+            annotation.author,
+            annotation.body,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +491,47 @@ mod tests {
         let content = "a\r\nb\nc\r\n";
         let e = edit_lines(content, 2, 2, "B");
         assert_eq!(apply(content, &e), "a\r\nB\nc\r\n");
+    }
+
+    #[test]
+    fn hash_anchored_annotation_reanchors_across_unrelated_rebase_and_formats_inbox() {
+        let orig_hunk = "pub fn compute(x: i32) -> i32 {\n    x + 1";
+        let ann = HashAnchoredAnnotation {
+            annotation_id: "ann-01".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            base_oid_hex: "deadbeef".to_owned(),
+            line_start: 3,
+            line_end: 4,
+            line_blake3_prefix: compute_annotation_line_prefix(orig_hunk),
+            trust_rank: 3,
+            author: "reviewer".to_owned(),
+            body: "Check overflow on i32::MAX.".to_owned(),
+        };
+        let exact_text = "mod a;\nmod b;\npub fn compute(x: i32) -> i32 {\n    x + 1\n}\n";
+        assert_eq!(
+            reanchor_annotation(&ann, exact_text),
+            AnnotationAnchorStatus::Exact
+        );
+
+        let rebased_text = "mod z1;\nmod z2;\nmod z3;\nmod a;\nmod b;\npub fn compute(x: i32) -> i32 {\n    x + 1\n}\n";
+        let status = reanchor_annotation(&ann, rebased_text);
+        assert_eq!(
+            status,
+            AnnotationAnchorStatus::Relocated {
+                new_start: 6,
+                new_end: 7,
+            }
+        );
+        let msg = format_annotation_for_agent_inbox(&ann, status);
+        assert!(msg.contains("src/lib.rs:L6-L7"));
+        assert!(msg.contains("relocated from L3-L4"));
+        assert!(msg.contains("Check overflow on i32::MAX."));
+
+        let mutated_text = "mod a;\nmod b;\npub fn compute(x: i64) -> i64 {\n    x + 2\n}\n";
+        assert_eq!(
+            reanchor_annotation(&ann, mutated_text),
+            AnnotationAnchorStatus::Orphaned
+        );
     }
 
     #[test]

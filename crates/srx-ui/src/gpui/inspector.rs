@@ -545,7 +545,18 @@ fn render_diff_comments_section(
     }
     for (idx, comment) in view.oc.diff_comments.iter().take(32).enumerate() {
         let cid = comment.annotation_id.clone();
+        let send_cid = comment.annotation_id.clone();
         let resolved = comment.resolved;
+        let eff_start = comment.anchored_line_start.unwrap_or(comment.line_start);
+        let eff_end = comment.anchored_line_end.unwrap_or(comment.line_end);
+        let b3_short: String = comment.line_blake3_prefix_hex.chars().take(8).collect();
+        let anchor_label = match comment.anchor_status.as_deref() {
+            Some("relocated") => format!("relocated L{eff_start}"),
+            Some("orphaned") => "orphaned".to_owned(),
+            Some("exact") => "exact".to_owned(),
+            _ => "anchored".to_owned(),
+        };
+        let is_orphaned = comment.anchor_status.as_deref() == Some("orphaned");
         box_el = box_el.child(
             div()
                 .flex()
@@ -566,12 +577,18 @@ fn render_diff_comments_section(
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgba8(chrome.fg_muted))
+                                .text_color(rgba8(if is_orphaned {
+                                    chrome.status_warn
+                                } else {
+                                    chrome.fg_muted
+                                }))
                                 .child(format!(
-                                    "{}:{}-{} · {}",
+                                    "{}:{}-{} [{}] #{} · {}",
                                     comment.file_path,
-                                    comment.line_start,
-                                    comment.line_end,
+                                    eff_start,
+                                    eff_end,
+                                    anchor_label,
+                                    b3_short,
                                     comment.author
                                 )),
                         )
@@ -591,6 +608,31 @@ fn render_diff_comments_section(
                                         }))
                                         .child(if resolved { "Resolved" } else { "Open" }),
                                 )
+                                .when(!kiosk, |el| {
+                                    el.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "insp-diff-comment-send-{idx}"
+                                            )))
+                                            .debug_selector(move || {
+                                                format!("insp-diff-comment-send-{idx}")
+                                            })
+                                            .px_1()
+                                            .rounded(px(chip_r))
+                                            .bg(rgba8(chrome.bg_elevated))
+                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                            .text_xs()
+                                            .text_color(rgba8(chrome.accent_primary))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.oc_send_diff_comment_to_agent(
+                                                    send_cid.clone(),
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child("Send to Agent"),
+                                    )
+                                })
                                 .when(!kiosk, |el| {
                                     el.child(
                                         div()

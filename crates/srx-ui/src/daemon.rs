@@ -4197,6 +4197,26 @@ impl DesktopDaemonClient {
         ))
     }
 
+    /// Re-anchors a diff comment and delivers it to an agent's `session_inbox` (`CMD_DIFF_COMMENT_SEND`).
+    #[cfg(unix)]
+    pub fn send_diff_comment(
+        &self,
+        req: &srx_proto::DiffCommentSendReq,
+    ) -> Result<srx_proto::DiffCommentSendResp, SurfaceError> {
+        let mut client = self.connect()?;
+        call_json(&mut client, srx_proto::CMD_DIFF_COMMENT_SEND, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn send_diff_comment(
+        &self,
+        _req: &srx_proto::DiffCommentSendReq,
+    ) -> Result<srx_proto::DiffCommentSendResp, SurfaceError> {
+        Err(SurfaceError::Platform(
+            "live UDS desktop client requires Unix".to_owned(),
+        ))
+    }
+
     /// Evaluates a voice-log dictation request through `srxd`'s voice safety gate (`CMD_VOICE_SESSION`).
     #[cfg(unix)]
     pub fn voice_session(

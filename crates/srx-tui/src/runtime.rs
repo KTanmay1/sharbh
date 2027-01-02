@@ -4614,13 +4614,16 @@ pub fn dispatch_submitted_line(
                         session_id: app.active_chat_session_id.clone(),
                     };
                     match b.add_diff_comment(&req) {
-                        Ok(saved) => app.push_chat_line(&format!(
-                            "[diff-comments] added {} {}:L{} ({})",
-                            app.scrub_text(&saved.annotation_id),
-                            app.scrub_text(&saved.file_path),
-                            saved.line_start,
-                            app.scrub_text(&saved.body)
-                        )),
+                        Ok(saved) => {
+                            app.push_chat_line(&format!(
+                                "[diff-comments] added {} {}:L{} ({})",
+                                app.scrub_text(&saved.annotation_id),
+                                app.scrub_text(&saved.file_path),
+                                saved.line_start,
+                                app.scrub_text(&saved.body)
+                            ));
+                            app.diff_review.comments.push(saved);
+                        }
                         Err(e) => app.push_chat_line(&format!("[diff-comments] {e}")),
                     }
                 }
@@ -4666,6 +4669,61 @@ pub fn dispatch_submitted_line(
                         Err(e) => app.push_chat_line(&format!("[diff-comments] {e}")),
                     }
                 }
+                Some("send") => {
+                    let Some(raw_aid) = parts.next() else {
+                        app.push_chat_line(
+                            "[diff-comments] Usage: /diff-comments send <id> [session_id]",
+                        );
+                        return TuiLoopAction::Continue;
+                    };
+                    let aid = match validate_tui_opencode_id(raw_aid) {
+                        Ok(v) => v,
+                        Err(msg) => {
+                            app.push_chat_line(&format!("[diff-comments] Refused: {msg}."));
+                            return TuiLoopAction::Continue;
+                        }
+                    };
+                    let Some(raw_sid) = parts.next().or(app.active_chat_session_id.as_deref())
+                    else {
+                        app.push_chat_line("[diff-comments] No active session; pass <session_id>.");
+                        return TuiLoopAction::Continue;
+                    };
+                    let sid = match validate_tui_opencode_id(raw_sid) {
+                        Ok(v) => v,
+                        Err(msg) => {
+                            app.push_chat_line(&format!("[diff-comments] Refused: {msg}."));
+                            return TuiLoopAction::Continue;
+                        }
+                    };
+                    let req = srx_proto::DiffCommentSendReq {
+                        annotation_id: aid,
+                        session_id: sid,
+                        delivery_mode: srx_proto::InboxDeliveryMode::Steer,
+                    };
+                    match b.send_diff_comment(&req) {
+                        Ok(resp) => {
+                            if let Some(slot) = app
+                                .diff_review
+                                .comments
+                                .iter_mut()
+                                .find(|c| c.annotation_id == resp.annotation_id)
+                            {
+                                slot.anchor_status = Some(resp.anchor_status.clone());
+                                slot.anchored_line_start = Some(resp.line_start);
+                                slot.anchored_line_end = Some(resp.line_end);
+                            }
+                            app.push_chat_line(&format!(
+                                "[diff-comments] sent {} -> inbox#{} ({} L{}-L{})",
+                                app.scrub_text(&resp.annotation_id),
+                                resp.inbox_id,
+                                resp.anchor_status,
+                                resp.line_start,
+                                resp.line_end
+                            ));
+                        }
+                        Err(e) => app.push_chat_line(&format!("[diff-comments] {e}")),
+                    }
+                }
                 sub => {
                     let filter = if sub == Some("list") {
                         match parts.next() {
@@ -4685,6 +4743,7 @@ pub fn dispatch_submitted_line(
                     };
                     match b.list_diff_comments(filter) {
                         Ok(rows) if rows.is_empty() => {
+                            app.diff_review.comments.clear();
                             app.push_chat_line("[diff-comments] No inline diff comments.");
                         }
                         Ok(rows) => {
@@ -4694,17 +4753,22 @@ pub fn dispatch_submitted_line(
                             ));
                             for c in rows.iter().take(16) {
                                 let res_tag = if c.resolved { " [resolved]" } else { "" };
+                                let eff_start = c.anchored_line_start.unwrap_or(c.line_start);
+                                let eff_end = c.anchored_line_end.unwrap_or(c.line_end);
+                                let anchor_tag = c.anchor_status.as_deref().unwrap_or("anchored");
                                 app.push_chat_line(&format!(
-                                    "  [{}] {}:{}-{} [{}]{} {}",
+                                    "  [{}] {}:{}-{} ({}) [{}]{} {}",
                                     app.scrub_text(&c.annotation_id),
                                     app.scrub_text(&c.file_path),
-                                    c.line_start,
-                                    c.line_end,
+                                    eff_start,
+                                    eff_end,
+                                    anchor_tag,
                                     app.scrub_text(&c.author),
                                     res_tag,
                                     app.scrub_text(&c.body)
                                 ));
                             }
+                            app.diff_review.comments = rows;
                         }
                         Err(e) => app.push_chat_line(&format!("[diff-comments] {e}")),
                     }

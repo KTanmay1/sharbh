@@ -789,3 +789,105 @@ fn tui_e2e_swarm_rpcs_map_and_live_push_streaming() {
     let frame = draw_text(&app, 120, 36);
     assert!(!frame.trim().is_empty(), "TUI frame rendered empty");
 }
+
+#[test]
+fn tui_e2e_diff_review_renders_relocated_annotation_and_sends_to_agent_inbox() {
+    let h = LiveTuiHarness::start("diff-review");
+    let src_dir = h.workspace_root.join("src");
+    fs::create_dir_all(&src_dir).unwrap_or_else(|e| panic!("mkdir src: {e}"));
+    let target_hunk = "pub fn compute(x: i32) -> i32 {\n    x + 1";
+    let orig_file = format!(
+        "mod a;\nmod b;\nmod c;\n{target_hunk}\n}}\npub fn helper() -> i32 {{\n    42\n}}\n"
+    );
+    fs::write(src_dir.join("lib.rs"), &orig_file).unwrap_or_else(|e| panic!("write lib.rs: {e}"));
+
+    let mut rpc = srx_proto::LocalRpcClient::connect(
+        &h.state_dir.join("client.sock"),
+        srx_proto::SocketPlane::Client,
+    )
+    .unwrap_or_else(|e| panic!("connect client.sock: {e}"));
+    let sess_raw = rpc
+        .call_raw(
+            srx_proto::CMD_CHAT_SESSION_CREATE,
+            serde_json::to_vec(&srx_proto::ChatSessionCreateReq {
+                repo_id: None,
+                title: Some("tui-diff-review".to_owned()),
+                agent_mode: Some("Build".to_owned()),
+                parent_session_id: None,
+                worktree_id: None,
+            })
+            .unwrap_or_default(),
+        )
+        .unwrap_or_else(|e| panic!("create session: {e}"));
+    let sess: srx_proto::ChatSessionRecord =
+        serde_json::from_slice(&sess_raw).unwrap_or_else(|e| panic!("decode session: {e}"));
+
+    let bridge = h.bridge();
+    let added = bridge
+        .add_diff_comment(&srx_proto::DiffCommentAddReq {
+            worktree_id: None,
+            file_path: "src/lib.rs".to_owned(),
+            content_hash: "unused-when-file-present".to_owned(),
+            line_start: 4,
+            line_end: 5,
+            author: "tui".to_owned(),
+            body: "Add checked_add guard.".to_owned(),
+            session_id: Some(sess.session_id.clone()),
+        })
+        .unwrap_or_else(|e| panic!("add_diff_comment: {e}"));
+
+    // Prepend 5 unrelated lines simulating a rebase above the commented hunk.
+    let rebased = format!("// r1\n// r2\n// r3\n// r4\n// r5\n{orig_file}");
+    fs::write(src_dir.join("lib.rs"), rebased)
+        .unwrap_or_else(|e| panic!("write rebased lib.rs: {e}"));
+
+    let listed = bridge
+        .list_diff_comments(Some("src/lib.rs".to_owned()))
+        .unwrap_or_else(|e| panic!("list_diff_comments: {e}"));
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].anchor_status.as_deref(), Some("relocated"));
+    assert_eq!(listed[0].anchored_line_start, Some(9));
+
+    let sent = bridge
+        .send_diff_comment(&srx_proto::DiffCommentSendReq {
+            annotation_id: added.annotation_id,
+            session_id: sess.session_id.clone(),
+            delivery_mode: srx_proto::InboxDeliveryMode::Steer,
+        })
+        .unwrap_or_else(|e| panic!("send_diff_comment: {e}"));
+    assert_eq!(sent.anchor_status, "relocated");
+    assert_eq!(sent.line_start, 9);
+    assert_eq!(sent.line_end, 10);
+
+    let mut app = TuiApp::new();
+    app.active_pane = srx_tui::TuiPane::DiffReview;
+    app.diff_review.comments = listed;
+    let frame = draw_text(&app, 120, 36);
+    assert!(
+        frame.contains("REVIEW COMMENTS")
+            && frame.contains("relocated")
+            && frame.contains("L9")
+            && frame.contains("Add checked_add guard."),
+        "expected relocated diff review comment in TUI frame:\n{frame}"
+    );
+
+    let get_raw = rpc
+        .call_raw(
+            srx_proto::CMD_CHAT_SESSION_GET,
+            serde_json::to_vec(&srx_proto::ChatSessionIdReq {
+                session_id: sess.session_id,
+            })
+            .unwrap_or_default(),
+        )
+        .unwrap_or_else(|e| panic!("get session: {e}"));
+    let detail: srx_proto::ChatSessionDetailResp =
+        serde_json::from_slice(&get_raw).unwrap_or_else(|e| panic!("decode detail: {e}"));
+    assert!(
+        detail.inbox.iter().any(|item| {
+            item.payload_json.contains("L9-L10")
+                && item.payload_json.contains("Add checked_add guard.")
+        }),
+        "expected relocated comment in agent inbox: {:?}",
+        detail.inbox
+    );
+}

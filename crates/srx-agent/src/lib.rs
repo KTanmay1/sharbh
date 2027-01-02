@@ -77,8 +77,10 @@ pub use decision::{
     ZONE2_IMMUTABLE_WATERMARK_PCT, classify_reversibility,
 };
 pub use edit::{
-    EditFallbackMode, FreshAnchor, HashAnchorOutcome, HashAnchoredEdit, apply_hash_anchored_edit,
-    compute_line_anchor, fresh_anchors,
+    AnnotationAnchorStatus, EditFallbackMode, FreshAnchor, HashAnchorOutcome,
+    HashAnchoredAnnotation, HashAnchoredEdit, MAX_ANNOTATION_REANCHOR_HASH_BYTES,
+    apply_hash_anchored_edit, compute_annotation_line_prefix, compute_line_anchor,
+    format_annotation_for_agent_inbox, fresh_anchors, reanchor_annotation,
 };
 pub use forges::{
     AzureDevOpsForgeClient, BitbucketForgeClient, ForgeHttpMethod, ForgeHttpRequest,

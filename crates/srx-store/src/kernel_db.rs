@@ -8276,6 +8276,65 @@ impl KernelStore {
         Ok(out)
     }
 
+    /// Loads one hash-anchored diff annotation by `annotation_id`.
+    pub fn get_diff_annotation(
+        &self,
+        annotation_id: [u8; 16],
+    ) -> Result<Option<DiffAnnotationRow>, KernelError> {
+        let conn = self.lock()?;
+        let sql = "SELECT annotation_id, file_path, base_oid, line_start, line_end,
+                          line_blake3_prefix, trust_rank, body, resolved, created_ns,
+                          session_id, worktree_id, author
+                   FROM diff_annotations
+                   WHERE annotation_id = ?1
+                   LIMIT 1";
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| KernelError::Storage(format!("prepare get_diff_annotation: {e}")))?;
+        let mut rows = stmt
+            .query_map(
+                params![annotation_id.as_slice()],
+                |r: &rusqlite::Row<'_>| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, Vec<u8>>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)? != 0,
+                        r.get::<_, i64>(9)?,
+                        r.get::<_, Option<Vec<u8>>>(10)?,
+                        r.get::<_, Option<String>>(11)?,
+                        r.get::<_, String>(12)?,
+                    ))
+                },
+            )
+            .map_err(|e| KernelError::Storage(format!("query get_diff_annotation: {e}")))?;
+        let Some(item) = rows.next() else {
+            return Ok(None);
+        };
+        let (aid, fp, oid, ls, le, prefix, rank, body, resolved, created_ns, sid, wid, author) =
+            item.map_err(|e| KernelError::Storage(format!("row get_diff_annotation: {e}")))?;
+        Ok(Some(DiffAnnotationRow {
+            annotation_id: bytes_to_arr16(&aid)?,
+            file_path: fp,
+            base_oid: bytes_to_arr32(&oid)?,
+            line_start: u32::try_from(ls.max(1)).unwrap_or(1),
+            line_end: u32::try_from(le.max(1)).unwrap_or(1),
+            line_blake3_prefix: bytes_to_arr8(&prefix)?,
+            trust_rank: u8::try_from(rank.clamp(0, 4)).unwrap_or(0),
+            author,
+            body,
+            resolved,
+            created_ns,
+            session_id: sid.as_deref().map(bytes_to_arr16).transpose()?,
+            worktree_id: wid,
+        }))
+    }
+
     /// Upserts an OS-keychain-backed `llm_accounts` reference (rejects raw secrets).
     pub fn upsert_llm_account_ref(
         &self,

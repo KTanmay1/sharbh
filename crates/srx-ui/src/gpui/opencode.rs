@@ -435,6 +435,7 @@ impl SharbhDesktopView {
         &mut self,
     ) -> Result<srx_proto::DiffCommentRecord, srx_kit::SurfaceError> {
         use crate::opencode_desk::OpenCodeDeskState;
+        use srx_editor::TextBuffer as _;
 
         if self.shell.is_kiosk_tv() {
             return Err(srx_kit::SurfaceError::TvKioskReadOnly);
@@ -467,9 +468,43 @@ impl SharbhDesktopView {
                 })
                 .unwrap_or_else(|| "workspace".to_owned());
         let line = self.oc.diff_comment_target_line.max(1);
-        let content_hash =
-            srx_policy::hub::sha256_hex_lower(format!("{file_path}:{line}:{body}").as_bytes());
-        let line_blake3_prefix_hex: String = content_hash.chars().take(16).collect();
+        let content_hash = self
+            .workspace
+            .active_doc
+            .as_ref()
+            .filter(|d| d.rel_path == file_path)
+            .and_then(|d| {
+                let text = d
+                    .buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .ok()?;
+                let line_text = text.lines().nth((line - 1) as usize)?;
+                Some(line_text.to_owned())
+            })
+            .or_else(|| {
+                let root = self.workspace.root.as_ref()?;
+                let path = root.join(&file_path);
+                let text = std::fs::read_to_string(path).ok()?;
+                text.lines().nth((line - 1) as usize).map(str::to_owned)
+            })
+            .map(|slice| {
+                let prefix = srx_editor::compute_line_blake3_prefix(&slice);
+                let mut hex = String::with_capacity(19);
+                hex.push_str("b3:");
+                for b in prefix {
+                    let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{b:02x}"));
+                }
+                hex
+            })
+            .unwrap_or_else(|| {
+                srx_policy::hub::sha256_hex_lower(format!("{file_path}:{line}:{body}").as_bytes())
+            });
+        let line_blake3_prefix_hex: String = content_hash
+            .strip_prefix("b3:")
+            .unwrap_or(&content_hash)
+            .chars()
+            .take(16)
+            .collect();
         let optimistic_id = format!("local-comment-{}", self.oc.diff_comments.len() + 1);
         let session_id = self.oc.active_session_id.clone();
         let worktree_id = self.active_worktree_id();
@@ -487,6 +522,9 @@ impl SharbhDesktopView {
             resolved: false,
             session_id: session_id.clone(),
             worktree_id: worktree_id.clone(),
+            anchor_status: Some("exact".to_owned()),
+            anchored_line_start: Some(line),
+            anchored_line_end: Some(line),
         };
         self.oc.diff_comments.push(record.clone());
         self.oc_close_diff_comment_composer();
@@ -530,6 +568,53 @@ impl SharbhDesktopView {
             });
         }
         Ok(record)
+    }
+
+    /// Sends a hash-anchored diff comment to the active agent's durable `session_inbox`.
+    pub fn oc_send_diff_comment_to_agent(&mut self, annotation_id: String) {
+        if self.shell.is_kiosk_tv() {
+            self.status_message = "Refused: kiosk TV is read-only.".to_owned();
+            return;
+        }
+        let Some(session_id) = self.oc.active_session_id.clone() else {
+            self.status_message = "Select an active agent session before sending.".to_owned();
+            return;
+        };
+        #[cfg(unix)]
+        if let Some(sd) = self.shell.daemon_state_dir() {
+            let req = srx_proto::DiffCommentSendReq {
+                annotation_id: annotation_id.clone(),
+                session_id,
+                delivery_mode: srx_proto::InboxDeliveryMode::Steer,
+            };
+            let _ = self.dispatch_bg_ipc(move || {
+                let client = DesktopDaemonClient::new(sd);
+                let result = client.send_diff_comment(&req);
+                Box::new(move |view| match result {
+                    Ok(resp) => {
+                        if let Some(slot) = view
+                            .oc
+                            .diff_comments
+                            .iter_mut()
+                            .find(|c| c.annotation_id == resp.annotation_id)
+                        {
+                            slot.anchor_status = Some(resp.anchor_status.clone());
+                            slot.anchored_line_start = Some(resp.line_start);
+                            slot.anchored_line_end = Some(resp.line_end);
+                        }
+                        view.status_message = format!(
+                            "Sent diff comment {} to agent inbox #{} ({}, L{}).",
+                            resp.annotation_id, resp.inbox_id, resp.anchor_status, resp.line_start
+                        );
+                    }
+                    Err(e) => {
+                        view.status_message = format!("Diff comment send failed: {e}");
+                    }
+                })
+            });
+            return;
+        }
+        self.status_message = "Daemon offline: connect before sending diff comments.".to_owned();
     }
 
     pub(crate) fn oc_cycle_agent_mode(&mut self) {

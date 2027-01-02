@@ -529,6 +529,7 @@ pub mod rpc_kind {
     pub const CMD_WAKEUP_EXPLAIN: u16 = 0x0144;
     pub const CMD_AUTOPILOT_EXPLAIN: u16 = 0x0145;
     pub const CMD_ENV_CONTROL: u16 = 0x0146;
+    pub const CMD_DIFF_COMMENT_SEND: u16 = 0x0147;
 
     // Edge ingress, scheduled grants, and managed CLI catalog RPCs (`ADR-0046`, `EXT_CAP_EDGE_INGRESS_V1`).
     pub const EDGE_INGRESS_RANGE_START: u16 = 0x0148;

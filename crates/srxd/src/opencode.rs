@@ -15,10 +15,10 @@ use srx_proto::{
     ChatSessionCreateReq, ChatSessionDetailResp, ChatSessionExportResp, ChatSessionIdReq,
     ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq, DiffCommentAddReq,
     DiffCommentListReq, DiffCommentRecord, DiffCommentResolveReq, DiffCommentResolveResp,
-    InboxDeliveryMode, MachineManageReq, MachineRecord, PairExchangeReq, PairExchangeResp,
-    PinSyncAction, PinSyncReq, PinSyncResp, PromptSpan, PushClearReq, PushRegisterReq,
-    RevertPhaseDto, TrustRank, VoiceSessionReq, VoiceSessionResp, contains_untrusted_web,
-    split_untrusted_web,
+    DiffCommentSendReq, DiffCommentSendResp, InboxDeliveryMode, MachineManageReq, MachineRecord,
+    PairExchangeReq, PairExchangeResp, PinSyncAction, PinSyncReq, PinSyncResp, PromptSpan,
+    PushClearReq, PushRegisterReq, RevertPhaseDto, TrustRank, VoiceSessionReq, VoiceSessionResp,
+    contains_untrusted_web, split_untrusted_web,
 };
 use srx_store::{DiffAnnotationRow, SessionNodeRow, SessionRow};
 use srx_sys::{NativeFs, OsClock, OsFs, SystemClock};
@@ -2368,11 +2368,21 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             scrubbed_author.trim().chars().take(64).collect()
         };
         let oid = sha256_bytes(req.content_hash.as_bytes());
-        let b3 = blake3::hash(
-            format!("{}:{}:{}", req.file_path, req.line_start, req.content_hash).as_bytes(),
-        );
-        let mut prefix = [0u8; 8];
-        prefix.copy_from_slice(&b3.as_bytes()[..8]);
+        let line_start = req.line_start.max(1);
+        let line_end = req.line_end.max(line_start);
+        let prefix = self
+            .read_confined_workspace_text(path)
+            .and_then(|text| extract_diff_line_slice(&text, line_start, line_end))
+            .map(|slice| compute_diff_line_blake3_prefix(&slice))
+            .or_else(|| decode_explicit_b3_prefix(&req.content_hash))
+            .unwrap_or_else(|| {
+                let b3 = blake3::hash(
+                    format!("{}:{}:{}", req.file_path, req.line_start, req.content_hash).as_bytes(),
+                );
+                let mut p = [0u8; 8];
+                p.copy_from_slice(&b3.as_bytes()[..8]);
+                p
+            });
         let aid = *uuid::Uuid::now_v7().as_bytes();
         let now_ns = SystemClock.now_ns();
         let parsed_sid = match req.session_id.as_deref() {
@@ -2393,8 +2403,8 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             annotation_id: aid,
             file_path: req.file_path.trim().to_owned(),
             base_oid: oid,
-            line_start: req.line_start.max(1),
-            line_end: req.line_end.max(req.line_start.max(1)),
+            line_start,
+            line_end,
             line_blake3_prefix: prefix,
             trust_rank: 3,
             author: author.clone(),
@@ -2404,12 +2414,15 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             session_id: parsed_sid,
             worktree_id: req.worktree_id.clone(),
         };
-        let db = self
-            .kernel_db
-            .lock()
-            .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
-        db.insert_diff_annotation(&row)
-            .map_err(|e| DaemonError::Store(e.to_string()))?;
+        {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.insert_diff_annotation(&row)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+        }
+        let (anchor_status, anchored_line_start, anchored_line_end) = self.reanchor_diff_row(&row);
         Ok(DiffCommentRecord {
             annotation_id: uuid::Uuid::from_bytes(aid).to_string(),
             file_path: row.file_path,
@@ -2426,6 +2439,9 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 .session_id
                 .map(|s| uuid::Uuid::from_bytes(s).to_string()),
             worktree_id: row.worktree_id,
+            anchor_status,
+            anchored_line_start,
+            anchored_line_end,
         })
     }
 
@@ -2465,31 +2481,199 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             .filter(|s| !s.trim().is_empty())
             .map(|raw| parse_uuid16(raw, "session_id"))
             .transpose()?;
-        let db = self
-            .kernel_db
-            .lock()
-            .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
-        let rows = db
-            .list_diff_annotations_filtered(file_filter, parsed_sid.as_ref(), worktree_filter)
-            .map_err(|e| DaemonError::Store(e.to_string()))?;
+        let rows = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.list_diff_annotations_filtered(file_filter, parsed_sid.as_ref(), worktree_filter)
+                .map_err(|e| DaemonError::Store(e.to_string()))?
+        };
         Ok(rows
             .into_iter()
-            .map(|r| DiffCommentRecord {
-                annotation_id: uuid::Uuid::from_bytes(r.annotation_id).to_string(),
-                file_path: r.file_path,
-                base_oid_hex: hex_encode(&r.base_oid),
-                line_start: r.line_start,
-                line_end: r.line_end,
-                line_blake3_prefix_hex: hex_encode(&r.line_blake3_prefix),
-                trust_rank: r.trust_rank,
-                author: r.author,
-                body: r.body,
-                created_ns: r.created_ns,
-                resolved: r.resolved,
-                session_id: r.session_id.map(|s| uuid::Uuid::from_bytes(s).to_string()),
-                worktree_id: r.worktree_id,
+            .map(|r| {
+                let (anchor_status, anchored_line_start, anchored_line_end) =
+                    self.reanchor_diff_row(&r);
+                DiffCommentRecord {
+                    annotation_id: uuid::Uuid::from_bytes(r.annotation_id).to_string(),
+                    file_path: r.file_path,
+                    base_oid_hex: hex_encode(&r.base_oid),
+                    line_start: r.line_start,
+                    line_end: r.line_end,
+                    line_blake3_prefix_hex: hex_encode(&r.line_blake3_prefix),
+                    trust_rank: r.trust_rank,
+                    author: r.author,
+                    body: r.body,
+                    created_ns: r.created_ns,
+                    resolved: r.resolved,
+                    session_id: r.session_id.map(|s| uuid::Uuid::from_bytes(s).to_string()),
+                    worktree_id: r.worktree_id,
+                    anchor_status,
+                    anchored_line_start,
+                    anchored_line_end,
+                }
             })
             .collect())
+    }
+
+    /// Re-anchors a diff review comment and enqueues it into an agent's `session_inbox`
+    /// (`CMD_DIFF_COMMENT_SEND`).
+    pub fn handle_diff_comment_send(
+        &self,
+        req: &DiffCommentSendReq,
+    ) -> Result<DiffCommentSendResp, DaemonError> {
+        let aid = parse_uuid16(&req.annotation_id, "annotation_id")?;
+        let sid = parse_uuid16(&req.session_id, "session_id")?;
+        let row = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            let found = db
+                .get_diff_annotation(aid)
+                .map_err(|e| DaemonError::Store(e.to_string()))?
+                .ok_or_else(|| {
+                    DaemonError::BadRequest(format!(
+                        "diff comment not found: {}",
+                        req.annotation_id
+                    ))
+                })?;
+            if db
+                .get_chat_session(sid)
+                .map_err(|e| DaemonError::Store(e.to_string()))?
+                .is_none()
+            {
+                return Err(DaemonError::BadRequest(format!(
+                    "session not found: {}",
+                    req.session_id
+                )));
+            }
+            found
+        };
+
+        let (live_status, live_start, live_end) = self.reanchor_diff_row(&row);
+        let anchor_status = live_status.unwrap_or_else(|| "exact".to_owned());
+        let eff_start = live_start.unwrap_or(row.line_start);
+        let eff_end = live_end.unwrap_or(row.line_end);
+        let prefix_hex = hex_encode(&row.line_blake3_prefix);
+        let aid_str = uuid::Uuid::from_bytes(row.annotation_id).to_string();
+        let sid_str = uuid::Uuid::from_bytes(sid).to_string();
+        let safe_body = scrub_text(&row.body);
+        let safe_author = scrub_text(&row.author);
+        let delivered_payload = if anchor_status == "relocated" {
+            format!(
+                "[Diff Review Annotation {aid_str}] {}:L{eff_start}-L{eff_end} (relocated from L{}-L{}, blake3={prefix_hex}, author={safe_author}): {safe_body}",
+                row.file_path, row.line_start, row.line_end
+            )
+        } else {
+            format!(
+                "[Diff Review Annotation {aid_str}] {}:L{eff_start}-L{eff_end} (anchor={anchor_status}, blake3={prefix_hex}, author={safe_author}): {safe_body}",
+                row.file_path
+            )
+        };
+        let inbox_json = serde_json::json!({
+            "kind": "diff_annotation",
+            "annotation_id": aid_str,
+            "file_path": row.file_path,
+            "line_start": eff_start,
+            "line_end": eff_end,
+            "original_line_start": row.line_start,
+            "original_line_end": row.line_end,
+            "anchor_status": anchor_status,
+            "line_blake3_prefix_hex": prefix_hex,
+            "author": safe_author,
+            "body": safe_body,
+            "prompt": delivered_payload,
+        })
+        .to_string();
+        let now_ns = SystemClock.now_ns();
+        let inbox_id = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.enqueue_session_inbox(
+                sid,
+                req.delivery_mode.as_str(),
+                &inbox_json,
+                row.trust_rank,
+                now_ns,
+            )
+            .map_err(|e| DaemonError::Store(e.to_string()))?
+        };
+        self.append_oc_audit(
+            "srxd:diff",
+            "diff_comment_send",
+            &serde_json::json!({
+                "annotation_id": aid_str,
+                "session_id": sid_str,
+                "inbox_id": inbox_id,
+                "anchor_status": anchor_status,
+                "line_start": eff_start,
+                "line_end": eff_end,
+            })
+            .to_string(),
+        );
+        Ok(DiffCommentSendResp {
+            annotation_id: aid_str,
+            session_id: sid_str,
+            inbox_id,
+            anchor_status,
+            line_start: eff_start,
+            line_end: eff_end,
+            original_line_start: row.line_start,
+            original_line_end: row.line_end,
+            line_blake3_prefix_hex: prefix_hex,
+            delivered_payload,
+        })
+    }
+
+    fn read_confined_workspace_text(&self, rel_path: &str) -> Option<String> {
+        const MAX_DIFF_ANNOTATION_FILE_BYTES: u64 = 2 * 1024 * 1024;
+        let trimmed = rel_path.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('/')
+            || trimmed.contains('\\')
+            || trimmed.contains("..")
+            || has_unsafe_opencode_field_char(trimmed)
+        {
+            return None;
+        }
+        let target = self.config.workspace_root.join(trimmed);
+        let meta = fs::symlink_metadata(&target).ok()?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return None;
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use srx_sys::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        let file = opts.open(&target).ok()?;
+        let open_meta = file.metadata().ok()?;
+        if !open_meta.file_type().is_file() || open_meta.len() > MAX_DIFF_ANNOTATION_FILE_BYTES {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(open_meta.len().min(64 * 1024) as usize);
+        file.take(MAX_DIFF_ANNOTATION_FILE_BYTES)
+            .read_to_end(&mut buf)
+            .ok()?;
+        String::from_utf8(buf).ok()
+    }
+
+    fn reanchor_diff_row(
+        &self,
+        row: &DiffAnnotationRow,
+    ) -> (Option<String>, Option<u32>, Option<u32>) {
+        let Some(text) = self.read_confined_workspace_text(&row.file_path) else {
+            return (None, None, None);
+        };
+        let (status, start, end) =
+            reanchor_diff_lines(&text, row.line_start, row.line_end, row.line_blake3_prefix);
+        (Some(status.to_owned()), start, end)
     }
 
     /// Marks a hash-anchored diff comment resolved or reopened (`CMD_DIFF_COMMENT_RESOLVE`).
@@ -3966,6 +4150,159 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             reason: None,
         })
     }
+}
+
+const MAX_DIFF_ANNOTATION_REANCHOR_HASH_BYTES: usize = 512 * 1024;
+
+fn split_diff_lines_no_trailing_empty(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if let Some(last) = lines.last()
+        && last.is_empty()
+    {
+        let _ = lines.pop();
+    }
+    for line in &mut lines {
+        if let Some(stripped) = line.strip_suffix('\r') {
+            *line = stripped;
+        }
+    }
+    lines
+}
+
+fn extract_diff_line_slice(text: &str, line_start: u32, line_end: u32) -> Option<String> {
+    if line_start == 0 || line_end < line_start {
+        return None;
+    }
+    let lines = split_diff_lines_no_trailing_empty(text);
+    let s = (line_start - 1) as usize;
+    let e = (line_end - 1) as usize;
+    if s >= lines.len() || e >= lines.len() {
+        return None;
+    }
+    Some(lines[s..=e].join("\n"))
+}
+
+fn compute_diff_line_blake3_prefix(slice: &str) -> [u8; 8] {
+    let digest = blake3::hash(slice.as_bytes());
+    let mut prefix = [0u8; 8];
+    prefix.copy_from_slice(&digest.as_bytes()[..8]);
+    prefix
+}
+
+fn decode_explicit_b3_prefix(content_hash: &str) -> Option<[u8; 8]> {
+    let hex = content_hash.trim().strip_prefix("b3:")?;
+    if hex.len() != 16 {
+        return None;
+    }
+    let mut out = [0u8; 8];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let pair = hex.get(idx * 2..idx * 2 + 2)?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn hash_diff_window(lines: &[&str], budget: &mut usize) -> Option<[u8; 8]> {
+    let mut hasher = blake3::Hasher::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let step = line.len().saturating_add(usize::from(idx > 0));
+        if step > *budget {
+            return None;
+        }
+        *budget -= step;
+        if idx > 0 {
+            hasher.update(b"\n");
+        }
+        hasher.update(line.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut prefix = [0u8; 8];
+    prefix.copy_from_slice(&digest.as_bytes()[..8]);
+    Some(prefix)
+}
+
+fn reanchor_diff_lines(
+    text: &str,
+    line_start: u32,
+    line_end: u32,
+    expected_prefix: [u8; 8],
+) -> (&'static str, Option<u32>, Option<u32>) {
+    if line_start == 0 || line_end < line_start {
+        return ("orphaned", None, None);
+    }
+    let lines = split_diff_lines_no_trailing_empty(text);
+    let span_len_u64 = u64::from(line_end) - u64::from(line_start) + 1;
+    let Ok(span_len) = usize::try_from(span_len_u64) else {
+        return ("orphaned", None, None);
+    };
+    if span_len > lines.len() {
+        return ("orphaned", None, None);
+    }
+    let max_start = lines.len() - span_len;
+    let exact_start = (line_start - 1) as usize;
+    let mut budget = MAX_DIFF_ANNOTATION_REANCHOR_HASH_BYTES;
+
+    if exact_start <= max_start {
+        let Some(p) = hash_diff_window(&lines[exact_start..exact_start + span_len], &mut budget)
+        else {
+            return ("orphaned", None, None);
+        };
+        if p == expected_prefix {
+            return ("exact", Some(line_start), Some(line_end));
+        }
+    } else {
+        let Some(p) = hash_diff_window(&lines[max_start..max_start + span_len], &mut budget) else {
+            return ("orphaned", None, None);
+        };
+        if p == expected_prefix
+            && let (Ok(ns), Ok(ne)) = (
+                u32::try_from(max_start.saturating_add(1)),
+                u32::try_from(max_start.saturating_add(span_len)),
+            )
+        {
+            return ("relocated", Some(ns), Some(ne));
+        }
+    }
+
+    let center = exact_start.min(max_start);
+    let max_dist = center.max(max_start.saturating_sub(center));
+    for dist in 1..=max_dist {
+        if let Some(cand) = center.checked_sub(dist)
+            && cand != exact_start
+        {
+            let Some(p) = hash_diff_window(&lines[cand..cand + span_len], &mut budget) else {
+                return ("orphaned", None, None);
+            };
+            if p == expected_prefix
+                && let (Ok(ns), Ok(ne)) = (
+                    u32::try_from(cand.saturating_add(1)),
+                    u32::try_from(cand.saturating_add(span_len)),
+                )
+            {
+                return ("relocated", Some(ns), Some(ne));
+            }
+        }
+        if let Some(cand) = center.checked_add(dist)
+            && cand <= max_start
+            && cand != exact_start
+        {
+            let Some(p) = hash_diff_window(&lines[cand..cand + span_len], &mut budget) else {
+                return ("orphaned", None, None);
+            };
+            if p == expected_prefix
+                && let (Ok(ns), Ok(ne)) = (
+                    u32::try_from(cand.saturating_add(1)),
+                    u32::try_from(cand.saturating_add(span_len)),
+                )
+            {
+                return ("relocated", Some(ns), Some(ne));
+            }
+        }
+    }
+    ("orphaned", None, None)
 }
 
 #[cfg(test)]

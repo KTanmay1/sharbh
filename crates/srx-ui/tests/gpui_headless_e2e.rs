@@ -1729,6 +1729,9 @@ fn wave6_inspector_diff_mode_and_hash_anchored_comments_headless_e2e() {
             resolved: false,
             session_id: None,
             worktree_id: None,
+            anchor_status: Some("exact".to_owned()),
+            anchored_line_start: Some(10),
+            anchored_line_end: Some(12),
         });
         cx.notify();
     });

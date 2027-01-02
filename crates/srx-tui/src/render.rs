@@ -1503,6 +1503,29 @@ fn render_diff(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding
             }
         }
     }
+    if !app.diff_review.comments.is_empty() {
+        body_lines.push(Line::from(format!(
+            "REVIEW COMMENTS ({})",
+            app.diff_review.comments.len()
+        )));
+        for c in app.diff_review.comments.iter().take(32) {
+            let state = if c.resolved { "resolved" } else { "open" };
+            let eff_start = c.anchored_line_start.unwrap_or(c.line_start);
+            let anchor_tag = match c.anchor_status.as_deref() {
+                Some("relocated") => format!("relocated(L{}->L{eff_start})", c.line_start),
+                Some("orphaned") => "orphaned".to_owned(),
+                Some("exact") => "exact".to_owned(),
+                _ => "anchored".to_owned(),
+            };
+            let b3_short: String = c.line_blake3_prefix_hex.chars().take(8).collect();
+            body_lines.push(Line::from(format!(
+                "  [{state}] {}:L{eff_start} [{anchor_tag}] #{b3_short} {}: {}",
+                app.scrub_text(&c.file_path),
+                app.scrub_text(&c.author),
+                app.scrub_text(&c.body)
+            )));
+        }
+    }
 
     let inner_rows = usize::from(area.height.saturating_sub(2));
     let pinned_toast = app.diff_review.active_toast.is_some();
