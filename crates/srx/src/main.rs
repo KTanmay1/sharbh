@@ -2691,12 +2691,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             CoreCommands::Doctor(args) => {
                 let args = *args;
                 let json = args.json || cli.output_format.eq_ignore_ascii_case("json");
+                let doctor_state_dir = args.state_dir.clone().or_else(|| cli.state_dir.clone());
                 if args.bundle {
-                    let sd = args.state_dir.clone().unwrap_or_else(default_state_dir);
+                    let sd = resolve_state_dir(args.state_dir.clone(), cli.state_dir.clone());
                     doctor::cmd_doctor_bundle(&args, &sd, cli.safe_mode || cli.no_plugins)?;
                     Ok(ExitCode::SUCCESS)
                 } else if args.identity {
-                    let dir = args.state_dir.unwrap_or_else(default_state_dir);
+                    let dir = resolve_state_dir(args.state_dir, cli.state_dir);
                     let summary = diag::collect_identity_doctor_summary(&dir);
                     if json {
                         println!(
@@ -2724,7 +2725,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     }
                     Ok(ExitCode::SUCCESS)
                 } else if args.assurance {
-                    let dir = args.state_dir.unwrap_or_else(default_state_dir);
+                    let dir = resolve_state_dir(args.state_dir, cli.state_dir);
                     let summary = diag::collect_assurance_doctor_summary(&dir);
                     if json {
                         println!(
@@ -2747,22 +2748,27 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     }
                     Ok(ExitCode::SUCCESS)
                 } else if args.bots {
-                    Ok(bots::handle_bots_subcommand("doctor", args.state_dir, json))
+                    Ok(bots::handle_bots_subcommand(
+                        "doctor",
+                        doctor_state_dir,
+                        json,
+                    ))
                 } else if args.protocols {
-                    let dir = args.state_dir.unwrap_or_else(default_state_dir);
+                    let dir = resolve_state_dir(args.state_dir, cli.state_dir);
                     workers::cmd_doctor_protocols(&dir, json)
                 } else if args.airgap {
                     Ok(airgap::cmd_doctor_airgap(json, args.sarif, args.advisory))
                 } else if args.verify_local {
-                    Ok(cmd_doctor_verify_local(args.state_dir, json))
+                    Ok(cmd_doctor_verify_local(doctor_state_dir, json))
                 } else {
-                    let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
+                    let state_dir = resolve_state_dir(args.state_dir, cli.state_dir);
                     let plugin_summary =
                         plugin::doctor_plugin_summary(&state_dir, cli.safe_mode || cli.no_plugins);
                     cmd_doctor(
                         json,
                         args.sarif,
                         args.rescan,
+                        cli.verbose,
                         &state_dir,
                         &theme_ctx,
                         &plugin_summary,
@@ -5266,6 +5272,7 @@ fn cmd_doctor(
     json: bool,
     sarif: bool,
     rescan: bool,
+    verbose: bool,
     state_dir: &Path,
     theme_ctx: &CliThemeContext,
     plugin_summary: &plugin::DoctorPluginSummary,
@@ -5542,10 +5549,6 @@ fn cmd_doctor(
     for line in doctor::format_plain_english_status(&report) {
         println!("{line}");
     }
-    println!("  backend:            {}", report.backend_id);
-    println!("  recommended_tier:   {:?}", report.recommended_tier);
-    println!("  egress_enforcement: {:?}", report.egress_enforcement);
-    println!("  airgap_alone:       {}", report.can_enforce_airgap_alone);
     match ack_status.acknowledged_ns {
         Some(ts) => println!(
             "  best_effort_ack:    acknowledged={} required={} scope={} host={} os={} tier={} acknowledged_ns={}",
@@ -5572,86 +5575,92 @@ fn cmd_doctor(
             "  remediation:        record this acknowledgment with `srx --acknowledge-best-effort`"
         );
     }
-    println!("  cedar_schema_valid: {}", report.cedar_schema_valid);
-    println!(
-        "  ptc:                wasm_available={} self_test_ok={} jail_plan_ok={}",
-        report.ptc_wasm_available, report.ptc_self_test_ok, report.ptc_jail_plan_ok
-    );
-    println!(
-        "  plugins:            installed={} active={} quarantined={} revoked={} stale_crl={} safe_mode={}",
-        plugin_summary.installed,
-        plugin_summary.active,
-        plugin_summary.quarantined,
-        plugin_summary.revoked,
-        plugin_summary.stale_crl,
-        plugin_summary.safe_mode
-    );
-    println!(
-        "  theme:              {}",
-        theme_ctx.resolved_ref.theme_ref.slug()
-    );
-    println!("  cvd_safe:           {}", theme_ctx.resolved_ref.cvd_safe);
-    println!("  output_capability:  {:?}", theme_ctx.output_cap);
-    println!("  tokens_sha256:      {}", TOKENS_SCHEMA_SHA256);
-    println!(
-        "  font_profile:       {}",
-        theme_ctx.font_resolution.requested.as_str()
-    );
-    println!(
-        "  effective_font:     {}",
-        theme_ctx.font_resolution.effective.as_str()
-    );
-    match theme_ctx.font_resolution.fallback_reason {
-        None => println!(
-            "  font_sidecars:      {} verified",
-            theme_ctx.font_resolution.sidecar_fonts.len()
-        ),
-        Some(reason) => println!(
-            "  font_sidecars:      {} verified (fallback: {})",
-            theme_ctx.font_resolution.sidecar_fonts.len(),
-            reason.as_str()
-        ),
+    if verbose {
+        println!("  backend:            {}", report.backend_id);
+        println!("  recommended_tier:   {:?}", report.recommended_tier);
+        println!("  egress_enforcement: {:?}", report.egress_enforcement);
+        println!("  airgap_alone:       {}", report.can_enforce_airgap_alone);
+        println!("  cedar_schema_valid: {}", report.cedar_schema_valid);
+        println!(
+            "  ptc:                wasm_available={} self_test_ok={} jail_plan_ok={}",
+            report.ptc_wasm_available, report.ptc_self_test_ok, report.ptc_jail_plan_ok
+        );
+        println!(
+            "  plugins:            installed={} active={} quarantined={} revoked={} stale_crl={} safe_mode={}",
+            plugin_summary.installed,
+            plugin_summary.active,
+            plugin_summary.quarantined,
+            plugin_summary.revoked,
+            plugin_summary.stale_crl,
+            plugin_summary.safe_mode
+        );
+        println!(
+            "  theme:              {}",
+            theme_ctx.resolved_ref.theme_ref.slug()
+        );
+        println!("  cvd_safe:           {}", theme_ctx.resolved_ref.cvd_safe);
+        println!("  output_capability:  {:?}", theme_ctx.output_cap);
+        println!("  tokens_sha256:      {}", TOKENS_SCHEMA_SHA256);
+        println!(
+            "  font_profile:       {}",
+            theme_ctx.font_resolution.requested.as_str()
+        );
+        println!(
+            "  effective_font:     {}",
+            theme_ctx.font_resolution.effective.as_str()
+        );
+        match theme_ctx.font_resolution.fallback_reason {
+            None => println!(
+                "  font_sidecars:      {} verified",
+                theme_ctx.font_resolution.sidecar_fonts.len()
+            ),
+            Some(reason) => println!(
+                "  font_sidecars:      {} verified (fallback: {})",
+                theme_ctx.font_resolution.sidecar_fonts.len(),
+                reason.as_str()
+            ),
+        }
+        println!(
+            "  icon_mode:          {}",
+            icon_mode_slug(theme_ctx.icon_mode)
+        );
+        println!("  fidelity_profile:   {fidelity_req}");
+        let ph = palette::probe_protocol_handler_status();
+        println!(
+            "  protocol_handler:   schemes={} status={} bridge=\"{}\"",
+            ph.schemes.join(","),
+            ph.status,
+            ph.bridge_command
+        );
+        println!("  backdrop_mode:      {}", backdrop_mode.as_str());
+        println!(
+            "  density:            {} (source={})",
+            density_diag.resolution.effective.as_str(),
+            density_diag.resolution.source.as_str()
+        );
+        println!("  cpu_cores:          {}", hw_probes.cpu_cores);
+        println!("  term_dumb:          {}", hw_probes.term_dumb);
+        println!(
+            "  remote_session:     {}",
+            raw_remote_state_str(hw_probes.remote_state)
+        );
+        let discovery = client::fetch_host_discovery_status(state_dir, rescan, Some("cli"))
+            .ok()
+            .flatten()
+            .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
+        println!(
+            "  host_discovery:     epoch={} stage={:?} accounts={} path_mode={:?} accepted={} rejected_uid={} symlink_skips={} mdm_suppressed={}",
+            discovery.discovery_epoch,
+            discovery.probe_stage,
+            discovery.accounts.len(),
+            discovery.diagnostics.path_hydration_mode,
+            discovery.diagnostics.local_engines_accepted,
+            discovery.diagnostics.local_engines_rejected_unowned_uid,
+            discovery.diagnostics.symlink_skips,
+            discovery.diagnostics.mdm_suppressed_probes
+        );
+        println!("  safety_lock:        true");
     }
-    println!(
-        "  icon_mode:          {}",
-        icon_mode_slug(theme_ctx.icon_mode)
-    );
-    println!("  fidelity_profile:   {fidelity_req}");
-    let ph = palette::probe_protocol_handler_status();
-    println!(
-        "  protocol_handler:   schemes={} status={} bridge=\"{}\"",
-        ph.schemes.join(","),
-        ph.status,
-        ph.bridge_command
-    );
-    println!("  backdrop_mode:      {}", backdrop_mode.as_str());
-    println!(
-        "  density:            {} (source={})",
-        density_diag.resolution.effective.as_str(),
-        density_diag.resolution.source.as_str()
-    );
-    println!("  cpu_cores:          {}", hw_probes.cpu_cores);
-    println!("  term_dumb:          {}", hw_probes.term_dumb);
-    println!(
-        "  remote_session:     {}",
-        raw_remote_state_str(hw_probes.remote_state)
-    );
-    let discovery = client::fetch_host_discovery_status(state_dir, rescan, Some("cli"))
-        .ok()
-        .flatten()
-        .unwrap_or_else(opencode_cli::offline_phase0_status_resp);
-    println!(
-        "  host_discovery:     epoch={} stage={:?} accounts={} path_mode={:?} accepted={} rejected_uid={} symlink_skips={} mdm_suppressed={}",
-        discovery.discovery_epoch,
-        discovery.probe_stage,
-        discovery.accounts.len(),
-        discovery.diagnostics.path_hydration_mode,
-        discovery.diagnostics.local_engines_accepted,
-        discovery.diagnostics.local_engines_rejected_unowned_uid,
-        discovery.diagnostics.symlink_skips,
-        discovery.diagnostics.mdm_suppressed_probes
-    );
-    println!("  safety_lock:        true");
     if theme_ctx.resolved_ref.deprecated_alias {
         println!(
             "  warn:               deprecated theme alias used (prefer {})",
@@ -5672,6 +5681,9 @@ fn cmd_doctor(
     }
     for note in &report.notes {
         println!("  note: {note}");
+    }
+    if !verbose {
+        println!("  (run 'srx doctor --verbose' or 'srx doctor --json' for full diagnostics)");
     }
     Ok(())
 }

@@ -76,6 +76,95 @@ fn doctor_json_and_sarif_pass_in_clean_home() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
+fn doctor_default_text_is_concise_and_verbose_shows_full_diagnostics()
+-> Result<(), Box<dyn std::error::Error>> {
+    let base = std::env::temp_dir().join(format!("srx-doctor-concise-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let clean_home = base.join("home");
+    let custom_state = base.join("state");
+    std::fs::create_dir_all(&clean_home)?;
+    std::fs::create_dir_all(&custom_state)?;
+
+    let out = srx_cmd()
+        .env("HOME", &clean_home)
+        .env("XDG_CONFIG_HOME", clean_home.join(".config"))
+        .env("XDG_STATE_HOME", clean_home.join(".local/state"))
+        .args(["doctor"])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.lines().count() <= 15,
+        "default doctor output exceeded 15 lines ({}):\n{text}",
+        text.lines().count()
+    );
+    assert!(text.contains("sandbox:"), "missing sandbox line:\n{text}");
+    assert!(
+        text.contains("best_effort_ack:"),
+        "missing best_effort_ack line:\n{text}"
+    );
+    assert!(
+        text.contains("--verbose"),
+        "missing --verbose hint:\n{text}"
+    );
+    assert!(
+        !text.contains("tokens_sha256:"),
+        "default doctor leaked verbose tokens_sha256 line:\n{text}"
+    );
+
+    for args in [&["--verbose", "doctor"][..], &["doctor", "--verbose"][..]] {
+        let v_out = srx_cmd()
+            .env("HOME", &clean_home)
+            .env("XDG_CONFIG_HOME", clean_home.join(".config"))
+            .env("XDG_STATE_HOME", clean_home.join(".local/state"))
+            .args(args)
+            .output()?;
+        assert!(
+            v_out.status.success(),
+            "args={args:?} stderr={}",
+            String::from_utf8_lossy(&v_out.stderr)
+        );
+        let v_text = String::from_utf8_lossy(&v_out.stdout);
+        assert!(
+            v_text.contains("tokens_sha256:"),
+            "args={args:?} missing tokens_sha256:\n{v_text}"
+        );
+        assert!(
+            v_text.contains("host_discovery:"),
+            "args={args:?} missing host_discovery:\n{v_text}"
+        );
+    }
+
+    let j_out = srx_cmd()
+        .env("HOME", &clean_home)
+        .env("XDG_CONFIG_HOME", clean_home.join(".config"))
+        .env("XDG_STATE_HOME", clean_home.join(".local/state"))
+        .args([
+            "--state-dir",
+            custom_state.to_str().unwrap_or_default(),
+            "doctor",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        j_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&j_out.stderr)
+    );
+    assert!(
+        !custom_state.join("srx-kernel.db").exists(),
+        "doctor --json unexpectedly created srx-kernel.db in custom state dir"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[test]
 fn config_defaults_and_policy_test_and_shell_init() -> Result<(), Box<dyn std::error::Error>> {
     let cfg_out = srx_cmd()
         .args(["config", "show", "--defaults", "--json"])

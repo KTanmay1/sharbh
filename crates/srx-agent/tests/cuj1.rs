@@ -1,8 +1,9 @@
 //! Wire-faithful `CUJ 1` edit-and-undo receipt for `0.1.0-alpha.1`.
 
 use srx_agent::{
-    AgentLoopConfig, AgentLoopRunner, BuiltinWorkspaceTools, CancelToken, KeychainCheckpointKeys,
-    LoopbackProxyTransport, WireProtocol, compute_line_anchor, open_turn_checkpoints,
+    AgentLoopConfig, AgentLoopRunner, AgentTurnEvent, BuiltinWorkspaceTools, CancelToken,
+    KeychainCheckpointKeys, LoopbackProxyTransport, WireProtocol, compute_line_anchor,
+    open_turn_checkpoints,
 };
 use srx_sandbox_sys::keychain::InMemoryKeychainStore;
 use srx_store::CheckpointKeyStore;
@@ -131,10 +132,26 @@ async fn wire_faithful_edit_and_undo() {
             open_turn_checkpoints(&state, &ws, keys.clone())
                 .unwrap_or_else(|e| panic!("store: {e}")),
         );
+    let mut deltas = Vec::new();
     let outcome = runner
-        .run_prompt("Update hello.txt", CancelToken::new(), |_| {})
+        .run_prompt("Update hello.txt", CancelToken::new(), |ev| {
+            if let AgentTurnEvent::AssistantDelta { text, .. } = ev {
+                deltas.push(text.clone());
+            }
+        })
         .await
         .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+
+    for delta in &deltas {
+        assert!(
+            !delta.contains("```srx-tool"),
+            "assistant delta leaked srx-tool fence: {delta}"
+        );
+        assert!(
+            !delta.contains("\"tool_calls\""),
+            "assistant delta leaked raw tool_calls JSON: {delta}"
+        );
+    }
 
     assert!(!outcome.halted, "turn halted: {}", outcome.final_text);
     assert_eq!(outcome.tool_calls_executed, 2);

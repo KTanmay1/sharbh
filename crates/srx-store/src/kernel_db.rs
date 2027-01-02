@@ -5641,6 +5641,38 @@ impl KernelStore {
                 )));
             }
         }
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar_os = backup_path.as_os_str().to_os_string();
+            sidecar_os.push(suffix);
+            let sidecar_path = PathBuf::from(sidecar_os);
+            match std::fs::symlink_metadata(&sidecar_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                        return Err(KernelError::Storage(format!(
+                            "refusing to delete symlink or non-file backup sidecar {}",
+                            sidecar_path.display()
+                        )));
+                    }
+                    srx_sys::remove_regular_file_nofollow(
+                        &sidecar_path,
+                        "migration backup sidecar",
+                    )
+                    .map_err(|e| {
+                        KernelError::Storage(format!(
+                            "remove migration backup sidecar {} failed: {e}",
+                            sidecar_path.display()
+                        ))
+                    })?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(KernelError::Storage(format!(
+                        "inspect migration backup sidecar {} failed: {e}",
+                        sidecar_path.display()
+                    )));
+                }
+            }
+        }
         let conn = self.lock()?;
         conn.execute(
             "DELETE FROM schema_meta WHERE key IN (?1, ?2)",
@@ -18877,9 +18909,17 @@ mod local_automation_tests {
         assert_eq!(post.revoked_paired_devices.len(), 1);
         assert!(post.revoked_paired_devices[0].revoked);
 
-        // Exempt backup survives finalize past 24h.
+        // Exempt backup survives finalize past 24h; sidecars are cleaned on finalize.
         let bak2 = migration_backup_path_for(&db_path, KERNEL_SCHEMA_VERSION);
+        let mut bak2_wal_os = bak2.as_os_str().to_os_string();
+        bak2_wal_os.push("-wal");
+        let bak2_wal = PathBuf::from(bak2_wal_os);
+        let mut bak2_shm_os = bak2.as_os_str().to_os_string();
+        bak2_shm_os.push("-shm");
+        let bak2_shm = PathBuf::from(bak2_shm_os);
         std::fs::write(&bak2, b"bak").map_err(|e| KernelError::Storage(e.to_string()))?;
+        std::fs::write(&bak2_wal, b"wal").map_err(|e| KernelError::Storage(e.to_string()))?;
+        std::fs::write(&bak2_shm, b"shm").map_err(|e| KernelError::Storage(e.to_string()))?;
         {
             let conn = restored.lock()?;
             conn.execute(
@@ -18901,8 +18941,12 @@ mod local_automation_tests {
             Some(&bak2)
         )?);
         assert!(bak2.exists());
+        assert!(bak2_wal.exists());
+        assert!(bak2_shm.exists());
         assert!(restored.finalize_migration_backup(1_000 + MIGRATION_BACKUP_HOLD_NS + 1)?);
         assert!(!bak2.exists());
+        assert!(!bak2_wal.exists());
+        assert!(!bak2_shm.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
