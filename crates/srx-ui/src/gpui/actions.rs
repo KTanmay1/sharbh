@@ -779,6 +779,9 @@ impl SharbhDesktopView {
             ("Zed: Toggle Git Gutter", "Git", "git-branch"),
             ("Zed: Toggle Indent Guides", "Style", "list"),
             ("Zed: Toggle Inlay Hints", "Style", "code"),
+            ("Zed: Zoom In Font Size", "Cmd+=", "code"),
+            ("Zed: Zoom Out Font Size", "Cmd+-", "code"),
+            ("Zed: Reset Font Size", "Cmd+0", "code"),
             ("Task: Spawn", "Task", "play"),
             ("Task: Rerun Last", "Task", "refresh"),
             ("Debugger: Start (F4)", "Debug", "alert"),
@@ -3208,6 +3211,18 @@ impl SharbhDesktopView {
             }
             "Zed: Toggle Inlay Hints" => {
                 let res = self.execute_palette_action("zed: toggle inlay hints");
+                self.apply_action_status(res);
+            }
+            "Zed: Zoom In Font Size" => {
+                let res = self.execute_palette_action("zed: zoom in");
+                self.apply_action_status(res);
+            }
+            "Zed: Zoom Out Font Size" => {
+                let res = self.execute_palette_action("zed: zoom out");
+                self.apply_action_status(res);
+            }
+            "Zed: Reset Font Size" => {
+                let res = self.execute_palette_action("zed: reset zoom");
                 self.apply_action_status(res);
             }
             "Task: Spawn" => {
@@ -5988,6 +6003,15 @@ impl SharbhDesktopView {
                 } else {
                     "Inlay hints disabled.".to_owned()
                 };
+            }
+            "zed: zoom in" => {
+                let _ = self.adjust_zed_font_size(1)?;
+            }
+            "zed: zoom out" => {
+                let _ = self.adjust_zed_font_size(-1)?;
+            }
+            "zed: reset zoom" => {
+                let _ = self.reset_zed_font_size()?;
             }
             "zed: import workspace config" => {
                 let Some(root) = self.workspace.root.clone() else {

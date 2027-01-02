@@ -3190,6 +3190,37 @@ impl SharbhDesktopView {
         self.click_editor_canvas(last_line, usize::MAX, 1, shift, false)
     }
 
+    /// Adjusts the Zed buffer font size by `delta` points, clamped to `8..=36`.
+    pub fn adjust_zed_font_size(&mut self, delta: i16) -> Result<u16, SurfaceError> {
+        let next = (i32::from(self.zed_delta.settings.buffer_font_size) + i32::from(delta))
+            .clamp(8, 36) as u16;
+        let applied = self
+            .zed_delta
+            .set_buffer_font_size(next, self.shell.is_kiosk_tv())?;
+        self.status_message = format!("Buffer font size: {applied}pt.");
+        Ok(applied)
+    }
+
+    /// Resets the Zed buffer font size to the default value (`13pt`).
+    pub fn reset_zed_font_size(&mut self) -> Result<u16, SurfaceError> {
+        let default_pt = srx_kit::ZedSettings::default().buffer_font_size;
+        let applied = self
+            .zed_delta
+            .set_buffer_font_size(default_pt, self.shell.is_kiosk_tv())?;
+        self.status_message = format!("Buffer font size: {applied}pt.");
+        Ok(applied)
+    }
+
+    /// Cycles the active editor tab by `delta` using the existing split/tab action.
+    pub fn cycle_editor_tab(&mut self, delta: isize) -> Result<(), SurfaceError> {
+        let action = if delta >= 0 {
+            "editor: next tab"
+        } else {
+            "editor: prev tab"
+        };
+        self.execute_palette_action(action)
+    }
+
     /// Applies `editor_line_buf` onto the active cursor line and keeps buffer dirty state current.
     pub fn commit_editor_line(&mut self) -> Result<(), SurfaceError> {
         let kiosk = self.shell.is_kiosk_tv();

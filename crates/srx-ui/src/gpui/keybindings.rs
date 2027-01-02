@@ -632,6 +632,43 @@ impl SharbhDesktopView {
                     }
                     return true;
                 }
+                "=" | "+" | "equal" | "plus"
+                    if !alt && self.active_input != InputTarget::TerminalLive =>
+                {
+                    let res = self.adjust_zed_font_size(1).map(|_| ());
+                    self.apply_action_status(res);
+                    return true;
+                }
+                "-" | "minus"
+                    if platform
+                        && !ctrl
+                        && !shift
+                        && !alt
+                        && self.active_input != InputTarget::TerminalLive =>
+                {
+                    let res = self.adjust_zed_font_size(-1).map(|_| ());
+                    self.apply_action_status(res);
+                    return true;
+                }
+                "0" if !shift && !alt && self.active_input != InputTarget::TerminalLive => {
+                    let res = self.reset_zed_font_size().map(|_| ());
+                    self.apply_action_status(res);
+                    return true;
+                }
+                "[" | "{" | "bracketleft"
+                    if shift && !alt && self.active_input != InputTarget::TerminalLive =>
+                {
+                    let res = self.cycle_editor_tab(-1);
+                    self.apply_action_status(res);
+                    return true;
+                }
+                "]" | "}" | "bracketright"
+                    if shift && !alt && self.active_input != InputTarget::TerminalLive =>
+                {
+                    let res = self.cycle_editor_tab(1);
+                    self.apply_action_status(res);
+                    return true;
+                }
                 "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
                     if !shift && !alt && self.active_input != InputTarget::TerminalLive =>
                 {

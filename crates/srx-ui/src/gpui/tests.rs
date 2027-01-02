@@ -19313,3 +19313,89 @@ fn zed_phase49_editor_drag_select_and_cmd_click_goto_definition()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn zed_phase49_font_zoom_and_tab_cycle_shortcuts() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-zed-p49-zoom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("src/a.rs"), "pub fn a() {}\n")?;
+    std::fs::write(dir.join("src/b.rs"), "pub fn b() {}\n")?;
+    std::fs::write(dir.join("src/c.rs"), "pub fn c() {}\n")?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 13);
+
+    // Cmd+= zooms in, Cmd+- zooms out, Cmd+0 resets to default (13pt).
+    assert!(view.handle_key_input_full("=", None, false, true, false, false));
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 14);
+    assert!(view.handle_key_input_full("-", None, false, true, false, false));
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 13);
+    assert!(view.handle_key_input_full("-", None, false, true, false, false));
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 12);
+    assert!(view.handle_key_input_full("0", None, false, true, false, false));
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 13);
+
+    // Ctrl+- must NOT zoom out (preserves jump_back()).
+    let _ = view.handle_key_input_full("-", None, true, false, false, false);
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 13);
+
+    // Palette actions work on desktop.
+    view.execute_palette_action("zed: zoom in")?;
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 14);
+    view.execute_palette_action("zed: zoom out")?;
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 13);
+    view.execute_palette_action("zed: zoom in")?;
+    view.execute_palette_action("zed: reset zoom")?;
+    assert_eq!(view.zed_delta.settings.buffer_font_size, 13);
+
+    // Cmd+Shift+] and Cmd+Shift+[ cycle 3 tabs with wraparound.
+    view.open_workspace_file("src/a.rs")?;
+    view.open_workspace_file("src/b.rs")?;
+    view.open_workspace_file("src/c.rs")?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("src/c.rs")
+    );
+    assert!(view.handle_key_input_full("]", None, false, true, true, false));
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("src/a.rs")
+    );
+    assert!(view.handle_key_input_full("]", None, false, true, true, false));
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("src/b.rs")
+    );
+    assert!(view.handle_key_input_full("[", None, false, true, true, false));
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("src/a.rs")
+    );
+    assert!(view.handle_key_input_full("[", None, false, true, true, false));
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("src/c.rs")
+    );
+
+    // TV kiosk refuses palette zoom mutations.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert!(kiosk.execute_palette_action("zed: zoom in").is_err());
+    assert!(kiosk.execute_palette_action("zed: zoom out").is_err());
+    assert!(kiosk.execute_palette_action("zed: reset zoom").is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
