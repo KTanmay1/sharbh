@@ -414,6 +414,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `a86f02e77` | Hardened core GPUI Desktop presenters in `srx-ui` against ANSI, BiDi, non-finite metrics, and unbounded items, completing GPUI widget presenter hardening. |
 | `Tantrh/sharbh` | `4f6c18373` | Migrated GPUI Desktop eval and board overlays to `EmptyStateCardModel` and `AlertBannerModel` presenters and sanitized top-bar tabs in `srx-ui`. |
 | `Tantrh/sharbh` | `ecd72bb9b` | Migrated GPUI Desktop roadmap, proposals, and report overlays to `EmptyStateCardModel` presenters with bounded sanitized outputs in `srx-ui`. |
+| `Tantrh/sharbh` | `2473c15bb` | Hardened GPUI safety capsules and subview headers against ANSI, BiDi, and unbounded items, and adopted `EmptyStateCardModel` in the neighbors strip in `srx-ui`. |
 
 ---
 
