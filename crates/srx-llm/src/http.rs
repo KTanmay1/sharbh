@@ -207,7 +207,7 @@ pub struct HyperLocalClient {
     proxy_upstream_host: Option<String>,
     proxy_upstream_port: Option<u16>,
     proxy_request_path: Option<String>,
-    receipt_seed: Option<[u8; 32]>,
+    receipt_seed: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl std::fmt::Debug for HyperLocalClient {
@@ -244,17 +244,14 @@ fn validate_request_id(req_id: &str) -> Result<&str, LlmError> {
 }
 
 fn validate_upstream_path(path: &str) -> Result<&str, LlmError> {
-    let lower = path.to_ascii_lowercase();
     if path.is_empty()
         || path.len() > MAX_UPSTREAM_PATH_BYTES
         || !path.starts_with('/')
         || path.starts_with("//")
+        || path.contains("//")
         || path.contains("..")
-        || path.contains(['?', '#', '\\'])
-        || lower.contains("%2e")
-        || lower.contains("%2f")
-        || lower.contains("%5c")
-        || lower.contains("%00")
+        || path.contains(['?', '#', '\\', ';', '%'])
+        || path.split('/').any(|seg| seg == "." || seg == "..")
         || path
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || is_bidi_override(c))
@@ -272,12 +269,13 @@ fn validate_upstream_host(host: &str) -> Result<(), LlmError> {
         || !host.is_ascii()
         || host.trim() != host
         || host.starts_with('.')
+        || host.ends_with('.')
         || host.contains("..")
         || host.chars().any(|c| {
             c.is_whitespace()
                 || c.is_control()
                 || is_bidi_override(c)
-                || matches!(c, '/' | '\\' | '@' | '?' | '#')
+                || matches!(c, '/' | '\\' | '@' | '?' | '#' | ';')
         })
     {
         return Err(LlmError::TransportFailed {
@@ -444,11 +442,8 @@ impl HyperLocalClient {
 
     /// Sets the pinned upstream `Host` used when talking to `srx-proxy`.
     pub fn with_upstream_host(mut self, host: &str) -> Result<Self, LlmError> {
-        if host.is_empty()
-            || host.len() > 253
-            || host.contains(['/', ':', '@', ' ', '\\'])
-            || host.chars().any(|c| c.is_control() || is_bidi_override(c))
-        {
+        validate_upstream_host(host)?;
+        if host.len() > 253 || host.contains(':') {
             return Err(LlmError::TransportFailed {
                 detail: "invalid upstream host".to_owned(),
             });
@@ -478,7 +473,7 @@ impl HyperLocalClient {
     /// Attaches a receipt signing seed for `srx-proxy` declassification checks.
     #[must_use]
     pub fn with_receipt_seed(mut self, seed: [u8; 32]) -> Self {
-        self.receipt_seed = Some(seed);
+        self.receipt_seed = Some(Zeroizing::new(seed));
         self
     }
 
@@ -2479,6 +2474,10 @@ mod batch4_extras_tests {
             "/v1/a b",
             "/v1/\u{202E}messages",
             "/v1/\u{E0001}messages",
+            "/v1/messages;foo=1",
+            "/v1/%2fmessages",
+            "/v1/./messages",
+            "/v1//messages",
         ] {
             assert!(
                 validate_upstream_path(bad).is_err(),

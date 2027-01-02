@@ -35,7 +35,24 @@ fn is_valid_https_host(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
     }
-    host.split('.').all(|label| {
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || host.parse::<std::net::IpAddr>().is_ok()
+    {
+        return false;
+    }
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    let Some(tld) = labels.last().copied() else {
+        return false;
+    };
+    if tld.starts_with("0x") || !tld.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    labels.iter().all(|label| {
         !label.is_empty()
             && label.len() <= 63
             && !label.starts_with('-')
@@ -44,6 +61,29 @@ fn is_valid_https_host(host: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })
+}
+
+fn validate_proxy_bin(proxy_bin: &Path) -> Result<(), LlmError> {
+    if !proxy_bin.is_absolute() {
+        return Err(invalid("srx-proxy binary path must be absolute"));
+    }
+    let meta = std::fs::symlink_metadata(proxy_bin)
+        .map_err(|e| invalid(&format!("cannot inspect srx-proxy binary: {e}")))?;
+    if !meta.file_type().is_file() {
+        return Err(invalid(
+            "srx-proxy binary must be a regular non-symlink file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o022) != 0 {
+            return Err(invalid(
+                "srx-proxy binary must not be group- or world-writable",
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct ScrubbedSeed([u8; 32]);
@@ -164,7 +204,8 @@ impl HttpsRoute {
         let rest = base_url
             .strip_prefix("https://")
             .ok_or_else(|| invalid("provider base URL must use https://"))?;
-        if !rest.bytes().all(|b| b.is_ascii_graphic()) || rest.contains(['@', '?', '#', '\\', '%'])
+        if !rest.bytes().all(|b| b.is_ascii_graphic())
+            || rest.contains(['@', '?', '#', '\\', '%', ';'])
         {
             return Err(invalid("provider base URL contains forbidden characters"));
         }
@@ -277,19 +318,24 @@ impl HttpsRoute {
         proxy: SocketAddr,
         receipt_seed: [u8; 32],
     ) -> Result<HyperLocalClient, LlmError> {
-        Ok(HyperLocalClient::new(
-            format!("http://{}:{}", proxy.ip(), proxy.port()),
-            EngineKind::Proxy,
-            None,
-            None,
-            None,
-            0,
-        )?
-        .with_protocol(self.protocol)
-        .with_upstream_host(&self.host)?
-        .with_upstream_port(self.port)?
-        .with_request_path(&self.path)?
-        .with_receipt_seed(receipt_seed))
+        if !proxy.ip().is_loopback() || proxy.port() == 0 {
+            return Err(invalid(
+                "srx-proxy address must be loopback with a non-zero port",
+            ));
+        }
+        let url = if proxy.is_ipv6() {
+            format!("http://[{}]:{}", proxy.ip(), proxy.port())
+        } else {
+            format!("http://{}:{}", proxy.ip(), proxy.port())
+        };
+        Ok(
+            HyperLocalClient::new(url, EngineKind::Proxy, None, None, None, 0)?
+                .with_protocol(self.protocol)
+                .with_upstream_host(&self.host)?
+                .with_upstream_port(self.port)?
+                .with_request_path(&self.path)?
+                .with_receipt_seed(receipt_seed),
+        )
     }
 }
 
@@ -309,6 +355,7 @@ impl RouteProxy {
         session: SessionId,
     ) -> Result<(Self, HyperLocalClient), LlmError> {
         let config = route.proxy_config_json(session)?;
+        validate_proxy_bin(proxy_bin)?;
         let mut seed = ScrubbedSeed([0u8; 32]);
         getrandom::fill(&mut seed.0).map_err(|_| invalid("receipt key generation failed"))?;
         let pubkey = ed25519_dalek::SigningKey::from_bytes(&seed.0)
@@ -416,6 +463,16 @@ mod tests {
             "https://-bad.example.com/v1",
             "https://bad-.example.com/v1",
             "https://example.com./v1",
+            "https://localhost/v1",
+            "https://api.localhost/v1",
+            "https://127.0.0.1/v1",
+            "https://169.254.169.254/v1",
+            "https://[::1]/v1",
+            "https://2130706433/v1",
+            "https://0x7f000001/v1",
+            "https://0x7f.0x00.0x00.0x01/v1",
+            "https://0177.0.0.1/v1",
+            "https://api.example.com/v1;foo=bar",
             too_long.as_str(),
         ] {
             assert!(
@@ -423,6 +480,47 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn client_requires_loopback_and_brackets_ipv6() -> Result<(), LlmError> {
+        let route = HttpsRoute::preset("openai")?;
+        let non_loopback: SocketAddr = "169.254.169.254:8080"
+            .parse()
+            .map_err(|_| invalid("parse failed"))?;
+        assert!(route.client(non_loopback, [0x22; 32]).is_err());
+        let zero_port: SocketAddr = "127.0.0.1:0".parse().map_err(|_| invalid("parse failed"))?;
+        assert!(route.client(zero_port, [0x22; 32]).is_err());
+        let v6_loopback: SocketAddr = "[::1]:4242".parse().map_err(|_| invalid("parse failed"))?;
+        assert!(route.client(v6_loopback, [0x22; 32]).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn validate_proxy_bin_rejects_relative_symlink_and_writable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(validate_proxy_bin(Path::new("srx-proxy")).is_err());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("srx-llm-proxybin-{nanos}"));
+        std::fs::create_dir_all(&dir)?;
+        let bin = dir.join("srx-proxy");
+        std::fs::write(&bin, b"#!/bin/sh\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))?;
+            assert!(validate_proxy_bin(&bin).is_ok());
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777))?;
+            assert!(validate_proxy_bin(&bin).is_err());
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))?;
+            let link = dir.join("link");
+            symlink(&bin, &link)?;
+            assert!(validate_proxy_bin(&link).is_err());
+        }
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]
