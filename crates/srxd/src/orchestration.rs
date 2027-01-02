@@ -2686,7 +2686,8 @@ impl OrchestrationStore {
                 Some(rec.id)
             }
             (None, ThreadEnvMode::Worktree) if req.branch.is_some() => {
-                let raw_slug = format!("th-{}", &uuid::Uuid::now_v7().simple().to_string()[..8]);
+                // A v7 UUID starts with the time. Only its last digits are random.
+                let raw_slug = format!("th-{}", &uuid::Uuid::now_v7().simple().to_string()[24..]);
                 let wt = self.worktree_create(&WorktreeCreateReq {
                     slug: raw_slug,
                     branch: req.branch.clone(),
@@ -2893,7 +2894,7 @@ impl OrchestrationStore {
         let branch = if req.create_worktree {
             Some(format!(
                 "handoff/{}",
-                &uuid::Uuid::now_v7().simple().to_string()[..8]
+                &uuid::Uuid::now_v7().simple().to_string()[24..]
             ))
         } else {
             None
@@ -5399,6 +5400,91 @@ mod tests {
             "commit error must explain nothing to commit, got: {err}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_thread_slugs_differ_for_threads_made_in_one_window() {
+        use std::process::Command;
+        let dir =
+            std::env::temp_dir().join(format!("srxd-th-uniq-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let git = |args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@e.x"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "base\n").unwrap_or_else(|e| panic!("w: {e}"));
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let store = OrchestrationStore::open(&dir.join("state"), repo.clone())
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        let mk = |title: &str, branch: &str| ThreadCreateReq {
+            title: title.to_owned(),
+            provider: "local".to_owned(),
+            model: "m".to_owned(),
+            env_mode: ThreadEnvMode::Worktree,
+            worktree_id: None,
+            branch: Some(branch.to_owned()),
+        };
+        // Two worktree threads made back to back fall in one millisecond window.
+        let t1 = store
+            .thread_create(&mk("one", "feat/one"))
+            .unwrap_or_else(|e| panic!("t1: {e}"));
+        let t2 = store
+            .thread_create(&mk("two", "feat/two"))
+            .unwrap_or_else(|e| {
+                panic!("second worktree thread must not fail on a slug clash: {e}")
+            });
+        assert_ne!(
+            t1.worktree_id, t2.worktree_id,
+            "two threads shared one worktree"
+        );
+        let list = store
+            .worktree_list()
+            .unwrap_or_else(|e| panic!("list: {e}"));
+        assert_eq!(list.len(), 2, "expected two worktrees");
+        let slugs: std::collections::HashSet<&String> = list.iter().map(|w| &w.slug).collect();
+        assert_eq!(slugs.len(), 2, "worktree slugs collided");
+
+        // Two handoffs of one source, back to back, must each get their own
+        // worktree and handoff branch.
+        let src = store
+            .thread_create(&ThreadCreateReq {
+                title: "src".to_owned(),
+                provider: "local".to_owned(),
+                model: "m".to_owned(),
+                env_mode: ThreadEnvMode::Local,
+                worktree_id: None,
+                branch: None,
+            })
+            .unwrap_or_else(|e| panic!("src: {e}"));
+        let ho = |prov: &str| ThreadHandoffReq {
+            source_thread_id: src.id.clone(),
+            target_provider: prov.to_owned(),
+            target_model: "m".to_owned(),
+            summary: None,
+            create_worktree: true,
+        };
+        let h1 = store
+            .thread_handoff(&ho("claude"))
+            .unwrap_or_else(|e| panic!("h1: {e}"));
+        let h2 = store
+            .thread_handoff(&ho("codex"))
+            .unwrap_or_else(|e| panic!("second handoff must not fail on a slug clash: {e}"));
+        assert_ne!(
+            h1.target_thread.worktree_id, h2.target_thread.worktree_id,
+            "two handoffs shared one worktree"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
