@@ -3391,11 +3391,11 @@ fn chrome_posture_rank(s: &str) -> Option<u8> {
 fn scrub_invalid_surface_value(raw: &str) -> String {
     let scrubber = LinearSecretMatcher::new();
     let (clean, _) = scrubber.redact(raw);
-    clean
+    let filtered: String = clean
         .chars()
         .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
-        .take(64)
-        .collect()
+        .collect();
+    filtered.trim().chars().take(64).collect()
 }
 
 fn fidelity_rank(s: &str) -> Option<u8> {
@@ -5113,6 +5113,14 @@ engine = "interop"
         let non_str = parse_surface_config_layers(None, Some("[surface]\ndensity = 42\n"), None);
         assert_eq!(non_str.density, "normal");
         assert_eq!(non_str.invalid_user_density_value.as_deref(), Some("42"));
+
+        let non_str_cp =
+            parse_surface_config_layers(None, Some("[surface]\nchrome_posture = 42\n"), None);
+        assert_eq!(non_str_cp.chrome_posture, "canvas");
+        assert_eq!(
+            non_str_cp.invalid_user_chrome_posture_value.as_deref(),
+            Some("42")
+        );
 
         // chrome_posture defaults to canvas, rejects repo overrides, and enforces tighten-only OrgMdm lock.
         assert_eq!(base.chrome_posture, "canvas");
