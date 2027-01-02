@@ -279,6 +279,52 @@ impl HttpsRoute {
         self.egress
     }
 
+    /// Returns the pinned upstream host.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Builds a serve route for a catalog provider.
+    ///
+    /// The keychain slot matches the `srxd` CUJ1 convention: `google` uses
+    /// `keychain://sharbh/gemini`, and every other preset uses its own name.
+    pub fn for_serve(provider: &str, egress: EgressTier) -> Result<Self, LlmError> {
+        let norm = provider.trim().to_ascii_lowercase();
+        let preset = match norm.as_str() {
+            "google" | "gemini" => "gemini",
+            other => other,
+        };
+        let slot = format!("keychain://sharbh/{preset}");
+        Ok(Self::preset(preset)?
+            .with_credential(&slot)?
+            .with_egress(egress))
+    }
+
+    /// Returns the catalog provider for a pinned preset host.
+    #[must_use]
+    pub fn provider_for_host(host: &str) -> Option<&'static str> {
+        let host = host
+            .split_once(':')
+            .map_or(host, |(name, _)| name)
+            .trim()
+            .to_ascii_lowercase();
+        if host.is_empty() {
+            return None;
+        }
+        for &name in PRESET_PROVIDERS {
+            if name == "gemini" {
+                continue;
+            }
+            if let Ok(route) = Self::preset(name)
+                && route.host == host
+            {
+                return Some(name);
+            }
+        }
+        None
+    }
+
     /// Builds the `srx-proxy --config-json` payload. It holds secret references only.
     pub fn proxy_config_json(&self, session: SessionId) -> Result<String, LlmError> {
         if self.egress == EgressTier::AirgapLocal {
@@ -565,6 +611,62 @@ mod tests {
         let hf = HttpsRoute::preset("huggingface")?;
         assert_eq!(hf.host, "router.huggingface.co");
         assert_eq!(hf.path, "/v1/chat/completions");
+        Ok(())
+    }
+
+    #[test]
+    fn serve_route_uses_cuj1_keychain_slots() -> Result<(), LlmError> {
+        let openai = HttpsRoute::for_serve("openai", EgressTier::InternetRelay)?;
+        let json = openai.proxy_config_json(SessionId([1u8; 16]))?;
+        assert!(json.contains("keychain://sharbh/openai"));
+        let google = HttpsRoute::for_serve("google", EgressTier::InternetRelay)?;
+        let google_json = google.proxy_config_json(SessionId([2u8; 16]))?;
+        assert!(google_json.contains("keychain://sharbh/gemini"));
+        assert_eq!(
+            HttpsRoute::provider_for_host("api.anthropic.com"),
+            Some("anthropic")
+        );
+        assert_eq!(
+            HttpsRoute::provider_for_host("generativelanguage.googleapis.com"),
+            Some("google")
+        );
+        assert!(HttpsRoute::for_serve("azure-openai", EgressTier::InternetRelay).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn serve_cloud_route_maps_catalog_and_fails_closed() -> Result<(), LlmError> {
+        let (provider, route) = crate::serve_cloud_route("gpt-5", None, EgressTier::InternetRelay)?;
+        assert_eq!(provider, "openai");
+        assert_eq!(route.host(), "api.openai.com");
+        let json = route.proxy_config_json(SessionId([3u8; 16]))?;
+        assert!(json.contains("keychain://sharbh/openai"));
+
+        let (google, google_route) =
+            crate::serve_cloud_route("gemini-2.5-pro", None, EgressTier::InternetRelay)?;
+        assert_eq!(google, "google");
+        assert_eq!(google_route.host(), "generativelanguage.googleapis.com");
+        let google_json = google_route.proxy_config_json(SessionId([4u8; 16]))?;
+        assert!(google_json.contains("keychain://sharbh/gemini"));
+
+        let (pinned, _) = crate::serve_cloud_route(
+            "custom",
+            Some("api.anthropic.com"),
+            EgressTier::InternetRelay,
+        )?;
+        assert_eq!(pinned, "anthropic");
+
+        assert!(
+            crate::serve_cloud_route("vertex/gemini-2.5-pro", None, EgressTier::InternetRelay)
+                .is_err()
+        );
+        assert!(
+            crate::serve_cloud_route("unknown-model", None, EgressTier::InternetRelay).is_err()
+        );
+        assert!(
+            crate::serve_cloud_route("gpt-5", Some("evil.example"), EgressTier::InternetRelay)
+                .is_err()
+        );
         Ok(())
     }
 

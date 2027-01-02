@@ -89,6 +89,33 @@ pub use http::{
     strip_untrusted_policy_headers,
 };
 pub use https::{HttpsRoute, PRESET_PROVIDERS, RouteProxy};
+
+/// Resolves a serve CloudProxy model or pinned host to a catalog provider and HTTPS route.
+pub fn serve_cloud_route(
+    model_id: &str,
+    upstream_host: Option<&str>,
+    egress: EgressTier,
+) -> Result<(String, HttpsRoute), LlmError> {
+    let catalog = StaticModelCatalog;
+    let provider = if let Some(host) = upstream_host.filter(|h| !h.is_empty()) {
+        HttpsRoute::provider_for_host(host)
+            .map(str::to_owned)
+            .ok_or_else(|| LlmError::TransportFailed {
+                detail: "upstream host is not a pinned HTTPS provider preset".to_owned(),
+            })?
+    } else if let Some(provider) = catalog.provider_for_model(model_id) {
+        provider.to_owned()
+    } else if let Some((prefix, _)) = model_id.split_once('/') {
+        prefix.to_owned()
+    } else {
+        return Err(LlmError::TransportFailed {
+            detail: "cloud route needs a catalog model or pinned upstream host".to_owned(),
+        });
+    };
+    let route = HttpsRoute::for_serve(&provider, egress)?;
+    Ok((provider, route))
+}
+
 pub use ipc::{
     MAX_WORKER_MODEL_PATH_BYTES, WorkerEvent, WorkerPipeClient, WorkerRequest, decode_worker_event,
     decode_worker_request, encode_worker_event, encode_worker_request, validate_worker_infer_caps,
@@ -158,7 +185,7 @@ pub use speculative::{
 };
 #[cfg(unix)]
 pub use spend::{DaemonSpendLeg, SpendChannel};
-pub use srx_proto::{HubTrustTier, WeightProvenance};
+pub use srx_proto::{EgressTier, HubTrustTier, WeightProvenance};
 pub use sse::{
     ChunkedDecoder, MAX_SSE_EVENT_BYTES, ParsedSseDelta, SseEvent, SseParser, WireProtocol,
     build_provider_request_body, build_provider_request_body_ext, merge_stream_usage,

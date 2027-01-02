@@ -160,7 +160,7 @@ For `srxd`-spawned `llama-server` children in fallback mode with isolated loopba
 
 #### 2.3 Deterministic Route Truth Table
 
-`EgressTier` variants match [crates/srx-proto/src/policy.rs](../crates/srx-proto/src/policy.rs): `AirgapLocal`, `LanVpnMesh`, and `InternetRelay`. Phase 1 fails closed on `CloudProxy` and UI escalation until `SpawnProxy`, outbound TLS, and escalation RPCs land.
+`EgressTier` variants match [crates/srx-proto/src/policy.rs](../crates/srx-proto/src/policy.rs): `AirgapLocal`, `LanVpnMesh`, and `InternetRelay`. `srx-llm serve` routes `CloudProxy` through a private `srx-proxy` child. Phase 1 still fails closed on `LanVpn` and UI escalation.
 
 | `ModelIntent` | `EgressTier` | Primary Target | On Memory Pressure | On Capability / Grammar / Verification Stall |
 | :--- | :--- | :--- | :--- | :--- |
@@ -333,7 +333,7 @@ Sharbh propagates 128-bit `TraceId` and 64-bit `SpanId` across `srx-agent -> srx
   * Second control channel if cancel latency on the `stdin`/`stdout` pipe exceeds `50 ms` under `4 MiB` prompt load.
   * Unix `SCM_RIGHTS` fast path for single-file GGUF FDs if subpath confinement shows measurable overhead.
 * **Platform and security extensions:**
-  * Outbound TLS connector (`hyper-rustls`) inside `srx-proxy` for remote cloud upstreams (Phase 1 `srx-proxy` forwards loopback HTTP/1.1 only).
+  * Outbound TLS (`rustls`) lives inside `srx-proxy`. `srx-llm` talks HTTP to that loopback proxy only.
   * Expanded `LinearSecretMatcher` corpus (`AIza`, JWT `eyJ`, DB URIs, `.env` assignments) with category labels before GA.
   * Thermal and battery `EditPredict` backoff once an OS probe contract lands in `srx-sys` / `srx-sandbox`.
   * Dedicated `TaskComputeSecondsCap` and `TaskLocalTokenCap` DDL columns in a future `schema_version` migration.
@@ -805,7 +805,8 @@ Sharbh propagates 128-bit `TraceId` and 64-bit `SpanId` across `srx-agent -> srx
     * `Local(DiscoveredBestEffort, _)`: verify port with `0x0326` (`CMD_SUP_VERIFY_PORT`) and call loopback HTTP (no CAS, spawn, or `0x0310`).
     * `Local(SupervisedAirgap, _)`: resolve `model_id` as a 64-hex SHA-256 in `WeightCasStore` (or the sole/newest CAS entry if empty; else `bad_request`). If `resident` matches `(worker_id, model_sha256)` and `now_ns + 30_000_000_000 < resident.expires_ns`, reuse `resident`. Otherwise, if `resident` is `Some`, send `0x0325` and `0x0311`. Then remove `resident.worker_id` from `active_grants` and set `resident = None`. Stop `resident` (`0x0325` + `0x0311`) when its `300 s` idle TTL expires. Call `cas::verify_model` and `cas::estimate_model_mib(sidecar.byte_size, 8_192)`. Send `0x0310` with `ResourceRequestDto { holder_id: WORKER_ID_LLAMA_SERVER_BYTES or WORKER_ID_LLM_LOCAL_BYTES, task_id: None, priority: 2, cpu_rss_bytes: 0, gpu_vram_bytes: u64::from(estimated_mib) * 1_048_576, codec_slots: 0, ttl_ns: 300_000_000_000, parent_grant_id: None, enqueued_ns: now_ns, pid: None, single_gpu_cap: true }` (return `insufficient_memory` if `Ok(None)`). Update `active_grants` before both `0x0324` and `0x0327`. Then send `0x0324` or `0x0327`. On `0x0324`/`0x0327` failure, send `0x0311` and remove the failed `worker_id` from `active_grants`. After `0x0327` succeeds, send `0x0323` (`CMD_WORKER_LOAD`). On `0x0323` failure, send `0x0325` and `0x0311`. Remove the failed `worker_id` from `active_grants` before fallback or error return. On fallback to `llama-server` (after `0x0327` or `0x0323` failure), send a fresh `0x0310` for `WORKER_ID_LLAMA_SERVER_BYTES`. Update `active_grants` and send `0x0324`. Store `resident`. Send `0x0311` and remove `active_grants` on stop.
     * `Hold(_)` / `Deny(_)`: return `ErrorPayload { code: "airgap_blocked" }`.
-    * `LanVpn(_)` / Phase 1 `CloudProxy`: return `ErrorPayload { code: "policy_denied" }` until `SpawnProxy` and outbound TLS land.
+    * `LanVpn(_)`: return `ErrorPayload { code: "policy_denied" }` until LAN transport lands.
+    * `CloudProxy`: spawn a private `srx-proxy`, keep `HyperLocalClient` on loopback, and stream the provider reply.
   * For `0x0319`, pass current discovered or resident local engine, `has_distinct_local` from `active_grants.len() > 1`, and `lan_endpoint: None` to `select_route`.
   * On unsolicited `0x0313` push, handle every `worker_id` in `revoke` for both `Elevated` and `Critical`. For `llama-server`, run `soft_unload` best-effort (`<= 2 s`). Then always send `0x0325` before `0x0311`. For `srx-llm-local`, send `0x0321` with the real `grant_id` from `active_grants`. Escalate to `0x0325` on timeout or `released: false`. Then send `0x0311`. Remove `worker_id` from `active_grants`. Clear `resident = None` if `resident` matches `worker_id`.
   * When `advisory_reclaim == true` and `srx_proto::WORKER_ID_LLM_LOCAL_BYTES` holds a grant not in `revoke`, erase idle KV slots. Then send advisory `0x0321` (`grant_id: [0u8; 16]`, `grace_ms: 0`). For `llama-server` only, skip slot erase during an active foreground turn (never send `0x0321` to `llama-server`).

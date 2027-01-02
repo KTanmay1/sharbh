@@ -1753,6 +1753,7 @@ mod serve_impl {
         spend_lease: Option<Arc<SpendLeaseLedger>>,
         cost_center: Option<String>,
         pool_epoch: Arc<std::sync::atomic::AtomicU64>,
+        proxy_bin: PathBuf,
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2209,6 +2210,7 @@ mod serve_impl {
             spend_lease: finops_cfg.spend_lease,
             cost_center: finops_cfg.cost_center,
             pool_epoch,
+            proxy_bin: chat_proxy_bin(args)?,
         });
 
         let flush_state = Arc::clone(&state);
@@ -2930,6 +2932,8 @@ mod serve_impl {
             srx_proto::MeshPrivateScope::LocalOnly,
         );
 
+        let mut cloud_proxy = None;
+        let mut cloud_provider = None;
         let transport = match decision {
             RouteDecision::Local(RuntimeClass::SupervisedAirgap, _)
             | RouteDecision::Local(RuntimeClass::PersonalMeshSupervised, _) => {
@@ -3088,7 +3092,7 @@ mod serve_impl {
                 }
                 return;
             }
-            RouteDecision::LanVpn(_) | RouteDecision::CloudProxy => {
+            RouteDecision::LanVpn(_) => {
                 if state
                     .active_cancels
                     .lock()
@@ -3101,13 +3105,103 @@ mod serve_impl {
                         CMD_LLM_INFER,
                         Some(req_id),
                         "policy_denied",
-                        "outbound proxy transport is deferred past Phase 1",
+                        "LAN/VPN transport is deferred past Phase 1",
                     )
                     .await;
                 }
                 return;
             }
+            RouteDecision::CloudProxy => {
+                match srx_llm::serve_cloud_route(
+                    &req.model_id,
+                    req.upstream_host.as_deref(),
+                    req.egress_tier,
+                ) {
+                    Ok((provider, route)) => {
+                        let host_ok = req.upstream_host.as_deref().is_none_or(|host| {
+                            let name = host.split_once(':').map_or(host, |(n, _)| n);
+                            name.eq_ignore_ascii_case(route.host())
+                        });
+                        let scheme_ok = req
+                            .upstream_scheme
+                            .as_deref()
+                            .is_none_or(|scheme| scheme.eq_ignore_ascii_case("https"));
+                        if !host_ok || !scheme_ok {
+                            if state
+                                .active_cancels
+                                .lock()
+                                .ok()
+                                .and_then(|mut m| m.remove(&req_id))
+                                .is_some()
+                            {
+                                send_err_reply(
+                                    &state.client,
+                                    CMD_LLM_INFER,
+                                    Some(req_id),
+                                    "policy_denied",
+                                    "cloud route host or scheme does not match the pinned provider",
+                                )
+                                .await;
+                            }
+                            return;
+                        }
+                        match RouteProxy::spawn(&route, &state.proxy_bin, SessionId(req.session))
+                            .await
+                        {
+                            Ok((proxy, client)) => {
+                                cloud_proxy = Some(proxy);
+                                cloud_provider = Some(provider);
+                                SupervisedTransport::Http(Box::new(
+                                    client.with_backpressure(
+                                        Arc::clone(&state.backpressure),
+                                        "gateway",
+                                    ),
+                                ))
+                            }
+                            Err(err) => {
+                                if state
+                                    .active_cancels
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut m| m.remove(&req_id))
+                                    .is_some()
+                                {
+                                    send_err_reply(
+                                        &state.client,
+                                        CMD_LLM_INFER,
+                                        Some(req_id),
+                                        infer_error_code(&err),
+                                        &err.to_string(),
+                                    )
+                                    .await;
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if state
+                            .active_cancels
+                            .lock()
+                            .ok()
+                            .and_then(|mut m| m.remove(&req_id))
+                            .is_some()
+                        {
+                            send_err_reply(
+                                &state.client,
+                                CMD_LLM_INFER,
+                                Some(req_id),
+                                infer_error_code(&err),
+                                &err.to_string(),
+                            )
+                            .await;
+                        }
+                        return;
+                    }
+                }
+            }
         };
+        let _cloud_proxy = cloud_proxy;
 
         let grammar = match req.grammar_json {
             Some(s) if !s.is_empty() => GrammarConstraint::JsonSchema(s),
@@ -3125,18 +3219,58 @@ mod serve_impl {
             .prefix_hash
             .map(|b| BlobDigest(ContentDigest(b)))
             .unwrap_or_else(|| BlobDigest(ContentDigest::compute(req.prompt.as_bytes())));
-        // Write the row before dispatch. Every engine here is local, so the call is free.
-        let spend_target = state.spend_lease.as_ref().map_or_else(
-            || "llm:local".to_owned(),
-            |ledger| format!("spend-lease:{}", ledger.lease().lease_id),
-        );
+        // Write the row before dispatch. Local engines are free. Cloud calls reserve the catalog estimate.
+        let spend_target = if let Some(provider) = cloud_provider.as_deref() {
+            state.spend_lease.as_ref().map_or_else(
+                || format!("llm:{provider}"),
+                |ledger| format!("spend-lease:{}", ledger.lease().lease_id),
+            )
+        } else {
+            state.spend_lease.as_ref().map_or_else(
+                || "llm:local".to_owned(),
+                |ledger| format!("spend-lease:{}", ledger.lease().lease_id),
+            )
+        };
+        let reserved_micro_usd = if let Some(provider) = cloud_provider.as_deref() {
+            match srx_llm::estimate_max_request_cost_micros(
+                &StaticModelCatalog,
+                provider,
+                &req.model_id,
+                req.prompt.len(),
+                req.max_tokens,
+            ) {
+                Ok(amount) => amount,
+                Err(err) if state.spend_lease.is_some() => {
+                    if state
+                        .active_cancels
+                        .lock()
+                        .ok()
+                        .and_then(|mut m| m.remove(&req_id))
+                        .is_some()
+                    {
+                        send_err_reply(
+                            &state.client,
+                            CMD_LLM_INFER,
+                            Some(req_id),
+                            infer_error_code(&err),
+                            &err.to_string(),
+                        )
+                        .await;
+                    }
+                    return;
+                }
+                Err(_) => 0,
+            }
+        } else {
+            0
+        };
         let idem_key = derive_idem_key(&state.boot_nonce, &req.session, req_id);
         let reserved = srx_llm::DaemonSpendLeg::reserve(
             srx_llm::SpendChannel::Worker(state.client.clone()),
             format!("{:032x}", u128::from_be_bytes(idem_key.0)),
             spend_target,
             Some(req.session),
-            0,
+            reserved_micro_usd,
         )
         .await;
         let mut spend_leg = match reserved {
@@ -3165,6 +3299,7 @@ mod serve_impl {
             SupervisedTransport::Http(transport_client) => {
                 let messages_json =
                     serde_json::json!([{ "role": "user", "content": req.prompt }]).to_string();
+                let cloud = cloud_provider.is_some();
                 let llm_req = LlmRequest {
                     session: SessionId(req.session),
                     idempotency_key: derive_idem_key(&state.boot_nonce, &req.session, req_id),
@@ -3175,9 +3310,19 @@ mod serve_impl {
                     grammar,
                     max_output_tokens: req.max_tokens,
                     messages_json,
-                    declassification_receipt_b64: req.declassification_receipt_b64,
-                    upstream_host: req.upstream_host,
-                    upstream_scheme: req.upstream_scheme,
+                    // RouteProxy signs with its own receipt key. An inbound receipt uses another key.
+                    declassification_receipt_b64: if cloud {
+                        None
+                    } else {
+                        req.declassification_receipt_b64
+                    },
+                    // The loopback client fills the pinned host, scheme, path, and protocol.
+                    upstream_host: if cloud { None } else { req.upstream_host },
+                    upstream_scheme: if cloud {
+                        Some("https".to_owned())
+                    } else {
+                        req.upstream_scheme
+                    },
                     upstream_path: None,
                     wire_protocol: None,
                     trace_ctx,
@@ -3549,7 +3694,30 @@ mod serve_impl {
         if finalize_stream_usage(&mut last_usage, &stream_commit) {
             usage_estimated = true;
         }
-        spend_leg.finish(0, false).await;
+        let (settled_micro_usd, settle_estimated) =
+            if let Some(provider) = cloud_provider.as_deref() {
+                if let Some(usage) = last_usage.as_ref() {
+                    let amount = if usage.estimated_usd_micros > 0 {
+                        usage.estimated_usd_micros
+                    } else {
+                        srx_llm::estimate_cost_micros_for_provider(
+                            &StaticModelCatalog,
+                            provider,
+                            &req_model_id,
+                            usage.input_tokens,
+                            usage.cached_input_tokens,
+                            usage.cache_creation_input_tokens,
+                            usage.output_tokens,
+                        )
+                    };
+                    (amount, usage_estimated)
+                } else {
+                    (reserved_micro_usd, true)
+                }
+            } else {
+                (0, false)
+            };
+        spend_leg.finish(settled_micro_usd, settle_estimated).await;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let spend_lease_id = state
             .spend_lease
@@ -3562,7 +3730,7 @@ mod serve_impl {
             spend_lease_id: spend_lease_id.as_deref(),
             trace_ctx,
             spend_lease_halts: 0,
-            is_local_offload: true,
+            is_local_offload: cloud_provider.is_none(),
             usage_estimated,
         };
         let uses_two_slot_kv = is_local_pipe || route_uses_two_slot_kv(&decision);
