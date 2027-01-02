@@ -11,6 +11,8 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 pub const CMD_HOST_DISCOVERY_STATUS: u16 = 0x0381;
 /// Explain resolved configuration keys with `EffectiveConfigSource` (`0x0382`, `Lane::Quota`).
 pub const CMD_CONFIG_EXPLAIN: u16 = 0x0382;
+/// Fetch or refresh opt-in offline session usage rollups (`0x0383`, `Lane::Quota`).
+pub const CMD_HOST_USAGE_ROLLUP: u16 = 0x0383;
 /// Daemon event topic published when Phase 1A or Phase 1B updates the snapshot.
 pub const HOST_DISCOVERY_EVENT_TOPIC: &str = "host_discovery.updated";
 
@@ -26,6 +28,12 @@ pub const MAX_DISCOVERY_PROXY_HINTS: usize = 16;
 pub const MAX_CONFIG_EXPLAIN_KEYS: usize = 64;
 /// Maximum UTF-8 bytes accepted or emitted for one discovery text field.
 pub const MAX_DISCOVERY_TEXT_BYTES: usize = 512;
+/// Maximum providers returned in one `HostUsageRollupResp`.
+pub const MAX_USAGE_ROLLUP_PROVIDERS: usize = 8;
+/// Maximum per-model breakdown rows returned in one `HostUsageRollupResp`.
+pub const MAX_USAGE_ROLLUP_MODELS: usize = 64;
+/// Maximum UTF-8 bytes allowed for provider or model labels in usage rollups.
+pub const MAX_USAGE_MODEL_NAME_BYTES: usize = 128;
 
 /// Strips invisible/control characters and bounds UTF-8 byte length cleanly.
 #[must_use]
@@ -188,7 +196,7 @@ pub struct ShadowAccountDto {
     pub observed: ObservedState,
     pub verdict: PolicyVerdict,
     pub source_kind: String,
-    /// Usage provenance: `"official_header"`, `"local_ledger"`, or `"none"`.
+    /// Usage provenance: `"official_header"`, `"local_ledger"`, `"local_session_jsonl"`, or `"none"`.
     #[serde(default)]
     pub usage_source: String,
 }
@@ -284,6 +292,128 @@ pub struct ConfigExplainEntry {
 pub struct ConfigExplainResp {
     #[serde(default)]
     pub entries: Vec<ConfigExplainEntry>,
+}
+
+/// Accuracy classification for offline or online token usage rollups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageAccuracy {
+    OfficialHeader,
+    LocalLedger,
+    #[default]
+    Estimated,
+}
+
+/// Request payload for `CMD_HOST_USAGE_ROLLUP` (`0x0383`, `EXT_CAP_HOST_USAGE_ROLLUP_V1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostUsageRollupReq {
+    #[serde(default)]
+    pub force_rescan: bool,
+    #[serde(default)]
+    pub surface_kind: Option<String>,
+}
+
+impl HostUsageRollupReq {
+    /// Returns `true` when `surface_kind` identifies a read-only TV or kiosk client.
+    #[must_use]
+    pub fn is_kiosk_surface(&self) -> bool {
+        let Some(ref kind) = self.surface_kind else {
+            return false;
+        };
+        let norm = kind.trim();
+        norm.eq_ignore_ascii_case("tv") || norm.eq_ignore_ascii_case("tv_kiosk")
+    }
+}
+
+/// Aggregated offline token usage for one `(provider, model)` pair.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfflineModelUsageDto {
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub request_count: u64,
+    #[serde(default)]
+    pub last_event_epoch_ms: Option<i64>,
+}
+
+/// Aggregated offline token usage for one external CLI provider log root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfflineProviderRollupDto {
+    pub provider: String,
+    pub source_kind: String,
+    pub accuracy: UsageAccuracy,
+    pub files_scanned: u32,
+    pub lines_parsed: u64,
+    pub lines_skipped: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub request_count: u64,
+    pub today_input_tokens: u64,
+    pub today_output_tokens: u64,
+    pub last_7d_input_tokens: u64,
+    pub last_7d_output_tokens: u64,
+    pub last_30d_input_tokens: u64,
+    pub last_30d_output_tokens: u64,
+    #[serde(default)]
+    pub last_event_epoch_ms: Option<i64>,
+}
+
+/// Response payload for `CMD_HOST_USAGE_ROLLUP` (`0x0383`, `EXT_CAP_HOST_USAGE_ROLLUP_V1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostUsageRollupResp {
+    pub enabled: bool,
+    pub rollup_epoch: u64,
+    pub scan_ms: u32,
+    pub files_tracked: u32,
+    pub bytes_read_total: u64,
+    pub symlink_skips: u16,
+    pub truncated_files: u16,
+    #[serde(default)]
+    pub providers: Vec<OfflineProviderRollupDto>,
+    #[serde(default)]
+    pub models: Vec<OfflineModelUsageDto>,
+}
+
+impl HostUsageRollupResp {
+    /// Returns the empty fail-closed response used when session usage scanning is disabled.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self::default()
+    }
+
+    /// Verifies collection counts and label lengths stay within hard wire caps.
+    pub fn validate_bounds(&self) -> Result<(), &'static str> {
+        if self.providers.len() > MAX_USAGE_ROLLUP_PROVIDERS {
+            return Err("host usage rollup providers exceed MAX_USAGE_ROLLUP_PROVIDERS");
+        }
+        if self.models.len() > MAX_USAGE_ROLLUP_MODELS {
+            return Err("host usage rollup models exceed MAX_USAGE_ROLLUP_MODELS");
+        }
+        if self.providers.iter().any(|p| {
+            p.provider.len() > MAX_USAGE_MODEL_NAME_BYTES
+                || p.source_kind.len() > MAX_USAGE_MODEL_NAME_BYTES
+        }) {
+            return Err("host usage rollup provider label exceeds MAX_USAGE_MODEL_NAME_BYTES");
+        }
+        if self.models.iter().any(|m| {
+            m.provider.len() > MAX_USAGE_MODEL_NAME_BYTES
+                || m.model.len() > MAX_USAGE_MODEL_NAME_BYTES
+        }) {
+            return Err("host usage rollup model label exceeds MAX_USAGE_MODEL_NAME_BYTES");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -506,5 +636,78 @@ mod tests {
 
         let cleaned = sanitize_discovery_text("ok\u{202E}bad\x00!ééé", 8);
         assert_eq!(cleaned, "okbad!é");
+    }
+
+    #[test]
+    fn usage_rollup_dtos_roundtrip_bounds_and_kiosk_guard() -> Result<(), String> {
+        let req = HostUsageRollupReq {
+            force_rescan: true,
+            surface_kind: Some(String::from(" TV_KIOSK ")),
+        };
+        assert!(req.is_kiosk_surface());
+        assert!(serde_json::from_str::<HostUsageRollupReq>(r#"{"extra":true}"#).is_err());
+
+        let cli_req = HostUsageRollupReq {
+            force_rescan: false,
+            surface_kind: Some(String::from("cli")),
+        };
+        assert!(!cli_req.is_kiosk_surface());
+
+        let disabled = HostUsageRollupResp::disabled();
+        assert!(!disabled.enabled);
+        disabled.validate_bounds().map_err(String::from)?;
+
+        let resp = HostUsageRollupResp {
+            enabled: true,
+            rollup_epoch: 3,
+            scan_ms: 4,
+            files_tracked: 2,
+            bytes_read_total: 1024,
+            symlink_skips: 1,
+            truncated_files: 0,
+            providers: vec![OfflineProviderRollupDto {
+                provider: String::from("anthropic"),
+                source_kind: String::from("claude_jsonl"),
+                accuracy: UsageAccuracy::Estimated,
+                files_scanned: 2,
+                lines_parsed: 12,
+                lines_skipped: 1,
+                input_tokens: 1000,
+                output_tokens: 250,
+                cache_read_tokens: 400,
+                cache_write_tokens: 50,
+                reasoning_tokens: 0,
+                request_count: 5,
+                today_input_tokens: 200,
+                today_output_tokens: 50,
+                last_7d_input_tokens: 800,
+                last_7d_output_tokens: 200,
+                last_30d_input_tokens: 1000,
+                last_30d_output_tokens: 250,
+                last_event_epoch_ms: Some(1_767_225_600_000),
+            }],
+            models: vec![OfflineModelUsageDto {
+                provider: String::from("anthropic"),
+                model: String::from("claude-sonnet-4-6"),
+                input_tokens: 1000,
+                output_tokens: 250,
+                cache_read_tokens: 400,
+                cache_write_tokens: 50,
+                reasoning_tokens: 0,
+                request_count: 5,
+                last_event_epoch_ms: Some(1_767_225_600_000),
+            }],
+        };
+        resp.validate_bounds().map_err(String::from)?;
+        let raw = serde_json::to_string(&resp).map_err(|e| alloc::format!("{e}"))?;
+        let back: HostUsageRollupResp =
+            serde_json::from_str(&raw).map_err(|e| alloc::format!("{e}"))?;
+        assert_eq!(back, resp);
+        assert!(serde_json::from_str::<HostUsageRollupResp>(r#"{"unknown":1}"#).is_err());
+
+        let mut oversize = resp;
+        oversize.models[0].model = "m".repeat(MAX_USAGE_MODEL_NAME_BYTES + 1);
+        assert!(oversize.validate_bounds().is_err());
+        Ok(())
     }
 }

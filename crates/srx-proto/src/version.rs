@@ -299,6 +299,9 @@ pub const EXT_CAP_CHECKER_LIB_V1: &str = "checker_lib_v1";
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for zero-config offline host discovery (`design/autodetect.md`).
 pub const EXT_CAP_HOST_DISCOVERY_V1: &str = "host_discovery_v1";
 
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for opt-in offline session usage rollups (`design/autodetect.md`).
+pub const EXT_CAP_HOST_USAGE_ROLLUP_V1: &str = "host_usage_rollup_v1";
+
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for delegated policy envelopes (`RFC-H2`).
 pub const EXT_CAP_DELEGATED_POLICY_V1: &str = "delegated_policy_v1";
 
@@ -588,6 +591,8 @@ pub mod rpc_kind {
     // Zero-config offline host discovery RPCs (`EXT_CAP_HOST_DISCOVERY_V1`, `0x0381..=0x0382`).
     pub const CMD_HOST_DISCOVERY_STATUS: u16 = crate::discovery::CMD_HOST_DISCOVERY_STATUS;
     pub const CMD_CONFIG_EXPLAIN: u16 = crate::discovery::CMD_CONFIG_EXPLAIN;
+    // Opt-in offline session usage rollup RPC (`EXT_CAP_HOST_USAGE_ROLLUP_V1`, `0x0383`).
+    pub const CMD_HOST_USAGE_ROLLUP: u16 = crate::discovery::CMD_HOST_USAGE_ROLLUP;
     // Programmatic Tool Calling (`Code Mode`, `FF-039`, `0x0330..=0x0339`).
     pub const CMD_PTC_RUN: u16 = crate::ptc::CMD_PTC_RUN;
     pub const CMD_PTC_RESUME: u16 = crate::ptc::CMD_PTC_RESUME;
@@ -1096,17 +1101,33 @@ mod mandrh_reservation_tests {
     #[test]
     fn ext_cap_host_discovery_v1_and_opcodes() -> Result<(), super::ProtoError> {
         assert_eq!(CapFlags::all().bits() & (!0u64 << 52), 0);
-        let encoded = super::encode_cap_ext_v2(&[super::EXT_CAP_HOST_DISCOVERY_V1])?;
+        let encoded = super::encode_cap_ext_v2(&[
+            super::EXT_CAP_HOST_DISCOVERY_V1,
+            super::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+        ])?;
         let decoded = super::decode_cap_ext_v2(&encoded)?;
         assert_eq!(
             decoded,
-            alloc::vec![alloc::string::String::from("host_discovery_v1")]
+            alloc::vec![
+                alloc::string::String::from("host_discovery_v1"),
+                alloc::string::String::from("host_usage_rollup_v1"),
+            ]
         );
 
         assert_eq!(rpc_kind::CMD_HOST_DISCOVERY_STATUS, 0x0381);
         assert_eq!(rpc_kind::CMD_CONFIG_EXPLAIN, 0x0382);
+        assert_eq!(rpc_kind::CMD_HOST_USAGE_ROLLUP, 0x0383);
         assert_ne!(rpc_kind::CMD_HOST_DISCOVERY_STATUS, rpc_kind::CMD_LLM_SPEND);
         assert_ne!(rpc_kind::CMD_CONFIG_EXPLAIN, rpc_kind::CMD_LLM_SPEND);
+        assert_ne!(rpc_kind::CMD_HOST_USAGE_ROLLUP, rpc_kind::CMD_LLM_SPEND);
+        assert!(
+            !(rpc_kind::ACP_RANGE_START..=rpc_kind::ACP_RANGE_END)
+                .contains(&rpc_kind::CMD_HOST_USAGE_ROLLUP)
+        );
+        assert!(
+            !(rpc_kind::DAP_RANGE_START..=rpc_kind::DAP_RANGE_END)
+                .contains(&rpc_kind::CMD_HOST_USAGE_ROLLUP)
+        );
         assert!(
             !(rpc_kind::ACP_RANGE_START..=rpc_kind::ACP_RANGE_END)
                 .contains(&rpc_kind::CMD_HOST_DISCOVERY_STATUS)
