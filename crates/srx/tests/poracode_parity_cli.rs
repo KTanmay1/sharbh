@@ -2220,6 +2220,205 @@ mod unix_mcp_live_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn srx_mcp_app_control_live_workspace_fork_bg_tasks_and_machines()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(srxd_bin) = find_sibling_bin("srxd") else {
+            eprintln!("skipping live workspace/fork test: sibling srxd binary not yet built");
+            return Ok(());
+        };
+        if find_sibling_bin("srx-mcp").is_none() {
+            eprintln!("skipping live workspace/fork test: sibling srx-mcp binary not yet built");
+            return Ok(());
+        }
+
+        let state_dir = temp_dir("wf-s")?;
+        let repo_dir = temp_dir("wf-r")?;
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+
+        // Real Git repo with a secret line in README.md to verify scrubbed file_read.
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "user.email", "test@example.com"],
+        ] {
+            let out = Command::new("git")
+                .current_dir(&repo_dir)
+                .args(&args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+        std::fs::write(
+            repo_dir.join("README.md"),
+            "# parity\nsecret token=sk-proj-1234567890abcdefghijklmnop\n",
+        )?;
+        for args in [
+            vec!["add", "README.md"],
+            vec!["commit", "--no-gpg-sign", "-m", "init"],
+        ] {
+            let out = Command::new("git")
+                .current_dir(&repo_dir)
+                .args(&args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+
+        let srxd = Command::new(&srxd_bin)
+            .args(["--state-dir", &state_str, "--workspace", &repo_str])
+            .spawn()?;
+
+        struct DaemonGuard {
+            child: Option<std::process::Child>,
+            state_dir: std::path::PathBuf,
+            repo_dir: std::path::PathBuf,
+            state_str: String,
+        }
+        impl Drop for DaemonGuard {
+            fn drop(&mut self) {
+                let _ = run_srx(&["daemon", "stop", "--state-dir", &self.state_str]);
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.state_dir);
+                let _ = std::fs::remove_dir_all(&self.repo_dir);
+            }
+        }
+        let _guard = DaemonGuard {
+            child: Some(srxd),
+            state_dir: state_dir.clone(),
+            repo_dir: repo_dir.clone(),
+            state_str: state_str.clone(),
+        };
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !sock.exists() {
+            return Err("srxd did not bind client.sock within 5s".into());
+        }
+
+        let plan_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "plan",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let build_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+
+        // 1. Plan mode allows bg_tasks.summary & machine.list; denies session.fork.
+        let r_plan = run_app_control_ndjson(
+            &plan_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.bg_tasks.summary","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.machine.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srx.session.fork","arguments":{"session_id":"parent-e2e"}}}"#,
+            ],
+        )?;
+        assert_eq!(r_plan.len(), 3);
+        assert!(
+            !is_denied_response(&r_plan[0]),
+            "bg_tasks.summary failed: {}",
+            r_plan[0]
+        );
+        assert!(
+            !is_denied_response(&r_plan[1]),
+            "machine.list failed: {}",
+            r_plan[1]
+        );
+        assert!(is_denied_response(&r_plan[2]));
+
+        // 2. Build mode creates a worktree; Plan mode reads status, file_list, and scrubbed file_read.
+        let r_wt = run_app_control_ndjson(
+            &build_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.worktree.create","arguments":{"slug":"wf-wt","base_ref":"HEAD"}}}"#,
+            ],
+        )?;
+        assert!(
+            !is_denied_response(&r_wt[0]),
+            "worktree.create failed: {}",
+            r_wt[0]
+        );
+        let wt_id = r_wt[0]["result"]["structuredContent"]["worktree_id"]
+            .as_str()
+            .ok_or("missing worktree_id")?
+            .to_owned();
+
+        let status_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.worktree.status","arguments":{{"worktree_id":"{wt_id}"}}}}}}"#
+        );
+        let list_req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"srx.workspace.file_list","arguments":{{"worktree_id":"{wt_id}"}}}}}}"#
+        );
+        let read_req = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"srx.workspace.file_read","arguments":{{"worktree_id":"{wt_id}","rel_path":"README.md"}}}}}}"#
+        );
+        let r_ws = run_app_control_ndjson(&plan_args, &[&status_req, &list_req, &read_req])?;
+        assert_eq!(r_ws.len(), 3);
+        assert_eq!(
+            r_ws[0]["result"]["structuredContent"]["exists"].as_bool(),
+            Some(true),
+            "worktree.status failed: {}",
+            r_ws[0]
+        );
+        assert!(
+            r_ws[1]["result"]["structuredContent"]["entries"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|e| e["rel_path"] == "README.md")),
+            "workspace.file_list missing README.md: {}",
+            r_ws[1]
+        );
+        let content = r_ws[2]["result"]["structuredContent"]["content_utf8"]
+            .as_str()
+            .ok_or("workspace.file_read missing content_utf8")?;
+        assert!(content.contains("# parity"), "unexpected content: {content}");
+        assert!(!content.contains("sk-proj-"), "secret leaked in file_read: {content}");
+
+        // 3. Build mode forks a session into an isolated worktree.
+        let r_fork = run_app_control_ndjson(
+            &build_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.session.fork","arguments":{"session_id":"parent-e2e","isolated_worktree":true,"worktree_slug":"fork-e2e"}}}"#,
+            ],
+        )?;
+        assert!(
+            !is_denied_response(&r_fork[0]),
+            "session.fork failed: {}",
+            r_fork[0]
+        );
+        let fork_sc = &r_fork[0]["result"]["structuredContent"];
+        assert!(
+            fork_sc["new_session_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "missing new_session_id: {}",
+            r_fork[0]
+        );
+        assert_eq!(fork_sc["worktree_slug"].as_str(), Some("fork-e2e"));
+
+        Ok(())
+    }
 }
 
 #[test]
