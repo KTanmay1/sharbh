@@ -3211,8 +3211,8 @@ impl DaemonRuntime {
             }
         };
         let (clean_prompt, _) = LinearSecretMatcher::new().redact(prompt);
-        let short = &uuid::Uuid::now_v7().simple().to_string()[..12];
-        let conversation_id = format!("sa-{short}");
+        // A v7 UUID starts with the time in milliseconds, so a short prefix is not unique.
+        let conversation_id = format!("sa-{}", uuid::Uuid::now_v7().simple());
         let created_ns = SystemClock.now_ns();
         let dto = SubagentDto {
             conversation_id: conversation_id.clone(),
@@ -4694,6 +4694,43 @@ mod tests {
         assert!(!sup.reap_if_idle(t0 + Duration::from_secs(59)));
         assert!(sup.reap_if_idle(t0 + Duration::from_secs(60)));
 
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn subagent_ids_are_unique_when_spawned_in_one_burst() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let base = std::env::temp_dir().join(format!("srxd-sa-uniq-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(base.join("ws"))?;
+        let runtime = DaemonRuntime::open(DaemonConfig::zero_config(
+            base.join("state"),
+            base.join("ws"),
+        ))?;
+        let mut ids = Vec::new();
+        for idx in 0..MAX_ACTIVE_SUBAGENTS {
+            let sa = runtime.handle_subagent_spawn(&SubagentSpawnReq {
+                type_name: "research".to_owned(),
+                role: format!("Worker {idx}"),
+                prompt: format!("Investigate item {idx}"),
+                workspace_mode: Some("inherit".to_owned()),
+            })?;
+            ids.push(sa.conversation_id);
+        }
+        // Spawned in one burst, every id must still be distinct.
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "subagent conversation_ids must be unique in a burst"
+        );
+        // A kill by id removes exactly that subagent, not its millisecond neighbours.
+        let first = ids[0].clone();
+        let killed = runtime.handle_subagent_kill(&SubagentKillReq {
+            conversation_id: Some(first),
+            kill_all: false,
+        })?;
+        assert_eq!(killed.killed_count, 1);
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
