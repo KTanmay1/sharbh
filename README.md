@@ -632,7 +632,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/updater.md](./design/updater.md) — Release code signatures (`SSHSIG`, TUF, DSSE) and updater rollback architecture.
 * [design/bootstrap.md](./design/bootstrap.md) — Self-host bootstrap verifier security (draft, `ADR-0042`).
 * [design/branding.md](./design/branding.md) — Cross-site branding alignment notes (draft).
-* [design/games.md](./design/games.md) — Games rationalization and real-engine `*-island` proof strategy (draft).
+* [design/games.md](./design/games.md) — Grounded WebGL2 game narratives, CUJ 3 track hubs, and build-time reference checks (`ADR-0047`).
 * [design/autodetect.md](./design/autodetect.md) — Zero-config host auto-discovery and quota setup (draft).
 * [design/canvas.md](./design/canvas.md) — Minimal canvas and adaptive FX design (draft).
 * [design/critique.md](./design/critique.md) — Consolidated review report for host auto-discovery.

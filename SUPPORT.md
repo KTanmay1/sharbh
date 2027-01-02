@@ -107,7 +107,7 @@ Sharbh holds pre-code architecture specifications at version `0.0.1`. Read the d
 * **Release signatures and updater rollback:** [design/updater.md](./design/updater.md)
 * **Self-host bootstrap verifier security (draft):** [design/bootstrap.md](./design/bootstrap.md)
 * **Cross-site branding notes (draft):** [design/branding.md](./design/branding.md)
-* **Games rationalization and proof strategy (draft):** [design/games.md](./design/games.md)
+* **Grounded WebGL2 game narratives (`ADR-0047`):** [design/games.md](./design/games.md)
 * **Zero-config host auto-discovery (draft):** [design/autodetect.md](./design/autodetect.md)
 * **Minimal canvas and adaptive FX (draft):** [design/canvas.md](./design/canvas.md)
 * **Host auto-discovery review report:** [design/critique.md](./design/critique.md)

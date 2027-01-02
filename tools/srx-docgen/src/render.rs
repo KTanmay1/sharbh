@@ -188,7 +188,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/updater.md](./design/updater.md) — Release code signatures (`SSHSIG`, TUF, DSSE) and updater rollback architecture.\n\
              * [design/bootstrap.md](./design/bootstrap.md) — Self-host bootstrap verifier security (draft, `ADR-0042`).\n\
              * [design/branding.md](./design/branding.md) — Cross-site branding alignment notes (draft).\n\
-             * [design/games.md](./design/games.md) — Games rationalization and real-engine `*-island` proof strategy (draft).\n\
+             * [design/games.md](./design/games.md) — Grounded WebGL2 game narratives, CUJ 3 track hubs, and build-time reference checks (`ADR-0047`).\n\
              * [design/autodetect.md](./design/autodetect.md) — Zero-config host auto-discovery and quota setup (draft).\n\
              * [design/canvas.md](./design/canvas.md) — Minimal canvas and adaptive FX design (draft).\n\
              * [design/critique.md](./design/critique.md) — Consolidated review report for host auto-discovery.\n\
@@ -330,7 +330,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Release signatures and updater rollback:** [design/updater.md](./design/updater.md)\n\
              * **Self-host bootstrap verifier security (draft):** [design/bootstrap.md](./design/bootstrap.md)\n\
              * **Cross-site branding notes (draft):** [design/branding.md](./design/branding.md)\n\
-             * **Games rationalization and proof strategy (draft):** [design/games.md](./design/games.md)\n\
+             * **Grounded WebGL2 game narratives (`ADR-0047`):** [design/games.md](./design/games.md)\n\
              * **Zero-config host auto-discovery (draft):** [design/autodetect.md](./design/autodetect.md)\n\
              * **Minimal canvas and adaptive FX (draft):** [design/canvas.md](./design/canvas.md)\n\
              * **Host auto-discovery review report:** [design/critique.md](./design/critique.md)\n\
