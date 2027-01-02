@@ -386,10 +386,7 @@ pub fn render_titlebar(
                 .bg(rgba8(chrome.bg_elevated))
                 .border_1()
                 .border_color(rgba8(border))
-                .hover(|s| {
-                    s.bg(rgba8(chrome.bg_hover))
-                        .border_color(rgba8(chrome.border_default))
-                })
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .text_xs()
                 .text_color(rgba8(chrome.fg_muted))
                 .cursor_pointer()

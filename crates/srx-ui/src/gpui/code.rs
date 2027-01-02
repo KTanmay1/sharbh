@@ -482,13 +482,15 @@ pub fn render_code_pane(
                     .map(|(i, seg)| srx_kit::CrumbSegment::new((i + 1) as u64, seg.as_str()))
                     .collect(),
             );
-            let crumb_style = crate::gpui::widgets::ControlStyle::from_chrome(
+            let mut crumb_style = crate::gpui::widgets::ControlStyle::from_chrome(
                 chrome,
                 chip_r,
                 theme_id.is_high_contrast(),
                 kiosk,
             )
             .with_focus_modality(view.shell.focus_modality);
+            crumb_style.bg = rgba8(chrome.bg_canvas);
+            crumb_style.fg = rgba8(chrome.fg_muted);
             let rel_lower = doc.rel_path.to_ascii_lowercase();
             let show_preview_strip = rel_lower.ends_with(".md")
                 || rel_lower.ends_with(".markdown")
