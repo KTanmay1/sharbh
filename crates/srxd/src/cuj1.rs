@@ -3073,7 +3073,10 @@ impl DaemonRuntime {
                         emit_cuj1_text_delta(self, session_id, turn_id, note);
                     }
                 }
-                self.cuj1_save_restore_point(session_id, &workspace, &diff)?;
+                if let Err(err) = self.cuj1_save_restore_point(session_id, &workspace, &diff) {
+                    let _ = write_flag(&dir.join("bucket"), "failed");
+                    return Err(err);
+                }
                 let apply_note = if let Err(reason) = apply_diff(&workspace, &diff) {
                     apply_failed_note(
                         &reason,

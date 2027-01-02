@@ -488,6 +488,7 @@ enum OrchCommands {
         json: bool,
         topic: Vec<String>,
     },
+    /// Run an interactive multi-perspective design brainstorm session.
     Brainstorm {
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -3070,11 +3071,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             OpsCommands::Ptc { action } => ptc::cmd_ptc(*action),
             OpsCommands::Audit { action } => {
-                audit::cmd_audit(*action)?;
+                audit::cmd_audit(action.with_default_state_dir(cli.state_dir))?;
                 Ok(ExitCode::SUCCESS)
             }
             OpsCommands::Diag { action } => {
-                diag::cmd_diag(*action)?;
+                diag::cmd_diag(action.with_default_state_dir(cli.state_dir))?;
                 Ok(ExitCode::SUCCESS)
             }
             OpsCommands::Org { action } => {
@@ -3264,7 +3265,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Sessions { action } => {
-                opencode_cli::run_sessions(*action)?;
+                opencode_cli::run_sessions(action.with_default_state_dir(cli.state_dir))?;
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Stats { state_dir, json } => {

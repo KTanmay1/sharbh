@@ -203,6 +203,8 @@ mod platform {
     const ERR_SEC_USER_CANCELED: i32 = -128;
     const ERR_SEC_AUTH_FAILED: i32 = -25293;
     const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+    const ERR_AUTH_CANCELED: i32 = -60006;
+    const ERR_AUTH_INTERACTION_NOT_ALLOWED: i32 = -60007;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     #[allow(unsafe_code)]
@@ -243,6 +245,8 @@ mod platform {
         static kSecAttrAccount: *const c_void;
         static kSecValueData: *const c_void;
         static kSecReturnData: *const c_void;
+        static kSecUseAuthenticationUI: *const c_void;
+        static kSecUseAuthenticationUIFail: *const c_void;
 
         fn SecItemAdd(attributes: *const c_void, result: *mut *const c_void) -> i32;
         fn SecItemUpdate(query: *const c_void, attributes_to_update: *const c_void) -> i32;
@@ -321,13 +325,15 @@ mod platform {
         CfOwned::new(raw)
     }
 
-    fn map_status(status: i32) -> Result<(), KeychainError> {
+    pub(super) fn map_status(status: i32) -> Result<(), KeychainError> {
         match status {
             ERR_SEC_SUCCESS => Ok(()),
             ERR_SEC_ITEM_NOT_FOUND => Err(KeychainError::NotFound),
-            ERR_SEC_USER_CANCELED | ERR_SEC_AUTH_FAILED | ERR_SEC_INTERACTION_NOT_ALLOWED => {
-                Err(KeychainError::LockedOrCanceled)
-            }
+            ERR_SEC_USER_CANCELED
+            | ERR_SEC_AUTH_FAILED
+            | ERR_SEC_INTERACTION_NOT_ALLOWED
+            | ERR_AUTH_CANCELED
+            | ERR_AUTH_INTERACTION_NOT_ALLOWED => Err(KeychainError::LockedOrCanceled),
             other => Err(KeychainError::Platform(format!("OSStatus {other}"))),
         }
     }
@@ -339,18 +345,20 @@ mod platform {
         let data = cf_data(secret.as_bytes())?;
         // SAFETY: Reading immutable pointer constants exported by Security.framework.
         #[allow(unsafe_code)]
-        let (k_class, v_class, k_service, k_account, k_value) = unsafe {
+        let (k_class, v_class, k_service, k_account, k_value, k_auth_ui, v_auth_fail) = unsafe {
             (
                 kSecClass,
                 kSecClassGenericPassword,
                 kSecAttrService,
                 kSecAttrAccount,
                 kSecValueData,
+                kSecUseAuthenticationUI,
+                kSecUseAuthenticationUIFail,
             )
         };
         let query = cf_dict(
-            &[k_class, k_service, k_account],
-            &[v_class, service.as_ptr(), account.as_ptr()],
+            &[k_class, k_service, k_account, k_auth_ui],
+            &[v_class, service.as_ptr(), account.as_ptr(), v_auth_fail],
         )?;
         let update = cf_dict(&[k_value], &[data.as_ptr()])?;
         // SAFETY: Both arguments are valid CFDictionary references with Security attribute keys.
@@ -358,8 +366,14 @@ mod platform {
         let status = unsafe { SecItemUpdate(query.as_ptr(), update.as_ptr()) };
         if status == ERR_SEC_ITEM_NOT_FOUND {
             let add_attrs = cf_dict(
-                &[k_class, k_service, k_account, k_value],
-                &[v_class, service.as_ptr(), account.as_ptr(), data.as_ptr()],
+                &[k_class, k_service, k_account, k_value, k_auth_ui],
+                &[
+                    v_class,
+                    service.as_ptr(),
+                    account.as_ptr(),
+                    data.as_ptr(),
+                    v_auth_fail,
+                ],
             )?;
             // SAFETY: `add_attrs` is a valid CFDictionary; null result discards item ref.
             #[allow(unsafe_code)]
@@ -374,7 +388,7 @@ mod platform {
         let account = cf_string(reference.account())?;
         // SAFETY: Reading immutable pointer constants exported by CoreFoundation and Security.
         #[allow(unsafe_code)]
-        let (k_class, v_class, k_service, k_account, k_return_data, v_true) = unsafe {
+        let (k_class, v_class, k_service, k_account, k_return_data, v_true, k_auth_ui, v_auth_fail) = unsafe {
             (
                 kSecClass,
                 kSecClassGenericPassword,
@@ -382,11 +396,19 @@ mod platform {
                 kSecAttrAccount,
                 kSecReturnData,
                 kCFBooleanTrue,
+                kSecUseAuthenticationUI,
+                kSecUseAuthenticationUIFail,
             )
         };
         let query = cf_dict(
-            &[k_class, k_service, k_account, k_return_data],
-            &[v_class, service.as_ptr(), account.as_ptr(), v_true],
+            &[k_class, k_service, k_account, k_return_data, k_auth_ui],
+            &[
+                v_class,
+                service.as_ptr(),
+                account.as_ptr(),
+                v_true,
+                v_auth_fail,
+            ],
         )?;
         let mut out: *const c_void = ptr::null();
         // SAFETY: `query` is a valid CFDictionary and `out` is a writable out-pointer receiving
@@ -423,17 +445,19 @@ mod platform {
         let account = cf_string(reference.account())?;
         // SAFETY: Reading immutable pointer constants exported by Security.framework.
         #[allow(unsafe_code)]
-        let (k_class, v_class, k_service, k_account) = unsafe {
+        let (k_class, v_class, k_service, k_account, k_auth_ui, v_auth_fail) = unsafe {
             (
                 kSecClass,
                 kSecClassGenericPassword,
                 kSecAttrService,
                 kSecAttrAccount,
+                kSecUseAuthenticationUI,
+                kSecUseAuthenticationUIFail,
             )
         };
         let query = cf_dict(
-            &[k_class, k_service, k_account],
-            &[v_class, service.as_ptr(), account.as_ptr()],
+            &[k_class, k_service, k_account, k_auth_ui],
+            &[v_class, service.as_ptr(), account.as_ptr(), v_auth_fail],
         )?;
         // SAFETY: `query` is a valid CFDictionary matching generic password attributes.
         #[allow(unsafe_code)]
@@ -694,5 +718,18 @@ mod tests {
             Err(KeychainError::NotFound)
         );
         assert_eq!(store.read_secret(&reference), Err(KeychainError::NotFound));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_map_status_treats_auth_canceled_as_locked() {
+        assert_eq!(
+            platform::map_status(-60006),
+            Err(KeychainError::LockedOrCanceled)
+        );
+        assert_eq!(
+            platform::map_status(-60007),
+            Err(KeychainError::LockedOrCanceled)
+        );
     }
 }

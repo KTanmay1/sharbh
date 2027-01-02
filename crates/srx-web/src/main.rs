@@ -47,6 +47,33 @@ mod native {
     enum ParsedCmd {
         Serve(ServeArgs),
         PairTicket(PairTicketArgs),
+        Help,
+        Version,
+    }
+
+    fn print_help() {
+        println!("srx-web - Local web and pairing server for Sharbh");
+        println!();
+        println!("USAGE:");
+        println!("  srx-web serve [OPTIONS]");
+        println!("  srx-web pair-ticket [OPTIONS]");
+        println!("  srx-web --help");
+        println!("  srx-web --version");
+        println!();
+        println!("SERVE OPTIONS:");
+        println!("  --bind <addr:port>     Listen address (default: 127.0.0.1:8080)");
+        println!("  --root <path>          Static asset root directory");
+        println!("  --workspace <path>     Workspace root directory");
+        println!("  --state-dir <path>     Daemon state directory");
+        println!("  --relay-url <url>      Relay URL (repeatable)");
+        println!("  --egress <tier>        airgap-local, lan-vpn-mesh, or internet-relay");
+        println!("  --allow-remote         Permit non-loopback bind");
+        println!("  --banner <web|t3>      Startup banner mode (default: web)");
+        println!();
+        println!("PAIR-TICKET OPTIONS:");
+        println!("  --ttl-secs <seconds>   Ticket lifetime in seconds (default: 300)");
+        println!("  --relay-hint <url>     Optional relay URL hint");
+        println!("  --json                 Print JSON output");
     }
 
     fn parse_egress(raw: &str) -> Result<EgressTier, String> {
@@ -71,10 +98,12 @@ mod native {
 
     fn parse_cli_args(args: &[String]) -> Result<ParsedCmd, String> {
         let Some(sub) = args.first().map(String::as_str) else {
-            return Err("usage: srx-web <serve|pair-ticket> [options]".to_owned());
+            return Ok(ParsedCmd::Help);
         };
         let mut idx = 1usize;
         match sub {
+            "--help" | "-h" | "help" => Ok(ParsedCmd::Help),
+            "--version" | "-V" => Ok(ParsedCmd::Version),
             "serve" => {
                 let mut bind = "127.0.0.1:8080".to_owned();
                 let mut root = None;
@@ -111,6 +140,7 @@ mod native {
                                 other => return Err(format!("unknown --banner mode: {other}")),
                             };
                         }
+                        "--help" | "-h" => return Ok(ParsedCmd::Help),
                         other => return Err(format!("unknown serve flag: {other}")),
                     }
                     idx += 1;
@@ -142,6 +172,7 @@ mod native {
                             relay_hint = Some(next_value(args, &mut idx, "--relay-hint")?)
                         }
                         "--json" => json = true,
+                        "--help" | "-h" => return Ok(ParsedCmd::Help),
                         other => return Err(format!("unknown pair-ticket flag: {other}")),
                     }
                     idx += 1;
@@ -232,6 +263,14 @@ mod native {
         let res = parse_cli_args(&args).and_then(|cmd| match cmd {
             ParsedCmd::Serve(s) => run_serve(s),
             ParsedCmd::PairTicket(p) => run_pair_ticket(p),
+            ParsedCmd::Help => {
+                print_help();
+                Ok(())
+            }
+            ParsedCmd::Version => {
+                println!("srx-web {}", env!("CARGO_PKG_VERSION"));
+                Ok(())
+            }
         });
         match res {
             Ok(()) => ExitCode::SUCCESS,
@@ -295,6 +334,17 @@ mod native {
                 })
             );
             assert!(parse_cli_args(&s(&["unknown"])).is_err());
+            assert_eq!(parse_cli_args(&s(&[]))?, ParsedCmd::Help);
+            assert_eq!(parse_cli_args(&s(&["--help"]))?, ParsedCmd::Help);
+            assert_eq!(parse_cli_args(&s(&["-h"]))?, ParsedCmd::Help);
+            assert_eq!(parse_cli_args(&s(&["help"]))?, ParsedCmd::Help);
+            assert_eq!(parse_cli_args(&s(&["serve", "--help"]))?, ParsedCmd::Help);
+            assert_eq!(
+                parse_cli_args(&s(&["pair-ticket", "-h"]))?,
+                ParsedCmd::Help
+            );
+            assert_eq!(parse_cli_args(&s(&["--version"]))?, ParsedCmd::Version);
+            assert_eq!(parse_cli_args(&s(&["-V"]))?, ParsedCmd::Version);
             Ok(())
         }
     }

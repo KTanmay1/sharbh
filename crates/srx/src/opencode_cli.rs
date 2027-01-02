@@ -150,6 +150,32 @@ pub enum SessionsAction {
     },
 }
 
+impl SessionsAction {
+    /// Applies a top-level `--state-dir` fallback when the subcommand leaves `state_dir` unset.
+    pub fn with_default_state_dir(mut self, fallback: Option<PathBuf>) -> Self {
+        let target = match &mut self {
+            Self::List { state_dir, .. }
+            | Self::Show { state_dir, .. }
+            | Self::Delete { state_dir, .. }
+            | Self::Move { state_dir, .. }
+            | Self::Export { state_dir, .. }
+            | Self::Import { state_dir, .. }
+            | Self::Revert { state_dir, .. }
+            | Self::Compact { state_dir, .. }
+            | Self::Fork { state_dir, .. }
+            | Self::Interrupt { state_dir, .. }
+            | Self::CancelInbox { state_dir, .. }
+            | Self::Rename { state_dir, .. }
+            | Self::Unarchive { state_dir, .. }
+            | Self::Mode { state_dir, .. } => state_dir,
+        };
+        if target.is_none() {
+            *target = fallback;
+        }
+        self
+    }
+}
+
 /// Subcommands for `srx auth` (OS-keychain references only; zero plaintext secrets in SQLite).
 #[derive(Debug, Subcommand)]
 pub enum AuthAction {
@@ -6046,5 +6072,41 @@ mod headless_resume_tests {
     fn diverged_preview_puts_final_text_on_its_own_line() {
         let out = finish_headless_text(true, "XX", 2, "FINAL");
         assert_eq!(out, "\nFINAL\n");
+    }
+
+    #[test]
+    fn sessions_action_with_default_state_dir_respects_explicit_override() {
+        use super::SessionsAction;
+        use std::path::PathBuf;
+        let global = PathBuf::from("/global/state");
+        let local = PathBuf::from("/local/state");
+        let inherited = SessionsAction::List {
+            query: None,
+            archived: false,
+            state_dir: None,
+            json: false,
+        }
+        .with_default_state_dir(Some(global.clone()));
+        assert!(matches!(
+            inherited,
+            SessionsAction::List {
+                state_dir: Some(ref p),
+                ..
+            } if p == &global
+        ));
+        let overridden = SessionsAction::List {
+            query: None,
+            archived: false,
+            state_dir: Some(local.clone()),
+            json: false,
+        }
+        .with_default_state_dir(Some(global));
+        assert!(matches!(
+            overridden,
+            SessionsAction::List {
+                state_dir: Some(ref p),
+                ..
+            } if p == &local
+        ));
     }
 }

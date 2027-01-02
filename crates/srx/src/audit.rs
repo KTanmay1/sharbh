@@ -276,6 +276,27 @@ pub enum AuditAction {
     PrReceipt(Box<AuditPrReceiptArgs>),
 }
 
+impl AuditAction {
+    /// Applies a top-level `--state-dir` fallback when the subcommand leaves `state_dir` unset.
+    pub fn with_default_state_dir(mut self, fallback: Option<PathBuf>) -> Self {
+        let slot = match &mut self {
+            Self::Verify { state_dir, .. }
+            | Self::Tail { state_dir, .. }
+            | Self::Export { state_dir, .. }
+            | Self::Report { state_dir, .. } => Some(state_dir),
+            Self::Roi(args) => Some(&mut args.state_dir),
+            Self::PrReceipt(args) => Some(&mut args.state_dir),
+            Self::VerifyBundle { .. } => None,
+        };
+        if let Some(target) = slot
+            && target.is_none()
+        {
+            *target = fallback;
+        }
+        self
+    }
+}
+
 /// CLI arguments for `srx audit pr-receipt` (`V-INV-21`, strict metadata allowlist).
 #[derive(Debug, clap::Args)]
 pub struct AuditPrReceiptArgs {
@@ -2839,5 +2860,39 @@ mod tests {
         .unwrap_or_else(|| panic!("expected multi-subject rejection"));
         assert!(err.contains("exactly one subject"), "got: {err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_action_with_default_state_dir_respects_explicit_override() {
+        let global = PathBuf::from("/global/state");
+        let local = PathBuf::from("/local/state");
+        let inherited = AuditAction::Verify {
+            state_dir: None,
+            from_seq: 1,
+            to_seq: None,
+            json: false,
+        }
+        .with_default_state_dir(Some(global.clone()));
+        assert!(matches!(
+            inherited,
+            AuditAction::Verify {
+                state_dir: Some(ref p),
+                ..
+            } if p == &global
+        ));
+        let overridden = AuditAction::Verify {
+            state_dir: Some(local.clone()),
+            from_seq: 1,
+            to_seq: None,
+            json: false,
+        }
+        .with_default_state_dir(Some(global));
+        assert!(matches!(
+            overridden,
+            AuditAction::Verify {
+                state_dir: Some(ref p),
+                ..
+            } if p == &local
+        ));
     }
 }

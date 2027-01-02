@@ -19,6 +19,7 @@ pub const CONTENT_VALUE_KEYS: &[&str] = &[
     "content",
     "body",
     "text",
+    "source",
     "patch",
     "diff",
     "replacement",
@@ -185,5 +186,17 @@ mod tests {
             .unwrap_or_else(|e| panic!("mem ext err: {e}"));
         assert!(mem_ext.contains(r#""srx_assure_v1""#));
         assert!(mem_ext.contains(r#""SRX-ASSURE-04""#));
+    }
+
+    #[test]
+    fn ingress_allows_multiline_source_and_blocks_hazards() {
+        let ok = canonicalize_tool_args(
+            r#"{"source":"const x = 1;\nconsole.log(x);\n","source_format":"ptc-js/v1"}"#,
+        );
+        assert!(ok.is_ok(), "multiline source must be allowed: {ok:?}");
+        assert!(
+            canonicalize_tool_args("{\"source\":\"const x = \\\"\u{202E}bad\\\";\\n\"}").is_err()
+        );
+        assert!(canonicalize_tool_args(r#"{"source":"bad\u0000"}"#).is_err());
     }
 }

@@ -58,6 +58,22 @@ pub enum DiagAction {
     },
 }
 
+impl DiagAction {
+    /// Applies a top-level `--state-dir` fallback when the subcommand leaves `state_dir` unset.
+    pub fn with_default_state_dir(mut self, fallback: Option<PathBuf>) -> Self {
+        let target = match &mut self {
+            Self::Bundle { state_dir, .. }
+            | Self::Bots { state_dir, .. }
+            | Self::Incident { state_dir, .. }
+            | Self::Top { state_dir, .. } => state_dir,
+        };
+        if target.is_none() {
+            *target = fallback;
+        }
+        self
+    }
+}
+
 /// Strict-allowlist diagnostic payload safe for operator review before air-gap transfer.
 ///
 /// Contains only version strings, fixed platform/backend identifiers, enum values, booleans,
@@ -1260,5 +1276,35 @@ mod diag_hardening_tests {
         let rendered = serde_json::to_string(&bundle).unwrap_or_default();
         assert!(!rendered.contains("ghp_0123456789abcdefghijklmnopqrstuvwxyz"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diag_action_with_default_state_dir_respects_explicit_override() {
+        let global = PathBuf::from("/global/state");
+        let local = PathBuf::from("/local/state");
+        let inherited = DiagAction::Top {
+            state_dir: None,
+            json: false,
+        }
+        .with_default_state_dir(Some(global.clone()));
+        assert!(matches!(
+            inherited,
+            DiagAction::Top {
+                state_dir: Some(ref p),
+                ..
+            } if p == &global
+        ));
+        let overridden = DiagAction::Top {
+            state_dir: Some(local.clone()),
+            json: false,
+        }
+        .with_default_state_dir(Some(global));
+        assert!(matches!(
+            overridden,
+            DiagAction::Top {
+                state_dir: Some(ref p),
+                ..
+            } if p == &local
+        ));
     }
 }
