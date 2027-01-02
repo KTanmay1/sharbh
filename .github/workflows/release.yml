@@ -828,7 +828,7 @@ jobs:
             srx-mobile srx-pty srx-telemetry srx-vcs \
             srx-wasm srx-store srx-agent srx-index srx-oracle srx-verify srx-computer srx-web \
             srx-llm srx-mcp srx-webview srx-cluster srx-dream srx-bots \
-            srx-collab srx-debug srx-remote srx-tui srxd srx-design \
+            srx-collab srx-debug srx-remote srx-tui srxd srx-design srx-lsp srx-pair \
             srx; do
             cargo publish --locked -p "${crate}"
           done
