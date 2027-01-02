@@ -1313,3 +1313,5 @@ pub trait ForgeProvider: Send + Sync + 'static {
 | [`10.1109/iiswc71020.2026.00017`](https://doi.org/10.1109/iiswc71020.2026.00017) | `counterpoint` | [decoding](../research/decoding.md) | Host CPU bottlenecks starve GPUs (1.36x–7.11x TTFT); keep `srx-llm` tokenization and grammar CPU costs low. |
 | [`10.1145/3832117`](https://doi.org/10.1145/3832117) | `adopt` | [agents](../research/agents.md) | Structured multi-turn debugger trajectories improve repair; expose stateful DAP tools to `srx-agent`. |
 | [`10.1145/3802028`](https://doi.org/10.1145/3802028) | `adopt` | [decoding](../research/decoding.md) | CoDec cuts decode memory traffic 120.9x (1.9x attention speedup); reuse tree KV-cache splits in `srx-llm`. |
+| [`10.1145/3840295`](https://doi.org/10.1145/3840295) | `validate` | [agents](../research/agents.md) | Only 14.5% of 2,303 agent context files cover security; enforce policy in `srx-agent`, not repo text. |
+| [`10.1145/3795866.3844471`](https://doi.org/10.1145/3795866.3844471) | `validate` | [decoding](../research/decoding.md) | ExoMem runs 72B models on 64 GB unified memory; back `srx-llm` caches with OS-reclaimable maps. |

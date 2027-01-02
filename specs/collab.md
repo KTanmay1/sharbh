@@ -1084,3 +1084,4 @@ Desktop v1 hosts the persistent `srx-mesh` worker binary inside `crates/srx-coll
 | [`10.1145/3856378`](https://doi.org/10.1145/3856378) | `threat` | [crdt](../research/crdt.md) | DAG tie-breakers and latency skew enable order manipulation; audit `srx-collab` causal DAG merge priority. |
 | [`10.3390/ijgi15070302`](https://doi.org/10.3390/ijgi15070302) | `counterpoint` | [crdt](../research/crdt.md) | Flat text CRDTs break 2D topology invariants; add post-merge domain invariant checks in `srx-collab` canvas. |
 | [`10.1145/3721473.3722144`](https://doi.org/10.1145/3721473.3722144) | `adopt` | [crdt](../research/crdt.md) | P2P CRDT state merge removes central lock bottlenecks; keep `srx-relay` limited to discovery and relay fallback. |
+| [`10.1145/3832138`](https://doi.org/10.1145/3832138) | `validate` | [crdt](../research/crdt.md) | SemantiX AppGraphs catch visibility mismatches; verify `srx-collab` compositions before store swaps. |

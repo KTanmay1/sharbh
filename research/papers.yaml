@@ -282,6 +282,36 @@
   relation: adopt
   sharbh_components: srx-agent
   summary: Large-scale GitHub repository study finds coding agents active across 15.8% to 28.6% of sampled projects and motivates commit provenance and review rules.
+- id: 10.1145/3840295
+  canonical_id: doi:10.1145/3840295
+  channel: doi
+  title: "Agent READMEs: An Empirical Study of Context Files for Agentic Coding"
+  authors:
+    - Worawalan Chatlatanagulchai
+    - Hao Li
+    - Yutaro Kashiwa
+    - Brittany Reid
+    - Kundjanasith Thonglek
+    - Pattara Leelaprute
+    - Arnon Rungsawang
+    - Bundit Manaskasemsak
+    - Bram Adams
+    - Ahmed E. Hassan
+    - Hajimu Iida
+  published: 2026-11-30
+  venue: ACM Transactions on Software Engineering and Methodology
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3840295
+  pdf_url: null
+  doi: 10.1145/3840295
+  domain: agents
+  subdomain: agent-context-files-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-agent
+  summary: "This ACM TOSEM 2026 study audits 2,303 agent context files across 1,925 repositories and finds sparse security rules."
 - id: 10.1145/3786771
   canonical_id: doi:10.1145/3786771
   channel: doi
@@ -2303,6 +2333,30 @@
   relation: baseline
   sharbh_components: srx-flow
   summary: "EMNLP 2026 Findings proposes ProgRouter, an online step-wise router that scores subtask progress under quality and cost budgets."
+- id: 10.18653/2026.findings-emnlp.1862
+  canonical_id: doi:10.18653/2026.findings-emnlp.1862
+  channel: doi
+  title: "Agent-Trident: A Three-Level Progressive Diagnostic Benchmark for Tool-Use Hallucination in LLM Agents"
+  authors:
+    - Jiaqing Li
+    - Du Xuehui
+    - Liu Aodi
+    - Jiaxi Shi
+    - Jiangpeng Cui
+  published: 2026-01-01
+  venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.findings-emnlp.1862
+  pdf_url: null
+  doi: 10.18653/2026.findings-emnlp.1862
+  domain: orchestration
+  subdomain: tool-hallucination-benchmark-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-flow, srx-agent"
+  summary: "This Findings EMNLP 2026 benchmark audits 29 LLMs on 1,120 tool-use tasks across judgment, plan, and execution."
 - id: 10.18653/v1/2026.acl-long.1354
   canonical_id: doi:10.18653/v1/2026.acl-long.1354
   channel: doi
@@ -3209,6 +3263,31 @@
   relation: counterpoint
   sharbh_components: "srx-wasm, srx-sandbox"
   summary: This PACMSE 2026 experience paper uncovers missed optimizations in wasm-opt caused by WebAssembly tree-structured control flow.
+- id: 10.1145/3832281
+  canonical_id: doi:10.1145/3832281
+  channel: doi
+  title: "WITFuzz: Validity-Preserving Greybox Fuzzing for WebAssembly Interface Type Binding Generators"
+  authors:
+    - Hanqin Guan
+    - Ningyu He
+    - Shangtong Cao
+    - Yifeng Cai
+    - Yao Guo
+    - Ding Li
+  published: 2026-10-01
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832281
+  pdf_url: null
+  doi: 10.1145/3832281
+  domain: security
+  subdomain: wasm-wit-bindgen-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-sandbox
+  summary: This PACMSE ISSTA 2026 paper validates structure-aware fuzz checks on WebAssembly Interface Type binding generators.
 - id: 2609.08371v1
   canonical_id: arxiv:2609.08371
   channel: arxiv
@@ -4660,6 +4739,32 @@
   relation: threat
   sharbh_components: "srx-verify, srx-policy"
   summary: This study measures SMT solver instability where semantically equivalent program permutations cause unpredictable timeouts. It models abnormal runtime variance with the coefficient of variation across three software domains.
+- id: 10.1145/3832783.3834410
+  canonical_id: doi:10.1145/3832783.3834410
+  channel: doi
+  title: Verifier-in-the-Loop LLM Solving of Heap Constraints for Concolic Execution
+  authors:
+    - Shaoran Xia
+    - Leyi Cheng
+    - Caihua Dong
+    - Dongdong She
+    - Bo Wang
+    - Xin Peng
+    - Zhen Dong
+  published: 2026-10-07
+  venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832783.3834410
+  pdf_url: null
+  doi: 10.1145/3832783.3834410
+  domain: verification
+  subdomain: concolic-heap-verifier-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-verify
+  summary: "This ASE 2026 paper validates COHEC, which keeps LLM heap-model proposals outside the trusted verifier base."
 - id: 10.1145/3832783.3834499
   canonical_id: doi:10.1145/3832783.3834499
   channel: doi
@@ -5950,6 +6055,29 @@
   relation: adopt
   sharbh_components: "srx-index, srx-editor"
   summary: "This EMNLP 2026 paper presents ACAR, which fuses lexical, AST, and LSP retrieval via line-level reciprocal rank fusion."
+- id: 10.18653/2026.findings-emnlp.1245
+  canonical_id: doi:10.18653/2026.findings-emnlp.1245
+  channel: doi
+  title: "Beyond Static Summarization: Proactive Memory Extraction for LLM Agents"
+  authors:
+    - Chengyuan Yang
+    - Zequn Sun
+    - Wei Wei
+    - Wei Hu
+  published: 2026-01-01
+  venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.findings-emnlp.1245
+  pdf_url: null
+  doi: 10.18653/2026.findings-emnlp.1245
+  domain: memory
+  subdomain: memory-extraction-accuracy-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-memory
+  summary: "This Findings EMNLP 2026 paper validates ProMem, which splits memory into details, events, and relations with checks."
 - id: 10.18653/2026.findings-emnlp.1289
   canonical_id: doi:10.18653/2026.findings-emnlp.1289
   channel: doi
@@ -6924,6 +7052,30 @@
   relation: threat
   sharbh_components: "srx-llm, srx-policy"
   summary: This CCS 2026 paper shows grammar-enforced logit masks allow DictAttack jailbreaks that evade standard data-plane guardrails.
+- id: 10.1145/3795866.3844471
+  canonical_id: doi:10.1145/3795866.3844471
+  channel: doi
+  title: "ExoMem: OS-Governed Memory for Local Large-LLM Inference on Mobile Edge Devices"
+  authors:
+    - Jun You
+    - Kun Wang
+    - Jiesong Chen
+    - Zhidan Liu
+    - Zhenjiang Li
+  published: 2026-10-26
+  venue: Proceedings of the 32nd Annual International Conference on Mobile Computing and Networking
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3795866.3844471
+  pdf_url: null
+  doi: 10.1145/3795866.3844471
+  domain: decoding
+  subdomain: unified-memory-oom-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-llm
+  summary: This MobiCom 2026 paper validates OS-managed dormant memory maps that stop OOM crashes on unified-memory edge devices.
 - id: 2610.19292v1
   canonical_id: arxiv:2610.19292
   channel: arxiv
@@ -8463,6 +8615,27 @@
   relation: baseline
   sharbh_components: "srx-collab, srx-store"
   summary: "This MODELS 2026 paper frames concurrent multi-model edit baselines through relaxed transaction locks, CRDTs, and explicit repair views."
+- id: 10.1145/3832138
+  canonical_id: doi:10.1145/3832138
+  channel: doi
+  title: "SemantiX: A Compatibility Checker between Applications and Compositions of Distributed Systems"
+  authors:
+    - Yifei Sun
+    - Ji-Yong Shin
+  published: 2026-10-01
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832138
+  pdf_url: null
+  doi: 10.1145/3832138
+  domain: crdt
+  subdomain: consistency-compatibility-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-collab
+  summary: This PACMSE 2026 paper validates multi-semantic storage compositions against application visibility rules via AppGraphs.
 - id: 10.1145/3839478
   canonical_id: doi:10.1145/3839478
   channel: doi
@@ -9826,6 +9999,27 @@
   relation: validate
   sharbh_components: srx-verify
   summary: Reports that roughly 20 percent of OSS-Fuzz projects stay stuck in build-failure states and proposes automated repair for continuous fuzzing breakages.
+- id: 10.1145/3723159
+  canonical_id: doi:10.1145/3723159
+  channel: doi
+  title: "Directed or Undirected: Investigating Fuzzing Strategies in a CI/CD Setup"
+  authors:
+    - Madonna Huang
+    - Caroline Lemieux
+  published: 2026-10-31
+  venue: ACM Transactions on Software Engineering and Methodology
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3723159
+  pdf_url: null
+  doi: 10.1145/3723159
+  domain: fuzzing
+  subdomain: cicd-fuzz-strategy-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-verify
+  summary: This ACM TOSEM 2026 study compares directed and undirected fuzzers across short 10-minute CI/CD windows on Magma.
 - id: 10.1145/3787851
   canonical_id: doi:10.1145/3787851
   channel: doi
@@ -11246,6 +11440,29 @@
   relation: adopt
   sharbh_components: "srx-editor, srx-agent"
   summary: "This PACMPL 2026 paper introduces EditFlow, a benchmark and optimization framework that reconstructs sequential developer edit flows."
+- id: 10.1145/3742413.3789148
+  canonical_id: doi:10.1145/3742413.3789148
+  channel: doi
+  title: "Developer Interaction Patterns with Proactive AI: A Five-Day Field Study"
+  authors:
+    - Nadine Kuo
+    - Agnia Sergeyuk
+    - Valerie Chen
+    - Maliheh Izadi
+  published: 2026-03-23
+  venue: Proceedings of the 31st International Conference on Intelligent User Interfaces
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3742413.3789148
+  pdf_url: null
+  doi: 10.1145/3742413.3789148
+  domain: editor
+  subdomain: proactive-timing-field-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-editor, srx-agent"
+  summary: This ACM IUI 2026 five-day field study tracks 229 proactive IDE AI prompts across 15 professional developers.
 - id: 2601.20223v1
   canonical_id: arxiv:2601.20223
   channel: arxiv
@@ -12370,6 +12587,31 @@
   relation: adopt
   sharbh_components: "srx-pty, srx-sandbox"
   summary: "CARE performs static-first verification on individual agent shell commands before dispatch by canonicalizing syntax, path context, and risk patterns. It escalates only underdetermined commands to an LLM judge."
+- id: 10.1145/3805760.3814926
+  canonical_id: doi:10.1145/3805760.3814926
+  channel: doi
+  title: Do Agents Dream of Root Shells? Partial-Credit Evaluation of LLM Agents in Capture the Flag Challenges
+  authors:
+    - Ali Al-Kaswan
+    - Maksim Plotnikov
+    - Maxim Hájek
+    - Roland Vízner
+    - Arie van Deursen
+    - Maliheh Izadi
+  published: 2026-07-05
+  venue: Proceedings of the 3rd ACM International Conference on AI-Powered Software
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3805760.3814926
+  pdf_url: null
+  doi: 10.1145/3805760.3814926
+  domain: terminal
+  subdomain: cli-ctf-partial-credit-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-pty, srx-sandbox"
+  summary: This AIware 2026 study evaluates ten LLM agents inside isolated VM terminal suites via partial-credit checkpoints.
 - id: 10.1145/3808102
   canonical_id: doi:10.1145/3808102
   channel: doi
@@ -13610,6 +13852,28 @@
   relation: counterpoint
   sharbh_components: "srx-relay, srx-proto"
   summary: This Electronics 2026 paper quantifies availability and CPU amplification costs across hybrid post-quantum TLS handshakes.
+- id: 10.1145/3822163.3827919
+  canonical_id: doi:10.1145/3822163.3827919
+  channel: doi
+  title: QUIC as Multiplexing Layer in WebRTC
+  authors:
+    - Mathis Engelbart
+    - Fabian Willi Fromwald
+    - Jörg Ott
+  published: 2026-07-20
+  venue: Proceedings of the 2026 Applied Networking Research Workshop
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3822163.3827919
+  pdf_url: null
+  doi: 10.1145/3822163.3827919
+  domain: transport
+  subdomain: quic-webrtc-multiplex-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: "srx-proto, srx-relay"
+  summary: This ANRW 2026 paper validates unified QUIC multiplex transport for real-time media and data channels over WebRTC.
 - id: 10.1145/3822163.3827925
   canonical_id: doi:10.1145/3822163.3827925
   channel: doi
@@ -15067,6 +15331,36 @@
   relation: threat
   sharbh_components: srx-voice
   summary: EMNLP 2026 Findings builds SARA to audit audio language model deepfake reasoning traces under acoustic and linguistic attacks.
+- id: 10.18653/v1/2026.acl-long.1654
+  canonical_id: doi:10.18653/v1/2026.acl-long.1654
+  channel: doi
+  title: "Audio MultiChallenge: A Multi-Turn Evaluation of Spoken Dialogue Systems on Natural Human Interaction"
+  authors:
+    - Advait Gosai
+    - Tyler Vuong
+    - Utkarsh Tyagi
+    - Steven Li
+    - Wenjia You
+    - Miheer Bavare
+    - Arda Uçar
+    - Zhongwang Fang
+    - Brian Jang
+    - Bing Liu
+    - Yunzhong He
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.1654
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.1654
+  domain: voice
+  subdomain: multiturn-speech-eval-validate
+  trust_tier: T1
+  grade_confidence: high
+  relation: validate
+  sharbh_components: srx-voice
+  summary: This ACL 2026 Best Resource Paper evaluates spoken dialogue models on 452 natural multi-turn human recordings.
 - id: 10.18653/v1/2026.acl-short.4
   canonical_id: doi:10.18653/v1/2026.acl-short.4
   channel: doi

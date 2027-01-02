@@ -1214,6 +1214,27 @@ swept:
     admitted: 12
     rejected: 425
     notes: "Batch 57 targeted T1 peer-reviewed adopt sweep across all 12 domains (620 -> 632 papers, 408 -> 420 peer-reviewed, 740 -> 752 claims, 168 -> 180 adopt)."
+  - from: 2018-01-01
+    to: 2027-01-02
+    run: 2027-01-02
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 385
+    admitted: 12
+    rejected: 373
+    notes: "Batch 58 targeted T1 peer-reviewed validate sweep across all 12 domains (632 -> 644 papers, 420 -> 432 peer-reviewed, 752 -> 764 claims, 119 -> 131 validate)."
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -29652,6 +29673,520 @@ papers:
         sharbh_implication: Separate active session event logs from consolidated topic graphs inside srx-memory.
         target_artifact: specs/kernel.md
     limitations: Multi-session dialogue benchmarks differ from multi-repository code refactor memory workloads.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3840295
+    pinned_id: 10.1145/3840295
+    channel: doi
+    title: "Agent READMEs: An Empirical Study of Context Files for Agentic Coding"
+    authors:
+      - Worawalan Chatlatanagulchai
+      - Hao Li
+      - Yutaro Kashiwa
+      - Brittany Reid
+      - Kundjanasith Thonglek
+      - Pattara Leelaprute
+      - Arnon Rungsawang
+      - Bundit Manaskasemsak
+      - Bram Adams
+      - Ahmed E. Hassan
+      - Hajimu Iida
+    published: 2026-11-30
+    venue: ACM Transactions on Software Engineering and Methodology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3840295
+    pdf_url: null
+    doi: 10.1145/3840295
+    code_url: null
+    domain: agents
+    subdomain: agent-context-files-validate
+    sharbh_components:
+      - srx-agent
+    target_artifacts:
+      - specs/agent.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ACM TOSEM 2026 study audits 2,303 agent context files across 1,925 repositories and finds sparse security rules."
+    claims:
+      - id: C1
+        claim: "Context files list functional details (69.9%), architecture (67.7%), and commands (62.3%), yet only 14.5% cover security."
+        evidence: "ACM TOSEM 2026 analyzes 2,303 context files in 1,925 repos and tracks incremental config-style updates over time."
+        sharbh_implication: Enforce non-functional security and performance policy inside srx-agent rather than rely on repo AGENTS.md text.
+        target_artifact: specs/agent.md
+    limitations: Static file analysis measures documented rules rather than runtime agent adherence rates.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3832138
+    pinned_id: 10.1145/3832138
+    channel: doi
+    title: "SemantiX: A Compatibility Checker between Applications and Compositions of Distributed Systems"
+    authors:
+      - Yifei Sun
+      - Ji-Yong Shin
+    published: 2026-10-01
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832138
+    pdf_url: null
+    doi: 10.1145/3832138
+    code_url: null
+    domain: crdt
+    subdomain: consistency-compatibility-validate
+    sharbh_components:
+      - srx-collab
+    target_artifacts:
+      - specs/collab.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This PACMSE 2026 paper validates multi-semantic storage compositions against application visibility rules via AppGraphs.
+    claims:
+      - id: C1
+        claim: Formal visibility constraints and AppGraph checks expose consistency mismatches across composed causal and eventual stores.
+        evidence: "PACMSE 2026 validates streaming, commerce, and cross-service causal storage case studies with SemantiX."
+        sharbh_implication: Check srx-collab replica compositions against explicit visibility contracts before state-store swaps.
+        target_artifact: specs/collab.md
+    limitations: Case studies check abstract AppGraph models rather than live packet-loss fault injections.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3795866.3844471
+    pinned_id: 10.1145/3795866.3844471
+    channel: doi
+    title: "ExoMem: OS-Governed Memory for Local Large-LLM Inference on Mobile Edge Devices"
+    authors:
+      - Jun You
+      - Kun Wang
+      - Jiesong Chen
+      - Zhidan Liu
+      - Zhenjiang Li
+    published: 2026-10-26
+    venue: Proceedings of the 32nd Annual International Conference on Mobile Computing and Networking
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3795866.3844471
+    pdf_url: null
+    doi: 10.1145/3795866.3844471
+    code_url: null
+    domain: decoding
+    subdomain: unified-memory-oom-validate
+    sharbh_components:
+      - srx-llm
+    target_artifacts:
+      - specs/agent.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This MobiCom 2026 paper validates OS-managed dormant memory maps that stop OOM crashes on unified-memory edge devices.
+    claims:
+      - id: C1
+        claim: OS-governed memory maps run 72B-class models on 64 GB Jetson nodes without framework cache-pool OOM crashes.
+        evidence: MobiCom 2026 keeps virtual addresses stable while the OS reclaims dormant physical weight pages under pressure.
+        sharbh_implication: Back srx-llm local weight caches with OS-reclaimable memory maps on unified-memory laptops.
+        target_artifact: specs/agent.md
+    limitations: Evaluation covers NVIDIA Jetson unified memory rather than Apple Silicon Metal page policies.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3742413.3789148
+    pinned_id: 10.1145/3742413.3789148
+    channel: doi
+    title: "Developer Interaction Patterns with Proactive AI: A Five-Day Field Study"
+    authors:
+      - Nadine Kuo
+      - Agnia Sergeyuk
+      - Valerie Chen
+      - Maliheh Izadi
+    published: 2026-03-23
+    venue: Proceedings of the 31st International Conference on Intelligent User Interfaces
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3742413.3789148
+    pdf_url: null
+    doi: 10.1145/3742413.3789148
+    code_url: null
+    domain: editor
+    subdomain: proactive-timing-field-validate
+    sharbh_components:
+      - srx-editor
+      - srx-agent
+    target_artifacts:
+      - specs/surfaces.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ACM IUI 2026 five-day field study tracks 229 proactive IDE AI prompts across 15 professional developers.
+    claims:
+      - id: C1
+        claim: "Boundary-timed prompts reach 52% engagement (45.4 s vs 101.4 s), while mid-task prompts get 62% dismissals."
+        evidence: "ACM IUI 2026 logs 5,732 IDE interaction points across 12 languages with ProAIDE over five workdays."
+        sharbh_implication: Trigger srx-editor proactive hints at commit or test boundaries instead of mid-edit keystrokes.
+        target_artifact: specs/surfaces.md
+    limitations: Five-day sample of 15 developers may not generalize to long-term team habit shifts.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3723159
+    pinned_id: 10.1145/3723159
+    channel: doi
+    title: "Directed or Undirected: Investigating Fuzzing Strategies in a CI/CD Setup"
+    authors:
+      - Madonna Huang
+      - Caroline Lemieux
+    published: 2026-10-31
+    venue: ACM Transactions on Software Engineering and Methodology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3723159
+    pdf_url: null
+    doi: 10.1145/3723159
+    code_url: null
+    domain: fuzzing
+    subdomain: cicd-fuzz-strategy-validate
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ACM TOSEM 2026 study compares directed and undirected fuzzers across short 10-minute CI/CD windows on Magma.
+    claims:
+      - id: C1
+        claim: "In short CI windows, most triggered bugs surface from replay of a prior saturated corpus, not new mutations."
+        evidence: "ACM TOSEM 2026 tests AFL, TuneFuzz, and AFLGo on single-bug Magma targets seeded from 24-hour corpora."
+        sharbh_implication: Replay persistent saturated fuzz corpora first in srx-verify CI gates before new mutation budgets.
+        target_artifact: specs/verify.md
+    limitations: Injected single-bug Magma versions differ from organic multi-component Rust regressions.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/2026.findings-emnlp.1245
+    pinned_id: 10.18653/2026.findings-emnlp.1245
+    channel: doi
+    title: "Beyond Static Summarization: Proactive Memory Extraction for LLM Agents"
+    authors:
+      - Chengyuan Yang
+      - Zequn Sun
+      - Wei Wei
+      - Wei Hu
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.1245
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.1245
+    code_url: null
+    domain: memory
+    subdomain: memory-extraction-accuracy-validate
+    sharbh_components:
+      - srx-memory
+    target_artifacts:
+      - specs/kernel.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Findings EMNLP 2026 paper validates ProMem, which splits memory into details, events, and relations with checks."
+    claims:
+      - id: C1
+        claim: Typed iterative extraction with atomic checks outperforms one-shot summaries on memory completeness and QA accuracy.
+        evidence: Findings EMNLP 2026 (pp. 26353-26367) benchmarks ProMem quality and token cost against static summary baselines.
+        sharbh_implication: "Store typed detail, event, and relation records with verification checks inside srx-memory."
+        target_artifact: specs/kernel.md
+    limitations: Dialogue QA benchmarks differ from multi-week software repository decision histories.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/2026.findings-emnlp.1862
+    pinned_id: 10.18653/2026.findings-emnlp.1862
+    channel: doi
+    title: "Agent-Trident: A Three-Level Progressive Diagnostic Benchmark for Tool-Use Hallucination in LLM Agents"
+    authors:
+      - Jiaqing Li
+      - Du Xuehui
+      - Liu Aodi
+      - Jiaxi Shi
+      - Jiangpeng Cui
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.1862
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.1862
+    code_url: null
+    domain: orchestration
+    subdomain: tool-hallucination-benchmark-validate
+    sharbh_components:
+      - srx-flow
+      - srx-agent
+    target_artifacts:
+      - specs/kernel.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This Findings EMNLP 2026 benchmark audits 29 LLMs on 1,120 tool-use tasks across judgment, plan, and execution."
+    claims:
+      - id: C1
+        claim: "Across 29 mainstream LLMs, the best model scores only 42.79% CCM on progressive tool-use hallucination tests."
+        evidence: "Findings EMNLP 2026 tests 1,120 samples across 20 subdomains and 7 task structures in Agent-Trident."
+        sharbh_implication: "Attribute srx-flow tool failures separately across judgment, plan, and execution stages."
+        target_artifact: specs/kernel.md
+    limitations: Benchmark focuses on curated API call tasks rather than stateful IDE workspace edits.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3832281
+    pinned_id: 10.1145/3832281
+    channel: doi
+    title: "WITFuzz: Validity-Preserving Greybox Fuzzing for WebAssembly Interface Type Binding Generators"
+    authors:
+      - Hanqin Guan
+      - Ningyu He
+      - Shangtong Cao
+      - Yifeng Cai
+      - Yao Guo
+      - Ding Li
+    published: 2026-10-01
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832281
+    pdf_url: null
+    doi: 10.1145/3832281
+    code_url: null
+    domain: security
+    subdomain: wasm-wit-bindgen-validate
+    sharbh_components:
+      - srx-sandbox
+    target_artifacts:
+      - specs/sandbox.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This PACMSE ISSTA 2026 paper validates structure-aware fuzz checks on WebAssembly Interface Type binding generators.
+    claims:
+      - id: C1
+        claim: AST rewrite rules plus compile-time oracles uncover silent invalid bindings missed by crash-only fuzzers.
+        evidence: PACMSE ISSTA 2026 pairs DSL AST mutations with asynchronous target type-checks across WIT bindgens.
+        sharbh_implication: Type-check generated host-guest WASI bindings inside srx-sandbox CI rather than trust exit codes.
+        target_artifact: specs/sandbox.md
+    limitations: LLM-assisted DSL synthesis introduces offline seed-prep variance across runs.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3805760.3814926
+    pinned_id: 10.1145/3805760.3814926
+    channel: doi
+    title: Do Agents Dream of Root Shells? Partial-Credit Evaluation of LLM Agents in Capture the Flag Challenges
+    authors:
+      - Ali Al-Kaswan
+      - Maksim Plotnikov
+      - Maxim Hájek
+      - Roland Vízner
+      - Arie van Deursen
+      - Maliheh Izadi
+    published: 2026-07-05
+    venue: Proceedings of the 3rd ACM International Conference on AI-Powered Software
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3805760.3814926
+    pdf_url: null
+    doi: 10.1145/3805760.3814926
+    code_url: null
+    domain: terminal
+    subdomain: cli-ctf-partial-credit-validate
+    sharbh_components:
+      - srx-pty
+      - srx-sandbox
+    target_artifacts:
+      - specs/pty.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This AIware 2026 study evaluates ten LLM agents inside isolated VM terminal suites via partial-credit checkpoints.
+    claims:
+      - id: C1
+        claim: The top commercial LLM completes only 35% mean checkpoints across ten isolated VM-based CTF tasks.
+        evidence: AIware 2026 runs DeepRed in Kali Linux terminal VMs with checkpoint logs instead of binary pass/fail scores.
+        sharbh_implication: Score srx-pty agent evals with incremental checkpoints inside isolated VMs to reveal stalled plans.
+        target_artifact: specs/pty.md
+    limitations: Ten CTF virtual machines do not represent routine developer shell administration workflows.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3822163.3827919
+    pinned_id: 10.1145/3822163.3827919
+    channel: doi
+    title: QUIC as Multiplexing Layer in WebRTC
+    authors:
+      - Mathis Engelbart
+      - Fabian Willi Fromwald
+      - Jörg Ott
+    published: 2026-07-20
+    venue: Proceedings of the 2026 Applied Networking Research Workshop
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3822163.3827919
+    pdf_url: null
+    doi: 10.1145/3822163.3827919
+    code_url: null
+    domain: transport
+    subdomain: quic-webrtc-multiplex-validate
+    sharbh_components:
+      - srx-proto
+      - srx-relay
+    target_artifacts:
+      - specs/proto.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ANRW 2026 paper validates unified QUIC multiplex transport for real-time media and data channels over WebRTC.
+    claims:
+      - id: C1
+        claim: Unified QUIC multiplexing reduces media latency and jitter versus separate SRTP and SCTP congestion loops.
+        evidence: ANRW 2026 (pp. 119-125) measures bandwidth fairness between RTP-over-QUIC streams and data channels.
+        sharbh_implication: Share one QUIC congestion controller across srx-proto voice media and control data channels.
+        target_artifact: specs/proto.md
+    limitations: Controlled prototype tests do not cover mobile handoffs behind restrictive corporate NATs.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3832783.3834410
+    pinned_id: 10.1145/3832783.3834410
+    channel: doi
+    title: Verifier-in-the-Loop LLM Solving of Heap Constraints for Concolic Execution
+    authors:
+      - Shaoran Xia
+      - Leyi Cheng
+      - Caihua Dong
+      - Dongdong She
+      - Bo Wang
+      - Xin Peng
+      - Zhen Dong
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3834410
+    pdf_url: null
+    doi: 10.1145/3832783.3834410
+    code_url: null
+    domain: verification
+    subdomain: concolic-heap-verifier-validate
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This ASE 2026 paper validates COHEC, which keeps LLM heap-model proposals outside the trusted verifier base."
+    claims:
+      - id: C1
+        claim: SMT plus verified LLM heap-model synthesis lifts concolic path exploration above ConcoLLMic across Java APIs.
+        evidence: ASE 2026 implements COHEC on JDart/JPF and admits only candidate models verified by concrete execution.
+        sharbh_implication: Keep LLMs outside the srx-verify TCB and accept synthesized test fixtures only after proof checks.
+        target_artifact: specs/verify.md
+    limitations: Evaluation targets Java heap APIs rather than Rust ownership and lifetime constraints.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/v1/2026.acl-long.1654
+    pinned_id: 10.18653/v1/2026.acl-long.1654
+    channel: doi
+    title: "Audio MultiChallenge: A Multi-Turn Evaluation of Spoken Dialogue Systems on Natural Human Interaction"
+    authors:
+      - Advait Gosai
+      - Tyler Vuong
+      - Utkarsh Tyagi
+      - Steven Li
+      - Wenjia You
+      - Miheer Bavare
+      - Arda Uçar
+      - Zhongwang Fang
+      - Brian Jang
+      - Bing Liu
+      - Yunzhong He
+    published: 2026-01-01
+    venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.acl-long.1654
+    pdf_url: null
+    doi: 10.18653/v1/2026.acl-long.1654
+    code_url: null
+    domain: voice
+    subdomain: multiturn-speech-eval-validate
+    sharbh_components:
+      - srx-voice
+    target_artifacts:
+      - specs/surfaces.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This ACL 2026 Best Resource Paper evaluates spoken dialogue models on 452 natural multi-turn human recordings.
+    claims:
+      - id: C1
+        claim: "Frontier speech models degrade sharply on self-corrections, audio cues, and long multi-turn coherence."
+        evidence: "ACL 2026 covers 14.99 hours, 47 speakers, and 1,712 rubrics across memory, retention, coherence, and voice edit."
+        sharbh_implication: "Test srx-voice dictation against mid-utterance repairs and multi-turn instructions, not clean TTS clips."
+        target_artifact: specs/surfaces.md
+    limitations: Natural conversation rubrics rely on LLM judges rather than code-symbol edit accuracy.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2027-01-02
