@@ -453,6 +453,9 @@ pub struct DaemonBridge {
     last_pending_approvals: Option<usize>,
     #[cfg(unix)]
     conn: std::sync::Arc<std::sync::Mutex<Option<LocalRpcClient>>>,
+    /// Last known daemon reachability, so a lost or restored connection shows one notice.
+    #[cfg(unix)]
+    last_reachable: Option<bool>,
     #[cfg(unix)]
     quota_pool_cache: std::sync::Arc<std::sync::Mutex<Option<(u64, srx_proto::PoolStatusResp)>>>,
     pty_cursors: std::sync::Arc<
@@ -477,6 +480,8 @@ impl DaemonBridge {
             last_pending_approvals: None,
             #[cfg(unix)]
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(unix)]
+            last_reachable: None,
             #[cfg(unix)]
             quota_pool_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
             pty_cursors: std::sync::Arc::new(std::sync::Mutex::new(
@@ -1678,22 +1683,46 @@ impl DaemonBridge {
         Err("UDS daemon bridge is only available on Unix".to_owned())
     }
 
+    /// Shows one notice when the daemon connection drops or comes back, and records
+    /// the new state. It stays silent while the state does not change, so a steady
+    /// connection and a steady outage both add no lines. It returns `true` when it
+    /// added a notice, so the caller can redraw the screen at once.
+    #[cfg(unix)]
+    fn note_daemon_health(&mut self, app: &mut TuiApp, reachable: bool) -> bool {
+        let noted = match (self.last_reachable, reachable) {
+            (Some(true), false) => {
+                app.push_chat_line(
+                    "[srxd] daemon connection lost. It reconnects when srxd runs again.",
+                );
+                true
+            }
+            (Some(false), true) => {
+                app.push_chat_line("[srxd] daemon connection restored.");
+                true
+            }
+            _ => false,
+        };
+        self.last_reachable = Some(reachable);
+        noted
+    }
+
     /// Pulls live worktree, session, and approval state into `app` if `srxd` is reachable.
     #[cfg(unix)]
     pub fn sync_into(&mut self, app: &mut TuiApp) -> bool {
         let Some(mut client) = self.take_or_connect() else {
-            return false;
+            return self.note_daemon_health(app, false);
         };
         if client.call_raw(srx_proto::CMD_PING, Vec::new()).is_err() {
             drop(client);
             let Ok(mut fresh) = self.connect_fresh() else {
-                return false;
+                return self.note_daemon_health(app, false);
             };
             if fresh.call_raw(srx_proto::CMD_PING, Vec::new()).is_err() {
-                return false;
+                return self.note_daemon_health(app, false);
             }
             client = fresh;
         }
+        self.note_daemon_health(app, true);
 
         let mut lines = Vec::new();
         if let Ok(bytes) = client.call_raw(CMD_WORKTREE_LIST, Vec::new())
@@ -8072,5 +8101,40 @@ diff --git a/src/two.rs b/src/two.rs
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod daemon_health_tests {
+    use super::*;
+
+    // A lost or restored daemon connection must add exactly one notice, and only on
+    // the change. A steady connection and a steady outage add nothing (issue #2240).
+    #[test]
+    fn daemon_health_notes_only_on_transitions() {
+        let mut bridge = DaemonBridge::new(std::path::PathBuf::from("/nonexistent-srx-2240"));
+        let mut app = TuiApp::new();
+        let base = app.chat_lines.len();
+
+        // First reachable reading: no notice, no redraw.
+        assert!(!bridge.note_daemon_health(&mut app, true));
+        assert_eq!(app.chat_lines.len(), base);
+        // Still reachable: no notice.
+        assert!(!bridge.note_daemon_health(&mut app, true));
+        assert_eq!(app.chat_lines.len(), base);
+
+        // Connection lost: one notice, and it asks for a redraw.
+        assert!(bridge.note_daemon_health(&mut app, false));
+        assert_eq!(app.chat_lines.len(), base + 1);
+        assert!(app.chat_lines[base].contains("connection lost"));
+
+        // Still lost: no extra notice, no redraw.
+        assert!(!bridge.note_daemon_health(&mut app, false));
+        assert_eq!(app.chat_lines.len(), base + 1);
+
+        // Connection restored: one notice, and it asks for a redraw.
+        assert!(bridge.note_daemon_health(&mut app, true));
+        assert_eq!(app.chat_lines.len(), base + 2);
+        assert!(app.chat_lines[base + 1].contains("restored"));
     }
 }
