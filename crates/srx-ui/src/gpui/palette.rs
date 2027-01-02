@@ -168,6 +168,179 @@ pub fn render_palette(
     )
 }
 
+/// Renders the centered floating Sublime Goto Anything overlay (`Cmd+P`, `Cmd+R`, `Ctrl+G`, `#`).
+pub fn render_goto_anything(
+    view: &SharbhDesktopView,
+    viewport_w: u32,
+    viewport_h: u32,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> impl IntoElement {
+    let theme_id = view.shell.theme_ref();
+    let spec = view.shell.active_palette();
+    let spec = &spec;
+    let chrome = spec.chrome();
+    let intent = view.shell.active_effect_intent();
+    let row_r = morph_card_radius_px(intent).min(8.0);
+    let dm = view.effective_density_metrics();
+    let shadows_allowed = allows_elevation_shadow_for_intent_ref(theme_id, intent);
+    let hc = theme_id.is_high_contrast();
+    let query_display = view
+        .ime_state
+        .display_with_preedit(&view.workspace.quick_open_query);
+    let items = view.goto_anything_items(32);
+
+    let mut list = div()
+        .id("goto-anything-list")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap(px((dm.item_gap_px / 2).max(2) as f32))
+        .p(px(dm.item_gap_px as f32));
+    if items.is_empty() {
+        list = list.child(
+            div()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(rgba8(chrome.fg_muted))
+                .child("No matching files, symbols, or lines."),
+        );
+    } else {
+        let clamped_sel = view.quick_open_selected.min(items.len().saturating_sub(1));
+        let start = clamped_sel.saturating_sub(11);
+        for (idx, item) in items.iter().enumerate().skip(start).take(12) {
+            let is_sel = idx == clamped_sel;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("goto-item-{idx}")))
+                    .debug_selector(move || format!("goto-item-{idx}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(px(row_r))
+                    .when(is_sel, |el| el.bg(rgba8(chrome.bg_selection)))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .text_sm()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let res = this.execute_goto_anything_index(idx, true);
+                        this.apply_action_status(res);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .min_w_0()
+                            .gap_2()
+                            .child(icon(
+                                item.icon,
+                                13.0,
+                                if is_sel {
+                                    chrome.accent_primary
+                                } else {
+                                    chrome.fg_muted
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_color(rgba8(chrome.fg_primary))
+                                    .child(item.label.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(item.hint.clone()),
+                    ),
+            );
+        }
+    }
+
+    let guard = DropPasteGuard::new();
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .when(hc, |el| {
+            el.border_b_1().border_color(rgba8(chrome.border_default))
+        })
+        .child(icon("search", 14.0, chrome.accent_primary))
+        .child(
+            div().flex_1().min_w_0().text_sm().child(
+                SrxTextInput {
+                    id: "goto-anything-query",
+                    guard: &guard,
+                    text: &query_display,
+                    placeholder: "Goto Anything: file, @symbol, :line, #word...",
+                    focused: true,
+                    fg: rgba8(chrome.fg_primary),
+                    muted: rgba8(chrome.fg_muted),
+                    caret_bg: rgba8(chrome.accent_primary),
+                    bounds_slot: view.ime_state.bounds_cell(),
+                }
+                .render(),
+            ),
+        )
+        .child(
+            div()
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(4.0))
+                .bg(rgba8(chrome.bg_recessed))
+                .text_xs()
+                .text_color(rgba8(chrome.fg_muted))
+                .child("ESC"),
+        );
+
+    render_clamped_modal(
+        ModalConfig {
+            id: "goto-anything",
+            card_selector: Some("goto-anything-card"),
+            layout: ModalLayoutModel {
+                desired_w: 580,
+                desired_h: 440,
+                margin_px: 16,
+                dismissible_by_scrim: true,
+            },
+            viewport_w,
+            viewport_h,
+            bg: zone1_overlay_bg_palette(spec, intent),
+            border: surface_overlay_hairline_ref(theme_id, chrome),
+            border_px: if hc { 2.0 } else { 1.0 },
+            radius_px: morph_card_radius_px(intent),
+            shadow: shadows_allowed,
+            top_padding_px: Some(28.0),
+            fixed_height: false,
+            body_scrollable: false,
+            on_dismiss: Some("goto-anything"),
+        },
+        header.into_any_element(),
+        list.into_any_element(),
+        cx.listener(|this, _, _, cx| {
+            this.active_input = crate::gpui_app::InputTarget::None;
+            this.quick_open_selected = 0;
+            cx.notify();
+        }),
+    )
+}
+
 /// Renders the `Settings` modal containing themes, fonts, CVD, pairing, diagnostics, and report.
 pub fn render_settings(
     view: &SharbhDesktopView,

@@ -957,6 +957,66 @@ fn icon_btn(
         ))
 }
 
+/// Returns a concise Sublime-style syntax display label for `rel_path`.
+pub(crate) fn syntax_display_name(rel_path: &str) -> &'static str {
+    let lower = rel_path.to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    if !lower.contains('.') {
+        return "Plain Text";
+    }
+    match ext {
+        "rs" => "Rust",
+        "ts" | "tsx" | "mts" | "cts" => "TypeScript",
+        "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
+        "py" | "pyi" => "Python",
+        "go" => "Go",
+        "md" | "markdown" => "Markdown",
+        "json" | "jsonc" => "JSON",
+        "toml" => "TOML",
+        "yaml" | "yml" => "YAML",
+        "html" | "htm" => "HTML",
+        "css" | "scss" => "CSS",
+        "sql" => "SQL",
+        "sh" | "bash" | "zsh" => "Shell",
+        "c" | "h" => "C",
+        "cc" | "cpp" | "cxx" | "hpp" => "C++",
+        "zig" => "Zig",
+        "xml" => "XML",
+        "csv" => "CSV",
+        "tsv" | "tab" => "TSV",
+        _ => "Plain Text",
+    }
+}
+
+/// Formats the Sublime status bar cursor/selection/keymap indicator for `doc`.
+pub(crate) fn format_cursor_status_label(
+    doc: &crate::workspace::EditorDocument,
+    keymap_label: &str,
+) -> String {
+    let cursor_count = doc.cursors.selections.len();
+    let selected_chars: u64 = doc
+        .cursors
+        .selections
+        .iter()
+        .map(|s| {
+            let (a, b) = s.ordered();
+            b.0.saturating_sub(a.0)
+        })
+        .sum();
+    let mut out = format!("Ln {}, Col {}", doc.cursor_line + 1, doc.cursor_col + 1);
+    if cursor_count > 1 {
+        out.push_str(&format!(" ({cursor_count} cursors)"));
+    }
+    if selected_chars > 0 {
+        out.push_str(&format!(" ({selected_chars} sel)"));
+    }
+    out.push_str(&format!(" · {keymap_label}"));
+    if doc.is_macro_recording() {
+        out.push_str(" · [REC]");
+    }
+    out
+}
+
 /// Renders the calm 24 px bottom status bar with sealed pending-approval signal.
 pub fn render_status_bar(
     view: &SharbhDesktopView,
@@ -1390,13 +1450,72 @@ pub fn render_status_bar(
                     priority: 5,
                     element: div().child(cursor_meta).into_any_element(),
                 });
+                right_entries.push(OverflowBarEntry {
+                    id: "encoding",
+                    min_width_px: 72,
+                    priority: 7,
+                    element: div().child("UTF-8 · LF").into_any_element(),
+                });
             }
-            right_entries.push(OverflowBarEntry {
-                id: "encoding",
-                min_width_px: 88,
-                priority: 7,
-                element: div().child("UTF-8 · LF · 4").into_any_element(),
-            });
+            if let Some(doc) = view.workspace.active_doc.as_ref() {
+                let indent_label = doc.indentation_label();
+                let next_spaces = !doc.indentation.use_spaces;
+                let eol_label = match doc.buffer.encoding().line_ending {
+                    srx_editor::LineEnding::Lf => "UTF-8 · LF",
+                    srx_editor::LineEnding::Crlf => "UTF-8 · CRLF",
+                };
+                let syntax_label = syntax_display_name(&doc.rel_path);
+                right_entries.push(OverflowBarEntry {
+                    id: "indent",
+                    min_width_px: 68,
+                    priority: 6,
+                    element: div()
+                        .id("status-indent")
+                        .px_1()
+                        .rounded(px(status_chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .when(!kiosk, |el| {
+                            el.cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let res =
+                                        this.convert_active_indentation(next_spaces).map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                        })
+                        .child(indent_label)
+                        .into_any_element(),
+                });
+                right_entries.push(OverflowBarEntry {
+                    id: "encoding",
+                    min_width_px: 78,
+                    priority: 7,
+                    element: div()
+                        .id("status-eol")
+                        .px_1()
+                        .rounded(px(status_chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .when(!kiosk, |el| {
+                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.toggle_active_line_ending().map(|_| ());
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                        })
+                        .child(eol_label)
+                        .into_any_element(),
+                });
+                right_entries.push(OverflowBarEntry {
+                    id: "syntax",
+                    min_width_px: 64,
+                    priority: 7,
+                    element: div()
+                        .id("status-syntax")
+                        .px_1()
+                        .child(syntax_label)
+                        .into_any_element(),
+                });
+            }
             right_entries.push(OverflowBarEntry {
                 id: "locale",
                 min_width_px: 40,
@@ -1447,22 +1566,23 @@ pub fn render_status_bar(
                     srx_editor::KeymapMode::Vim => "Vim",
                     srx_editor::KeymapMode::Helix => "Helix",
                 };
-                let rec = if doc.is_macro_recording() {
-                    " · [REC]"
-                } else {
-                    ""
-                };
+                let label = format_cursor_status_label(doc, km);
                 right_entries.push(OverflowBarEntry {
                     id: "cursor-meta",
                     min_width_px: 112,
                     priority: 5,
                     element: div()
+                        .id("status-cursor-meta")
+                        .px_1()
+                        .rounded(px(status_chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_color(rgba8(chrome.fg_secondary))
-                        .child(format!(
-                            "Ln {}, Col {} · {km}{rec}",
-                            doc.cursor_line + 1,
-                            doc.cursor_col + 1
-                        ))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_goto_line();
+                            cx.notify();
+                        }))
+                        .child(label)
                         .into_any_element(),
                 });
             }

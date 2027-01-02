@@ -14,6 +14,23 @@ use crate::zed_runtime::DapBreakpointKind;
 use gpui::ScrollStrategy;
 use srx_editor::{KeymapMode, TextBuffer};
 use srx_kit::{PartRegion, SurfaceError};
+
+/// Target action represented by an entry in the floating Goto Anything overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GotoAnythingAction {
+    OpenFile(String),
+    JumpLine { line_idx: usize, col: usize },
+    Compound(String),
+}
+
+/// Ranked entry displayed inside the floating Goto Anything overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GotoAnythingItem {
+    pub label: String,
+    pub hint: String,
+    pub icon: &'static str,
+    pub action: GotoAnythingAction,
+}
 use std::path::Path;
 
 fn editor_line_col_char_pos(
@@ -2806,6 +2823,7 @@ impl SharbhDesktopView {
     /// Updates the fuzzy quick-open query used in the sidebar and Editor tab.
     pub fn set_quick_open_query(&mut self, query: String) {
         self.workspace.quick_open_query = query;
+        self.quick_open_selected = 0;
     }
 
     /// Activates an interactive keyboard input target (mutations blocked on TV kiosks).
@@ -2858,6 +2876,7 @@ impl SharbhDesktopView {
         };
         let clamped = line_idx.min(doc.line_count().saturating_sub(1));
         doc.cursor_line = clamped;
+        doc.sync_cursor_state_from_line_col();
         if let Some(vis) = doc.folds.buffer_to_visible_line(clamped as u64) {
             self.code_scroll
                 .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
@@ -2921,10 +2940,24 @@ impl SharbhDesktopView {
             self.editor_drag_granularity = 2;
             self.editor_drag_anchor_span = Some(span);
         } else if alt && !shift {
-            let _ = doc.cursors.try_add_cursor(
-                CursorSelection::caret(pos_char),
-                srx_editor::MAX_MULTI_CURSOR_LIMIT,
-            );
+            if doc.cursors.selections.len() > 1
+                && let Some(idx) = doc
+                    .cursors
+                    .selections
+                    .iter()
+                    .position(|s| s.is_empty() && s.head == pos_char)
+            {
+                doc.cursors.selections.remove(idx);
+                doc.cursors.primary = doc
+                    .cursors
+                    .primary
+                    .min(doc.cursors.selections.len().saturating_sub(1));
+            } else {
+                let _ = doc.cursors.try_add_cursor(
+                    CursorSelection::caret(pos_char),
+                    srx_editor::MAX_MULTI_CURSOR_LIMIT,
+                );
+            }
             self.editor_dragging = false;
             self.editor_drag_granularity = 1;
             self.editor_drag_anchor_span = None;
@@ -4394,6 +4427,7 @@ impl SharbhDesktopView {
     pub fn open_goto_symbol(&mut self) {
         self.active_stage_overlay = None;
         self.workspace.quick_open_query = "@".to_owned();
+        self.quick_open_selected = 0;
         self.active_input = InputTarget::QuickOpen;
         self.status_message = "Goto Symbol active. Type symbol name and press Enter.".to_owned();
     }
@@ -4402,8 +4436,190 @@ impl SharbhDesktopView {
     pub fn open_goto_line(&mut self) {
         self.active_stage_overlay = None;
         self.workspace.quick_open_query = ":".to_owned();
+        self.quick_open_selected = 0;
         self.active_input = InputTarget::QuickOpen;
         self.status_message = "Goto Line active. Type line[:col] and press Enter.".to_owned();
+    }
+
+    /// Builds ranked items for the floating Sublime Goto Anything overlay.
+    #[must_use]
+    pub fn goto_anything_items(&self, limit: usize) -> Vec<GotoAnythingItem> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let raw = self.workspace.quick_open_query.trim();
+        if let Some(rest) = raw.strip_prefix(':') {
+            let mut parts = rest.split(':');
+            let line_1based = parts
+                .next()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1);
+            let col_1based = parts
+                .next()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1);
+            let Some(doc) = self.workspace.active_doc.as_ref() else {
+                return Vec::new();
+            };
+            let clamped = line_1based
+                .saturating_sub(1)
+                .min(doc.line_count().saturating_sub(1));
+            let preview = doc
+                .visible_lines(clamped, 1)
+                .into_iter()
+                .next()
+                .map(|(_, t)| t.trim().chars().take(64).collect::<String>())
+                .unwrap_or_default();
+            return vec![GotoAnythingItem {
+                label: if preview.is_empty() {
+                    format!("Line {}", clamped + 1)
+                } else {
+                    format!("Line {}: {preview}", clamped + 1)
+                },
+                hint: format!("L{}:C{col_1based}", clamped + 1),
+                icon: "hash",
+                action: GotoAnythingAction::JumpLine {
+                    line_idx: clamped,
+                    col: col_1based.saturating_sub(1),
+                },
+            }];
+        }
+        if let Some(sym_query) = raw.strip_prefix('@') {
+            let Some(doc) = self.workspace.active_doc.as_ref() else {
+                return Vec::new();
+            };
+            let needle = sym_query.trim();
+            let decl_prefixes = [
+                "pub fn ",
+                "pub(crate) fn ",
+                "async fn ",
+                "fn ",
+                "pub struct ",
+                "struct ",
+                "pub enum ",
+                "enum ",
+                "pub trait ",
+                "trait ",
+                "impl ",
+                "pub mod ",
+                "mod ",
+                "pub const ",
+                "const ",
+                "pub type ",
+                "type ",
+                "class ",
+                "def ",
+                "function ",
+                "export function ",
+            ];
+            let max_scan = doc.line_count().min(4_000);
+            let mut scored: Vec<(i32, usize, String)> = Vec::new();
+            for (ln_1, text) in doc.visible_lines(0, max_scan) {
+                let trimmed = text.trim();
+                let is_decl = decl_prefixes.iter().any(|p| trimmed.starts_with(p));
+                if !is_decl {
+                    continue;
+                }
+                let snippet: String = trimmed.chars().take(72).collect();
+                if needle.is_empty() {
+                    scored.push((0, ln_1.saturating_sub(1), snippet));
+                } else if let Some(m) = srx_editor::score_fuzzy(needle, &snippet) {
+                    scored.push((m.score, ln_1.saturating_sub(1), snippet));
+                }
+            }
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            scored.truncate(limit);
+            return scored
+                .into_iter()
+                .map(|(_, line_idx, label)| GotoAnythingItem {
+                    label,
+                    hint: format!("L{}", line_idx + 1),
+                    icon: "code",
+                    action: GotoAnythingAction::JumpLine { line_idx, col: 0 },
+                })
+                .collect();
+        }
+        if let Some(word) = raw.strip_prefix('#')
+            && !word.starts_with('#')
+        {
+            let Some(doc) = self.workspace.active_doc.as_ref() else {
+                return Vec::new();
+            };
+            let needle = word.trim().to_ascii_lowercase();
+            if needle.is_empty() {
+                return Vec::new();
+            }
+            let max_scan = doc.line_count().min(4_000);
+            let mut hits = Vec::new();
+            for (ln_1, text) in doc.visible_lines(0, max_scan) {
+                if text.to_ascii_lowercase().contains(&needle) {
+                    let snippet: String = text.trim().chars().take(72).collect();
+                    hits.push(GotoAnythingItem {
+                        label: snippet,
+                        hint: format!("L{ln_1}"),
+                        icon: "search",
+                        action: GotoAnythingAction::JumpLine {
+                            line_idx: ln_1.saturating_sub(1),
+                            col: 0,
+                        },
+                    });
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            return hits;
+        }
+        if raw.contains(':') || raw.contains('@') || raw.contains('#') {
+            return vec![GotoAnythingItem {
+                label: format!("Jump: {raw}"),
+                hint: "Compound".to_owned(),
+                icon: "arrow-right",
+                action: GotoAnythingAction::Compound(raw.to_owned()),
+            }];
+        }
+        self.workspace
+            .quick_open_results(limit)
+            .into_iter()
+            .map(|(entry, _)| GotoAnythingItem {
+                label: entry.rel_path.clone(),
+                hint: entry.preview_kind.label().to_owned(),
+                icon: "file",
+                action: GotoAnythingAction::OpenFile(entry.rel_path),
+            })
+            .collect()
+    }
+
+    /// Executes the item at `index` from [`Self::goto_anything_items`].
+    pub fn execute_goto_anything_index(
+        &mut self,
+        index: usize,
+        focus_canvas: bool,
+    ) -> Result<(), SurfaceError> {
+        let items = self.goto_anything_items(32);
+        let Some(item) = items.get(index).cloned() else {
+            return self.submit_quick_open();
+        };
+        match item.action {
+            GotoAnythingAction::OpenFile(rel) => {
+                self.open_workspace_file(&rel)?;
+            }
+            GotoAnythingAction::JumpLine { line_idx, col } => {
+                self.click_editor_canvas(line_idx, col, 1, false, false)?;
+            }
+            GotoAnythingAction::Compound(raw) => {
+                self.run_compound_goto(&raw)?;
+            }
+        }
+        self.quick_open_selected = 0;
+        self.active_input = if focus_canvas && !self.shell.is_kiosk_tv() {
+            InputTarget::EditorCanvas
+        } else {
+            InputTarget::None
+        };
+        Ok(())
     }
 
     /// Toggles soft word wrap in the desktop code pane (`Alt+Z`).

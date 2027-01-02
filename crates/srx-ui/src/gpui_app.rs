@@ -125,6 +125,7 @@ pub struct SharbhDesktopView {
     pub palette_open: bool,
     pub palette_query: String,
     pub palette_selected: usize,
+    pub quick_open_selected: usize,
     pub settings_open: bool,
     pub settings_section: SettingsSection,
     pub morph_popover_open: bool,
@@ -966,6 +967,7 @@ impl SharbhDesktopView {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
+            quick_open_selected: 0,
             settings_open: false,
             settings_section: SettingsSection::Appearance,
             morph_popover_open: false,
@@ -1316,17 +1318,23 @@ impl Render for SharbhDesktopView {
                 // Smart clipboard handling inside focused editor canvas.
                 if this.active_input == InputTarget::EditorCanvas
                     && (ks.modifiers.platform || ks.modifiers.control)
-                    && !ks.modifiers.shift
                     && !ks.modifiers.alt
                 {
                     let lk = ks.key.to_ascii_lowercase();
-                    if lk == "c" {
+                    if ks.modifiers.shift && lk == "v" {
+                        let raw = cx.read_from_clipboard().and_then(|c| c.text());
+                        let res = this.paste_and_indent_editor_clipboard(raw.as_deref());
+                        this.apply_action_status(res);
+                        cx.notify();
+                        return;
+                    }
+                    if !ks.modifiers.shift && lk == "c" {
                         if let Some(text) = this.copy_editor_selection() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                             cx.notify();
                             return;
                         }
-                    } else if lk == "x" {
+                    } else if !ks.modifiers.shift && lk == "x" {
                         match this.cut_editor_selection() {
                             Ok(Some(text)) => {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1336,7 +1344,7 @@ impl Render for SharbhDesktopView {
                         }
                         cx.notify();
                         return;
-                    } else if lk == "v" {
+                    } else if !ks.modifiers.shift && lk == "v" {
                         let raw = cx.read_from_clipboard().and_then(|c| c.text());
                         let res = this.paste_editor_clipboard(raw.as_deref());
                         this.apply_action_status(res);

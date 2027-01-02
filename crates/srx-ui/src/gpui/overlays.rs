@@ -3178,6 +3178,17 @@ impl SharbhDesktopView {
                     crate::gpui::palette::render_identity_popover(self, cx).into_any_element(),
                 );
             }
+            None if self.active_input == crate::gpui_app::InputTarget::QuickOpen => {
+                out.push(
+                    crate::gpui::palette::render_goto_anything(
+                        self,
+                        viewport_w_u32,
+                        viewport_h_u32,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
             _ => {}
         }
         if self

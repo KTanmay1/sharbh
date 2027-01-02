@@ -213,6 +213,142 @@ pub(crate) fn render_visible_whitespace_and_remap(
     (out, remapped)
 }
 
+/// Returns sorted, UTF-8-char-boundary-safe byte ranges inside `line_text` for every
+/// [`srx_editor::SearchMatch`] intersecting `[line_byte_start, line_byte_start + line_text.len())`.
+pub(crate) fn line_find_match_ranges(
+    line_byte_start: u64,
+    line_text: &str,
+    matches: &[srx_editor::SearchMatch],
+) -> Vec<Range<usize>> {
+    if matches.is_empty() || line_text.is_empty() {
+        return Vec::new();
+    }
+    let line_len = line_text.len();
+    let line_byte_end = line_byte_start.saturating_add(line_len as u64);
+    let mut out = Vec::new();
+    for m in matches {
+        if m.range.end.0 <= line_byte_start || m.range.start.0 >= line_byte_end {
+            continue;
+        }
+        let mut s = m.range.start.0.saturating_sub(line_byte_start) as usize;
+        let mut e = m.range.end.0.saturating_sub(line_byte_start) as usize;
+        s = s.min(line_len);
+        e = e.min(line_len);
+        while s > 0 && !line_text.is_char_boundary(s) {
+            s -= 1;
+        }
+        while e < line_len && !line_text.is_char_boundary(e) {
+            e += 1;
+        }
+        if e > s {
+            out.push(s..e);
+        }
+    }
+    out.sort_by_key(|r| (r.start, r.end));
+    out
+}
+
+/// Summary row for the interactive visual minimap strip.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MinimapBucket {
+    pub start_line: usize,
+    pub end_line: usize,
+    pub indent_frac: f32,
+    pub density_frac: f32,
+    pub has_cursor: bool,
+    pub has_bookmark: bool,
+    pub has_match: bool,
+    pub gutter: Option<GutterMarkKind>,
+    pub in_viewport: bool,
+}
+
+/// Aggregates a document into at most `max_buckets` (`1..=96`) visual minimap bars.
+pub(crate) fn compute_minimap_buckets(
+    doc: &crate::workspace::EditorDocument,
+    viewport_start: usize,
+    viewport_len: usize,
+    max_buckets: usize,
+) -> Vec<MinimapBucket> {
+    let total = doc.line_count();
+    if total == 0 {
+        return Vec::new();
+    }
+    let cap = max_buckets.clamp(1, 96);
+    let bucket_count = total.min(cap);
+    let cursor_lines = doc.active_cursor_lines();
+    let vp_end = viewport_start.saturating_add(viewport_len.max(1));
+    let mut match_lines = std::collections::BTreeSet::new();
+    for m in doc.search_matches.iter().take(1_024) {
+        if let Ok(ln) = doc.buffer.byte_to_line(m.range.start) {
+            match_lines.insert(ln as usize);
+        }
+    }
+    let mut out = Vec::with_capacity(bucket_count);
+    for b in 0..bucket_count {
+        let start_line = b.saturating_mul(total) / bucket_count;
+        let raw_end = (b.saturating_add(1).saturating_mul(total)) / bucket_count;
+        let end_line = raw_end.max(start_line.saturating_add(1)).min(total);
+        let span = end_line.saturating_sub(start_line).max(1);
+        let mut indent_sum = 0.0f32;
+        let mut density_sum = 0.0f32;
+        let mut has_cursor = false;
+        let mut has_bookmark = false;
+        let mut has_match = false;
+        let mut gutter: Option<GutterMarkKind> = None;
+        let sample_step = (span / 4).max(1);
+        let mut sampled = 0u32;
+        for line_idx in start_line..end_line {
+            let line_1based = line_idx.saturating_add(1);
+            if cursor_lines.contains(&line_idx) {
+                has_cursor = true;
+            }
+            if doc.is_line_bookmarked(line_1based) {
+                has_bookmark = true;
+            }
+            if match_lines.contains(&line_idx) {
+                has_match = true;
+            }
+            if gutter.is_none()
+                && let Some(mark) = doc.gutter_marks.get(&line_1based).copied()
+            {
+                gutter = Some(mark);
+            }
+            if (line_idx - start_line) % sample_step == 0
+                && let Some(range) = doc.buffer.line_byte_range(line_idx as u64)
+            {
+                let text = doc.buffer.slice_utf8(range).unwrap_or_default();
+                let core = text.trim_end_matches(['\r', '\n']);
+                let mut lead = 0usize;
+                for ch in core.chars() {
+                    match ch {
+                        ' ' => lead += 1,
+                        '\t' => lead += 4,
+                        _ => break,
+                    }
+                }
+                let content = core.trim().chars().count();
+                indent_sum += (lead as f32 / 32.0).min(0.45);
+                density_sum += (content as f32 / 80.0).min(1.0);
+                sampled += 1;
+            }
+        }
+        let denom = sampled.max(1) as f32;
+        let in_viewport = end_line > viewport_start && start_line < vp_end;
+        out.push(MinimapBucket {
+            start_line,
+            end_line,
+            indent_frac: (indent_sum / denom).clamp(0.0, 0.45),
+            density_frac: (density_sum / denom).clamp(0.0, 1.0),
+            has_cursor,
+            has_bookmark,
+            has_match,
+            gutter,
+            in_viewport,
+        });
+    }
+    out
+}
+
 /// Computes visual column offsets for leading indent guide bars (capped at 16 guides).
 pub(crate) fn leading_indent_guide_cols(text: &str, tab_size: usize) -> Vec<usize> {
     let step = tab_size.max(1);
@@ -1299,11 +1435,22 @@ pub fn render_code_pane(
                         let origin_cell_down = this.editor_text_origin_x_px.clone();
                         let origin_cell_move = this.editor_text_origin_x_px.clone();
                         let origin_cell_paint = this.editor_text_origin_x_px.clone();
-                        let line_start_char = doc
-                            .buffer
-                            .line_byte_range(line_idx as u64)
+                        let line_byte_range = doc.buffer.line_byte_range(line_idx as u64);
+                        let line_start_char = line_byte_range
+                            .as_ref()
                             .and_then(|r| doc.buffer.byte_to_char(r.start).ok())
                             .map_or(0, |c| c.0);
+                        let line_byte_start = line_byte_range.as_ref().map_or(0, |r| r.start.0);
+                        let find_ranges =
+                            line_find_match_ranges(line_byte_start, &text, &doc.search_matches);
+                        let find_bg = hsla8(srx_icons::theme::Rgba8 {
+                            r: chrome.status_warn.r,
+                            g: chrome.status_warn.g,
+                            b: chrome.status_warn.b,
+                            a: 72,
+                        });
+                        let highlights =
+                            overlay_selection_highlights(highlights, &find_ranges, find_bg);
                         let (sel_ranges, caret_cols) = line_selections_and_carets(
                             line_start_char,
                             &text,
@@ -1363,7 +1510,7 @@ pub fn render_code_pane(
                                             col,
                                             ev.click_count,
                                             ev.modifiers.shift,
-                                            ev.modifiers.alt,
+                                            ev.modifiers.alt || ev.modifiers.platform,
                                         );
                                         this.apply_action_status(res);
                                         cx.notify();
@@ -2121,12 +2268,76 @@ pub fn render_code_pane(
                     }
                 }
                 if show_minimap {
+                    let vp_start = view.workspace.editor_scroll_line;
+                    let buckets = compute_minimap_buckets(doc, vp_start, 36, 72);
                     strip = strip.child(
                         div()
                             .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgba8(chrome.fg_muted))
                             .child(format!("Minimap · {line_count}L")),
                     );
+                    let mut map_col = div()
+                        .id("code-minimap-strip")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .gap(px(1.0));
+                    for (idx, bucket) in buckets.into_iter().enumerate() {
+                        let jump_line = bucket.start_line;
+                        let bar_color = if bucket.has_cursor {
+                            chrome.accent_primary
+                        } else if bucket.has_match {
+                            chrome.status_warn
+                        } else if bucket.has_bookmark {
+                            chrome.accent_primary
+                        } else if let Some(mark) = bucket.gutter {
+                            match mark {
+                                GutterMarkKind::Added => chrome.status_pass,
+                                GutterMarkKind::Modified => chrome.status_warn,
+                                GutterMarkKind::Deleted => chrome.status_fail,
+                            }
+                        } else {
+                            chrome.fg_muted
+                        };
+                        let ml_px = (bucket.indent_frac * 92.0).round();
+                        let w_px = (bucket.density_frac * 88.0).max(if bucket.has_cursor {
+                            20.0
+                        } else {
+                            0.0
+                        });
+                        map_col = map_col.child(
+                            div()
+                                .id(SharedString::from(format!("code-minimap-b-{idx}")))
+                                .w_full()
+                                .h(px(4.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .when(bucket.in_viewport, |el| el.bg(rgba8(chrome.bg_selection)))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let res =
+                                        this.click_editor_canvas(jump_line, 0, 1, false, false);
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .when(w_px > 0.0, |el| {
+                                    el.child(
+                                        div()
+                                            .ml(px(ml_px))
+                                            .w(px(w_px))
+                                            .h(px(2.0))
+                                            .rounded(px(1.0))
+                                            .bg(rgba8(bar_color)),
+                                    )
+                                }),
+                        );
+                    }
+                    strip = strip.child(map_col);
                 }
                 Some(strip)
             } else {

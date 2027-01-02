@@ -18812,3 +18812,229 @@ fn rscode_phase1_editor_canvas_drag_selection_gutter_and_round_hit_testing()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn gpui_sublime_wave7a_live_canvas_find_minimap_goto_anything_and_status()
+-> Result<(), SurfaceError> {
+    use crate::gpui::chrome::{format_cursor_status_label, syntax_display_name};
+    use crate::gpui::code::{compute_minimap_buckets, line_find_match_ranges};
+
+    let dir = std::env::temp_dir().join(format!(
+        "sharbh_gpui_sublime_wave7a_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    std::fs::write(
+        src.join("alpha.rs"),
+        "pub fn alpha_one() {\n    let needle = 1;\n    let x = \"αβγ 🚀\";\n}\npub fn beta_two() {}\n",
+    )
+    .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    std::fs::write(src.join("beta.ts"), "export function helper() {}\n")
+        .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/alpha.rs")?;
+
+    // 1. select_editor_line keeps doc.cursors synchronized.
+    view.select_editor_line(1)?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        Some(1)
+    );
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(1)
+    );
+
+    // 2. click_editor_canvas with alt=true adds a secondary cursor and toggles it off.
+    view.click_editor_canvas(0, 0, 1, false, false)?;
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+    view.click_editor_canvas(1, 0, 1, false, true)?;
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(2)
+    );
+    view.click_editor_canvas(1, 0, 1, false, true)?;
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(1)
+    );
+
+    // 3. line_find_match_ranges handles ASCII, multi-byte UTF-8, and cross-line ranges safely.
+    let utf8_line = "let x = \"αβγ 🚀\";";
+    let needle_start = utf8_line.find("αβγ").unwrap_or(0) as u64;
+    let needle_end = needle_start + "αβγ 🚀".len() as u64;
+    let matches = vec![srx_editor::SearchMatch {
+        range: srx_editor::ByteOffset(10 + needle_start)..srx_editor::ByteOffset(10 + needle_end),
+        line: 3,
+        preview: utf8_line.to_owned(),
+    }];
+    let ranges = line_find_match_ranges(10, utf8_line, &matches);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(&utf8_line[ranges[0].clone()], "αβγ 🚀");
+    let mid_char = vec![srx_editor::SearchMatch {
+        range: srx_editor::ByteOffset(10 + needle_start + 1)
+            ..srx_editor::ByteOffset(10 + needle_end + 10),
+        line: 3,
+        preview: utf8_line.to_owned(),
+    }];
+    let safe_ranges = line_find_match_ranges(10, utf8_line, &mid_char);
+    assert_eq!(safe_ranges.len(), 1);
+    assert!(utf8_line.is_char_boundary(safe_ranges[0].start));
+    assert!(utf8_line.is_char_boundary(safe_ranges[0].end));
+
+    // 4. compute_minimap_buckets captures indent, density, cursor, match, bookmark, and viewport.
+    let _ = view.search_active_document("needle");
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.toggle_bookmark_line(2);
+        let buckets = compute_minimap_buckets(doc, 0, 2, 72);
+        assert_eq!(buckets.len(), doc.line_count());
+        assert!(buckets[0].in_viewport);
+        assert!(!buckets[4].in_viewport);
+        assert!(buckets[1].indent_frac > buckets[0].indent_frac);
+        assert!(buckets[1].has_match);
+        assert!(buckets[2].has_bookmark);
+        assert!(buckets[0].has_cursor);
+    }
+
+    // 5. Goto Anything modes + Up/Down selection navigation.
+    view.set_quick_open_query(String::new());
+    view.active_input = InputTarget::QuickOpen;
+    let file_items = view.goto_anything_items(10);
+    assert!(file_items.len() >= 2);
+    assert!(view.handle_key_input("down", None, false, false));
+    assert_eq!(view.quick_open_selected, 1);
+    assert!(view.handle_key_input("up", None, false, false));
+    assert_eq!(view.quick_open_selected, 0);
+    assert!(view.handle_key_input("down", None, false, false));
+    assert_eq!(view.quick_open_selected, 1);
+    assert!(view.handle_key_input("enter", None, false, false));
+    assert_eq!(view.active_input, InputTarget::None);
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
+        Some("src/beta.ts")
+    );
+
+    view.open_workspace_file("src/alpha.rs")?;
+    view.open_goto_symbol();
+    view.set_quick_open_query("@beta".to_owned());
+    let sym_items = view.goto_anything_items(10);
+    assert_eq!(sym_items.len(), 1);
+    assert_eq!(sym_items[0].hint, "L5");
+    view.execute_goto_anything_index(0, true)?;
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        Some(4)
+    );
+
+    view.open_goto_line();
+    view.set_quick_open_query(":2:5".to_owned());
+    let line_items = view.goto_anything_items(5);
+    assert_eq!(line_items.len(), 1);
+    assert_eq!(line_items[0].hint, "L2:C5");
+    view.execute_goto_anything_index(0, true)?;
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| (d.cursor_line, d.cursor_col)),
+        Some((1, 4))
+    );
+
+    view.set_quick_open_query("#needle".to_owned());
+    let hash_items = view.goto_anything_items(5);
+    assert_eq!(hash_items.len(), 1);
+    assert_eq!(hash_items[0].hint, "L2");
+
+    // 6. Status bar helpers reflect syntax, multi-cursor count, and selected char count.
+    assert_eq!(syntax_display_name("src/alpha.rs"), "Rust");
+    assert_eq!(syntax_display_name("src/beta.ts"), "TypeScript");
+    assert_eq!(syntax_display_name("Makefile"), "Plain Text");
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursors = srx_editor::MultiCursorState {
+            selections: vec![
+                srx_editor::CursorSelection {
+                    anchor: srx_editor::CharOffset(0),
+                    head: srx_editor::CharOffset(3),
+                    preferred_col: None,
+                },
+                srx_editor::CursorSelection {
+                    anchor: srx_editor::CharOffset(7),
+                    head: srx_editor::CharOffset(9),
+                    preferred_col: None,
+                },
+            ],
+            primary: 0,
+        };
+        let label = format_cursor_status_label(doc, "Sublime");
+        assert!(label.contains("(2 cursors)"));
+        assert!(label.contains("(5 sel)"));
+        assert!(label.contains("Sublime"));
+    }
+
+    // 7. EditorCanvas Tab on selection indents and Shift+Tab unindents.
+    view.click_editor_canvas(0, 0, 3, false, false)?;
+    assert!(view.handle_key_input_full("tab", None, false, false, false, false));
+    assert!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| d.visible_lines(0, 1).into_iter().next())
+            .is_some_and(|(_, t)| t.starts_with("    pub fn"))
+    );
+    assert!(view.handle_key_input_full("tab", None, false, false, true, false));
+    assert!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| d.visible_lines(0, 1).into_iter().next())
+            .is_some_and(|(_, t)| t.starts_with("pub fn"))
+    );
+
+    // 8. TV kiosk stays read-only.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/alpha.rs")?;
+    kiosk.click_editor_canvas(1, 0, 1, false, false)?;
+    assert_eq!(kiosk.active_input, InputTarget::None);
+    assert_eq!(
+        kiosk.convert_active_indentation(false),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.toggle_active_line_ending(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

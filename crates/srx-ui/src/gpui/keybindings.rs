@@ -1854,6 +1854,19 @@ impl SharbhDesktopView {
                     return true;
                 }
                 "tab" if !mod_primary => {
+                    let has_selection = doc.cursors.selections.iter().any(|s| !s.is_empty());
+                    if shift {
+                        let _ = doc;
+                        let res = self.indent_lines(false);
+                        self.apply_action_status(res);
+                        return true;
+                    }
+                    if has_selection {
+                        let _ = doc;
+                        let res = self.indent_lines(true);
+                        self.apply_action_status(res);
+                        return true;
+                    }
                     let spaces = " ".repeat(self.zed_delta.settings.tab_size.clamp(1, 16));
                     let res = doc.insert_text_at_cursor(&spaces, kiosk);
                     if res.is_ok() {
@@ -1969,6 +1982,9 @@ impl SharbhDesktopView {
                 return false;
             }
             "backspace" => {
+                if self.active_input == InputTarget::QuickOpen {
+                    self.quick_open_selected = 0;
+                }
                 if let Some(buf) = self.active_input_buf_mut() {
                     buf.pop();
                 }
@@ -1976,7 +1992,13 @@ impl SharbhDesktopView {
             }
             "enter" => {
                 let res = match self.active_input {
-                    InputTarget::QuickOpen => self.submit_quick_open(),
+                    InputTarget::QuickOpen => {
+                        if self.quick_open_selected > 0 {
+                            self.execute_goto_anything_index(self.quick_open_selected, false)
+                        } else {
+                            self.submit_quick_open()
+                        }
+                    }
                     InputTarget::WorkspaceSearch => self.run_workspace_search().map(|_| ()),
                     InputTarget::EditorFind => self.submit_editor_find().map(|_| ()),
                     InputTarget::EditorReplace => {
@@ -2083,6 +2105,18 @@ impl SharbhDesktopView {
                 self.apply_action_status(res);
                 return true;
             }
+            "up" if self.active_input == InputTarget::QuickOpen => {
+                self.quick_open_selected = self.quick_open_selected.saturating_sub(1);
+                return true;
+            }
+            "down" if self.active_input == InputTarget::QuickOpen => {
+                let len = self.goto_anything_items(32).len();
+                if len > 0 {
+                    self.quick_open_selected =
+                        (self.quick_open_selected.saturating_add(1)).min(len - 1);
+                }
+                return true;
+            }
             "up" if self.active_input == InputTarget::EditorLine => {
                 if let Some(line) = self.workspace.active_doc.as_ref().map(|d| d.cursor_line) {
                     let _ = self.select_editor_line(line.saturating_sub(1));
@@ -2113,6 +2147,9 @@ impl SharbhDesktopView {
             && buf.len().saturating_add(chunk.len()) <= MAX_INPUT_BUF_BYTES
         {
             buf.push_str(chunk);
+            if self.active_input == InputTarget::QuickOpen {
+                self.quick_open_selected = 0;
+            }
             return true;
         }
         false
