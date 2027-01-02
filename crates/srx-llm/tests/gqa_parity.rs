@@ -43365,3 +43365,1723 @@ fn gqa_step35_laguna_and_gpt2_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn ref_causal_gqa_alibi_f32(
+    q: &Tensor,
+    k: &Tensor,
+    v: &Tensor,
+    heads: usize,
+    kv_heads: usize,
+    max_alibi_bias: f32,
+    scale_override: Option<f32>,
+) -> Tensor {
+    let (_, _, seq_len, head_dim) = q.dims4().unwrap_or_else(|e| panic!("{e}"));
+    let n_rep = heads / kv_heads;
+    let k_rep = if n_rep > 1 {
+        k.unsqueeze(2)
+            .and_then(|t| t.expand((1, kv_heads, n_rep, seq_len, head_dim)))
+            .and_then(|t| t.reshape((1, heads, seq_len, head_dim)))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"))
+    } else {
+        k.clone()
+    };
+    let v_rep = if n_rep > 1 {
+        v.unsqueeze(2)
+            .and_then(|t| t.expand((1, kv_heads, n_rep, seq_len, head_dim)))
+            .and_then(|t| t.reshape((1, heads, seq_len, head_dim)))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"))
+    } else {
+        v.clone()
+    };
+    let scale = f64::from(scale_override.unwrap_or(1.0 / (head_dim as f32).sqrt()));
+    let mut att = q
+        .matmul(&k_rep.t().unwrap_or_else(|e| panic!("{e}")))
+        .and_then(|t| t * scale)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let n_head_log2 = 1usize << (usize::BITS - 1 - heads.leading_zeros());
+    let m0 = 2.0_f64.powf(-f64::from(max_alibi_bias) / (n_head_log2 as f64));
+    let m1 = 2.0_f64.powf(-(f64::from(max_alibi_bias) * 0.5) / (n_head_log2 as f64));
+    let mut mask = vec![f32::NEG_INFINITY; heads * seq_len * seq_len];
+    for h in 0..heads {
+        let slope = if max_alibi_bias > 0.0 {
+            (if h < n_head_log2 {
+                m0.powi((h + 1) as i32)
+            } else {
+                m1.powi((2 * (h - n_head_log2) + 1) as i32)
+            }) as f32
+        } else {
+            0.0
+        };
+        for r in 0..seq_len {
+            for c in 0..=r {
+                mask[(h * seq_len + r) * seq_len + c] = -slope * ((r - c) as f32);
+            }
+        }
+    }
+    let m = Tensor::from_vec(mask, (1, heads, seq_len, seq_len), &Device::Cpu)
+        .unwrap_or_else(|e| panic!("{e}"));
+    att = att.broadcast_add(&m).unwrap_or_else(|e| panic!("{e}"));
+    let probs = candle_nn::ops::softmax_last_dim(&att).unwrap_or_else(|e| panic!("{e}"));
+    probs
+        .matmul(&v_rep)
+        .and_then(|t| t.transpose(1, 2))
+        .and_then(|t| t.contiguous())
+        .and_then(|t| t.reshape((1, seq_len, heads * head_dim)))
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[derive(Clone, Copy)]
+struct StarcoderCfg {
+    omit_pos_embd: bool,
+    omit_qkv_bias: bool,
+    omit_wo_bias: bool,
+    omit_ffn_up_bias: bool,
+    omit_ffn_down_bias: bool,
+}
+
+fn write_synthetic_starcoder_gguf(path: &std::path::Path, cfg: StarcoderCfg) {
+    let vocab = 24usize;
+    let hidden = 32usize;
+    let heads = 4usize;
+    let kv_heads = 1usize;
+    let head_dim = hidden / heads;
+    let kv_dim = kv_heads * head_dim;
+    let qkv_rows = hidden + 2 * kv_dim;
+    let inter = 48usize;
+    let n_layers = 2usize;
+    let pos_rows = 16usize;
+    let (tok_vals, tok_type_vals) = tiny_vocab_values(vocab);
+
+    let meta: Vec<(&str, gguf_file::Value)> = vec![
+        (
+            "general.architecture",
+            gguf_file::Value::String("starcoder".to_owned()),
+        ),
+        (
+            "tokenizer.ggml.model",
+            gguf_file::Value::String("gpt2".to_owned()),
+        ),
+        ("tokenizer.ggml.merges", gguf_file::Value::Array(Vec::new())),
+        ("tokenizer.ggml.tokens", gguf_file::Value::Array(tok_vals)),
+        (
+            "tokenizer.ggml.token_type",
+            gguf_file::Value::Array(tok_type_vals),
+        ),
+        ("tokenizer.ggml.bos_token_id", gguf_file::Value::U32(1)),
+        ("tokenizer.ggml.eos_token_id", gguf_file::Value::U32(2)),
+        (
+            "starcoder.block_count",
+            gguf_file::Value::U32(n_layers as u32),
+        ),
+        (
+            "starcoder.embedding_length",
+            gguf_file::Value::U32(hidden as u32),
+        ),
+        (
+            "starcoder.feed_forward_length",
+            gguf_file::Value::U32(inter as u32),
+        ),
+        (
+            "starcoder.attention.head_count",
+            gguf_file::Value::U32(heads as u32),
+        ),
+        (
+            "starcoder.attention.head_count_kv",
+            gguf_file::Value::U32(kv_heads as u32),
+        ),
+        (
+            "starcoder.attention.key_length",
+            gguf_file::Value::U32(head_dim as u32),
+        ),
+        (
+            "starcoder.attention.value_length",
+            gguf_file::Value::U32(head_dim as u32),
+        ),
+        (
+            "starcoder.attention.layer_norm_epsilon",
+            gguf_file::Value::F32(1e-5),
+        ),
+        (
+            "starcoder.context_length",
+            gguf_file::Value::U32(pos_rows as u32),
+        ),
+    ];
+
+    let mut owned: Vec<(String, QTensor)> = Vec::new();
+    owned.push((
+        "token_embd.weight".to_owned(),
+        det_f32_fullrank(vocab, hidden, 11_001, 0.25),
+    ));
+    if !cfg.omit_pos_embd {
+        owned.push((
+            "position_embd.weight".to_owned(),
+            det_f32_fullrank(pos_rows, hidden, 11_002, 0.25),
+        ));
+    }
+    owned.push((
+        "output_norm.weight".to_owned(),
+        det_f32_vec(hidden, 11_003, 0.85, 1.25),
+    ));
+    owned.push((
+        "output_norm.bias".to_owned(),
+        det_f32_vec(hidden, 11_004, -0.25, 0.25),
+    ));
+    for l in 0..n_layers {
+        let base = 11_100 + (l as u64) * 53;
+        owned.push((
+            format!("blk.{l}.attn_norm.weight"),
+            det_f32_vec(hidden, base + 1, 0.8, 1.3),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_norm.bias"),
+            det_f32_vec(hidden, base + 2, -0.25, 0.25),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_qkv.weight"),
+            det_f32_fullrank(qkv_rows, hidden, base + 3, 0.22),
+        ));
+        if !cfg.omit_qkv_bias {
+            owned.push((
+                format!("blk.{l}.attn_qkv.bias"),
+                det_f32_vec(qkv_rows, base + 4, -0.3, 0.3),
+            ));
+        }
+        owned.push((
+            format!("blk.{l}.attn_output.weight"),
+            det_f32_fullrank(hidden, hidden, base + 5, 0.22),
+        ));
+        if !cfg.omit_wo_bias {
+            owned.push((
+                format!("blk.{l}.attn_output.bias"),
+                det_f32_vec(hidden, base + 6, -0.3, 0.3),
+            ));
+        }
+        owned.push((
+            format!("blk.{l}.ffn_norm.weight"),
+            det_f32_vec(hidden, base + 7, 0.8, 1.3),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_norm.bias"),
+            det_f32_vec(hidden, base + 8, -0.25, 0.25),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_up.weight"),
+            det_f32_fullrank(inter, hidden, base + 9, 0.22),
+        ));
+        if !cfg.omit_ffn_up_bias {
+            owned.push((
+                format!("blk.{l}.ffn_up.bias"),
+                det_f32_vec(inter, base + 10, -0.3, 0.3),
+            ));
+        }
+        owned.push((
+            format!("blk.{l}.ffn_down.weight"),
+            det_f32_fullrank(hidden, inter, base + 11, 0.20),
+        ));
+        if !cfg.omit_ffn_down_bias {
+            owned.push((
+                format!("blk.{l}.ffn_down.bias"),
+                det_f32_vec(hidden, base + 12, -0.3, 0.3),
+            ));
+        }
+    }
+
+    let meta_refs: Vec<(&str, &gguf_file::Value)> = meta.iter().map(|(k, v)| (*k, v)).collect();
+    let refs: Vec<(&str, &QTensor)> = owned.iter().map(|(k, t)| (k.as_str(), t)).collect();
+    let mut out = std::fs::File::create(path).unwrap_or_else(|e| panic!("{e}"));
+    gguf_file::write(&mut out, &meta_refs, &refs).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[derive(Clone, Copy)]
+struct StarcoderRefOpts {
+    use_pos_embd: bool,
+    use_qkv_bias: bool,
+    use_wo_bias: bool,
+    use_ffn_bias: bool,
+    add_bogus_rope: bool,
+}
+
+fn reference_starcoder_logits(
+    ct: &gguf_file::Content,
+    f: &mut std::fs::File,
+    tokens: &[u32],
+    opts: StarcoderRefOpts,
+) -> Vec<f32> {
+    let hidden = 32usize;
+    let heads = 4usize;
+    let kv_heads = 1usize;
+    let head_dim = hidden / heads;
+    let kv_dim = kv_heads * head_dim;
+    let eps = 1e-5_f64;
+    let seq_len = tokens.len();
+
+    let tok_t = Tensor::from_vec(tokens.to_vec(), (seq_len,), &Device::Cpu)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut h = ct
+        .tensor(f, "token_embd.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .and_then(|t| t.index_select(&tok_t, 0))
+        .and_then(|t| t.unsqueeze(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    if opts.use_pos_embd {
+        let pos_ids: Vec<u32> = (0..seq_len as u32).collect();
+        let pos_t =
+            Tensor::from_vec(pos_ids, (seq_len,), &Device::Cpu).unwrap_or_else(|e| panic!("{e}"));
+        let pos_e = ct
+            .tensor(f, "position_embd.weight", &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .and_then(|t| t.index_select(&pos_t, 0))
+            .and_then(|t| t.unsqueeze(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        h = (h + pos_e).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    for l in 0..2 {
+        let residual = h.clone();
+        let anw = ct
+            .tensor(f, &format!("blk.{l}.attn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let anb = ct
+            .tensor(f, &format!("blk.{l}.attn_norm.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let x = ref_layer_norm_with_bias(&h, &anw, &anb, eps);
+        let mut qkv = ref_qlinear(ct, f, &format!("blk.{l}.attn_qkv.weight"), &x);
+        if opts.use_qkv_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.attn_qkv.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, hidden + 2 * kv_dim)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            qkv = qkv.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let mut q = qkv
+            .narrow(2, 0, hidden)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut k = qkv
+            .narrow(2, hidden, kv_dim)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, kv_heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let v = qkv
+            .narrow(2, hidden + kv_dim, kv_dim)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, kv_heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        if opts.add_bogus_rope {
+            q = ref_rope_partial_neox(&q, head_dim, 10_000.0);
+            k = ref_rope_partial_neox(&k, head_dim, 10_000.0);
+        }
+        let ao = ref_causal_gqa_alibi_f32(&q, &k, &v, heads, kv_heads, 0.0, None);
+        let mut proj = ref_qlinear(ct, f, &format!("blk.{l}.attn_output.weight"), &ao);
+        if opts.use_wo_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.attn_output.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, hidden)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            proj = proj.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let ffn_inp = (proj + residual).unwrap_or_else(|e| panic!("{e}"));
+        let fnw = ct
+            .tensor(f, &format!("blk.{l}.ffn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fnb = ct
+            .tensor(f, &format!("blk.{l}.ffn_norm.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fx = ref_layer_norm_with_bias(&ffn_inp, &fnw, &fnb, eps);
+        let mut up = ref_qlinear(ct, f, &format!("blk.{l}.ffn_up.weight"), &fx);
+        if opts.use_ffn_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.ffn_up.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, 48)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            up = up.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let act = up.gelu().unwrap_or_else(|e| panic!("{e}"));
+        let mut fo = ref_qlinear(ct, f, &format!("blk.{l}.ffn_down.weight"), &act);
+        if opts.use_ffn_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.ffn_down.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, hidden)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            fo = fo.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        h = (fo + ffn_inp).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    let onw = ct
+        .tensor(f, "output_norm.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let onb = ct
+        .tensor(f, "output_norm.bias", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ow = ct
+        .tensor(f, "token_embd.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let last = h
+        .narrow(1, seq_len - 1, 1)
+        .and_then(|t| ref_layer_norm_with_bias(&t, &onw, &onb, eps).squeeze(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    last.matmul(&ow.t().unwrap_or_else(|e| panic!("{e}")))
+        .and_then(|t| t.squeeze(0))
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[derive(Clone, Copy)]
+struct BloomCfg {
+    omit_embd_norm_w: bool,
+    omit_embd_norm_b: bool,
+    omit_qkv_bias: bool,
+    omit_ffn_up_bias: bool,
+}
+
+fn write_synthetic_bloom_gguf(path: &std::path::Path, cfg: BloomCfg) {
+    let vocab = 24usize;
+    let hidden = 32usize;
+    let heads = 4usize;
+    let head_dim = hidden / heads;
+    let inter = 48usize;
+    let n_layers = 2usize;
+    let (tok_vals, tok_type_vals) = tiny_vocab_values(vocab);
+
+    let meta: Vec<(&str, gguf_file::Value)> = vec![
+        (
+            "general.architecture",
+            gguf_file::Value::String("bloom".to_owned()),
+        ),
+        (
+            "tokenizer.ggml.model",
+            gguf_file::Value::String("gpt2".to_owned()),
+        ),
+        ("tokenizer.ggml.merges", gguf_file::Value::Array(Vec::new())),
+        ("tokenizer.ggml.tokens", gguf_file::Value::Array(tok_vals)),
+        (
+            "tokenizer.ggml.token_type",
+            gguf_file::Value::Array(tok_type_vals),
+        ),
+        ("tokenizer.ggml.bos_token_id", gguf_file::Value::U32(1)),
+        ("tokenizer.ggml.eos_token_id", gguf_file::Value::U32(2)),
+        ("bloom.block_count", gguf_file::Value::U32(n_layers as u32)),
+        (
+            "bloom.embedding_length",
+            gguf_file::Value::U32(hidden as u32),
+        ),
+        (
+            "bloom.feed_forward_length",
+            gguf_file::Value::U32(inter as u32),
+        ),
+        (
+            "bloom.attention.head_count",
+            gguf_file::Value::U32(heads as u32),
+        ),
+        (
+            "bloom.attention.head_count_kv",
+            gguf_file::Value::U32(heads as u32),
+        ),
+        (
+            "bloom.attention.key_length",
+            gguf_file::Value::U32(head_dim as u32),
+        ),
+        (
+            "bloom.attention.value_length",
+            gguf_file::Value::U32(head_dim as u32),
+        ),
+        (
+            "bloom.attention.layer_norm_epsilon",
+            gguf_file::Value::F32(1e-5),
+        ),
+        ("bloom.context_length", gguf_file::Value::U32(64)),
+    ];
+
+    let mut owned: Vec<(String, QTensor)> = Vec::new();
+    owned.push((
+        "token_embd.weight".to_owned(),
+        det_f32_fullrank(vocab, hidden, 12_001, 0.25),
+    ));
+    if !cfg.omit_embd_norm_w {
+        owned.push((
+            "token_embd_norm.weight".to_owned(),
+            det_f32_vec(hidden, 12_002, 0.85, 1.25),
+        ));
+    }
+    if !cfg.omit_embd_norm_b {
+        owned.push((
+            "token_embd_norm.bias".to_owned(),
+            det_f32_vec(hidden, 12_003, -0.35, 0.35),
+        ));
+    }
+    owned.push((
+        "output_norm.weight".to_owned(),
+        det_f32_vec(hidden, 12_004, 0.85, 1.25),
+    ));
+    owned.push((
+        "output_norm.bias".to_owned(),
+        det_f32_vec(hidden, 12_005, -0.25, 0.25),
+    ));
+    for l in 0..n_layers {
+        let base = 12_100 + (l as u64) * 53;
+        owned.push((
+            format!("blk.{l}.attn_norm.weight"),
+            det_f32_vec(hidden, base + 1, 0.8, 1.3),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_norm.bias"),
+            det_f32_vec(hidden, base + 2, -0.25, 0.25),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_qkv.weight"),
+            det_f32_fullrank(3 * hidden, hidden, base + 3, 0.22),
+        ));
+        if !cfg.omit_qkv_bias {
+            owned.push((
+                format!("blk.{l}.attn_qkv.bias"),
+                det_f32_vec(3 * hidden, base + 4, -0.3, 0.3),
+            ));
+        }
+        owned.push((
+            format!("blk.{l}.attn_output.weight"),
+            det_f32_fullrank(hidden, hidden, base + 5, 0.22),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_output.bias"),
+            det_f32_vec(hidden, base + 6, -0.3, 0.3),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_norm.weight"),
+            det_f32_vec(hidden, base + 7, 0.8, 1.3),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_norm.bias"),
+            det_f32_vec(hidden, base + 8, -0.25, 0.25),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_up.weight"),
+            det_f32_fullrank(inter, hidden, base + 9, 0.22),
+        ));
+        if !cfg.omit_ffn_up_bias {
+            owned.push((
+                format!("blk.{l}.ffn_up.bias"),
+                det_f32_vec(inter, base + 10, -0.3, 0.3),
+            ));
+        }
+        owned.push((
+            format!("blk.{l}.ffn_down.weight"),
+            det_f32_fullrank(hidden, inter, base + 11, 0.20),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_down.bias"),
+            det_f32_vec(hidden, base + 12, -0.3, 0.3),
+        ));
+    }
+
+    let meta_refs: Vec<(&str, &gguf_file::Value)> = meta.iter().map(|(k, v)| (*k, v)).collect();
+    let refs: Vec<(&str, &QTensor)> = owned.iter().map(|(k, t)| (k.as_str(), t)).collect();
+    let mut out = std::fs::File::create(path).unwrap_or_else(|e| panic!("{e}"));
+    gguf_file::write(&mut out, &meta_refs, &refs).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[derive(Clone, Copy)]
+struct BloomRefOpts {
+    use_embed_norm: bool,
+    alibi_max_bias: f32,
+    use_qkv_bias: bool,
+    use_ffn_bias: bool,
+    add_bogus_rope: bool,
+}
+
+fn reference_bloom_logits(
+    ct: &gguf_file::Content,
+    f: &mut std::fs::File,
+    tokens: &[u32],
+    opts: BloomRefOpts,
+) -> Vec<f32> {
+    let hidden = 32usize;
+    let heads = 4usize;
+    let head_dim = hidden / heads;
+    let eps = 1e-5_f64;
+    let seq_len = tokens.len();
+
+    let tok_t = Tensor::from_vec(tokens.to_vec(), (seq_len,), &Device::Cpu)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut h = ct
+        .tensor(f, "token_embd.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .and_then(|t| t.index_select(&tok_t, 0))
+        .and_then(|t| t.unsqueeze(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    if opts.use_embed_norm {
+        let ew = ct
+            .tensor(f, "token_embd_norm.weight", &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let eb = ct
+            .tensor(f, "token_embd_norm.bias", &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        h = ref_layer_norm_with_bias(&h, &ew, &eb, eps);
+    }
+
+    for l in 0..2 {
+        let residual = h.clone();
+        let anw = ct
+            .tensor(f, &format!("blk.{l}.attn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let anb = ct
+            .tensor(f, &format!("blk.{l}.attn_norm.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let x = ref_layer_norm_with_bias(&h, &anw, &anb, eps);
+        let mut qkv = ref_qlinear(ct, f, &format!("blk.{l}.attn_qkv.weight"), &x);
+        if opts.use_qkv_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.attn_qkv.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, 3 * hidden)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            qkv = qkv.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let mut q = qkv
+            .narrow(2, 0, hidden)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut k = qkv
+            .narrow(2, hidden, hidden)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let v = qkv
+            .narrow(2, 2 * hidden, hidden)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        if opts.add_bogus_rope {
+            q = ref_rope_partial_neox(&q, head_dim, 10_000.0);
+            k = ref_rope_partial_neox(&k, head_dim, 10_000.0);
+        }
+        let ao = ref_causal_gqa_alibi_f32(&q, &k, &v, heads, heads, opts.alibi_max_bias, None);
+        let wob = ct
+            .tensor(f, &format!("blk.{l}.attn_output.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .and_then(|t| t.reshape((1, 1, hidden)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let proj = ref_qlinear(ct, f, &format!("blk.{l}.attn_output.weight"), &ao)
+            .broadcast_add(&wob)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let ffn_inp = (proj + residual).unwrap_or_else(|e| panic!("{e}"));
+        let fnw = ct
+            .tensor(f, &format!("blk.{l}.ffn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fnb = ct
+            .tensor(f, &format!("blk.{l}.ffn_norm.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fx = ref_layer_norm_with_bias(&ffn_inp, &fnw, &fnb, eps);
+        let mut up = ref_qlinear(ct, f, &format!("blk.{l}.ffn_up.weight"), &fx);
+        if opts.use_ffn_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.ffn_up.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, 48)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            up = up.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let act = up.gelu().unwrap_or_else(|e| panic!("{e}"));
+        let mut fo = ref_qlinear(ct, f, &format!("blk.{l}.ffn_down.weight"), &act);
+        if opts.use_ffn_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.ffn_down.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, hidden)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            fo = fo.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        h = (fo + ffn_inp).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    let onw = ct
+        .tensor(f, "output_norm.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let onb = ct
+        .tensor(f, "output_norm.bias", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ow = ct
+        .tensor(f, "token_embd.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let last = h
+        .narrow(1, seq_len - 1, 1)
+        .and_then(|t| ref_layer_norm_with_bias(&t, &onw, &onb, eps).squeeze(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    last.matmul(&ow.t().unwrap_or_else(|e| panic!("{e}")))
+        .and_then(|t| t.squeeze(0))
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[derive(Clone, Copy)]
+struct JaisCfg {
+    max_alibi_bias: Option<f32>,
+    omit_output_weight: bool,
+    omit_gate_bias: bool,
+    omit_up_bias: bool,
+    omit_down_bias: bool,
+}
+
+fn write_synthetic_jais_gguf(path: &std::path::Path, cfg: JaisCfg) {
+    let vocab = 24usize;
+    let heads = 6usize;
+    let head_dim = 6usize;
+    let hidden = heads * head_dim; // 36 (non-power-of-2 heads for ALiBi slope check)
+    let inter = 48usize;
+    let n_layers = 2usize;
+    let (tok_vals, tok_type_vals) = tiny_vocab_values(vocab);
+
+    let mut meta: Vec<(&str, gguf_file::Value)> = vec![
+        (
+            "general.architecture",
+            gguf_file::Value::String("jais".to_owned()),
+        ),
+        (
+            "tokenizer.ggml.model",
+            gguf_file::Value::String("gpt2".to_owned()),
+        ),
+        ("tokenizer.ggml.merges", gguf_file::Value::Array(Vec::new())),
+        ("tokenizer.ggml.tokens", gguf_file::Value::Array(tok_vals)),
+        (
+            "tokenizer.ggml.token_type",
+            gguf_file::Value::Array(tok_type_vals),
+        ),
+        ("tokenizer.ggml.bos_token_id", gguf_file::Value::U32(1)),
+        ("tokenizer.ggml.eos_token_id", gguf_file::Value::U32(2)),
+        ("jais.block_count", gguf_file::Value::U32(n_layers as u32)),
+        (
+            "jais.embedding_length",
+            gguf_file::Value::U32(hidden as u32),
+        ),
+        (
+            "jais.feed_forward_length",
+            gguf_file::Value::U32(inter as u32),
+        ),
+        (
+            "jais.attention.head_count",
+            gguf_file::Value::U32(heads as u32),
+        ),
+        (
+            "jais.attention.head_count_kv",
+            gguf_file::Value::U32(heads as u32),
+        ),
+        (
+            "jais.attention.key_length",
+            gguf_file::Value::U32(head_dim as u32),
+        ),
+        (
+            "jais.attention.value_length",
+            gguf_file::Value::U32(head_dim as u32),
+        ),
+        (
+            "jais.attention.layer_norm_epsilon",
+            gguf_file::Value::F32(1e-5),
+        ),
+        ("jais.context_length", gguf_file::Value::U32(64)),
+    ];
+    if let Some(mb) = cfg.max_alibi_bias {
+        meta.push(("jais.attention.max_alibi_bias", gguf_file::Value::F32(mb)));
+    }
+
+    let mut owned: Vec<(String, QTensor)> = Vec::new();
+    owned.push((
+        "token_embd.weight".to_owned(),
+        det_f32_fullrank(vocab, hidden, 13_001, 0.25),
+    ));
+    if !cfg.omit_output_weight {
+        owned.push((
+            "output.weight".to_owned(),
+            det_f32_fullrank(vocab, hidden, 13_002, 0.25),
+        ));
+    }
+    owned.push((
+        "output_norm.weight".to_owned(),
+        det_f32_vec(hidden, 13_003, 0.85, 1.25),
+    ));
+    owned.push((
+        "output_norm.bias".to_owned(),
+        det_f32_vec(hidden, 13_004, -0.25, 0.25),
+    ));
+    for l in 0..n_layers {
+        let base = 13_100 + (l as u64) * 53;
+        owned.push((
+            format!("blk.{l}.attn_norm.weight"),
+            det_f32_vec(hidden, base + 1, 0.8, 1.3),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_norm.bias"),
+            det_f32_vec(hidden, base + 2, -0.25, 0.25),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_qkv.weight"),
+            det_f32_fullrank(3 * hidden, hidden, base + 3, 0.22),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_qkv.bias"),
+            det_f32_vec(3 * hidden, base + 4, -0.3, 0.3),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_output.weight"),
+            det_f32_fullrank(hidden, hidden, base + 5, 0.22),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_output.bias"),
+            det_f32_vec(hidden, base + 6, -0.3, 0.3),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_norm.weight"),
+            det_f32_vec(hidden, base + 7, 0.8, 1.3),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_norm.bias"),
+            det_f32_vec(hidden, base + 8, -0.25, 0.25),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_gate.weight"),
+            det_f32_fullrank(inter, hidden, base + 9, 0.22),
+        ));
+        if !cfg.omit_gate_bias {
+            owned.push((
+                format!("blk.{l}.ffn_gate.bias"),
+                det_f32_vec(inter, base + 10, -0.3, 0.3),
+            ));
+        }
+        owned.push((
+            format!("blk.{l}.ffn_up.weight"),
+            det_f32_fullrank(inter, hidden, base + 11, 0.22),
+        ));
+        if !cfg.omit_up_bias {
+            owned.push((
+                format!("blk.{l}.ffn_up.bias"),
+                det_f32_vec(inter, base + 12, -0.3, 0.3),
+            ));
+        }
+        owned.push((
+            format!("blk.{l}.ffn_down.weight"),
+            det_f32_fullrank(hidden, inter, base + 13, 0.20),
+        ));
+        if !cfg.omit_down_bias {
+            owned.push((
+                format!("blk.{l}.ffn_down.bias"),
+                det_f32_vec(hidden, base + 14, -0.3, 0.3),
+            ));
+        }
+    }
+
+    let meta_refs: Vec<(&str, &gguf_file::Value)> = meta.iter().map(|(k, v)| (*k, v)).collect();
+    let refs: Vec<(&str, &QTensor)> = owned.iter().map(|(k, t)| (k.as_str(), t)).collect();
+    let mut out = std::fs::File::create(path).unwrap_or_else(|e| panic!("{e}"));
+    gguf_file::write(&mut out, &meta_refs, &refs).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[derive(Clone, Copy)]
+struct JaisRefOpts {
+    alibi_max_bias: f32,
+    use_inv_head_dim_scale: bool,
+    use_ffn_gate_bias: bool,
+    use_qkv_bias: bool,
+    add_bogus_rope: bool,
+}
+
+fn reference_jais_logits(
+    ct: &gguf_file::Content,
+    f: &mut std::fs::File,
+    tokens: &[u32],
+    opts: JaisRefOpts,
+) -> Vec<f32> {
+    let heads = 6usize;
+    let head_dim = 6usize;
+    let hidden = heads * head_dim;
+    let eps = 1e-5_f64;
+    let seq_len = tokens.len();
+
+    let tok_t = Tensor::from_vec(tokens.to_vec(), (seq_len,), &Device::Cpu)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut h = ct
+        .tensor(f, "token_embd.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .and_then(|t| t.index_select(&tok_t, 0))
+        .and_then(|t| t.unsqueeze(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    for l in 0..2 {
+        let residual = h.clone();
+        let anw = ct
+            .tensor(f, &format!("blk.{l}.attn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let anb = ct
+            .tensor(f, &format!("blk.{l}.attn_norm.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let x = ref_layer_norm_with_bias(&h, &anw, &anb, eps);
+        let mut qkv = ref_qlinear(ct, f, &format!("blk.{l}.attn_qkv.weight"), &x);
+        if opts.use_qkv_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.attn_qkv.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, 3 * hidden)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            qkv = qkv.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let mut q = qkv
+            .narrow(2, 0, hidden)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut k = qkv
+            .narrow(2, hidden, hidden)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let v = qkv
+            .narrow(2, 2 * hidden, hidden)
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, heads, head_dim)))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        if opts.add_bogus_rope {
+            q = ref_rope_partial_neox(&q, head_dim, 10_000.0);
+            k = ref_rope_partial_neox(&k, head_dim, 10_000.0);
+        }
+        let scale_override = opts
+            .use_inv_head_dim_scale
+            .then_some(1.0 / (head_dim as f32));
+        let ao = ref_causal_gqa_alibi_f32(
+            &q,
+            &k,
+            &v,
+            heads,
+            heads,
+            opts.alibi_max_bias,
+            scale_override,
+        );
+        let wob = ct
+            .tensor(f, &format!("blk.{l}.attn_output.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .and_then(|t| t.reshape((1, 1, hidden)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let proj = ref_qlinear(ct, f, &format!("blk.{l}.attn_output.weight"), &ao)
+            .broadcast_add(&wob)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let ffn_inp = (proj + residual).unwrap_or_else(|e| panic!("{e}"));
+        let fnw = ct
+            .tensor(f, &format!("blk.{l}.ffn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fnb = ct
+            .tensor(f, &format!("blk.{l}.ffn_norm.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fx = ref_layer_norm_with_bias(&ffn_inp, &fnw, &fnb, eps);
+        let mut gate = ref_qlinear(ct, f, &format!("blk.{l}.ffn_gate.weight"), &fx);
+        if opts.use_ffn_gate_bias {
+            let b = ct
+                .tensor(f, &format!("blk.{l}.ffn_gate.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, 48)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            gate = gate.broadcast_add(&b).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let up_b = ct
+            .tensor(f, &format!("blk.{l}.ffn_up.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .and_then(|t| t.reshape((1, 1, 48)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let up = ref_qlinear(ct, f, &format!("blk.{l}.ffn_up.weight"), &fx)
+            .broadcast_add(&up_b)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let act = (candle_nn::ops::silu(&gate).unwrap_or_else(|e| panic!("{e}")) * up)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let down_b = ct
+            .tensor(f, &format!("blk.{l}.ffn_down.bias"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .and_then(|t| t.reshape((1, 1, hidden)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fo = ref_qlinear(ct, f, &format!("blk.{l}.ffn_down.weight"), &act)
+            .broadcast_add(&down_b)
+            .unwrap_or_else(|e| panic!("{e}"));
+        h = (fo + ffn_inp).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    let onw = ct
+        .tensor(f, "output_norm.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let onb = ct
+        .tensor(f, "output_norm.bias", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ow = ct
+        .tensor(f, "output.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let last = h
+        .narrow(1, seq_len - 1, 1)
+        .and_then(|t| ref_layer_norm_with_bias(&t, &onw, &onb, eps).squeeze(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    last.matmul(&ow.t().unwrap_or_else(|e| panic!("{e}")))
+        .and_then(|t| t.squeeze(0))
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn gqa_starcoder_bloom_and_jais_parity() {
+    use srx_llm::gguf_engine::{KvBackend, LoadedGgufModel};
+    use srx_llm::kv::KvQuant;
+    use srx_llm::{GqaModel, GqaStage};
+    use srx_proto::PipelineStagePlan;
+
+    #[cfg(feature = "local-infer-metal")]
+    let device = Device::new_metal(0).unwrap_or_else(|e| panic!("metal init: {e}"));
+    #[cfg(not(feature = "local-infer-metal"))]
+    let device = Device::Cpu;
+    let tol = if device.is_metal() {
+        5e-2_f32
+    } else {
+        2e-3_f32
+    };
+    let stage_q8_tol = 1.5e-1_f32;
+    let dir = std::env::temp_dir().join(format!("srx-w6x-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let tokens = [1u32, 5, 9, 3, 12];
+
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+
+    // 1. StarCoder (MQA, position_embd, LayerNorm+bias, GeLU-tanh+bias, tied head, NoPE).
+    let sc_path = dir.join("starcoder.gguf");
+    write_synthetic_starcoder_gguf(
+        &sc_path,
+        StarcoderCfg {
+            omit_pos_embd: false,
+            omit_qkv_bias: false,
+            omit_wo_bias: false,
+            omit_ffn_up_bias: false,
+            omit_ffn_down_bias: false,
+        },
+    );
+    let mut f = std::fs::File::open(&sc_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let sc_model = GqaModel::from_gguf("starcoder", &ct, &mut f, &device)
+        .unwrap_or_else(|e| panic!("starcoder load: {e}"));
+    let sc_ref = reference_starcoder_logits(
+        &ct,
+        &mut f,
+        &tokens,
+        StarcoderRefOpts {
+            use_pos_embd: true,
+            use_qkv_bias: true,
+            use_wo_bias: true,
+            use_ffn_bias: true,
+            add_bogus_rope: false,
+        },
+    );
+    let mut sc_kv = sc_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let sc_out = sc_model
+        .forward_last_logits(&mut sc_kv, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&sc_out, &sc_ref) < tol,
+        "starcoder prefill diff={}",
+        max_diff(&sc_out, &sc_ref)
+    );
+    let mut sc_dec_kv = sc_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let _ = sc_model
+        .forward_last_logits(&mut sc_dec_kv, &tokens[..4], 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let sc_dec_out = sc_model
+        .forward_last_logits(&mut sc_dec_kv, &tokens[4..], 4)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&sc_dec_out, &sc_ref) < tol,
+        "starcoder decode diff={}",
+        max_diff(&sc_dec_out, &sc_ref)
+    );
+    // OOB position_embd guard.
+    let mut sc_oob_kv = sc_model.create_kv_slot_with_quant(32, KvQuant::Uncompressed);
+    let _ = sc_model
+        .forward_last_logits(&mut sc_oob_kv, &[1u32; 15], 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let sc_oob_err = sc_model
+        .forward_last_logits(&mut sc_oob_kv, &[2u32, 3], 15)
+        .err()
+        .unwrap_or_else(|| panic!("expected starcoder position_embd OOB error"));
+    assert!(
+        sc_oob_err.to_string().contains("position_embd")
+            || sc_oob_err.to_string().contains("exceeds"),
+        "unexpected OOB err: {sc_oob_err}"
+    );
+    // StarCoder divergence checks.
+    for (label, opts) in [
+        (
+            "no-pos-embd",
+            StarcoderRefOpts {
+                use_pos_embd: false,
+                use_qkv_bias: true,
+                use_wo_bias: true,
+                use_ffn_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-qkv-bias",
+            StarcoderRefOpts {
+                use_pos_embd: true,
+                use_qkv_bias: false,
+                use_wo_bias: true,
+                use_ffn_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-wo-bias",
+            StarcoderRefOpts {
+                use_pos_embd: true,
+                use_qkv_bias: true,
+                use_wo_bias: false,
+                use_ffn_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-ffn-bias",
+            StarcoderRefOpts {
+                use_pos_embd: true,
+                use_qkv_bias: true,
+                use_wo_bias: true,
+                use_ffn_bias: false,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "with-rope",
+            StarcoderRefOpts {
+                use_pos_embd: true,
+                use_qkv_bias: true,
+                use_wo_bias: true,
+                use_ffn_bias: true,
+                add_bogus_rope: true,
+            },
+        ),
+    ] {
+        let wrong = reference_starcoder_logits(&ct, &mut f, &tokens, opts);
+        assert!(
+            max_diff(&sc_out, &wrong) > 1e-2,
+            "starcoder {label} did not diverge: {}",
+            max_diff(&sc_out, &wrong)
+        );
+    }
+    // StarCoder two-stage Q8_0 parity.
+    let s0 = GqaStage::from_gguf_stage(
+        "starcoder",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 0,
+            stage_count: 2,
+            start_layer: 0,
+            end_layer: 1,
+            owns_embedding: true,
+            owns_lm_head: false,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let s1 = GqaStage::from_gguf_stage(
+        "starcoder",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 1,
+            stage_count: 2,
+            start_layer: 1,
+            end_layer: 2,
+            owns_embedding: false,
+            owns_lm_head: true,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut kv0 = s0.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let mut kv1 = s1.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let h0 = s0
+        .forward_tokens_to_hidden(&mut kv0, &tokens, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let h1 = s1
+        .forward_hidden_to_hidden(&mut kv1, &h0, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let s_logits = s1
+        .project_last_logits(&h1)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&s_logits, &sc_ref) < stage_q8_tol,
+        "starcoder stage Q8_0 diff={}",
+        max_diff(&s_logits, &sc_ref)
+    );
+    let sc_loaded = LoadedGgufModel::load_with_backend(&sc_path, KvBackend::Legacy)
+        .unwrap_or_else(|e| panic!("starcoder engine load: {e}"));
+    assert_eq!(sc_loaded.arch, "starcoder");
+
+    // 2. BLOOM (token_embd_norm, fixed ALiBi max_bias=8.0, LayerNorm+bias, GeLU-tanh+bias, tied head).
+    let bl_path = dir.join("bloom.gguf");
+    write_synthetic_bloom_gguf(
+        &bl_path,
+        BloomCfg {
+            omit_embd_norm_w: false,
+            omit_embd_norm_b: false,
+            omit_qkv_bias: false,
+            omit_ffn_up_bias: false,
+        },
+    );
+    let mut f = std::fs::File::open(&bl_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let bl_model = GqaModel::from_gguf("bloom", &ct, &mut f, &device)
+        .unwrap_or_else(|e| panic!("bloom load: {e}"));
+    let bl_ref = reference_bloom_logits(
+        &ct,
+        &mut f,
+        &tokens,
+        BloomRefOpts {
+            use_embed_norm: true,
+            alibi_max_bias: 8.0,
+            use_qkv_bias: true,
+            use_ffn_bias: true,
+            add_bogus_rope: false,
+        },
+    );
+    let mut bl_kv = bl_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let bl_out = bl_model
+        .forward_last_logits(&mut bl_kv, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&bl_out, &bl_ref) < tol,
+        "bloom prefill diff={}",
+        max_diff(&bl_out, &bl_ref)
+    );
+    let mut bl_dec_kv = bl_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let _ = bl_model
+        .forward_last_logits(&mut bl_dec_kv, &tokens[..4], 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let bl_dec_out = bl_model
+        .forward_last_logits(&mut bl_dec_kv, &tokens[4..], 4)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&bl_dec_out, &bl_ref) < tol,
+        "bloom decode ALiBi diff={}",
+        max_diff(&bl_dec_out, &bl_ref)
+    );
+    for (label, opts) in [
+        (
+            "no-embed-norm",
+            BloomRefOpts {
+                use_embed_norm: false,
+                alibi_max_bias: 8.0,
+                use_qkv_bias: true,
+                use_ffn_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-alibi",
+            BloomRefOpts {
+                use_embed_norm: true,
+                alibi_max_bias: 0.0,
+                use_qkv_bias: true,
+                use_ffn_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-qkv-bias",
+            BloomRefOpts {
+                use_embed_norm: true,
+                alibi_max_bias: 8.0,
+                use_qkv_bias: false,
+                use_ffn_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-ffn-bias",
+            BloomRefOpts {
+                use_embed_norm: true,
+                alibi_max_bias: 8.0,
+                use_qkv_bias: true,
+                use_ffn_bias: false,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "with-rope",
+            BloomRefOpts {
+                use_embed_norm: true,
+                alibi_max_bias: 8.0,
+                use_qkv_bias: true,
+                use_ffn_bias: true,
+                add_bogus_rope: true,
+            },
+        ),
+    ] {
+        let wrong = reference_bloom_logits(&ct, &mut f, &tokens, opts);
+        assert!(
+            max_diff(&bl_out, &wrong) > 1e-2,
+            "bloom {label} did not diverge: {}",
+            max_diff(&bl_out, &wrong)
+        );
+    }
+    let s0 = GqaStage::from_gguf_stage(
+        "bloom",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 0,
+            stage_count: 2,
+            start_layer: 0,
+            end_layer: 1,
+            owns_embedding: true,
+            owns_lm_head: false,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let s1 = GqaStage::from_gguf_stage(
+        "bloom",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 1,
+            stage_count: 2,
+            start_layer: 1,
+            end_layer: 2,
+            owns_embedding: false,
+            owns_lm_head: true,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut kv0 = s0.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let mut kv1 = s1.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let h0 = s0
+        .forward_tokens_to_hidden(&mut kv0, &tokens, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let h1 = s1
+        .forward_hidden_to_hidden(&mut kv1, &h0, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let b_logits = s1
+        .project_last_logits(&h1)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&b_logits, &bl_ref) < stage_q8_tol,
+        "bloom stage Q8_0 diff={}",
+        max_diff(&b_logits, &bl_ref)
+    );
+    let bl_loaded = LoadedGgufModel::load_with_backend(&bl_path, KvBackend::Legacy)
+        .unwrap_or_else(|e| panic!("bloom engine load: {e}"));
+    assert_eq!(bl_loaded.arch, "bloom");
+
+    // 3. JAIS (non-power-of-2 MHA 6x6, max_alibi_bias=8.0, 1/head_dim scale, SwiGLU+biases, explicit output.weight).
+    let js_path = dir.join("jais.gguf");
+    write_synthetic_jais_gguf(
+        &js_path,
+        JaisCfg {
+            max_alibi_bias: Some(8.0),
+            omit_output_weight: false,
+            omit_gate_bias: false,
+            omit_up_bias: false,
+            omit_down_bias: false,
+        },
+    );
+    let mut f = std::fs::File::open(&js_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let js_model = GqaModel::from_gguf("jais", &ct, &mut f, &device)
+        .unwrap_or_else(|e| panic!("jais load: {e}"));
+    let js_ref = reference_jais_logits(
+        &ct,
+        &mut f,
+        &tokens,
+        JaisRefOpts {
+            alibi_max_bias: 8.0,
+            use_inv_head_dim_scale: true,
+            use_ffn_gate_bias: true,
+            use_qkv_bias: true,
+            add_bogus_rope: false,
+        },
+    );
+    let mut js_kv = js_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let js_out = js_model
+        .forward_last_logits(&mut js_kv, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&js_out, &js_ref) < tol,
+        "jais prefill diff={}",
+        max_diff(&js_out, &js_ref)
+    );
+    let mut js_dec_kv = js_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let _ = js_model
+        .forward_last_logits(&mut js_dec_kv, &tokens[..4], 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let js_dec_out = js_model
+        .forward_last_logits(&mut js_dec_kv, &tokens[4..], 4)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&js_dec_out, &js_ref) < tol,
+        "jais decode ALiBi diff={}",
+        max_diff(&js_dec_out, &js_ref)
+    );
+    for (label, opts) in [
+        (
+            "no-alibi",
+            JaisRefOpts {
+                alibi_max_bias: 0.0,
+                use_inv_head_dim_scale: true,
+                use_ffn_gate_bias: true,
+                use_qkv_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "sqrt-scale-instead-of-inv-head-dim",
+            JaisRefOpts {
+                alibi_max_bias: 8.0,
+                use_inv_head_dim_scale: false,
+                use_ffn_gate_bias: true,
+                use_qkv_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-ffn-gate-bias",
+            JaisRefOpts {
+                alibi_max_bias: 8.0,
+                use_inv_head_dim_scale: true,
+                use_ffn_gate_bias: false,
+                use_qkv_bias: true,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "no-qkv-bias",
+            JaisRefOpts {
+                alibi_max_bias: 8.0,
+                use_inv_head_dim_scale: true,
+                use_ffn_gate_bias: true,
+                use_qkv_bias: false,
+                add_bogus_rope: false,
+            },
+        ),
+        (
+            "with-rope",
+            JaisRefOpts {
+                alibi_max_bias: 8.0,
+                use_inv_head_dim_scale: true,
+                use_ffn_gate_bias: true,
+                use_qkv_bias: true,
+                add_bogus_rope: true,
+            },
+        ),
+    ] {
+        let wrong = reference_jais_logits(&ct, &mut f, &tokens, opts);
+        assert!(
+            max_diff(&js_out, &wrong) > 1e-2,
+            "jais {label} did not diverge: {}",
+            max_diff(&js_out, &wrong)
+        );
+    }
+    let s0 = GqaStage::from_gguf_stage(
+        "jais",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 0,
+            stage_count: 2,
+            start_layer: 0,
+            end_layer: 1,
+            owns_embedding: true,
+            owns_lm_head: false,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let s1 = GqaStage::from_gguf_stage(
+        "jais",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 1,
+            stage_count: 2,
+            start_layer: 1,
+            end_layer: 2,
+            owns_embedding: false,
+            owns_lm_head: true,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut kv0 = s0.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let mut kv1 = s1.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let h0 = s0
+        .forward_tokens_to_hidden(&mut kv0, &tokens, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let h1 = s1
+        .forward_hidden_to_hidden(&mut kv1, &h0, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let j_logits = s1
+        .project_last_logits(&h1)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&j_logits, &js_ref) < tol,
+        "jais stage diff={}",
+        max_diff(&j_logits, &js_ref)
+    );
+    let js_loaded = LoadedGgufModel::load_with_backend(&js_path, KvBackend::Legacy)
+        .unwrap_or_else(|e| panic!("jais engine load: {e}"));
+    assert_eq!(js_loaded.arch, "jais");
+
+    // 4. Fail-closed validation guards (14 cases).
+    for (name, cfg, substr) in [
+        (
+            "sc-no-pos.gguf",
+            StarcoderCfg {
+                omit_pos_embd: true,
+                omit_qkv_bias: false,
+                omit_wo_bias: false,
+                omit_ffn_up_bias: false,
+                omit_ffn_down_bias: false,
+            },
+            "starcoder requires position_embd.weight",
+        ),
+        (
+            "sc-no-qkv-bias.gguf",
+            StarcoderCfg {
+                omit_pos_embd: false,
+                omit_qkv_bias: true,
+                omit_wo_bias: false,
+                omit_ffn_up_bias: false,
+                omit_ffn_down_bias: false,
+            },
+            "starcoder requires blk.0.attn_qkv.bias",
+        ),
+        (
+            "sc-no-wo-bias.gguf",
+            StarcoderCfg {
+                omit_pos_embd: false,
+                omit_qkv_bias: false,
+                omit_wo_bias: true,
+                omit_ffn_up_bias: false,
+                omit_ffn_down_bias: false,
+            },
+            "starcoder requires blk.0.attn_output.bias",
+        ),
+        (
+            "sc-no-up-bias.gguf",
+            StarcoderCfg {
+                omit_pos_embd: false,
+                omit_qkv_bias: false,
+                omit_wo_bias: false,
+                omit_ffn_up_bias: true,
+                omit_ffn_down_bias: false,
+            },
+            "starcoder requires blk.0.ffn_up.bias",
+        ),
+        (
+            "sc-no-down-bias.gguf",
+            StarcoderCfg {
+                omit_pos_embd: false,
+                omit_qkv_bias: false,
+                omit_wo_bias: false,
+                omit_ffn_up_bias: false,
+                omit_ffn_down_bias: true,
+            },
+            "starcoder requires blk.0.ffn_down.bias",
+        ),
+    ] {
+        let p = dir.join(name);
+        write_synthetic_starcoder_gguf(&p, cfg);
+        let mut f = std::fs::File::open(&p).unwrap_or_else(|e| panic!("{e}"));
+        let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+        let err = GqaModel::from_gguf("starcoder", &ct, &mut f, &device)
+            .err()
+            .unwrap_or_else(|| panic!("{name}: expected error containing '{substr}'"));
+        assert!(err.to_string().contains(substr), "{name}: got '{err}'");
+    }
+
+    for (name, cfg, substr) in [
+        (
+            "bl-no-emb-w.gguf",
+            BloomCfg {
+                omit_embd_norm_w: true,
+                omit_embd_norm_b: false,
+                omit_qkv_bias: false,
+                omit_ffn_up_bias: false,
+            },
+            "token_embd_norm.weight",
+        ),
+        (
+            "bl-no-emb-b.gguf",
+            BloomCfg {
+                omit_embd_norm_w: false,
+                omit_embd_norm_b: true,
+                omit_qkv_bias: false,
+                omit_ffn_up_bias: false,
+            },
+            "token_embd_norm.bias",
+        ),
+        (
+            "bl-no-qkv-bias.gguf",
+            BloomCfg {
+                omit_embd_norm_w: false,
+                omit_embd_norm_b: false,
+                omit_qkv_bias: true,
+                omit_ffn_up_bias: false,
+            },
+            "bloom requires blk.0.attn_qkv.bias",
+        ),
+        (
+            "bl-no-up-bias.gguf",
+            BloomCfg {
+                omit_embd_norm_w: false,
+                omit_embd_norm_b: false,
+                omit_qkv_bias: false,
+                omit_ffn_up_bias: true,
+            },
+            "bloom requires blk.0.ffn_up.bias",
+        ),
+    ] {
+        let p = dir.join(name);
+        write_synthetic_bloom_gguf(&p, cfg);
+        let mut f = std::fs::File::open(&p).unwrap_or_else(|e| panic!("{e}"));
+        let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+        let err = GqaModel::from_gguf("bloom", &ct, &mut f, &device)
+            .err()
+            .unwrap_or_else(|| panic!("{name}: expected error containing '{substr}'"));
+        assert!(err.to_string().contains(substr), "{name}: got '{err}'");
+    }
+
+    for (name, cfg, substr) in [
+        (
+            "js-neg-alibi.gguf",
+            JaisCfg {
+                max_alibi_bias: Some(-1.0),
+                omit_output_weight: false,
+                omit_gate_bias: false,
+                omit_up_bias: false,
+                omit_down_bias: false,
+            },
+            "invalid jais.attention.max_alibi_bias=-1",
+        ),
+        (
+            "js-no-out.gguf",
+            JaisCfg {
+                max_alibi_bias: Some(8.0),
+                omit_output_weight: true,
+                omit_gate_bias: false,
+                omit_up_bias: false,
+                omit_down_bias: false,
+            },
+            "jais requires output.weight",
+        ),
+        (
+            "js-no-gate-bias.gguf",
+            JaisCfg {
+                max_alibi_bias: Some(8.0),
+                omit_output_weight: false,
+                omit_gate_bias: true,
+                omit_up_bias: false,
+                omit_down_bias: false,
+            },
+            "jais requires blk.0.ffn_gate.bias",
+        ),
+        (
+            "js-no-up-bias.gguf",
+            JaisCfg {
+                max_alibi_bias: Some(8.0),
+                omit_output_weight: false,
+                omit_gate_bias: false,
+                omit_up_bias: true,
+                omit_down_bias: false,
+            },
+            "jais requires blk.0.ffn_up.bias",
+        ),
+        (
+            "js-no-down-bias.gguf",
+            JaisCfg {
+                max_alibi_bias: Some(8.0),
+                omit_output_weight: false,
+                omit_gate_bias: false,
+                omit_up_bias: false,
+                omit_down_bias: true,
+            },
+            "jais requires blk.0.ffn_down.bias",
+        ),
+    ] {
+        let p = dir.join(name);
+        write_synthetic_jais_gguf(&p, cfg);
+        let mut f = std::fs::File::open(&p).unwrap_or_else(|e| panic!("{e}"));
+        let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+        let err = GqaModel::from_gguf("jais", &ct, &mut f, &device)
+            .err()
+            .unwrap_or_else(|| panic!("{name}: expected error containing '{substr}'"));
+        assert!(err.to_string().contains(substr), "{name}: got '{err}'");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

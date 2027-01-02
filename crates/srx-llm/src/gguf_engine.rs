@@ -134,6 +134,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "step35"
             | "laguna"
             | "gpt2"
+            | "starcoder"
+            | "bloom"
+            | "jais"
     )
 }
 
@@ -1712,6 +1715,9 @@ fn load_weights_on_device(
         "step35" => Some("step35"),
         "laguna" => Some("laguna"),
         "gpt2" => Some("gpt2"),
+        "starcoder" => Some("starcoder"),
+        "bloom" => Some("bloom"),
+        "jais" => Some("jais"),
         _ => None,
     };
     let n_expert = prefix
@@ -1801,6 +1807,9 @@ fn load_weights_on_device(
                     | "step35"
                     | "laguna"
                     | "gpt2"
+                    | "starcoder"
+                    | "bloom"
+                    | "jais"
             )
             || n_expert > 1)
     {
