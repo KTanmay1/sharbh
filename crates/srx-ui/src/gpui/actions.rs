@@ -947,7 +947,7 @@ impl SharbhDesktopView {
             "Open Diff Review" => {
                 self.set_drawer_view(srx_kit::ToolId::Review, Some(ReviewSubTab::Diff));
                 self.inspector_open = true;
-                let _ = self.load_selected_worktree_diff_via_daemon(false);
+                let _ = self.load_active_session_diff();
             }
             "Review: Toggle Auto-Verified Drawer" => {
                 self.inspector_open = true;

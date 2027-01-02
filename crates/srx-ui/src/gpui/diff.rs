@@ -10,6 +10,130 @@ use srx_kit::{
 };
 use srx_proto::{ChangeId, WorktreeApplyPatchReq, WorktreeDiffReq};
 
+fn is_safe_diff_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 128
+        && session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn read_regular_diff_capped(
+    path: &std::path::Path,
+    cap: usize,
+    label: &str,
+) -> Option<(Vec<u8>, bool)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let limit = u64::try_from(cap.saturating_add(1)).ok()?;
+    let bytes = srx_sys::read_regular_file_capped(path, limit, label).ok()?;
+    let truncated = bytes.len() > cap;
+    let slice = if truncated { &bytes[..cap] } else { &bytes };
+    Some((slice.to_vec(), truncated))
+}
+
+fn list_restore_point_diffs(
+    state_dir: &std::path::Path,
+    session_id: &str,
+) -> Vec<std::path::PathBuf> {
+    let dir = state_dir.join("restore-points");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let prefix = format!("{session_id}-");
+    let mut rows: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&prefix) || !name.ends_with(".diff") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        rows.push((mtime, name, path));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    rows.into_iter().map(|(_, _, path)| path).collect()
+}
+
+fn read_cuj1_patch_diff(state_dir: &std::path::Path, session_id: &str) -> Option<(String, bool)> {
+    let path = state_dir.join("cuj1").join(session_id).join("patch.diff");
+    let (bytes, truncated) =
+        read_regular_diff_capped(&path, MAX_WORKTREE_DIFF_BYTES, "cuj1-patch-diff")?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.trim().is_empty()).then_some((text, truncated))
+}
+
+fn read_restore_point_diffs(
+    state_dir: &std::path::Path,
+    session_id: &str,
+    newest_only: bool,
+) -> Option<(String, bool)> {
+    let paths = list_restore_point_diffs(state_dir, session_id);
+    if paths.is_empty() {
+        return None;
+    }
+    if newest_only {
+        let latest = paths.last()?;
+        let (bytes, truncated) =
+            read_regular_diff_capped(latest, MAX_WORKTREE_DIFF_BYTES, "restore-point-diff")?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        return (!text.trim().is_empty()).then_some((text, truncated));
+    }
+    let mut combined = String::new();
+    let mut truncated = false;
+    for path in paths {
+        let remaining = MAX_WORKTREE_DIFF_BYTES.saturating_sub(combined.len());
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        let Some((bytes, file_trunc)) =
+            read_regular_diff_capped(&path, remaining, "restore-point-diff")
+        else {
+            continue;
+        };
+        let piece = String::from_utf8_lossy(&bytes);
+        if piece.trim().is_empty() {
+            continue;
+        }
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&piece);
+        if file_trunc {
+            truncated = true;
+            break;
+        }
+    }
+    (!combined.trim().is_empty()).then_some((combined, truncated))
+}
+
+pub(crate) fn read_cuj1_session_diff_bytes(
+    state_dir: &std::path::Path,
+    session_id: &str,
+    scope: DiffScopeMode,
+) -> Option<(String, bool)> {
+    if !is_safe_diff_session_id(session_id) {
+        return None;
+    }
+    match scope {
+        DiffScopeMode::LastTurnOnly => read_cuj1_patch_diff(state_dir, session_id)
+            .or_else(|| read_restore_point_diffs(state_dir, session_id, true)),
+        DiffScopeMode::CumulativeUnreviewed => {
+            read_restore_point_diffs(state_dir, session_id, false)
+                .or_else(|| read_cuj1_patch_diff(state_dir, session_id))
+        }
+    }
+}
+
 impl SharbhDesktopView {
     pub(crate) fn active_worktree_id(&self) -> Option<String> {
         self.selected_worktree.clone().or_else(|| {
@@ -190,6 +314,36 @@ impl SharbhDesktopView {
         count
     }
 
+    /// Loads live unified diff text for the active session (`cuj1/<sid>/patch.diff` or
+    /// `restore-points/<sid>-*.diff` according to `shell.diff_review.scope`), falling back
+    /// to the selected worktree diff when available, or clearing stale hunks cleanly.
+    pub fn load_active_session_diff(&mut self) -> Result<usize, SurfaceError> {
+        if let (Some(sd), Some(sid)) = (
+            self.shell.daemon_state_dir(),
+            self.oc.active_session_id.as_deref(),
+        ) && let Some((raw, truncated)) =
+            read_cuj1_session_diff_bytes(&sd, sid, self.shell.diff_review.scope)
+        {
+            let count = self.load_unified_diff(&raw);
+            self.diff_truncated |= truncated;
+            if self.diff_truncated {
+                self.status_message = format!("Loaded {count} diff hunks (truncated).");
+            }
+            return Ok(count);
+        }
+        if self.active_worktree_id().is_some() {
+            return self.load_selected_worktree_diff_via_daemon(false);
+        }
+        self.shell.diff_review.hunks.clear();
+        self.hunk_headers.clear();
+        self.diff_truncated = false;
+        self.last_rejected_patches.clear();
+        self.selected_hunk_index = 0;
+        self.mark_region_dirty(PartRegion::DiffDrawer);
+        self.status_message = "No changes found for active session.".to_owned();
+        Ok(0)
+    }
+
     /// Loads `git diff` from the selected worktree path (read-only, hardened config).
     pub fn load_selected_worktree_diff(&mut self) -> Result<usize, SurfaceError> {
         self.load_selected_worktree_diff_via_daemon(false)
@@ -245,10 +399,15 @@ impl SharbhDesktopView {
         };
         match self.shell.dispatch_intent(UiIntent::SetDiffScope(next)) {
             Ok(_) => {
-                self.status_message = match next {
+                let scope_msg = match next {
                     DiffScopeMode::LastTurnOnly => "Diff scope: Last Turn.".to_owned(),
                     DiffScopeMode::CumulativeUnreviewed => "Diff scope: All Unreviewed.".to_owned(),
                 };
+                self.status_message = scope_msg.clone();
+                if self.shell.daemon_state_dir().is_some() {
+                    let _ = self.load_active_session_diff();
+                    self.status_message = scope_msg;
+                }
                 next
             }
             Err(_) => {

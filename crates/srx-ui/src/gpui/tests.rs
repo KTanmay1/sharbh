@@ -19414,3 +19414,159 @@ fn zed_phase49_font_zoom_and_tab_cycle_shortcuts() -> Result<(), Box<dyn std::er
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn desktop_load_active_session_diff_reads_cuj1_patch_restore_points_and_rejects_symlinks() {
+    let base = std::env::temp_dir().join(format!(
+        "srx-ui-session-diff-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let sid = "sess_ui_alpha-1";
+    let cuj1_dir = base.join("cuj1").join(sid);
+    let rp_dir = base.join("restore-points");
+    std::fs::create_dir_all(&cuj1_dir).expect("create cuj1 dir");
+    std::fs::create_dir_all(&rp_dir).expect("create restore-points dir");
+
+    let patch_diff = "\
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,1 +1,1 @@
+-fn a() {}
++fn b() {}
+";
+    let rp1 = "\
+diff --git a/src/one.rs b/src/one.rs
+--- a/src/one.rs
++++ b/src/one.rs
+@@ -1,1 +1,1 @@
+-let x = 1;
++let x = 2;
+";
+    let rp2 = "\
+diff --git a/src/two.rs b/src/two.rs
+--- a/src/two.rs
++++ b/src/two.rs
+@@ -1,1 +1,1 @@
+-let y = 1;
++let y = 2;
+";
+    std::fs::write(cuj1_dir.join("patch.diff"), patch_diff).expect("write patch");
+    std::fs::write(rp_dir.join(format!("{sid}-001.diff")), rp1).expect("write rp1");
+    std::fs::write(rp_dir.join(format!("{sid}-002.diff")), rp2).expect("write rp2");
+    std::fs::write(rp_dir.join("other-001.diff"), patch_diff).expect("write unrelated rp");
+
+    let mut view = SharbhDesktopView::new(Some(base.clone()), false, ThemeId::SharbhDark, false);
+    view.oc.active_session_id = Some(sid.to_owned());
+
+    let last_count = view.load_active_session_diff().expect("load last turn");
+    assert_eq!(last_count, 1);
+    assert_eq!(view.shell.diff_review.hunks[0].path, "src/main.rs");
+
+    assert_eq!(
+        view.toggle_diff_scope(),
+        DiffScopeMode::CumulativeUnreviewed
+    );
+    assert_eq!(view.status_message, "Diff scope: All Unreviewed.");
+    let paths: Vec<&str> = view
+        .shell
+        .diff_review
+        .hunks
+        .iter()
+        .map(|h| h.path.as_str())
+        .collect();
+    assert!(paths.contains(&"src/one.rs"));
+    assert!(paths.contains(&"src/two.rs"));
+    assert_eq!(paths.len(), 2);
+
+    // Unsafe session IDs and symlinks must be refused.
+    let escape_target = base.join("escape.diff");
+    std::fs::write(&escape_target, patch_diff).expect("write escape");
+    assert!(
+        crate::gpui::diff::read_cuj1_session_diff_bytes(
+            &base,
+            "../escape",
+            DiffScopeMode::LastTurnOnly
+        )
+        .is_none()
+    );
+    #[cfg(unix)]
+    {
+        let sym_sid = "sess_ui_sym";
+        let sym_dir = base.join("cuj1").join(sym_sid);
+        std::fs::create_dir_all(&sym_dir).expect("create sym dir");
+        std::os::unix::fs::symlink(&escape_target, sym_dir.join("patch.diff"))
+            .expect("create patch symlink");
+        std::os::unix::fs::symlink(&escape_target, rp_dir.join(format!("{sym_sid}-001.diff")))
+            .expect("create rp symlink");
+        assert!(
+            crate::gpui::diff::read_cuj1_session_diff_bytes(
+                &base,
+                sym_sid,
+                DiffScopeMode::LastTurnOnly
+            )
+            .is_none()
+        );
+        assert!(
+            crate::gpui::diff::read_cuj1_session_diff_bytes(
+                &base,
+                sym_sid,
+                DiffScopeMode::CumulativeUnreviewed
+            )
+            .is_none()
+        );
+    }
+
+    // Empty session with no worktrees clears stale hunks and returns Ok(0).
+    view.oc.active_session_id = Some("sess_empty".to_owned());
+    let empty_count = view.load_active_session_diff().expect("load empty");
+    assert_eq!(empty_count, 0);
+    assert!(view.shell.diff_review.hunks.is_empty());
+    assert!(!view.diff_truncated);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn desktop_diff_slash_command_opens_review_drawer_and_hydrates_session_diff() {
+    let base = std::env::temp_dir().join(format!(
+        "srx-ui-slash-diff-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let sid = "sess_slash_diff";
+    let cuj1_dir = base.join("cuj1").join(sid);
+    std::fs::create_dir_all(&cuj1_dir).expect("create cuj1 dir");
+    std::fs::write(
+        cuj1_dir.join("patch.diff"),
+        "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,1 +1,1 @@
+-pub fn old() {}
++pub fn new() {}
+",
+    )
+    .expect("write patch");
+
+    let mut view = SharbhDesktopView::new(Some(base.clone()), false, ThemeId::SharbhDark, false);
+    view.oc.active_session_id = Some(sid.to_owned());
+    view.oc.chat_composer.input = "/diff".to_owned();
+    view.submit_chat_composer_live();
+
+    assert!(view.inspector_open);
+    assert_eq!(view.active_drawer_tool, srx_kit::ToolId::Review);
+    assert_eq!(view.review_sub_tab, ReviewSubTab::Diff);
+    assert_eq!(view.shell.diff_review.hunks.len(), 1);
+    assert_eq!(view.shell.diff_review.hunks[0].path, "src/lib.rs");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -1411,8 +1411,20 @@ impl SharbhDesktopView {
                     }
                     return;
                 }
+                "/diff" => {
+                    self.set_drawer_view(
+                        srx_kit::ToolId::Review,
+                        Some(crate::gpui_app::ReviewSubTab::Diff),
+                    );
+                    self.inspector_open = true;
+                    let _ = self.load_active_session_diff();
+                    return;
+                }
                 "/review" => {
                     self.toggle_inspector(Some(srx_kit::ToolId::Review));
+                    if self.inspector_open {
+                        let _ = self.load_active_session_diff();
+                    }
                     return;
                 }
                 "/machines" => {
@@ -2029,6 +2041,9 @@ impl SharbhDesktopView {
                                 view.status_message = "Updated read-only /btw sidecar.".to_owned();
                             } else if adopt {
                                 view.status_message = format!("Sent prompt to {sid}.");
+                                let saved_status = view.status_message.clone();
+                                let _ = view.load_active_session_diff();
+                                view.status_message = saved_status;
                             }
                         }
                         Err(e) => {
@@ -2089,6 +2104,9 @@ impl SharbhDesktopView {
                             view.chat_timeline.clear();
                             view.chat_turn_streamed_delta = false;
                             view.status_message = format!("Synced session {sid}.");
+                            let saved_status = view.status_message.clone();
+                            let _ = view.load_active_session_diff();
+                            view.status_message = saved_status;
                         }
                     }
                     Err(e) => {
@@ -2198,6 +2216,9 @@ impl SharbhDesktopView {
                                         view.oc.nodes = n;
                                     }
                                     view.status_message = format!("Sent prompt to {sid}.");
+                                    let saved_status = view.status_message.clone();
+                                    let _ = view.load_active_session_diff();
+                                    view.status_message = saved_status;
                                 }
                                 if let Some(s) = sessions {
                                     view.oc.sessions = s;
@@ -3488,6 +3509,7 @@ fn is_reserved_desktop_slash(cmd: &str) -> bool {
             | "/sessions"
             | "/pins"
             | "/pin"
+            | "/diff"
             | "/review"
             | "/machines"
             | "/pair"

@@ -710,9 +710,7 @@ fn render_diff_body(
                     .text_color(rgba8(chrome.fg_secondary))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let res = this
-                            .load_selected_worktree_diff_via_daemon(false)
-                            .map(|_| ());
+                        let res = this.load_active_session_diff().map(|_| ());
                         this.apply_action_status(res);
                         cx.notify();
                     }))
