@@ -7,8 +7,9 @@
 use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
-    ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder, px,
 };
 use srx_editor::outliner::{
     BlockPreview, BlockTree, CleanExportFormat, DocumentGrammar, InlineSpan, block_ancestor_chain,
@@ -127,6 +128,11 @@ pub struct DesktopOutlinerState {
     pub active_live_embeds: usize,
     pub cached_ns_hierarchy: srx_editor::outliner::NamespaceHierarchy,
     pub cached_alias_mentions: Vec<srx_editor::outliner::UnlinkedAliasMention>,
+    pub completion_menu_idx: usize,
+    pub completion_dismissed_at: Option<(usize, usize)>,
+    pub history_back: Vec<String>,
+    pub history_forward: Vec<String>,
+    pub recent_pages: Vec<String>,
 }
 
 impl Default for DesktopOutlinerState {
@@ -204,6 +210,11 @@ impl Default for DesktopOutlinerState {
             active_live_embeds: 0,
             cached_ns_hierarchy: srx_editor::outliner::NamespaceHierarchy::default(),
             cached_alias_mentions: Vec::new(),
+            completion_menu_idx: 0,
+            completion_dismissed_at: None,
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+            recent_pages: Vec::new(),
         }
     }
 }
@@ -1333,6 +1344,7 @@ impl DesktopOutlinerState {
         self.hydrate_local_vault_transclusions();
         self.cached_ns_hierarchy = self.active_namespace_hierarchy();
         self.cached_alias_mentions = self.find_unlinked_alias_mentions_in_vault();
+        self.reset_completion_menu();
     }
 
     /// Returns the raw content slice of the currently focused block.
@@ -1345,6 +1357,7 @@ impl DesktopOutlinerState {
 
     /// Focuses `idx` and positions the caret at the end of the block body.
     pub fn focus_block(&mut self, idx: usize) {
+        self.reset_completion_menu();
         if self.block_tree.blocks.is_empty() {
             self.focused_block_idx = 0;
             self.cursor_byte_in_block = 0;
@@ -2118,6 +2131,7 @@ impl DesktopOutlinerState {
         self.apply_outliner_edit(edit)?;
         self.cursor_byte_in_block = self.cursor_byte_in_block.saturating_add(text.len());
         self.clamp_cursor_to_focused_block();
+        self.reset_completion_menu();
         Ok(())
     }
 
@@ -2148,6 +2162,7 @@ impl DesktopOutlinerState {
             self.focused_block_idx = prev_idx;
             self.cursor_byte_in_block = prev_len;
             self.clamp_cursor_to_focused_block();
+            self.reset_completion_menu();
             return Ok(());
         }
         let block = &self.block_tree.blocks[self.focused_block_idx];
@@ -2165,6 +2180,7 @@ impl DesktopOutlinerState {
         self.apply_outliner_edit(edit)?;
         self.cursor_byte_in_block = prev_off;
         self.clamp_cursor_to_focused_block();
+        self.reset_completion_menu();
         Ok(())
     }
 
@@ -2465,6 +2481,206 @@ impl DesktopOutlinerState {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Resets completion popup selection and dismissal state.
+    pub fn reset_completion_menu(&mut self) {
+        self.completion_menu_idx = 0;
+        self.completion_dismissed_at = None;
+    }
+
+    fn active_completion_trigger(&self) -> Option<(usize, usize)> {
+        if let Some((pos, _, cmds)) = self.active_slash_suggestions()
+            && !cmds.is_empty()
+        {
+            return Some((self.focused_block_idx, pos));
+        }
+        if let Some((pos, _, cands)) = self.active_wikilink_suggestions()
+            && !cands.is_empty()
+        {
+            return Some((self.focused_block_idx, pos));
+        }
+        if let Some((pos, _, refs)) = self.active_block_ref_suggestions()
+            && !refs.is_empty()
+        {
+            return Some((self.focused_block_idx, pos));
+        }
+        if let Some((pos, _, tags)) = self.active_tag_suggestions()
+            && !tags.is_empty()
+        {
+            return Some((self.focused_block_idx, pos));
+        }
+        None
+    }
+
+    /// Returns `true` when an autocomplete popup is active and not dismissed at the current trigger.
+    pub fn is_completion_menu_visible(&self) -> bool {
+        let Some(trigger) = self.active_completion_trigger() else {
+            return false;
+        };
+        self.completion_dismissed_at != Some(trigger)
+    }
+
+    /// Returns the capped item count (`<= 8`) of the visible autocomplete popup, or `0`.
+    pub fn active_completion_len(&self) -> usize {
+        if !self.is_completion_menu_visible() {
+            return 0;
+        }
+        if let Some((_, _, cmds)) = self.active_slash_suggestions() {
+            return cmds.len().min(8);
+        }
+        if let Some((_, _, cands)) = self.active_wikilink_suggestions() {
+            return cands.len().min(8);
+        }
+        if let Some((_, _, refs)) = self.active_block_ref_suggestions() {
+            return refs.len().min(8);
+        }
+        if let Some((_, _, tags)) = self.active_tag_suggestions() {
+            return tags.len().min(8);
+        }
+        0
+    }
+
+    /// Moves the highlighted autocomplete item by `delta`, wrapping around the visible popup.
+    pub fn move_completion_selection(&mut self, delta: isize) -> bool {
+        let len = self.active_completion_len();
+        if len == 0 {
+            return false;
+        }
+        let next = (self.completion_menu_idx as isize + delta).rem_euclid(len as isize);
+        self.completion_menu_idx = next as usize;
+        true
+    }
+
+    /// Dismisses the currently visible autocomplete popup at the active trigger position.
+    pub fn dismiss_active_completion(&mut self) -> bool {
+        if !self.is_completion_menu_visible() {
+            return false;
+        }
+        if let Some(trigger) = self.active_completion_trigger() {
+            self.completion_dismissed_at = Some(trigger);
+            return true;
+        }
+        false
+    }
+
+    /// Accepts the currently highlighted autocomplete item and resets popup state.
+    pub fn accept_active_completion(&mut self) -> Result<bool, String> {
+        if !self.is_completion_menu_visible() {
+            return Ok(false);
+        }
+        if let Some((_, _, cmds)) = self.active_slash_suggestions()
+            && !cmds.is_empty()
+        {
+            let idx = self.completion_menu_idx.min(cmds.len().min(8) - 1);
+            let cmd = cmds[idx].command;
+            let applied = self.apply_slash_command(cmd)?;
+            self.reset_completion_menu();
+            return Ok(applied);
+        }
+        if let Some((_, _, cands)) = self.active_wikilink_suggestions()
+            && !cands.is_empty()
+        {
+            let idx = self.completion_menu_idx.min(cands.len().min(8) - 1);
+            let slug = cands[idx].clone();
+            let applied = self.apply_wikilink_completion(&slug)?;
+            self.reset_completion_menu();
+            return Ok(applied);
+        }
+        if let Some((_, _, refs)) = self.active_block_ref_suggestions()
+            && !refs.is_empty()
+        {
+            let idx = self.completion_menu_idx.min(refs.len().min(8) - 1);
+            let uuid = refs[idx].uuid.clone();
+            let applied = self.apply_block_ref_completion(&uuid)?;
+            self.reset_completion_menu();
+            return Ok(applied);
+        }
+        if let Some((_, _, tags)) = self.active_tag_suggestions()
+            && !tags.is_empty()
+        {
+            let idx = self.completion_menu_idx.min(tags.len().min(8) - 1);
+            let tag = tags[idx].clone();
+            let applied = self.apply_tag_completion(&tag)?;
+            self.reset_completion_menu();
+            return Ok(applied);
+        }
+        Ok(false)
+    }
+
+    /// Records a page navigation in the bounded back/forward history (`<= 64`) and MRU recent list (`<= 16`).
+    pub fn record_history_visit(&mut self, next_rel_path: &str) {
+        if !self.active_rel_path.is_empty() && self.active_rel_path != next_rel_path {
+            self.history_back.push(self.active_rel_path.clone());
+            if self.history_back.len() > 64 {
+                self.history_back.remove(0);
+            }
+            self.history_forward.clear();
+        }
+        self.recent_pages
+            .retain(|p| !p.eq_ignore_ascii_case(next_rel_path));
+        self.recent_pages.insert(0, next_rel_path.to_owned());
+        self.recent_pages.truncate(16);
+    }
+
+    /// Pops the previous page from `history_back`, pushing the current page onto `history_forward`.
+    pub fn go_back_rel_path(&mut self) -> Option<String> {
+        let prev = self.history_back.pop()?;
+        if !self.active_rel_path.is_empty() {
+            self.history_forward.push(self.active_rel_path.clone());
+            if self.history_forward.len() > 64 {
+                self.history_forward.remove(0);
+            }
+        }
+        Some(prev)
+    }
+
+    /// Pops the next page from `history_forward`, pushing the current page onto `history_back`.
+    pub fn go_forward_rel_path(&mut self) -> Option<String> {
+        let next = self.history_forward.pop()?;
+        if !self.active_rel_path.is_empty() {
+            self.history_back.push(self.active_rel_path.clone());
+            if self.history_back.len() > 64 {
+                self.history_back.remove(0);
+            }
+        }
+        Some(next)
+    }
+
+    /// Pins a wiki-linked page to `BlockStack` with secret-redacted first-line preview.
+    pub fn pin_slug_to_block_stack(&mut self, slug: &str) {
+        let rel_path = self.resolve_slug_rel_path(slug);
+        let raw_preview = self
+            .vault_root
+            .as_deref()
+            .and_then(|root| Self::safe_read_vault_file(root, &rel_path).ok().flatten())
+            .and_then(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(str::to_owned)
+            });
+        let preview_redacted = match raw_preview {
+            Some(line) => {
+                if matches!(
+                    LinearSecretMatcher::default().scan(line.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                ) {
+                    "[redacted secret]".to_owned()
+                } else {
+                    line.chars().take(120).collect()
+                }
+            }
+            None => format!("Page: {slug}"),
+        };
+        self.block_stack.push_dedup(BlockStackRef {
+            slug: slug.to_owned(),
+            rel_path,
+            ord: 0,
+            explicit_uuid: None,
+            title: slug.to_owned(),
+            preview_redacted,
+        });
     }
 
     /// Returns active `((...` block-reference autocomplete candidates (skipping secret notes).
@@ -3504,6 +3720,50 @@ pub fn render_outliner_stage(
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .child(
+                    div()
+                        .id("outliner-hist-back-btn")
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(if state.history_back.is_empty() {
+                            chrome.fg_muted
+                        } else {
+                            chrome.fg_primary
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate_outliner_back();
+                            cx.notify();
+                        }))
+                        .child("<"),
+                )
+                .child(
+                    div()
+                        .id("outliner-hist-fwd-btn")
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(if state.history_forward.is_empty() {
+                            chrome.fg_muted
+                        } else {
+                            chrome.fg_primary
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate_outliner_forward();
+                            cx.notify();
+                        }))
+                        .child(">"),
+                )
                 .child(
                     div()
                         .text_sm()
@@ -4704,8 +4964,10 @@ pub fn render_outliner_stage(
             }
             row = row.child(line);
 
-            if focused && editing_block && !kiosk {
+            if focused && editing_block && !kiosk && state.is_completion_menu_visible() {
                 if let Some((_pos, _filter, cmds)) = state.active_slash_suggestions() {
+                    let count = cmds.len().min(8);
+                    let sel = state.completion_menu_idx.min(count.saturating_sub(1));
                     let mut menu = div()
                         .id("outliner-slash-menu")
                         .flex()
@@ -4716,20 +4978,27 @@ pub fn render_outliner_stage(
                         .py_1();
                     for (cidx, cmd) in cmds.into_iter().take(8).enumerate() {
                         let cmd_name = cmd.command;
+                        let selected = cidx == sel;
                         menu = menu.child(
                             div()
                                 .id(SharedString::from(format!("outliner-slash-{cidx}")))
                                 .px_2()
                                 .py_0p5()
                                 .rounded(px(chip_r))
-                                .bg(rgba8(chrome.bg_canvas))
+                                .bg(rgba8(if selected {
+                                    chrome.bg_selection
+                                } else {
+                                    chrome.bg_canvas
+                                }))
                                 .border_1()
                                 .border_color(rgba8(chrome.accent_primary))
+                                .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .text_xs()
                                 .text_color(rgba8(chrome.fg_primary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.outliner.apply_slash_command(cmd_name);
+                                    this.outliner.reset_completion_menu();
                                     cx.stop_propagation();
                                     cx.notify();
                                 }))
@@ -4738,6 +5007,8 @@ pub fn render_outliner_stage(
                     }
                     row = row.child(menu);
                 } else if let Some((_pos, _q, cands)) = state.active_wikilink_suggestions() {
+                    let count = cands.len().min(8);
+                    let sel = state.completion_menu_idx.min(count.saturating_sub(1));
                     let mut menu = div()
                         .id("outliner-wikilink-menu")
                         .flex()
@@ -4748,20 +5019,27 @@ pub fn render_outliner_stage(
                         .py_1();
                     for (cidx, cand) in cands.into_iter().take(8).enumerate() {
                         let cand_slug = cand.clone();
+                        let selected = cidx == sel;
                         menu = menu.child(
                             div()
                                 .id(SharedString::from(format!("outliner-wl-{cidx}")))
                                 .px_2()
                                 .py_0p5()
                                 .rounded(px(chip_r))
-                                .bg(rgba8(chrome.bg_canvas))
+                                .bg(rgba8(if selected {
+                                    chrome.bg_selection
+                                } else {
+                                    chrome.bg_canvas
+                                }))
                                 .border_1()
                                 .border_color(rgba8(chrome.accent_primary))
+                                .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .text_xs()
                                 .text_color(rgba8(chrome.accent_primary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.outliner.apply_wikilink_completion(&cand_slug);
+                                    this.outliner.reset_completion_menu();
                                     cx.stop_propagation();
                                     cx.notify();
                                 }))
@@ -4770,6 +5048,8 @@ pub fn render_outliner_stage(
                     }
                     row = row.child(menu);
                 } else if let Some((_pos, _q, refs)) = state.active_block_ref_suggestions() {
+                    let count = refs.len().min(8);
+                    let sel = state.completion_menu_idx.min(count.saturating_sub(1));
                     let mut menu = div()
                         .id("outliner-blockref-menu")
                         .flex()
@@ -4780,20 +5060,27 @@ pub fn render_outliner_stage(
                         .py_1();
                     for (cidx, r) in refs.into_iter().take(8).enumerate() {
                         let uuid = r.uuid.clone();
+                        let selected = cidx == sel;
                         menu = menu.child(
                             div()
                                 .id(SharedString::from(format!("outliner-bref-{cidx}")))
                                 .px_2()
                                 .py_0p5()
                                 .rounded(px(chip_r))
-                                .bg(rgba8(chrome.bg_canvas))
+                                .bg(rgba8(if selected {
+                                    chrome.bg_selection
+                                } else {
+                                    chrome.bg_canvas
+                                }))
                                 .border_1()
                                 .border_color(rgba8(chrome.accent_primary))
+                                .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .text_xs()
                                 .text_color(rgba8(chrome.accent_primary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.outliner.apply_block_ref_completion(&uuid);
+                                    this.outliner.reset_completion_menu();
                                     cx.stop_propagation();
                                     cx.notify();
                                 }))
@@ -4802,6 +5089,8 @@ pub fn render_outliner_stage(
                     }
                     row = row.child(menu);
                 } else if let Some((_pos, _q, tags)) = state.active_tag_suggestions() {
+                    let count = tags.len().min(8);
+                    let sel = state.completion_menu_idx.min(count.saturating_sub(1));
                     let mut menu = div()
                         .id("outliner-tag-menu")
                         .flex()
@@ -4812,20 +5101,27 @@ pub fn render_outliner_stage(
                         .py_1();
                     for (cidx, tag) in tags.into_iter().take(8).enumerate() {
                         let t = tag.clone();
+                        let selected = cidx == sel;
                         menu = menu.child(
                             div()
                                 .id(SharedString::from(format!("outliner-tag-{cidx}")))
                                 .px_2()
                                 .py_0p5()
                                 .rounded(px(chip_r))
-                                .bg(rgba8(chrome.bg_canvas))
+                                .bg(rgba8(if selected {
+                                    chrome.bg_selection
+                                } else {
+                                    chrome.bg_canvas
+                                }))
                                 .border_1()
                                 .border_color(rgba8(chrome.accent_primary))
+                                .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .text_xs()
                                 .text_color(rgba8(chrome.accent_primary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.outliner.apply_tag_completion(&t);
+                                    this.outliner.reset_completion_menu();
                                     cx.stop_propagation();
                                     cx.notify();
                                 }))
@@ -5259,11 +5555,21 @@ fn render_inline_spans(
                         .bg(rgba8(chrome.bg_recessed))
                         .text_color(rgba8(chrome.accent_primary))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_outliner_slug(&t, None);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                if ev.modifiers.shift {
+                                    this.outliner.pin_slug_to_block_stack(&t);
+                                    this.inspector_open = true;
+                                    this.active_drawer_tool = srx_kit::ToolId::BlockStack;
+                                    this.status_message = format!("Pinned [[{t}]] to BlockStack.");
+                                } else {
+                                    this.open_outliner_slug(&t, None);
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
                         .child(format!("[[{target}]]")),
                 );
             }
@@ -7319,6 +7625,67 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         assert!(tags.iter().any(|t| t == "card"));
         assert_eq!(st.apply_tag_completion("card").ok(), Some(true));
         assert!(st.source_text.contains("#card "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpui_completion_keyboard_nav_history_and_shift_pin_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-gpui-w45-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("safe.md"), "- Safe page summary\n");
+        let fake_secret = format!("- {}{}\n", "sk_live_", "123456789012345678901234567890");
+        let _ = std::fs::write(pages.join("secret.md"), fake_secret);
+
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
+        st.load_document_from_disk("pages/a.md", "- /\n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = st.focused_block_content().map_or(0, str::len);
+        assert!(st.is_completion_menu_visible());
+        let len = st.active_completion_len();
+        assert!(len >= 2);
+        assert!(st.move_completion_selection(1));
+        assert_eq!(st.completion_menu_idx, 1);
+        assert!(st.dismiss_active_completion());
+        assert!(!st.is_completion_menu_visible());
+        assert_eq!(st.accept_active_completion().ok(), Some(false));
+        st.insert_text_in_focused_block("t")
+            .unwrap_or_else(|e| panic!("insert: {e}"));
+        assert!(st.is_completion_menu_visible());
+        assert_eq!(st.completion_menu_idx, 0);
+        assert_eq!(st.accept_active_completion().ok(), Some(true));
+        assert!(!st.is_completion_menu_visible());
+
+        st.record_history_visit("pages/b.md");
+        st.active_rel_path = "pages/b.md".to_owned();
+        st.record_history_visit("pages/c.md");
+        st.active_rel_path = "pages/c.md".to_owned();
+        assert_eq!(
+            st.recent_pages.first().map(String::as_str),
+            Some("pages/c.md")
+        );
+        assert_eq!(st.go_back_rel_path().as_deref(), Some("pages/b.md"));
+        st.active_rel_path = "pages/b.md".to_owned();
+        assert_eq!(st.go_forward_rel_path().as_deref(), Some("pages/c.md"));
+
+        st.pin_slug_to_block_stack("safe");
+        st.pin_slug_to_block_stack("secret");
+        assert_eq!(st.block_stack.refs.len(), 2);
+        assert_eq!(st.block_stack.refs[0].preview_redacted, "[redacted secret]");
+        assert!(
+            st.block_stack.refs[1]
+                .preview_redacted
+                .contains("Safe page")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

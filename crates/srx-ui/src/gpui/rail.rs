@@ -1062,6 +1062,50 @@ pub fn render_rail(
             );
         }
     }
+    if !view.outliner.recent_pages.is_empty() {
+        logseq_nav = logseq_nav.child(
+            div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgba8(chrome.fg_muted))
+                .child("RECENT"),
+        );
+        for (idx, rel_path) in view.outliner.recent_pages.iter().take(6).enumerate() {
+            let rel = rel_path.clone();
+            let label = rel_path
+                .rsplit('/')
+                .next()
+                .unwrap_or(rel_path.as_str())
+                .strip_suffix(".md")
+                .or_else(|| {
+                    rel_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(rel_path.as_str())
+                        .strip_suffix(".org")
+                })
+                .unwrap_or(rel_path.as_str())
+                .to_owned();
+            logseq_nav = logseq_nav.child(
+                div()
+                    .id(SharedString::from(format!("rail-logseq-recent-{idx}")))
+                    .px(px(row_px))
+                    .py_0p5()
+                    .rounded(px(row_r))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_secondary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_outliner_page_by_rel_path(rel.clone(), None);
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+    }
     if view.outliner.active && !view.outliner.page_list.is_empty() {
         logseq_nav = logseq_nav.child(
             div()

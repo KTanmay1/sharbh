@@ -3205,6 +3205,36 @@ mod unix_web_outliner_live_e2e {
         let ns_unauth = call_one_shot(&server, addr, "GET", "/notes/arch", &[], "");
         assert_strict_zero_js_csp(&ns_unauth, "GET /notes/arch unauth sidebar");
         assert!(!ns_unauth.body.contains("logseq-sb-sec"));
+
+        let jdir = vault.0.join(&persisted.journals_dir);
+        fs::create_dir_all(&jdir).unwrap_or_else(|e| panic!("mkdir journals: {e}"));
+        fs::write(jdir.join("2026_12_30.md"), "- Older stream item\n")
+            .unwrap_or_else(|e| panic!("write old journal: {e}"));
+        fs::write(jdir.join("2026_12_31.md"), "- Newer stream item\n")
+            .unwrap_or_else(|e| panic!("write new journal: {e}"));
+        let jstream_auth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/journals",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&jstream_auth, "GET /journals auth");
+        assert!(
+            jstream_auth
+                .body
+                .contains("<article class=\"journal-day\">")
+        );
+        let p_new = jstream_auth.body.find("2026_12_31").unwrap_or(usize::MAX);
+        let p_old = jstream_auth.body.find("2026_12_30").unwrap_or(usize::MAX);
+        assert!(p_new < p_old, "expected descending journal stream order");
+        assert!(jstream_auth.body.contains("logseq-sb-sec"));
+        let jstream_unauth = call_one_shot(&server, addr, "GET", "/journals", &[], "");
+        assert_strict_zero_js_csp(&jstream_unauth, "GET /journals unauth");
+        assert!(!jstream_unauth.body.contains("journal-day"));
+        assert!(!jstream_unauth.body.contains("logseq-sb-sec"));
+        assert!(!jstream_unauth.body.contains("arch"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

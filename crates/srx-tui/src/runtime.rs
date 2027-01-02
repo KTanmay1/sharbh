@@ -1298,6 +1298,40 @@ pub fn handle_key_event(
                     }
                     return TuiLoopAction::Continue;
                 }
+                KeyCode::Char('<') => {
+                    if let Some(root) = workspace_root {
+                        match app.outliner.go_back(root) {
+                            Ok(Some(_)) => {
+                                refresh_tui_outliner_context(app, workspace_root, bridge);
+                            }
+                            Ok(None) => {
+                                app.outliner.status_banner = Some("No previous page".to_owned());
+                            }
+                            Err(err) => {
+                                app.outliner.status_banner =
+                                    Some(crate::outliner::scrub_tui_text(&err));
+                            }
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('>') => {
+                    if let Some(root) = workspace_root {
+                        match app.outliner.go_forward(root) {
+                            Ok(Some(_)) => {
+                                refresh_tui_outliner_context(app, workspace_root, bridge);
+                            }
+                            Ok(None) => {
+                                app.outliner.status_banner = Some("No forward page".to_owned());
+                            }
+                            Err(err) => {
+                                app.outliner.status_banner =
+                                    Some(crate::outliner::scrub_tui_text(&err));
+                            }
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
                 KeyCode::Char('H') => {
                     if let Some(root) = workspace_root {
                         match app.outliner.open_namespace_parent(root) {

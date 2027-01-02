@@ -304,6 +304,9 @@ pub struct TuiOutlinerState {
     pub query_sort_by: Option<srx_editor::outliner::QueryTableColumn>,
     pub query_sort_desc: bool,
     pub query_columns: Vec<srx_editor::outliner::QueryTableColumn>,
+    pub history_back: Vec<String>,
+    pub history_forward: Vec<String>,
+    pub recent_pages: Vec<String>,
     pub status_banner: Option<String>,
 }
 
@@ -353,6 +356,9 @@ impl Default for TuiOutlinerState {
             query_sort_by: None,
             query_sort_desc: false,
             query_columns: srx_editor::outliner::QueryTableColumn::default_columns(),
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+            recent_pages: Vec::new(),
             status_banner: None,
         }
     }
@@ -716,7 +722,7 @@ impl TuiOutlinerState {
     /// Resolves a Logseq page slug via `page_list` and safe candidate paths, then opens it.
     pub fn open_slug(&mut self, vault_root: &Path, slug: &str) -> Result<String, String> {
         let (rel, text) = self.resolve_slug(vault_root, slug)?;
-        self.open_resolved_page(vault_root, &rel, text);
+        self.open_resolved_page_with_history(vault_root, &rel, text, true);
         Ok(rel)
     }
 
@@ -947,12 +953,65 @@ impl TuiOutlinerState {
         rel_path: &str,
     ) -> Result<String, String> {
         let text = Self::safe_read_vault_file(vault_root, rel_path)?;
-        self.open_resolved_page(vault_root, rel_path, text);
+        self.open_resolved_page_with_history(vault_root, rel_path, text, true);
         Ok(rel_path.to_owned())
     }
 
+    fn record_history_visit(&mut self, next_rel_path: &str, push_back: bool) {
+        if push_back && !self.active_rel_path.is_empty() && self.active_rel_path != next_rel_path {
+            self.history_back.push(self.active_rel_path.clone());
+            if self.history_back.len() > 64 {
+                self.history_back.remove(0);
+            }
+            self.history_forward.clear();
+        }
+        self.recent_pages
+            .retain(|p| !p.eq_ignore_ascii_case(next_rel_path));
+        self.recent_pages.insert(0, next_rel_path.to_owned());
+        self.recent_pages.truncate(16);
+    }
+
+    /// Navigates back to the previous page in TUI history without resetting `history_forward`.
+    pub fn go_back(&mut self, vault_root: &Path) -> Result<Option<String>, String> {
+        let Some(prev) = self.history_back.pop() else {
+            return Ok(None);
+        };
+        if !self.active_rel_path.is_empty() {
+            self.history_forward.push(self.active_rel_path.clone());
+            if self.history_forward.len() > 64 {
+                self.history_forward.remove(0);
+            }
+        }
+        let text = Self::safe_read_vault_file(vault_root, &prev)?;
+        self.open_resolved_page_with_history(vault_root, &prev, text, false);
+        Ok(Some(prev))
+    }
+
+    /// Navigates forward to the next page in TUI history.
+    pub fn go_forward(&mut self, vault_root: &Path) -> Result<Option<String>, String> {
+        let Some(next) = self.history_forward.pop() else {
+            return Ok(None);
+        };
+        if !self.active_rel_path.is_empty() {
+            self.history_back.push(self.active_rel_path.clone());
+            if self.history_back.len() > 64 {
+                self.history_back.remove(0);
+            }
+        }
+        let text = Self::safe_read_vault_file(vault_root, &next)?;
+        self.open_resolved_page_with_history(vault_root, &next, text, false);
+        Ok(Some(next))
+    }
+
     /// Opens a resolved page as a clean CAS baseline (an absent file gives an empty buffer).
-    fn open_resolved_page(&mut self, vault_root: &Path, rel: &str, text: Option<String>) {
+    fn open_resolved_page_with_history(
+        &mut self,
+        vault_root: &Path,
+        rel: &str,
+        text: Option<String>,
+        push_back: bool,
+    ) {
+        self.record_history_visit(rel, push_back);
         self.vault_root = Some(vault_root.to_path_buf());
         self.active = true;
         self.view_mode = TuiOutlinerViewMode::Outliner;
@@ -1768,9 +1827,21 @@ impl TuiOutlinerState {
             .map_or(0, |(s, e)| e.saturating_sub(s));
     }
 
-    /// Splits the focused bullet at the caret (or inserts a sibling if split is unavailable).
+    /// Splits the focused bullet at the caret (outdents an empty indented bullet, or inserts a sibling).
     pub fn split_or_insert_block(&mut self) -> bool {
         self.clamp_cursor_to_focused();
+        if self.block_tree.grammar == DocumentGrammar::BulletOutliner
+            && let Some(block) = self.block_tree.blocks.get(self.focused_block)
+            && block.depth > 0
+            && self
+                .focused_body_bounds()
+                .and_then(|(s, e)| self.source_text.get(s..e))
+                .is_some_and(|body| body.trim().is_empty())
+            && self.outdent_current()
+        {
+            self.edit_cursor_byte = 0;
+            return true;
+        }
         if let Some(edit) = split_block_edit(
             &self.source_text,
             &self.block_tree,
@@ -2736,7 +2807,7 @@ impl TuiOutlinerState {
         let rel_path = if let Some(root) = self.vault_root.clone() {
             let (rel, text) = self.resolve_note_page(&root, page)?;
             if rel != self.active_rel_path {
-                self.open_resolved_page(&root, &rel, text);
+                self.open_resolved_page_with_history(&root, &rel, text, true);
             }
             rel
         } else {
@@ -2946,6 +3017,28 @@ fn build_sidebar_lines(state: &TuiOutlinerState) -> Vec<Line<'static>> {
                 "  {pad}- {}",
                 scrub_tui_text(&node.slug)
             )));
+        }
+    }
+    if !state.recent_pages.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Recent ({})", state.recent_pages.len()),
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        for rel in state.recent_pages.iter().take(6) {
+            let slug = rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(rel.as_str())
+                .strip_suffix(".md")
+                .or_else(|| {
+                    rel.rsplit('/')
+                        .next()
+                        .unwrap_or(rel.as_str())
+                        .strip_suffix(".org")
+                })
+                .unwrap_or(rel.as_str());
+            lines.push(Line::from(format!("  • {}", scrub_tui_text(slug))));
         }
     }
     lines
@@ -3290,7 +3383,7 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let footer = if state.editing_mode {
         "EDIT: type text | Enter:Split Bksp:Del/Merge Tab/S-Tab:Indent Esc:Done+Save"
     } else {
-        "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom [/]:Day H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
+        "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom [/]:Day </>:Hist H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
     };
     lines.push(Line::from(footer));
 
@@ -4909,6 +5002,47 @@ favorites = ["Arch", "Roadmap"]
             st.open_namespace_parent(&dir).ok(),
             Some(Some("pages/arch.md".to_owned()))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_empty_enter_outdents_and_history_back_forward_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-w45-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("one.md"), "- First\n  - \n");
+        let _ = std::fs::write(pages.join("two.md"), "- Second\n");
+        let mut st = TuiOutlinerState::default();
+        st.open_rel_path_or_starter(&dir, "pages/one.md")
+            .unwrap_or_else(|e| panic!("open one: {e}"));
+        st.focused_block = 1;
+        st.edit_cursor_byte = 0;
+        assert!(st.split_or_insert_block());
+        assert_eq!(st.source_text, "- First\n- \n");
+
+        st.open_rel_path_or_starter(&dir, "pages/two.md")
+            .unwrap_or_else(|e| panic!("open two: {e}"));
+        assert_eq!(
+            st.recent_pages.first().map(String::as_str),
+            Some("pages/two.md")
+        );
+        assert_eq!(st.go_back(&dir).ok(), Some(Some("pages/one.md".to_owned())));
+        assert_eq!(
+            st.go_forward(&dir).ok(),
+            Some(Some("pages/two.md".to_owned()))
+        );
+        let sb = build_sidebar_lines(&st)
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(sb.contains("Recent ("));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

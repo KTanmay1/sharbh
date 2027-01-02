@@ -2484,6 +2484,56 @@ fn dispatch(
                 )
             }
         }
+        ("GET", "/journals") => {
+            let now_secs = (now_ns / 1_000_000_000).max(0);
+            let tz_offset_secs = srx_sys::timezone::local_offset_secs_at(now_secs);
+            if let Some((_, workspace_dir, _, role, token)) =
+                authenticated_outliner_role_ctx(req, cfg, auth, now_ns)
+            {
+                let today_rel = crate::outliner::today_journal_rel_path(
+                    workspace_dir,
+                    now_secs,
+                    tz_offset_secs,
+                );
+                let paths = crate::outliner::list_recent_journal_files(workspace_dir, 7);
+                let mut days = Vec::with_capacity(paths.len());
+                for rel in paths {
+                    if let Ok((text, _, _)) = read_redacted_vault_note(workspace_dir, &rel) {
+                        days.push((rel, text));
+                    }
+                }
+                let web_settings = crate::outliner::read_web_vault_settings(workspace_dir);
+                let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
+                HttpResponse::html(
+                    200,
+                    crate::outliner::render_journals_stream_page(
+                        &days,
+                        &today_rel,
+                        Some(&token),
+                        role == "Operator",
+                        &web_settings.macros,
+                        &web_settings.favorites,
+                        &sidebar_pages,
+                    ),
+                )
+            } else {
+                let default_rel =
+                    crate::outliner::default_today_journal_rel_path(now_secs, tz_offset_secs);
+                let empty_macros = std::collections::BTreeMap::new();
+                HttpResponse::html(
+                    200,
+                    crate::outliner::render_journals_stream_page(
+                        &[],
+                        &default_rel,
+                        None,
+                        false,
+                        &empty_macros,
+                        &[],
+                        &[],
+                    ),
+                )
+            }
+        }
         ("GET", "/journal") => {
             let now_secs = (now_ns / 1_000_000_000).max(0);
             let tz_offset_secs = srx_sys::timezone::local_offset_secs_at(now_secs);

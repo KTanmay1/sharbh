@@ -1073,6 +1073,7 @@ fn ssr_shell_with_sidebar(
 <button type=\"submit\">Go</button>\
 </form>\
 <a href=\"/journal\">Journals</a>\
+<a href=\"/journals\">Journal Stream</a>\
 <a href=\"/notes\">All Pages</a>\
 <a href=\"/agenda\">Agenda</a>\
 <a href=\"/srs\">Flashcards</a>\
@@ -2575,6 +2576,126 @@ pub fn render_journal_page_full_with_sidebar(
         body.push_str("</ul></section>");
     }
     ssr_shell_with_sidebar(rel_path, &body, sidebar_favorites, sidebar_pages)
+}
+
+/// Lists up to `limit` (`<= 14`) dated journal files under configured `journals_dir`, newest first.
+pub fn list_recent_journal_files(workspace_dir: &std::path::Path, limit: usize) -> Vec<String> {
+    let cap = limit.min(14);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let settings = read_web_vault_settings(workspace_dir);
+    let dir = workspace_dir.join(&settings.journals_dir);
+    let Ok(dmeta) = std::fs::symlink_metadata(&dir) else {
+        return Vec::new();
+    };
+    if dmeta.file_type().is_symlink() || !dmeta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut dated: Vec<((i32, u32, u32), String, String)> = Vec::new();
+    for entry in entries.flatten().take(256) {
+        let Ok(fname) = entry.file_name().into_string() else {
+            continue;
+        };
+        if fname.starts_with('.') || (!fname.ends_with(".md") && !fname.ends_with(".org")) {
+            continue;
+        }
+        let Ok(fmeta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if fmeta.file_type().is_symlink()
+            || !fmeta.file_type().is_file()
+            || fmeta.len() > MAX_WEB_OUTLINER_FILE_BYTES
+        {
+            continue;
+        }
+        let rel = format!("{}/{fname}", settings.journals_dir);
+        let Some(ymd) = parse_journal_ymd(&rel) else {
+            continue;
+        };
+        dated.push((ymd, fname, rel));
+    }
+    dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    dated.into_iter().take(cap).map(|(_, _, rel)| rel).collect()
+}
+
+/// Renders the `0 B JS` SSR `/journals` multi-day stream page (`DOCUMENT_CSP`).
+pub fn render_journals_stream_page(
+    days: &[(String, String)],
+    today_rel: &str,
+    session_token: Option<&str>,
+    is_operator: bool,
+    macros: &std::collections::BTreeMap<String, String>,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
+) -> String {
+    let mut body = "<h1>Journals Stream</h1>".to_owned();
+    if is_operator && let Some(tok) = session_token {
+        let today_md = days
+            .iter()
+            .find(|(rel, _)| rel == today_rel)
+            .map(|(_, md)| md.as_str())
+            .unwrap_or("");
+        let today_hash = bytes_to_hex(&srx_editor::compute_streamed_blake3(
+            &srx_editor::RopeBuffer::from_str(today_md),
+        ));
+        body.push_str(&format!(
+            "<form method=\"post\" action=\"/outliner/journal/append\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{}\">\
+<input type=\"hidden\" name=\"rel_path\" value=\"{}\">\
+<input type=\"hidden\" name=\"expected_blake3\" value=\"{}\">\
+<input type=\"text\" name=\"text\" aria-label=\"Quick capture text\" placeholder=\"Quick capture bullet...\">\
+<button type=\"submit\">Append Bullet</button></form>",
+            html_escape(tok),
+            html_escape(today_rel),
+            html_escape(&today_hash)
+        ));
+    }
+    if days.is_empty() {
+        body.push_str(
+            "<p>No journal entries yet. Open <a href=\"/journal\">today</a> to start writing.</p>",
+        );
+    } else {
+        let empty_trans = std::collections::BTreeMap::new();
+        for (rel_path, markdown) in days.iter().take(14) {
+            let hash_hex = bytes_to_hex(&srx_editor::compute_streamed_blake3(
+                &srx_editor::RopeBuffer::from_str(markdown),
+            ));
+            let label = rel_path
+                .rsplit('/')
+                .next()
+                .unwrap_or(rel_path.as_str())
+                .strip_suffix(".md")
+                .or_else(|| {
+                    rel_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(rel_path.as_str())
+                        .strip_suffix(".org")
+                })
+                .unwrap_or(rel_path.as_str());
+            body.push_str(&format!(
+                "<article class=\"journal-day\"><h2><a href=\"/journal?path={}\">{}</a></h2>",
+                percent_encode_query_value(rel_path),
+                html_escape(label)
+            ));
+            body.push_str(&render_outliner_blocks_html_with_context(
+                rel_path,
+                markdown,
+                &hash_hex,
+                session_token,
+                is_operator,
+                macros,
+                None,
+                &empty_trans,
+            ));
+            body.push_str("</article>");
+        }
+    }
+    ssr_shell_with_sidebar("Journals", &body, sidebar_favorites, sidebar_pages)
 }
 
 /// Renders the `0 B JS` SSR `/agenda` flat query view (`DOCUMENT_CSP`).
@@ -4894,5 +5015,73 @@ mod tests {
         assert!(!authed.contains("fav<one>"));
         assert!(authed.contains("<strong>Pages</strong>"));
         assert!(authed.contains("href=\"/notes/arch/net\""));
+    }
+
+    #[test]
+    fn web_journals_stream_renders_descending_days_zero_js_and_escapes_xss() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-web-w45-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let jdir = dir.join("journals");
+        let _ = std::fs::create_dir_all(&jdir);
+        let _ = std::fs::write(jdir.join("2026_12_30.md"), "- Older note\n");
+        let _ = std::fs::write(
+            jdir.join("2027_01_02.md"),
+            "- Newer <script>bad()</script>\n",
+        );
+        let _ = std::fs::write(jdir.join("not_a_date.md"), "- Ignored\n");
+        let files = list_recent_journal_files(&dir, 7);
+        assert_eq!(
+            files,
+            vec![
+                "journals/2027_01_02.md".to_owned(),
+                "journals/2026_12_30.md".to_owned()
+            ]
+        );
+        let days = vec![
+            (
+                "journals/2027_01_02.md".to_owned(),
+                "- Newer <script>bad()</script>\n".to_owned(),
+            ),
+            (
+                "journals/2026_12_30.md".to_owned(),
+                "- Older note\n".to_owned(),
+            ),
+        ];
+        let html = render_journals_stream_page(
+            &days,
+            "journals/2027_01_02.md",
+            Some("tok-1"),
+            true,
+            &std::collections::BTreeMap::new(),
+            &["home".to_owned()],
+            &["proj".to_owned()],
+        );
+        assert_zero_js_zero_storage(&html);
+        let pos_new = html.find("2027_01_02").unwrap_or(usize::MAX);
+        let pos_old = html.find("2026_12_30").unwrap_or(usize::MAX);
+        assert!(pos_new < pos_old);
+        assert!(html.contains("&lt;script&gt;bad()&lt;/script&gt;"));
+        assert!(!html.contains("<script>bad()</script>"));
+        assert!(html.contains("action=\"/outliner/journal/append\""));
+        assert!(html.contains("logseq-sb-sec"));
+        let empty_unauth = render_journals_stream_page(
+            &[],
+            "journals/2027_01_02.md",
+            None,
+            false,
+            &std::collections::BTreeMap::new(),
+            &[],
+            &[],
+        );
+        assert_zero_js_zero_storage(&empty_unauth);
+        assert!(!empty_unauth.contains("journal-day"));
+        assert!(!empty_unauth.contains("logseq-sb-sec"));
+        assert!(!empty_unauth.contains("arch"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

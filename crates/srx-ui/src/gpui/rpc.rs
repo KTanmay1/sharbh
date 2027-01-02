@@ -1631,6 +1631,38 @@ impl SharbhDesktopView {
 
     /// Opens a vault note by relative path (or starter buffer if absent) and refreshes live graph data.
     pub fn open_outliner_page_by_rel_path(&mut self, rel_path: String, block_uuid: Option<String>) {
+        self.open_outliner_page_by_rel_path_inner(rel_path, block_uuid, true);
+    }
+
+    /// Navigates back in the outliner page history without resetting the forward stack.
+    pub fn navigate_outliner_back(&mut self) {
+        if let Some(prev) = self.outliner.go_back_rel_path() {
+            self.open_outliner_page_by_rel_path_inner(prev, None, false);
+        }
+    }
+
+    /// Navigates forward in the outliner page history.
+    pub fn navigate_outliner_forward(&mut self) {
+        if let Some(next) = self.outliner.go_forward_rel_path() {
+            self.open_outliner_page_by_rel_path_inner(next, None, false);
+        }
+    }
+
+    fn open_outliner_page_by_rel_path_inner(
+        &mut self,
+        rel_path: String,
+        block_uuid: Option<String>,
+        record_history: bool,
+    ) {
+        if record_history {
+            self.outliner.record_history_visit(&rel_path);
+        } else {
+            self.outliner
+                .recent_pages
+                .retain(|p| !p.eq_ignore_ascii_case(&rel_path));
+            self.outliner.recent_pages.insert(0, rel_path.clone());
+            self.outliner.recent_pages.truncate(16);
+        }
         self.outliner.active = true;
         self.outliner.active_tab = crate::gpui::outliner::DesktopOutlinerTab::Notes;
         self.outliner.sync_vault_settings();

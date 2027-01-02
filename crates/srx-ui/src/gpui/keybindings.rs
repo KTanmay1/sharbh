@@ -1179,6 +1179,28 @@ impl SharbhDesktopView {
             }
         }
 
+        if self.outliner.active
+            && self.active_input == InputTarget::None
+            && alt
+            && !ctrl
+            && !platform
+            && !shift
+        {
+            match lower_key.as_str() {
+                "left" => {
+                    self.navigate_outliner_back();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "right" => {
+                    self.navigate_outliner_forward();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
         // Interactive OutlinerBlock handles WYSIWYG block editing shortcuts.
         if self.outliner.active && self.active_input == InputTarget::OutlinerBlock {
             if self.shell.is_kiosk_tv() {
@@ -1189,7 +1211,9 @@ impl SharbhDesktopView {
             let mod_primary = ctrl || platform;
             match lower_key.as_str() {
                 "escape" => {
-                    self.active_input = InputTarget::None;
+                    if !self.outliner.dismiss_active_completion() {
+                        self.active_input = InputTarget::None;
+                    }
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }
@@ -1253,25 +1277,7 @@ impl SharbhDesktopView {
                     return true;
                 }
                 "enter" if !mod_primary && !alt => {
-                    if let Some((_pos, _filter, cmds)) = self.outliner.active_slash_suggestions()
-                        && let Some(first) = cmds.first()
-                    {
-                        let _ = self.outliner.apply_slash_command(first.command);
-                    } else if let Some((_pos, _q, cands)) =
-                        self.outliner.active_wikilink_suggestions()
-                        && let Some(first) = cands.first()
-                    {
-                        let _ = self.outliner.apply_wikilink_completion(first);
-                    } else if let Some((_pos, _q, refs)) =
-                        self.outliner.active_block_ref_suggestions()
-                        && let Some(first) = refs.first()
-                    {
-                        let _ = self.outliner.apply_block_ref_completion(&first.uuid);
-                    } else if let Some((_pos, _q, tags)) = self.outliner.active_tag_suggestions()
-                        && let Some(first) = tags.first()
-                    {
-                        let _ = self.outliner.apply_tag_completion(first);
-                    } else {
+                    if !matches!(self.outliner.accept_active_completion(), Ok(true)) {
                         let _ = self.outliner.split_or_insert_block();
                     }
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
@@ -1307,13 +1313,27 @@ impl SharbhDesktopView {
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }
+                "left" if alt && !mod_primary => {
+                    self.navigate_outliner_back();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "right" if alt && !mod_primary => {
+                    self.navigate_outliner_forward();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
                 "up" if !mod_primary && !alt => {
-                    self.outliner.move_focus_visible(-1);
+                    if !self.outliner.move_completion_selection(-1) {
+                        self.outliner.move_focus_visible(-1);
+                    }
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }
                 "down" if !mod_primary && !alt => {
-                    self.outliner.move_focus_visible(1);
+                    if !self.outliner.move_completion_selection(1) {
+                        self.outliner.move_focus_visible(1);
+                    }
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }
