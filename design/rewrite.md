@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2027-01-01
 * **Version:** `0.0.1`
-* **Status:** Draft (Review Findings Resolved; Reconciled to `origin/main`)
+* **Status:** Accepted (`ADR-0054`; Stages 0a–1 Landed Across Vyuha)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Review Report](./audit.md) | [Core Principles](../principles/README.md) | [P-01 Clean-Room](../principles/cleanroom.md) | [P-06 Empiricism](../principles/empiricism.md) | [P-12 Toolkit](../principles/toolkit.md) | [Sovereignty Defense](./sovereignty.md) | [Business Model](./business.md) | [Room A Corpus](./labs.md) | [ADR Index](../adr/README.md) | [Shulni](https://github.com/Tantrh/shulni) | [Prangri](https://github.com/Tantrh/prangri) | [Mandrh](https://github.com/Tantrh/mandrh)
 
