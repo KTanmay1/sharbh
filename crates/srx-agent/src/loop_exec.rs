@@ -880,7 +880,7 @@ impl BuiltinWorkspaceTools {
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     if must_exist {
-                        return Err(format!("cannot access {rel}: {e}"));
+                        return Err(format!("not found: {rel}"));
                     }
                     saw_missing = true;
                     resolved_rel_parts.push(seg.to_string_lossy().into_owned());
@@ -5971,7 +5971,10 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 } else {
                     match self.tools.confine_path_with_rel(raw_path, false, true) {
                         Ok((_, rel)) => rel,
-                        Err(err) if err.starts_with("cannot access ") => {
+                        Err(err)
+                            if err.starts_with("not found")
+                                || err.starts_with("cannot access ") =>
+                        {
                             // Allow missing-file errors to reach tool execution for LoopThrashGuard.
                             match self.tools.confine_path_with_rel(raw_path, false, false) {
                                 Ok((_, rel)) => rel,

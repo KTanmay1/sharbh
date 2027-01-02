@@ -140,6 +140,12 @@ pub enum SysError {
     PathTraversal(String),
     #[error("filesystem error: {0}")]
     Io(String),
+    /// A confined path resolved inside the root but the file or directory does
+    /// not exist. It is distinct from [`SysError::PathTraversal`], which marks a
+    /// path that tried to leave the root. A caller never shows a missing file as
+    /// an escape, and an escape never reveals whether an outside file exists.
+    #[error("not found: {0}")]
+    NotFound(String),
     #[error("platform capability unavailable: {0}")]
     Unsupported(String),
 }
