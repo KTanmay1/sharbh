@@ -46,6 +46,28 @@ pub const MAX_DOOR_BYTES: usize = 3500;
 pub const GENERATED_MARKER: &str = "<!-- srx:door:generated -->";
 pub const RUNTIME_COUNT: usize = 7;
 
+/// Repos whose own xtask renders their agent files. Their hook and rule output differs from ours.
+const SELF_RENDERED_REPOS: [&str; 3] = ["prangri", "shulni", "mandrh"];
+
+/// Return the repo id when `cargo xtask agents` in that repo owns its agent files.
+pub fn self_rendered_repo(repo: &Path) -> Result<Option<&'static str>, String> {
+    let config = crate::config::load_repo_config(repo)?;
+    Ok(config.and_then(|cfg| {
+        SELF_RENDERED_REPOS
+            .into_iter()
+            .find(|id| *id == cfg.repo_id)
+    }))
+}
+
+fn reject_self_rendered(repo: &Path, action: &str) -> Result<(), String> {
+    match self_rendered_repo(repo)? {
+        Some(id) => Err(format!(
+            "{id} renders its own agent files. Run `cargo xtask agents {action}` in that repo."
+        )),
+        None => Ok(()),
+    }
+}
+
 const CODEX_POLICY: &str = "policy:\n  allow_implicit_invocation: false\n";
 
 fn cursor_rule_header(profile: &str) -> String {
@@ -856,6 +878,7 @@ pub fn list_doors(repo: &Path) -> Result<Vec<(String, String, usize)>, String> {
 
 /// Render canonical doors, rules, and hooks across the Core 7 agent runtimes and remove stale orphans.
 pub fn render_doors(repo: &Path, dry_run: bool) -> Result<Vec<String>, String> {
+    reject_self_rendered(repo, "render")?;
     let sources = load_sources(repo)?;
     if sources.is_empty() {
         return Err(format!("no door templates found in {DOOR_SOURCES_DIR}/."));
@@ -926,6 +949,7 @@ pub fn render_doors(repo: &Path, dry_run: bool) -> Result<Vec<String>, String> {
 
 /// Check canonical doors, rules, hooks, and rendered files for drift, orphans, size limits, and style violations.
 pub fn check_doors(repo: &Path) -> Result<Vec<String>, String> {
+    reject_self_rendered(repo, "check")?;
     let mut violations = Vec::new();
     if fs::symlink_metadata(repo.join(LEGACY_DOOR_SOURCES_DIR)).is_ok() {
         violations.push(format!(

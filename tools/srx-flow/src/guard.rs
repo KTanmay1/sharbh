@@ -1895,16 +1895,22 @@ pub fn run_doctor_checked(repo: &Path) -> (String, bool) {
         lines.push(format!("  [lock] {holder}"));
     }
 
-    match crate::doors::check_doors(repo) {
-        Ok(issues) if issues.is_empty() => {
-            let count = crate::doors::list_doors(repo).map(|d| d.len()).unwrap_or(0);
-            lines.push(format!("  [ok] agents: {count} doors synced"));
-        }
-        Ok(issues) => {
-            lines.push(format!("  [warn] agents: {} drift issue(s)", issues.len()));
-        }
-        Err(_) => {
-            lines.push("  [info] agents: .agents/doors not found".to_owned());
+    if let Ok(Some(id)) = crate::doors::self_rendered_repo(repo) {
+        lines.push(format!(
+            "  [info] agents: {id} renders its own agent files (run `cargo xtask agents check`)"
+        ));
+    } else {
+        match crate::doors::check_doors(repo) {
+            Ok(issues) if issues.is_empty() => {
+                let count = crate::doors::list_doors(repo).map(|d| d.len()).unwrap_or(0);
+                lines.push(format!("  [ok] agents: {count} doors synced"));
+            }
+            Ok(issues) => {
+                lines.push(format!("  [warn] agents: {} drift issue(s)", issues.len()));
+            }
+            Err(_) => {
+                lines.push("  [info] agents: .agents/doors not found".to_owned());
+            }
         }
     }
 
