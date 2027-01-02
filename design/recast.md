@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2027-01-01
 * **Version:** `0.0.1`
-* **Status:** Implemented (Stage 2 in `Tantrh/sharbh`; Stage 1 external in `SharbhLabs/corpus`)
+* **Status:** Implemented (Stage 1 in `SharbhLabs/corpus` `4c91adb`; Stage 2 in `Tantrh/sharbh` `ea5ee6d5c`)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Room A Corpus](./labs.md) | [Rewrite Boundary](./rewrite.md) | [Sovereignty Defense](./sovereignty.md) | [Parallel Workflows](./workflows.md) | [Unified Fix](./fix.md) | [P-01 Clean-Room](../principles/cleanroom.md) | [P-06 Empiricism](../principles/empiricism.md) | [Kernel Spec](../specs/kernel.md) | [ADR-0019](../adr/0019-licensing.md) | [Workspace Rules](../AGENTS.md)
 
@@ -471,7 +471,7 @@ Stage 2 (`Tantrh/sharbh`) lands independently of `Tantrh` cleanup and `mandrh` `
   * Run `cargo xtask flow agents render && cargo xtask flow agents check`.
   * Run `cargo xtask validate` and `cargo xtask docs check`.
   * Confirm `rg -n "SharbhLabs" tools/srx-flow/src/ .agents/doors/recast.md` returns zero matches.
-* **End-to-End Check:** Run `labs-sync open` on one permissive OSI repository. Confirm detached `HEAD` and `0700` bundle creation. Run `labs-sync close --bundle <path>`. Unmount `$SRX_ROOM_A_DIR`. Run `srx-flow recast verify --bundle <path> --copy-to plan/recast/smoke --confirm-spec-sha256 <64-hex> --json` and confirm exit `0`. Run the verifier again with a pasted `rust` fence and confirm exit `2`.
+* **End-to-End Check (Passed 2027-01-02):** Ran `labs-sync open seanmonstar/try-lock --bundle-dir <tmp> --json` (detached `HEAD`, `MIT`, `0700` bundle, `0600` `.intake.json`), wrote clean `spec.md` and `oracle.yaml`, ran `labs-sync close --bundle <tmp> --json` (`removed_checkout: true`, `0600` `receipt.json`), verified `srx-flow recast verify --copy-to plan/recast/smoke --confirm-spec-sha256 <64-hex> --json` exited `0` (omitting `receipt.json` and `upstream_sha`), and verified adding a `rust` fence exited `2` (`RECAST:RECEIPT_MISMATCH`, `RECAST:CODE_BLOCK`).
 
 ---
 
