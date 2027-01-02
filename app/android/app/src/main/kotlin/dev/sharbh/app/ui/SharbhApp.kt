@@ -94,6 +94,7 @@ import dev.sharbh.app.net.ChatSessionDetailResp
 import dev.sharbh.app.net.GatewaySettingsResp
 import dev.sharbh.app.net.HostDiscoveryStatusDto
 import dev.sharbh.app.net.HostProfile
+import dev.sharbh.app.net.HostUsageRollupRespDto
 import dev.sharbh.app.net.ScheduleItem
 import dev.sharbh.app.net.SubagentItem
 import dev.sharbh.app.net.ThreadCheckpointRecord
@@ -5448,6 +5449,7 @@ private fun QuotaScreen(
     var quotaSummary by remember { mutableStateOf<QuotaSummaryDto?>(null) }
     var poolStatus by remember { mutableStateOf<PoolStatusDto?>(null) }
     var hostDiscovery by remember { mutableStateOf<HostDiscoveryStatusDto?>(null) }
+    var hostUsageRollup by remember { mutableStateOf<HostUsageRollupRespDto?>(null) }
     var lastActiveAccount by remember { mutableStateOf<dev.sharbh.app.net.QuotaFormatting.QuotaActiveRef?>(null) }
     var rotationNotice by remember { mutableStateOf<dev.sharbh.app.net.QuotaFormatting.QuotaRotationNotice?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
@@ -5500,6 +5502,13 @@ private fun QuotaScreen(
         } else {
             withContext(Dispatchers.IO) {
                 runCatching { client.fetchHostDiscoveryStatus() }.getOrNull()
+            }
+        }
+        hostUsageRollup = if (client.tvKiosk) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { client.fetchHostUsageRollup() }.getOrNull()
             }
         }
         if (nextQuota != null) {
@@ -5794,6 +5803,53 @@ private fun QuotaScreen(
                                 "No active accounts detected. Run srx auth activate or srx wrap.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+                    }
+                }
+            }
+        }
+        val ur = if (client.tvKiosk) null else hostUsageRollup
+        if (ur != null) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Offline Usage Rollups (Estimated)", style = MaterialTheme.typography.titleMedium)
+                        if (!ur.enabled) {
+                            Text(
+                                "Disabled (opt in via [host_discovery].allow_session_usage_scan = true)",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else {
+                            Button(
+                                modifier = Modifier.minimumInteractiveComponentSize(),
+                                onClick = {
+                                    scope.launch {
+                                        val next = withContext(Dispatchers.IO) {
+                                            runCatching { client.rescanHostUsageRollup() }.getOrNull()
+                                        }
+                                        if (next != null) {
+                                            val cur = hostUsageRollup
+                                            if (cur == null || cur.enabled != next.enabled || next.rollupEpoch >= cur.rollupEpoch) {
+                                                hostUsageRollup = next
+                                            }
+                                        }
+                                    }
+                                },
+                            ) { Text("Rescan usage rollups") }
+                            if (ur.providers.isEmpty()) {
+                                Text(
+                                    "No local Claude Code or Codex CLI JSONL usage found.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else {
+                                ur.providers.forEach { p ->
+                                    Text(
+                                        "${p.provider} (${p.sourceKind}) · reqs ${p.requestCount} · today ${p.todayInputTokens}/${p.todayOutputTokens} · 7d ${p.last7dInputTokens}/${p.last7dOutputTokens} · 30d ${p.last30dInputTokens}/${p.last30dOutputTokens}",
+                                        fontFamily = FontFamily.Monospace,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

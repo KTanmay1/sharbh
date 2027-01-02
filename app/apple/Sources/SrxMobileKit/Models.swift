@@ -3968,3 +3968,194 @@ public struct ConfigExplainRespDto: Codable, Equatable, Sendable {
         self.entries = try c.decodeIfPresent([ConfigExplainEntryDto].self, forKey: .entries) ?? []
     }
 }
+
+/// Aggregated offline token usage for one `(provider, model)` pair.
+public struct OfflineModelUsageDto: Codable, Equatable, Sendable {
+    public let provider: String
+    public let model: String
+    public let inputTokens: UInt64
+    public let outputTokens: UInt64
+    public let cacheReadTokens: UInt64
+    public let cacheWriteTokens: UInt64
+    public let reasoningTokens: UInt64
+    public let requestCount: UInt64
+    public let lastEventEpochMs: Int64?
+
+    public init(
+        provider: String,
+        model: String,
+        inputTokens: UInt64,
+        outputTokens: UInt64,
+        cacheReadTokens: UInt64 = 0,
+        cacheWriteTokens: UInt64 = 0,
+        reasoningTokens: UInt64 = 0,
+        requestCount: UInt64 = 0,
+        lastEventEpochMs: Int64? = nil
+    ) {
+        self.provider = provider
+        self.model = model
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.reasoningTokens = reasoningTokens
+        self.requestCount = requestCount
+        self.lastEventEpochMs = lastEventEpochMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case provider, model
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case cacheReadTokens = "cache_read_tokens"
+        case cacheWriteTokens = "cache_write_tokens"
+        case reasoningTokens = "reasoning_tokens"
+        case requestCount = "request_count"
+        case lastEventEpochMs = "last_event_epoch_ms"
+    }
+}
+
+/// Aggregated offline token usage for one external CLI JSONL root.
+public struct OfflineProviderRollupDto: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { "\(provider):\(sourceKind)" }
+    public let provider: String
+    public let sourceKind: String
+    public let accuracy: String
+    public let filesScanned: UInt32
+    public let linesParsed: UInt64
+    public let linesSkipped: UInt64
+    public let inputTokens: UInt64
+    public let outputTokens: UInt64
+    public let cacheReadTokens: UInt64
+    public let cacheWriteTokens: UInt64
+    public let reasoningTokens: UInt64
+    public let requestCount: UInt64
+    public let todayInputTokens: UInt64
+    public let todayOutputTokens: UInt64
+    public let last7dInputTokens: UInt64
+    public let last7dOutputTokens: UInt64
+    public let last30dInputTokens: UInt64
+    public let last30dOutputTokens: UInt64
+    public let lastEventEpochMs: Int64?
+
+    public init(
+        provider: String,
+        sourceKind: String,
+        accuracy: String = "estimated",
+        filesScanned: UInt32 = 0,
+        linesParsed: UInt64 = 0,
+        linesSkipped: UInt64 = 0,
+        inputTokens: UInt64 = 0,
+        outputTokens: UInt64 = 0,
+        cacheReadTokens: UInt64 = 0,
+        cacheWriteTokens: UInt64 = 0,
+        reasoningTokens: UInt64 = 0,
+        requestCount: UInt64 = 0,
+        todayInputTokens: UInt64 = 0,
+        todayOutputTokens: UInt64 = 0,
+        last7dInputTokens: UInt64 = 0,
+        last7dOutputTokens: UInt64 = 0,
+        last30dInputTokens: UInt64 = 0,
+        last30dOutputTokens: UInt64 = 0,
+        lastEventEpochMs: Int64? = nil
+    ) {
+        self.provider = provider
+        self.sourceKind = sourceKind
+        self.accuracy = accuracy
+        self.filesScanned = filesScanned
+        self.linesParsed = linesParsed
+        self.linesSkipped = linesSkipped
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.reasoningTokens = reasoningTokens
+        self.requestCount = requestCount
+        self.todayInputTokens = todayInputTokens
+        self.todayOutputTokens = todayOutputTokens
+        self.last7dInputTokens = last7dInputTokens
+        self.last7dOutputTokens = last7dOutputTokens
+        self.last30dInputTokens = last30dInputTokens
+        self.last30dOutputTokens = last30dOutputTokens
+        self.lastEventEpochMs = lastEventEpochMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case provider, accuracy
+        case sourceKind = "source_kind"
+        case filesScanned = "files_scanned"
+        case linesParsed = "lines_parsed"
+        case linesSkipped = "lines_skipped"
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case cacheReadTokens = "cache_read_tokens"
+        case cacheWriteTokens = "cache_write_tokens"
+        case reasoningTokens = "reasoning_tokens"
+        case requestCount = "request_count"
+        case todayInputTokens = "today_input_tokens"
+        case todayOutputTokens = "today_output_tokens"
+        case last7dInputTokens = "last_7d_input_tokens"
+        case last7dOutputTokens = "last_7d_output_tokens"
+        case last30dInputTokens = "last_30d_input_tokens"
+        case last30dOutputTokens = "last_30d_output_tokens"
+        case lastEventEpochMs = "last_event_epoch_ms"
+    }
+}
+
+/// Response returned by `GET /api/v1/host-discovery/usage` and `POST /api/v1/host-discovery/usage/rescan`.
+public struct HostUsageRollupRespDto: Codable, Equatable, Sendable {
+    public let enabled: Bool
+    public let rollupEpoch: UInt64
+    public let scanMs: UInt32
+    public let filesTracked: UInt32
+    public let bytesReadTotal: UInt64
+    public let symlinkSkips: UInt16
+    public let truncatedFiles: UInt16
+    public let providers: [OfflineProviderRollupDto]
+    public let models: [OfflineModelUsageDto]
+
+    public init(
+        enabled: Bool,
+        rollupEpoch: UInt64 = 0,
+        scanMs: UInt32 = 0,
+        filesTracked: UInt32 = 0,
+        bytesReadTotal: UInt64 = 0,
+        symlinkSkips: UInt16 = 0,
+        truncatedFiles: UInt16 = 0,
+        providers: [OfflineProviderRollupDto] = [],
+        models: [OfflineModelUsageDto] = []
+    ) {
+        self.enabled = enabled
+        self.rollupEpoch = rollupEpoch
+        self.scanMs = scanMs
+        self.filesTracked = filesTracked
+        self.bytesReadTotal = bytesReadTotal
+        self.symlinkSkips = symlinkSkips
+        self.truncatedFiles = truncatedFiles
+        self.providers = providers
+        self.models = models
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decode(Bool.self, forKey: .enabled)
+        self.rollupEpoch = try c.decodeIfPresent(UInt64.self, forKey: .rollupEpoch) ?? 0
+        self.scanMs = try c.decodeIfPresent(UInt32.self, forKey: .scanMs) ?? 0
+        self.filesTracked = try c.decodeIfPresent(UInt32.self, forKey: .filesTracked) ?? 0
+        self.bytesReadTotal = try c.decodeIfPresent(UInt64.self, forKey: .bytesReadTotal) ?? 0
+        self.symlinkSkips = try c.decodeIfPresent(UInt16.self, forKey: .symlinkSkips) ?? 0
+        self.truncatedFiles = try c.decodeIfPresent(UInt16.self, forKey: .truncatedFiles) ?? 0
+        self.providers = try c.decodeIfPresent([OfflineProviderRollupDto].self, forKey: .providers) ?? []
+        self.models = try c.decodeIfPresent([OfflineModelUsageDto].self, forKey: .models) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, providers, models
+        case rollupEpoch = "rollup_epoch"
+        case scanMs = "scan_ms"
+        case filesTracked = "files_tracked"
+        case bytesReadTotal = "bytes_read_total"
+        case symlinkSkips = "symlink_skips"
+        case truncatedFiles = "truncated_files"
+    }
+}

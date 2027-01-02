@@ -1995,5 +1995,21 @@ final class SrxMobileKitTests: XCTestCase {
             _ = try await kiosk.explainConfig(keys: ["path"])
             XCTFail("expected tvKiosk rejection for explainConfig")
         } catch {}
+        do {
+            _ = try await kiosk.fetchHostUsageRollup()
+            XCTFail("expected tvKiosk rejection for fetchHostUsageRollup")
+        } catch {}
+        do {
+            _ = try await kiosk.rescanHostUsageRollup()
+            XCTFail("expected tvKiosk rejection for rescanHostUsageRollup")
+        } catch {}
+
+        let urJson = Data(#"""
+        {"enabled":true,"rollup_epoch":2,"scan_ms":1,"files_tracked":1,"bytes_read_total":128,"symlink_skips":0,"truncated_files":0,"providers":[{"provider":"anthropic","source_kind":"claude_jsonl","accuracy":"estimated","files_scanned":1,"lines_parsed":2,"lines_skipped":0,"input_tokens":100,"output_tokens":20,"cache_read_tokens":5,"cache_write_tokens":0,"reasoning_tokens":0,"request_count":1,"today_input_tokens":100,"today_output_tokens":20,"last_7d_input_tokens":100,"last_7d_output_tokens":20,"last_30d_input_tokens":100,"last_30d_output_tokens":20}],"models":[]}
+        """#.utf8)
+        let urDecoded = try JSONDecoder().decode(HostUsageRollupRespDto.self, from: urJson)
+        XCTAssertTrue(urDecoded.enabled)
+        XCTAssertEqual(urDecoded.providers.first?.provider, "anthropic")
+        XCTAssertEqual(urDecoded.providers.first?.todayInputTokens, 100)
     }
 }

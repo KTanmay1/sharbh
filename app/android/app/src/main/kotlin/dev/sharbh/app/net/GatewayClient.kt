@@ -1615,6 +1615,16 @@ class GatewayClient(
         return HostDiscoveryStatusDto.fromJson(JSONObject(postRaw("/api/v1/host-discovery/rescan", JSONObject())))
     }
 
+    fun fetchHostUsageRollup(): HostUsageRollupRespDto {
+        ensureWritable()
+        return HostUsageRollupRespDto.fromJson(JSONObject(getRaw("/api/v1/host-discovery/usage")))
+    }
+
+    fun rescanHostUsageRollup(): HostUsageRollupRespDto {
+        ensureWritable()
+        return HostUsageRollupRespDto.fromJson(JSONObject(postRaw("/api/v1/host-discovery/usage/rescan", JSONObject())))
+    }
+
     fun explainConfig(keys: List<String> = emptyList()): ConfigExplainRespDto {
         ensureWritable()
         require(keys.size <= 64) { "config explain keys exceed 64" }

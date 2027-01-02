@@ -3498,3 +3498,111 @@ data class ConfigExplainRespDto(
         }
     }
 }
+
+data class OfflineModelUsageDto(
+    val provider: String,
+    val model: String,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+    val requestCount: Long = 0L,
+    val lastEventEpochMs: Long? = null,
+) {
+    companion object {
+        fun fromJson(json: JSONObject): OfflineModelUsageDto = OfflineModelUsageDto(
+            provider = json.optString("provider"),
+            model = json.optString("model"),
+            inputTokens = json.optLong("input_tokens", 0L),
+            outputTokens = json.optLong("output_tokens", 0L),
+            cacheReadTokens = json.optLong("cache_read_tokens", 0L),
+            cacheWriteTokens = json.optLong("cache_write_tokens", 0L),
+            reasoningTokens = json.optLong("reasoning_tokens", 0L),
+            requestCount = json.optLong("request_count", 0L),
+            lastEventEpochMs = if (json.isNull("last_event_epoch_ms")) null else json.optLong("last_event_epoch_ms"),
+        )
+    }
+}
+
+data class OfflineProviderRollupDto(
+    val provider: String,
+    val sourceKind: String,
+    val accuracy: String = "estimated",
+    val filesScanned: Int = 0,
+    val linesParsed: Long = 0L,
+    val linesSkipped: Long = 0L,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+    val requestCount: Long = 0L,
+    val todayInputTokens: Long = 0L,
+    val todayOutputTokens: Long = 0L,
+    val last7dInputTokens: Long = 0L,
+    val last7dOutputTokens: Long = 0L,
+    val last30dInputTokens: Long = 0L,
+    val last30dOutputTokens: Long = 0L,
+    val lastEventEpochMs: Long? = null,
+) {
+    companion object {
+        fun fromJson(json: JSONObject): OfflineProviderRollupDto = OfflineProviderRollupDto(
+            provider = json.optString("provider"),
+            sourceKind = json.optString("source_kind"),
+            accuracy = json.optString("accuracy", "estimated"),
+            filesScanned = json.optInt("files_scanned", 0),
+            linesParsed = json.optLong("lines_parsed", 0L),
+            linesSkipped = json.optLong("lines_skipped", 0L),
+            inputTokens = json.optLong("input_tokens", 0L),
+            outputTokens = json.optLong("output_tokens", 0L),
+            cacheReadTokens = json.optLong("cache_read_tokens", 0L),
+            cacheWriteTokens = json.optLong("cache_write_tokens", 0L),
+            reasoningTokens = json.optLong("reasoning_tokens", 0L),
+            requestCount = json.optLong("request_count", 0L),
+            todayInputTokens = json.optLong("today_input_tokens", 0L),
+            todayOutputTokens = json.optLong("today_output_tokens", 0L),
+            last7dInputTokens = json.optLong("last_7d_input_tokens", 0L),
+            last7dOutputTokens = json.optLong("last_7d_output_tokens", 0L),
+            last30dInputTokens = json.optLong("last_30d_input_tokens", 0L),
+            last30dOutputTokens = json.optLong("last_30d_output_tokens", 0L),
+            lastEventEpochMs = if (json.isNull("last_event_epoch_ms")) null else json.optLong("last_event_epoch_ms"),
+        )
+    }
+}
+
+data class HostUsageRollupRespDto(
+    val enabled: Boolean = false,
+    val rollupEpoch: Long = 0L,
+    val scanMs: Int = 0,
+    val filesTracked: Int = 0,
+    val bytesReadTotal: Long = 0L,
+    val symlinkSkips: Int = 0,
+    val truncatedFiles: Int = 0,
+    val providers: List<OfflineProviderRollupDto> = emptyList(),
+    val models: List<OfflineModelUsageDto> = emptyList(),
+) {
+    companion object {
+        fun fromJson(json: JSONObject): HostUsageRollupRespDto {
+            val pArr = json.optJSONArray("providers") ?: JSONArray()
+            val mArr = json.optJSONArray("models") ?: JSONArray()
+            val providers = (0 until pArr.length()).mapNotNull {
+                pArr.optJSONObject(it)?.let(OfflineProviderRollupDto::fromJson)
+            }
+            val models = (0 until mArr.length()).mapNotNull {
+                mArr.optJSONObject(it)?.let(OfflineModelUsageDto::fromJson)
+            }
+            return HostUsageRollupRespDto(
+                enabled = json.optBoolean("enabled", false),
+                rollupEpoch = json.optLong("rollup_epoch", 0L),
+                scanMs = json.optInt("scan_ms", 0),
+                filesTracked = json.optInt("files_tracked", 0),
+                bytesReadTotal = json.optLong("bytes_read_total", 0L),
+                symlinkSkips = json.optInt("symlink_skips", 0),
+                truncatedFiles = json.optInt("truncated_files", 0),
+                providers = providers,
+                models = models,
+            )
+        }
+    }
+}

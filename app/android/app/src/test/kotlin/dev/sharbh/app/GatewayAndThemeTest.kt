@@ -1557,5 +1557,66 @@ class GatewayAndThemeTest {
         assertThrows(IllegalStateException::class.java) { kiosk.fetchHostDiscoveryStatus() }
         assertThrows(IllegalStateException::class.java) { kiosk.rescanHostDiscovery() }
         assertThrows(IllegalStateException::class.java) { kiosk.explainConfig(listOf("path")) }
+        assertThrows(IllegalStateException::class.java) { kiosk.fetchHostUsageRollup() }
+        assertThrows(IllegalStateException::class.java) { kiosk.rescanHostUsageRollup() }
+
+        val rollup = dev.sharbh.app.net.HostUsageRollupRespDto.fromJson(
+            JSONObject(
+                """
+                {
+                  "enabled": true,
+                  "rollup_epoch": 3,
+                  "scan_ms": 12,
+                  "files_tracked": 2,
+                  "bytes_read_total": 4096,
+                  "symlink_skips": 1,
+                  "truncated_files": 0,
+                  "providers": [
+                    {
+                      "provider": "claude",
+                      "source_kind": "host-cli:claude",
+                      "accuracy": "estimated",
+                      "files_scanned": 2,
+                      "lines_parsed": 10,
+                      "lines_skipped": 1,
+                      "input_tokens": 100,
+                      "output_tokens": 40,
+                      "cache_read_tokens": 12,
+                      "cache_write_tokens": 4,
+                      "reasoning_tokens": 0,
+                      "request_count": 3,
+                      "today_input_tokens": 100,
+                      "today_output_tokens": 40,
+                      "last_7d_input_tokens": 100,
+                      "last_7d_output_tokens": 40,
+                      "last_30d_input_tokens": 100,
+                      "last_30d_output_tokens": 40,
+                      "last_event_epoch_ms": 1735689600000
+                    }
+                  ],
+                  "models": [
+                    {
+                      "provider": "claude",
+                      "model": "claude-sonnet-4",
+                      "input_tokens": 100,
+                      "output_tokens": 40,
+                      "cache_read_tokens": 12,
+                      "cache_write_tokens": 4,
+                      "reasoning_tokens": 0,
+                      "request_count": 3,
+                      "last_event_epoch_ms": 1735689600000
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertTrue(rollup.enabled)
+        assertEquals(3L, rollup.rollupEpoch)
+        assertEquals(1, rollup.symlinkSkips)
+        assertEquals("host-cli:claude", rollup.providers[0].sourceKind)
+        assertEquals(100L, rollup.providers[0].todayInputTokens)
+        assertEquals("claude-sonnet-4", rollup.models[0].model)
+        assertEquals(1735689600000L, rollup.models[0].lastEventEpochMs)
     }
 }

@@ -1956,6 +1956,22 @@ public final class GatewayClient: @unchecked Sendable {
         return try decoder.decode(ConfigExplainRespDto.self, from: data)
     }
 
+    /// Reads opt-in offline session usage rollups (`GET /api/v1/host-discovery/usage`, blocked in TV kiosk mode).
+    public func fetchHostUsageRollup() async throws -> HostUsageRollupRespDto {
+        try ensureWritable()
+        return try decoder.decode(
+            HostUsageRollupRespDto.self,
+            from: await getData("/api/v1/host-discovery/usage")
+        )
+    }
+
+    /// Triggers an opt-in offline session usage rollup rescan (`POST /api/v1/host-discovery/usage/rescan`, blocked in TV kiosk mode).
+    public func rescanHostUsageRollup() async throws -> HostUsageRollupRespDto {
+        try ensureWritable()
+        let data = try await postData("/api/v1/host-discovery/usage/rescan", body: [:])
+        return try decoder.decode(HostUsageRollupRespDto.self, from: data)
+    }
+
     /// Executes an operator credential pool action (`POST /api/v1/auth/pool/action`, blocked in TV kiosk mode).
     public func runPoolAction(
         action: String,

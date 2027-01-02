@@ -108,6 +108,7 @@ public final class SharbhStore: ObservableObject {
     @Published public var roamDocTitle: String?
     @Published public var roamDocOutline: Bool = false
     @Published public var hostDiscovery: HostDiscoveryStatusDto?
+    @Published public var hostUsageRollup: HostUsageRollupRespDto?
     @Published public var chromeScroll: SrxMobileChromeScrollState = SrxMobileChromeScrollState()
 
     public var isChromeCollapsed: Bool {
@@ -1504,6 +1505,7 @@ public final class SharbhStore: ObservableObject {
     public func refreshHostDiscovery(rescan: Bool = false) async {
         guard !client.tvKiosk else {
             hostDiscovery = nil
+            hostUsageRollup = nil
             return
         }
         do {
@@ -1536,6 +1538,27 @@ public final class SharbhStore: ObservableObject {
             _ = try? bridge.syncHostDiscovery(bridgeSnap)
         } catch {
             // Best-effort for older relays/daemons that lack host_discovery_v1.
+        }
+        await refreshHostUsageRollup(rescan: rescan)
+    }
+
+    /// Fetches or rescans opt-in offline session usage rollups (disabled and cleared in TV kiosk mode).
+    public func refreshHostUsageRollup(rescan: Bool = false) async {
+        guard !client.tvKiosk else {
+            hostUsageRollup = nil
+            return
+        }
+        do {
+            let next = rescan
+                ? try await client.rescanHostUsageRollup()
+                : try await client.fetchHostUsageRollup()
+            if let current = hostUsageRollup,
+               current.enabled == next.enabled && next.rollupEpoch < current.rollupEpoch {
+                return
+            }
+            hostUsageRollup = next
+        } catch {
+            // Best-effort for older relays/daemons that lack host_usage_rollup_v1.
         }
     }
 

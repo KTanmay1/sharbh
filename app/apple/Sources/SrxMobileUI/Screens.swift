@@ -3157,16 +3157,7 @@ struct QuotaScreen: View {
                             .frame(minHeight: minTarget, alignment: .leading)
                     }
                     if !store.client.tvKiosk, activeSessionId != nil {
-                        HStack(spacing: 6) {
-                            ForEach([("default", "Default"), ("pin_thread", "This thread"), ("next_turn", "Next turn")], id: \.0) { value, label in
-                                Button(label) {
-                                    switchScope = value
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(switchScope == value ? Color(srxHex: palette.accentHex) : .secondary)
-                                .frame(minHeight: minTarget)
-                            }
-                        }
+                        switchScopeBar(minTarget: minTarget)
                     }
                     ForEach(pool.accounts, id: \.accountFp) { acct in
                         let effStatus = QuotaFormatting.effectiveAccountStatus(acct, nowNs: nowNs)
@@ -3284,10 +3275,60 @@ struct QuotaScreen: View {
                     }
                 }
             }
+            if !store.client.tvKiosk, let ur = store.hostUsageRollup {
+                hostUsageRollupSection(ur, minTarget: minTarget)
+            }
         }
         .navigationTitle("Quota")
         .task { await store.refreshQuotaAndPool() }
         .refreshable { await store.refreshQuotaAndPool() }
+    }
+
+    private func switchScopeBar(minTarget: CGFloat) -> some View {
+        let options: [(String, String)] = [
+            ("default", "Default"),
+            ("pin_thread", "This thread"),
+            ("next_turn", "Next turn"),
+        ]
+        return HStack(spacing: 6) {
+            ForEach(options, id: \.0) { option in
+                let isSelected = switchScope == option.0
+                Button(option.1) {
+                    switchScope = option.0
+                }
+                .buttonStyle(.bordered)
+                .tint(isSelected ? Color(srxHex: palette.primaryHex) : .secondary)
+                .frame(minHeight: minTarget)
+            }
+        }
+    }
+
+    private func hostUsageRollupSection(_ ur: HostUsageRollupRespDto, minTarget: CGFloat) -> some View {
+        Section {
+            if !ur.enabled {
+                Text("Disabled (opt in via [host_discovery].allow_session_usage_scan = true)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                Button("Rescan usage rollups") {
+                    Task { await store.refreshHostUsageRollup(rescan: true) }
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: minTarget)
+                if ur.providers.isEmpty {
+                    Text("No local Claude Code or Codex CLI JSONL usage found.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(ur.providers) { p in
+                        Text("\(p.provider) (\(p.sourceKind)) · reqs \(p.requestCount) · today \(p.todayInputTokens)/\(p.todayOutputTokens) · 7d \(p.last7dInputTokens)/\(p.last7dOutputTokens) · 30d \(p.last30dInputTokens)/\(p.last30dOutputTokens)")
+                            .font(.caption2.monospaced())
+                    }
+                }
+            }
+        } header: {
+            Text("Offline Usage Rollups (Estimated)")
+        }
     }
 }
 

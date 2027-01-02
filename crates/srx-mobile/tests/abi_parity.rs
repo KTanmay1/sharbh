@@ -2483,6 +2483,18 @@ fn native_shells_wire_host_discovery_routes_postcard_tags_and_kiosk_guards()
             "/api/v1/config/explain",
         ),
         (
+            "Gateway.swift",
+            &gw_swift,
+            "func fetchHostUsageRollup()",
+            "/api/v1/host-discovery/usage",
+        ),
+        (
+            "Gateway.swift",
+            &gw_swift,
+            "func rescanHostUsageRollup()",
+            "/api/v1/host-discovery/usage/rescan",
+        ),
+        (
             "GatewayClient.kt",
             &gw_kt,
             "fun fetchHostDiscoveryStatus()",
@@ -2499,6 +2511,18 @@ fn native_shells_wire_host_discovery_routes_postcard_tags_and_kiosk_guards()
             &gw_kt,
             "fun explainConfig(",
             "/api/v1/config/explain",
+        ),
+        (
+            "GatewayClient.kt",
+            &gw_kt,
+            "fun fetchHostUsageRollup()",
+            "/api/v1/host-discovery/usage",
+        ),
+        (
+            "GatewayClient.kt",
+            &gw_kt,
+            "fun rescanHostUsageRollup()",
+            "/api/v1/host-discovery/usage/rescan",
         ),
     ] {
         let start = src
@@ -2567,11 +2591,14 @@ fn native_shells_wire_host_discovery_routes_postcard_tags_and_kiosk_guards()
 
     assert!(store_swift.contains("guard !client.tvKiosk else {"));
     assert!(store_swift.contains("hostDiscovery = nil"));
+    assert!(store_swift.contains("hostUsageRollup = nil"));
     assert!(store_swift.contains("case .hostDiscoveryEpochChanged:"));
     assert!(screens_swift.contains("if !store.client.tvKiosk, let hd = store.hostDiscovery"));
+    assert!(screens_swift.contains("if !store.client.tvKiosk, let ur = store.hostUsageRollup"));
     assert!(main_kt.contains("is MobileEvent.HostDiscoveryEpochChanged"));
     assert!(main_kt.contains("if (!tvKiosk)"));
     assert!(sharbh_kt.contains("val hd = if (client.tvKiosk) null else hostDiscovery"));
+    assert!(sharbh_kt.contains("val ur = if (client.tvKiosk) null else hostUsageRollup"));
 
     Ok(())
 }
