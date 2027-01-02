@@ -19,7 +19,8 @@ use crate::daemon::{
     draft_daemon_worktree_pr, enable_daemon_plugin, enable_daemon_proximity,
     enqueue_daemon_proximity, explain_daemon_blob_target, explain_daemon_plugin,
     export_daemon_chat, fetch_daemon_collab_cursors, fetch_daemon_config_explain,
-    fetch_daemon_delta_snapshot, fetch_daemon_host_discovery, fetch_daemon_pool_status,
+    fetch_daemon_delta_snapshot, fetch_daemon_host_discovery, fetch_daemon_host_usage_rollup,
+    fetch_daemon_pool_status,
     fetch_daemon_quota_summary, fetch_daemon_usage, fetch_daemon_worktree_diff,
     finish_daemon_worker, fork_daemon_delta_worktree, fork_daemon_session,
     frontier_daemon_call_json, get_daemon_chat_session, get_daemon_plan_item, get_daemon_settings,
@@ -23387,6 +23388,100 @@ fn dispatch(
                 Err(err) => HttpResponse::err_json(&err),
             }
         }
+        ("GET", "/api/v1/daemon/host-discovery/usage") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if is_kiosk_role(&session.role) {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "host_usage_rollup_read",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Kiosk sessions cannot read host usage rollups.".to_owned(),
+                ));
+            }
+            let Some(sd) = cfg.state_dir.as_deref() else {
+                return HttpResponse::err_json(&WebError::BadRequest(
+                    "No --state-dir configured.".to_owned(),
+                ));
+            };
+            match fetch_daemon_host_usage_rollup(sd, false) {
+                Ok(Some(resp)) => HttpResponse::json(200, json!(resp)),
+                Ok(None) => HttpResponse::json(
+                    501,
+                    json!({ "error": "Connected srxd does not advertise host_usage_rollup_v1." }),
+                ),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
+        ("POST", "/api/v1/daemon/host-discovery/usage/rescan") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "host_usage_rollup_rescan",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can trigger host usage rollup rescans.".to_owned(),
+                ));
+            }
+            let Some(sd) = cfg.state_dir.as_deref() else {
+                return HttpResponse::err_json(&WebError::BadRequest(
+                    "No --state-dir configured.".to_owned(),
+                ));
+            };
+            match fetch_daemon_host_usage_rollup(sd, true) {
+                Ok(Some(resp)) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "host_usage_rollup_rescan",
+                        &session.role,
+                        "api",
+                        "OK",
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Ok(None) => HttpResponse::json(
+                    501,
+                    json!({ "error": "Connected srxd does not advertise host_usage_rollup_v1." }),
+                ),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
         ("GET", "/api/v1/daemon/host-discovery") => {
             let Some(token) = bearer_token(&req.headers) else {
                 return HttpResponse::err_json(&WebError::Unauthorized(
@@ -25324,6 +25419,7 @@ fn dispatch(
         | ("POST", "/workspace/daemon/settings")
         | ("POST", "/workspace/daemon/pool/action")
         | ("POST", "/workspace/daemon/host-discovery/rescan")
+        | ("POST", "/workspace/daemon/host-discovery/usage/rescan")
         | ("POST", "/workspace/daemon/plugins/approve")
         | ("POST", "/workspace/daemon/plugins/enable")
         | ("POST", "/workspace/daemon/plugins/disable")
@@ -26718,6 +26814,43 @@ fn dispatch(
                                     ),
                                 ),
                                 Err(e) => ("alert-bad", e.to_string()),
+                            }
+                        }
+                    }
+                    "/workspace/daemon/host-discovery/usage/rescan" => {
+                        match fetch_daemon_host_usage_rollup(sd, true) {
+                            Ok(Some(r)) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "ssr_host_usage_rollup_rescan",
+                                    &session.role,
+                                    "host_discovery",
+                                    "OK",
+                                );
+                                (
+                                    "alert-ok",
+                                    format!(
+                                        "Offline usage rollups updated (enabled={}, epoch={}, files={}).",
+                                        r.enabled, r.rollup_epoch, r.files_tracked
+                                    ),
+                                )
+                            }
+                            Ok(None) => (
+                                "alert-bad",
+                                "Connected srxd does not advertise host_usage_rollup_v1."
+                                    .to_owned(),
+                            ),
+                            Err(e) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "ssr_host_usage_rollup_rescan",
+                                    &session.role,
+                                    "host_discovery",
+                                    "DENY",
+                                );
+                                ("alert-bad", e.to_string())
                             }
                         }
                     }
@@ -35647,13 +35780,16 @@ mod antigravity_workbench_tests {
         };
         let srv = Arc::clone(&server);
         let handle = std::thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..5 {
                 let _ = srv.serve_once();
             }
         });
 
         let (kiosk_get, _, _) = http_get(addr, "/api/v1/daemon/host-discovery", Some(&kiosk_tok));
         assert_eq!(kiosk_get, 403);
+        let (kiosk_usage_get, _, _) =
+            http_get(addr, "/api/v1/daemon/host-discovery/usage", Some(&kiosk_tok));
+        assert_eq!(kiosk_usage_get, 403);
 
         let post_req = |path: &str, tok: &str, body: &str| -> u16 {
             let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
@@ -35681,6 +35817,14 @@ mod antigravity_workbench_tests {
         );
         assert_eq!(
             post_req("/api/v1/daemon/host-discovery/rescan", &kiosk_tok, "{}"),
+            403
+        );
+        assert_eq!(
+            post_req(
+                "/api/v1/daemon/host-discovery/usage/rescan",
+                &kiosk_tok,
+                "{}"
+            ),
             403
         );
         let _ = handle.join();

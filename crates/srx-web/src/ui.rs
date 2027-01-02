@@ -11311,13 +11311,62 @@ fn render_host_discovery_card(
     } else {
         String::new()
     };
+    let usage_section = match daemon.host_usage_rollup.as_ref() {
+        Some(ur) if !ur.enabled => "<h4 data-host-usage-rollup=\"true\">Offline Usage Rollups</h4>\
+<div class=\"audit-list\"><div class=\"audit-row\"><span class=\"badge\">\
+Disabled (opt in via [host_discovery].allow_session_usage_scan = true)</span></div></div>"
+            .to_owned(),
+        Some(ur) => {
+            let mut rows = String::new();
+            if ur.providers.is_empty() {
+                rows.push_str(
+                    "<div class=\"audit-row\"><span class=\"badge\">No local Claude Code or Codex CLI JSONL usage found</span></div>",
+                );
+            } else {
+                for p in &ur.providers {
+                    rows.push_str(&format!(
+                        "<div class=\"audit-row\"><span>{} ({})</span>\
+<span class=\"badge\">Estimated</span>\
+<span class=\"badge\">reqs: {}</span>\
+<span class=\"badge\">today: {}/{}</span>\
+<span class=\"badge\">7d: {}/{}</span>\
+<span class=\"badge\">30d: {}/{}</span></div>",
+                        html_escape(&p.provider),
+                        html_escape(&p.source_kind),
+                        p.request_count,
+                        p.today_input_tokens,
+                        p.today_output_tokens,
+                        p.last_7d_input_tokens,
+                        p.last_7d_output_tokens,
+                        p.last_30d_input_tokens,
+                        p.last_30d_output_tokens,
+                    ));
+                }
+            }
+            let usage_rescan = if is_operator {
+                format!(
+                    "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/host-discovery/usage/rescan\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<button class=\"btn\" type=\"submit\">Rescan usage rollups</button></form>"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "<h4 data-host-usage-rollup=\"true\">Offline Usage Rollups (Estimated)</h4>\
+<div class=\"audit-list\">{rows}</div>{usage_rescan}"
+            )
+        }
+        None => String::new(),
+    };
     format!(
         "<section class=\"card card-spacer\" data-host-discovery-card=\"true\">\
 <h4>Shadow Defaults (HostDetected)</h4>\
 <div class=\"audit-list\">{defaults_rows}</div>\
 <h4>Detected Accounts (Live Inventory)</h4>\
 <div class=\"audit-list\">{account_rows}</div>\
-{rescan_form}</section>"
+{rescan_form}{usage_section}</section>"
     )
 }
 
@@ -12592,5 +12641,52 @@ mod chat_text_wrap_tests {
         let active_html = render_host_discovery_card(&daemon, "tok123", "", true);
         assert!(active_html.contains("anthropic (fp-claude)"));
         assert!(!active_html.contains("data-host-discovery-recovery=\"true\""));
+
+        daemon.host_usage_rollup = Some(srx_proto::HostUsageRollupResp::disabled());
+        let dis_html = render_host_discovery_card(&daemon, "tok123", "", true);
+        assert!(dis_html.contains("data-host-usage-rollup=\"true\""));
+        assert!(dis_html.contains("allow_session_usage_scan = true"));
+        assert!(!dis_html.contains("/workspace/daemon/host-discovery/usage/rescan"));
+
+        daemon.host_usage_rollup = Some(srx_proto::HostUsageRollupResp {
+            enabled: true,
+            rollup_epoch: 2,
+            scan_ms: 3,
+            files_tracked: 1,
+            bytes_read_total: 256,
+            symlink_skips: 0,
+            truncated_files: 0,
+            providers: vec![srx_proto::OfflineProviderRollupDto {
+                provider: "<img src=x onerror=alert(1)>".to_owned(),
+                source_kind: "claude_jsonl".to_owned(),
+                accuracy: srx_proto::UsageAccuracy::Estimated,
+                files_scanned: 1,
+                lines_parsed: 2,
+                lines_skipped: 0,
+                input_tokens: 100,
+                output_tokens: 20,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                request_count: 1,
+                today_input_tokens: 100,
+                today_output_tokens: 20,
+                last_7d_input_tokens: 100,
+                last_7d_output_tokens: 20,
+                last_30d_input_tokens: 100,
+                last_30d_output_tokens: 20,
+                last_event_epoch_ms: None,
+            }],
+            models: Vec::new(),
+        });
+        let ur_op = render_host_discovery_card(&daemon, "tok123", "", true);
+        assert!(ur_op.contains("Offline Usage Rollups (Estimated)"));
+        assert!(ur_op.contains("&lt;img src=x onerror=alert(1)&gt;"));
+        assert!(ur_op.contains("/workspace/daemon/host-discovery/usage/rescan"));
+        assert!(!ur_op.to_ascii_lowercase().contains("<script"));
+        assert!(!ur_op.to_ascii_lowercase().contains("style="));
+        let ur_viewer = render_host_discovery_card(&daemon, "tok123", "", false);
+        assert!(!ur_viewer.contains("/workspace/daemon/host-discovery/usage/rescan"));
+        assert!(daemon.for_kiosk().host_usage_rollup.is_none());
     }
 }

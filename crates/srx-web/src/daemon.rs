@@ -494,6 +494,7 @@ pub struct DaemonSnapshot {
     pub quota_summary: Option<srx_proto::QuotaSummaryResp>,
     pub pool_status: Option<srx_proto::PoolStatusResp>,
     pub host_discovery: Option<srx_proto::HostDiscoveryStatusResp>,
+    pub host_usage_rollup: Option<srx_proto::HostUsageRollupResp>,
     pub schedule_count: usize,
     pub subagent_count: usize,
     pub customization_count: usize,
@@ -530,6 +531,7 @@ impl DaemonSnapshot {
             identity_view: self.identity_view.for_kiosk(),
             identity_detail: self.identity_detail.for_kiosk(),
             host_discovery: None,
+            host_usage_rollup: None,
             ..self.clone()
         }
     }
@@ -1345,7 +1347,13 @@ mod unix {
                 ..DaemonSnapshot::default()
             };
         };
-        let mut client = match connect_with_ext_caps(dir, &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1]) {
+        let mut client = match connect_with_ext_caps(
+            dir,
+            &[
+                srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+                srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+            ],
+        ) {
             Ok(c) => c,
             Err(e) => {
                 return DaemonSnapshot {
@@ -1552,6 +1560,7 @@ mod unix {
                 });
         // Reuse the snapshot connection: a second connection can block a serial peer.
         let host_discovery = host_discovery_on(&mut client, false).ok().flatten();
+        let host_usage_rollup = host_usage_rollup_on(&mut client, false).ok().flatten();
         let schedules = call_json::<Vec<ScheduleRecord>>(&mut client, CMD_SCHEDULE_LIST, &[])
             .unwrap_or_default();
         let schedule_count = schedules.len();
@@ -1778,6 +1787,7 @@ mod unix {
             quota_summary,
             pool_status,
             host_discovery,
+            host_usage_rollup,
             schedule_count,
             subagent_count,
             customization_count,
@@ -3140,6 +3150,54 @@ mod unix {
             acct.source_kind = srx_proto::sanitize_discovery_text(&acct.source_kind, 64);
             acct.usage_source = srx_proto::sanitize_discovery_text(&acct.usage_source, 64);
         }
+    }
+
+    fn sanitize_host_usage_rollup(resp: &mut srx_proto::HostUsageRollupResp) {
+        let max_b = srx_proto::MAX_USAGE_MODEL_NAME_BYTES;
+        resp.providers
+            .truncate(srx_proto::MAX_USAGE_ROLLUP_PROVIDERS);
+        for p in &mut resp.providers {
+            p.provider = srx_proto::sanitize_discovery_text(&p.provider, max_b);
+            p.source_kind = srx_proto::sanitize_discovery_text(&p.source_kind, max_b);
+        }
+        resp.models.truncate(srx_proto::MAX_USAGE_ROLLUP_MODELS);
+        for m in &mut resp.models {
+            m.provider = srx_proto::sanitize_discovery_text(&m.provider, max_b);
+            m.model = srx_proto::sanitize_discovery_text(&m.model, max_b);
+        }
+    }
+
+    pub fn fetch_host_usage_rollup(
+        state_dir: &Path,
+        force_rescan: bool,
+    ) -> Result<Option<srx_proto::HostUsageRollupResp>, WebError> {
+        let mut client = connect_with_ext_caps(
+            state_dir,
+            &[
+                srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+                srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+            ],
+        )?;
+        host_usage_rollup_on(&mut client, force_rescan)
+    }
+
+    /// Reads opt-in offline usage rollups on an open client; returns `Ok(None)` without the cap.
+    fn host_usage_rollup_on(
+        client: &mut LocalRpcClient,
+        force_rescan: bool,
+    ) -> Result<Option<srx_proto::HostUsageRollupResp>, WebError> {
+        if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1) {
+            return Ok(None);
+        }
+        let body = serde_json::to_vec(&srx_proto::HostUsageRollupReq {
+            force_rescan,
+            surface_kind: Some("web".to_owned()),
+        })
+        .map_err(|e| WebError::BadRequest(format!("Invalid host usage rollup payload: {e}")))?;
+        let mut resp: srx_proto::HostUsageRollupResp =
+            call_json(client, srx_proto::CMD_HOST_USAGE_ROLLUP, &body)?;
+        sanitize_host_usage_rollup(&mut resp);
+        Ok(Some(resp))
     }
 
     pub fn fetch_host_discovery(
@@ -6344,6 +6402,23 @@ pub fn fetch_daemon_pool_status(state_dir: &Path) -> Result<srx_proto::PoolStatu
         Err(WebError::Forbidden(
             "Local Unix IPC unavailable on this target.".to_owned(),
         ))
+    }
+}
+
+/// Fetches or refreshes opt-in offline session usage rollups from `srxd` (`0x0383`).
+/// Returns `Ok(None)` when the daemon does not advertise `EXT_CAP_HOST_USAGE_ROLLUP_V1`.
+pub fn fetch_daemon_host_usage_rollup(
+    state_dir: &Path,
+    force_rescan: bool,
+) -> Result<Option<srx_proto::HostUsageRollupResp>, WebError> {
+    #[cfg(unix)]
+    {
+        unix::fetch_host_usage_rollup(state_dir, force_rescan)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, force_rescan);
+        Ok(None)
     }
 }
 
