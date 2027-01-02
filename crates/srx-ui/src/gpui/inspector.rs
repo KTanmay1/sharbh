@@ -5451,6 +5451,12 @@ fn render_notebooks_body(
                     ),
                     ("insp-nb-repl-run", "Run Cell", "repl: run cell", true),
                     (
+                        "insp-nb-repl-run-sel",
+                        "Run Selection",
+                        "repl: run selection",
+                        true,
+                    ),
+                    (
                         "insp-nb-repl-interrupt",
                         "Interrupt",
                         "repl: interrupt",
@@ -5532,7 +5538,8 @@ fn render_notebooks_body(
                 .child("REPL Outputs"),
         );
         for cell in view.zed_repl.cells().iter().rev().take(6) {
-            let summary: String = cell.output.chars().take(72).collect();
+            let state = if cell.completed { "done" } else { "running" };
+            let summary: String = cell.output.chars().take(160).collect();
             col = col.child(
                 div()
                     .px_2()
@@ -5541,7 +5548,7 @@ fn render_notebooks_body(
                     .bg(rgba8(chrome.bg_canvas))
                     .text_xs()
                     .text_color(rgba8(chrome.fg_secondary))
-                    .child(format!("#{} {summary}", cell.id)),
+                    .child(format!("#{} [{state}] {summary}", cell.id)),
             );
         }
     }

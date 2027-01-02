@@ -421,11 +421,24 @@ pub struct ReplWorkbenchModel {
     next_cell_id: u64,
     cells: Vec<ReplCell>,
     pub interrupted: bool,
+    active_cell_id: Option<u64>,
+    active_marker: Option<String>,
+    output_buf: String,
 }
 
 impl ReplWorkbenchModel {
     pub fn cells(&self) -> &[ReplCell] {
         &self.cells
+    }
+
+    /// Returns the active streaming cell identifier, if a cell is currently running.
+    pub fn active_cell_id(&self) -> Option<u64> {
+        self.active_cell_id
+    }
+
+    /// Returns the most recently queued or executed cell, if any.
+    pub fn latest_cell(&self) -> Option<&ReplCell> {
+        self.cells.last()
     }
 
     pub fn grant_trust(
@@ -479,10 +492,149 @@ impl ReplWorkbenchModel {
         Ok(id)
     }
 
+    /// Starts a live trust-gated REPL cell and returns `(cell_id, completion_marker)`.
+    pub fn begin_live_cell(
+        &mut self,
+        code: impl Into<String>,
+        kiosk_tv: bool,
+    ) -> Result<(u64, String), SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !matches!(self.trust, ReplTrustState::Trusted { .. }) {
+            return Err(SurfaceError::Platform(
+                "REPL execution denied: workspace untrusted".to_owned(),
+            ));
+        }
+        let code = code.into();
+        if code.len() > MAX_REPL_CODE_BYTES {
+            return Err(SurfaceError::PlanCapExceeded {
+                detail: format!("REPL cell code exceeds {MAX_REPL_CODE_BYTES} bytes"),
+            });
+        }
+        if self.cells.len() >= MAX_REPL_CELLS {
+            self.cells.remove(0);
+        }
+        self.next_cell_id = self.next_cell_id.saturating_add(1);
+        let id = self.next_cell_id;
+        let marker = format!("__SRX_REPL_DONE_{id}__");
+        self.cells.push(ReplCell {
+            id,
+            code,
+            output: "running...".to_owned(),
+            completed: false,
+        });
+        self.active_cell_id = Some(id);
+        self.active_marker = Some(marker.clone());
+        self.output_buf.clear();
+        self.interrupted = false;
+        Ok((id, marker))
+    }
+
+    /// Ingests an incremental PTY output chunk for the active live REPL cell.
+    pub fn ingest_stream_chunk(&mut self, session_id: &str, chunk_utf8: &str, alive: bool) -> bool {
+        if self.session_id.as_deref() != Some(session_id) {
+            return false;
+        }
+        let (Some(active_id), Some(marker)) = (self.active_cell_id, self.active_marker.clone())
+        else {
+            return false;
+        };
+
+        if !chunk_utf8.is_empty() {
+            let stripped = crate::subsystems::strip_ansi_sequences(chunk_utf8)
+                .replace("\r\n", "\n")
+                .replace('\r', "\n");
+            self.output_buf.push_str(&stripped);
+            let cap = MAX_REPL_OUTPUT_BYTES.saturating_mul(2);
+            if self.output_buf.len() > cap {
+                let mut drop_at = self.output_buf.len() - cap;
+                while drop_at < self.output_buf.len() && !self.output_buf.is_char_boundary(drop_at)
+                {
+                    drop_at += 1;
+                }
+                self.output_buf.drain(..drop_at);
+            }
+        }
+
+        let cell_code_lines: Vec<String> = self
+            .cells
+            .iter()
+            .find(|c| c.id == active_id)
+            .map(|c| {
+                c.code
+                    .lines()
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut saw_marker = false;
+        let mut kept: Vec<&str> = Vec::new();
+        for line in self.output_buf.lines() {
+            let trimmed = line.trim();
+            if trimmed == marker {
+                saw_marker = true;
+                break;
+            }
+            if trimmed.contains("printf '\\n%s%s\\n'") {
+                continue;
+            }
+            if is_echoed_repl_input_line(trimmed, &cell_code_lines) {
+                continue;
+            }
+            if kept.is_empty() && trimmed.is_empty() {
+                continue;
+            }
+            kept.push(line.trim_end());
+        }
+        while kept.last().is_some_and(|l| l.trim().is_empty()) {
+            kept.pop();
+        }
+        let cleaned = kept.join("\n");
+        let scrubbed = sanitize_runtime_output(&cleaned, MAX_REPL_OUTPUT_BYTES);
+
+        if saw_marker || !alive {
+            let final_out = if scrubbed.is_empty() {
+                "(no output)".to_owned()
+            } else {
+                scrubbed
+            };
+            if let Some(cell) = self.cells.iter_mut().find(|c| c.id == active_id) {
+                cell.output = final_out;
+                cell.completed = true;
+            }
+            self.active_cell_id = None;
+            self.active_marker = None;
+            self.output_buf.clear();
+            return true;
+        }
+
+        if !scrubbed.is_empty()
+            && let Some(cell) = self.cells.iter_mut().find(|c| c.id == active_id)
+            && cell.output != scrubbed
+        {
+            cell.output = scrubbed;
+            return true;
+        }
+        false
+    }
+
     pub fn interrupt(&mut self, kiosk_tv: bool) -> Result<(), SurfaceError> {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        if let Some(active_id) = self.active_cell_id.take()
+            && let Some(cell) = self.cells.iter_mut().find(|c| c.id == active_id)
+        {
+            cell.completed = true;
+            if cell.output == "running..." {
+                cell.output = "(interrupted)".to_owned();
+            }
+        }
+        self.active_marker = None;
+        self.output_buf.clear();
         self.interrupted = true;
         Ok(())
     }
@@ -493,6 +645,9 @@ impl ReplWorkbenchModel {
         }
         self.cells.clear();
         self.session_id = None;
+        self.active_cell_id = None;
+        self.active_marker = None;
+        self.output_buf.clear();
         self.interrupted = false;
         Ok(())
     }
@@ -503,6 +658,11 @@ impl ReplWorkbenchModel {
             cell.output = sanitize_runtime_output(raw_output, MAX_REPL_OUTPUT_BYTES);
             cell.completed = true;
         }
+        if self.active_cell_id == Some(id) {
+            self.active_cell_id = None;
+            self.active_marker = None;
+            self.output_buf.clear();
+        }
     }
 
     /// Clears recorded REPL cell outputs while keeping kernel session and trust intact.
@@ -512,6 +672,9 @@ impl ReplWorkbenchModel {
         }
         let count = self.cells.len();
         self.cells.clear();
+        self.active_cell_id = None;
+        self.active_marker = None;
+        self.output_buf.clear();
         Ok(count)
     }
 
@@ -522,9 +685,77 @@ impl ReplWorkbenchModel {
         }
         self.trust = ReplTrustState::Untrusted;
         self.session_id = None;
+        self.active_cell_id = None;
+        self.active_marker = None;
+        self.output_buf.clear();
         self.interrupted = false;
         Ok(())
     }
+}
+
+fn is_echoed_repl_input_line(trimmed: &str, code_lines: &[String]) -> bool {
+    if trimmed.is_empty() || code_lines.is_empty() {
+        return false;
+    }
+    if code_lines.iter().any(|c| c == trimmed) {
+        return true;
+    }
+    for prompt in ["$ ", "% ", "# "] {
+        if let Some((_, after)) = trimmed.rsplit_once(prompt)
+            && code_lines.iter().any(|c| c == after.trim())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extracts non-empty editor selection slices when present, otherwise falls back
+/// to the fenced `# %%` / `// %%` cell (or line) at `cursor_line_0based`.
+/// Returns `(code, from_selection)`.
+pub fn extract_repl_selection_or_cell(
+    doc_text: &str,
+    selections: &[(usize, usize)],
+    cursor_line_0based: usize,
+) -> (String, bool) {
+    let mut parts: Vec<&str> = Vec::new();
+    for &(raw_start, raw_end) in selections {
+        let start = raw_start.min(doc_text.len());
+        let end = raw_end.min(doc_text.len());
+        if start < end && doc_text.is_char_boundary(start) && doc_text.is_char_boundary(end) {
+            let slice = &doc_text[start..end];
+            if !slice.trim().is_empty() {
+                parts.push(slice.trim_end_matches(['\r', '\n']));
+            }
+        }
+    }
+    if !parts.is_empty() {
+        let joined = parts.join("\n");
+        if joined.len() <= MAX_REPL_CODE_BYTES {
+            return (joined, true);
+        }
+        let mut cut = MAX_REPL_CODE_BYTES;
+        while !joined.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        return (joined[..cut].to_owned(), true);
+    }
+    (
+        extract_repl_cell_at_line(doc_text, cursor_line_0based),
+        false,
+    )
+}
+
+/// Builds a shell PTY payload that appends a split completion sentinel so the echoed
+/// command line never matches the emitted sentinel line.
+pub fn build_repl_pty_payload(code: &str, marker: &str) -> String {
+    let trimmed = code.trim_end_matches(['\r', '\n']);
+    let mut split = marker.len() / 2;
+    while split < marker.len() && !marker.is_char_boundary(split) {
+        split += 1;
+    }
+    let (head, tail) = marker.split_at(split);
+    format!("{trimmed}\nprintf '\\n%s%s\\n' '{head}' '{tail}'\n")
 }
 
 /// One `# %%` or `// %%` fenced REPL cell discovered in an editor buffer.
@@ -1059,5 +1290,50 @@ mod tests {
             ),
             Err(SurfaceError::PlanCapExceeded { .. })
         ));
+    }
+
+    #[test]
+    fn repl_extract_selection_or_cell_prefers_selection_and_falls_back_to_fenced_cell() {
+        let doc = "# %% math\necho \"ignored\"\nprintf 'SUM=%d\\n' \"$((19+23))\"\n";
+        let start = doc.find("printf").unwrap_or(0);
+        let end = doc.len();
+        let (sel_code, from_sel) = extract_repl_selection_or_cell(doc, &[(start, end)], 1);
+        assert!(from_sel);
+        assert_eq!(sel_code, "printf 'SUM=%d\\n' \"$((19+23))\"");
+
+        let (cell_code, from_cell) = extract_repl_selection_or_cell(doc, &[(5, 5)], 1);
+        assert!(!from_cell);
+        assert!(cell_code.contains("echo \"ignored\""));
+        assert!(cell_code.contains("printf 'SUM=%d\\n'"));
+    }
+
+    #[test]
+    fn repl_live_stream_captures_real_output_strips_ansi_and_ignores_echoed_marker() {
+        let mut repl = ReplWorkbenchModel::default();
+        assert!(repl.begin_live_cell("echo ok", false).is_err());
+        assert!(repl.grant_trust("local-user", false).is_ok());
+        repl.session_id = Some("sess-1".to_owned());
+
+        let (cell_id, marker) = repl
+            .begin_live_cell("printf 'SRX_REPL_SUM=42\\n'", false)
+            .unwrap_or_else(|e| panic!("begin_live_cell: {e}"));
+        let payload = build_repl_pty_payload("printf 'SRX_REPL_SUM=42\\n'", &marker);
+        assert!(
+            !payload.contains(&marker),
+            "marker must be split in payload"
+        );
+
+        assert!(!repl.ingest_stream_chunk("other-sess", "noise\n", true));
+        let echoed_cmd = payload.lines().nth(1).unwrap_or("");
+        assert!(repl.ingest_stream_chunk(
+            "sess-1",
+            &format!("$ printf 'SRX_REPL_SUM=42\\n'\r\n\x1b[32mSRX_REPL_SUM=42\x1b[0m\r\n{echoed_cmd}\r\n{marker}\r\n"),
+            true,
+        ));
+        assert!(repl.active_cell_id().is_none());
+        let cell = repl.latest_cell().unwrap_or_else(|| panic!("latest cell"));
+        assert_eq!(cell.id, cell_id);
+        assert!(cell.completed);
+        assert_eq!(cell.output, "SRX_REPL_SUM=42");
     }
 }

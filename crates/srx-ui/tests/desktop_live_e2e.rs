@@ -1324,3 +1324,109 @@ fn e2e_swarm_rpcs_map_and_live_push_streaming(cx: &mut TestAppContext) {
         cx.notify();
     });
 }
+
+#[gpui::test]
+fn e2e_interactive_repl_runs_selection_in_confined_pty_and_shows_output(cx: &mut TestAppContext) {
+    let h = LiveDesktopHarness::start("repl");
+    let script = "# %% math\necho \"ignored line\"\nprintf 'SRX_REPL_SUM=%d\\n' \"$((19 + 23))\"\n";
+    fs::write(h.workspace_root.join("repl_demo.sh"), script)
+        .unwrap_or_else(|e| panic!("write repl_demo.sh: {e}"));
+
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut view = SharbhDesktopView::with_workspace(
+            Some(h.state_dir.clone()),
+            Some(h.workspace_root.clone()),
+            false,
+            ThemeId::SharbhDark,
+            false,
+        );
+        let _ = view.set_chrome_posture(srx_kit::ChromePosture::Pinned);
+        view.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        view
+    });
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+    vcx.run_until_parked();
+
+    view.update(vcx, |v, cx| {
+        v.open_workspace_file("repl_demo.sh")
+            .unwrap_or_else(|e| panic!("open repl_demo.sh: {e}"));
+
+        // Untrusted workspace fails closed for both selection and cell execution.
+        assert!(v.execute_palette_action("repl: run selection").is_err());
+        assert!(v.execute_palette_action("repl: run cell").is_err());
+
+        v.execute_palette_action("repl: grant trust")
+            .unwrap_or_else(|e| panic!("grant repl trust: {e}"));
+        assert!(
+            v.execute_palette_action("repl: run selection").is_err(),
+            "run selection must reject empty selection"
+        );
+
+        let sel_line = "printf 'SRX_REPL_SUM=%d\\n' \"$((19 + 23))\"";
+        let start_byte = script
+            .find(sel_line)
+            .unwrap_or_else(|| panic!("find sel_line"));
+        let start_char = script[..start_byte].chars().count();
+        let end_char = start_char + sel_line.chars().count();
+        let doc = v
+            .workspace
+            .active_doc
+            .as_mut()
+            .unwrap_or_else(|| panic!("active_doc missing"));
+        doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(start_char as u64),
+            head: srx_editor::CharOffset(end_char as u64),
+            preferred_col: None,
+        });
+
+        v.execute_palette_action("repl: run selection")
+            .unwrap_or_else(|e| panic!("repl: run selection failed: {e}"));
+        assert!(v.zed_repl.session_id.is_some());
+        let cell = v
+            .zed_repl
+            .latest_cell()
+            .unwrap_or_else(|| panic!("expected active REPL cell"));
+        assert_eq!(cell.code, sel_line);
+        cx.notify();
+    });
+
+    pump_until(
+        &view,
+        vcx,
+        Duration::from_secs(15),
+        "REPL selection output captured",
+        |v| {
+            let _ = v.poll_selected_session_incremental();
+            v.zed_repl.latest_cell().is_some_and(|c| c.completed)
+        },
+    );
+
+    view.update(vcx, |v, cx| {
+        let cell = v
+            .zed_repl
+            .latest_cell()
+            .unwrap_or_else(|| panic!("expected completed REPL cell"));
+        assert!(
+            cell.output.contains("SRX_REPL_SUM=42"),
+            "expected SRX_REPL_SUM=42 in REPL output, got {:?}",
+            cell.output
+        );
+        assert!(
+            !cell.output.contains("ignored line"),
+            "non-selected line must not run: {:?}",
+            cell.output
+        );
+
+        v.execute_palette_action("repl: interrupt")
+            .unwrap_or_else(|e| panic!("repl: interrupt: {e}"));
+        assert!(v.zed_repl.interrupted);
+
+        v.execute_palette_action("repl: restart")
+            .unwrap_or_else(|e| panic!("repl: restart: {e}"));
+        assert!(v.zed_repl.cells().is_empty());
+        assert!(v.zed_repl.session_id.is_none());
+        cx.notify();
+    });
+}

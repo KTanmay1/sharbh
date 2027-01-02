@@ -23,9 +23,11 @@ spec = "features/freeze.md"
 
 ## Status Evidence
 
-The [Zed runtime model](../../crates/srx-ui/src/zed_runtime.rs) and [SSH adapter](../../crates/srx-remote/src/ssh.rs) do not establish live debug, REPL, remote, and plugin paths.
+The [Zed runtime model](../../crates/srx-ui/src/zed_runtime.rs) and [SSH adapter](../../crates/srx-remote/src/ssh.rs) do not establish live debug, remote, and plugin paths.
 
-Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1536](https://github.com/Tantrh/sharbh/issues/1536), [#1537](https://github.com/Tantrh/sharbh/issues/1537), [#1544](https://github.com/Tantrh/sharbh/issues/1544), [#1546](https://github.com/Tantrh/sharbh/issues/1546), [#1547](https://github.com/Tantrh/sharbh/issues/1547).
+The interactive REPL runs selections and fenced cells inside a trust-gated, confined `srxd` PTY and displays live output (`e2e_interactive_repl_runs_selection_in_confined_pty_and_shows_output`).
+
+Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1536](https://github.com/Tantrh/sharbh/issues/1536), [#1546](https://github.com/Tantrh/sharbh/issues/1546), [#1547](https://github.com/Tantrh/sharbh/issues/1547).
 
 ## Scope
 

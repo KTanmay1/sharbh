@@ -500,7 +500,7 @@ fn validate_cargo_test_filter(raw: &str) -> Result<String, SurfaceError> {
     Ok(trimmed.to_owned())
 }
 
-fn strip_ansi_sequences(raw: &str) -> String {
+pub(crate) fn strip_ansi_sequences(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {

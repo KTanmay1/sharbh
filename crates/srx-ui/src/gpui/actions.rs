@@ -674,6 +674,7 @@ impl SharbhDesktopView {
             ("Debug: Clear Breakpoints", "Debug", "trash-2"),
             ("REPL: Grant Trust", "Trust", "shield"),
             ("REPL: Run Active Cell", "REPL", "terminal"),
+            ("REPL: Run Selection", "REPL", "play"),
             ("REPL: Interrupt Kernel", "REPL", "x"),
             ("REPL: Restart Kernel", "REPL", "refresh"),
             ("REPL: Clear Outputs", "REPL", "trash-2"),
@@ -2791,6 +2792,10 @@ impl SharbhDesktopView {
             }
             "REPL: Run Active Cell" => {
                 let res = self.execute_palette_action("repl: run cell");
+                self.apply_action_status(res);
+            }
+            "REPL: Run Selection" => {
+                let res = self.execute_palette_action("repl: run selection");
                 self.apply_action_status(res);
             }
             "REPL: Interrupt Kernel" => {
@@ -4965,98 +4970,40 @@ impl SharbhDesktopView {
                 self.status_message = "Granted interactive REPL trust for workspace.".to_owned();
             }
             "repl: run cell" => {
-                if kiosk {
-                    return Err(SurfaceError::TvKioskReadOnly);
-                }
-                let (code, doc_cwd) = self
-                    .workspace
-                    .active_doc
-                    .as_ref()
-                    .map(|doc| {
-                        let full = doc
-                            .buffer
-                            .slice_utf8(srx_editor::ByteOffset(0)..doc.buffer.len_bytes())
-                            .unwrap_or_default();
-                        let cell =
-                            crate::zed_runtime::extract_repl_cell_at_line(&full, doc.cursor_line);
-                        (
-                            cell,
-                            self.workspace
-                                .root
-                                .as_ref()
-                                .map(|p| p.display().to_string()),
-                        )
-                    })
-                    .unwrap_or_default();
-                let cell_id = self.zed_repl.queue_cell(code.clone(), "queued", kiosk)?;
-                self.terminal_drawer_open = true;
-                self.mark_region_dirty(PartRegion::TerminalDock);
-                if let Some(dir) = self.shell.daemon_state_dir() {
-                    let existing_sid = self.zed_repl.session_id.clone();
-                    let payload = format!("{code}\n");
-                    self.status_message = format!("Executing REPL cell #{cell_id}...");
-                    let _ = self.dispatch_bg_ipc(move || {
-                        let client = DesktopDaemonClient::new(dir);
-                        let sid = match existing_sid {
-                            Some(s) => Some(s),
-                            None => {
-                                let req = SessionSpawnReq {
-                                    worktree_id: None,
-                                    cwd: doc_cwd,
-                                    program: None,
-                                    args: Vec::new(),
-                                    cols: Some(120),
-                                    rows: Some(32),
-                                };
-                                match client.execute(DesktopLiveAction::SpawnSession(req)) {
-                                    Ok(DesktopLiveResult::Session(info)) => Some(info.session_id),
-                                    _ => None,
-                                }
-                            }
-                        };
-                        let outcome = match sid {
-                            Some(session_id) => {
-                                let wreq = SessionWriteReq {
-                                    session_id: session_id.clone(),
-                                    data_utf8: payload,
-                                };
-                                match client.execute(DesktopLiveAction::WriteSession(wreq)) {
-                                    Ok(_) => Ok(session_id),
-                                    Err(err) => Err(err.to_string()),
-                                }
-                            }
-                            None => Err("failed to spawn REPL PTY session".to_owned()),
-                        };
-                        Box::new(move |view| match outcome {
-                            Ok(session_id) => {
-                                view.zed_repl.session_id = Some(session_id.clone());
-                                view.selected_session = Some(session_id.clone());
-                                view.zed_repl.complete_cell(
-                                    cell_id,
-                                    &format!("sent to session {session_id}"),
-                                );
-                                view.status_message = format!(
-                                    "Executed REPL cell #{cell_id} (session {session_id})."
-                                );
-                            }
-                            Err(err) => {
-                                view.zed_repl
-                                    .complete_cell(cell_id, &format!("error: {err}"));
-                                view.status_message = format!("REPL cell #{cell_id} failed: {err}");
-                            }
-                        })
-                    });
-                } else {
-                    self.status_message = format!("Queued REPL cell #{cell_id}.");
-                }
+                let _ = self.run_repl_code(false)?;
+            }
+            "repl: run selection" => {
+                let _ = self.run_repl_code(true)?;
             }
             "repl: interrupt" => {
+                let active_sid = self.zed_repl.session_id.clone();
                 self.zed_repl.interrupt(kiosk)?;
+                if self.shell.daemon_state_dir().is_some()
+                    && let Some(sid) = active_sid
+                {
+                    let _ = self
+                        .shell
+                        .dispatch_live_action(DesktopLiveAction::WriteSession(SessionWriteReq {
+                            session_id: sid,
+                            data_utf8: "\x03".to_owned(),
+                        }));
+                }
+                self.mark_region_dirty(PartRegion::DiffDrawer);
                 self.status_message = "Interrupted REPL kernel.".to_owned();
             }
             "repl: restart" => {
+                let old_sid = self.zed_repl.session_id.clone();
                 self.zed_repl.restart(kiosk)?;
-                self.zed_repl.session_id = None;
+                if self.shell.daemon_state_dir().is_some()
+                    && let Some(sid) = old_sid
+                {
+                    let _ = self
+                        .shell
+                        .dispatch_live_action(DesktopLiveAction::KillSession(
+                            srx_proto::SessionKillReq { session_id: sid },
+                        ));
+                }
+                self.mark_region_dirty(PartRegion::DiffDrawer);
                 self.status_message = "Restarted REPL kernel.".to_owned();
             }
             "repl: clear outputs" => {
@@ -8767,6 +8714,122 @@ impl SharbhDesktopView {
     }
 
     /// Jumps to the next or previous `# %%` / `// %%` fenced REPL cell (read-only; kiosk-safe).
+    /// Runs the active selection (or fenced cell when `selection_only == false`)
+    /// inside a trust-gated, confined `srxd` PTY session and streams its output.
+    pub fn run_repl_code(&mut self, selection_only: bool) -> Result<u64, SurfaceError> {
+        let kiosk = self.shell.is_kiosk_tv();
+        if kiosk {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let ((code, from_selection), doc_cwd) = self
+            .workspace
+            .active_doc
+            .as_ref()
+            .map(|doc| {
+                let full = doc
+                    .buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..doc.buffer.len_bytes())
+                    .unwrap_or_default();
+                let sel_ranges: Vec<(usize, usize)> = doc
+                    .cursors
+                    .selections
+                    .iter()
+                    .filter_map(|sel| {
+                        let (start_ch, end_ch) = sel.ordered();
+                        if start_ch.0 >= end_ch.0 {
+                            return None;
+                        }
+                        let start_b =
+                            usize::try_from(doc.buffer.char_to_byte(start_ch).ok()?.0).ok()?;
+                        let end_b =
+                            usize::try_from(doc.buffer.char_to_byte(end_ch).ok()?.0).ok()?;
+                        Some((start_b, end_b))
+                    })
+                    .collect();
+                let extracted = crate::zed_runtime::extract_repl_selection_or_cell(
+                    &full,
+                    &sel_ranges,
+                    doc.cursor_line,
+                );
+                (
+                    extracted,
+                    self.workspace
+                        .root
+                        .as_ref()
+                        .map(|p| p.display().to_string()),
+                )
+            })
+            .unwrap_or_default();
+
+        if selection_only && !from_selection {
+            return Err(SurfaceError::Platform(
+                "no active selection to run in REPL".to_owned(),
+            ));
+        }
+
+        if self.shell.daemon_state_dir().is_some() {
+            let (cell_id, marker) = self.zed_repl.begin_live_cell(code.clone(), kiosk)?;
+            let payload = crate::zed_runtime::build_repl_pty_payload(&code, &marker);
+            let session_id = match self.zed_repl.session_id.clone() {
+                Some(sid) => sid,
+                None => {
+                    let req = SessionSpawnReq {
+                        worktree_id: None,
+                        cwd: doc_cwd,
+                        program: None,
+                        args: Vec::new(),
+                        cols: Some(120),
+                        rows: Some(32),
+                    };
+                    match self
+                        .shell
+                        .dispatch_live_action(DesktopLiveAction::SpawnSession(req))
+                    {
+                        Ok(DesktopLiveResult::Session(info)) => info.session_id,
+                        Ok(_) => {
+                            self.zed_repl
+                                .complete_cell(cell_id, "error: unexpected daemon response");
+                            return Err(SurfaceError::Platform(
+                                "unexpected response spawning REPL session".to_owned(),
+                            ));
+                        }
+                        Err(err) => {
+                            self.zed_repl
+                                .complete_cell(cell_id, &format!("error: {err}"));
+                            return Err(err);
+                        }
+                    }
+                }
+            };
+            let wreq = SessionWriteReq {
+                session_id: session_id.clone(),
+                data_utf8: payload,
+            };
+            if let Err(err) = self
+                .shell
+                .dispatch_live_action(DesktopLiveAction::WriteSession(wreq))
+            {
+                self.zed_repl
+                    .complete_cell(cell_id, &format!("error: {err}"));
+                return Err(err);
+            }
+            self.zed_repl.session_id = Some(session_id.clone());
+            self.selected_session = Some(session_id.clone());
+            self.terminal_drawer_open = true;
+            self.mark_region_dirty(PartRegion::TerminalDock);
+            self.mark_region_dirty(PartRegion::DiffDrawer);
+            self.status_message = format!("Running REPL cell #{cell_id} in {session_id}...");
+            return Ok(cell_id);
+        }
+
+        let cell_id = self.zed_repl.queue_cell(code, "queued", kiosk)?;
+        self.terminal_drawer_open = true;
+        self.mark_region_dirty(PartRegion::TerminalDock);
+        self.mark_region_dirty(PartRegion::DiffDrawer);
+        self.status_message = format!("Queued REPL cell #{cell_id}.");
+        Ok(cell_id)
+    }
+
     pub fn jump_to_repl_cell(&mut self, forward: bool) -> Result<usize, SurfaceError> {
         let Some((full, cur_line)) = self.workspace.active_doc.as_ref().map(|doc| {
             let text = doc

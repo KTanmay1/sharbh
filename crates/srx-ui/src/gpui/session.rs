@@ -450,6 +450,12 @@ impl SharbhDesktopView {
             resp.alive,
             resp.exit_code,
         );
+        if self
+            .zed_repl
+            .ingest_stream_chunk(&session_id, &resp.data_utf8, resp.alive)
+        {
+            self.mark_region_dirty(PartRegion::DiffDrawer);
+        }
         let state = if resp.alive { "alive" } else { "exited" };
         if let srx_kit::CursorUpdate::Reset(reason) = update {
             self.status_message = format!(
