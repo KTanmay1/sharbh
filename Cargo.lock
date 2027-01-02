@@ -11001,6 +11001,7 @@ dependencies = [
  "srx-kernel",
  "srx-policy",
  "srx-proto",
+ "srx-proto-sys",
  "srx-pty-sys",
  "srx-sandbox",
  "srx-sandbox-sys",

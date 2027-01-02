@@ -2822,6 +2822,39 @@ impl KernelStore {
         Ok(changed as u64)
     }
 
+    /// Inserts a pairing nonce with `expires_ns`.
+    pub fn insert_pairing_nonce(
+        &self,
+        nonce: &[u8; 32],
+        expires_ns: i64,
+    ) -> Result<(), KernelError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO pairing_nonces (nonce, expires_ns, consumed_ns) VALUES (?1, ?2, NULL)",
+            rusqlite::params![nonce.as_slice(), expires_ns],
+        )
+        .map_err(|e| KernelError::Storage(format!("insert pairing_nonces: {e}")))?;
+        Ok(())
+    }
+
+    /// Marks a pairing nonce consumed. Rejects reuse or expiry.
+    pub fn consume_pairing_nonce(&self, nonce: &[u8; 32], now_ns: i64) -> Result<(), KernelError> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE pairing_nonces SET consumed_ns = ?1
+                 WHERE nonce = ?2 AND consumed_ns IS NULL AND expires_ns > ?1",
+                rusqlite::params![now_ns, nonce.as_slice()],
+            )
+            .map_err(|e| KernelError::Storage(format!("consume pairing_nonces: {e}")))?;
+        if changed == 0 {
+            return Err(KernelError::Storage(
+                "pairing nonce reused or expired".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns the live `PRAGMA user_version`.
     pub fn user_version(&self) -> Result<u32, KernelError> {
         let conn = self.lock()?;

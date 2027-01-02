@@ -30,12 +30,16 @@ use srx_proto::{
     ResetQuarantineRequest, RollbackRequest, RpcEnvelope, SocketPlane, SwarmEventSubscribeRequest,
     decode_cap_ext_v2, decode_ext_tlv, encode_cap_ext_v2, encode_ext_tlv,
 };
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use srx_proto::{
     ClientHello, FRAME_HEADER_LEN, KIND_CLIENT_HELLO, KIND_READY, KIND_SERVER_HELLO,
-    MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, Ready, Reject, ServerHandshakeReply,
-    StreamSeqTracker, UnixUdsTransport, decode_frame, decode_handshake_msg, decode_worker_frame,
-    decode_worker_frame_header, encode_frame, encode_handshake_msg, encode_worker_frame,
+    MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, Ready, StreamSeqTracker, decode_frame,
+    decode_handshake_msg, encode_frame, encode_handshake_msg,
+};
+#[cfg(unix)]
+use srx_proto::{
+    Reject, ServerHandshakeReply, UnixUdsTransport, decode_worker_frame,
+    decode_worker_frame_header, encode_worker_frame,
 };
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -43,10 +47,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(unix)]
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -78,18 +80,9 @@ impl Default for NamedPipeSecuritySpec {
 impl NamedPipeSecuritySpec {
     /// Builds the deterministic local Windows Named Pipe path for `plane`.
     pub fn pipe_name_for_plane(state_dir: &std::path::Path, plane: SocketPlane) -> String {
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(state_dir.to_string_lossy().as_bytes());
-        let suffix = format!(
-            "{:02x}{:02x}{:02x}{:02x}",
-            digest[0], digest[1], digest[2], digest[3]
-        );
-        let lane = match plane {
-            SocketPlane::Client => "client",
-            SocketPlane::Worker => "worker",
-            SocketPlane::Admin => "admin",
-        };
-        format!(r"\\.\pipe\srxd-{suffix}-{lane}")
+        srx_proto::ipc_endpoint(state_dir, plane)
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -141,19 +134,21 @@ pub fn bind_private_named_pipe(
     pipe_name: &str,
     spec: &NamedPipeSecuritySpec,
 ) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, DaemonError> {
-    use tokio::net::windows::named_pipe::ServerOptions;
     validate_named_pipe_path(pipe_name)?;
     if !spec.reject_remote_clients {
         return Err(DaemonError::BadRequest(
             "named pipe must reject remote clients".to_owned(),
         ));
     }
-    let mut opts = ServerOptions::new();
-    opts.first_pipe_instance(spec.first_pipe_instance)
-        .reject_remote_clients(spec.reject_remote_clients);
-    let _ = spec.owner_only_sddl;
-    opts.create(pipe_name)
-        .map_err(|e| DaemonError::Io(format!("create named pipe {pipe_name}: {e}")))
+    let handle = srx_proto_sys::create_owner_only_named_pipe(
+        pipe_name,
+        spec.owner_only_sddl,
+        spec.first_pipe_instance,
+        spec.reject_remote_clients,
+    )
+    .map_err(|e| DaemonError::Io(format!("create named pipe {pipe_name}: {e}")))?;
+    srx_proto_sys::wrap_tokio_named_pipe_server(handle)
+        .map_err(|e| DaemonError::Io(format!("register named pipe {pipe_name}: {e}")))
 }
 
 /// Verifies Windows Named Pipe peer credentials via [`srx_proto::WindowsPipeTransport`].
@@ -525,6 +520,271 @@ pub async fn serve_daemon(
     Ok(())
 }
 
+/// Serves Windows Named Pipes until `CMD_SHUTDOWN` or `shutdown_notify`.
+#[cfg(windows)]
+pub async fn serve_daemon(
+    runtime: Arc<DaemonRuntime>,
+    shutdown_notify: Arc<Notify>,
+) -> Result<(), DaemonError> {
+    let mut spec = NamedPipeSecuritySpec::default();
+    let client_name =
+        NamedPipeSecuritySpec::pipe_name_for_plane(&runtime.config.state_dir, SocketPlane::Client);
+    let worker_name =
+        NamedPipeSecuritySpec::pipe_name_for_plane(&runtime.config.state_dir, SocketPlane::Worker);
+    let admin_name =
+        NamedPipeSecuritySpec::pipe_name_for_plane(&runtime.config.state_dir, SocketPlane::Admin);
+    let mut client_pipe = bind_private_named_pipe(&client_name, &spec)?;
+    let mut worker_pipe = bind_private_named_pipe(&worker_name, &spec)?;
+    let mut admin_pipe = bind_private_named_pipe(&admin_name, &spec)?;
+    spec.first_pipe_instance = false;
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let shutting_down = Arc::new(AtomicBool::new(false));
+    let mut conn_tasks = tokio::task::JoinSet::new();
+    let relay = Arc::new(RelayState::new());
+
+    loop {
+        tokio::select! {
+            _ = shutdown_notify.notified() => break,
+            res = client_pipe.connect() => {
+                if res.is_ok() {
+                    let connected = client_pipe;
+                    client_pipe = bind_private_named_pipe(&client_name, &spec)?;
+                    spawn_windows_conn(
+                        connected,
+                        SocketPlane::Client,
+                        Arc::clone(&runtime),
+                        Arc::clone(&relay),
+                        Arc::clone(&shutdown_notify),
+                        Arc::clone(&shutting_down),
+                        Arc::clone(&active_conns),
+                        &mut conn_tasks,
+                    );
+                }
+            }
+            res = worker_pipe.connect() => {
+                if res.is_ok() {
+                    let connected = worker_pipe;
+                    worker_pipe = bind_private_named_pipe(&worker_name, &spec)?;
+                    spawn_windows_conn(
+                        connected,
+                        SocketPlane::Worker,
+                        Arc::clone(&runtime),
+                        Arc::clone(&relay),
+                        Arc::clone(&shutdown_notify),
+                        Arc::clone(&shutting_down),
+                        Arc::clone(&active_conns),
+                        &mut conn_tasks,
+                    );
+                }
+            }
+            res = admin_pipe.connect() => {
+                if res.is_ok() {
+                    let connected = admin_pipe;
+                    admin_pipe = bind_private_named_pipe(&admin_name, &spec)?;
+                    spawn_windows_conn(
+                        connected,
+                        SocketPlane::Admin,
+                        Arc::clone(&runtime),
+                        Arc::clone(&relay),
+                        Arc::clone(&shutdown_notify),
+                        Arc::clone(&shutting_down),
+                        Arc::clone(&active_conns),
+                        &mut conn_tasks,
+                    );
+                }
+            }
+        }
+    }
+
+    shutting_down.store(true, Ordering::Release);
+    shutdown_notify.notify_waiters();
+    let _ = runtime
+        .sup_handle()
+        .tx
+        .send(crate::sup::SupCmd::Shutdown)
+        .await;
+    runtime
+        .rpc_lanes
+        .drain_then_close(SHUTDOWN_DRAIN_BUDGET)
+        .await;
+    let _ = tokio::time::timeout(Duration::from_millis(250), async {
+        while conn_tasks.join_next().await.is_some() {}
+    })
+    .await;
+    conn_tasks.shutdown().await;
+    runtime.pty_mgr.kill_all();
+    let _ = runtime.drain_outbox();
+    Ok(())
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn spawn_windows_conn(
+    pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    plane: SocketPlane,
+    runtime: Arc<DaemonRuntime>,
+    relay: Arc<RelayState>,
+    shutdown_notify: Arc<Notify>,
+    shutting_down: Arc<AtomicBool>,
+    active_conns: Arc<AtomicUsize>,
+    conn_tasks: &mut tokio::task::JoinSet<()>,
+) {
+    let Some(slot) = try_acquire_conn_slot(&active_conns) else {
+        return;
+    };
+    let conn_id = relay.alloc_conn_id();
+    conn_tasks.spawn(async move {
+        let _slot = slot;
+        let _ = handle_windows_client_admin_connection(
+            pipe,
+            plane,
+            conn_id,
+            runtime,
+            relay,
+            shutdown_notify,
+            shutting_down,
+        )
+        .await;
+    });
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+async fn handle_windows_client_admin_connection(
+    pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    plane: SocketPlane,
+    conn_id: u64,
+    runtime: Arc<DaemonRuntime>,
+    relay: Arc<RelayState>,
+    shutdown_notify: Arc<Notify>,
+    shutting_down: Arc<AtomicBool>,
+) -> Result<(), DaemonError> {
+    use std::os::windows::io::AsHandle;
+    verify_windows_pipe_peer(
+        &pipe
+            .as_handle()
+            .try_clone_to_owned()
+            .map_err(|e| DaemonError::Io(format!("clone named pipe handle: {e}")))?,
+    )?;
+    let (mut reader, mut writer) = tokio::io::split(pipe);
+
+    let negotiated = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        let mut recv_seq = StreamSeqTracker::new();
+        let hello_raw = read_len_prefixed_frame(&mut reader, MAX_HANDSHAKE_FRAME_BYTES).await?;
+        let (hello_hdr, hello_env) = decode_frame(&hello_raw, true, &mut recv_seq)
+            .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+        if hello_hdr.plane != plane || hello_env.kind != KIND_CLIENT_HELLO {
+            return Err(DaemonError::BadRequest("expected ClientHello".to_owned()));
+        }
+        let hello: ClientHello = postcard::from_bytes(&hello_env.body_bytes)
+            .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+        if hello.plane != plane {
+            return Err(DaemonError::BadRequest(
+                "ClientHello body plane mismatch".to_owned(),
+            ));
+        }
+        let (server_hello, _hint) = DaemonRuntime::handshake(&hello)?;
+        let sh_bytes =
+            postcard::to_allocvec(&server_hello).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let sh_env = RpcEnvelope {
+            proto_version: server_hello.negotiated,
+            kind: KIND_SERVER_HELLO,
+            body_bytes: sh_bytes,
+            ext_bytes: Vec::new(),
+        };
+        let sh_frame = encode_frame(plane, FrameFlags::empty(), 0, &sh_env, true)
+            .map_err(|e| DaemonError::Io(e.to_string()))?;
+        write_len_prefixed_frame(&mut writer, &sh_frame).await?;
+
+        let ready_raw = read_len_prefixed_frame(&mut reader, MAX_HANDSHAKE_FRAME_BYTES).await?;
+        let (ready_hdr, ready_env) = decode_frame(&ready_raw, true, &mut recv_seq)
+            .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+        if ready_hdr.plane != plane || ready_env.kind != KIND_READY {
+            return Err(DaemonError::BadRequest("expected Ready frame".to_owned()));
+        }
+        let ready: Ready = postcard::from_bytes(&ready_env.body_bytes)
+            .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+        if ready.negotiated != server_hello.negotiated {
+            return Err(DaemonError::BadRequest(
+                "Ready negotiated version mismatch".to_owned(),
+            ));
+        }
+        Ok::<(ProtoVersion, StreamSeqTracker), DaemonError>((server_hello.negotiated, recv_seq))
+    })
+    .await
+    .map_err(|_| DaemonError::BadRequest("handshake timeout".to_owned()))??;
+
+    let (proto_ver, mut recv_seq) = negotiated;
+    let (out_tx, mut out_rx) = mpsc::channel::<OutboundFrame>(64);
+    let writer_task = tokio::spawn(async move {
+        let mut send_seq = 1u64;
+        while let Some(item) = out_rx.recv().await {
+            let Ok(frame) = encode_frame(plane, item.flags, send_seq, &item.env, false) else {
+                break;
+            };
+            if write_len_prefixed_frame(&mut writer, &frame).await.is_err() {
+                break;
+            }
+            send_seq = send_seq.saturating_add(1);
+        }
+    });
+
+    let inflight = Arc::new(Semaphore::new(MAX_INFLIGHT_PER_CONN));
+    let conn_closed = Arc::new(Notify::new());
+    let swarm_subs = Arc::new(Semaphore::new(MAX_SWARM_SUBS_PER_CONN));
+    loop {
+        if shutting_down.load(Ordering::Acquire) {
+            break;
+        }
+        let notified = shutdown_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if shutting_down.load(Ordering::Acquire) {
+            break;
+        }
+        let raw = tokio::select! {
+            biased;
+            _ = &mut notified => break,
+            res = read_len_prefixed_frame(&mut reader, MAX_FRAME_BYTES) => match res {
+                Ok(raw) => raw,
+                Err(_) => break,
+            },
+        };
+        let Ok((hdr, env)) = decode_frame(&raw, false, &mut recv_seq) else {
+            break;
+        };
+        if hdr.plane != plane {
+            break;
+        }
+        dispatch_inbound(
+            plane,
+            conn_id,
+            None,
+            proto_ver,
+            hdr.flags,
+            env,
+            out_tx.clone(),
+            Arc::clone(&runtime),
+            Arc::clone(&relay),
+            Arc::clone(&shutdown_notify),
+            Arc::clone(&inflight),
+            Arc::clone(&conn_closed),
+            Arc::clone(&swarm_subs),
+        );
+    }
+
+    on_peer_disconnect(conn_id, &runtime, &relay).await;
+    conn_closed.notify_waiters();
+    let _ = tokio::time::timeout(
+        Duration::from_millis(250),
+        inflight.acquire_many(MAX_INFLIGHT_PER_CONN as u32),
+    )
+    .await;
+    drop(out_tx);
+    let _ = writer_task.await;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn remove_socket_if_socket(path: &Path) {
     use std::os::unix::fs::FileTypeExt;
@@ -655,9 +915,9 @@ async fn verify_stream_peer_uid(stream: &UnixStream) -> Result<Option<u32>, Daem
     Ok(cred.pid().and_then(|p| u32::try_from(p).ok()))
 }
 
-#[cfg(unix)]
-async fn read_len_prefixed_frame(
-    reader: &mut OwnedReadHalf,
+#[cfg(any(unix, windows))]
+async fn read_len_prefixed_frame<R: AsyncReadExt + Unpin>(
+    reader: &mut R,
     cap: usize,
 ) -> Result<Vec<u8>, DaemonError> {
     let mut len_buf = [0u8; 4];
@@ -677,9 +937,9 @@ async fn read_len_prefixed_frame(
     Ok(buf)
 }
 
-#[cfg(unix)]
-async fn write_len_prefixed_frame(
-    writer: &mut OwnedWriteHalf,
+#[cfg(any(unix, windows))]
+async fn write_len_prefixed_frame<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
     frame: &[u8],
 ) -> Result<(), DaemonError> {
     let len = u32::try_from(frame.len())
@@ -735,9 +995,9 @@ fn encode_client_reply_frame(
     }
 }
 
-#[cfg(unix)]
-async fn read_handshake_msg_async<T: serde::de::DeserializeOwned>(
-    reader: &mut OwnedReadHalf,
+#[cfg(any(unix, windows))]
+async fn read_handshake_msg_async<T: serde::de::DeserializeOwned, R: AsyncReadExt + Unpin>(
+    reader: &mut R,
 ) -> Result<T, DaemonError> {
     let mut len_buf = [0u8; 4];
     reader
@@ -762,9 +1022,9 @@ async fn read_handshake_msg_async<T: serde::de::DeserializeOwned>(
     decode_handshake_msg::<T>(&buf).map_err(|e| DaemonError::BadRequest(e.to_string()))
 }
 
-#[cfg(unix)]
-async fn write_handshake_msg_async<T: Serialize>(
-    writer: &mut OwnedWriteHalf,
+#[cfg(any(unix, windows))]
+async fn write_handshake_msg_async<T: Serialize, W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
     msg: &T,
 ) -> Result<(), DaemonError> {
     let bytes = encode_handshake_msg(msg).map_err(|e| DaemonError::Io(e.to_string()))?;
@@ -3905,9 +4165,13 @@ mod named_pipe_spec_tests {
             std::path::Path::new("/tmp/srx-test"),
             SocketPlane::Client,
         );
-        assert!(name.starts_with(r"\\.\pipe\srxd-"));
-        assert!(name.ends_with("-client"));
-        assert!(validate_named_pipe_path(&name).is_ok());
+        #[cfg(windows)]
+        {
+            assert_eq!(name, r"\\.\pipe\srx-client");
+            assert!(validate_named_pipe_path(&name).is_ok());
+        }
+        #[cfg(unix)]
+        assert!(name.ends_with("client.sock"));
     }
 
     #[test]

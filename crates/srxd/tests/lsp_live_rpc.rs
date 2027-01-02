@@ -1,35 +1,32 @@
-//! Integration tests for `srxd` `Lane::Lsp` RPCs (`0x0830..=0x083A`) routed via lazy
-//! `srx-index serve` -> sandboxed `mock_lsp_server` (`ADR-0035`).
+//! Integration tests for `srxd` `Lane::Lsp` RPCs (`0x0830..=0x083E`) routed via lazy
+//! `srx-lsp` and a `PATH` mock language server.
 
 use srx_proto::{
-    CMD_LSP_CODE_ACTIONS, CMD_LSP_COMPLETION, CMD_LSP_DEFINITION, CMD_LSP_DIAGNOSTICS,
-    CMD_LSP_DID_CHANGE, CMD_LSP_DID_OPEN, CMD_LSP_DOC_SYMBOLS, CMD_LSP_FORMAT, CMD_LSP_HOVER,
-    CMD_LSP_INLAY_HINTS, CMD_LSP_REFERENCES, CMD_LSP_RENAME, CMD_LSP_SIGNATURE_HELP, CMD_LSP_START,
-    CMD_LSP_STOP, CMD_LSP_WORKSPACE_SYMBOLS, LspAckResp, LspCodeActionsReq, LspCodeActionsResp,
-    LspCompletionReq, LspCompletionResp, LspDefinitionReq, LspDefinitionResp, LspDiagnosticsReq,
-    LspDiagnosticsResp, LspDidOpenReq, LspDocSymbolsReq, LspDocSymbolsResp, LspFormatReq,
-    LspFormatResp, LspHoverReq, LspHoverResp, LspInlayHintsReq, LspInlayHintsResp, LspPosDto,
-    LspRangeDto, LspReferencesReq, LspReferencesResp, LspRenameReq, LspRenameResp,
-    LspSignatureHelpReq, LspSignatureHelpResp, LspStartReq, LspStartResp, LspStopReq,
-    LspWorkspaceSymbolsReq, LspWorkspaceSymbolsResp, RpcEnvelope, SocketPlane,
+    CMD_LSP_COMPLETION, CMD_LSP_DIAGNOSTICS, CMD_LSP_DID_CHANGE, CMD_LSP_DID_OPEN, CMD_LSP_HOVER,
+    CMD_LSP_START, CMD_LSP_STOP, LspAckResp, LspCompletionReq, LspCompletionResp,
+    LspDiagnosticsReq, LspDiagnosticsResp, LspDidChangeReq, LspDidOpenReq, LspHoverReq, LspPosDto,
+    LspStartReq, LspStartResp, LspStopReq, RpcEnvelope, SocketPlane,
 };
 use srxd::{DaemonConfig, DaemonError, DaemonRuntime};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn locate_built_bin(rel_from_target_debug: &str) -> Option<PathBuf> {
-    let from_env = std::env::var_os("CARGO_TARGET_DIR")
-        .map(|d| PathBuf::from(d).join("debug").join(rel_from_target_debug));
-    let from_exe = std::env::current_exe().ok().and_then(|p| {
-        p.ancestors()
-            .find(|a| a.file_name().is_some_and(|n| n == "debug"))
-            .map(|d| d.join(rel_from_target_debug))
-    });
-    let from_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(rel_from_target_debug);
-    [from_env, from_exe, Some(from_manifest)]
+    let candidates = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug")
+            .join(rel_from_target_debug),
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.parent()
+                    .and_then(|d| d.parent())
+                    .map(|d| d.join(rel_from_target_debug))
+            })
+            .unwrap_or_default(),
+    ];
+    candidates
         .into_iter()
-        .flatten()
         .find(|p| p.is_file())
         .and_then(|p| p.canonicalize().ok())
 }
@@ -51,6 +48,45 @@ fn call_json<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
     serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("decode LSP resp {kind:#x} failed: {e}"))
 }
 
+fn call_err<Req: serde::Serialize>(rt: &DaemonRuntime, kind: u16, req: &Req) -> DaemonError {
+    let env = RpcEnvelope {
+        proto_version: srxd::DAEMON_PROTO_VERSION,
+        kind,
+        body_bytes: serde_json::to_vec(req).unwrap_or_default(),
+        ext_bytes: Vec::new(),
+    };
+    match rt.handle_rpc(SocketPlane::Client, &env) {
+        Err(err) => err,
+        Ok(_) => panic!("LSP RPC {kind:#x} must fail closed"),
+    }
+}
+
+fn prepend_path(bin_dir: &Path) -> std::ffi::OsString {
+    let mut paths = vec![bin_dir.to_path_buf()];
+    if let Some(old) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&old));
+    }
+    std::env::join_paths(paths).unwrap_or_else(|e| panic!("join PATH: {e}"))
+}
+
+fn reexec_live_child(test_name: &str, bin_dir: &Path, base: &Path) -> bool {
+    if std::env::var_os("SRX_LSP_LIVE_CHILD").is_some() {
+        return false;
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current_exe: {e}"));
+    let status = Command::new(exe)
+        .env("PATH", prepend_path(bin_dir))
+        .env("SRX_LSP_LIVE_CHILD", "1")
+        .env("SRX_LSP_LIVE_BASE", base)
+        .arg("--exact")
+        .arg(test_name)
+        .arg("--nocapture")
+        .status()
+        .unwrap_or_else(|e| panic!("reexec live LSP test: {e}"));
+    assert!(status.success(), "child live LSP test failed: {status}");
+    true
+}
+
 #[test]
 fn lsp_rpcs_reject_worker_plane() {
     let base = std::env::temp_dir().join(format!(
@@ -70,18 +106,9 @@ fn lsp_rpcs_reject_worker_plane() {
         CMD_LSP_DID_OPEN,
         CMD_LSP_DID_CHANGE,
         CMD_LSP_HOVER,
-        CMD_LSP_DEFINITION,
         CMD_LSP_COMPLETION,
         CMD_LSP_DIAGNOSTICS,
-        CMD_LSP_CODE_ACTIONS,
-        CMD_LSP_DOC_SYMBOLS,
-        CMD_LSP_FORMAT,
         CMD_LSP_STOP,
-        CMD_LSP_REFERENCES,
-        CMD_LSP_RENAME,
-        CMD_LSP_SIGNATURE_HELP,
-        CMD_LSP_INLAY_HINTS,
-        CMD_LSP_WORKSPACE_SYMBOLS,
     ] {
         let env = RpcEnvelope {
             proto_version: srxd::DAEMON_PROTO_VERSION,
@@ -101,31 +128,65 @@ fn lsp_rpcs_reject_worker_plane() {
 }
 
 #[test]
-fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_index_worker() {
-    let Some(index_bin) = locate_built_bin("srx-index") else {
-        if std::env::var_os("SRX_REQUIRE_LSP_WORKER_TEST").is_some() {
-            panic!(
-                "srx-index binary missing; run `cargo build -p srx-index --bin srx-index --example mock_lsp_server`"
-            );
+fn lsp_start_refuses_caller_supplied_language_server_path() {
+    let base = std::env::temp_dir().join(format!(
+        "srxd-lsp-refuse-{}-{}",
+        std::process::id(),
+        uuid::Uuid::now_v7()
+    ));
+    let state_dir = base.join("state");
+    let work_dir = base.join("work");
+    std::fs::create_dir_all(&state_dir).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    std::fs::create_dir_all(&work_dir).unwrap_or_else(|e| panic!("mkdir work: {e}"));
+    let rt = DaemonRuntime::open(DaemonConfig::zero_config(state_dir, work_dir.clone()))
+        .unwrap_or_else(|e| panic!("open runtime: {e}"));
+    let err = call_err(
+        &rt,
+        CMD_LSP_START,
+        &LspStartReq {
+            language_id: "rust".to_owned(),
+            command: "/usr/bin/rust-analyzer".to_owned(),
+            args: Vec::new(),
+            workspace_root: work_dir.to_string_lossy().into_owned(),
+        },
+    );
+    match err {
+        DaemonError::BadRequest(msg) => {
+            assert_eq!(msg, "Caller-supplied language server path is refused.");
         }
-        eprintln!("skipping live LSP worker test: srx-index not built");
+        other => panic!("expected caller-path refuse, got {other}"),
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_lsp_worker() {
+    let Some(lsp_bin) = locate_built_bin("srx-lsp") else {
+        if std::env::var_os("SRX_REQUIRE_LSP_WORKER_TEST").is_some() {
+            panic!("srx-lsp binary missing; run `cargo build -p srx-lsp --bin srx-lsp`");
+        }
+        eprintln!("skipping live LSP worker test: srx-lsp not built");
         return;
     };
     let Some(mock_lsp_src) = locate_built_bin("examples/mock_lsp_server") else {
         if std::env::var_os("SRX_REQUIRE_LSP_WORKER_TEST").is_some() {
             panic!(
-                "mock_lsp_server missing; run `cargo build -p srx-index --bin srx-index --example mock_lsp_server`"
+                "mock_lsp_server missing; run `cargo build -p srx-index --example mock_lsp_server`"
             );
         }
         eprintln!("skipping live LSP worker test: mock_lsp_server not built");
         return;
     };
 
-    let base = std::env::temp_dir().join(format!(
-        "srxd-lsp-live-{}-{}",
-        std::process::id(),
-        uuid::Uuid::now_v7()
-    ));
+    let base = std::env::var_os("SRX_LSP_LIVE_BASE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!(
+                "srxd-lsp-live-{}-{}",
+                std::process::id(),
+                uuid::Uuid::now_v7()
+            ))
+        });
     let state_dir = base.join("state");
     let work_dir = base.join("work");
     let bin_dir = base.join("bin");
@@ -139,20 +200,29 @@ fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_index_worker() {
         std::fs::set_permissions(&bin_dir, std::fs::Permissions::from_mode(0o700))
             .unwrap_or_else(|e| panic!("chmod bin_dir: {e}"));
     }
-    let server_path = bin_dir.join("mock-lsp");
+    let server_path = bin_dir.join("rust-analyzer");
     std::fs::copy(&mock_lsp_src, &server_path)
         .unwrap_or_else(|e| panic!("copy mock_lsp_server: {e}"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&server_path, std::fs::Permissions::from_mode(0o755))
-            .unwrap_or_else(|e| panic!("chmod mock-lsp: {e}"));
+            .unwrap_or_else(|e| panic!("chmod rust-analyzer: {e}"));
+    }
+
+    if reexec_live_child(
+        "lsp_live_lifecycle_and_secret_scrubbing_via_srx_lsp_worker",
+        &bin_dir,
+        &base,
+    ) {
+        let _ = std::fs::remove_dir_all(&base);
+        return;
     }
 
     let rt = DaemonRuntime::open(DaemonConfig::zero_config(state_dir, work_dir.clone()))
         .unwrap_or_else(|e| panic!("open runtime: {e}"));
-    rt.set_index_worker_bin(index_bin)
-        .unwrap_or_else(|e| panic!("set index_worker bin: {e}"));
+    rt.set_lsp_worker_bin(lsp_bin)
+        .unwrap_or_else(|e| panic!("set lsp_worker bin: {e}"));
 
     let file_uri = format!("file://{}/src/lib.rs", work_dir.display());
     let started: LspStartResp = call_json(
@@ -160,13 +230,13 @@ fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_index_worker() {
         CMD_LSP_START,
         &LspStartReq {
             language_id: "rust".to_owned(),
-            command: server_path.to_string_lossy().into_owned(),
+            command: String::new(),
             args: Vec::new(),
             workspace_root: work_dir.to_string_lossy().into_owned(),
         },
     );
     assert_eq!(started.language_id, "rust");
-    assert!(started.hover && started.definition && started.completion && started.pull_diagnostics);
+    assert!(started.completion && started.pull_diagnostics);
 
     let opened: LspAckResp = call_json(
         &rt,
@@ -180,7 +250,19 @@ fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_index_worker() {
     );
     assert!(opened.ok);
 
-    let hover: LspHoverResp = call_json(
+    let changed: LspAckResp = call_json(
+        &rt,
+        CMD_LSP_DID_CHANGE,
+        &LspDidChangeReq {
+            language_id: "rust".to_owned(),
+            uri: file_uri.clone(),
+            version: 2,
+            text: "fn   compute_delta_hash() {}\n".to_owned(),
+        },
+    );
+    assert!(changed.ok);
+
+    let hover_err = call_err(
         &rt,
         CMD_LSP_HOVER,
         &LspHoverReq {
@@ -192,27 +274,12 @@ fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_index_worker() {
             },
         },
     );
-    assert!(
-        hover
-            .contents_markdown
-            .as_deref()
-            .is_some_and(|s| s.contains("compute_delta_hash"))
-    );
-
-    let def: LspDefinitionResp = call_json(
-        &rt,
-        CMD_LSP_DEFINITION,
-        &LspDefinitionReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
-            pos: LspPosDto {
-                line: 0,
-                character: 5,
-            },
-        },
-    );
-    assert_eq!(def.locations.len(), 1);
-    assert_eq!(def.locations[0].range.start.line, 0);
+    match hover_err {
+        DaemonError::BadRequest(msg) => {
+            assert_eq!(msg, "LSP opcode waits for a later layer");
+        }
+        other => panic!("expected later-layer hover refuse, got {other}"),
+    }
 
     let comp: LspCompletionResp = call_json(
         &rt,
@@ -234,7 +301,7 @@ fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_index_worker() {
         CMD_LSP_DIAGNOSTICS,
         &LspDiagnosticsReq {
             language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
+            uri: file_uri,
             previous_result_id: None,
         },
     );
@@ -245,143 +312,6 @@ fn lsp_live_lifecycle_and_secret_scrubbing_via_srx_index_worker() {
             .contains("ghp_1234567890abcdefghijklmnopqrstuvwx"),
         "expected secret token redacted in diagnostic message: {:?}",
         diags.diagnostics[0].message
-    );
-
-    let actions: LspCodeActionsResp = call_json(
-        &rt,
-        CMD_LSP_CODE_ACTIONS,
-        &LspCodeActionsReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
-            range: LspRangeDto::default(),
-        },
-    );
-    assert_eq!(actions.actions.len(), 1);
-    assert!(actions.actions[0].is_preferred);
-    assert_eq!(actions.actions[0].edits.len(), 1);
-    assert!(
-        actions.actions[0].edits[0].edits[0]
-            .new_text
-            .contains("use crate::compute_delta_hash;")
-    );
-
-    let syms: LspDocSymbolsResp = call_json(
-        &rt,
-        CMD_LSP_DOC_SYMBOLS,
-        &LspDocSymbolsReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
-        },
-    );
-    assert_eq!(syms.symbols.len(), 1);
-    assert_eq!(syms.symbols[0].name, "compute_delta_hash");
-    assert_eq!(syms.symbols[0].kind, "function");
-
-    let fmt: LspFormatResp = call_json(
-        &rt,
-        CMD_LSP_FORMAT,
-        &LspFormatReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
-            tab_size: 4,
-            insert_spaces: true,
-        },
-    );
-    assert_eq!(fmt.edits.len(), 1);
-    assert_eq!(fmt.edits[0].new_text, "fn");
-
-    let refs: LspReferencesResp = call_json(
-        &rt,
-        CMD_LSP_REFERENCES,
-        &LspReferencesReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
-            pos: LspPosDto {
-                line: 0,
-                character: 5,
-            },
-            include_declaration: true,
-        },
-    );
-    assert_eq!(refs.locations.len(), 2);
-
-    let rename: LspRenameResp = call_json(
-        &rt,
-        CMD_LSP_RENAME,
-        &LspRenameReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
-            pos: LspPosDto {
-                line: 0,
-                character: 5,
-            },
-            new_name: "compute_fast_hash".to_owned(),
-        },
-    );
-    assert_eq!(rename.files.len(), 1);
-    assert_eq!(rename.files[0].edits[0].new_text, "compute_fast_hash");
-
-    let sig: LspSignatureHelpResp = call_json(
-        &rt,
-        CMD_LSP_SIGNATURE_HELP,
-        &LspSignatureHelpReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri.clone(),
-            pos: LspPosDto {
-                line: 0,
-                character: 22,
-            },
-        },
-    );
-    assert_eq!(sig.signatures.len(), 1);
-    assert!(
-        sig.signatures[0]
-            .documentation
-            .as_deref()
-            .is_some_and(|d| !d.contains("ghp_1234567890abcdefghijklmnopqrstuvwx")),
-        "expected secret token redacted in signatureHelp doc: {:?}",
-        sig.signatures[0].documentation
-    );
-
-    let hints: LspInlayHintsResp = call_json(
-        &rt,
-        CMD_LSP_INLAY_HINTS,
-        &LspInlayHintsReq {
-            language_id: "rust".to_owned(),
-            uri: file_uri,
-            range: LspRangeDto {
-                start: LspPosDto {
-                    line: 0,
-                    character: 0,
-                },
-                end: LspPosDto {
-                    line: 10,
-                    character: 0,
-                },
-            },
-        },
-    );
-    assert_eq!(hints.hints.len(), 1);
-    assert_eq!(hints.hints[0].label, ": u64");
-
-    let ws_syms: LspWorkspaceSymbolsResp = call_json(
-        &rt,
-        CMD_LSP_WORKSPACE_SYMBOLS,
-        &LspWorkspaceSymbolsReq {
-            language_id: "rust".to_owned(),
-            query: "compute".to_owned(),
-        },
-    );
-    assert_eq!(ws_syms.symbols.len(), 1);
-    assert_eq!(ws_syms.symbols[0].name, "compute_delta_hash");
-    assert_eq!(ws_syms.symbols[0].kind, "function");
-    assert!(
-        ws_syms.symbols[0]
-            .container_name
-            .as_deref()
-            .is_some_and(|c| !c.contains("ghp_1234567890abcdefghijklmnopqrstuvwx")),
-        "expected secret token redacted in workspace symbol container_name: {:?}",
-        ws_syms.symbols[0].container_name
     );
 
     let stopped: LspAckResp = call_json(

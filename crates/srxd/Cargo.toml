@@ -20,6 +20,7 @@ workspace = true
 
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
+srx-proto-sys.workspace = true
 srx-policy.workspace = true
 srx-sys = { workspace = true, features = ["update-state"] }
 srx-kernel = { workspace = true, features = ["identity-sync"] }

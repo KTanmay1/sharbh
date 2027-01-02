@@ -14,8 +14,6 @@ use srxd::{DaemonConfig, DaemonRuntime};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-#[cfg(unix)]
-use tokio::sync::Notify;
 
 const MAX_CLI_PATH_BYTES: usize = 4_096;
 
@@ -253,9 +251,9 @@ async fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = Arc::new(tokio::sync::Notify::new());
         let sig_notify = Arc::clone(&shutdown);
         tokio::spawn(async move {
             let _ = tokio::signal::ctrl_c().await;
@@ -268,7 +266,7 @@ async fn run() -> ExitCode {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         if let Err(err) = tokio::signal::ctrl_c().await {
             eprintln!("ERROR: signal handler failed: {err}");
@@ -489,13 +487,35 @@ fn record_boot_fault(state_dir: &std::path::Path, message: &str) {
 }
 
 fn default_state_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("srx/daemon");
+    match try_default_state_dir() {
+        Ok(path) => path,
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(1);
+        }
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".local/state/srx/daemon");
+}
+
+fn try_default_state_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(local).join(r"srx\daemon"));
+        }
+        return Err(
+            "No durable state directory. Set HOME or LOCALAPPDATA, then run srx.".to_owned(),
+        );
     }
-    std::env::temp_dir().join("srx-daemon")
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(xdg).join("srx/daemon"));
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(home).join(".local/state/srx/daemon"));
+        }
+        Err("No durable state directory. Set HOME or LOCALAPPDATA, then run srx.".to_owned())
+    }
 }
 
 fn validate_workspace_dir(path: &std::path::Path) -> Result<(), String> {

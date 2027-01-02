@@ -15,6 +15,7 @@ pub mod dap;
 pub mod deep_link;
 pub mod delta;
 pub mod discovery;
+mod editor_worker;
 pub mod envelopes;
 pub mod eval;
 pub mod evolution;
@@ -24,6 +25,7 @@ pub mod havo;
 pub mod identity;
 mod index_worker;
 pub mod ingress;
+mod lsp_worker;
 pub mod mandrh_rpc;
 pub mod mandrh_viewport;
 pub mod market;
@@ -32,6 +34,7 @@ pub mod mesh;
 mod modellist;
 pub mod opencode;
 pub mod orchestration;
+mod pair_worker;
 pub mod proximity;
 pub mod ptc;
 pub mod ptc_crypto;
@@ -138,8 +141,9 @@ pub use srx_proto::{
     CMD_DELTA_SNAPSHOT, CMD_DELTA_WORKTREE_FORK, CMD_DELTA_WORKTREE_SWITCH,
     CMD_DESIGN_OVERLAY_STATE, CMD_DESIGN_SOURCEMAP_RESOLVE, CMD_DEVICE_APPROVAL_CHECK,
     CMD_DIAG_BUNDLE, CMD_DIFF_COMMENT_ADD, CMD_DIFF_COMMENT_LIST, CMD_DIFF_COMMENT_RESOLVE,
-    CMD_DOCTOR, CMD_EDITOR_AUDIT_SAVE, CMD_EDITOR_OPEN, CMD_EDITOR_WAIT_EVENT, CMD_GATE_CREATE,
-    CMD_GATE_LIST, CMD_GATE_RESOLVE, CMD_GRAPH_BACKLINKS, CMD_GRAPH_DATALOG_QUERY,
+    CMD_DOCTOR, CMD_EDITOR_APPLY, CMD_EDITOR_AUDIT_SAVE, CMD_EDITOR_CHUNK, CMD_EDITOR_COMMIT,
+    CMD_EDITOR_OPEN, CMD_EDITOR_REVIEW, CMD_EDITOR_SAVE, CMD_EDITOR_UNDO, CMD_EDITOR_WAIT_EVENT,
+    CMD_GATE_CREATE, CMD_GATE_LIST, CMD_GATE_RESOLVE, CMD_GRAPH_BACKLINKS, CMD_GRAPH_DATALOG_QUERY,
     CMD_GRAPH_FORCE_LAYOUT, CMD_GRAPH_NEIGHBORS, CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY,
     CMD_GRAPH_REINDEX_PATH, CMD_GRAPH_RESOLVE_REF, CMD_GRAPH_STATUS, CMD_HOOK_STATUS,
     CMD_ID_DEVICE_ADD, CMD_ID_DEVICE_LIST, CMD_ID_DEVICE_REVOKE, CMD_ID_FEDERATION_BIND,
@@ -197,6 +201,7 @@ use srx_store::{
 use srx_sys::{AdvisoryFileLock, ConfinedDir, FileLock, NativeFs, OsClock, OsFs, SystemClock};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -258,6 +263,11 @@ struct OrgQuorumPendingFile {
 struct OrgQuorumPendingDisk {
     effective_after_ns: i64,
     next_root: OrgQuorumRootDisk,
+}
+
+fn pair_nonce_from_id(id: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(id.as_bytes()).into()
 }
 
 fn load_org_quorum_pending(
@@ -1238,6 +1248,9 @@ pub struct DaemonRuntime {
     opencode_revert_staged: Mutex<BTreeMap<[u8; 16], u32>>,
     opencode_revert_undo_stack: Mutex<BTreeMap<[u8; 16], Vec<opencode::RevertFrame>>>,
     index_worker: Mutex<index_worker::LazyIndexWorker>,
+    editor_worker: Mutex<editor_worker::EditorWorkerSupervisor>,
+    lsp_worker: Mutex<lsp_worker::LspWorkerSupervisor>,
+    pair_worker: Mutex<pair_worker::PairWorkerSupervisor>,
     inline_edit_sessions: Mutex<BTreeMap<String, InlineEditSessionState>>,
     pub(crate) viewport_sessions: Mutex<viewport::ViewportSessionRegistry>,
     pub(crate) frontier_state: Mutex<frontier::FrontierState>,
@@ -1575,6 +1588,59 @@ impl Drop for DaemonRuntime {
     }
 }
 
+fn commit_workspace_git(workspace: &Path, message: &str) -> Result<(), DaemonError> {
+    let msg = message.trim();
+    if msg.is_empty() || msg.len() > 4_096 {
+        return Err(DaemonError::BadRequest(
+            "commit message must be 1..=4096 bytes".to_owned(),
+        ));
+    }
+    let mut add = Command::new("git");
+    add.arg("-C")
+        .arg(workspace)
+        .args(["add", "-A"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let add_out = add
+        .output()
+        .map_err(|e| DaemonError::Io(format!("git add failed to start: {e}")))?;
+    if !add_out.status.success() {
+        return Err(DaemonError::Io(format!(
+            "git add failed: {}",
+            String::from_utf8_lossy(&add_out.stderr).trim()
+        )));
+    }
+    let mut commit = Command::new("git");
+    commit
+        .arg("-C")
+        .arg(workspace)
+        .args([
+            "-c",
+            "user.name=Sharbh Operator",
+            "-c",
+            "user.email=operator@sharbh.local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            msg,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let commit_out = commit
+        .output()
+        .map_err(|e| DaemonError::Io(format!("git commit failed to start: {e}")))?;
+    if !commit_out.status.success() {
+        return Err(DaemonError::BadRequest(format!(
+            "git commit failed: {}",
+            String::from_utf8_lossy(&commit_out.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 impl DaemonRuntime {
     /// Opens SQLite stores, acquires the daemon lock, and resolves fail-closed config.
     pub fn open(config: DaemonConfig) -> Result<Self, DaemonError> {
@@ -1704,9 +1770,11 @@ impl DaemonRuntime {
         let stored_bundles = bundle::Stored::load(&config.state_dir)?;
         let policy = stored_bundles.engine(org_overlays.values())?;
 
-        let client_sock = config.state_dir.join("client.sock");
-        let worker_sock = config.state_dir.join("worker.sock");
-        let admin_sock = config.state_dir.join("admin.sock");
+        let client_sock =
+            srx_proto::ipc_endpoint(&config.state_dir, srx_proto::SocketPlane::Client);
+        let worker_sock =
+            srx_proto::ipc_endpoint(&config.state_dir, srx_proto::SocketPlane::Worker);
+        let admin_sock = srx_proto::ipc_endpoint(&config.state_dir, srx_proto::SocketPlane::Admin);
         let orch = OrchestrationStore::open(&config.state_dir, config.workspace_root.clone())?;
         let pty_mgr = LivePtyManager::new();
 
@@ -1788,6 +1856,8 @@ impl DaemonRuntime {
             axes.egress,
         ));
         let index_db_path = config.state_dir.join("srx-index.db");
+        let editor_state_dir = config.state_dir.clone();
+        let editor_workspace_root = config.workspace_root.clone();
         let runtime = Self {
             config,
             delta_state: Mutex::new(delta_state),
@@ -1871,6 +1941,15 @@ impl DaemonRuntime {
             opencode_revert_staged: Mutex::new(BTreeMap::new()),
             opencode_revert_undo_stack: Mutex::new(BTreeMap::new()),
             index_worker: Mutex::new(index_worker::LazyIndexWorker::new(index_db_path)),
+            editor_worker: Mutex::new(editor_worker::EditorWorkerSupervisor::new(
+                editor_state_dir.clone(),
+                editor_workspace_root.clone(),
+            )),
+            lsp_worker: Mutex::new(lsp_worker::LspWorkerSupervisor::new(
+                editor_state_dir.clone(),
+                editor_workspace_root,
+            )),
+            pair_worker: Mutex::new(pair_worker::PairWorkerSupervisor::new(editor_state_dir)),
             inline_edit_sessions: Mutex::new(BTreeMap::new()),
             viewport_sessions: Mutex::new(viewport::ViewportSessionRegistry::new()),
             frontier_state: Mutex::new(frontier_state),
@@ -2821,6 +2900,86 @@ impl DaemonRuntime {
         Ok((server_hello, ready))
     }
 
+    /// Configures an explicit validated `srx-editor-worker` binary path.
+    pub fn set_editor_worker_bin(&self, bin: PathBuf) -> Result<(), DaemonError> {
+        self.editor_worker
+            .lock()
+            .map_err(|_| DaemonError::Io("editor_worker lock poisoned".to_owned()))?
+            .set_bin_override(bin)
+    }
+
+    fn editor_worker_call(&self, kind: u16, body: &[u8]) -> Result<Vec<u8>, DaemonError> {
+        self.editor_worker
+            .lock()
+            .map_err(|_| DaemonError::Io("editor_worker lock poisoned".to_owned()))?
+            .call(kind, body)
+    }
+
+    fn handle_editor_save(&self, body: &[u8]) -> Result<Vec<u8>, DaemonError> {
+        let req: srx_proto::EditorHostOpReq = decode_json(body)?;
+        let bytes = self.editor_worker_call(CMD_EDITOR_SAVE, body)?;
+        let resp: srx_proto::EditorHostOpResp = decode_json(&bytes)?;
+        let rel = req.doc_id.as_str();
+        if rel.is_empty()
+            || std::path::Path::new(rel).components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(DaemonError::BadRequest(
+                "invalid editor save path".to_owned(),
+            ));
+        }
+        let dest = self.config.workspace_root.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| DaemonError::Io(e.to_string()))?;
+        }
+        std::fs::write(&dest, resp.result.as_bytes())
+            .map_err(|e| DaemonError::Io(e.to_string()))?;
+        let patch = format!(
+            "--- a/{rel}\n+++ b/{rel}\n@@ -1 +1 @@\n-{}\n+{}\n",
+            "",
+            resp.result.replace('\n', "\n+")
+        );
+        let _ = self
+            .orch
+            .worktree_apply_patch(&srx_proto::WorktreeApplyPatchReq {
+                id: rel.to_owned(),
+                patch_utf8: patch,
+                cached: false,
+                reverse: false,
+                session_id: None,
+            });
+        Ok(bytes)
+    }
+
+    fn handle_editor_commit(&self, body: &[u8]) -> Result<Vec<u8>, DaemonError> {
+        let req: srx_proto::EditorHostCommitReq = decode_json(body)?;
+        let bytes = self.editor_worker_call(CMD_EDITOR_COMMIT, body)?;
+        commit_workspace_git(&self.config.workspace_root, &req.message)?;
+        Ok(bytes)
+    }
+
+    /// Starts the LAN TLS front after explicit `srx pair lan` opt-in.
+    pub fn start_pair_lan(&self) -> Result<(), DaemonError> {
+        self.pair_worker
+            .lock()
+            .map_err(|_| DaemonError::Io("pair_worker lock poisoned".to_owned()))?
+            .start_lan()
+    }
+
+    /// Configures an explicit validated `srx-lsp` worker binary path.
+    pub fn set_lsp_worker_bin(&self, bin: PathBuf) -> Result<(), DaemonError> {
+        self.lsp_worker
+            .lock()
+            .map_err(|_| DaemonError::Io("lsp_worker lock poisoned".to_owned()))?
+            .set_bin_override(bin)
+    }
+
     /// Configures an explicit validated `srx-index` worker binary path.
     pub fn set_index_worker_bin(&self, bin: PathBuf) -> Result<(), DaemonError> {
         self.index_worker
@@ -2919,6 +3078,15 @@ impl DaemonRuntime {
                     return Err(DaemonError::UnauthorizedPlane(CMD_SHUTDOWN));
                 }
                 if let Ok(mut worker) = self.index_worker.lock() {
+                    worker.shutdown();
+                }
+                if let Ok(mut worker) = self.editor_worker.lock() {
+                    worker.shutdown();
+                }
+                if let Ok(mut worker) = self.lsp_worker.lock() {
+                    worker.shutdown();
+                }
+                if let Ok(mut worker) = self.pair_worker.lock() {
                     worker.shutdown();
                 }
                 if let Ok(mut csup) = self.collab_state.lock() {
@@ -3248,6 +3416,12 @@ impl DaemonRuntime {
                         .to_string(),
                     );
                 }
+                let nonce = pair_nonce_from_id(&rec.id);
+                if let Ok(kernel) = self.kernel_db.lock() {
+                    kernel
+                        .insert_pairing_nonce(&nonce, rec.expires_ns)
+                        .map_err(|e| DaemonError::Store(e.to_string()))?;
+                }
                 encode_json(&rec)
             }
             CMD_PAIR_LIST => {
@@ -3264,6 +3438,14 @@ impl DaemonRuntime {
             CMD_PAIR_REVOKE => {
                 let req: PairRevokeReq = decode_json(&env.body_bytes)?;
                 self.orch.pair_revoke(&req)?;
+                if let Ok(device_id) = uuid::Uuid::parse_str(&req.device_id)
+                    && let Ok(kernel) = self.kernel_db.lock()
+                {
+                    let _ = kernel.revoke_paired_device_key(
+                        *device_id.as_bytes(),
+                        srx_sys::SystemClock.now_ns(),
+                    );
+                }
                 self.on_crl_revoke();
                 Ok((b"{\"revoked\":true}".to_vec(), false))
             }
@@ -3273,6 +3455,24 @@ impl DaemonRuntime {
                 }
                 let req: srx_proto::PairApproveReq = decode_json(&env.body_bytes)?;
                 let rec = self.orch.pair_approve(&req)?;
+                let nonce = pair_nonce_from_id(&rec.id);
+                if let Ok(kernel) = self.kernel_db.lock() {
+                    kernel
+                        .consume_pairing_nonce(&nonce, srx_sys::SystemClock.now_ns())
+                        .map_err(|e| DaemonError::Store(e.to_string()))?;
+                    if rec.approved
+                        && let Ok(device_id) = uuid::Uuid::parse_str(&rec.id)
+                    {
+                        let _ = kernel.upsert_paired_device_key(
+                            *device_id.as_bytes(),
+                            nonce,
+                            None,
+                            1,
+                            1,
+                            rec.created_ns,
+                        );
+                    }
+                }
                 self.record_t3_audit(
                     &req.actor,
                     "pair_approve",
@@ -3863,6 +4063,24 @@ impl DaemonRuntime {
             CMD_EDITOR_AUDIT_SAVE => {
                 let req: ProtectedSaveAuditRequest = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_editor_audit_save(plane, &req)?)
+            }
+            CMD_EDITOR_APPLY | CMD_EDITOR_UNDO | CMD_EDITOR_REVIEW | CMD_EDITOR_CHUNK => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(env.kind));
+                }
+                Ok((self.editor_worker_call(env.kind, &env.body_bytes)?, false))
+            }
+            CMD_EDITOR_SAVE => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_EDITOR_SAVE));
+                }
+                Ok((self.handle_editor_save(&env.body_bytes)?, false))
+            }
+            CMD_EDITOR_COMMIT => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_EDITOR_COMMIT));
+                }
+                Ok((self.handle_editor_commit(&env.body_bytes)?, false))
             }
             CMD_ORG_MDM_RELOAD => {
                 if plane != SocketPlane::Admin {
@@ -5283,20 +5501,22 @@ impl DaemonRuntime {
                 }
                 if env.kind == CMD_LSP_START {
                     let req: srx_proto::LspStartReq = decode_json(&env.body_bytes)?;
-                    for (label, val) in [
-                        ("command", req.command.as_str()),
-                        ("workspace_root", req.workspace_root.as_str()),
-                    ] {
-                        if val.trim().is_empty()
-                            || val.chars().any(srx_proto::is_invisible_or_control)
-                            || std::path::Path::new(val)
-                                .components()
-                                .any(|c| matches!(c, std::path::Component::ParentDir))
-                        {
-                            return Err(DaemonError::BadRequest(format!(
-                                "invalid LSP {label} (empty, control, BiDi, or traversal)"
-                            )));
-                        }
+                    if !req.command.trim().is_empty() || !req.args.is_empty() {
+                        return Err(DaemonError::BadRequest(
+                            "Caller-supplied language server path is refused.".to_owned(),
+                        ));
+                    }
+                    let val = req.workspace_root.as_str();
+                    if val.trim().is_empty()
+                        || val.chars().any(srx_proto::is_invisible_or_control)
+                        || std::path::Path::new(val)
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return Err(DaemonError::BadRequest(
+                            "invalid LSP workspace_root (empty, control, BiDi, or traversal)"
+                                .to_owned(),
+                        ));
                     }
                 } else if env.kind == CMD_LSP_RENAME {
                     let req: srx_proto::LspRenameReq = decode_json(&env.body_bytes)?;
@@ -5312,9 +5532,9 @@ impl DaemonRuntime {
                     }
                 }
                 let resp_bytes = self
-                    .index_worker
+                    .lsp_worker
                     .lock()
-                    .map_err(|_| DaemonError::Io("index_worker lock poisoned".to_owned()))?
+                    .map_err(|_| DaemonError::Io("lsp_worker lock poisoned".to_owned()))?
                     .call(env.kind, &env.body_bytes)?;
                 Ok((resp_bytes, false))
             }
@@ -10962,7 +11182,9 @@ impl DaemonRuntime {
         }
         if !matches!(
             req.actor_principal,
-            EDITOR_ACTOR_HUMAN_EXPLICIT_CLI | EDITOR_ACTOR_AGENT_OR_SCAN
+            EDITOR_ACTOR_HUMAN_EXPLICIT_CLI
+                | EDITOR_ACTOR_HUMAN_INTERACTIVE_UI
+                | EDITOR_ACTOR_AGENT_OR_SCAN
         ) {
             return Err(DaemonError::BadRequest(format!(
                 "invalid editor open actor_principal {}",
@@ -10993,10 +11215,17 @@ impl DaemonRuntime {
         } else {
             None
         };
+        let mut host_rev = 0;
+        if let Ok(body) = serde_json::to_vec(req)
+            && let Ok(bytes) = self.editor_worker_call(CMD_EDITOR_OPEN, &body)
+            && let Ok(host) = serde_json::from_slice::<srx_proto::EditorHostOpResp>(&bytes)
+        {
+            host_rev = host.host_rev;
+        }
         Ok(EditorOpenResponse {
             wait_handle_id,
             error_code: 0,
-            host_rev: 0,
+            host_rev,
         })
     }
 
@@ -14611,14 +14840,16 @@ mod editor_broker_tests {
         };
         assert!(no_wait_resp.wait_handle_id.is_none());
 
-        let bad_actor_ui = EditorOpenRequest {
+        let ui_actor = EditorOpenRequest {
             actor_principal: EDITOR_ACTOR_HUMAN_INTERACTIVE_UI,
+            wait: false,
             ..ok_req.clone()
         };
-        assert!(
-            rt.handle_editor_open(SocketPlane::Client, &bad_actor_ui)
-                .is_err()
-        );
+        let ui_resp = match rt.handle_editor_open(SocketPlane::Client, &ui_actor) {
+            Ok(r) => r,
+            Err(err) => panic!("interactive UI editor open failed: {err}"),
+        };
+        assert_eq!(ui_resp.error_code, 0);
 
         let bad_actor_unknown = EditorOpenRequest {
             actor_principal: 99,
