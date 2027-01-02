@@ -1721,6 +1721,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Hardens HTTPS host and proxy_bin confinement, transport path validation, and seed zeroization in srx-agent (15a5790ae), and advances the mandrh submodule for K34 SMP EL2 live vCPU migration (33af66f58) and K35 Stage-2 CoW fork_world with SHA-256 rollback (4cb7a4c62).",
         local_cmd: "cargo test -p srx-agent --lib",
     },
+    Act1ProofAnchor {
+        title: "Wave 124 Dossiers (1,239 Total: Notary, TUF, OCI, FFI, Cargo Audit) & 188-Game Rally Quartet",
+        commit_ref: "217560edf",
+        anchor_rel: "dossiers/README.md",
+        boundary: "Adds and registers Wave 124 Notary, TUF, OCI, FFI, and Cargo audit dossiers (217560edf, 1,231 -> 1,239 dossiers), completing Wave 41 Rally Kata 47 188-game quartet parity across Sharbh, Shulni, Prangri, and Mandrh.",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "Prangri Widget Presenters in srx-ui, Auto-Hide Canvas Anchors, & Optional TV/MCP Kit Features",
+        commit_ref: "4f6c18373",
+        anchor_rel: "crates/srx-ui/src/lib.rs",
+        boundary: "Adopts Prangri widget presenters and sanitizes GPUI tabs, eval, and board overlays in srx-ui (4f6c18373), auto-hides window icons and canvas anchors at rest (2961c1f0b), and gates TV and MCP host modules behind optional srx-kit features (285e7f27f).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
+    Act1ProofAnchor {
+        title: "ConfigSyncScope Key Classifier, srx config inspect, & Rex Elevation Levels on srx-site",
+        commit_ref: "ae61fa421",
+        anchor_rel: "crates/srx-kernel/src/config.rs",
+        boundary: "Adds the ConfigSyncScope key classifier and srx config inspect CLI surface across srx-kernel, srx-proto, and srx (ae61fa421), and converts srx-site subpage borders to Rex elevation levels (b43f1b86a).",
+        local_cmd: "cargo test -p srx-kernel --lib",
+    },
+    Act1ProofAnchor {
+        title: "srx-xtask Atomic Nofollow File Writes, Miri FFI/Cell Bounds, & Mandrh K36 Submodule Bump",
+        commit_ref: "ff10d9503",
+        anchor_rel: "tools/srx-xtask/src/main.rs",
+        boundary: "Hardens remaining srx-xtask production file writes with atomic nofollow I/O (ff10d9503), gates mmap and ring FFI tests with bounded table cells under Miri (e748414ae), and bumps the mandrh submodule for K36 CPTR_EL2.TFP lazy FP/SIMD isolation (9d0e440b2).",
+        local_cmd: "cargo test -p srx-xtask --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1767,7 +1795,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 244);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 248);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2073,6 +2101,10 @@ mod tests {
             "AirgapLocal",
             "proxy_bin",
             "K35 Stage-2 CoW fork_world",
+            "1,239 dossiers",
+            "Prangri widget presenters",
+            "ConfigSyncScope",
+            "CPTR_EL2.TFP",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
